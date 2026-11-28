@@ -9796,6 +9796,8 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
     return bool(
         re.fullmatch(r"Tool 'send_message' does not accept \d+ of the supplied argument\(s\); check the published schema", text)
         or re.match(r"Tool 'send_message' rejected its arguments: \d+ validation error\(s\)(?: |$)", text)
+        or text == ("MIGRATION_REQUIRED: project_key is required in project mode. "
+                    "Pass the shared project key from your managed instructions.")
         or text == "Recipient is not accepting messages."
         or text.startswith("Contact approval required for recipients: ")
         or re.fullmatch(r"Invalid argument value: sender_token does not match registered token for agent '[A-Za-z0-9]+'\. Check that all parameters have valid values\.", text)

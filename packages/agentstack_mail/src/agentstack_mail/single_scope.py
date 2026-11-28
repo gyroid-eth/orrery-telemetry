@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Project
+from .reservation_paths import same_filesystem_path
 
 
 SINGLE_SCOPE_KEY = "/__orrery_global__"
@@ -32,24 +33,49 @@ class InstanceScope:
     project: Project
     legacy_agents: dict[str, dict[str, int]]
 
-    def agent_ids_for(self, identifier: str | None) -> dict[str, int] | None:
-        if identifier is None or identifier == SINGLE_SCOPE_KEY:
+    def resolve_identifier(self, identifier: str | None) -> str | None:
+        if identifier is None:
             return None
         key = identifier.strip()
-        canonical = {self.project.human_key, self.project.slug}
+        canonical = {self.project.human_key, self.project.slug, SINGLE_SCOPE_KEY}
         allowed = self.legacy_agents.keys() | canonical
-        if key not in allowed:
-            path = Path(key)
-            if path.is_absolute():
-                try:
-                    key = str(path.resolve())
-                except (OSError, RuntimeError, ValueError):
-                    pass
-            if key not in allowed:
-                raise ScopeError(
-                    "PROJECT_NOT_FOUND", "The explicit Mail project identifier is not recognized.",
-                )
-        return None if key in canonical else self.legacy_agents[key]
+        if key in allowed:
+            return key
+        path = Path(key)
+        if path.is_absolute():
+            try:
+                resolved = path.resolve()
+                if str(resolved) in allowed:
+                    return str(resolved)
+                aliases = [candidate for candidate in sorted(allowed)
+                           if Path(candidate).is_absolute() and candidate != SINGLE_SCOPE_KEY
+                           and same_filesystem_path(resolved, Path(candidate))]
+            except (OSError, RuntimeError, ValueError):
+                aliases = []
+            if aliases:
+                legacy = [alias for alias in aliases if alias in self.legacy_agents]
+                candidates = legacy or aliases
+                if all(self.legacy_agents.get(alias) == self.legacy_agents.get(candidates[0]) for alias in candidates):
+                    return candidates[0]
+        raise ScopeError(
+            "PROJECT_NOT_FOUND", "The explicit Mail project identifier is not recognized.",
+        )
+
+    def agent_ids_for(self, identifier: str | None) -> dict[str, int] | None:
+        key = self.resolve_identifier(identifier)
+        return self.legacy_agents.get(key) if key is not None else None
+
+    def contact_key(self, explicit: str | None, qualifier: str | None) -> str | None:
+        explicit = self.resolve_identifier(explicit)
+        qualifier = self.resolve_identifier(qualifier)
+        if explicit is None or qualifier is None or explicit == qualifier:
+            return explicit if explicit is not None else qualifier
+        left, right = self.legacy_agents.get(explicit), self.legacy_agents.get(qualifier)
+        # A nonempty set of stable IDs proves that two aliases came from the
+        # same project. Unrestricted identifiers both select the instance.
+        if (left is None and right is None) or (left and left == right):
+            return explicit
+        raise ScopeError("INVALID_ARGUMENT", "The contact request specifies two different project identifiers.")
 
 
 async def read_instance_scope(session: AsyncSession) -> InstanceScope | None:

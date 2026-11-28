@@ -53,6 +53,16 @@ class ReservationPath:
         return self.kind == "filesystem" and any(c in self.value for c in GLOB_MARKERS)
 
 
+def same_filesystem_path(left: Path, right: Path) -> bool:
+    """Return whether two literal paths identify the same existing object."""
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
+
+
 def _canonical(path: Path) -> Path:
     # realpath(strict=ALLOW_MISSING) is unavailable on supported Python 3.11.
     # Resolve existing components strictly, so permission errors/loops never
@@ -357,14 +367,8 @@ def _lexical_overlap(left: ReservationPath, right: ReservationPath) -> bool:
         return False
     if left.kind == "virtual":
         return left.value == right.value
-    if not left.is_glob and not right.is_glob:
-        try:
-            if Path(left.value).samefile(right.value):
-                return True
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
+    if not left.is_glob and not right.is_glob and same_filesystem_path(Path(left.value), Path(right.value)):
+        return True
     a, b = Path(left.value).parts, Path(right.value).parts
     if left.prefix and right.prefix:
         try:

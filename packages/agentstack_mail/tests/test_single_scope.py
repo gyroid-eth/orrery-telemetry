@@ -3,7 +3,9 @@
 import asyncio
 from contextlib import closing
 import json
+from pathlib import Path
 import sqlite3
+import unicodedata
 
 from fastmcp import Client
 import pytest
@@ -65,8 +67,10 @@ def test_project_mode_refuses_every_omitted_scope_before_writes(store, tmp_path,
                 required = specs[name].get("required", [])
                 assert scope_key not in required
                 inputs = {key: sample[key] for key in required}
-                await assert_refused(client, name, "MIGRATION_REQUIRED", **inputs)
-                await assert_refused(client, name, "MIGRATION_REQUIRED", **inputs, **{scope_key: "  "})
+                help_text = f"MIGRATION_REQUIRED: {scope_key} is required in project mode. Pass the shared project key from your managed instructions."
+                await assert_refused(client, name, help_text, **inputs)
+                await assert_refused(client, name, help_text, **inputs, **{scope_key: "  "})
+                assert "project mode" in specs[name]["properties"][scope_key].get("description", ""), name
             await assert_refused(client, "whois", "not found",
                                  project_key=str(tmp_path / "unknown"), agent_name="TestActor")
             assert baseline == counts(store)
@@ -104,7 +108,7 @@ def test_instance_scope_preserves_recipient_origin_and_refuses_mixed_batch(store
                 conn.execute("UPDATE agents SET project_id=? WHERE project_id=?", (canonical["id"], old["id"]))
                 conn.execute("DELETE FROM projects WHERE id=?", (old["id"],))
             old_names = {"SenderFixture": sender["id"], "TwinFixture": retired["id"]}
-            set_scope(store, [old_key, old["slug"], key], {old_key: old_names, old["slug"]: old_names, key: {}})
+            set_scope(store, [old_key, old["slug"], key], {old_key: old_names, old["slug"]: old_names, key: {"TwinFixture": live["id"]}})
 
             assert (await call(client, "health_check"))["scope_mode"] == "instance"
             assert (await call(client, "ensure_project"))["id"] == canonical["id"]
@@ -152,5 +156,113 @@ def test_instance_marker_does_not_migrate_a_multi_project_database(store, tmp_pa
             assert not {"hard_delete_agent", "hard_delete_project"}.intersection(
                 tool.name for tool in await client.list_tools()
             )
+
+    asyncio.run(run())
+
+
+async def merge_projects(client, store, tmp_path, *, rename=False):
+    first_path, second_path = tmp_path / "OriginalA", tmp_path / "OriginalB-が"
+    first_path.mkdir()
+    second_path.mkdir()
+    first = await call(client, "ensure_project", human_key=str(first_path))
+    second = await call(client, "ensure_project", human_key=str(second_path))
+    sender = await call(client, "register_agent", project_key=first["human_key"], name="BlueLake",
+                        program="codex", model="fixture", registration_token="fixture-owner")
+    target = await call(client, "register_agent", project_key=second["human_key"], name="GreenPond",
+                        program="codex", model="fixture", registration_token="fixture-owner")
+    if rename:
+        await call(client, "retire_agent", project_key=second["human_key"], agent_name=target["name"])
+    with closing(sqlite3.connect(store)) as conn, conn:
+        conn.execute("UPDATE agents SET project_id=? WHERE project_id=?", (first["id"], second["id"]))
+        if rename:
+            conn.execute("UPDATE agents SET name=? WHERE id=?", ("GreenPond__retired_p2", target["id"]))
+        conn.execute("DELETE FROM projects WHERE id=?", (second["id"],))
+    names = {key: {agent["name"]: agent["id"]}
+             for project, agent in ((first, sender), (second, target))
+             for key in (project["human_key"], project["slug"])}
+    set_scope(store, list(names), names)
+    return first, second, target
+
+
+def test_explicit_retained_key_has_legacy_origin(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, second, target = await merge_projects(client, store, tmp_path)
+            for field in ("human_key", "slug"):
+                await assert_refused(client, "whois", "original Mail project", project_key=first[field], agent_name="GreenPond")
+                assert (await call(client, "whois", project_key=second[field], agent_name="GreenPond"))["id"] == target["id"]
+            assert (await call(client, "whois", agent_name="GreenPond"))["id"] == target["id"]
+
+    asyncio.run(run())
+
+
+def test_empty_contact_project_cannot_infer_and_approve(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            await merge_projects(client, store, tmp_path)
+            baseline = counts(store)
+            await assert_refused(client, "macro_contact_handshake", "PROJECT_NOT_FOUND",
+                                 requester="BlueLake", to_project="  ", auto_accept=True)
+            assert counts(store) == baseline
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["coerce", "always_auto"])
+@pytest.mark.parametrize("tool", ["register_agent", "macro_start_session"])
+def test_old_registration_preserves_resolved_agent_id(store, tmp_path, monkeypatch, mode, tool):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            _, second, target = await merge_projects(client, store, tmp_path, rename=True)
+        monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", mode)
+        config.clear_settings_cache()
+        async with Client(app.build_mcp_server()) as client:
+            baseline = counts(store)
+            inputs = {"program": "codex", "model": "updated-fixture"}
+            if tool == "register_agent":
+                inputs.update(project_key=second["slug"], name="GreenPond", registration_token="fixture-owner")
+            else:
+                inputs.update(human_key=second["human_key"], agent_name="GreenPond")
+            result = await call(client, tool, **inputs)
+            agent = result if tool == "register_agent" else result["agent"]
+            assert agent["id"] == target["id"]
+            assert agent["model"] == "updated-fixture"
+            assert counts(store) == baseline
+            if tool == "register_agent":
+                await assert_refused(client, tool, "registration_token", **{**inputs, "registration_token": "wrong-owner"})
+                assert counts(store) == baseline
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("alternate", [str.swapcase, lambda text: unicodedata.normalize("NFD", text)])
+def test_legacy_project_path_alias_matches_actual_directory(store, tmp_path, alternate):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            _, second, target = await merge_projects(client, store, tmp_path)
+            path = Path(second["human_key"])
+            alias = path.with_name(alternate(path.name))
+            if not alias.exists() or not alias.samefile(path):
+                pytest.skip("fixture filesystem distinguishes these spellings")
+            assert (await call(client, "whois", project_key=str(alias), agent_name="GreenPond"))["id"] == target["id"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tool", ["request_contact", "macro_contact_handshake"])
+def test_contact_accepts_slug_and_path_of_same_origin(store, tmp_path, tool):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, second, _ = await merge_projects(client, store, tmp_path)
+            qualified = f"GreenPond@{second['slug']}"
+            inputs = {"from_agent": "BlueLake", "to_agent": qualified} if tool == "request_contact" else {
+                "requester": "BlueLake", "target": qualified, "auto_accept": True,
+            }
+            baseline = counts(store)
+            await assert_refused(client, tool, "different project identifiers", **inputs,
+                                 project_key=first["slug"], to_project=first["human_key"])
+            assert counts(store) == baseline
+            await call(client, tool, **inputs, project_key=first["slug"], to_project=second["human_key"])
+            assert counts(store)[3] == baseline[3] + 1
 
     asyncio.run(run())

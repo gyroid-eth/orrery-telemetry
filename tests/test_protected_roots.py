@@ -2,8 +2,13 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+from shlex import quote
+import shutil
 import subprocess
 import sys
+import unicodedata
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,3 +105,74 @@ def test_wsl_mappings_require_evidence_and_are_unambiguous(monkeypatch):
     )
     assert verified_drives(mounts) == {"c": "/mnt/c", "d": "/mount space"}
     assert verified_drives(mounts + r"15 1 0:3 / /other rw - drvfs D:\134 rw") == {"c": "/mnt/c"}
+
+
+def test_invalid_symlink_destination_preserves_ledger(tmp_path):
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    invalid = tmp_path / "notes[v1]"
+    invalid.mkdir()
+    link = tmp_path / "alias"
+    link.symlink_to(invalid)
+    assert run(tmp_path, "add", valid)[0] == 0
+    ledger = tmp_path / "stack/protected-roots.json"
+    before = ledger.read_bytes()
+    assert run(tmp_path, "add", link)[0] == 2
+    assert ledger.read_bytes() == before
+    assert run(tmp_path, "list")[0] == 0
+
+
+@pytest.mark.parametrize("name, alias", [("Notes", "notes"), ("が", unicodedata.normalize("NFD", "が"))])
+def test_existing_root_alias_is_one_folder(tmp_path, name, alias):
+    root, alternate = tmp_path / name, tmp_path / alias
+    root.mkdir()
+    if not alternate.exists() or not alternate.samefile(root):
+        pytest.skip("fixture filesystem distinguishes these spellings")
+    stored = run(tmp_path, "add", root)[1]["normalized_path"]
+    status = run(tmp_path, "status", "--check-path", alternate / "new.md")[1]
+    assert status["match"] == stored
+    assert status["reservation_key"] == str(Path(stored) / "new.md")
+    assert run(tmp_path, "add", alternate)[1]["changed"] is False
+    assert run(tmp_path, "remove", alternate)[1]["roots"] == []
+
+
+def test_case_sensitive_roots_are_distinct(tmp_path):
+    first, second = tmp_path / "Notes", tmp_path / "notes"
+    first.mkdir()
+    if second.exists():
+        pytest.skip("fixture filesystem is case-insensitive")
+    second.mkdir()
+    assert not first.samefile(second)
+    assert run(tmp_path, "add", first)[0] == 0
+    assert run(tmp_path, "status", "--check-path", second / "new.md")[1]["match"] is None
+    assert run(tmp_path, "add", second)[1]["changed"] is True
+    remaining = run(tmp_path, "remove", second)[1]["roots"]
+    assert remaining == [{"path": str(first.resolve()), "shared_id": None}]
+
+
+def test_installed_launcher_uses_its_env_and_python(tmp_path):
+    home, stack = tmp_path / "home", tmp_path / "custom-stack"
+    home.mkdir()
+    library = stack / "bin/lib"
+    library.mkdir(parents=True)
+    launcher = stack / "bin/agentstack-protected-roots"
+    for source, destination in (
+        (ROOT / "bin/agentstack-protected-roots", launcher),
+        (ROOT / "bin/lib/protected_roots.py", library / "protected_roots.py"),
+        (ROOT / "bin/lib/global-client-loader.sh", library / "global-client-loader.sh"),
+        (ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py", library / "reservation_paths.py"),
+    ):
+        shutil.copy2(source, destination)
+    marker = stack / "python-called"
+    python = stack / "selected-python"
+    python.write_text(f"#!/bin/bash\ntouch {quote(str(marker))}\nexec {quote(sys.executable)} \"$@\"\n")
+    python.chmod(0o700)
+    (stack / "env.sh").write_text(f"export AGENTSTACK_HOME={quote(str(stack))}\n"
+                                  f"export AGENTSTACK_PYTHON={quote(str(python))}\n")
+    result = subprocess.run([str(launcher), "--json", "add", str(home)],
+                            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert marker.is_file()
+    assert (stack / "protected-roots.json").is_file()
+    assert not (home / ".agentstack/protected-roots.json").exists()

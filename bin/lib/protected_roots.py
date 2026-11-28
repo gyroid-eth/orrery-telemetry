@@ -19,7 +19,7 @@ import unicodedata
 if not Path(__file__).with_name("reservation_paths.py").is_file():
     source = Path(__file__).resolve().parents[2] / "packages/agentstack_mail/src/agentstack_mail"
     sys.path.insert(0, str(source))
-from reservation_paths import ReservationError, normalize_path
+from reservation_paths import ReservationError, normalize_path, same_filesystem_path
 
 
 class LedgerError(ValueError):
@@ -52,6 +52,16 @@ def verified_drives(mountinfo: str) -> dict[str, str]:
     return {drive: next(iter(paths)) for drive, paths in mounts.items() if len(paths) == 1}
 
 
+def valid_physical_path(path: str, *, allow_root: bool = False) -> bool:
+    physical = Path(path)
+    return (
+        physical.is_absolute()
+        and (allow_root or physical.parent != physical)
+        and os.path.normpath(path) == path
+        and not any(unicodedata.category(char) == "Cc" or char in "*?[\\" for char in path)
+    )
+
+
 def normalize_folder(path: str, *, must_exist: bool, check_only: bool = False) -> str:
     drive_path = bool(re.match(r"^[A-Za-z]:[\\/]", path))
     if (
@@ -74,6 +84,8 @@ def normalize_folder(path: str, *, must_exist: bool, check_only: bool = False) -
         raise LedgerError(str(exc), "The filesystem path could not be normalized safely.") from exc
     if normalized == normalized.parent and not check_only:
         raise LedgerError("ROOT_NOT_ALLOWED", "The filesystem root cannot be protected.")
+    if not valid_physical_path(str(normalized), allow_root=check_only):
+        raise LedgerError("INVALID_PATH", "The resolved path must be a literal absolute filesystem path.")
     if must_exist and not normalized.is_dir():
         raise LedgerError("NOT_A_DIRECTORY", "The normalized path is not an existing directory.")
     return str(normalized)
@@ -98,9 +110,7 @@ def read_ledger(path: Path) -> dict:
         or any(
             not isinstance(entry, dict) or set(entry) != {"path", "shared_id"}
             or entry["shared_id"] is not None or not isinstance(entry["path"], str)
-            or not entry["path"].startswith("/") or Path(entry["path"]).parent == Path(entry["path"])
-            or os.path.normpath(entry["path"]) != entry["path"]
-            or any(unicodedata.category(char) == "Cc" or char in "*?[\\" for char in entry["path"])
+            or not valid_physical_path(entry["path"])
             for entry in data["roots"]
         )
         or len({entry["path"] for entry in data["roots"]}) != len(data["roots"])
@@ -135,32 +145,46 @@ def save_ledger(path: Path, data: dict) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def ledger_path_matches(left: Path, right: Path) -> bool:
+    return left == right or same_filesystem_path(left, right)
+
+
+def protected_path_match(path: Path, roots: list[dict]) -> tuple[str | None, str | None]:
+    # The first matching ancestor is the most specific root. A missing leaf
+    # still inherits the identity of its existing parent directory.
+    for ancestor in (path, *path.parents):
+        for entry in roots:
+            root = Path(entry["path"])
+            if ledger_path_matches(ancestor, root):
+                return str(root), str(root / path.relative_to(ancestor))
+    return None, None
+
+
 def execute(args, home: Path) -> dict:
     path = home / "protected-roots.json"
     if args.action in {"list", "status"}:
         data = read_ledger(path)
         if args.action == "status" and args.check_path is not None:
             key = normalize_folder(args.check_path, must_exist=False, check_only=True)
-            matching = [entry["path"] for entry in data["roots"] if Path(key).is_relative_to(entry["path"])]
-            data["match"] = max(matching, key=len, default=None)
-            data["reservation_key"] = key if matching else None
+            data["match"], data["reservation_key"] = protected_path_match(Path(key), data["roots"])
         return data
 
     key = normalize_folder(args.path, must_exist=args.action == "add")
-    broad = {str(p.resolve()) for p in (Path.home(), home, Path("/tmp"))}
+    broad = args.action == "add" and any(ledger_path_matches(Path(key), root)
+                                        for root in (Path.home(), home, Path("/tmp")))
     with writer_lock(path):
         data = read_ledger(path)
         roots = data["roots"]
-        exists = any(entry["path"] == key for entry in roots)
+        unmatched = [entry for entry in roots if not ledger_path_matches(Path(key), Path(entry["path"]))]
+        exists = len(unmatched) != len(roots)
         changed = exists if args.action == "remove" else not exists
         if changed:
-            roots = ([entry for entry in roots if entry["path"] != key] if args.action == "remove"
-                     else [*roots, {"path": key, "shared_id": None}])
+            roots = unmatched if args.action == "remove" else [*roots, {"path": key, "shared_id": None}]
             data = {"schema_version": 1, "state": "active", "roots": roots}
             save_ledger(path, data)
     return {
         **data, "input_path": args.path, "normalized_path": key, "changed": changed,
-        "warnings": ["BROAD_ROOT"] if args.action == "add" and key in broad else [],
+        "warnings": ["BROAD_ROOT"] if broad else [],
     }
 
 
@@ -180,7 +204,7 @@ def main() -> int:
     try:
         data = execute(args, home)
     except (OSError, ValueError) as exc:
-        code = exc.code if isinstance(exc, LedgerError) else "PROTECTED_ROOTS_STATE_INVALID"
+        code = exc.code if isinstance(exc, LedgerError) else str(exc) if isinstance(exc, ReservationError) else "PROTECTED_ROOTS_STATE_INVALID"
         message = str(exc) if isinstance(exc, LedgerError) else "The ledger could not be read or written safely."
         error = {"ok": False, "error": {"code": code, "message": message}}
         print(json.dumps(error) if args.json else f"{code}: {message}", file=sys.stdout if args.json else sys.stderr)

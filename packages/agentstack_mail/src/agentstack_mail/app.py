@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import wraps
 from pathlib import Path
-from typing import Any, AsyncContextManager, Callable, Optional, Protocol, cast
+from typing import Annotated, Any, AsyncContextManager, Callable, Optional, Protocol, cast
 from urllib.parse import parse_qsl
 import uuid
 
@@ -38,6 +38,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from git import Repo
 from git.exc import InvalidGitRepositoryError, NoSuchPathError
+from pydantic import Field
 from sqlalchemy import asc as _sa_asc, bindparam, delete as _sa_delete, desc as _sa_desc, func, or_ as _sa_or, select as _sa_select, text, update as _sa_update
 from sqlalchemy.exc import IntegrityError, NoResultFound, OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.orm import aliased
@@ -53,7 +54,7 @@ from .authorization import (
 )
 from .boundary import CompatibilityFastMCP
 from .config import Settings, get_settings
-from .contract import OPTIONAL_SCOPE_ARGUMENTS, SERVICE_IDENTITY
+from .contract import OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
 from .single_scope import InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope
 from .model_normalize import display_model, normalize_model
 from .db import (
@@ -113,6 +114,7 @@ except Exception:  # pragma: no cover - optional dependency fallback
     PathSpec = None
 
 logger = logging.getLogger(__name__)
+PublishedScopeArgument = Annotated[Optional[str], Field(description=SCOPE_ARGUMENT_DESCRIPTION)]
 
 
 async def complete_system_user(
@@ -492,7 +494,7 @@ def _instrument_tool(
                     supplied = bound.arguments.get(scope_argument)
                     if supplied is None or not supplied.strip():
                         if await _current_instance_scope() is None:
-                            raise _migration_required()
+                            raise _migration_required(scope_argument)
                 try:
                     result = await func(*args, **kwargs)
                 except OSError as exc:
@@ -2431,10 +2433,11 @@ def _resolve_project_identity(human_key: str) -> dict[str, Any]:
     return payload
 
 
-def _migration_required() -> ToolExecutionError:
+def _migration_required(argument: str) -> ToolExecutionError:
     return ToolExecutionError(
         "MIGRATION_REQUIRED",
-        "MIGRATION_REQUIRED: an explicit project is required until Mail is migrated to instance scope.",
+        f"MIGRATION_REQUIRED: {argument} is required in project mode. "
+        "Pass the shared project key from your managed instructions.",
     )
 
 
@@ -2458,7 +2461,7 @@ def _select_instance_project(scope: InstanceScope, key: str | None) -> Project:
     origin = _origin_agents(scope, key)
     # The ORM row is detached and local to this lookup. Origin data is not
     # a column and must travel with this reference, not with every project ID.
-    project = scope.project
+    project = Project.model_validate(scope.project)
     project.__dict__["_instance_scope"] = scope
     project.__dict__["_origin_agents"] = origin
     return project
@@ -2469,7 +2472,7 @@ async def _ensure_project(human_key: str | None, *, require_absolute: bool = Fal
     if scope is not None:
         return _select_instance_project(scope, human_key)
     if not human_key or not human_key.strip():
-        raise _migration_required()
+        raise _migration_required("human_key")
     if require_absolute and not Path(human_key).is_absolute():
         raise ValueError(
             f"human_key must be an absolute directory path, got: '{human_key}'. "
@@ -2569,7 +2572,7 @@ async def _get_project_by_identifier(identifier: str | None) -> Project:
     if scope is not None:
         return _select_instance_project(scope, identifier)
     if identifier is None:
-        raise _migration_required()
+        raise _migration_required("project_key")
 
     # Validate input
     if not identifier or not identifier.strip():
@@ -3419,11 +3422,8 @@ async def _get_or_create_agent(
 ) -> Agent:
     if project.id is None:
         raise ValueError("Project must have an id before creating agents.")
-    if getattr(project, "_origin_agents", None) is not None:
-        # An old name can refer to a row that was renamed during consolidation.
-        # It cannot register or refresh an unrelated row in the same instance.
-        legacy = await _get_agent(project, name or "")
-        name = legacy.name
+    legacy = (await _get_agent(project, name or "")
+              if getattr(project, "_origin_agents", None) is not None else None)
     mode = getattr(settings, "agent_name_enforcement_mode", "coerce").lower()
     explicit_name_used = False
     window_uuid = getattr(settings, "window_identity_uuid", "") or ""
@@ -3437,7 +3437,10 @@ async def _get_or_create_agent(
     # 3. AGENTSTACK_MAIL_WINDOW_ID set + window identity NOT in DB -> create new, use generated name
     # 4. No window ID, no explicit name -> auto-generate (current behavior)
 
-    if mode == "always_auto" and not window_uuid:
+    if legacy is not None:
+        # The mapped identity precedes name generation and window lookup.
+        desired_name = legacy.name
+    elif mode == "always_auto" and not window_uuid:
         desired_name = await _generate_unique_agent_name(project, settings, None)
     elif name is not None and mode != "always_auto":
         # Priority 1: Explicit name provided
@@ -3559,6 +3562,12 @@ async def _get_or_create_agent(
     await ensure_schema()
     async with get_session() as session:
         for _attempt in range(5):
+            if legacy is not None:
+                agent = await session.get(Agent, legacy.id)
+                if agent is None or agent.project_id != project.id:
+                    raise ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+                agent = await update_existing_agent(session, agent)
+                break
             # Preserve exact legacy names, then detect their normalized aliases.
             agent = await _find_registration_equivalent_agent(
                 session,
@@ -3729,10 +3738,11 @@ def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
 
 async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
     """Resolve every address before contact automation can change any state."""
+    scope = project.__dict__["_instance_scope"]
     resolved = []
     for name in names:
         key, agent_name = _split_qualified_recipient(name)
-        target_project = project if key is None else await _get_project_by_identifier(key)
+        target_project = project if key is None else _select_instance_project(scope, key)
         agent = await _get_agent(target_project, agent_name)
         if agent.retired_at is not None:
             raise ToolExecutionError("RECIPIENT_RETIRED", "The addressed agent is retired.")
@@ -3740,12 +3750,18 @@ async def _instance_recipients(project: Project, names: Sequence[str]) -> list[s
     return resolved
 
 
-async def _instance_contact_target(project: Project, key: str | None, name: str) -> tuple[Project, str]:
+def _instance_contact_key(scope: InstanceScope, key: str | None, qualifier: str | None) -> str | None:
+    try:
+        return scope.contact_key(key, qualifier)
+    except ScopeError as exc:
+        raise ToolExecutionError(exc.code, f"{exc.code}: {exc}") from exc
+
+
+def _instance_contact_target(project: Project, key: str | None, name: str) -> tuple[Project, str]:
     qualifier, agent_name = _split_qualified_recipient(name)
-    if key is not None and qualifier is not None and key != qualifier:
-        raise ToolExecutionError("INVALID_ARGUMENT", "The contact request specifies two different project identifiers.")
-    selected = key if key is not None else qualifier
-    target = project if selected is None else await _get_project_by_identifier(selected)
+    scope = project.__dict__["_instance_scope"]
+    selected = _instance_contact_key(scope, key, qualifier)
+    target = project if selected is None else _select_instance_project(scope, selected)
     return target, agent_name
 
 
@@ -5458,7 +5474,7 @@ def build_mcp_server() -> FastMCP:
     async def ensure_project(
         ctx: Context,
         *,
-        human_key: Optional[str] = None,
+        human_key: PublishedScopeArgument = None,
         identity_mode: Optional[str] = None,
         format: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -5536,7 +5552,7 @@ def build_mcp_server() -> FastMCP:
     async def register_agent(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         program: str,
         model: str,
         name: Optional[str] = None,
@@ -5743,7 +5759,7 @@ def build_mcp_server() -> FastMCP:
     async def retire_agent(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         registration_token: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -5794,7 +5810,7 @@ def build_mcp_server() -> FastMCP:
     async def unretire_agent(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         registration_token: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -6317,7 +6333,7 @@ def build_mcp_server() -> FastMCP:
     async def whois(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         include_recent_commits: bool = True,
         commit_limit: int = 5,
@@ -6659,7 +6675,7 @@ def build_mcp_server() -> FastMCP:
     async def send_message(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         sender_name: str,
         to: list[str],
         subject: str,
@@ -7754,7 +7770,7 @@ def build_mcp_server() -> FastMCP:
     async def reply_message(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         message_id: int,
         sender_name: str,
         body_md: str,
@@ -8038,7 +8054,7 @@ def build_mcp_server() -> FastMCP:
     async def request_contact(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         from_agent: str,
         to_agent: str,
         to_project: Optional[str] = None,
@@ -8083,7 +8099,7 @@ def build_mcp_server() -> FastMCP:
         target_name = to_agent
         instance_scope = getattr(project, "_instance_scope", None)
         if instance_scope is not None:
-            target_project, target_name = await _instance_contact_target(project, to_project, to_agent)
+            target_project, target_name = _instance_contact_target(project, to_project, to_agent)
         elif to_project:
             target_project = await _get_project_by_identifier(to_project)
         elif to_agent.startswith("project:") and "#" in to_agent:
@@ -8212,7 +8228,7 @@ def build_mcp_server() -> FastMCP:
     async def respond_contact(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         to_agent: str,
         from_agent: str,
         accept: bool,
@@ -8224,7 +8240,7 @@ def build_mcp_server() -> FastMCP:
         project = await _get_project_by_identifier(project_key)
         # Resolve remote requestor project if provided
         if getattr(project, "_instance_scope", None) is not None:
-            a_project, from_agent = await _instance_contact_target(project, from_project, from_agent)
+            a_project, from_agent = _instance_contact_target(project, from_project, from_agent)
         else:
             a_project = project if not from_project else await _get_project_by_identifier(from_project)
         a = await _get_agent(a_project, from_agent)
@@ -8284,7 +8300,7 @@ def build_mcp_server() -> FastMCP:
     async def list_contacts(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         format: Optional[str] = None,
     ) -> list[dict[str, Any]]:
@@ -8319,7 +8335,7 @@ def build_mcp_server() -> FastMCP:
     async def set_contact_policy(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         policy: str,
         format: Optional[str] = None,
@@ -8349,7 +8365,7 @@ def build_mcp_server() -> FastMCP:
     async def fetch_inbox(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         limit: int = 20,
         urgent_only: bool = False,
@@ -8437,7 +8453,7 @@ def build_mcp_server() -> FastMCP:
     async def fetch_topic(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         topic_name: str,
         limit: int = 50,
         include_bodies: bool = True,
@@ -8516,7 +8532,7 @@ def build_mcp_server() -> FastMCP:
     async def mark_message_read(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         message_id: int,
         format: Optional[str] = None,
@@ -8589,7 +8605,7 @@ def build_mcp_server() -> FastMCP:
     async def acknowledge_message(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         message_id: int,
         format: Optional[str] = None,
@@ -8673,7 +8689,7 @@ def build_mcp_server() -> FastMCP:
     async def macro_start_session(
         ctx: Context,
         *,
-        human_key: Optional[str] = None,
+        human_key: PublishedScopeArgument = None,
         program: str,
         model: str,
         task_description: str = "",
@@ -8808,7 +8824,7 @@ def build_mcp_server() -> FastMCP:
     async def macro_file_reservation_cycle(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         paths: list[str],
         ttl_seconds: int = 3600,
@@ -8871,7 +8887,7 @@ def build_mcp_server() -> FastMCP:
     async def macro_contact_handshake(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         requester: Optional[str] = None,
         target: Optional[str] = None,
         reason: str = "",
@@ -8897,13 +8913,9 @@ def build_mcp_server() -> FastMCP:
         real_target = (target or to_agent or "").strip()
         target_project_key = (to_project or "").strip()
         instance_scope = await _current_instance_scope()
-        if instance_scope is not None and real_target:
+        if instance_scope is not None:
             qualifier, real_target = _split_qualified_recipient(real_target)
-            if to_project is not None:
-                _origin_agents(instance_scope, to_project)
-                if qualifier is not None and qualifier != to_project:
-                    raise ToolExecutionError("INVALID_ARGUMENT", "The contact request specifies two different project identifiers.")
-            target_project_key = qualifier or target_project_key
+            target_project_key = _instance_contact_key(instance_scope, to_project, qualifier) or ""
         if not real_requester or not real_target:
             # Best-effort inference to honor "obvious intent"
             try:
@@ -9118,7 +9130,7 @@ def build_mcp_server() -> FastMCP:
     async def search_messages(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         query: str,
         limit: int = 20,
         format: Optional[str] = None,
@@ -9291,7 +9303,7 @@ def build_mcp_server() -> FastMCP:
     async def summarize_thread(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         thread_id: str,
         include_examples: bool = False,
         llm_mode: bool = True,
@@ -9698,7 +9710,7 @@ def build_mcp_server() -> FastMCP:
     async def fetch_summary(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         since_hours: float = 24.0,
         limit: int = 5,
         format: Optional[str] = None,
@@ -9811,7 +9823,7 @@ def build_mcp_server() -> FastMCP:
     async def file_reservation_paths(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         paths: list[str],
         ttl_seconds: int = 3600,
@@ -10056,7 +10068,7 @@ def build_mcp_server() -> FastMCP:
     async def release_file_reservations_tool(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         paths: Optional[list[str]] = None,
         file_reservation_ids: Optional[list[int]] = None,
@@ -10399,7 +10411,7 @@ def build_mcp_server() -> FastMCP:
     async def renew_file_reservations(
         ctx: Context,
         *,
-        project_key: Optional[str] = None,
+        project_key: PublishedScopeArgument = None,
         agent_name: str,
         extend_seconds: int = 1800,
         paths: Optional[list[str]] = None,
