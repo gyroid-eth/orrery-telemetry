@@ -2317,21 +2317,28 @@ codex_initial_task_status() {
 # - Codex 0.158: "Trust this folder?" (under "Folder access"), the option pair
 #   "1. Trust and continue" / "2. Quit" with the selection cursor on one of
 #   them, and "enter continue · esc quit" as the last line.
+# - Codex 0.167.2 and 0.171: the same trust choice, but "2. Back to Agent
+#   Command Center" and "enter continue · esc back". Match the option/footer
+#   as a pair; the separate "Open restricted" screen must get no keys.
 # - Older Codex: "Do you trust the contents of this directory?", the pair
 #   "1. Yes, continue" / "2. No, quit" with the cursor, and "Press enter to
 #   continue" as the last line.
 # Model and sign-in screens get no keys: their current layouts have not been
 # seen on a real screen, and a guess could answer a quoted phrase instead.
 codex_trust_screen_up() {
-    local region last
+    local region last exit_row
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
     printf '%s' "$region" | grep -qE 'Ask Codex to do anything|\? for shortcuts|esc to interrupt' && return 1
     printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)[[:space:]]*[12]\.' || return 1
     last="$(printf '%s' "$region" | tail -n 1)"
-    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ quit[[:space:]]*$ ]]; then
+    if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)[[:space:]]*$ ]]; then
+        case "${BASH_REMATCH[1]}" in
+            quit) exit_row='Quit' ;;
+            back) exit_row='Back to Agent Command Center' ;;
+        esac
         printf '%s' "$region" | grep -qE '^[[:space:]]*Trust this folder\?' \
             && printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)?[[:space:]]*1\.[[:space:]]*Trust and( continue)?[[:space:]]*$' \
-            && printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)?[[:space:]]*2\.[[:space:]]*Quit[[:space:]]*$'
+            && printf '%s' "$region" | grep -qE "^[[:space:]]*(›|❯|>)?[[:space:]]*2\.[[:space:]]*${exit_row}[[:space:]]*$"
         return
     fi
     if [[ "$last" =~ ^[[:space:]]*Press\ enter\ to\ continue[[:space:]]*$ ]]; then

@@ -1446,6 +1446,14 @@ def test_codex_new_trust_dialog_never_presses_enter_on_quit():
     assert keys == ["KEYS:send-keys -t Child Up"]
 
 
+def test_codex_back_dialog_confirms_only_the_trust_row():
+    trust = _CODEX_TRUST_NEW.replace("2. Quit", "2. Back to Agent Command Center").replace("esc quit", "esc back")
+    back = trust.replace("› 1.", "  1.").replace("  2.", "› 2.")
+    assert _codex_accept_with_screens([trust]) == ["KEYS:send-keys -t Child C-m"]
+    assert _codex_accept_with_screens([back, trust]) == ["KEYS:send-keys -t Child Up", "KEYS:send-keys -t Child C-m"]
+    assert _codex_accept_with_screens([back, back]) == ["KEYS:send-keys -t Child Up"]
+
+
 def test_codex_old_trust_dialog_keeps_the_plain_carriage_return():
     assert _codex_accept_with_screens([_CODEX_TRUST_OLD]) == ["KEYS:send-keys -t Child C-m"]
 
