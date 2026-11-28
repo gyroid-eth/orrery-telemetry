@@ -126,10 +126,15 @@ def test_config_accepts_installer_style_absolute_codex_binary(tmp_path):
     codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     codex.chmod(0o755)
     runtime = tmp_path / "runtime"
+    install = tmp_path / "install"
+    descriptor = install / "connections/local.json"
+    descriptor.parent.mkdir(parents=True)
+    descriptor.write_text('{"expected_server_instance_id": "fixture"}')
 
     config = BridgeConfig.from_env(
         {
             "AGENTSTACK_CODEX_APP_RUNTIME_DIR": str(runtime),
+            "AGENTSTACK_HOME": str(install),
             "AGENTSTACK_PROJECT_KEY": "/workspace/example",
             "AGENTSTACK_MCP_URL": "http://agent-mail.invalid/api/",
             "AGENTSTACK_CODEX_BINARY": str(codex),

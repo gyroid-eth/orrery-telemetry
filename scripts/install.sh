@@ -2705,6 +2705,7 @@ RUNTIME_CLIENT_CONTRACT_SOURCES=(
   "$REPO_ROOT/bin/lib/runtime_delivery.py"
   "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/show_files.py"
   "$REPO_ROOT/bin/lib/protected_roots.py"
+  "$REPO_ROOT/bin/lib/instance_scope.py"
   "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/reservation_paths.py"
   "$REPO_ROOT/bin/lib/runtime_operator.py"
   "$REPO_ROOT/bin/lib/runtime_observation.py"

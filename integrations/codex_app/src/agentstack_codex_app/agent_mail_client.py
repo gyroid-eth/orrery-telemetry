@@ -396,6 +396,16 @@ class AgentMailClient:
             raise AgentMailError(f"{tool_name} returned a non-object result")
         return dict(value)
 
+    def active_instance_id(self) -> str:
+        health = self._call_tool_object("health_check", {})
+        value = health.get("server_instance_id")
+        capabilities = health.get("capabilities")
+        if (health.get("status") != "ok" or health.get("scope_mode") != "instance"
+                or not isinstance(capabilities, dict) or capabilities.get("single_scope_v1") is not True
+                or not isinstance(value, str) or not value):
+            raise AgentMailError("ORRERY Mail is not in active instance scope")
+        return value
+
     def _call_tool(
         self, tool_name: str, arguments: Mapping[str, Any]
     ) -> Any:

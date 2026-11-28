@@ -4066,11 +4066,14 @@ async def _create_file_reservation(
     exclusive: bool,
     reason: str,
     ttl_seconds: int,
+    *,
+    literal_absolute: bool = False,
 ) -> FileReservation:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before creating file_reservations.")
     import unicodedata
-    path = unicodedata.normalize("NFC", path)
+    if not literal_absolute:
+        path = unicodedata.normalize("NFC", path)
     expires = _aware_utc() + timedelta(seconds=ttl_seconds)
     await ensure_schema()
     async with get_session() as session:
@@ -4093,6 +4096,8 @@ def _same_agent_exact_file_reservation(
     candidate_path: str,
     candidate_exclusive: bool,
     candidate_agent: Agent,
+    *,
+    instance: bool = False,
 ) -> bool:
     if existing.released_ts is not None:
         return False
@@ -4100,6 +4105,8 @@ def _same_agent_exact_file_reservation(
         return False
     if existing.exclusive != candidate_exclusive:
         return False
+    if instance and _uses_instance_path(existing.path_pattern, candidate_path):
+        return existing.path_pattern == candidate_path
     return _normalize_pathspec_pattern(existing.path_pattern) == _normalize_pathspec_pattern(candidate_path)
 
 
@@ -4542,13 +4549,15 @@ async def _file_reservation_resource_statuses(
     return sweep.statuses
 
 
-def _file_reservations_conflict(existing: FileReservation, candidate_path: str, candidate_exclusive: bool, candidate_agent: Agent) -> bool:
+def _file_reservations_conflict(existing: FileReservation, candidate_path: str, candidate_exclusive: bool, candidate_agent: Agent, *, instance: bool = False) -> bool:
     if existing.released_ts is not None:
         return False
     if existing.agent_id == candidate_agent.id:
         return False
     if not existing.exclusive and not candidate_exclusive:
         return False
+    if instance and _uses_instance_path(existing.path_pattern, candidate_path):
+        return existing.path_pattern == candidate_path
     # Virtual namespace reservations use exact-match only (bd-14z)
     candidate_virtual = _is_virtual_namespace(candidate_path)
     existing_virtual = _is_virtual_namespace(existing.path_pattern)
@@ -4608,6 +4617,18 @@ def _patterns_overlap(a: str, b: str) -> bool:
         return a_spec.match_file(b_norm) or b_spec.match_file(a_norm)
     # Fallback approximate
     return fnmatch.fnmatchcase(a_norm, b_norm) or fnmatch.fnmatchcase(b_norm, a_norm) or (a_norm == b_norm)
+
+
+def _uses_instance_path(*paths: str) -> bool:
+    # Physical keys come from the protection ledger. Preserve the spelling
+    # proved by the client's filesystem, including distinct ext4 NFC/NFD names.
+    return any(path.startswith("/") for path in paths)
+
+
+def _reservation_paths_overlap(a: str, b: str, *, instance: bool) -> bool:
+    if instance and _uses_instance_path(a, b):
+        return a == b
+    return _patterns_overlap(a, b)
 
 
 def _file_reservations_patterns_overlap(paths_a: Sequence[str], paths_b: Sequence[str]) -> bool:
@@ -9906,6 +9927,7 @@ def build_mcp_server() -> FastMCP:
 
         project = await _get_project_by_identifier(project_key)
         settings = get_settings()
+        instance = await _current_instance_scope() is not None
         if settings.tools_log_enabled:
             try:
                 import importlib as _imp
@@ -9974,7 +9996,7 @@ def build_mcp_server() -> FastMCP:
             except Exception:
                 pass
             # Build union PathSpec for fast conflict pre-filtering (O(n+m) instead of O(n*m))
-            union_spec = _build_reservation_union_spec(existing_reservations, agent.id, exclusive)
+            union_spec = None if instance else _build_reservation_union_spec(existing_reservations, agent.id, exclusive)
 
             # Pre-compute which paths might conflict using the union spec
             potentially_conflicting_paths: set[str] = set()
@@ -9996,7 +10018,7 @@ def build_mcp_server() -> FastMCP:
                 reused_reservation: Optional[FileReservation] = None
 
                 for file_reservation_record, _holder_name in existing_reservations:
-                    if _same_agent_exact_file_reservation(file_reservation_record, path, exclusive, agent):
+                    if _same_agent_exact_file_reservation(file_reservation_record, path, exclusive, agent, instance=instance):
                         reused_reservation = await _ensure_file_reservation_min_ttl(
                             file_reservation_record,
                             ttl_seconds,
@@ -10028,7 +10050,7 @@ def build_mcp_server() -> FastMCP:
                 if path in potentially_conflicting_paths:
                     # Slow path: detailed attribution for potentially conflicting paths only
                     for file_reservation_record, holder_name in existing_reservations:
-                        if _file_reservations_conflict(file_reservation_record, path, exclusive, agent):
+                        if _file_reservations_conflict(file_reservation_record, path, exclusive, agent, instance=instance):
                             conflicting_holders.append(
                                 {
                                     "agent": holder_name,
@@ -10042,7 +10064,10 @@ def build_mcp_server() -> FastMCP:
                     # Blocking model: deny reservation when exclusive conflict exists
                     conflicts.append({"path": path, "holders": conflicting_holders})
                     continue
-                file_reservation = await _create_file_reservation(project, agent, path, exclusive, reason, ttl_seconds)
+                file_reservation = await _create_file_reservation(
+                    project, agent, path, exclusive, reason, ttl_seconds,
+                    literal_absolute=instance and _uses_instance_path(path),
+                )
                 file_reservation_payload = _file_reservation_payload(
                     project,
                     file_reservation,
@@ -10130,6 +10155,7 @@ def build_mcp_server() -> FastMCP:
             agent = await _get_agent(project, agent_name)
             if project.id is None or agent.id is None:
                 raise ValueError("Project and agent must have ids before releasing file_reservations.")
+            instance = bool(paths) and await _current_instance_scope() is not None
             await ensure_schema()
             now = _aware_utc()
             reservations: list[FileReservation] = []
@@ -10150,7 +10176,7 @@ def build_mcp_server() -> FastMCP:
                 if paths:
                     reservations = [
                         r for r in reservations
-                        if any(_patterns_overlap(r.path_pattern, p) for p in paths)
+                        if any(_reservation_paths_overlap(r.path_pattern, p, instance=instance) for p in paths)
                     ]
                 released_ids: list[int] = []
                 if reservations:
@@ -10461,6 +10487,7 @@ def build_mcp_server() -> FastMCP:
         agent = await _get_agent(project, agent_name)
         if project.id is None or agent.id is None:
             raise ValueError("Project and agent must have ids before renewing file_reservations.")
+        instance = await _current_instance_scope() is not None
         await ensure_schema()
         bump = max(60, int(extend_seconds))
         updated: list[dict[str, Any]] = []
@@ -10487,7 +10514,7 @@ def build_mcp_server() -> FastMCP:
             file_reservations = list(result.scalars().all())
             if paths:
                 file_reservations = [fr for fr in file_reservations
-                    if any(_patterns_overlap(fr.path_pattern, path) for path in paths)]
+                    if any(_reservation_paths_overlap(fr.path_pattern, path, instance=instance) for path in paths)]
             checked_paths = list(paths) if paths is not None else [fr.path_pattern for fr in file_reservations]
             if checked_paths:
                 foreign = await session.execute(
@@ -10503,7 +10530,7 @@ def build_mcp_server() -> FastMCP:
                 )
                 conflicts = [{"agent": name, "path_pattern": fr.path_pattern}
                     for fr, name in foreign.all()
-                    if any(_patterns_overlap(fr.path_pattern, path) for path in checked_paths)]
+                    if any(_reservation_paths_overlap(fr.path_pattern, path, instance=instance) for path in checked_paths)]
             for file_reservation in file_reservations:
                 old_exp = _aware_utc(file_reservation.expires_ts)
                 base = old_exp if old_exp > now else now

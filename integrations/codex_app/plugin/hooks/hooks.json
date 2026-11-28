@@ -47,6 +47,18 @@
             "timeoutSec": 1
           }
         ]
+      },
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/run-reservation-guard.sh\" --post",
+            "async": false,
+            "timeoutSec": 30,
+            "timeout": 30
+          }
+        ]
       }
     ],
     "Stop": [

@@ -89,7 +89,7 @@ fi
 # returns on AGENT_NAME alone, so asking it about conflicts left named sessions
 # unchecked.
 if [ -f "$POLICY_LIB_EARLY" ] \
-    && [ "$(agentstack_session_binding_conflict "$SESSION_ID" "$RESERVATION_PROJECT_KEY" "${AGENT_NAME:-}")" = "conflict" ]; then
+    && [ "$(agentstack_session_binding_conflict "$SESSION_ID" "$RESERVATION_IDENTITY_PROJECT_KEY" "${AGENT_NAME:-}")" = "conflict" ]; then
     agentstack_conflict_message "check-file-reservation"
     exit 2
 fi
@@ -187,6 +187,9 @@ renew_reservation() {
         QUERY_TOKEN="$TOKEN" QUERY_URL="$MCP_URL" \
         QUERY_CONFLICT_VALIDATOR="$(dirname "${BASH_SOURCE[0]}")/check-reservation-conflicts.py" \
         QUERY_EXTEND_SECONDS="$RENEW_SECONDS" \
+        QUERY_INSTANCE="${RESERVATION_INSTANCE_ID:-}" QUERY_RECEIPT="$RESERVATION_RECEIPT" \
+        QUERY_INSTANCE_HELPER="$INSTANCE_RESERVATION_HELPER" \
+        QUERY_IDENTITY_PROJECT="$RESERVATION_IDENTITY_PROJECT_KEY" \
         "${AGENTSTACK_PYTHON:-python3}" - <<'PY'
 import json
 import os
@@ -198,8 +201,11 @@ import urllib.request
 
 project_key = os.environ["QUERY_PROJECT_KEY"]
 agent = os.environ["QUERY_AGENT"]
-rel_path = unicodedata.normalize("NFC", os.environ["QUERY_REL_PATH"])
-abs_path = unicodedata.normalize("NFC", os.environ["QUERY_ABS_PATH"])
+instance = os.environ["QUERY_INSTANCE"]
+rel_path = os.environ["QUERY_REL_PATH"]
+abs_path = os.environ["QUERY_ABS_PATH"]
+if not instance:
+    rel_path, abs_path = (unicodedata.normalize("NFC", path) for path in (rel_path, abs_path))
 token = os.environ.get("QUERY_TOKEN", "")
 url = os.environ.get("QUERY_URL", "http://127.0.0.1:18765/api/")
 extend_seconds = int(os.environ.get("QUERY_EXTEND_SECONDS", "900"))
@@ -240,6 +246,13 @@ class _KeepTheFirstAnswer(urllib.request.HTTPRedirectHandler):
 
 # A redirect is already an HTTP answer, not an outage at its destination.
 opener = urllib.request.build_opener(_KeepTheFirstAnswer)
+if instance:
+    try:
+        helper = runpy.run_path(os.environ["QUERY_INSTANCE_HELPER"])
+        helper["verify_mail_scope"](opener, url, headers, instance)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError) as exc:
+        print(f"HOOK_REJECTED: Mail scope check failed: {exc}")
+        raise SystemExit(0)
 try:
     response = opener.open(request, timeout=3)
 except urllib.error.HTTPError as exc:
@@ -295,6 +308,15 @@ except (OSError, ValueError, KeyError, TypeError) as exc:
 if owners:
     print('HOOK_REJECTED: Other exclusive reservation holder(s): ' + ', '.join(owners))
     raise SystemExit(0)
+if instance and renewed:
+    try:
+        records = structured["file_reservations"]
+        leases = [record["id"] for record in records if record["path_pattern"] == rel_path]
+        helper["write_receipt"](os.environ["QUERY_RECEIPT"], agent=agent, key=rel_path,
+                                project=os.environ["QUERY_IDENTITY_PROJECT"], instance=instance, leases=leases)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"HOOK_REJECTED: Could not record an exact reservation: {exc}")
+        raise SystemExit(0)
 print(f"HOOK_RENEWED: {renewed}")
 PY
 }
@@ -315,7 +337,7 @@ block_reservation_write() {
     echo "FILE RESERVATION REQUIRED: $FILE_PATH" >&2
     echo "$reason" >&2
     echo "Acquire one through the reservation tool provided by your connection schema before editing." >&2
-    if [ "${AGENTSTACK_PROTECTION_CONTEXT:-}" = "workspace-v1" ]; then
+    if [ -n "$RESERVATION_RECEIPT" ] || [ "${AGENTSTACK_PROTECTION_CONTEXT:-}" = "workspace-v1" ]; then
         echo "Managed workspace-v1: reserve the physical absolute path: $FILE_PATH" >&2
         echo "Use the same path for renew/release; relative paths are not converted automatically." >&2
     fi

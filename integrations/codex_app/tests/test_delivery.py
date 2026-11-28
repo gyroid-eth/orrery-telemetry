@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from agentstack_codex_app.delivery import DeliveryManager
+import pytest
+
+from agentstack_codex_app.delivery import DeliveryManager, DeliveryScope
 
 
 class MutableClock:
@@ -19,6 +23,37 @@ class MutableClock:
 
 def _manager(tmp_path, clock):
     return DeliveryManager(tmp_path / "delivery.sqlite3", clock=clock)
+
+
+def test_instance_delivery_uses_one_primary_key_and_checks_both_instance_ids(tmp_path):
+    alias, canonical, owner = "/workspace/previous", "/workspace/primary", "TestActor"
+    current = ["instance-one"]
+    manager = DeliveryManager(tmp_path / "delivery.sqlite3", clock=MutableClock(),
+                              scope=DeliveryScope(canonical, frozenset({canonical, alias}), current[0]),
+                              mail_instance=lambda: current[0])
+    manager.observe(alias, owner, [1, 2])
+    assert manager.reconcile_absent(canonical, owner, [2]) == [1]
+    ready = manager.ready_ids(alias, owner, [2], coalesce_seconds=0,
+                              base_backoff_seconds=2, max_backoff_seconds=30)
+    assert manager.acquire(canonical, owner, ready, lease_owner="first", lease_seconds=30) == [2]
+    manager.mark_failed(alias, owner, ready, lease_owner="first", error_code="fixture", max_attempts=1)
+    assert manager.status(canonical, owner).dead_letter_count == 1
+    assert manager.requeue(alias, owner, 2)
+    assert manager.acquire(alias, owner, [2], lease_owner="second", lease_seconds=30) == [2]
+    manager.mark_delivered(canonical, owner, [2], lease_owner="second")
+    assert [(row["project_key"], row["message_id"], row["status"]) for row in manager.rows()] == [
+        (canonical, 1, "delivered"), (canonical, 2, "delivered"),
+    ]
+    with pytest.raises(ValueError, match="outside the active Mail instance"):
+        manager.observe("/workspace/unknown", owner, [3])
+    current[0] = "another-mail"
+    with pytest.raises(ValueError, match="Mail instance does not match"):
+        manager.observe(alias, owner, [3])
+    current[0] = "instance-one"
+    with closing(sqlite3.connect(manager.database_path)) as conn, conn:
+        conn.execute("UPDATE codex_app_delivery_metadata SET value = 'another-ledger'")
+    with pytest.raises(ValueError, match="another or unverified Mail instance"):
+        manager.status(alias, owner)
 
 
 def test_delivery_is_idempotent_and_delivered_rows_are_terminal(tmp_path):

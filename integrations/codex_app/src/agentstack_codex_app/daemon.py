@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import runpy
 import secrets
 import socket
 import stat
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .agent_mail_client import AgentMailClient, AgentMailError, HttpJsonRpcTransport
-from .delivery import DeliveryManager
+from .delivery import DeliveryManager, DeliveryScope
 from .hook_entry import (
     MAX_EVENT_BYTES,
     runtime_dir_from_env,
@@ -96,6 +97,7 @@ class BridgeConfig:
     plugin_id: str = "agentstack-codex-app@agentstack-local"
     skip_git_repo_check: bool = False
     stale_after_seconds: float = 3600.0
+    delivery_scope: DeliveryScope | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "BridgeConfig":
@@ -166,6 +168,8 @@ class BridgeConfig:
             minimum=300,
             maximum=604800,
         )
+        install = Path(env.get("AGENTSTACK_HOME") or Path(env.get("HOME") or Path.home()) / ".agentstack")
+        scope = _load_delivery_scope(install, project_key)
         return cls(
             runtime_dir=runtime_dir,
             socket_path=Path(socket_value).expanduser() if socket_value else runtime_dir / "bridge.sock",
@@ -197,6 +201,7 @@ class BridgeConfig:
             plugin_id=execution_settings["plugin_id"],
             skip_git_repo_check=execution_settings["skip_git_repo_check"],
             stale_after_seconds=stale_after_seconds,
+            delivery_scope=scope,
         )
 
 
@@ -316,7 +321,8 @@ class BridgeDaemon:
                 else config.runtime_dir / "delivery.sqlite3"
             )
             self.wake_coordinator = WakeCoordinator(
-                DeliveryManager(delivery_path),
+                DeliveryManager(delivery_path, scope=config.delivery_scope,
+                                mail_instance=agent_mail.active_instance_id if config.delivery_scope else None),
                 self.identities,
                 self.snapshots,
                 ExecResumeAdapter(
@@ -326,7 +332,8 @@ class BridgeDaemon:
                 ),
                 signals_dir=config.signals_dir,
                 project_slug=lambda project_key: (
-                    config.project_slug or _project_slug(project_key)
+                    config.project_slug or _project_slug(config.delivery_scope.canonical_project_key
+                                                         if config.delivery_scope else project_key)
                 ),
                 policy=WakePolicy(
                     coalesce_seconds=config.wake_coalesce_seconds,
@@ -1111,6 +1118,33 @@ def _is_provisional_agent_name(agent_name: str) -> bool:
 def _project_slug(project_key: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", project_key.strip().lower()).strip("-")
     return slug or "project"
+
+
+def _load_delivery_scope(install: Path, project_key: str) -> DeliveryScope | None:
+    descriptor = install / "connections/local.json"
+    if not os.path.lexists(descriptor):
+        return None
+    parser = install / "bin/lib/instance_scope.py"
+    if not parser.is_file():
+        # A bridge updated before the core must still accept its old local
+        # descriptor. Active scope requires the installed core parser.
+        fd = os.open(descriptor, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("Unsafe local connection descriptor")
+            data = stream.read(262145)
+        if len(data) <= 262144:
+            record = json.loads(data)
+            if isinstance(record, dict) and record.get("scope_mode", "project") == "project":
+                return None
+        raise ValueError("Active Mail scope requires the installed core scope parser")
+    local = runpy.run_path(str(parser))["read_scope"](install)
+    if local is None:
+        return None
+    if project_key not in local.internal_keys:
+        raise ValueError("Bridge project is outside the active Mail instance")
+    return DeliveryScope(local.canonical_project_key, local.internal_keys, local.mail_instance_id)
 
 
 def _env_bool(value: str, name: str) -> bool:

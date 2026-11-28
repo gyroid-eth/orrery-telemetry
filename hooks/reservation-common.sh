@@ -119,7 +119,27 @@ reservation_absolute_paths() {
 # intentional no-op cases (no file or a file outside all protected roots).
 reservation_resolve_tool_context() {
     local tool_document="$1"
-    local context
+    local phase="${2:-pre}" context status install
+    RESERVATION_RECEIPT=""
+    RESERVATION_INSTANCE_ID=""
+    RESERVATION_LEASE_IDS=""
+    install="${AGENTSTACK_HOME:-$HOME/.agentstack}"
+    INSTANCE_RESERVATION_HELPER="$(dirname "$PROJECT_CONTEXT_LIB")/instance-reservation.py"
+    if [ -e "$install/connections/local.json" ] || [ -L "$install/connections/local.json" ]; then
+        context=$(printf '%s' "$tool_document" | "${AGENTSTACK_PYTHON:-python3}" \
+            "$INSTANCE_RESERVATION_HELPER" "$phase" "$install" "$RUNTIME_DIR" "$LIVE_PROJECT_KEY") && status=0 || status=$?
+        case "$status" in
+            0)
+                IFS=$'\t' read -r SESSION_ID FILE_PATH RESERVATION_IDENTITY_PROJECT_KEY RESERVATION_PROJECT_KEY \
+                    RESERVATION_INSTANCE_ID RESERVATION_RECEIPT RESERVATION_SAVED_AGENT RESERVATION_LEASE_IDS <<< "$context"
+                REL_PATH="$FILE_PATH"
+                export AGENTSTACK_SESSION_ID="$SESSION_ID" AGENTSTACK_LOOKUP_PROJECT_KEY="$RESERVATION_IDENTITY_PROJECT_KEY"
+                return 0 ;;
+            1) return 1 ;;
+            125) ;; # Project mode: use the original resolver below.
+            *) return 2 ;;
+        esac
+    fi
     context=$(printf '%s' "$tool_document" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 from pathlib import Path
@@ -193,6 +213,7 @@ except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
         REL_PATH="$FILE_PATH"
     fi
     RESERVATION_PROJECT_KEY="${PROJECT_KEY:-$MATCHED_ROOT}"
+    RESERVATION_IDENTITY_PROJECT_KEY="$RESERVATION_PROJECT_KEY"
     export AGENTSTACK_LOOKUP_PROJECT_KEY="$RESERVATION_PROJECT_KEY"
     return 0
 }
@@ -224,6 +245,8 @@ reservation_release_request() {
     local agent="$1"
     local project_key="$2"
     local paths_json="${3:-}"
+    local lease_ids="${4:-}"
+    local instance="${5:-}"
     local token=""
     if legacy_bearer_enabled; then
         token="$(get_legacy_http_bearer 2>/dev/null || true)"
@@ -236,10 +259,13 @@ reservation_release_request() {
     fi
     QUERY_PROJECT_KEY="$project_key" QUERY_AGENT="$agent" \
         QUERY_PATHS_JSON="$paths_json" QUERY_TOKEN="$token" QUERY_URL="$MCP_URL" \
+        QUERY_RELEASE_IDS="$lease_ids" QUERY_INSTANCE="$instance" \
+        QUERY_INSTANCE_HELPER="$(dirname "$PROJECT_CONTEXT_LIB")/instance-reservation.py" \
         QUERY_FAILURE_LOG="$RUNTIME_DIR/release-failures.log" "${AGENTSTACK_PYTHON:-python3}" - <<'PY'
 import datetime
 import json
 import os
+import runpy
 import socket
 import urllib.error
 import urllib.request
@@ -264,6 +290,13 @@ def fail(detail):
     raise SystemExit(1)
 
 arguments = {"project_key": project_key, "agent_name": agent}
+instance = os.environ["QUERY_INSTANCE"]
+if instance:
+    try:
+        helper = runpy.run_path(os.environ["QUERY_INSTANCE_HELPER"])
+        arguments["file_reservation_ids"] = helper["_lease_ids"](json.loads(os.environ["QUERY_RELEASE_IDS"]))
+    except (OSError, ValueError, KeyError, ImportError) as exc:
+        fail(f"invalid checked reservation: {exc}")
 if paths_json:
     try:
         paths = json.loads(paths_json)
@@ -286,8 +319,19 @@ headers = {
 if token:
     headers["Authorization"] = "Bearer " + token
 request = urllib.request.Request(url, data=payload, headers=headers)
+opener = None
+if instance:
+    class _KeepTheFirstAnswer(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None
+
+    opener = urllib.request.build_opener(_KeepTheFirstAnswer)
+    try:
+        helper["verify_mail_scope"](opener, url, headers, instance)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        fail(f"Mail scope check failed: {exc}")
 try:
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with (opener.open if opener else urllib.request.urlopen)(request, timeout=5) as response:
         body = response.read().decode()
 except urllib.error.HTTPError as exc:
     detail = exc.read().decode(errors="replace").strip()

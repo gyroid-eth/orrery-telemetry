@@ -29,6 +29,7 @@ import runpy
 import sys
 import subprocess
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Callable
 
 
@@ -499,6 +500,22 @@ class _AgentLock:
             os.close(self.descriptor)
 
 
+@lru_cache(maxsize=1)
+def _scope_matcher():
+    library = Path(__file__).resolve().parents[1] / "bin/lib/instance_scope.py"
+    return runpy.run_path(str(library))["project_matches"]
+
+
+def _same_project(saved: str, expected: str) -> bool:
+    install = Path(os.environ.get('AGENTSTACK_HOME') or Path.home() / '.agentstack')
+    if not os.path.lexists(install / 'connections/local.json'):
+        return saved == expected
+    try:
+        return _scope_matcher()(saved, expected, install)
+    except (OSError, ValueError):
+        return False
+
+
 def _validate_identity(
     state: dict[str, Any],
     *,
@@ -517,7 +534,7 @@ def _validate_identity(
         or not isinstance(actual_program, str)
         or _provider(actual_program) is None
         or (agent_id is not None and state["agent_id"] != agent_id)
-        or (project_key is not None and state["project_key"] != project_key)
+        or (project_key is not None and not _same_project(state["project_key"], project_key))
         or (
             program is not None
             and (_provider(program) is None or _provider(program) != _provider(actual_program))
@@ -618,7 +635,7 @@ def inspect_legacy_claude(
     if not isinstance(state, dict) or set(state) != {"agent_name", "project_key", "registration_token"}:
         return None
     if (type(agent_id) is not int or agent_id <= 0 or _provider(program) != "claude"
-            or state["agent_name"] != agent_name or state["project_key"] != project_key):
+            or state["agent_name"] != agent_name or not _same_project(state["project_key"], project_key)):
         raise ResumeStateError("identity_mismatch", "Legacy child identity does not match the registration")
     tombstone = runtime_dir / "child-resume-tombstones" / f"{agent_id}.json"
     if tombstone.exists() or tombstone.is_symlink():
@@ -1069,7 +1086,7 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
     if (document.get('agent_name') != name or document.get('program') != harness
             or document.get('backend_id') != state['harness_backend']
             or document.get('backend_kind', kind) != kind
-            or document.get('project_key') != state.get('project_key')
+            or not _same_project(document.get('project_key'), state.get('project_key'))
             or document.get('state_dir') != str(directory)
             or document.get('runtime_dir') != str(runtime_dir)
             or document.get('resume_session_id', session_id) != session_id):
@@ -1146,7 +1163,7 @@ def inspect_retained(
                 isinstance(tombstone, dict)
                 and tombstone.get("agent_id") == agent_id
                 and tombstone.get("agent_name") == agent_name
-                and tombstone.get("project_key") == project_key
+                and _same_project(tombstone.get("project_key"), project_key)
                 and tombstone.get("reason") in {"purged", "retention_expired"}
             ):
                 raise ResumeStateError(tombstone["reason"], "resume material removed")
@@ -2561,7 +2578,7 @@ def build_home(
         if _state.exists():
             state = _load_state(_state)
             _check_tools_change(state, _state)
-            if (state.get("agent_name") == child and state.get("project_key") == project_key
+            if (state.get("agent_name") == child and _same_project(state.get("project_key"), project_key)
                     and state.get("provider") == "codex" and state.get("retired_at")
                     and _retained_shape(state)):
                 workspace_trust = state.get("codex_workspace_trust")
