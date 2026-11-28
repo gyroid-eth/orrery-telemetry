@@ -13,6 +13,39 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize(('row', 'scrollbar'), [
+    pytest.param(None, '', id='no-scrollbar'),
+    pytest.param(1, '━━', id='menu-top-thumb'),
+    pytest.param(2, ' ▾', id='selected-row-arrow'),
+    pytest.param(3, '─', id='menu-bottom-track'),
+    pytest.param(4, '━━', id='editor-top-thumb'),
+    pytest.param(6, ' ▴', id='editor-bottom-arrow'),
+])
+def test_dsh_exit_picker_with_a_right_edge_scrollbar(row, scrollbar):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    width = 74
+    top = '  ╭' + '─' * width + '╮'
+    bottom = '  ╰' + '─' * width + '╯'
+    command = '  ⌸ ❯ /exit'
+    screen = [
+        '  Example conversation text',
+        '  ╭' + '─ commands · 1 items '.ljust(width, '─') + '╮',
+        '  │' + ' ❯ exit     Close the example session'.ljust(width) + '│',
+        bottom,
+        top,
+        command.ljust(width + 3) + '⛶',
+        bottom,
+    ]
+    if row is not None:
+        screen[row] += f'\x1b[38;5;145m{scrollbar}\x1b[39m'
+    metadata = f'/tmp/fixture.sock\t100\t%1\t200\t5\t0\t{len(command)}\t1\tnode'
+    view = submission['frame'](metadata, screen, '%1')
+    assert view.editor == 'dsh'
+    assert view.draft == view.selected_command == '/exit'
+    assert view.command_ends_at_cursor and not view.draft_continues
+    assert submission['completion_problem'](view, '/exit', operator=True) is None
+
+
 @pytest.mark.parametrize(("prompt", "footer"), [
     ("> ", "? for shortcuts    Gemini 3.8 Flash · low"),
     ("> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "auto · Gemini 3.8 Flash · low"),

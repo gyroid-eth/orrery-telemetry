@@ -95,7 +95,8 @@ CODEX_SLASH_SELECTION = re.compile(r'^[›»][ \t]+(' + SLASH_NAME.pattern + r')
 SLASH_CONTINUATION = re.compile(r'^[ \t]{8,}[^ \t/❯]')
 REVERSE_VIDEO = re.compile(r'\x1b\[(?:[0-9]+;)*7(?:;[0-9]+)*m')
 CODEX_PICKER_BACKGROUND = re.compile(r'\x1b\[48;2;(?:[0-9]{1,3};){2}[0-9]{1,3}m\Z')
-DSH_COMMAND_MENU = re.compile(r'^\s*╭─ commands · \d+ items? ─+╮(?: +[▴▾])?$')
+DSH_BORDER_SCROLLBAR = re.compile(r'(?<=[╮╯])[ \t]*[━─▴▾]+$')
+DSH_COMMAND_MENU = re.compile(r'^\s*╭─ commands · \d+ items? ─+╮$')
 DSH_COMMAND_SELECTED = re.compile(r'^\s*│\s+❯\s+([\w.:-]+)(?=\s|│|$)')
 AGY_COMMAND_SELECTED = re.compile(r'^>\s+(' + SLASH_NAME.pattern + r')(?=[ \t]|$)')
 AGY_COMMAND_HELP = '↑/↓ Navigate · enter Select · tab Complete'
@@ -341,11 +342,11 @@ def _codex_slash_menu(lines, plain, start, cursor):
 
 def _dsh_slash_menu(lines, plain, start, cursor):
     # The command box ends immediately above the editor's top border.
-    if start < 3 or not BORDER.fullmatch(plain[start - 2].strip()):
+    if start < 3 or not BORDER.fullmatch(DSH_BORDER_SCROLLBAR.sub('', plain[start - 2].strip())):
         return False, None
     selected = []
     for row in reversed(plain[max(0, start - 24):start - 2]):
-        if DSH_COMMAND_MENU.fullmatch(row.rstrip()):
+        if DSH_COMMAND_MENU.fullmatch(DSH_BORDER_SCROLLBAR.sub('', row.rstrip())):
             return True, selected[0] if len(selected) == 1 else None
         if not row.strip().startswith('│'):
             break
@@ -554,11 +555,16 @@ def _frame(fields, lines, pane):
             continue
         prefix,glyph,first=match.groups()
         left=prefix.strip()
+        dsh_prompt = glyph in ('❯', '⌘') and left in ('⌸', '│')
         top=plain[start-1].strip() if start>0 else ''
+        tail=[row.strip() for row in plain[cursor+1:] if row.strip()]
+        bottom = tail[0] if tail else ''
+        if dsh_prompt:
+            top = DSH_BORDER_SCROLLBAR.sub('', top)
+            bottom = DSH_BORDER_SCROLLBAR.sub('', bottom)
         upper=bool(BORDER.fullmatch(top) or
                    (glyph=='❯' and not left and CLAUDE_NAMED_BORDER.fullmatch(top)))
-        tail=[row.strip() for row in plain[cursor+1:] if row.strip()]
-        lower=bool(tail and BORDER.fullmatch(tail[0]))
+        lower=bool(BORDER.fullmatch(bottom))
         framed=upper and lower
         # Narrow Hermes hides the lower rule. Its status bar still sits
         # directly above the top rule, and its busy glyph stands alone.
@@ -572,7 +578,7 @@ def _frame(fields, lines, pane):
         agy = glyph == '>' and framed and any(
             AGY_MODE.match(row) or AGY_MODEL_FOOTER.fullmatch(row) or AGY_MODE_ONLY.fullmatch(row)
             for row in tail[1:20])
-        boxed=glyph in ('❯','⌘') and left in ('⌸','│') and upper and (glyph!='⌘' or framed)
+        boxed=dsh_prompt and upper and (glyph!='⌘' or framed)
         if glyph=='⌘' and not boxed:
             continue
         if (glyph=='>' and not agy) or (left and not boxed and not compact_hermes and (glyph!='❯' or not framed)):
