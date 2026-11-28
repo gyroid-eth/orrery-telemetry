@@ -2703,6 +2703,8 @@ RUNTIME_CLIENT_CONTRACT_SOURCES=(
   "$REPO_ROOT/scripts/build-codex-app-marketplace.py"
   "$REPO_ROOT/bin/lib/runtime_delivery.py"
   "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/show_files.py"
+  "$REPO_ROOT/bin/lib/protected_roots.py"
+  "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/reservation_paths.py"
   "$REPO_ROOT/bin/lib/runtime_operator.py"
   "$REPO_ROOT/bin/lib/runtime_observation.py"
   "$REPO_ROOT/bin/lib/runtime_tmux.py"
@@ -2729,6 +2731,7 @@ RUNTIME_CLIENT_CONTRACT_SOURCES=(
 )
 RUNTIME_PUBLIC_ENTRY_SOURCES=(
   "$REPO_ROOT/bin/agentstack-http-operator"
+  "$REPO_ROOT/bin/agentstack-protected-roots"
   "$REPO_ROOT/bin/agentstack-ui-client"
 )
 # The Gemini installer stages its runtime and launch hooks together before

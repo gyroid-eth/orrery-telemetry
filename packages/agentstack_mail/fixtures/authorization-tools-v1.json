@@ -11,7 +11,7 @@
       "action": "acknowledge_received_message",
       "authorization_rule": "recipient agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name", "message_id"],
+      "required_arguments": ["agent_name", "message_id"],
       "resource": "project:{project_key}/message:{message_id}/recipient:{agent_name}",
       "subject": "agent:{agent_name}"
     },
@@ -19,7 +19,7 @@
       "action": "ensure_project",
       "authorization_rule": "bound local principal; project administrator after principal subdivision",
       "current_credential_arguments": [],
-      "required_arguments": ["human_key"],
+      "required_arguments": [],
       "resource": "project:{human_key}",
       "subject": "local-single-principal"
     },
@@ -27,7 +27,7 @@
       "action": "read_agent_inbox",
       "authorization_rule": "agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}/inbox",
       "subject": "agent:{agent_name}"
     },
@@ -35,7 +35,7 @@
       "action": "read_project_summaries",
       "authorization_rule": "project member or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key"],
+      "required_arguments": [],
       "resource": "project:{project_key}/summaries",
       "subject": "local-single-principal"
     },
@@ -43,7 +43,7 @@
       "action": "read_project_topic",
       "authorization_rule": "project member or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "topic_name"],
+      "required_arguments": ["topic_name"],
       "resource": "project:{project_key}/topic:{topic_name}",
       "subject": "local-single-principal"
     },
@@ -51,7 +51,7 @@
       "action": "create_file_reservations",
       "authorization_rule": "agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name", "paths"],
+      "required_arguments": ["agent_name", "paths"],
       "resource": "project:{project_key}/agent:{agent_name}/file-reservations",
       "subject": "agent:{agent_name}"
     },
@@ -67,7 +67,7 @@
       "action": "read_agent_contacts",
       "authorization_rule": "agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}/contacts",
       "subject": "agent:{agent_name}"
     },
@@ -75,7 +75,7 @@
       "action": "request_accept_and_optionally_welcome_contact",
       "authorization_rule": "requester agent owner; target mutation requires target owner or administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key"],
+      "required_arguments": [],
       "resource": "project:{project_key}/contact:{requester|agent_name}->{target|to_agent}",
       "subject": "agent:{requester|agent_name}"
     },
@@ -83,7 +83,7 @@
       "action": "create_and_optionally_release_file_reservations",
       "authorization_rule": "agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name", "paths"],
+      "required_arguments": ["agent_name", "paths"],
       "resource": "project:{project_key}/agent:{agent_name}/file-reservations",
       "subject": "agent:{agent_name}"
     },
@@ -91,7 +91,7 @@
       "action": "bind_agent_start_session_reserve_and_read_inbox",
       "authorization_rule": "bound local principal may create or use only its agent; administrator otherwise",
       "current_credential_arguments": [],
-      "required_arguments": ["human_key", "program", "model"],
+      "required_arguments": ["program", "model"],
       "resource": "project:{human_key}/agent:{agent_name|generated}",
       "subject": "local-single-principal"
     },
@@ -99,7 +99,7 @@
       "action": "mark_received_message_read",
       "authorization_rule": "recipient agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name", "message_id"],
+      "required_arguments": ["agent_name", "message_id"],
       "resource": "project:{project_key}/message:{message_id}/recipient:{agent_name}",
       "subject": "agent:{agent_name}"
     },
@@ -107,7 +107,7 @@
       "action": "create_or_refresh_agent_identity",
       "authorization_rule": "bound local principal for new identity; agent owner or administrator for existing identity",
       "current_credential_arguments": ["registration_token"],
-      "required_arguments": ["project_key", "program", "model"],
+      "required_arguments": ["program", "model"],
       "resource": "project:{project_key}/agent:{name|generated}",
       "subject": "local-single-principal"
     },
@@ -115,7 +115,7 @@
       "action": "release_file_reservations",
       "authorization_rule": "reservation owner agent or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}/file-reservations",
       "subject": "agent:{agent_name}"
     },
@@ -123,7 +123,7 @@
       "action": "renew_file_reservations",
       "authorization_rule": "reservation owner agent or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}/file-reservations",
       "subject": "agent:{agent_name}"
     },
@@ -131,7 +131,7 @@
       "action": "reply_as_agent",
       "authorization_rule": "sender agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "message_id", "sender_name", "body_md"],
+      "required_arguments": ["message_id", "sender_name", "body_md"],
       "resource": "project:{project_key}/message:{message_id}/reply",
       "subject": "agent:{sender_name}"
     },
@@ -139,7 +139,7 @@
       "action": "request_contact",
       "authorization_rule": "requesting agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "from_agent", "to_agent"],
+      "required_arguments": ["from_agent", "to_agent"],
       "resource": "project:{project_key}/contact:{from_agent}->{to_project|project_key}:{to_agent}",
       "subject": "agent:{from_agent}"
     },
@@ -147,7 +147,7 @@
       "action": "accept_or_reject_contact_request",
       "authorization_rule": "target agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "to_agent", "from_agent", "accept"],
+      "required_arguments": ["to_agent", "from_agent", "accept"],
       "resource": "project:{project_key}/contact:{from_project|project_key}:{from_agent}->{to_agent}",
       "subject": "agent:{to_agent}"
     },
@@ -155,7 +155,7 @@
       "action": "soft_retire_agent",
       "authorization_rule": "bound loopback local principal may soft-retire any project target without its registration_token; retain the credential field for future project-administrator hardening",
       "current_credential_arguments": ["registration_token"],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}",
       "subject": "agent:{agent_name}"
     },
@@ -165,7 +165,7 @@
       "current_credential_arguments": [
         "registration_token"
       ],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}",
       "subject": "agent:{agent_name}"
     },
@@ -174,7 +174,6 @@
       "authorization_rule": "project member or project administrator",
       "current_credential_arguments": [],
       "required_arguments": [
-        "project_key",
         "query"
       ],
       "resource": "project:{project_key}/messages/search",
@@ -184,7 +183,7 @@
       "action": "send_message_as_agent",
       "authorization_rule": "sender agent owner or project administrator",
       "current_credential_arguments": ["sender_token"],
-      "required_arguments": ["project_key", "sender_name", "to", "subject", "body_md"],
+      "required_arguments": ["sender_name", "to", "subject", "body_md"],
       "resource": "project:{project_key}/outbox:{sender_name}/message:new",
       "subject": "agent:{sender_name}"
     },
@@ -192,7 +191,7 @@
       "action": "set_agent_contact_policy",
       "authorization_rule": "agent owner or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name", "policy"],
+      "required_arguments": ["agent_name", "policy"],
       "resource": "project:{project_key}/agent:{agent_name}/contact-policy",
       "subject": "agent:{agent_name}"
     },
@@ -209,7 +208,6 @@
       "authorization_rule": "project member or project administrator",
       "current_credential_arguments": [],
       "required_arguments": [
-        "project_key",
         "thread_id"
       ],
       "resource": "project:{project_key}/thread:{thread_id}",
@@ -219,7 +217,7 @@
       "action": "read_agent_profile",
       "authorization_rule": "project member or project administrator",
       "current_credential_arguments": [],
-      "required_arguments": ["project_key", "agent_name"],
+      "required_arguments": ["agent_name"],
       "resource": "project:{project_key}/agent:{agent_name}/profile",
       "subject": "local-single-principal"
     }

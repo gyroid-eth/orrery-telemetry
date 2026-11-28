@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from agentstack_mail import app, authorization, config, db
-from agentstack_mail.contract import COMPATIBILITY_TOOLS, PUBLISHED_TOOLS
+from agentstack_mail.contract import COMPATIBILITY_TOOLS, PUBLISHED_TOOLS, published_input_schema
 from fastmcp import Client
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +40,7 @@ def _live_required_arguments() -> dict[str, tuple[str, ...]]:
         (PACKAGE_ROOT / "fixtures" / "live-tools-list.json").read_text(encoding="utf-8")
     )
     return {
-        tool["name"]: tuple(tool["inputSchema"].get("required", ()))
+        tool["name"]: tuple(published_input_schema(tool["name"], tool["inputSchema"]).get("required", ()))
         for tool in fixture["tools"]
         if tool["name"] in COMPATIBILITY_TOOLS
     }

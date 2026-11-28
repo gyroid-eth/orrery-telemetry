@@ -99,6 +99,29 @@ Service helper/controller と copy/verify/rollback-assess の migration
 command は実装済みです。Installer は既定でこの provider を、固定された
 `orrery-mail` の client key で provision します。
 
+### Mail スコープの互換機能
+
+`health_check` は `capabilities.single_scope_v1` と現在の `scope_mode` を返します。
+既存環境では `scope_mode` は `project` です。対象の Mail ツールは schema 上
+`project_key`（`ensure_project` と `macro_start_session` は `human_key`）を省略できますが、
+project モードで省略または空を指定すると `MIGRATION_REQUIRED` を返します。
+従来の明示指定を引き続き使えます。この版の更新で DB は統合されません。
+
+今後の切替処理は単一の canonical project と `namespace_metadata.scope_mode=instance`
+を揃えてから公開します。旧 project の識別子一覧は `legacy_project_keys_json`、
+各識別子の旧 agent 名と永続 agent ID の組は `legacy_agent_ids_json` に記録します。
+instance モードでは、統合で外れた project を明示する宛先をこの対応で解決します。
+未知の宛先を含む送信は、連絡先の変更や配送を始める前に拒否されます。
+
+### 保護フォルダ台帳の準備
+
+`agentstack-protected-roots list`、`add <dir>`、`remove <dir>`、
+`status --json [--check-path <file>]` でローカル台帳を確認・編集できます。
+`add` は実在するディレクトリの物理パスを記録し、`/` を拒否します。
+ホーム、インストール先、`/tmp` を追加すると実効パスと広い範囲の警告が出ます。
+変更先は `$AGENTSTACK_HOME/protected-roots.json` です。今回の版では台帳を
+予約フックから参照しないため、編集の保護設定には現在の起動・設定方法が適用されます。
+
 ## Install と lifecycle
 
 通常の installer は、bundled package を immutable な candidate virtual
