@@ -212,3 +212,28 @@ def test_replaced_root_cannot_implicitly_protect_symlink_destination(tmp_path, r
     assert run(tmp_path, "add", actual)[1]["changed"] is True
     remaining = run(tmp_path, "remove", first["normalized_path"])[1]["roots"]
     assert remaining == [{"path": str(actual.resolve()), "shared_id": None}]
+
+
+def test_status_keeps_checking_after_searchable_directory_cannot_be_listed(tmp_path):
+    root = tmp_path / "Vault"
+    traverse_only = root / "Notes"
+    pages = traverse_only / "Pages"
+    item = pages / "Record.md"
+    pages.mkdir(parents=True)
+    item.write_text("fixture")
+    alternate = pages.with_name("pages") / "record.md"
+    requested = alternate if alternate.exists() and alternate.samefile(item) else item
+    assert run(tmp_path, "add", root)[0] == 0
+
+    mode = traverse_only.stat().st_mode & 0o777
+    traverse_only.chmod(0o100)
+    try:
+        if os.access(traverse_only, os.R_OK):
+            pytest.skip("effective user can list a search-only directory")
+        assert requested.samefile(item)
+        code, result = run(tmp_path, "status", "--check-path", requested)
+        assert code == 0, result
+        assert result["match"] == str(root.resolve())
+        assert result["reservation_key"] == str(root.resolve() / "Notes" / requested.parent.name / item.name)
+    finally:
+        traverse_only.chmod(mode)

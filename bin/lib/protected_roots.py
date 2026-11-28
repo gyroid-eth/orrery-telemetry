@@ -158,14 +158,18 @@ def physical_spelling(root: Path, suffix: tuple[str, ...]) -> Path:
             return root.joinpath(*suffix[index:])
         wanted = unicodedata.normalize("NFC", name).casefold()
         alias = None
-        with os.scandir(root) as entries:
-            for entry in entries:
-                if entry.name == name:
-                    alias = name
-                    break
-                if (unicodedata.normalize("NFC", entry.name).casefold() == wanted
-                        and os.path.samestat(entry.stat(follow_symlinks=False), metadata)):
-                    alias = entry.name
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.name == name:
+                        alias = name
+                        break
+                    if (unicodedata.normalize("NFC", entry.name).casefold() == wanted
+                            and os.path.samestat(entry.stat(follow_symlinks=False), metadata)):
+                        alias = entry.name
+        except PermissionError:
+            # lstat already verified this component in a search-only directory.
+            alias = name
         if alias is None:
             raise ReservationError("PATH_ANCHOR_UNKNOWN")
         root /= alias
