@@ -48,6 +48,7 @@ def test_neutral_identity_and_all_shared_sections_are_kept_byte_for_byte():
     output = render()
     assert not any(word in output.lower() for word in (b'codex', b'claude-code', b'claude code'))
     assert b'__ORRERY_' not in output and b'<!-- include:' not in output
+    assert not any(message.encode() in output for message in renderer.MESSAGES.values())
     template = (ROOT / 'bin/lib/harness_instructions.md').read_bytes()
     includes = re.findall(rb'^<!-- include: (.+) UNTIL (.+) -->$', template, re.M)
     # Keep the common startup, fail-closed, pointer and notification rules.
@@ -98,9 +99,24 @@ def test_shared_boundary_changes_fail_instead_of_silently_dropping_rules(mutatio
         render(broken)
 
 
+@pytest.mark.parametrize('provider,name', [('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md')])
+def test_managed_identity_messages_are_conditional_hook_diagnostics(provider, name):
+    template = (ROOT / provider / name).read_bytes()
+    output = renderer.render(provider, template, '/fixture/install', '/fixture/project').decode()
+    conditions = {
+        'identity-unavailable': 'If there is no ORRERY identity, registration, or session binding,',
+        'identity-binding-unresolved': 'If an existing ORRERY registration has an unresolved identity binding,',
+    }
+    for key, condition in conditions.items():
+        message = renderer.MESSAGES[key]
+        assert not any(line.lstrip().startswith(message) for line in output.splitlines())
+        assert f'{condition}\nan ORRERY hook can report this diagnostic:\n\n> `{message}`' in output
+        assert output.count(message) == 1
+
+
 @pytest.mark.parametrize('provider,name,digest', [
-    ('claude', 'CLAUDE.md', 'e651116910def167d59c3cb92581b90bc230166acadfd7daa062c032b924648b'),
-    ('codex', 'AGENTS.md', 'fc142f2243581ad3b8ff8c5cc1742bd0b1a83fa359d74a9750ad4a53e9ebc589'),
+    ('claude', 'CLAUDE.md', 'e57e4dedc26f7770a26d0d8d33b696aec6ef6edebe2bf175f1b47bf928cc601a'),
+    ('codex', 'AGENTS.md', '1dda042c27019e345dff32a67b23ea409c224d741f3496019c94107d955b2dcb'),
 ])
 def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
     # Reviewed against af1e33d0: each provider template adds exactly four lines
@@ -109,7 +125,8 @@ def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
     # inferred cwd. Then each adds the eight-line "## Showing Files" section
     # (show_files before the final message). #607 adds the shared tool-refusal
     # rule, and #611 tells agents to end their turn after a completion report
-    # or a blocking question.
+    # or a blocking question. Each identity diagnostic is quoted under the
+    # condition in which a hook can report it.
     output = renderer.render(provider, (ROOT / provider / name).read_bytes(), '/fixture/install', '/fixture/project')
     assert hashlib.sha256(output).hexdigest() == digest
 
