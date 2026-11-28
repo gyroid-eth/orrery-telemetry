@@ -77,6 +77,39 @@ COMPATIBILITY_TOOLS = (
 DIRECT_LOCAL_TOOLS = frozenset({"show_files"})
 PUBLISHED_TOOLS = COMPATIBILITY_TOOLS | DIRECT_LOCAL_TOOLS
 
+# The recorded live fixture describes the predecessor. Project mode still
+# needs the key at execution time, even though the published shape allows None.
+OPTIONAL_SCOPE_ARGUMENTS = MappingProxyType({
+    tool: "human_key" if tool in {"ensure_project", "macro_start_session"} else "project_key"
+    for tool in COMPATIBILITY_TOOLS - {"health_check"}
+})
+SCOPE_ARGUMENT_DESCRIPTION = "Required in project mode."
+
+
+def published_input_schema(tool: str, legacy_schema: dict) -> dict:
+    """Project the one intentional scope argument change from the live capture."""
+    argument = OPTIONAL_SCOPE_ARGUMENTS.get(tool)
+    if argument is None:
+        return legacy_schema
+    properties = legacy_schema["properties"]
+    required = [key for key in legacy_schema["required"] if key != argument]
+    schema = {
+        **legacy_schema,
+        "properties": {
+            **properties,
+            argument: {
+                "anyOf": [properties[argument], {"type": "null"}],
+                "default": None,
+                "description": SCOPE_ARGUMENT_DESCRIPTION,
+            },
+        },
+    }
+    if required:
+        schema["required"] = required
+    else:
+        schema.pop("required")
+    return schema
+
 LOCAL_ONLY_TOOLS = frozenset(
     {
         "bootstrap",

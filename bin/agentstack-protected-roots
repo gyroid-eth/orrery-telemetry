@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+install_dir="$(cd "$script_dir/.." && pwd -P)"
+env_file="$install_dir/env.sh"
+if [[ -e "$env_file" || -L "$env_file" ]]; then
+  unset AGENTSTACK_PYTHON
+  export AGENTSTACK_HOME="$install_dir"
+  . "$script_dir/lib/global-client-loader.sh"
+  ags_client_bootstrap "$env_file" --system || exit $?
+  if [[ "${AGENTSTACK_PYTHON:-}" != /* || ! -x "$AGENTSTACK_PYTHON" ]]; then
+    printf '%s\n' 'Installed Python is unavailable. Check the AgentStack installation.' >&2
+    exit 2
+  fi
+fi
+exec "${AGENTSTACK_PYTHON:-python3}" "$script_dir/lib/protected_roots.py" "$@"

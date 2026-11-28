@@ -14,7 +14,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from agentstack_mail.contract import COMPATIBILITY_TOOLS, ISOLATION_DEFAULTS, PUBLISHED_TOOLS
+from agentstack_mail.contract import COMPATIBILITY_TOOLS, ISOLATION_DEFAULTS, PUBLISHED_TOOLS, published_input_schema
 
 LEGACY_ENV = {
     "PORT": "8765",
@@ -181,6 +181,8 @@ def test_actual_tool_schemas_match_the_frozen_live_contract() -> None:
         for tool in fixture["tools"]
         if tool["name"] in COMPATIBILITY_TOOLS
     }
+    for name, record in expected.items():
+        record["inputSchema"] = published_input_schema(name, record["inputSchema"])
     expected_read_tool_descriptions = {
         tool["name"]: tool["description"]
         for tool in fixture["tools"]

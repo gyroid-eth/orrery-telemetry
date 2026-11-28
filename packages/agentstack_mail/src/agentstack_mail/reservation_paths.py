@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -51,6 +52,30 @@ class ReservationPath:
     @property
     def is_glob(self) -> bool:
         return self.kind == "filesystem" and any(c in self.value for c in GLOB_MARKERS)
+
+
+def same_filesystem_path(left: Path, right: Path) -> bool:
+    """Return whether two literal paths identify the same existing object."""
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
+
+
+def matches_stored_directory(path: Path, stored: Path) -> bool:
+    """Compare an alias against a physical directory recorded earlier."""
+    try:
+        for directory in (*reversed(stored.parents), stored):
+            metadata = directory.lstat()
+            if not stat.S_ISDIR(metadata.st_mode):
+                return False
+        return os.path.samestat(path.stat(), metadata)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
 
 
 def _canonical(path: Path) -> Path:
@@ -357,14 +382,8 @@ def _lexical_overlap(left: ReservationPath, right: ReservationPath) -> bool:
         return False
     if left.kind == "virtual":
         return left.value == right.value
-    if not left.is_glob and not right.is_glob:
-        try:
-            if Path(left.value).samefile(right.value):
-                return True
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
+    if not left.is_glob and not right.is_glob and same_filesystem_path(Path(left.value), Path(right.value)):
+        return True
     a, b = Path(left.value).parts, Path(right.value).parts
     if left.prefix and right.prefix:
         try:

@@ -502,6 +502,7 @@ def test_expired_absent_generation_is_pruned_only_with_proof(tmp_path, names, pr
 
 @pytest.mark.parametrize("response, expected", [
     ({"ok": True, "result": {"isError": True, "content": [{"type": "text", "text": "Error calling tool 'send_message': Recipient is not accepting messages."}]}}, "failed"),
+    ({"ok": True, "result": {"isError": True, "content": [{"type": "text", "text": "Error calling tool 'send_message': MIGRATION_REQUIRED: project_key is required in project mode. Pass the shared project key from your managed instructions."}]}}, "failed"),
     ({"ok": True, "result": {"isError": True, "content": [{"type": "text", "text": "Error calling tool 'send_message': OS error: fixture archive failure after database commit"}]}}, "delivery_unknown"),
     ({"ok": False, "error": "timeout"}, "delivery_unknown"),
     ({"ok": True, "result": None}, "delivery_unknown"),
