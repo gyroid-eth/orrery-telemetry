@@ -497,6 +497,7 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
     consumed = False
     keys = []
     reasons = []
+    owned = []
 
     def capture(command, pane):
         return next(after_key, empty if consumed and keys else pending)
@@ -509,12 +510,116 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
         return subprocess.CompletedProcess(args, 0, '', '')
 
     monkeypatch.setitem(scope, 'capture', capture)
-    assert submit(command, lambda: True, '%1', notice, on_wait=reasons.append) == 'unknown'
+    assert submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                  on_owned_draft=owned.append) == 'unknown'
     assert keys == ['C-m'] and reasons == ['enter_not_confirmed']
+    assert owned == [pending]
     keys.clear()
     consumed = True
     assert submit(command, lambda: True, '%1', notice) == 'accepted'
     assert keys == ['C-m']
+
+
+@pytest.mark.parametrize('transition', ['before-load', 'before-paste', 'after-paste'])
+def test_watcher_waits_at_each_claude_compaction_boundary(monkeypatch, tmp_path, transition):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .05, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Isolated summary.'
+    rule = '─' * 80
+    draft = ''
+    active = transition == 'before-load'
+    effects, waits, owned = [], [], []
+
+    def tmux(*args, input=None):
+        nonlocal draft, active
+        action = args[0]
+        if action == 'display-message':
+            above = ['✽ Compacting conversation… (3s)', '  ⎿  Tip: Try this',
+                     '      wrapped line', '', '     ● high · /effort'] if active else [
+                         '✽ Compacting conversation… (3s)', 'Compacted while idle, before the prompt cache expired']
+            footer = '⏸ manual mode on · esc to interrupt' if active else '⏸ manual mode on · ? for shortcuts'
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t{len(above)+1}\t0\t{len(draft)+2}\t1\tclaude'
+            screen = '\n'.join([meta, *above, rule, '❯\xa0' + draft, rule, footer, ''])
+            return subprocess.CompletedProcess(args, 0, screen, '')
+        effects.append(action)
+        if action == 'load-buffer':
+            assert input == notice
+            active = transition == 'before-paste' and effects.count('load-buffer') == 1
+        elif action == 'paste-buffer':
+            draft = notice
+            active = transition == 'after-paste'
+        elif action == 'send-keys':
+            assert args[-1] == 'C-m'
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(tmux, lambda: True, '%1', notice, on_wait=waits.append, on_owned_draft=owned.append)
+    assert waits == ['editor_compacting']
+    assert 'send-keys' not in effects
+    if transition == 'after-paste':
+        assert result == 'unknown' and len(owned) == 1
+    else:
+        assert result == 'refused' and not owned and 'paste-buffer' not in effects
+    active = False
+    if transition == 'after-paste':
+        effects.clear()
+        assert submit(tmux, lambda: True, '%1', notice) == 'accepted'
+        assert effects == ['send-keys']
+
+
+@pytest.mark.parametrize('changed', [None, 'new-capsule', 'typed-marker', 'compacting'])
+def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path, changed):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .05, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: ' + 'long text ' * 160
+    rule = '─' * 104
+    draft = ''
+    native = True
+    consume = False
+    actions = []
+
+    def tmux(*args, input=None):
+        nonlocal draft
+        action = args[0]
+        if action == 'display-message':
+            above = ['✳ Compacting conversation… (3s)', '  ⎿  Tip: Try this'] if draft and changed == 'compacting' else []
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t{len(above)+1}\t0\t{len(draft)+2}\t1\tclaude'
+            footer = 'paste again to expand' if draft and native else ''
+            screen = '\n'.join([meta, *above, rule, '❯\xa0' + draft, rule, footer, ''])
+            return subprocess.CompletedProcess(args, 0, screen, '')
+        actions.append(action)
+        if action == 'paste-buffer':
+            draft = '[Pasted text #1]'
+        elif action == 'send-keys' and consume:
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    owned = []
+    assert submit(tmux, lambda: True, '%1', notice, on_owned_draft=owned.append) == 'unknown'
+    assert len(owned) == 1 and owned[0].claude_paste == draft
+    if changed == 'compacting':
+        assert owned[0].compacting and 'send-keys' not in actions
+        changed = None
+    actions.clear()
+    if changed == 'new-capsule':
+        draft = '[Pasted text #2]'
+    native = changed != 'typed-marker'
+    consume = True
+    result = submit(tmux, lambda: True, '%1', notice)
+    if changed:
+        assert result == 'refused' and actions == []
+    else:
+        assert result == 'accepted' and actions == ['send-keys'] and not path.read_bytes()
 
 
 @pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])

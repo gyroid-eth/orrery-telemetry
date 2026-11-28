@@ -258,10 +258,10 @@ PY
 
 state_mark_result() {
     local waiting
-    waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" <<'PY'
+    waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" <<'PY'
 import fcntl, json, sys, time
 from pathlib import Path
-path, agent, msg_key, result, source, reason = sys.argv[1:]
+path, agent, msg_key, result, source, reason, pane_owner, signal_identity = sys.argv[1:]
 compound = f"{agent}:{msg_key}"
 p = Path(path)
 p.parent.mkdir(parents=True, exist_ok=True)
@@ -297,6 +297,13 @@ try:
         entry.setdefault("editor_blocked_since_epoch", now)
     if result == "success" or entry.get("terminal"):
         entry.pop("editor_handoff_epoch", None)
+    if pane_owner and signal_identity and entry.get("editor_handoff_epoch"):
+        episode = entry.get("owned_draft") or {}
+        if (episode.get("pane_owner"), episode.get("signal")) != (pane_owner, signal_identity):
+            episode = {"pane_owner": pane_owner, "signal": signal_identity, "since": now}
+        entry["owned_draft"] = episode
+    else:
+        entry.pop("owned_draft", None)
     waiting = None
     if reason:
         count = entry.get("wait_count", 0) + 1
@@ -791,7 +798,7 @@ deliver_worker() {
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
-    local paste_file submit_rc=0 diagnostic_file submit_reason=""
+    local paste_file submit_rc=0 diagnostic_file submit_reason="" pane_owner=""
     paste_file=$(mktemp "${TMPDIR:-/tmp}/agentstack-notify.XXXXXX") || paste_file=""
     if [[ -z "$paste_file" ]] || ! printf '%s' "$prompt" > "$paste_file"; then
         [[ -n "$paste_file" ]] && rm -f "$paste_file"
@@ -813,17 +820,21 @@ deliver_worker() {
         2>"${diagnostic_file:-/dev/null}" || submit_rc=$?
     rm -f "$paste_file"
     if [[ -n "$diagnostic_file" ]]; then
-        IFS= read -r submit_reason < "$diagnostic_file" || true
+        {
+            IFS= read -r submit_reason || true
+            IFS= read -r pane_owner || pane_owner=""
+        } < "$diagnostic_file"
         rm -f "$diagnostic_file"
     fi
     if (( submit_rc != 0 )); then
         local result="submit_failed"
         if (( submit_rc == 3 )); then result="submit_deferred"; fi
         case "$submit_reason" in
-            input_not_found|pane_locked|pane_changed|editor_not_empty|editor_waiting|editor_changed|paste_unavailable|load_buffer_failed|paste_failed|draft_not_confirmed|enter_failed|enter_not_confirmed|prior_delivery_unconfirmed|terminal_unavailable|submission_deadline|completion_mismatch|completion_unverified) ;;
+            input_not_found|pane_locked|pane_changed|editor_not_empty|editor_waiting|editor_changed|editor_compacting|paste_unavailable|load_buffer_failed|paste_failed|draft_not_confirmed|enter_failed|enter_not_confirmed|prior_delivery_unconfirmed|terminal_unavailable|submission_deadline|completion_mismatch|completion_unverified) ;;
             *) submit_reason="$result" ;;
         esac
-        state_mark_result "$agent_name" "$msg_key" "$result" "watcher" "$submit_reason"
+        if [[ ! "$pane_owner" =~ ^owned_draft:[1-9][0-9]*:[1-9][0-9]*$ ]]; then pane_owner=""; fi
+        state_mark_result "$agent_name" "$msg_key" "$result" "watcher" "$submit_reason" "${pane_owner#owned_draft:}" "$signal_identity"
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi

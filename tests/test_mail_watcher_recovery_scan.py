@@ -336,6 +336,49 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0
     assert "editor_blocked_since_epoch" not in row
 
 
+def test_owned_draft_state_survives_recheck_and_clears_for_user_input(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input)
+            printf '%s\n' "$REASON" >&2
+            if [[ "$REASON" != "editor_not_empty" ]]; then
+                printf '%s\n' 'owned_draft:100:200' >&2
+            fi
+            return 4
+            ;;
+    esac
+}
+printf '%s\n' '{"ProbeAgent:777":{"editor_handoff_epoch":1}}' > "$STATE_FILE"
+for REASON in enter_not_confirmed editor_compacting editor_not_empty; do
+    deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+    cp "$STATE_FILE" "$1/$REASON.json"
+done
+'''
+    subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                   capture_output=True, text=True, check=True, timeout=20)
+    first, second, last = [json.loads((tmp_path / (reason + ".json")).read_text())["ProbeAgent:777"]
+                           for reason in ("enter_not_confirmed", "editor_compacting", "editor_not_empty")]
+    assert first["owned_draft"] == second["owned_draft"]
+    assert first["owned_draft"]["pane_owner"] == "100:200"
+    assert first["owned_draft"]["signal"] == "12:34:56:78"
+    assert "owned_draft" not in last
+
+
 # --- real fswatch on Linux -------------------------------------------------------
 
 def _inotify_watches(pid: int) -> set[int]:

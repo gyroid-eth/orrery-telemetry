@@ -50,6 +50,8 @@ class _NotificationHandoff:
                            and entry.get('wait_reason') in {
                                'draft_not_confirmed', 'enter_not_confirmed', 'enter_failed', 'paste_failed',
                            })
+            if resuming and not old_failure:
+                return False
             entry['editor_handoff_epoch'] = int(time.time())
             tmp = self.state.with_suffix('.json.tmp')
             tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -75,8 +77,12 @@ def main(argv):
             with Path(argv[2]).open(encoding='utf-8') as handle:
                 text=handle.read(262145)
             if not text.strip() or len(text.encode('utf-8'))>262144:return 2
+            def pending_draft(view):
+                print(f'owned_draft:{view.server}:{view.process}', file=sys.stderr)
+
             result = consumer.submit_text(argv[1], text, on_wait=lambda reason: print(reason, file=sys.stderr),
-                                          notice=notice, **({'prepare_mcp': True} if prepare_mcp else {}))
+                                          notice=notice, **({'on_owned_draft': pending_draft} if notice else {}),
+                                          **({'prepare_mcp': True} if prepare_mcp else {}))
             return {'accepted':0,'refused':3,'unknown':4}[result]
         if argv and (argv[0] in ('attach','attach-session') or (argv[0]=='new-session' and '-A' in argv)):
             if argv[0]=='new-session' and consumer.transport.identity is None:
