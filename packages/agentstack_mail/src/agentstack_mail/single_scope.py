@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Project
-from .reservation_paths import same_filesystem_path
+from .reservation_paths import matches_stored_directory
 
 
 SINGLE_SCOPE_KEY = "/__orrery_global__"
@@ -45,11 +45,9 @@ class InstanceScope:
         if path.is_absolute():
             try:
                 resolved = path.resolve()
-                if str(resolved) in allowed:
-                    return str(resolved)
                 aliases = [candidate for candidate in sorted(allowed)
                            if Path(candidate).is_absolute() and candidate != SINGLE_SCOPE_KEY
-                           and same_filesystem_path(resolved, Path(candidate))]
+                           and matches_stored_directory(resolved, Path(candidate))]
             except (OSError, RuntimeError, ValueError):
                 aliases = []
             if aliases:

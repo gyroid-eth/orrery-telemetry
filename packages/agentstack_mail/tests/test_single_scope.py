@@ -193,6 +193,13 @@ def test_explicit_retained_key_has_legacy_origin(store, tmp_path):
                 assert (await call(client, "whois", project_key=second[field], agent_name="GreenPond"))["id"] == target["id"]
             assert (await call(client, "whois", agent_name="GreenPond"))["id"] == target["id"]
 
+            public = await call(client, "ensure_project")
+            assert public["id"] == first["id"]
+            assert public["human_key"] == "/__orrery_global__"
+            new_agent = await call(client, "register_agent", name="NewAgentFixture", program="codex", model="fixture")
+            profile = await call(client, "whois", project_key=public["human_key"], agent_name=new_agent["name"])
+            assert profile["id"] == new_agent["id"]
+
     asyncio.run(run())
 
 
@@ -264,5 +271,29 @@ def test_contact_accepts_slug_and_path_of_same_origin(store, tmp_path, tool):
             assert counts(store) == baseline
             await call(client, tool, **inputs, project_key=first["slug"], to_project=second["human_key"])
             assert counts(store)[3] == baseline[3] + 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replace_ancestor", [False, True])
+def test_legacy_project_alias_never_follows_replaced_stored_directory(store, tmp_path, replace_ancestor):
+    sandbox = tmp_path / "origin"
+    sandbox.mkdir()
+
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            _, second, target = await merge_projects(client, store, sandbox)
+            stored = Path(second["human_key"])
+            replaced = stored.parent if replace_ancestor else stored
+            elsewhere = tmp_path / "elsewhere"
+            elsewhere.mkdir()
+            actual = elsewhere / stored.name if replace_ancestor else elsewhere
+            actual.mkdir(exist_ok=True)
+            replaced.rename(replaced.with_name(replaced.name + "-moved"))
+            replaced.symlink_to(elsewhere, target_is_directory=True)
+            assert stored.samefile(actual)
+            await assert_refused(client, "whois", "PROJECT_NOT_FOUND",
+                                 project_key=str(actual), agent_name=target["name"])
+            assert (await call(client, "whois", project_key=str(stored), agent_name=target["name"]))["id"] == target["id"]
 
     asyncio.run(run())

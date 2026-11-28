@@ -19,7 +19,7 @@ import unicodedata
 if not Path(__file__).with_name("reservation_paths.py").is_file():
     source = Path(__file__).resolve().parents[2] / "packages/agentstack_mail/src/agentstack_mail"
     sys.path.insert(0, str(source))
-from reservation_paths import ReservationError, normalize_path, same_filesystem_path
+from reservation_paths import ReservationError, matches_stored_directory, normalize_path, same_filesystem_path
 
 
 class LedgerError(ValueError):
@@ -145,8 +145,31 @@ def save_ledger(path: Path, data: dict) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def ledger_path_matches(left: Path, right: Path) -> bool:
-    return left == right or same_filesystem_path(left, right)
+def ledger_path_matches(path: Path, stored: Path) -> bool:
+    return path == stored or matches_stored_directory(path, stored)
+
+
+def physical_spelling(root: Path, suffix: tuple[str, ...]) -> Path:
+    """Use directory-entry spelling for existing components and keep a missing suffix."""
+    for index, name in enumerate(suffix):
+        try:
+            metadata = (root / name).lstat()
+        except FileNotFoundError:
+            return root.joinpath(*suffix[index:])
+        wanted = unicodedata.normalize("NFC", name).casefold()
+        alias = None
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name == name:
+                    alias = name
+                    break
+                if (unicodedata.normalize("NFC", entry.name).casefold() == wanted
+                        and os.path.samestat(entry.stat(follow_symlinks=False), metadata)):
+                    alias = entry.name
+        if alias is None:
+            raise ReservationError("PATH_ANCHOR_UNKNOWN")
+        root /= alias
+    return root
 
 
 def protected_path_match(path: Path, roots: list[dict]) -> tuple[str | None, str | None]:
@@ -156,7 +179,8 @@ def protected_path_match(path: Path, roots: list[dict]) -> tuple[str | None, str
         for entry in roots:
             root = Path(entry["path"])
             if ledger_path_matches(ancestor, root):
-                return str(root), str(root / path.relative_to(ancestor))
+                suffix = path.relative_to(ancestor).parts
+                return str(root), str(physical_spelling(root, suffix))
     return None, None
 
 
@@ -169,13 +193,19 @@ def execute(args, home: Path) -> dict:
             data["match"], data["reservation_key"] = protected_path_match(Path(key), data["roots"])
         return data
 
-    key = normalize_folder(args.path, must_exist=args.action == "add")
-    broad = args.action == "add" and any(ledger_path_matches(Path(key), root)
-                                        for root in (Path.home(), home, Path("/tmp")))
+    adding = args.action == "add"
+    key = normalize_folder(args.path, must_exist=True) if adding else args.path
+    broad = adding and any(same_filesystem_path(Path(key), root) for root in (Path.home(), home, Path("/tmp")))
     with writer_lock(path):
         data = read_ledger(path)
         roots = data["roots"]
-        unmatched = [entry for entry in roots if not ledger_path_matches(Path(key), Path(entry["path"]))]
+        if not adding and any(entry["path"] == key for entry in roots):
+            # Keep an exact-name removal available for a stale or replaced root.
+            unmatched = [entry for entry in roots if entry["path"] != key]
+        else:
+            if not adding:
+                key = normalize_folder(key, must_exist=False)
+            unmatched = [entry for entry in roots if not ledger_path_matches(Path(key), Path(entry["path"]))]
         exists = len(unmatched) != len(roots)
         changed = exists if args.action == "remove" else not exists
         if changed:

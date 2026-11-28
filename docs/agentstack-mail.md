@@ -110,7 +110,9 @@ project モードで省略または空を指定すると `MIGRATION_REQUIRED` �
 今後の切替処理は単一の canonical project と `namespace_metadata.scope_mode=instance`
 を揃えてから公開します。旧 project の識別子一覧は `legacy_project_keys_json`、
 各識別子の旧 agent 名と永続 agent ID の組は `legacy_agent_ids_json` に記録します。
-instance モードでは、統合で外れた project を明示する宛先をこの対応で解決します。
+instance モードの `ensure_project` は、インスタンス全体を指す公開キー
+`/__orrery_global__` を `human_key` として返します。旧 project のキーを明示した
+宛先は移行時の由来表で解決し、DB やアーカイブの内部キーは保持します。
 未知の宛先を含む送信は、連絡先の変更や配送を始める前に拒否されます。
 
 ### 保護フォルダ台帳の準備

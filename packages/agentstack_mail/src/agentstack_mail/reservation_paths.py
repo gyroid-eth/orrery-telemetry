@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -57,6 +58,20 @@ def same_filesystem_path(left: Path, right: Path) -> bool:
     """Return whether two literal paths identify the same existing object."""
     try:
         return left.samefile(right)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ReservationError("PATH_ANCHOR_UNKNOWN") from exc
+
+
+def matches_stored_directory(path: Path, stored: Path) -> bool:
+    """Compare an alias against a physical directory recorded earlier."""
+    try:
+        for directory in (*reversed(stored.parents), stored):
+            metadata = directory.lstat()
+            if not stat.S_ISDIR(metadata.st_mode):
+                return False
+        return os.path.samestat(path.stat(), metadata)
     except FileNotFoundError:
         return False
     except OSError as exc:

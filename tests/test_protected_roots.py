@@ -176,3 +176,39 @@ def test_installed_launcher_uses_its_env_and_python(tmp_path):
     assert marker.is_file()
     assert (stack / "protected-roots.json").is_file()
     assert not (home / ".agentstack/protected-roots.json").exists()
+
+
+@pytest.mark.parametrize("alternate", [str.swapcase, lambda name: unicodedata.normalize("NFD", name)])
+def test_status_uses_filesystem_spelling_below_root(tmp_path, alternate):
+    root = tmp_path / "TestFolder"
+    folder = root / "Notes-が"
+    target = folder / "Record-が.md"
+    folder.mkdir(parents=True)
+    target.write_text("fixture")
+    alias = tmp_path / alternate(root.name) / alternate(folder.name) / alternate(target.name)
+    if not alias.exists() or not alias.samefile(target):
+        pytest.skip("fixture filesystem distinguishes these spellings")
+    assert run(tmp_path, "add", root)[0] == 0
+    actual = run(tmp_path, "status", "--check-path", target)[1]
+    other = run(tmp_path, "status", "--check-path", alias)[1]
+    assert actual["reservation_key"] == str(target.resolve())
+    assert other["reservation_key"] == actual["reservation_key"]
+
+
+@pytest.mark.parametrize("replace_ancestor", [False, True])
+def test_replaced_root_cannot_implicitly_protect_symlink_destination(tmp_path, replace_ancestor):
+    original = tmp_path / "origin" / "stored"
+    original.mkdir(parents=True)
+    first = run(tmp_path, "add", original)[1]
+    replaced = original.parent if replace_ancestor else original
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    actual = elsewhere / original.name if replace_ancestor else elsewhere
+    actual.mkdir(exist_ok=True)
+    replaced.rename(replaced.with_name(replaced.name + "-moved"))
+    replaced.symlink_to(elsewhere, target_is_directory=True)
+    assert original.samefile(actual)
+    assert run(tmp_path, "status", "--check-path", actual / "missing.md")[1]["match"] is None
+    assert run(tmp_path, "add", actual)[1]["changed"] is True
+    remaining = run(tmp_path, "remove", first["normalized_path"])[1]["roots"]
+    assert remaining == [{"path": str(actual.resolve()), "shared_id": None}]

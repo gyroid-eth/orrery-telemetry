@@ -1952,10 +1952,13 @@ def _render_commit_panel(
         return None
 
 def _project_to_dict(project: Project) -> dict[str, Any]:
+    # An explicit historical human key can still select a legacy origin.
+    # The public instance key names the whole instance without that restriction.
+    human_key = SINGLE_SCOPE_KEY if getattr(project, "_instance_scope", None) is not None else project.human_key
     d: dict[str, Any] = {
         "id": project.id,
         "slug": project.slug,
-        "human_key": project.human_key,
+        "human_key": human_key,
         "created_at": _iso(project.created_at),
     }
     if getattr(project, "archived_at", None) is not None:
