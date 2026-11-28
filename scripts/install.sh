@@ -2332,6 +2332,7 @@ validate_repo_assets() {
   for source in "$RUNTIME_SCHEMA_SOURCE" "$RUNTIME_FIXTURE_SOURCE" "${RUNTIME_CLIENT_CONTRACT_SOURCES[@]}" "${RUNTIME_PUBLIC_ENTRY_SOURCES[@]}"; do
     [[ -f "$source" ]] || die "missing runtime client contract: ${source#"$REPO_ROOT"/}; use a complete source checkout or archive"
   done
+  [[ -f "$REPO_ROOT/bin/agentstack-protected-roots" ]] || die "missing bin/agentstack-protected-roots"
   [[ -f "$REPO_ROOT/dashboard/server.py" ]] || die "missing dashboard/server.py"
   [[ -f "$REPO_ROOT/dashboard/index.html" ]] || die "missing dashboard/index.html"
   [[ -d "$REPO_ROOT/dashboard/assets" ]] || die "missing dashboard/assets"
@@ -2731,7 +2732,6 @@ RUNTIME_CLIENT_CONTRACT_SOURCES=(
 )
 RUNTIME_PUBLIC_ENTRY_SOURCES=(
   "$REPO_ROOT/bin/agentstack-http-operator"
-  "$REPO_ROOT/bin/agentstack-protected-roots"
   "$REPO_ROOT/bin/agentstack-ui-client"
 )
 # The Gemini installer stages its runtime and launch hooks together before
@@ -2924,6 +2924,7 @@ install_payload() {
       chmod +x "$BIN_DIR/$(basename "$runtime_source")"
     done
     cp "$REPO_ROOT/bin/agentstack-runtime-client" "$BIN_DIR/agentstack-runtime-client"
+    cp "$REPO_ROOT/bin/agentstack-protected-roots" "$BIN_DIR/agentstack-protected-roots"
     cp "$REPO_ROOT/bin/lib/agentstack-scientists.sh" "$BIN_DIR/lib/agentstack-scientists.sh"
     rm -f "$BIN_DIR/lib/agentstack-managed-block.sh"
     cp "$REPO_ROOT/bin/agent-start" "$BIN_DIR/agent-start"
@@ -2956,7 +2957,7 @@ install_payload() {
       "$BIN_DIR/agentstack-persistent" "$BIN_DIR/agentstack-persistent-deliver" \
       "$BIN_DIR/agentstack-preregister-child" "$BIN_DIR/agentstack-await-reply" "$BIN_DIR/agentstack-mobile" \
       "$BIN_DIR/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-resume" "$BIN_DIR/agentstack-purge-child-resume" "$BIN_DIR/agentstack-codex-setup" "$BIN_DIR/agentstack-claude-setup" \
-      "$BIN_DIR/agentstack-mailctl"
+      "$BIN_DIR/agentstack-mailctl" "$BIN_DIR/agentstack-protected-roots"
   fi
 }
 

@@ -83,10 +83,7 @@ OPTIONAL_SCOPE_ARGUMENTS = MappingProxyType({
     tool: "human_key" if tool in {"ensure_project", "macro_start_session"} else "project_key"
     for tool in COMPATIBILITY_TOOLS - {"health_check"}
 })
-SCOPE_ARGUMENT_DESCRIPTION = (
-    "Required in project mode. Pass the shared project key from your managed instructions. "
-    "May be omitted in instance mode."
-)
+SCOPE_ARGUMENT_DESCRIPTION = "Required in project mode. See managed instructions."
 
 
 def published_input_schema(tool: str, legacy_schema: dict) -> dict:
