@@ -50,6 +50,15 @@ def test_step_image_reference_is_scoped_to_the_mobile_reader_and_agent(monkeypat
         client._resolve_ref('OtherAgent', image['ref'], 'preview')
 
 
+def test_codex_unavailable_image_has_a_status_and_no_preview_reference():
+    event=raw('seen',step=dict(id='a'*32,phase='complete',tool='view_image',status='observed',
+                               detail='diagram.png',image_unavailable=True))
+    projected,*_=history.project_page(dict(ok=True,provider='codex',events=[event]),
+                                     issue=lambda _: pytest.fail('unavailable image acquired an ID'))
+    step=projected[0]['step']
+    assert step['image_unavailable'] is True and 'image' not in step
+
+
 def collect(events, provider):
     node = shutil.which('node')
     if not node:
