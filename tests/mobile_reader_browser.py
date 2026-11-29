@@ -204,7 +204,7 @@ def serve_reader(session=None):
                 state['gate'].wait(5)
                 if action == 'exit':
                     return self.send(dict(response, ok=False, error='The session no longer exists'))
-                if action == 'resume':
+                if state.get('resume') and not agent['running']:
                     agent.update(running=True, state='run', act_state='work')
                     state['targets']=[choice]
                     return self.send(dict(response, result='resumed', warning=''))

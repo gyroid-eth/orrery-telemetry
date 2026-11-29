@@ -1139,12 +1139,12 @@ def _action_launch_revision(fields, births):
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
 
 
-def _expected_action_launch(session, expected, program, *, allow_stopped=False):
+def _expected_action_launch(session, expected, program, *, allow_stopped=False, sessions=None):
     if not isinstance(expected, str) or not (
         re.fullmatch(r"[0-9a-f]{64}", expected) or allow_stopped and expected == "stopped"
     ):
         return False
-    current = tmux_state().get(session)
+    current = (tmux_state() if sessions is None else sessions).get(session)
     if expected == "stopped":
         return current is None
     if current is None:
@@ -3969,6 +3969,8 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
                            if row.startswith(title + "\t")), None)
             if old_id is None or not re.fullmatch(r"\$\d+", old_id):
                 raise RuntimeError("Existing Claude shell could not be identified")
+            if expected_husk is not None and old_id != expected_husk.split("|", 1)[0]:
+                raise RuntimeError("The original terminal changed before resume")
         staged = list(tmux_args)
         staged[staged.index("-s") + 1] = staging
         staged = ["-d" if arg == "-A" else arg for arg in staged]
@@ -4566,7 +4568,8 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str) -> 
 
 def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: bool = False,
               conversation_tools: dict | None = None, expected_history_session_id: str | None = None,
-              permission_husk: str | None = None) -> dict:
+              permission_husk: str | None = None, confirmed_resume: dict | None = None,
+              confirmed_husk: str | None = None) -> dict:
     """retire 済み / 過去セッションを tmux 再開する。
 
     Claude は `claude --resume <sid>`、Codex は `codex resume <sid>`。
@@ -4579,6 +4582,11 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
       する別 agent(=子)の transcript」を誤マッチする(親 agent が子 agent の
       会話で復元される事故の実績あり)。program で先に分岐して回避する。"""
     program = _agent_program(session)
+    confirmed_history = None
+    if confirmed_resume is not None:
+        if program != confirmed_resume["program"]:
+            return _resume_target_changed()
+        confirmed_history = confirmed_resume["history_session_id"]
     if permission_husk is not None:
         replace_husk = True
     if (expected_history_session_id is not None
@@ -4588,13 +4596,19 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         return {"ok": False, "error": "Claude resume prerequisites changed"}
     if program in harness_runtime.HARNESSES:
         return _do_resume_native(session, program, open_terminal=open_terminal, replace_husk=replace_husk,
-                                 expected_history_session_id=expected_history_session_id)
+                                 expected_history_session_id=expected_history_session_id,
+                                 **({"confirmed_history": confirmed_history, "confirmed_husk": confirmed_husk}
+                                    if confirmed_resume is not None else {}))
     if program.startswith("antigravity"):
         return _do_resume_gemini(session, open_terminal=open_terminal, replace_husk=replace_husk,
-                                 expected_history_session_id=expected_history_session_id, permission_husk=permission_husk)
+                                 expected_history_session_id=expected_history_session_id, permission_husk=permission_husk,
+                                 **({"confirmed_history": confirmed_history} if confirmed_resume is not None else {}))
     if program == "codex-app" and session in _codex_app_runtimes():
         return _open_codex_app(session)
     if program.startswith("codex"):
+        if confirmed_resume is not None:
+            return _do_resume_codex(session, open_terminal=open_terminal, confirmed_history=confirmed_history,
+                                    confirmed_husk=confirmed_husk)
         if expected_history_session_id is not None:
             return _do_resume_codex(session, open_terminal=open_terminal,
                                     expected_history_session_id=expected_history_session_id,
@@ -4605,11 +4619,11 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             "ok": False,
             "error": "Agent provider is unconfirmed; transcript resume is unavailable",
         }
-    if expected_history_session_id is not None:
+    if expected_history_session_id is not None or confirmed_history is not None:
         binding = _claude_history_binding(session)
         if (binding.get("history_binding") != "bound"
-                or binding.get("history_session_id") != expected_history_session_id):
-            return {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
+                or binding.get("history_session_id") != (expected_history_session_id or confirmed_history)):
+            return _resume_target_changed() if confirmed_history else {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
         path = binding["transcript_path"]
     else:
         path = _transcript_path(session)
@@ -4617,7 +4631,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         return {"ok": False,
                 "error": f"'{session}' の会話ログが見つからず再開できません"}
     sid = os.path.basename(path)[:-6]  # 末尾 .jsonl を除去
-    if expected_history_session_id is not None and sid != expected_history_session_id:
+    if (expected_history_session_id or confirmed_history) and sid != (expected_history_session_id or confirmed_history):
         return {"ok": False, "error": "The child's conversation changed before resume"}
     if not re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
         return {"ok": False, "error": f"sessionId 不正: {sid}"}
@@ -4634,7 +4648,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 raise _ResumeCapabilityError("identity_mismatch", "The child's saved permissions are no longer available")
             return _launch_claude_conversation(session, sid, path, cwd, conversation_reason,
                                                open_terminal=open_terminal, replace_husk=replace_husk,
-                                               tools=conversation_tools)
+                                               tools=conversation_tools,
+                                               **({"expected_husk": confirmed_husk} if confirmed_husk else {}))
         if conversation_tools is not None:
             raise _ResumeCapabilityError("identity_mismatch", "Claude resume prerequisites changed")
     except _ResumeCapabilityError as exc:
@@ -4815,7 +4830,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         title=session,
         open_terminal=open_terminal,
         replace_husk=replace_husk,
-        **({"expected_husk": permission_husk} if permission_husk else {}),
+        **({"expected_husk": permission_husk or confirmed_husk} if permission_husk or confirmed_husk else {}),
     )
     if launch.get("ok"):
         if legacy_generation is not None:
@@ -5434,7 +5449,7 @@ def _conversation_mail_fields(reason: str) -> dict:
 
 def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, reason: str, *,
                                 open_terminal: bool | None, replace_husk: bool,
-                                tools: dict | None) -> dict:
+                                tools: dict | None, expected_husk: str | None = None) -> dict:
     module = _child_resume_module()
     selection = _child_tools_module()
     # Use the restrictive Claude plan for approvals and Chrome's opt-in flag.
@@ -5520,7 +5535,8 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 ["tmux", "new-session", "-A", "-s", session, "-c", cwd,
                  *[arg for key, value in environment.items() for arg in ("-e", f"{key}={value}")],
                  _login_shell(), "-lic", inner], title=session, open_terminal=open_terminal, replace_husk=replace_husk,
-                conversation=(registration, sid, path))
+                conversation=(registration, sid, path),
+                **({"expected_husk": expected_husk} if expected_husk else {}))
             if not launch.get("ok") and screen is not None:
                 try:
                     screen_store.revoke(screen_target)
@@ -5950,12 +5966,14 @@ def _await_native_permission_resume(session, program, sid, identity, generation,
 
 
 def _do_resume_native(session, program, *, open_terminal=None, replace_husk=False,
-                      expected_history_session_id=None):
+                      expected_history_session_id=None, confirmed_history=None, confirmed_husk=None):
     started = mail_changed = was_retired = False
     registration = None
     try:
         module = _child_resume_module()
         registration, state, document = _native_resume_material(session, program)
+        if confirmed_history is not None and document['resume_session_id'] != confirmed_history:
+            return _resume_target_changed()
         if expected_history_session_id is not None and document['resume_session_id'] != expected_history_session_id:
             raise _ResumeCapabilityError('identity_mismatch', _PERMISSION_HISTORY_UNVERIFIED)
         module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
@@ -5983,6 +6001,8 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
         command = shlex.join(['/bin/bash', SPAWN_SCRIPT, '--resume-native', session])
         verify_permission = expected_history_session_id is not None
         launch_options = {'include_identity': True} if verify_permission else {}
+        if confirmed_husk is not None:
+            launch_options['expected_husk'] = confirmed_husk
         launched = _launch_claude_resume_tmux(
             ['tmux', 'new-session', '-A', '-s', session, '-c', document['cwd'],
              *[arg for key, value in environment.items() for arg in ('-e', key + '=' + value)],
@@ -6089,12 +6109,14 @@ def _await_gemini_permission_resume(session, registration, sid, identity, genera
 
 
 def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expected_history_session_id=None,
-                      permission_husk=None):
+                      permission_husk=None, confirmed_history=None):
     module = _child_resume_module()
     runtime = Path(RUNTIME_DIR)
     started = mail_changed = was_retired = False
     try:
         registration, state, helper, cwd, sid = _gemini_resume_material(session)
+        if confirmed_history is not None and sid != confirmed_history:
+            return _resume_target_changed()
         if expected_history_session_id is not None and sid != expected_history_session_id:
             raise _ResumeCapabilityError("identity_mismatch", _PERMISSION_HISTORY_UNVERIFIED)
         owner_id = registration["agent_id"]
@@ -6529,7 +6551,8 @@ def _unconfirmed_codex_permission_resume(session, registration, tmux_identity):
 
 def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                      expected_history_session_id: str | None = None,
-                     permission_husk: str | None = None) -> dict:
+                     permission_husk: str | None = None, confirmed_history: str | None = None,
+                     confirmed_husk: str | None = None) -> dict:
     """Codex agent を `codex resume <sid>` で tmux 再開する。
 
     rollout は ~/.codex/sessions/.../rollout-*.jsonl。session_meta.payload の
@@ -6544,6 +6567,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return {"ok": False,
                 "error": f"'{session}' の Codex rollout 対応付けを確認できず再開できません"}
     sid, cwd = _codex_meta(path)
+    if confirmed_history is not None and sid != confirmed_history:
+        return _resume_target_changed()
     if expected_history_session_id is not None and sid != expected_history_session_id:
         return {"ok": False, "error": "The child's conversation changed before resume"}
     if not sid or not re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
@@ -6695,9 +6720,9 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                    if permission_resume and not permission_husk else ["-A"])
     argv = ["tmux", "new-session", *start_flags, "-s", session, "-c", cwd,
             *tmux_environment, _login_shell(), "-lic", inner]
-    if permission_husk:
+    if permission_husk or confirmed_husk:
         launch = _launch_claude_resume_tmux(argv, title=session, open_terminal=False, replace_husk=True,
-                                            include_identity=True, expected_husk=permission_husk)
+                                            include_identity=permission_resume, expected_husk=permission_husk or confirmed_husk)
     else:
         launch = _launch_resume_tmux(argv, title=session, open_terminal=False if permission_resume else open_terminal)
     if launch.get("ok"):
@@ -9010,13 +9035,60 @@ def _permission_resume_material(session, sid, *, live=None):
 
 
 
+def _valid_resume_expected(proof):
+    if not isinstance(proof, dict) or set(proof) != {
+        "program", "category", "history_session_id", "session_action_revision",
+    }:
+        return False
+    program, history = proof["program"], proof["history_session_id"]
+    if not isinstance(program, str) or not isinstance(history, str) or not 0 < len(history) <= 256 or not history.strip():
+        return False
+    revision = proof["session_action_revision"]
+    if proof["category"] == "finished":
+        return isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{64}", revision) is not None
+    return proof["category"] in ("gone", "retired") and revision is None
+
+
+def _resume_target_changed():
+    return {"ok": False, "error": "The stopped conversation or terminal changed. Review Resume again"}
+
+
+def _confirmed_resume_options(session, proof):
+    """Re-read the binding without roster caches, and keep the exact tmux husk if present."""
+    sessions = tmux_state()
+    row = lookup_agent(session, sessions=sessions)
+    if (not row or row.get("running") is not False
+            or any(row.get(key) != proof[key] for key in ("program", "category"))):
+        return None
+    binding = _history_binding_fields(row, now=time.time(), session_state=sessions.get(session))
+    if binding.get("history_binding") != "bound" or binding.get("history_session_id") != proof["history_session_id"]:
+        return None
+    revision = proof["session_action_revision"]
+    sessions = tmux_state()
+    if not _expected_action_launch(session, revision or "stopped", proof["program"], allow_stopped=True, sessions=sessions):
+        return None
+    if revision is None:
+        return {"confirmed_resume": proof}
+    husk = sessions.get(session)
+    if husk is None:
+        return None
+    exact_husk = f"{husk['session_id']}|{husk['created']}|{husk['server_pid']}"
+    return {"confirmed_resume": proof, "confirmed_husk": exact_husk}
+
+
 def do_jump(session: str, *, open_terminal: bool | None = None,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
-            expected_start=_TOOLS_UNSET) -> dict:
+            expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:
     """A tools request selects tools for a stopped agent's next launch."""
     if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.\-]+", session):
         return {"ok": False, "error": "invalid session name"}
     requested = base is not _TOOLS_UNSET or tools is not _TOOLS_UNSET
+    resume_options = {}
+    if resume_expected is not _TOOLS_UNSET:
+        if (FRESH_MODE or GLOBAL_MODE or requested or permission is not _TOOLS_UNSET or open_terminal is not False
+                or not _valid_resume_expected(resume_expected)):
+            return {"ok": False, "error": "Invalid stopped conversation proof"}
+        resume_options["resume_expected"] = resume_expected
     if expected_start is not _TOOLS_UNSET and permission is _TOOLS_UNSET:
         return {"ok": False, "error": "A launch proof requires a permission request"}
     if check_only is not _TOOLS_UNSET and (type(check_only) is not bool or permission is _TOOLS_UNSET):
@@ -9041,7 +9113,7 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
         return result
 
     if not requested and not os.path.lexists(os.path.join(RUNTIME_DIR, "child-agents", f"{session}.json")):
-        return _do_jump(session, open_terminal=open_terminal)
+        return _do_jump(session, open_terminal=open_terminal, **resume_options)
     try:
         module = _child_resume_module()
         with module.tools_change_lock(pathlib.Path(RUNTIME_DIR), session):
@@ -9050,7 +9122,7 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
                                                permission=None if permission is _TOOLS_UNSET else permission,
                                                open_terminal=open_terminal, check_only=check_only is True, audit=audit,
                                                **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {})))
-            return _do_jump(session, open_terminal=open_terminal)
+            return _do_jump(session, open_terminal=open_terminal, **resume_options)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -9318,13 +9390,15 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
 
 
 def _do_jump(session: str, *, open_terminal: bool | None = None,
-             conversation_tools: dict | None = None) -> dict:
+             conversation_tools: dict | None = None, resume_expected: dict | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_.\-]+", session or ""):
         return {"ok": False, "error": "invalid session name"}
     # Codex App lives outside tmux and its provider owns the safe activation
     # action.  Check it before the terminal-adapter gate. Keep the program
     # read-back for the finished-session policy below as well.
     program = _agent_program(session)
+    if resume_expected is not None and (program != resume_expected["program"] or program == "codex-app"):
+        return _resume_target_changed()
     if conversation_tools is not None and program not in {"claude", "claude-code"}:
         return {"ok": False, "error": "Claude resume prerequisites changed"}
     if program == "codex-app" and session in _codex_app_runtimes():
@@ -9338,13 +9412,18 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     resume_options = dict(preference)
     if conversation_tools is not None:
         resume_options["conversation_tools"] = conversation_tools
-    has_session = _has_session(session)
+    has_session = _has_session(session) if resume_expected is None else resume_expected["category"] == "finished"
     if not has_session:
         # tmux セッションが無い = retire済み/過去セッション(gone)。
         # UI の表示時点を信用せず、同じ capability を API 境界で再検査する。
         capability = _resume_capability(session, program, category="gone", **preference)
         if capability != "ready":
             return _resume_unavailable(capability)
+        if resume_expected is not None:
+            verified = _confirmed_resume_options(session, resume_expected)
+            if verified is None:
+                return _resume_target_changed()
+            resume_options.update(verified)
         return do_resume(session, **resume_options)
 
     # tmux セッションは在るが、claude が死んで「素の zsh 残骸(husk)」だけが
@@ -9355,12 +9434,13 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     # (2026-06-04「dashboard から resume が起こらない」報告の真因)
     # 信頼源は build_agents() の category（do_kill と同じ流儀。do_jump 内に
     # 独自 running 判定を書かない＝2026-05-20 自己kill 事故の教訓）。
-    cat = None
-    try:
-        found = lookup_agent(session)  # by name: however old the agent is
-        cat = found["category"] if found else None
-    except Exception:  # noqa: BLE001
-        cat = None
+    cat = "finished" if resume_expected is not None else None
+    if resume_expected is None:
+        try:
+            found = lookup_agent(session)  # by name: however old the agent is
+            cat = found["category"] if found else None
+        except Exception:  # noqa: BLE001
+            cat = None
     # Claude/Codex finished sessions are husks whose provider-native resume
     # path can restore the conversation. Antigravity currently has no ORRERY
     # resume implementation; killing its surviving human shell here would turn
@@ -9374,11 +9454,18 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         capability = _resume_capability(session, program, category="finished", **preference)
         if capability != "ready":
             return _resume_unavailable(capability)
+        if resume_expected is not None:
+            verified = _confirmed_resume_options(session, resume_expected)
+            if verified is None:
+                return _resume_target_changed()
+            return do_resume(session, replace_husk=True, **resume_options, **verified)
         if program.startswith("claude") or program in harness_runtime.HARNESSES:
             return do_resume(session, replace_husk=True, **resume_options)
         _tmux_run(['kill-session', '-t', f'={session}'], capture_output=True)
         return do_resume(session, **preference)
 
+    if resume_expected is not None:
+        return _resume_target_changed()
     if conversation_tools is not None:
         return {"ok": False, "error": "Exit the agent and confirm it has stopped before selecting tools"}
     if open_terminal is False:
@@ -12563,7 +12650,7 @@ class Handler(BaseHTTPRequestHandler):
             # Managed this way from 2 on; every earlier release reported 1.
             try:
                 payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
-                           "session_action_revision": True, **_roster_scope()}
+                           "session_action_revision": True, "resume_target_proof": True, **_roster_scope()}
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -12892,7 +12979,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (json.JSONDecodeError,UnicodeDecodeError) as exc:
                     raise BackendError('QUERY_INVALID',400) from exc
                 if isinstance(payload, dict) and (
-                        path == "/api/jump" and ("permission" in payload or "check_only" in payload)
+                        path == "/api/jump" and any(key in payload for key in ("permission", "check_only", "resume_expected"))
                         or path == "/api/exit" and "history_session_id" in payload):
                     raise BackendError('QUERY_INVALID',400)
                 def cwd(value):
@@ -12987,7 +13074,9 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json; charset=utf-8")
             return
         if FRESH_MODE:
-            if (path == "/api/jump" and ("permission" in body or "check_only" in body)
+            if path == "/api/jump" and "resume_expected" in body:
+                result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
+            elif (path == "/api/jump" and ("permission" in body or "check_only" in body)
                     or path == "/api/exit" and "history_session_id" in body):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
             elif path in {'/api/jump','/api/exit','/api/kill'}:
@@ -13000,14 +13089,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         session = body.get("session", "")
         if path == "/api/jump":
-            if ("permission" in body or "check_only" in body) and body.get("runtime_mode") not in (None, "legacy"):
+            if "resume_expected" in body and body.get("runtime_mode") not in (None, "legacy"):
+                result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
+            elif ("permission" in body or "check_only" in body) and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
             elif body.get('runtime_mode') == 'global':
                 result = global_child_resume(body)
             elif "open" in body and type(body["open"]) is not bool:
                 result = {"ok": False, "error": "open must be a boolean"}
             else:
-                options = {key: body[key] for key in ("base", "tools", "permission", "check_only", "expected_start") if key in body}
+                options = {key: body[key] for key in
+                           ("base", "tools", "permission", "check_only", "expected_start", "resume_expected") if key in body}
                 if "open" in body:
                     options["open_terminal"] = body["open"]
                 result = do_jump(session, **options)

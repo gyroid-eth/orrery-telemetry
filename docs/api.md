@@ -40,7 +40,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | なし | `{name, version, api, session_action_revision}` |
+| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist`（要求形。実登録名は register 応答の read-back が正） |
@@ -61,7 +61,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/mail-watcher-health` | なし | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG または fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` の basename | static asset |
-| POST | `/api/jump` | `{session, open?, base?, tools?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, emoji?, group?, task?}` | saved annotation |
@@ -1084,6 +1084,8 @@ History と Terminal が有効な場合、詳細のある操作に `detail_ref` 
 
 Codex の Read 詳細は native MCP の Read 完了記録が対象です。通常の `function_call` は今回の対象外です。
 
-API 64 では、Resume 対応の Cockpit に接続した Phone Reader の `GET /view/terminal` に `session_resume: true` が付きます。本人認証と Send from phone が有効なら、`POST /view/terminal/session` の `action: "view"` に `resume: true` を渡すと、停止済み会話の `can_resume` と `resume_reason` を受け取れます。確認後の `action: "resume"` には同じ `epoch` と一度だけ使える `ticket` を渡します。Cockpit が対象の会話と停止状態を照合し、desktop と同じ `POST /api/jump` に `open: false` を渡して起動します。
+API 64 では、Resume 対応の Cockpit に接続した Phone Reader の `GET /view/terminal` に `session_resume: true` が付きます。本人認証と Send from phone が有効なら、`POST /view/terminal/session` の `action: "view"` に `resume: true` を渡すと、停止済み会話の `can_resume` と `resume_reason` を受け取れます。同じ応答に `permission_batch: true` が付く場合もあります。Reader では一度の確認で、変更を選んだ権限か、変更のない場合は保存済みの権限で再開します。保存済みの権限で再開する場合、確認後の `action: "resume"` に同じ `epoch` と一度だけ使える `ticket` を渡します。
+
+対応する legacy Telemetry は `GET /api/version` に `resume_target_proof: true` を返します。Cockpit は desktop と同じ `POST /api/jump` に `open: false` と `resume_expected: {program, category, history_session_id, session_action_revision}` を渡します。起動の照合値は端末が残る `finished` ではハッシュ、端末がない `gone` と `retired` では `null` です。Telemetry は現在の会話と起動を照合し、確認済みの端末に限り置き換えます。照合情報は Cockpit と Telemetry の間で扱います。
 
 Phone access のファイル preview は、cockpit が発行した文書参照を relay の `document` ID に置き換えます。cockpit は起点の Markdown を含む最寄りの Obsidian vault、Git リポジトリ、ファイルのあるフォルダの順で閲覧範囲を決めます。リンク先にも同じ範囲が適用され、Markdown、PNG、JPEG、GIF、WebP、PDF、対応動画を開けます。本人認証と History を通った `POST /view/conversation/document` は `name` と `document` に加え、`links` の解決、`target` の閲覧、または `target/wiki/media` の添付指定を受け付けます。`links` には Wiki 形式の宛先を文字列で、通常の相対リンクの宛先を `{"target":"../guide.md"}` の形で入れます。相対リンクを開くときは `target` に `"wiki":false` を添えます。relay は Wiki 形式と相対リンクの解決を別々に問い合わせるので、旧版の cockpit でも Wiki リンクを使えます。ノートと PNG の返却には既存 preview の上限を使います。PDF・動画には agent に紐づく `media_ref` が付き、`GET /view/conversation/document-media?name=…&ref=…` が HEAD と単一 Range を中継します。文書 ID と media ID は relay の上限256件の表で保持し、600秒で失効します。cockpit が元の会話の紐付けを照合し、配信前に添付が発行時と同じファイルかを確認します。
