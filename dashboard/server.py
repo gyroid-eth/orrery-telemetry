@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 60
+API_GENERATION = 61
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2928,7 +2928,7 @@ def mobile_mail_content_payload(route,query):
     cursor=query.get('cursor',[None])[0];pair=None;direction=query.get('direction',['both'])[0]
     if cursor is not None and not EVENT_KEY.fullmatch(cursor):return 400,{'error':'invalid_cursor'}
     if route=='message':
-        if not EVENT_KEY.fullmatch(query.get('event',[''])[0]) or query.get('mode',['content'])[0] not in {'content','revision'}:return 400,{'error':'invalid_event'}
+        if not EVENT_KEY.fullmatch(query.get('event',[''])[0]) or query.get('mode',['content'])[0] not in {'content','revision','subject'}:return 400,{'error':'invalid_event'}
     if route=='page' and set(query)&{'a','b','direction'}:
         pair=(query.get('a',[''])[0],query.get('b',[''])[0])
         if not {'a','b','direction'}<=set(query) or not all(NAME.fullmatch(n) for n in pair) or direction not in {'both','forward','reverse'}:return 400,{'error':'invalid_pair'}

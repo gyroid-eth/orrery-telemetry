@@ -497,7 +497,9 @@ window.OrrerySpawnControls?.mountScrubber(range, {
 function choosePeriod(all){
  clearDetail();clearPair();resetMail();
  const minutes=minutesAt(Number(range.value));
- desiredWindow=all?'all':minutes===1440?'day':'m'+minutes;
+ const nextWindow=all?'all':minutes===1440?'day':'m'+minutes;
+ if(nextWindow!==desiredWindow)network.comets.pause();
+ desiredWindow=nextWindow;
  range.disabled=all;$('#all-history').setAttribute('aria-pressed',String(all));
  periodLabel(duration(all?null:minutes*60));
  range.setAttribute('aria-valuetext',duration(minutes*60));
@@ -509,7 +511,7 @@ $('#all-history').onclick=()=>choosePeriod(desiredWindow!=='all');
 document.addEventListener('visibilitychange',()=>{
  clearTimeout(timer);if(document.hidden){clearDetail();clearPair();cancelMail();active?.abort();network.pause();}else{poll();network.run();}
 });
-window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();});
+window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();});
 
 function mailButton(event,period,stamp=null){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;

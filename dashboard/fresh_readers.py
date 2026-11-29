@@ -141,7 +141,7 @@ class Reader:
         stmt=self.delivery(owner,window,now,pair=pair,direction=direction)
         if route=='/api/mobile-message':
             key=q.get('event','');mode=q.get('mode','content')
-            if not EVENT_KEY.fullmatch(key) or mode not in {'content','revision'}:raise ValueError('invalid_event')
+            if not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('invalid_event')
             # Opaque event identifiers are computed in SQL; no unbounded rows or bodies.
             # The function receives non-secret I and numeric message/recipient IDs.
             connection=await owner.session.connection()
@@ -150,8 +150,13 @@ class Reader:
                 lambda mid,rid:hashed(instance+':'+str(mid)+':'+str(rid)),deterministic=True)
             found=(await owner.session.execute(stmt.where(func.fresh_event_key(M.id,R.agent_id)==key).limit(2))).all()
             if len(found)!=1:raise LookupError('mobile_event_unavailable')
+            event=self.event(instance,owner,found[0])
+            if mode=='subject':
+                subject,importance=(await owner.session.execute(select(func.substr(M.subject,1,160),M.importance)
+                                     .where(M.id==found[0][0]))).one()
+                return dict(mail_instance_id=instance,scope=scope,event=event,subject=subject,importance=importance)
             value,revision=await self.content(owner,instance,found[0][0])
-            return dict(mail_instance_id=instance,scope=scope,event=self.event(instance,owner,found[0]),
+            return dict(mail_instance_id=instance,scope=scope,event=event,
                 fingerprint=hashed(scope+':'+str(found[0][0])),revision=revision,**(value if mode=='content' else {}))
         cache=route=='/api/mobile-cache-page'
         seen=0

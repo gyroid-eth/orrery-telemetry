@@ -464,11 +464,26 @@ class MobileMailStore:
             self._cache[key]=(expiry,encoded,deepcopy(item));self._bytes+=encoded
             return not evicted
 
-    def message(self,window,key):
+    def _issued_event(self,window,key):
         with self._lock:
             self._expire();issued=self._issued.get((window,key))
             if self._closed or issued is None:raise LookupError('event_not_issued_or_expired')
-            expected=dict(issued[1]);scope=self._scope;generation=self._generation
+            return dict(issued[1]),self._scope,self._generation
+
+    def subject(self,window,key):
+        expected,scope,generation=self._issued_event(window,key)
+        raw=self.upstream.message(window,key,'subject')
+        if not isinstance(raw,dict) or raw.get('scope')!=scope or raw.get('event')!=expected:
+            raise LookupError('event_changed')
+        subject=raw.get('subject')
+        if not isinstance(subject,str) or len(subject)>160:raise ValueError('content_bounds')
+        importance=raw.get('importance')
+        with self._lock:
+            if self._closed or self._generation!=generation:raise LookupError('reader_generation_changed')
+        return {'subject':subject,'importance':importance if importance in ('high','urgent') else 'normal'}
+
+    def message(self,window,key):
+        expected,scope,generation=self._issued_event(window,key)
         try:
             revision=checked_content(self.upstream.message(window,key,'revision'),content=False)
             if revision['scope']!=scope:

@@ -165,6 +165,22 @@ def test_detail_resolves_exact_delivery_before_bounded_content(mail):
     assert con.execute('SELECT count(*) FROM message_recipients WHERE read_ts IS NOT NULL OR ack_ts IS NOT NULL').fetchone()[0]==0
 
 
+def test_graph_preview_reads_only_subject_of_a_canonical_delivery(mail):
+    con,now=mail
+    con.execute("ALTER TABLE messages ADD COLUMN importance DEFAULT 'high'")
+    con.execute('UPDATE messages SET subject=?',('サ'*170,))
+    event=graph_data.mobile_mail_metadata(con,1,'15m',now=now)['events'][0]
+    trace=[]
+    con.set_trace_callback(trace.append)
+    result=graph_data.mobile_mail_detail(con,1,'15m',event['key'],mode='subject',now=now)
+    assert result==dict(scope=result['scope'],event=event,subject='サ'*160,importance='high')
+    assert not any('body_md' in sql.lower() for sql in trace)
+    with pytest.raises(LookupError):
+        graph_data.mobile_mail_detail(con,1,'15m','f'*32,mode='subject',now=now)
+    with pytest.raises(LookupError):
+        graph_data.mobile_mail_detail(con,1,'15m',event['key'],mode='subject',now=now+900)
+
+
 def test_mail_cursor_reaches_older_event_without_exposing_content(mail):
     import json
     con,now=mail;registry=graph_data.MobileMailCursors(clock=lambda:now)

@@ -34,6 +34,49 @@ console.log(JSON.stringify({normal:run(1),cooled:run(.7)}));
     assert got['cooled'][0]['x']>got['normal'][0]['x']
 
 
+def test_portrait_collisions_separate_coincident_nodes_and_keep_dragged_node_fixed():
+    got=node("""
+const anchor={x:100,y:100,fixed:true};
+const map=new Map([['A',anchor],['B',{x:100,y:100}],['C',{x:107,y:100}]]);
+for(let i=0;i<4;i++)c.separateNodes(map,54);
+const points=[...map.values()],distances=[];
+points.forEach((a,i)=>points.slice(i+1).forEach(b=>distances.push(Math.hypot(a.x-b.x,a.y-b.y))));
+console.log(JSON.stringify({anchor,closest:Math.min(...distances)}));
+""")
+    assert got['anchor']=={'x':100,'y':100,'fixed':True}
+    assert got['closest']>53.99
+
+
+def test_fit_uses_the_portrait_bounds_and_pixel_insets():
+    got=node("""
+const map=new Map([['A',{x:100,y:100}],['B',{x:450,y:280}]]);
+const view=c.fit(map,{w:366,h:520},{pad:20,insetX:14,insetY:64});
+console.log(JSON.stringify({left:(80-view.vx)*view.k,right:(470-view.vx)*view.k}));
+""")
+    assert abs(got['left']-14)<1e-10
+    assert abs(got['right']-352)<1e-10
+
+
+def test_dense_springs_keep_room_for_portraits_after_collision_resolution():
+    minimum=node("""
+const size=48,world={w:600*Math.sqrt(size/18),h:480*Math.sqrt(size/18)};
+const nodes=new Map(Array.from({length:size},(_,index)=>{
+  const theta=index*2.3999632297, radius=35+Math.sqrt(index)*17;
+  return [index,{x:world.w/2+Math.cos(theta)*radius,y:world.h/2+Math.sin(theta)*radius,vx:0,vy:0}];
+}));
+const edges=[];
+for(let source=0;source<size;source++)for(let target=source+1;target<size;target++)edges.push({source,target});
+const diameter=2*1.55*c.defaults.NSIZE;
+for(let remaining=150;remaining>0;remaining--){
+  c.step(nodes,edges,[],world,c.defaults,remaining<30?.7:remaining<60?.9:1);
+  c.separateNodes(nodes,diameter+15);
+}
+const points=[...nodes.values()];
+console.log(JSON.stringify(Math.min(...points.flatMap((a,i)=>points.slice(i+1).map(b=>Math.hypot(a.x-b.x,a.y-b.y))))-diameter));
+""")
+    assert minimum>0
+
+
 def test_directed_mail_counts_and_attention_foreground_are_shared():
     got=node("""
 class El{

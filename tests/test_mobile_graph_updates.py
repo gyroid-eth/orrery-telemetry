@@ -58,10 +58,25 @@ def test_edges_roster_and_repeated_scope_selection_still_rebuild(phone):
     assert js('testNetwork.map.size')==2
 
 
-def test_focus_keeps_the_strongest_peers_when_counts_change(phone):
+def test_focus_keeps_period_mail_lineage_and_retired_peers_within_two_hops(phone):
     _,js,wait,state=phone
-    graph(js,wait,state,7)
-    js("window.changed=structuredClone(testNetwork.snapshot);changed.graph.edges=changed.agents.slice(1).map((a,i)=>({source:'Agent0',target:a.name,kind:'to',count:10-i}));testNetwork.mode='focus';testNetwork.selected='Agent0';testNetwork.renderKey='';testNetwork.update(changed);testNetwork.pause()")
-    assert js("testNetwork.map.has('Agent1')&&!testNetwork.map.has('Agent6')")
-    js("changed=structuredClone(changed);changed.graph.edges.at(-1).count=100;testNetwork.update(changed);testNetwork.pause()")
-    assert js("testNetwork.map.has('Agent6')&&!testNetwork.map.has('Agent5')")
+    graph(js,wait,state,9)
+    js("""window.changed=structuredClone(testNetwork.snapshot);
+      changed.window='m360';
+      Object.assign(changed.agents[7],{running:false,state:'retired',retired:true});
+      changed.graph.edges=changed.agents.slice(1,7).map((a,i)=>({source:'Agent0',target:a.name,kind:'to',count:10-i}));
+      changed.graph.edges.push({source:'Agent7',target:'Agent6',kind:'cc',count:1});
+      changed.graph.spawn=[{source:'Agent7',target:'Agent8'}];
+      testNetwork.mode='focus';testNetwork.selected='Agent0';testNetwork.renderKey='';testNetwork.update(changed);testNetwork.pause();
+      window.priorHot=testNetwork.hot;window.priorNode=testNetwork.elements.node.get('Agent7').grp;
+      window.priorEdge=testNetwork.elements.edge.find(edge=>edge.s==='Agent7').ln;
+      window.priorBadge=testNetwork.elements.badge.find(edge=>edge.s==='Agent7').tx;""")
+    assert js("[...testNetwork.map.keys()].sort()")==[f'Agent{i}' for i in range(8)]
+    assert js("priorNode.classList.contains('retired')")
+    js("changed=structuredClone(changed);changed.graph.edges.at(-1).count=100;changed.graph.edges.reverse();testNetwork.update(changed)")
+    assert js("""testNetwork.raf===0&&testNetwork.hot===priorHot&&
+       testNetwork.elements.node.get('Agent7').grp===priorNode&&
+       testNetwork.elements.edge.find(edge=>edge.s==='Agent7').ln===priorEdge&&
+       priorEdge.getAttribute('stroke-width')==='6.00'&&priorBadge.textContent==='100'""")
+    js("changed=structuredClone(changed);changed.window='15m';changed.graph.edges.shift();testNetwork.update(changed);testNetwork.pause()")
+    assert js("!testNetwork.map.has('Agent7')&&!testNetwork.map.has('Agent8')")

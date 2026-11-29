@@ -475,7 +475,7 @@ def _mobile_content(con,pid,mid):
 def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None):
     try:from dashboard.mobile_projection import EVENT_KEY
     except ModuleNotFoundError:from mobile_projection import EVENT_KEY
-    if not isinstance(key,str) or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision'}:raise ValueError('invalid_event')
+    if not isinstance(key,str) or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('invalid_event')
     now=time.time() if now is None else now
     cte,bounds,args=_mobile_delivery(con,pid,window,now)
     scope=_mobile_scope(con,pid)
@@ -484,7 +484,12 @@ def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None):
         found=con.execute(cte+f'''SELECT message_id,recipient_id,source,target,kind,event_at
             FROM delivery WHERE {bounds} AND mobile_event_key(message_id,recipient_id)=? LIMIT 2''',[*args,key]).fetchall()
         if len(found)!=1:raise LookupError('mobile_event_unavailable')
-        event=_mobile_event(pid,found[0]);value,revision=_mobile_content(con,pid,found[0][0])
+        event=_mobile_event(pid,found[0])
+        if mode=='subject':
+            subject,importance=con.execute('SELECT substr(subject,1,160),importance FROM messages WHERE id=?',
+                                           (found[0][0],)).fetchone()
+            return {'scope':scope,'event':event,'subject':subject,'importance':importance}
+        value,revision=_mobile_content(con,pid,found[0][0])
     fingerprint=hashlib.sha256(f'{scope}:{found[0][0]}'.encode()).hexdigest()[:32]
     result={'scope':scope,'event':event,'fingerprint':fingerprint,'revision':revision}
     if mode=='content':result.update(value)

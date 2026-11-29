@@ -110,6 +110,18 @@ def phone(request):
             if path in {'/demo-mask.js','/demo-mode.js'} and os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
                 filename={'/demo-mask.js':'demo_mask.js','/demo-mode.js':'demo_mode.js'}[path]
                 return self.send((Path(os.environ['ORRERY_DEMO_BRIDGE_ROOT'])/filename).read_bytes(),'text/javascript')
+            if path in {'/mail_graph_effects.js','/mail_graph_effects.css'}:
+                gate=state.get('graph_asset_gate')
+                if gate:
+                    gate.wait(8)
+                    state['graph_asset_completed']=True
+                    return self.send(b'',status=404)
+                root=os.environ.get('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT')
+                if root:
+                    mime='text/css' if path.endswith('.css') else 'text/javascript'
+                    return self.send((Path(root)/path[1:]).read_bytes(),mime)
+            if path == '/view/message' and parse_qs(urlsplit(self.path).query).get('mode')==['subject']:
+                return self.send(state.get('graph_subject',{}),status=200 if 'graph_subject' in state else 404)
             if path == '/view/message' and state['mail']:
                 return self.send(dict(event=state['mail'], subject='Fixture subject', body=state.get('message_body','Fixture message body'), subject_truncated=False, body_truncated=False))
             if path == '/view/mail' and state['mail']:
