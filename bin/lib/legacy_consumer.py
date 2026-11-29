@@ -1,8 +1,10 @@
 """One consumer adapter over the existing transport/admission API, including older helpers."""
+from collections import defaultdict
 import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 
 def lstat_if_present(path):
@@ -36,6 +38,66 @@ class LegacyConsumer:
         if target.startswith('='):target=target[1:]
         selector={'pane':target} if re.fullmatch(r'%[0-9]+',target) else ({'window':target} if re.fullmatch(r'@[0-9]+',target) else {'session':target.split(':',1)[0]})
         return self.tmux['legacy_admission'](self.transport,self.home,operation=operation,api=self.api,proof_reader=self.proof_reader,**selector)
+
+    def dashboard_observations(self, sessions, captures, variables):
+        """Read one refresh's singleton legacy panes against shared snapshots."""
+        if (any(options not in {('-J', '-S', '-45'), ('-J',), ('-J', '-e')} for options in captures.values())
+                or any(key != 'PARENT_AGENT' for keys in variables.values() for key in keys)):
+            return {}, {}
+        names = captures.keys() | variables.keys()
+        deadline = time.monotonic() + 5
+        read_proofs = self.proof_reader or self.tmux['global_proofs']
+        if read_proofs(self.home, api=self.api, deadline=deadline):
+            # Keep the ordinary per-target admission in mixed installations.
+            return {}, {}
+
+        def observe_panes():
+            groups = defaultdict(list)
+            for row in self.tmux['panes'](self.transport, all_panes=True, deadline=deadline):
+                if row['session'] in names:
+                    groups[row['session']].append(row)
+            return groups
+
+        before = observe_panes()
+        targets = {}
+        for name in names:
+            rows = before.get(name, ())
+            if len(rows) != 1:
+                continue  # Preserve the ordinary selector for multi-pane sessions.
+            row, session = rows[0], sessions[name]
+            if (str(self.transport.server_pid), row['session_id'], row['pid']) == (
+                    session.get('server_pid'), session.get('session_id'), session.get('pane_pid')):
+                targets[name] = row
+        if not targets:
+            return {}, {}
+        snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
+        births = snapshot(deadline=deadline) or {}
+        screens, environment = {}, {}
+        for name, row in targets.items():
+            if row['pid'] not in births:
+                continue
+            if name in captures:
+                result = self.transport.command('capture-pane', '-p', '-t', row['pane_id'],
+                                                *captures[name], deadline=deadline)
+                screens[name] = result.stdout if result.returncode == 0 else None
+            for key in variables.get(name, ()):
+                result = self.transport.command('show-environment', '-t', row['session_id'], key, deadline=deadline)
+                environment.setdefault(name, {})[key] = result.stdout.rstrip('\n') if result.returncode == 0 else ''
+
+        after = observe_panes()
+        current = snapshot(deadline=deadline) or {}
+        pure_legacy = not read_proofs(self.home, api=self.api, deadline=deadline)
+        for name, row in targets.items():
+            pid = row['pid']
+            if (pure_legacy and before[name] == after.get(name)
+                    and pid in current and pid in births and current[pid][2] == births[pid][2]):
+                continue
+            # Do not publish data from a pane that changed during the reads.
+            if name in captures:
+                screens[name] = None
+            if name in variables:
+                environment[name] = dict.fromkeys(variables[name], '')
+        return screens, environment
 
     def submit_text(self,pane,text,*,on_wait=None,notice=None,prepare_mcp=False,on_owned_draft=None,on_trace=None,
                     on_draft_failure=None,retry_pending=False):
