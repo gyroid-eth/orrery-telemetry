@@ -282,7 +282,8 @@ def test_note_file_is_private_and_optional(tmp_path):
     assert lines[-1] == "[]"
 
 
-def test_antigravity_runner_sends_the_workspace_failure_to_the_starter(tmp_path):
+@pytest.mark.parametrize("identity_found", [False, True])
+def test_antigravity_runner_sends_the_workspace_failure_to_the_starter(tmp_path, identity_found):
     note = tmp_path / "runner.launch-note"
     note.touch()
     (tmp_path / ".git").write_text("gitdir: absent\n")
@@ -297,7 +298,33 @@ def test_antigravity_runner_sends_the_workspace_failure_to_the_starter(tmp_path)
     assert started.returncode == 1
     assert "cannot resolve repository metadata for invocation target" in started.stderr
     assert note.read_text() == "kind=git_metadata\nstage=workspace exit=1\n"
-    script = _function("report_start_failure", GEMINI) + 'LAUNCH_NOTE="$1"\nreport_start_failure early_exit\n'
-    done = subprocess.run(["/bin/bash", "-c", script, "--", str(note)], capture_output=True, text=True, timeout=30)
-    assert done.returncode == 0
-    assert done.stderr == "[launch-failure] code=git_metadata cli=Antigravity exit=1\n"
+    start = template.index('if [[ "$INTERACTIVE" == 1 ]]; then\n  identity=')
+    readiness = template[start:template.index('\nmkdir -p "$(dirname "$MANAGED_FILE")"', start)]
+    script = r"""set -eu
+LAUNCH_NOTE="$1"
+INTERACTIVE=1
+CHILD_NAME=FixtureCurie
+RUNTIME_DIR=/fixture
+PYTHON_BIN=not_ready
+INTERACTIVE_HELPER=/fixture/helper
+PROG=fixture
+not_ready() { return 1; }
+tmux() {
+  case "$1" in
+    display-message)
+      if [[ "$2" == "-p" && "$IDENTITY_FOUND" == true ]]; then
+        printf 'FixtureCurie|$1|1|2\n'
+      else
+        return 7
+      fi ;;
+    has-session) return 1 ;;
+    *) return 9 ;;
+  esac
+}
+""" + _function("report_start_failure", GEMINI) + readiness
+    done = subprocess.run(["/bin/bash", "-c", script, "--", str(note)],
+                          env={**os.environ, "IDENTITY_FOUND": str(identity_found).lower()},
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == (1 if identity_found else 7)
+    assert [line for line in done.stderr.splitlines() if line.startswith("[launch-failure] ")] == [
+        "[launch-failure] code=git_metadata cli=Antigravity exit=1"]

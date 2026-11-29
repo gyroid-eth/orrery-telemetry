@@ -683,7 +683,11 @@ tmux new-session -d -s "$CHILD_NAME" -c "$WORKSPACE_DIR" \
 TMUX_STARTED=true
 
 if [[ "$INTERACTIVE" == 1 ]]; then
-  identity="$(tmux display-message -p -t "=$CHILD_NAME:" '#{session_name}|#{session_id}|#{session_created}|#{pid}')"
+  identity="$(tmux display-message -p -t "=$CHILD_NAME:" '#{session_name}|#{session_id}|#{session_created}|#{pid}')" || {
+    lookup_status=$?
+    report_start_failure pane_identity || true
+    exit "$lookup_status"
+  }
   deadline=$((SECONDS + 25))
   until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity"); do
     if [[ -n "$startup_status" ]]; then

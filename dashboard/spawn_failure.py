@@ -43,15 +43,18 @@ TEXTS = {
                                 "Open it once in a terminal and answer it."),
     "cli_screen": ("startup", "{cli} showed a screen ORRERY does not recognise."),
     "login_exit": ("startup", "{cli} did not start. Its login shell stopped before the working folder check was recorded."),
+    "pane_identity": ("startup", "The launcher could not identify the {cli} pane."),
     "early_exit": ("startup", "{cli} exited {seconds}after start, before it was ready."),
     "not_ready": ("startup", "{cli} did not become ready in time."),
     "first_task": ("startup", "{cli} did not accept its first task."),
     "launcher_exit": ("launcher", "The launcher stopped."),
+    "dashboard_unavailable": ("launcher", "The dashboard could not process the launch."),
+    "launch_unconfirmed": ("launcher", "The launch could not be confirmed. Check the agent list before retrying."),
 }
 STAGES = ("settings", "registration", "checkout", "workspace", "startup", "launcher")
 # Codes whose detail is only in the launcher's log on the computer.
-_LOG_CODES = {"cd_failed", "workspace", "login_exit", "cli_screen", "early_exit", "not_ready", "first_task",
-              "launcher_exit"}
+_LOG_CODES = {"cd_failed", "workspace", "login_exit", "pane_identity", "cli_screen", "early_exit", "not_ready",
+              "first_task", "launcher_exit", "dashboard_unavailable"}
 
 _INT = re.compile(r"-?\d{1,6}")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
@@ -87,6 +90,24 @@ _DETAIL_CODES = (
 )
 _REQUEST_ERRORS = re.compile(r"^(?:unknown spawn fields\b|\w+ must be (?:a |an )?\w+$"
                              r"|task (?:description |is )?required|parent name invalid|resources required)")
+_FRESH_ERRORS = {
+    "FRESH_SPAWN_DIRECTORY_REQUIRED": "launch_folder",
+    "FRESH_SPAWN_DIRECTORY_INVALID": "launch_folder",
+    "FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS": "launch_folder",
+    "FRESH_SPAWN_NAME_REQUIRED": "agent_name",
+    "FRESH_SPAWN_NAME_INVALID": "agent_name",
+    "FRESH_SPAWN_NAME_OCCUPIED": "agent_name",
+    "FRESH_SPAWN_FIELDS_INVALID": "request_rejected",
+    "FRESH_SPAWN_ARGUMENTS_INVALID": "request_rejected",
+    "FRESH_SPAWN_FEATURE_UNAVAILABLE": "request_rejected",
+    "FRESH_SPAWN_ANNOTATION_UNAVAILABLE": "request_rejected",
+    "FRESH_LOGICAL_PARENT_CONFLICT": "request_rejected",
+    "FRESH_LOGICAL_PARENT_REQUIRED": "request_rejected",
+    "FRESH_CHILD_TASK_INVALID": "request_rejected",
+    "FRESH_CHILD_RESOURCES_REQUIRED": "request_rejected",
+    "FRESH_SPAWN_PREPARED_NOT_CONFIRMED": "launch_unconfirmed",
+    "FRESH_DASHBOARD_UNAVAILABLE": "dashboard_unavailable",
+}
 
 
 def parse_line(line: str) -> dict | None:
@@ -115,6 +136,8 @@ def from_log(text: str) -> dict | None:
 
 
 def _code_from_error(error: str) -> str:
+    if error in _FRESH_ERRORS:
+        return _FRESH_ERRORS[error]
     for prefixes, code in _ERROR_CODES:
         if error.startswith(prefixes):
             return code

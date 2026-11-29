@@ -12700,11 +12700,25 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
             return
+        if path == "/api/spawn":
+            result = do_spawn(body) if FRESH_MODE else do_spawn_held(body)
+            if not result.get("ok") and "failure" not in result:
+                result = _spawn_failure_noted(
+                    str(result.get("child_name") or body.get("name") or ""),
+                    str(result.get("provider") or body.get("provider") or ""), result)
+            if FRESH_MODE:
+                status = 200 if result.get("ok") else 409
+            elif result.get("ok"):
+                status = 202 if result.get("managed") else 200
+            else:
+                status = 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400
+            self._send(status, json.dumps(result, ensure_ascii=FRESH_MODE).encode(),
+                       "application/json; charset=utf-8")
+            return
         if FRESH_MODE:
             if (path == "/api/jump" and ("permission" in body or "check_only" in body)
                     or path == "/api/exit" and "history_session_id" in body):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
-            elif path=='/api/spawn':result=do_spawn(body)
             elif path in {'/api/jump','/api/exit','/api/kill'}:
                 try:
                     result=asyncio.run(_fresh_backend().target_action(path,body,opener=_open_terminal_tmux,
@@ -12739,13 +12753,6 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif path == "/api/jserr":
             result = _log_js_error(body)
-        elif path == "/api/spawn":
-            result = do_spawn_held(body)
-            if isinstance(result, dict) and not result.get("ok") and "failure" not in result:
-                # An added field: older pages keep reading ``error``.
-                result = _spawn_failure_noted(
-                    str(result.get("child_name") or body.get("name") or ""),
-                    str(result.get("provider") or body.get("provider") or ""), result)
         elif path == "/api/wsl-anchor/lease":
             result = wsl_anchor_page_lease(body)
         elif path == "/api/reactivate":
@@ -12754,8 +12761,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = body.get("mode", "both")
             result = do_kill(session, mode)
         self._send(
-            (202 if path == "/api/spawn" and result.get("managed") and result.get("ok")
-             else 200 if result.get("ok") else 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400),
+            (200 if result.get("ok") else 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400),
             json.dumps(result, ensure_ascii=False).encode(),
             "application/json; charset=utf-8",
         )
