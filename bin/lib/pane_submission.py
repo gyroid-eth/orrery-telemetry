@@ -24,7 +24,7 @@ MCP_PREPARING = '@orrery-agy-mcp-preparing'
 MCP_PREPARATION_WAIT = 24.0
 METADATA = ('#{socket_path}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{cursor_y}\t#{pane_in_mode}'
             '\t#{cursor_x}\t#{bracket_paste_flag}\t#{pane_current_command}'
-            '\t#{' + MCP_PREPARING + '}')
+            '\t#{' + MCP_PREPARING + '}\t#{pane_width}\t#{pane_height}')
 POLL = .06
 TIMEOUT = 5.0
 DRAFT_PROBE_TIMEOUT = 2.0
@@ -119,6 +119,11 @@ CODEX_EFFORT_FOOTER = re.compile(
 # Codex marks the viewport edge with a dim arrow, even flush against the text.
 CODEX_SCROLL_ARROW = re.compile(rf'{DIM.pattern}([↑↓])(?:{SGR.pattern})*[ \t]*$')
 NOTICE_TRAILER = re.compile(r'\s*(?:\.{3}\s+)?(?:Fetch inbox to read the rest\.|Please call fetch_inbox to read it\.)$')
+NOTICE_PREFIX = 'ORRERY Mail notification: message from '
+NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '
+NOTICE_PREVIEW = '. Body preview: '
+NOTICE_PREVIEW_END = ' ... Fetch inbox to read the rest.'
+NOTICE_FETCH = '. Please call fetch_inbox to read it.'
 
 
 @dataclass(frozen=True)
@@ -152,6 +157,8 @@ class Frame:
     mcp_preparing: bool = False
     compacting: bool = False
     claude_paste: str | None = None
+    claude_notice_size: tuple[int, int] | None = None
+    claude_bottom_visible: bool = False
 
     @property
     def identity(self):
@@ -514,12 +521,20 @@ def _claude_compacting(above, footer):
 
 def frame(metadata, lines, pane):
     fields = metadata.split('\t')
+    size = None
+    # Legacy captures can omit the MCP preparation field before the viewport size.
+    if len(fields) in (11, 12):
+        width, height = fields[-2:]
+        del fields[-2:]
+        size = (0, 0)
+        if width.isdigit() and height.isdigit() and int(width) > 0 and int(height) == len(lines):
+            size = int(width), int(height)
     preparing = len(fields) == 10 and fields.pop() == '1'
-    view = _frame(fields, lines, pane)
+    view = _frame(fields, lines, pane, size=size)
     return replace(view, mcp_preparing=True) if view is not None and preparing else view
 
 
-def _frame(fields, lines, pane):
+def _frame(fields, lines, pane, *, size=None):
     if (len(fields)!=9 or fields[2]!=pane or not re.fullmatch(r'%[0-9]+',pane)
             or not all(fields[i].isdigit() for i in (1,3,4,5,6))
             or fields[7] not in ('', '0', '1')):
@@ -741,6 +756,9 @@ def _frame(fields, lines, pane):
                      slash_picker=editor is not None, selected_command=selected_command,
                      dsh_clipped=dsh_clipped, hermes_busy=hermes_busy, editor=editor,
                      running=running or compacting, compacting=compacting,
+                     claude_notice_size=(size[0], max(0, size[1] - start - 1))
+                     if size is not None and editor == 'claude' else None,
+                     claude_bottom_visible=framed and editor == 'claude',
                      claude_paste=claude_paste, slash_view=slash_view, scrolled=scrolled,
                      draft_continues=more_below or bool(tail and not (lower or footer)),
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
@@ -939,12 +957,48 @@ def capture(command,pane,*,on_frame=None):
     return frame(metadata,lines,pane)
 
 
-def _notice_paste_digest(view, text):
-    if view.editor in ('agy', 'claude', 'codex', 'dsh') and text.startswith('ORRERY Mail notification: message from '):
+def _notice_paste_digest(view, text, *, original=None):
+    if view.editor in ('agy', 'claude', 'codex', 'dsh') and text.startswith(NOTICE_PREFIX):
         # Keep existing receipts distinct by editor.
         provider = '' if view.editor == 'codex' else f'{view.editor}\0'
+        if original is not None and original != text:
+            # Distinct notifications can have the same visible preview.
+            text = f'{original}\0{text}'
         return hashlib.sha256(f'{provider}{view.process}\0{text}'.encode()).digest()
     return b''
+
+
+def _claude_notice_variants(text):
+    if not text.startswith(NOTICE_PREFIX):
+        return ()
+    head, separator, body = text.partition(NOTICE_COMPLETE)
+    if not separator and text.endswith(NOTICE_PREVIEW_END):
+        head, separator, body = text.removesuffix(NOTICE_PREVIEW_END).partition(NOTICE_PREVIEW)
+    if not separator:
+        return (text,) if text.endswith(NOTICE_FETCH) else ()
+    # Fixed cuts let a retry reconstruct the exact transmitted text after a
+    # resize. The pane receipt binds that text to the full original notice.
+    previews = (head + NOTICE_PREVIEW + body[:cut].rstrip() + NOTICE_PREVIEW_END
+                for cut in (480, 240, 120, 60, 24) if cut < len(body))
+    return (text, *previews, head + NOTICE_FETCH)
+
+
+def _claude_notice_fits(view, text):
+    width, available = view.claude_notice_size
+    width -= 4  # Prompt and continuation indent, with room at the right edge.
+    if width <= 0 or available <= 0 or not view.claude_bottom_visible:
+        return False
+    rows, used = 1, 0
+    for word in text.replace('\t', ' ' * 8).split(' '):
+        cells = _row_width(word)
+        if used and used + 1 + cells > width:
+            rows, used = rows + 1, 0
+        elif used:
+            used += 1
+        if cells:
+            wrapped, col = divmod(used + cells - 1, width)
+            rows, used = rows + wrapped, col + 1
+    return rows <= available
 
 
 def same_notice(view, text, *, allow_clipped=False):
@@ -1062,7 +1116,18 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         if before.waiting:
             return defer('refused', 'editor_waiting')
         resuming=not before.empty
-        digest = _notice_paste_digest(before, text)
+        original = text
+        variants = (_claude_notice_variants(text)
+                    if before.editor == 'claude' and claim_handoff is not None else ())
+        if resuming and variants:
+            stored = os.pread(fd, hashlib.sha256().digest_size, 0)
+            text = next((candidate for candidate in variants[1:]
+                         if _notice_paste_digest(before, candidate, original=original) == stored), original)
+        digest = _notice_paste_digest(before, text, original=original)
+        sized_notice = bool(variants and before.claude_notice_size is not None)
+
+        def visible_draft_end(view):
+            return not sized_notice or view.claude_bottom_visible
 
         def claude_receipt(view):
             if digest and view.claude_paste:
@@ -1073,7 +1138,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
         def same_draft(view):
             if (view.editor != before.editor or view.waiting or view.selected
-                    or view.scrolled or view.dsh_clipped):
+                    or view.scrolled or view.dsh_clipped or not visible_draft_end(view)):
                 return False
             if same_notice(view,text):
                 return True
@@ -1093,6 +1158,12 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                          owned=before if same_draft(before) else None)
         if retry_pending and before.empty:
             return defer('unknown', 'prior_delivery_unconfirmed')
+
+        if not resuming and sized_notice:
+            text = next((candidate for candidate in variants if _claude_notice_fits(before, candidate)), None)
+            if text is None:
+                return defer('refused', 'notice_will_not_fit')
+            digest = _notice_paste_digest(before, text, original=original)
 
         if resuming and not same_draft(before):
             return defer('refused', 'editor_not_empty')
@@ -1124,6 +1195,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'editor_compacting')
                 if not current.empty or not current.allows_paste(text):
                     return defer('refused', 'editor_changed')
+                if sized_notice and (current.claude_notice_size is None or not _claude_notice_fits(current, text)):
+                    return defer('refused', 'notice_layout_changed')
                 if claim_handoff is not None and not claim_handoff(resuming=False):
                     return defer('unknown', 'prior_delivery_unconfirmed')
                 if digest:
@@ -1154,7 +1227,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         os.pwrite(fd, receipt[len(digest):], len(digest))
 
             def confirmed_draft(view):
-                return not view.compacting and (not resuming or same_draft(view)) and menu_wait.ready(view)
+                return (not view.compacting and visible_draft_end(view)
+                        and (not resuming or same_draft(view)) and menu_wait.ready(view))
 
             def incomplete(reason, view):
                 owned = view and view.identity == before.identity and same_draft(view)
