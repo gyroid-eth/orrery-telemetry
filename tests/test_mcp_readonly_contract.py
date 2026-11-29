@@ -183,15 +183,22 @@ def test_instance_roster_and_chatgpt_reads_from_real_dashboard(instance_roster):
 
 def test_instance_pane_observation_requires_a_matching_launch(instance_roster, monkeypatch):
     sessions = server.tmux_state()
+    sessions["ScopedLive"]["parent_agent"] = "FixtureParent"
+    monkeypatch.setattr(server, "_roster_tmux_observations", lambda *_: (
+        {}, {"ScopedLive": {"PARENT_AGENT": "PARENT_AGENT=FixtureParent"}},
+    ))
     _codex_launch("ScopedLive", 1, sessions["ScopedLive"], monkeypatch)
 
     def agent():
         return next(row for row in server.build_agents() if row["name"] == "ScopedLive")
 
-    assert agent()["observation"]["state"] == "observed"
+    row = agent()
+    assert row["observation"]["state"] == "observed"
+    assert row["parent_agent"] == "FixtureParent"
     sessions["ScopedLive"]["codex_launch_id"] = "cd" * 16
     row = agent()
     assert row["mail_agent_id"] == 1 and row["observation"]["state"] == "unknown"
+    assert row["parent_agent"] is None
 
 
 def _codex_launch(name, agent_id, session, monkeypatch):
