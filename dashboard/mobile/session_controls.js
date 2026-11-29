@@ -1,0 +1,231 @@
+(() => {
+  'use strict';
+
+  const modes = {
+    computer_use: {off:'Off', view:'View', control:'Control'},
+    browser_use: {off:'Off', temporary:'Temporary Chrome', personal:'My Chrome'},
+  };
+  const labels = {computer_use:'Computer use', browser_use:'Browser use'};
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const button = (label, cls, click) => {
+    const element = el('button', cls, label);
+    element.type = 'button';
+    element.onclick = click;
+    return element;
+  };
+  const glyph = name => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    const use = document.createElementNS(ns, 'use');
+    svg.setAttribute('class', 'mobile-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    use.setAttribute('href', '#icon-' + name);
+    svg.append(use);
+    return svg;
+  };
+
+  function create(request) {
+    const sheet = el('dialog', 'reader-session-sheet');
+    sheet.setAttribute('aria-labelledby', 'reader-session-title');
+    let capability = null;
+    let trigger, subject, catalog;
+    let running = false;
+    let revision = 0;
+    const mask = value => window.OrreryDemo?.mask?.(value) ?? value;
+    const call = (target, payload, timeout) =>
+      request('session', {epoch:target.epoch, ...payload}, new AbortController(), timeout);
+    const close = (force = false) => {
+      if (!sheet.open) return false;
+      if (!running || force) {
+        revision++;
+        running = false;
+        sheet.close();
+        sheet.replaceChildren();
+        if (trigger?.isConnected && !force) trigger.focus({preventScroll:true});
+      }
+      return true;
+    };
+
+    function frame(title, dismissible = true) {
+      const heading = el('h2', '', title);
+      heading.id = 'reader-session-title';
+      heading.tabIndex = -1;
+      const top = el('div', 'reader-session-heading');
+      top.append(heading);
+      if (dismissible) {
+        const dismiss = button('', 'reader-session-close', () => close());
+        dismiss.setAttribute('aria-label', 'Close session controls');
+        dismiss.append(glyph('close'));
+        top.append(dismiss);
+      }
+      const body = el('div', 'reader-session-body');
+      sheet.replaceChildren(top, body);
+      queueMicrotask(() => { if (heading.isConnected) heading.focus({preventScroll:true}); });
+      return body;
+    }
+
+    function notice(title, message, action = null) {
+      const body = frame(title, !running);
+      const messageBox = el('p', 'reader-session-message', mask(message));
+      messageBox.setAttribute('role', 'status');
+      body.append(messageBox);
+      if (action) body.append(button(action.label, 'reader-session-submit', action.run));
+    }
+
+    function settings() {
+      const body = frame('Session controls');
+      for (const [key, options] of Object.entries(modes)) {
+        const setting = catalog.controls[key];
+        const group = el('section', 'reader-session-setting');
+        const heading = el('h3');
+        heading.id = 'reader-session-' + key;
+        heading.append(glyph(key === 'computer_use' ? 'launch-computer' : 'launch-browser'), labels[key]);
+        const current = options[setting.value] || (setting.value === 'on' ? 'On' : 'Unknown');
+        const status = el('span', 'reader-session-current', current);
+        heading.append(status);
+        group.append(heading);
+        if (setting.value === null || setting.observation) {
+          group.append(el('p', 'reader-session-reason', mask(setting.observation || 'Current permission could not be verified.')));
+        }
+        if (setting.reason) {
+          group.append(el('p', 'reader-session-reason', mask(setting.reason)));
+        } else {
+          const choices = el('div', 'reader-session-options');
+          choices.setAttribute('role', 'group');
+          choices.setAttribute('aria-labelledby', heading.id);
+          for (const [value, label] of Object.entries(options)) {
+            const choice = button(label, '', () => {
+              if (setting.value !== value) review({
+                action:key === 'browser_use' ? 'browser_mode' : key,
+                value, label, setting:key, effect:setting.action,
+              });
+            });
+            choice.setAttribute('aria-pressed', String(setting.value === value));
+            choice.disabled = !setting.options.includes(value);
+            if (!setting.options.includes(value)) {
+              const reason = setting.unavailable[value] || 'Unavailable for this session';
+              choice.setAttribute('aria-label', label + ' · ' + mask(reason));
+              choice.title = mask(reason);
+            }
+            choices.append(choice);
+          }
+          group.append(choices);
+          const unavailable = Object.entries(setting.unavailable);
+          if (unavailable.length) {
+            const list = el('ul', 'reader-session-reason');
+            for (const [value, reason] of unavailable) {
+              if (reason) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
+            }
+            group.append(list);
+          }
+        }
+        body.append(group);
+      }
+      if (Object.values(catalog.controls).some(setting => setting.action === 'restart')) {
+        body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
+      }
+      if (catalog.can_exit) {
+        body.append(button('Exit agent', 'reader-session-exit', () => review({action:'exit', effect:'exit'})));
+      }
+    }
+
+    function review(change) {
+      const {action, setting, label, effect} = change;
+      const exit = action === 'exit';
+      const verb = exit ? 'Exit' : effect === 'restart' ? 'Restart' : 'Resume';
+      const body = frame(verb + ' ' + mask(subject.name) + '?');
+      const text = exit ? 'This stops the current session.' : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
+      body.append(el('p', 'reader-session-message', text));
+      if (!exit && catalog.managed_launch) {
+        body.append(el('p', 'reader-session-help', 'This session will move to an ORRERY-managed launch.'));
+      }
+      const actions = el('div', 'reader-session-actions');
+      actions.append(button('Cancel', '', settings),
+        button(exit ? 'Exit agent' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
+      body.append(actions);
+    }
+
+    async function apply(change) {
+      if (running || !catalog.ticket) return;
+      const displayed = revision;
+      const {action, value, effect} = change;
+      const target = subject;
+      const payload = {action, ticket:catalog.ticket};
+      if (value !== undefined) payload.value = value;
+      catalog = null;
+      running = true;
+      notice({exit:'Exiting…', restart:'Restarting…', resume:'Resuming…'}[effect],
+        'Waiting for Telemetry to confirm the result.');
+      let reply;
+      try {
+        reply = await call(target, payload, 195000);
+      } catch (_) {
+        reply = {ok:false, error:'Connection lost before the result arrived. Check the session before trying again.'};
+      }
+      if (revision !== displayed) return;
+      running = false;
+      if (reply.ok) {
+        const title = {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
+        const message = {exited:'The roster confirmed that the session stopped.',
+          restarted:'The conversation resumed with the new permissions.',
+          resumed:'The conversation resumed with the new permissions.'}[reply.result];
+        notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
+        target.refresh?.();
+      } else {
+        notice('Action could not be confirmed', reply.error, {label:'Refresh controls', run:load});
+      }
+    }
+
+    async function load() {
+      const displayed = ++revision;
+      catalog = null;
+      notice('Session controls', 'Checking current permissions…');
+      try {
+        const {name, identity} = subject;
+        const reply = await call(subject, {action:'view', name, ...identity}, 12000);
+        if (displayed !== revision) return;
+        if (!reply.ok) throw Error(reply.error);
+        catalog = reply;
+        settings();
+      } catch (error) {
+        if (displayed === revision) notice('Session controls', error.message === 'unavailable'
+          ? 'Could not verify the session in Telemetry.' : error.message, {label:'Refresh controls', run:load});
+      }
+    }
+
+    sheet.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    sheet.addEventListener('click', event => { if (event.target === sheet) close(); });
+
+    function enhance(box, paint, target) {
+      if (!target.epoch) return;
+      if (capability?.epoch !== target.epoch) {
+        capability = {epoch:target.epoch, check:call(target, {action:'capability'}, 5000)
+          .then(result => result.available === true).catch(() => false)};
+      }
+      capability.check.then(available => {
+        if (!available || !box.isConnected) return;
+        const entry = button('', 'reader-session-trigger', () => {
+          trigger = entry;
+          subject = target;
+          if (!sheet.isConnected) document.body.append(sheet);
+          sheet.showModal();
+          load();
+        });
+        entry.disabled = target.inputBusy;
+        entry.setAttribute('aria-haspopup', 'dialog');
+        entry.setAttribute('aria-label', 'Session controls for ' + mask(target.name));
+        box.sessionControl = entry;
+        delete box.dataset.signature;
+        paint(box);
+      });
+    }
+
+    return {enhance, close};
+  }
+  window.OrreryMobileSessionControls = {create};
+})();

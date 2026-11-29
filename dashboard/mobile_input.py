@@ -36,12 +36,29 @@ NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 QUESTION_TOKEN=re.compile(r'[A-Za-z0-9_-]{32}\Z')
 OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'epoch','choice','revision','text'},
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
-            'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'}}
+            'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
+            'session':{'epoch','action'}}
+SESSION_ACTIONS={'capability':set(),'view':{'name'},'exit':{'ticket'},
+                 'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'}}
 
 def request_fields(operation,payload,*,fresh=None):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    if operation=='session':
+        action=payload.get('action')
+        if not isinstance(action,str) or action not in SESSION_ACTIONS or not _matches(EPOCH,payload.get('epoch')):
+            return False
+        fields|=SESSION_ACTIONS[action]
+        if action=='view':
+            if not _matches(NAME,payload.get('name')):return False
+            if 'mail_instance_id' in payload or 'mail_agent_id' in payload:
+                fields|={'mail_instance_id','mail_agent_id'}
+                if (not _matches(EPOCH,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
+                        or payload['mail_agent_id']<=0):return False
+        elif action!='capability' and not _matches(EPOCH,payload.get('ticket')):return False
+        if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
+        if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}
@@ -124,6 +141,45 @@ def _public_target(value,*,proof=True,fresh=False):
     return dict(value)
 
 
+def _session_response(value, action):
+    base = {'contract', 'epoch', 'ok'}
+    if value.get('ok') is False:
+        if set(value) == base | {'error'} and isinstance(value['error'], str) and 0 < len(value['error']) <= 600:
+            return value
+    elif value.get('ok') is True:
+        if action == 'capability' and set(value) == base | {'available'} and value['available'] is True:
+            return value
+        if action == 'view' and set(value) == base | {'ticket', 'controls', 'can_exit', 'managed_launch'}:
+            controls = value['controls']
+            if (type(value['can_exit']) is bool and type(value['managed_launch']) is bool
+                    and (value['ticket'] is None or _matches(EPOCH, value['ticket']))
+                    and isinstance(controls, dict) and set(controls) == {'computer_use', 'browser_use'}):
+                for key, modes in (('computer_use', ('off', 'view', 'control')),
+                                   ('browser_use', ('off', 'temporary', 'personal'))):
+                    item = controls[key]
+                    if (not isinstance(item, dict)
+                            or set(item) != {'value', 'action', 'reason', 'observation', 'options', 'unavailable'}
+                            or item['value'] not in (*modes, None, *(('on',) if key == 'browser_use' else ()))
+                            or item['action'] not in ('restart', 'resume', None)
+                            or any(not isinstance(item[field], str) or len(item[field]) > 500
+                                   for field in ('reason', 'observation'))
+                            or not isinstance(item['options'], list)
+                            or any(mode not in modes for mode in item['options'])
+                            or not isinstance(item['unavailable'], dict)
+                            or any(mode not in modes or not isinstance(reason, str) or len(reason) > 500
+                                   for mode, reason in item['unavailable'].items())):
+                        break
+                else:
+                    return value
+        if action == 'exit' and set(value) == base | {'result'} and value['result'] == 'exited':
+            return value
+        if (action in {'computer_use', 'browser_mode'} and set(value) == base | {'result', 'warning'}
+                and value['result'] in ('restarted', 'resumed')
+                and isinstance(value['warning'], str) and len(value['warning']) <= 500):
+            return value
+    raise InputUnavailable('input_response_invalid')
+
+
 class InputClient:
     def __init__(self,port,owner):
         if type(port) is not int or not 1<=port<=65535: raise ValueError('input_port')
@@ -154,6 +210,8 @@ class InputClient:
             self.fresh=value['api']==34
             return value
         if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
+        if operation=='session':
+            return _session_response(value,payload['action'])
         if operation=='targets':
             if (set(value)!={'contract','epoch','targets','truncated'} or not isinstance(value['targets'],list)
                     or len(value['targets'])>128 or type(value['truncated']) is not bool):raise InputUnavailable('input_response_invalid')
@@ -211,7 +269,7 @@ class InputClient:
     def _post(self,operation,data,*,attachment_label=None):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
-        timeout=25 if operation in ATTACHMENT_JSON_LIMITS else 7
+        timeout=190 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
         connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
         timer=None; deadline=time.monotonic()+timeout
         try:

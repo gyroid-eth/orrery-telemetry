@@ -841,3 +841,32 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
                     assert response.status==200 and json.loads(data)['text']==text
                     assert len(data)<=16384 and b'\\u754c' not in data
                 finally: con.close()
+
+
+@pytest.mark.parametrize('case', ['owner', 'read_only', 'wrong_owner', 'wrong_origin'])
+def test_session_operation_uses_the_phone_write_boundary(case):
+    calls = []
+    class Input:
+        def call(self, operation, payload=None):
+            calls.append((operation, payload))
+            return dict(ok=True, result='exited')
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                          input_enabled=case != 'read_only', phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), input_client=Input(), test_port=0)
+    payload = dict(action='exit', epoch='a'*32, ticket='b'*32)
+    headers = {'Host':'viewer.example.ts.net:9443', 'Tailscale-User-Login':'owner@example.test',
+               'Origin':'https://viewer.example.ts.net:9443', 'Content-Type':'application/json'}
+    if case == 'wrong_owner':
+        headers['Tailscale-User-Login'] = 'someone@example.test'
+    if case == 'wrong_origin':
+        headers['Origin'] = 'https://other.example.ts.net:9443'
+    with serving(server) as port:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        try:
+            connection.request('POST', '/view/terminal/session', body=json.dumps(payload), headers=headers)
+            response = connection.getresponse()
+            response.read()
+            assert response.status == {'owner':200, 'read_only':405, 'wrong_owner':403, 'wrong_origin':403}[case]
+        finally:
+            connection.close()
+    assert calls == ([('session', payload)] if case == 'owner' else [])
