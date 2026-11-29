@@ -609,13 +609,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('invalid_document')
             if set(payload) == {'links'}:
                 links = payload['links']
-                if not isinstance(links, list) or not 1 <= len(links) <= 128 or any(
-                        not isinstance(link, str) or not 0 < len(link) <= 2000 for link in links):
+                if not isinstance(links, list) or not 1 <= len(links) <= 128:
                     raise ValueError('invalid_document')
-            elif set(payload) in ({'target'}, {'target', 'wiki', 'media'}):
-                if (not isinstance(payload['target'], str) or not 0 < len(payload['target']) <= 2000
-                        or 'wiki' in payload and (type(payload['wiki']) is not bool
-                                                     or payload['media'] not in ('image', 'pdf', 'video'))):
+                for link in links:
+                    target = link['target'] if isinstance(link, dict) and set(link) == {'target'} else link
+                    if not isinstance(target, str) or not 0 < len(target) <= 2000:
+                        raise ValueError('invalid_document')
+            elif set(payload) in ({'target'}, {'target', 'wiki'}, {'target', 'wiki', 'media'}):
+                if not isinstance(payload['target'], str) or not 0 < len(payload['target']) <= 2000:
+                    raise ValueError('invalid_document')
+                if 'media' in payload:
+                    if type(payload['wiki']) is not bool or payload['media'] not in ('image', 'pdf', 'video'):
+                        raise ValueError('invalid_document')
+                elif 'wiki' in payload and payload['wiki'] is not False:
                     raise ValueError('invalid_document')
             else:
                 raise ValueError('invalid_document')

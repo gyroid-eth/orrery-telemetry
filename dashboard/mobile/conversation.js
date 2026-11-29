@@ -1113,7 +1113,7 @@ function showDocumentImages(doc,reference,signal){
  return observer;
 }
 
-function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={}){
+function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wiki}={}){
  const source=make('textarea','conversation-preview-text conversation-preview-source');
  source.setAttribute('aria-label','Markdown source');
  source.autocapitalize='off';source.spellcheck=false;source.value=text;
@@ -1128,7 +1128,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
   documentReading?.abort();
   const controller=new AbortController();documentReading=controller;
   const doc=make('div','conversation-text conversation-preview-markdown');
-  markdown().renderDocument(value,doc,{obsidian:true,wikiLink:documentView.wikiLink,
+  markdown().renderDocument(value,doc,{obsidian:true,wikiLink:documentView.wikiLink,relativeLink:documentView.relativeLink,
    media:spec=>documentView.embed(reference,spec),codeControls:true});
   const open=link=>follow(link,read(),documentView.captureLayout(doc,view));
   documentView.resolveLinks(doc,reference,
@@ -1144,7 +1144,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
  show(doc);
  documentView?.restoreLayout(doc,saved);
  if(saved?.scrollTop)view.scrollTop=saved.scrollTop;
- if(heading)documentView?.jump(doc,heading,view);
+ if(heading)documentView?.jump(doc,heading,view,wiki);
  const toggle=make('button','icon-button conversation-preview-toggle');toggle.type='button';
  const namespace='http://www.w3.org/2000/svg';
  const svg=document.createElementNS(namespace,'svg'),path=document.createElementNS(namespace,'path');
@@ -1176,7 +1176,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
 }
 function pngBytes(data){const raw=atob(data),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
 async function openPreview(x,options={}){
- const {trail=[],saved,heading,focus=document.activeElement}=options;
+ const {trail=[],saved,heading,wiki,focus=document.activeElement}=options;
  closePreview();if(!root)return;
  previewRequest={x,options};
  previewFocus=focus;
@@ -1199,7 +1199,10 @@ async function openPreview(x,options={}){
  let v=null,status=0;
  try{
   if(saved)v=saved.data;
-  else if(x.note)v=await documentRequest(x.note.reference,{target:x.note.target},c.signal);
+  else if(x.note){
+   const {target,wiki}=x.note;
+   v=await documentRequest(x.note.reference,wiki===false?{target,wiki}:{target},c.signal);
+  }
   else{
    const r=await fetch('/view/conversation/preview?name='+encodeURIComponent(name)+'&ref='+x.ref,
     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
@@ -1219,11 +1222,11 @@ async function openPreview(x,options={}){
   if(/\.(?:md|markdown)$/i.test(label)&&markdown()){
    const follow=(link,source,layout)=>{
     const previous={ref:x,data:{...v,text:source},...layout};
-    const next={trail:[...trail,previous].slice(-32),heading:link.heading,focus};
-    if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target}},next);
+    const next={trail:[...trail,previous].slice(-32),heading:link.heading,wiki:link.wiki,focus};
+    if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target,wiki:link.wiki}},next);
     else openPreview(x,{...next,saved:{data:previous.data,...layout}});
    };
-   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading});
+   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading,wiki});
   }else view.append(make('pre','conversation-preview-text',text));
   saveButton(head,close,label,()=>new Blob([read()],{type:'text/plain;charset=utf-8'}));
  }else if(v?.ok===true&&pngSource(v)){
@@ -1231,7 +1234,7 @@ async function openPreview(x,options={}){
   paintImage(img,v);state.textContent='';view.append(img);
   const data=v.data,blob=()=>new Blob([pngBytes(data)],{type:'image/png'});blob.image=true;saveButton(head,close,label,blob);
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
-  const native=nativeDocumentMedia(v,label);
+  const native=nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
   if(native){state.textContent='';view.append(native);}
   else state.textContent='Preview unavailable right now.';
  }else{
