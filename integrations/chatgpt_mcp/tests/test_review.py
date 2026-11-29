@@ -93,13 +93,22 @@ def test_whole_agent_name_is_validated_without_truncation(name):
         snapshot(Backend(roster=roster), "legacy", project_key=PROJECT)
 
 
-def test_config_requires_local_project_and_fresh_does_not_silently_ignore_it():
-    with pytest.raises(ConfigurationError):
-        Config.from_env({"ORRERY_MCP_MODE": "legacy"})
-    with pytest.raises(ConfigurationError):
-        Config.from_env({"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_PROJECT_KEY": PROJECT})
+def test_legacy_requires_a_project_key_when_dashboard_reports_project_scope():
+    # Legacy mode can also read an instance, so the version response decides
+    # whether the adapter needs an explicit project key.
+    unset = Config.from_env({"ORRERY_MCP_MODE": "legacy"})
+    assert unset.project_key is None
+    backend = Backend({**VERSION, "scope_mode": "project"})
+    with pytest.raises(DashboardError, match="requires one explicit ORRERY_MCP_PROJECT_KEY"):
+        snapshot(backend, unset.mode, project_key=unset.project_key)
+    assert backend.calls == ["/api/version"]
     config = Config.from_env({"ORRERY_MCP_MODE": "legacy", "ORRERY_MCP_PROJECT_KEY": PROJECT})
     assert config.project_key == PROJECT
+
+
+def test_fresh_config_rejects_a_project_key():
+    with pytest.raises(ConfigurationError, match="unset ORRERY_MCP_PROJECT_KEY"):
+        Config.from_env({"ORRERY_MCP_MODE": "fresh", "ORRERY_MCP_PROJECT_KEY": PROJECT})
 
 
 @pytest.mark.parametrize("key", ["", " ", "line\nbreak", "x" * 4097])
