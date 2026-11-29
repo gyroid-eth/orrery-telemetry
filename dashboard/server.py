@@ -50,7 +50,7 @@ from collections import deque
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 59
+API_GENERATION = 60
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -12004,7 +12004,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:from dashboard.fresh_backend import CAPABILITIES
                 except ModuleNotFoundError:from fresh_backend import CAPABILITIES
                 payload=dict(name='orrery-telemetry',version=_resolve_version(),api=API_GENERATION,
-                             runtime_mode='fresh',mail_instance_id=config['instance_id'],capabilities=CAPABILITIES)
+                             runtime_mode='fresh',mail_instance_id=config['instance_id'],
+                             capabilities=CAPABILITIES,session_action_revision=True)
             elif path=='/api/agents':
                 if set(query)-{'days','scope'}:raise ValueError('invalid_query')
                 _parse_history_days(query.get('days',[''])[0])
@@ -12268,7 +12269,8 @@ class Handler(BaseHTTPRequestHandler):
             # API (ORRERY cockpit): raise it only when something they rely on
             # is added or changes meaning; record it in a changelog.d fragment.
             # Managed this way from 2 on; every earlier release reported 1.
-            self._send(200, json.dumps({"name": "orrery-telemetry", "version": version, "api": API_GENERATION}).encode(), "application/json; charset=utf-8")
+            self._send(200, json.dumps({"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
+                                        "session_action_revision": True}).encode(), "application/json; charset=utf-8")
         elif path == "/api/mobile-portrait":
             import ipaddress
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:

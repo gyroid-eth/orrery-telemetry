@@ -18,9 +18,13 @@ import pytest
 from dashboard import server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integrations/chatgpt_mcp/src"))
-from orrery_chatgpt_mcp.model import Dashboard, ToolError, invoke, snapshot
+from orrery_chatgpt_mcp.model import Dashboard, SUPPORTED_APIS, ToolError, invoke, snapshot
 
 PROJECT = "/fixture/selected"
+
+
+def test_served_dashboard_generation_is_supported_by_both_readonly_modes():
+    assert all(server.API_GENERATION in versions for versions in SUPPORTED_APIS.values())
 
 
 @pytest.fixture
@@ -124,7 +128,9 @@ def test_annotations_stay_private_through_real_dashboard(isolated_roster, monkey
     monkeypatch.setattr(server, "_ANNOT_CACHE", {"path": "", "mtime": -1, "data": {}})
     server._write_annotation("ScopedLive", role="private-marker-role", task="private-marker-task")
     with real_dashboard() as dashboard:
-        assert dashboard.read("/api/version")["api"] == server.API_GENERATION
+        version = dashboard.read("/api/version")
+        assert version["api"] == server.API_GENERATION
+        assert version["session_action_revision"] is True
         raw = dashboard.read("/api/agents?days=30")
         row = next(row for row in raw["agents"] if row["name"] == "ScopedLive")
         assert row["annot"]["task"] == "private-marker-task"
