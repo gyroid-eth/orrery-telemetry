@@ -46,6 +46,21 @@ def test_secret_service_and_selected_reader_direct_extraction_denied(tmp_path, c
     assert hook('printf ordinary-work', e).returncode == 0
 
 
+def test_keychain_reference_matches_only_its_selected_selector_and_reader(tmp_path):
+    e = env(tmp_path)
+    source = tmp_path / 'references.json'
+    source.write_text(json.dumps({'backends': {'opencode-go': {
+        'credential_ref': {'store': 'keychain', 'service': 'fixture-go', 'account': 'fixture-account'},
+        'auth_command': ['python3', '-I', '-B', '/fixture/llm_secret_reader.py',
+                         '--manifest', '/fixture/manifest.json', '--backend', 'opencode-go']}}}))
+    e['AGENTSTACK_LLM_KEY_DEFINITIONS'] = str(source)
+    assert hook('security find-generic-password -s fixture-go -a fixture-account -w', e).returncode == 2
+    assert hook('security find-generic-password -s fixture-go -w', e).returncode == 2
+    assert hook('python3 /fixture/llm_secret_reader.py --backend opencode-go', e).returncode == 2
+    assert hook('security find-generic-password -s other-item -w', e).returncode == 0
+    assert hook('security find-generic-password -s fixture-go -a other-account -w', e).returncode == 0
+
+
 def env(tmp_path):
     home = tmp_path / 'home'
     home.mkdir(exist_ok=True)

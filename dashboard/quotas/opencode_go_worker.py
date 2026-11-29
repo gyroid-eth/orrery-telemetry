@@ -15,13 +15,15 @@ else:
     from deepseek_worker import NoRedirect
 
 
-ENDPOINT = 'https://opencode.ai/inference/go/v1/usage'
-BACKEND = 'opencode-go'
+CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_connections.py'))
+ENDPOINT = CONNECTIONS['GO_API_ROOT'] + '/v1/usage'
+BACKEND = CONNECTIONS['GO_MODEL_SOURCE']
 
 
 def fetch_usage(key, *, opener=None):
     request = urllib.request.Request(ENDPOINT, headers={
-        'Authorization': 'Bearer ' + key, 'Accept': 'application/json'})
+        'Authorization': 'Bearer ' + key, 'Accept': 'application/json',
+        'User-Agent': CONNECTIONS['GO_HTTP_USER_AGENT']})
     opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=8) as response:

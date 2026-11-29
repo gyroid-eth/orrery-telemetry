@@ -35,11 +35,13 @@ provider ID は deepseek/strata、harness ID は dsh/hermes。manifest の同じ
 
 設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。Telemetry 同梱 NEW AGENT でも、catalog で available な DeepSeek / Local の model と Harness（dsh または Hermes）を選べます。cockpit を追加した環境の New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
 
-`backends.<id>.allowed_workspaces` に絶対パスを指定すると、対象のフォルダに起動を限定します。Git リポジトリのルートを指定すると、Git に登録済みで同じ共通ディレクトリを使う worktree も許可します。空の配列では起動を拒否します。New agent は制限の有無を表示し、起動と再開では実際の作業フォルダを検証します。実行中のツールは別途設定した権限に従います。
+`backends.<id>.allowed_workspaces` に物理絶対パスを指定すると、対象のフォルダに起動を限定します。Git リポジトリのルートを指定すると、Git に登録済みで同じ共通ディレクトリを使う worktree も許可します。空の配列では起動を拒否します。New agent は制限の有無を表示し、起動と再開では実際の作業フォルダを検証します。実行中のツールは別途設定した権限に従います。
 
 manifest に `opencode-go` 接続を追加し、`kind: deepseek`、`model_source: opencode-go`、専用の `credential_ref`、公開リポジトリのルートを並べた `allowed_workspaces` を指定します。macOS の参照は `{"store":"keychain","service":"opencode-go-api","account":"your-account"}` の形式です。dsh の構成に対応する backend を、Hermes に専用のカスタム profile を追加します。
 
-New agent は OpenCode Go のモデル一覧を取得し、`deepseek-v4.1-flash` を既定にします。鍵があれば契約先で利用可能な一覧を使い、鍵がまだ無ければ公開一覧を表示できます。起動には会話モデルが必要で、dsh ではツール呼び出し非対応と明記されたモデルも選べません。起動時に契約先の一覧で確認し、dsh は Anthropic Messages、Hermes は OpenAI Chat Completions を使います。利用枠の取得も同じ鍵の参照を使います。[OpenCode Go モデル一覧](https://opencode.ai/docs/console/api/models/#inference-model-lists)
+`workspace_git_pins` には、確認済みの主 checkout ごとに、物理ルートをキー、`hooks.native_connections.git_workspace_pin(root)` の戻り値を値として指定します。この値は checkout と Git の共通ディレクトリを識別します。新たに clone し直した場合は、リポジトリを確認してから値を更新します。
+
+New agent は OpenCode Go のモデル一覧を取得し、`deepseek-v4.1-flash` を既定にします。鍵があれば契約先で利用可能な一覧を使い、鍵がまだ無ければ公開一覧を表示できます。起動には有料の会話モデルが必要で、dsh ではツール呼び出し非対応と明記されたモデルも選べません。起動時に契約先の一覧で確認し、dsh は Anthropic Messages、Hermes は OpenAI Chat Completions を使います。利用枠の取得も同じ鍵の参照を使います。[OpenCode Go モデル一覧](https://opencode.ai/docs/console/api/models/#inference-model-lists)
 
 ## effort の能力と既定
 

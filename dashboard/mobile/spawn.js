@@ -85,6 +85,7 @@
     ['browser_setup', 'Turn off Browser or set up Chrome on your computer.'],
     ['model_unavailable', 'Choose another model or harness.'],
     ['launch_directory', 'Choose another launch folder.'],
+    ['workspace_not_allowed', 'This connection cannot launch in that folder. Choose an allowed workspace.'],
     ['check_graph', 'Check the graph before trying again.'],
   ]);
   const failureStages = new Map([
@@ -370,7 +371,7 @@
     modelChip.setAttribute('aria-label', 'Model settings: ' + modelChip.title);
     if (!editor.hidden) {
       const message = next?.launch_blocked ? 'Antigravity needs a parent agent and declared resources. Set these in the Telemetry dashboard.'
-        : personalBrowserNotice(next);
+        : [item?.workspace_restricted ? 'This connection requires an allowed workspace.' : '', personalBrowserNotice(next)].filter(Boolean).join(' ');
       for (const destination of [notice, modelNotice]) {
         if (destination.textContent !== message) destination.textContent = message;
         destination.hidden = !message;

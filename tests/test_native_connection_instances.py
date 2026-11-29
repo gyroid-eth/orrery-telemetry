@@ -116,6 +116,7 @@ def test_catalog_exposes_declared_connection_without_leaking_routes():
 
 
 def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch):
+    tmp_path = tmp_path.resolve()
     root, worktree, other = (tmp_path / name for name in ('public', 'linked', 'private'))
 
     def git(path, *args):
@@ -126,8 +127,10 @@ def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch
         git(path, 'init')
     git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
     git(root, 'worktree', 'add', '--detach', str(worktree))
-    document = {'backends': {'opencode-go': {'kind': 'deepseek', 'model': 'deepseek-v4.1-flash',
-                                             'allowed_workspaces': [str(root)]},
+    pin = native_connections.git_workspace_pin(root)
+    document = {'backends': {'opencode-go': {'kind': 'deepseek', 'model_source': 'opencode-go',
+                                             'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(root)],
+                                             'workspace_git_pins': {str(root): pin}},
                              'deepseek': {'model': 'deepseek-flash'}}}
     admit = native_connections.require_workspace
     inside = worktree / 'src'
@@ -150,6 +153,14 @@ def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch
     git(worktree, 'init')
     with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
         admit(document, 'opencode-go', worktree)
+    root.rename(tmp_path / 'original')
+    root.symlink_to(other)
+    with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+        admit(document, 'opencode-go', root)
+    root.unlink()
+    other.rename(root)
+    with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+        admit(document, 'opencode-go', root)
 
 
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
@@ -158,7 +169,7 @@ def test_generators_admit_a_restricted_connection_only_in_its_workspace(harness)
         manifest = module.read(case.manifest)
         allowed = root / 'allowed'
         allowed.mkdir()
-        manifest['backends']['strata']['allowed_workspaces'] = [str(allowed)]
+        manifest['backends']['strata']['allowed_workspaces'] = [str(allowed.resolve())]
         if harness == 'dsh':
             module.save(case.manifest, manifest)
         else:

@@ -139,11 +139,13 @@ class _NoRedirect(HTTPRedirectHandler):
         raise ValueError('model_discovery_failed')
 
 
-def model_payload(endpoint, key=None):
+def model_payload(endpoint, key=None, *, user_agent=None):
     """Read a bounded model inventory without redirects or environment proxies."""
     if key is not None and (not isinstance(key, str) or not key or any(ord(c) < 32 or ord(c) == 127 for c in key)):
         raise ValueError('credential_unavailable')
     headers = {'Accept': 'application/json'}
+    if user_agent:
+        headers['User-Agent'] = user_agent
     if key is not None:
         headers['Authorization'] = 'Bearer ' + key
     request = Request(endpoint, headers=headers)

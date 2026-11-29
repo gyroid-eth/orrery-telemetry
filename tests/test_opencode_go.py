@@ -17,6 +17,8 @@ MODEL_LIST = {'data': [
     {'id': 'next-model', 'name': 'New Chat Model', 'type': 'chat',
      'api': {'responses': {}}, 'capabilities': {'tools': {'supported': False}}},
     {'id': 'embed', 'type': 'embedding'},
+    {'id': 'sample-chat', 'type': 'chat',
+     'cost': {'text': {'input': {'price': 0}, 'output': {'price': 0}}}},
 ]}
 
 
@@ -24,7 +26,8 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps({'enabled': True, 'backends': {
         'opencode-go': {'kind': 'deepseek', 'label': 'OpenCode Go', 'model_source': 'opencode-go',
-                        'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(tmp_path)]},
+                        'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(tmp_path)],
+                        'workspace_git_pins': {str(tmp_path): {'root': [1, 2], 'git_common_dir': [1, 3]}}},
     }}))
     models_api = managed_catalog.thin_launcher().opencode_go_models
     monkeypatch.setattr(managed_catalog, 'dynamic_selection', lambda *args, **kwargs: {})
@@ -33,7 +36,7 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
     assert rows[0]['dynamic_models'] and rows[0]['workspace_restricted'] and rows[0]['locality'] == 'cloud'
     assert not rows[0]['models']
     result, = managed_catalog.discover_catalog(rows, manifest, mode='legacy')
-    default, new, embedding = result['models']
+    default, new, embedding, free = result['models']
     assert default['default'] and default['display_name'] == 'DeepSeek V4.1 Flash'
     assert default['context'] == 1000000 and default['vision']
     assert all(row['available'] for row in default['harnesses'])
@@ -41,14 +44,17 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
         (False, 'model_tools_unsupported'), (True, None),
     ]
     assert {row['reason'] for row in embedding['harnesses']} == {'chat_model_required'}
+    assert {row['reason'] for row in free['harnesses']} == {'opencode_app_required'}
+    assert all(not row['available'] for row in free['harnesses'])
     assert all('url_index' not in model for model in result['models'])
 
 
 def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, tmp_path):
     config = {'credential_ref': {'fixture': True}, 'model_source': 'opencode-go'}
-    def payload(url, key):
+    def payload(url, key, *, user_agent):
         assert url == 'https://opencode.ai/inference/go/v1/models'
         assert key == 'fixture-token'
+        assert user_agent == 'orrery-telemetry/1.0'
         return MODEL_LIST
     monkeypatch.setattr(opencode_go_models.llm_secret_reader, 'read_ref', lambda ref: 'fixture-token')
     monkeypatch.setattr(opencode_go_models.native_server_models, 'model_payload', payload)
@@ -67,6 +73,9 @@ def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, 
         harness_child.dynamic_prelaunch({**source, 'model': 'missing'})
     with pytest.raises(ValueError, match='chat_model_required'):
         harness_child.dynamic_prelaunch({**source, 'model': 'embed', 'program': 'hermes'})
+    for harness in ('dsh', 'hermes'):
+        with pytest.raises(ValueError, match='opencode_app_required'):
+            harness_child.dynamic_prelaunch({**source, 'model': 'sample-chat', 'program': harness})
 
 
 def test_go_worker_and_quota_projection_use_all_three_windows(tmp_path, monkeypatch):
@@ -74,6 +83,7 @@ def test_go_worker_and_quota_projection_use_all_three_windows(tmp_path, monkeypa
         def open(self, request, *, timeout):
             assert request.full_url == ENDPOINT and timeout == 8
             assert request.get_header('Authorization') == 'Bearer fixture-only'
+            assert request.get_header('User-agent') == 'orrery-telemetry/1.0'
             return io.BytesIO(json.dumps({'usage': {
                 'rolling': {'status': 'ok', 'percent': 30, 'resetsAt': '2026-11-29T23:00:00Z'},
                 'weekly': {'status': 'rate-limited', 'percent': 100},

@@ -12,7 +12,18 @@ def read_models(config, *, public_if_key_missing=False):
         if not public_if_key_missing or str(error) != 'credential_unavailable':
             raise
         key = None
-    return parse_models(native_server_models.model_payload(ENDPOINT, key))
+    return parse_models(native_server_models.model_payload(
+        ENDPOINT, key, user_agent=native_connections.GO_HTTP_USER_AGENT))
+
+
+def _free_chat(row):
+    cost = row.get('cost')
+    text = cost.get('text') if isinstance(cost, dict) else None
+    if not isinstance(text, dict):
+        return False
+    prices = [text.get(direction) for direction in ('input', 'output')]
+    return all(isinstance(price, dict) and type(price.get('price')) in (int, float)
+               and price['price'] == 0 for price in prices)
 
 
 def parse_models(payload):
@@ -42,7 +53,7 @@ def parse_models(payload):
         capabilities = row.get('capabilities')
         tools = capabilities.get('tools') if isinstance(capabilities, dict) else None
         models[identity] = {'id': identity, 'name': name, 'type': row.get('type'),
-                            'context': context, 'vision': vision,
+                            'context': context, 'vision': vision, 'free': _free_chat(row),
                             'tools': tools.get('supported') if isinstance(tools, dict) else None}
     return models
 
@@ -54,6 +65,8 @@ def harness_reason(model, harness):
         return 'model_metadata_unavailable'
     if model['type'] != 'chat':
         return 'chat_model_required'
+    if model['free']:
+        return 'opencode_app_required'
     if harness == 'dsh' and model['tools'] is False:
         return 'model_tools_unsupported'
     return None

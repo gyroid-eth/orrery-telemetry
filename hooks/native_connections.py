@@ -15,6 +15,7 @@ KINDS = frozenset(LEGACY_KINDS.values())
 GO_MODEL_SOURCE = 'opencode-go'
 GO_DEFAULT_MODEL = 'deepseek-v4.1-flash'
 GO_API_ROOT = 'https://opencode.ai/inference/go'
+GO_HTTP_USER_AGENT = 'orrery-telemetry/1.0'
 GO_INFERENCE = {'dsh': GO_API_ROOT + '/anthropic/v1', 'hermes': GO_API_ROOT + '/openai/v1'}
 RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex-cli',
                           'gemini', 'dsh', 'hermes', 'auto', 'main', 'same', 'custom'})
@@ -60,6 +61,15 @@ def resolve_connection(manifest, connection_id):
         if (not isinstance(roots, list) or not all(isinstance(root, str) and '\0' not in root
                 and Path(root).is_absolute() for root in roots)):
             raise ValueError('invalid_connection_workspaces')
+    pins = spec.get('workspace_git_pins')
+    if pins is not None or spec.get('model_source') == GO_MODEL_SOURCE:
+        roots = spec.get('allowed_workspaces', [])
+        if not isinstance(pins, dict) or set(pins) != set(roots) or not all(
+                isinstance(pin, dict) and set(pin) == {'root', 'git_common_dir'}
+                and all(isinstance(pair, list) and len(pair) == 2
+                        and all(type(value) is int and value >= 0 for value in pair)
+                        for pair in pin.values()) for pin in pins.values()):
+            raise ValueError('invalid_connection_workspaces')
     return kind, spec
 
 
@@ -82,6 +92,20 @@ def _git_workspace(path):
     return tuple(Path(line).resolve(strict=True) for line in lines)
 
 
+def _directory_id(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def git_workspace_pin(path):
+    """Make a manifest pin for a trusted primary Git checkout."""
+    root = Path(path).resolve(strict=True)
+    repository = _git_workspace(root)
+    if not repository or repository[0] != root or not (root / '.git').is_dir():
+        raise ValueError('invalid_connection_workspaces')
+    return {'root': _directory_id(root), 'git_common_dir': _directory_id(repository[1])}
+
+
 def require_workspace(manifest, connection_id, cwd):
     _, spec = resolve_connection(manifest, connection_id)
     if 'allowed_workspaces' not in spec:
@@ -92,18 +116,23 @@ def require_workspace(manifest, connection_id, cwd):
             raise ValueError('connection_workspace_not_allowed')
         workspace = None
         for entry in spec['allowed_workspaces']:
+            configured = Path(entry)
             try:
-                root = Path(entry).resolve(strict=True)
+                root = configured.resolve(strict=True)
             except OSError:
                 continue
-            if not root.is_dir():
+            if root != configured or not root.is_dir():
                 continue
+            pin = spec.get('workspace_git_pins', {}).get(entry)
             if not os.path.lexists(root / '.git'):
-                if target.is_relative_to(root):
+                if pin is None and target.is_relative_to(root):
                     return
                 continue
             repository = _git_workspace(root)
             if repository is None:
+                continue
+            if pin is not None and (repository[0] != root or _directory_id(root) != pin['root']
+                    or _directory_id(repository[1]) != pin['git_common_dir']):
                 continue
             workspace = workspace or _git_workspace(target)
             if target.is_relative_to(root) and workspace == repository:

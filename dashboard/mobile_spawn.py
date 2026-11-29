@@ -144,6 +144,7 @@ def _catalog_choices(value):
             locality = model.get('locality') or provider.get('locality')
             models.append({'provider': provider_id, 'provider_label': label,
                            **({'locality': 'local'} if locality == 'local' else {}),
+                           **({'workspace_restricted': True} if provider.get('workspace_restricted') is True else {}),
                            'model': model['id'], 'default': model.get('default') is True,
                            'harnesses': routes, 'url_index': index, 'url_key': url_key})
     native_browser = value.get('native_browser_dirs')
@@ -226,6 +227,8 @@ def _failure_reason(response):
            for flag in retention_flags):
         return 'check_graph'
     code = response.get('error_code')
+    if code == 'connection_workspace_not_allowed':
+        return 'workspace_not_allowed'
     if code in ('spawn_pair_unavailable', 'url_selection_required'):
         return 'model_unavailable'
     error = response.get('error')
@@ -300,7 +303,8 @@ class MobileSpawn:
             'catalog':token,
             'configurable':configurable,
             'models':[{key:value for key, value in model.items()
-                       if key in {'model','provider','provider_label','locality','default','harnesses','url_index'}} for model in models],
+                       if key in {'model','provider','provider_label','locality','default','harnesses',
+                                  'url_index','workspace_restricted'}} for model in models],
             'directories':directories,
         }
 
