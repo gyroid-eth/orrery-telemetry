@@ -375,7 +375,8 @@ SOFTWARE.
         record.icon=symbol;record.status=status;
       }
       changed(record.tool,text(step.tool).split('__').at(-1));
-      changed(record.outcome,status==='failed'?(exit===null?'Failed':''):status==='running'?'Running…':status==='observed'?'Observed':'');
+      changed(record.outcome,status==='failed'?(exit===null?'Failed':''):
+        step.image_unavailable===true?'Image unavailable':status==='running'?'Running…':status==='observed'?'Observed':'');
       record.exit.hidden=exit===null;changed(record.exit,exit===null?'':'exit '+exit);
       const start=time(step.started),end=time(step.ended);
       changed(record.clock,Number.isFinite(start)&&Number.isFinite(end)&&end>=start?duration((end-start)/1000):'');

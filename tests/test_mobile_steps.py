@@ -50,6 +50,19 @@ def test_step_image_reference_is_scoped_to_the_mobile_reader_and_agent(monkeypat
         client._resolve_ref('OtherAgent', image['ref'], 'preview')
 
 
+@pytest.mark.parametrize(('provider','phase','tool'), [
+    ('codex', 'complete', 'view_image'), ('claude', 'call', 'Read'), ('dsh', 'call', 'read_image'),
+    ('hermes', 'call', 'vision_analyze'), ('antigravity', 'complete', 'view_file'),
+])
+def test_unavailable_image_has_a_status_and_no_preview_reference(provider,phase,tool):
+    event=raw('seen',step=dict(id='a'*32,phase=phase,tool=tool,status='observed',
+                               detail='diagram.png',image_unavailable=True))
+    projected,*_=history.project_page(dict(ok=True,provider=provider,events=[event]),
+                                     issue=lambda _: pytest.fail('unavailable image acquired an ID'))
+    step=projected[0]['step']
+    assert step['image_unavailable'] is True and 'image' not in step
+
+
 def collect(events, provider):
     node = shutil.which('node')
     if not node:
