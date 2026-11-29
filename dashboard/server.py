@@ -51,10 +51,14 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 61
+API_GENERATION = 62
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
+_SCOPE_API = _runtime_runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "bin/lib/instance_scope.py")
+)
+_read_instance_scope = _SCOPE_API["read_scope"]
 FRESH_MODE = os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh'
 if os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') is not None and not FRESH_MODE:
     raise ValueError('FRESH_CONTEXT_REQUIRES_EXPLICIT_MODE')
@@ -251,6 +255,10 @@ PROJECT_KEY = _env_text("AGENTSTACK_PROJECT_KEY", "")
 LABEL_PREFIX = _env_text("AGENTSTACK_LABEL_PREFIX", "org.agentstack")
 TERMINAL_SETTING = _env_text("AGENTSTACK_TERMINAL", "auto").lower()
 HOOKS_DIR = _env_path("AGENTSTACK_HOOKS_DIR", "~/.agentstack/hooks")
+# The POSIX cutover replaces the descriptor with the legacy services stopped.
+# Keep the selected scope for this process so removal cannot downgrade it.
+_INSTANCE_SCOPE = (None if GLOBAL_MODE or FRESH_MODE or os.name == "nt" else
+                   _read_instance_scope(os.environ.get("AGENTSTACK_HOME") or Path(HOOKS_DIR).parent))
 RUNTIME_DIR = _env_path("AGENTSTACK_RUNTIME_DIR", "~/.agentstack/runtime")
 PERSISTENT_PROFILES_DIR = _env_path(
     "AGENTSTACK_PERSISTENT_PROFILES_DIR", "~/.agentstack/profiles"
@@ -333,7 +341,26 @@ def _resolve_version() -> str:
 
 
 def _project_key() -> str:
+    if _INSTANCE_SCOPE is not None:
+        return _INSTANCE_SCOPE.canonical_project_key
     return PROJECT_KEY or VAULT
+
+
+def _roster_scope() -> dict:
+    if _INSTANCE_SCOPE is None:
+        return {"scope_mode": "project"}
+    # Opening the actual Dashboard DB verifies scope and persistent identity.
+    with _db():
+        return {"scope_mode": "instance", "mail_instance_id": _INSTANCE_SCOPE.mail_instance_id}
+
+
+def _add_mail_observation(row: dict, agent_id: int | None, *, observed: bool) -> None:
+    row.update(
+        mail_instance_id=_INSTANCE_SCOPE.mail_instance_id,
+        mail_agent_id=agent_id,
+        observation={"state": "observed" if observed else "unknown",
+                     "reason": None if observed else "unobserved" if agent_id is not None else "unregistered"},
+    )
 
 # --- Model-string normalization (read-time, non-destructive) ---------------
 # Each session registers a free-form `model` string, so the same model shows
@@ -1175,12 +1202,26 @@ class _ClosingConnection(sqlite3.Connection):
 
 
 def _db():
-    return sqlite3.connect(
+    con = sqlite3.connect(
         f"file:{DB_PATH}?mode=ro",
         uri=True,
         timeout=2,
         factory=_ClosingConnection,
     )
+    if _INSTANCE_SCOPE is not None:
+        try:
+            # Verify within the snapshot used by the queries that follow.
+            con.execute("BEGIN")
+            identity = con.execute("SELECT instance_id FROM mail_instances WHERE id=1").fetchone()
+            mode = con.execute("SELECT value FROM namespace_metadata WHERE key='scope_mode'").fetchone()
+            projects = con.execute("SELECT human_key FROM projects LIMIT 2").fetchall()
+            if (identity != (_INSTANCE_SCOPE.mail_instance_id,) or mode != ("instance",)
+                    or projects != [(_INSTANCE_SCOPE.canonical_project_key,)]):
+                raise sqlite3.OperationalError("Dashboard Mail instance scope mismatch")
+        except sqlite3.Error:
+            con.close()
+            raise
+    return con
 
 
 class _RegistrationIndex:
@@ -1362,9 +1403,14 @@ class _AgentsAnswer:
         self.payload = {
             "ts": int(time.time()),
             "history_days": history_days,
-            "project_key": _project_key() or None,
             "agents": build_agents(history_days),
         }
+        if _INSTANCE_SCOPE is None:
+            self.payload.update(scope_mode="project", project_key=_project_key() or None)
+        else:
+            self.payload.update(scope_mode="instance", mail_instance_id=_INSTANCE_SCOPE.mail_instance_id)
+            for row in self.payload["agents"]:
+                row.pop("project_key", None)
         self._lock = threading.Lock()
         self._bodies: dict[str, bytes] = {}
 
@@ -1382,9 +1428,7 @@ class _AgentsAnswer:
             return self.payload
         rows = self.payload["agents"]
         return {
-            "ts": self.payload["ts"],
-            "history_days": self.payload["history_days"],
-            "project_key": self.payload["project_key"],
+            **self.payload,
             "scope": "live",
             "agents": [row for row in rows if _is_live_roster_row(row)],
             "retired": [row["name"] for row in rows if row.get("category") == "retired"],
@@ -1915,7 +1959,7 @@ def _mail_registrations(con, name: str | None = None) -> dict[str, dict]:
     retired_filter = "retired_at IS NULL" if _has_retired_at() else "1=1"
     rows = con.execute(
         f"""
-        SELECT name, model, program, task_description, last_active_ts
+        SELECT id, name, model, program, task_description, last_active_ts
         FROM agents WHERE {retired_filter}{" AND name = ?" if name is not None else ""}
         ORDER BY name, last_active_ts, id
         """,
@@ -1930,6 +1974,8 @@ def _mail_registrations(con, name: str | None = None) -> dict[str, dict]:
             "task": r["task_description"] or "",
             "last_active": _iso_to_epoch(r["last_active_ts"]),
         }
+        if _INSTANCE_SCOPE is not None:
+            chosen[r["name"]]["mail_agent_id"] = r["id"]
     return chosen
 
 
@@ -2591,6 +2637,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 **reader_fields,
             }
         )
+        if _INSTANCE_SCOPE is not None:
+            registered = registrations.by_project.get((_project_key(), name)) if registrations else None
+            agent_id = (registered["id"] if registered is not None and m is not None
+                        and registered["program"] == program and registered["id"] == m.get("mail_agent_id")
+                        else None)
+            _add_mail_observation(rows[-1], agent_id, observed=agent_id is not None)
         record_timing("rows")
     # 2nd pass: tmux 不在の ORRERY Mail 登録 (retired / gone) も rows に含める。
     # これが無いと kill 直後の retired agent が deck の showAll でも見えず、
@@ -2611,7 +2663,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
             cutoff_sql, cutoff_params = _history_cutoff(history_days)
             cur.execute(
                 f"""
-                SELECT a.name, a.model, a.program, a.task_description, a.last_active_ts,
+                SELECT a.id, a.name, a.model, a.program, a.task_description, a.last_active_ts,
                        {retired_flag} AS retired
                 FROM agents a
                 JOIN projects p ON a.project_id = p.id
@@ -2651,6 +2703,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 runtime = None if r["retired"] else codex_apps.get(r["name"])
                 if runtime:
                     _apply_codex_app_runtime(row, runtime)
+                if _INSTANCE_SCOPE is not None:
+                    _add_mail_observation(row, r["id"], observed=runtime is not None)
                 rows.append(row)
         except Exception:
             pass  # 失敗しても tmux ベースの rows は返す
@@ -2959,10 +3013,11 @@ _AGENT_FM_RE = re.compile(r"^agent:\s*(.+?)\s*$", re.M)
 
 
 def _deliverable_roots() -> list[str]:
-    """Return generic, project-scoped roots that may contain ``LOG_*.md``.
+    """Return configured or inherited roots that may contain ``LOG_*.md``.
 
     An explicit colon-separated ``AGENTSTACK_DELIVERABLE_ROOTS`` list is the
-    project's source of truth.  Otherwise the log skill's fallback contract is
+    source of truth. Instance scope can inherit roots saved by cutover.
+    In project scope the log skill's fallback contract is
     used: ``logs/`` below the configured project.  With no project path, the
     server's cwd is resolved to its git root once and then used as the fallback.
     ``AGENTSTACK_VAULT`` remains a link-integration hint; it is not a private
@@ -2973,6 +3028,12 @@ def _deliverable_roots() -> list[str]:
         candidates = configured.split(os.pathsep)
     elif GLOBAL_MODE:
         return []
+    elif _INSTANCE_SCOPE is not None:
+        inherited = os.environ.get("AGENTSTACK_LEGACY_DELIVERABLE_ROOT", "").strip()
+        candidates = inherited.split(os.pathsep) if inherited else _INSTANCE_SCOPE.legacy_deliverable_roots
+        if (not candidates and PROJECT_KEY in _INSTANCE_SCOPE.internal_keys and os.path.isabs(PROJECT_KEY)
+                and PROJECT_KEY != _SCOPE_API["PUBLIC_INSTANCE_KEY"]):
+            candidates = [os.path.join(PROJECT_KEY, "logs")]
     else:
         base = PROJECT_KEY if os.path.isabs(PROJECT_KEY) else ""
         if not base:
@@ -10031,6 +10092,17 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
 
 def _mcp_call(method: str, args: dict, timeout: int = 15) -> dict:
     """Call one ORRERY Mail tool, shaping arguments to its advertised schema."""
+    if _INSTANCE_SCOPE is not None and method != "health_check":
+        health = _mcp_call("health_check", {}, timeout=timeout).get("data", {})
+        if (not isinstance(health, dict) or health.get("status") != "ok" or health.get("scope_mode") != "instance"
+                or health.get("server_instance_id") != _INSTANCE_SCOPE.mail_instance_id):
+            return {"ok": False, "error": "Dashboard Mail instance scope mismatch",
+                    "error_code": "mail_instance_scope_mismatch"}
+        if args.get("project_key") == _INSTANCE_SCOPE.canonical_project_key:
+            # The canonical storage key can also be an origin alias. A
+            # Dashboard operation selected from the canonical DB uses the
+            # whole instance, including agents registered since the cutover.
+            args = {key: value for key, value in args.items() if key != "project_key"}
     allowed = _mcp_tool_parameters(method)
     if (method == "register_agent" and "existing_agent_id" in args
             and (allowed is None or "existing_agent_id" not in allowed)):
@@ -10905,7 +10977,14 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     if standalone and not spec.standalone_supported:
         return {"ok": False,
                 "error": f"standalone not supported for provider {provider}"}
-    if _is_wsl() and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
+    wsl = _is_wsl()
+    if _INSTANCE_SCOPE is not None and wsl:
+        resolved = _resolve_spawn_directory(work_dir)
+        if resolved is None:
+            return {"ok": False, "error": "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"}
+        work_dir = resolved[0]
+        request = {**request, "work_dir": work_dir}
+    if wsl and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
         reason = _spawn_computer_catalog().get("computer_use_reason")
         if reason:
             return {"ok": False, "error": reason}
@@ -11049,9 +11128,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             "## 補足", "",
             f"- 親エージェント: {parent}",
             "- spawn 元: dashboard `+ NEW AGENT` (POST /api/spawn)",
-            f"- ORRERY Mail の project_key は `{project_key}` を使うこと "
-            "(cwd ではない、特に worktree モード時は必須)",
         ]
+        if _INSTANCE_SCOPE is None:
+            body_lines.append(f"- ORRERY Mail の project_key は `{project_key}` を使うこと "
+                              "(cwd ではない、特に worktree モード時は必須)")
         if worktree:
             body_lines += [
                 f"- 分離 worktree モードで起動 (branch: exp/{child_name})",
@@ -11288,6 +11368,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     else:
         env["PARENT_AGENT"] = parent
     env["PROJECT_KEY"] = project_key
+    if _INSTANCE_SCOPE is not None:
+        env["AGENTSTACK_PROJECT_KEY"] = project_key
     # launchd の最小 PATH には ~/.local/bin が無く、spawn_child.sh が tmux 内で
     # 起動する `zsh -lc` は非対話シェルのため ~/.zshrc を source せず claude が
     # PATH に乗らない (cold start で claude 即落ち → tmux session が cleanup-
@@ -12333,8 +12415,13 @@ class Handler(BaseHTTPRequestHandler):
             # API (ORRERY cockpit): raise it only when something they rely on
             # is added or changes meaning; record it in a changelog.d fragment.
             # Managed this way from 2 on; every earlier release reported 1.
-            self._send(200, json.dumps({"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
-                                        "session_action_revision": True}).encode(), "application/json; charset=utf-8")
+            try:
+                payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
+                           "session_action_revision": True, **_roster_scope()}
+            except sqlite3.Error:
+                self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
+            else:
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/mobile-portrait":
             import ipaddress
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:
@@ -12396,6 +12483,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/agents":
+            try:
+                _roster_scope()
+            except sqlite3.Error:
+                self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
+                return
             q = parse_qs(urlparse(self.path).query)
             history_days = _parse_history_days((q.get("days") or [""])[0])
             scope = (q.get("scope") or [""])[0]

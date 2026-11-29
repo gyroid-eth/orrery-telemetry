@@ -242,9 +242,15 @@ def test_spawn_root_replacement_and_filesystem_aliases(monkeypatch, tmp_path):
     home, extra = tmp_path / "home", tmp_path / "extra"
     home.mkdir()
     extra.mkdir()
+    windows = tmp_path / "mnt" / "c" / "work"
+    windows.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("AGENTSTACK_SPAWN_ROOTS", raising=False)
     assert server._spawn_roots() == [str(home.resolve())]
+    assert server._resolve_spawn_directory(str(windows)) is None
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", str(windows))
+    assert server._resolve_spawn_directory(str(windows)) == (str(windows), str(windows))
+    assert server._resolve_spawn_directory(str(windows.parent)) is None
     monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", str(extra))
     assert server._spawn_roots() == [str(extra.resolve())]
     monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", os.pathsep.join(map(str, (home, extra))))
@@ -331,12 +337,40 @@ def test_dashboard_fallbacks_and_adapter_startup(monkeypatch, tmp_path):
     assert server._deliverable_roots() == [str(cwd / "logs")]
     monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", os.pathsep.join(str(p / "logs") for p in (project, parallel)))
     assert server._deliverable_roots() == [str(p / "logs") for p in (project, parallel)]
-    with pytest.raises(adapter.ConfigurationError, match="explicit ORRERY_MCP_PROJECT_KEY"):
-        adapter.Config.from_env({"ORRERY_MCP_MODE": "legacy"})
+    assert adapter.Config.from_env({"ORRERY_MCP_MODE": "legacy"}).project_key is None
     assert {58, 59, server.API_GENERATION} <= model.SUPPORTED_APIS["legacy"]
     assert server.API_GENERATION + 1 not in model.SUPPORTED_APIS["legacy"]
     observe(11, open_api=server.API_GENERATION, legacy_accepts_59=True,
-            old_adapter_requires_project_before_read=True, log_fallbacks=["project", "vault", "cwd", "explicit-multiple"])
+            log_fallbacks=["project", "vault", "cwd", "explicit-multiple"])
+
+
+def test_dashboard_instance_inherits_only_configured_legacy_log_roots(monkeypatch, tmp_path):
+    from dashboard import server
+
+    old, vault, cwd = [tmp_path / name for name in ("old", "vault", "cwd")]
+    for root in (old, vault, cwd):
+        (root / "logs").mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(server, "PROJECT_KEY", "")
+    monkeypatch.setattr(server, "VAULT", str(vault))
+    monkeypatch.delenv("AGENTSTACK_DELIVERABLE_ROOTS", raising=False)
+    monkeypatch.delenv("AGENTSTACK_LEGACY_DELIVERABLE_ROOT", raising=False)
+    path = tmp_path / "connections/local.json"
+    path.parent.mkdir()
+    descriptor = {"scope_mode": "instance", "expected_server_instance_id": "fixture-id",
+                  "canonical_project_key": str(old)}
+    path.write_text(json.dumps(descriptor))
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._read_instance_scope(tmp_path))
+    assert server._deliverable_roots() == []
+    monkeypatch.setattr(server, "PROJECT_KEY", str(old))
+    assert server._deliverable_roots() == [str(old / "logs")]
+    path.write_text(json.dumps({**descriptor, "legacy_deliverable_roots": [str(p / "logs") for p in (old, vault)]}))
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._read_instance_scope(tmp_path))
+    assert server._deliverable_roots() == [str(old / "logs"), str(vault / "logs")]
+    monkeypatch.setenv("AGENTSTACK_LEGACY_DELIVERABLE_ROOT", str(vault / "logs"))
+    assert server._deliverable_roots() == [str(vault / "logs")]
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(cwd / "logs"))
+    assert server._deliverable_roots() == [str(cwd / "logs")]
 
 
 def test_candidate_migration_changes_schema_as_well_as_values(tmp_path):

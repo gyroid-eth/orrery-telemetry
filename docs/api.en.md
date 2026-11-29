@@ -91,13 +91,24 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"api":61}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":62}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
 
 - `version`: when the release was made (`YYYY.MM.DD`, or `YYYY.MM.DD.N` for another release on the same date; see the [CHANGELOG](../CHANGELOG.md)). It is not a compatibility promise
 - `api`: the **compatibility generation** for the programs that use this API ([ORRERY cockpit](https://github.com/gyroid-eth/orrery) and others). It goes up by one only when an endpoint or field those programs rely on is **added or changes meaning**, and a [changelog fragment](../changelog.d/) records it (collected into the CHANGELOG at release; see [Contributing](../CONTRIBUTING.md#changelog-fragments-and-releases)); it does not go up with every release. A program should decide whether a feature it needs is there from `api`, not from the date in `version` (the cockpit warns at startup when `api` is lower than it needs). This scheme starts at `api` 2; every earlier release reports 1, whatever it can do
+
+- `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
+
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–62, and fresh generations 34–50, 52, 53 and 55–62. In legacy mode it checks the generation before reading the selected scope.
+
+| Adapter and Dashboard | Result |
+|---|---|
+| Updated adapter, older legacy Dashboard without `scope_mode` | Reads the explicitly selected project |
+| Updated adapter, `scope_mode: project` | Reads the explicitly selected project |
+| Updated adapter, `scope_mode: instance` | Unset `ORRERY_MCP_PROJECT_KEY` to read the matching Mail instance |
+| Older adapter, new Dashboard in either scope | Stops on the unsupported API generation. Update the checkout and restart `serve` |
 
 ### Explicit fresh dashboard (API 34, API1 / API2a / API2b-1)
 
@@ -392,7 +403,11 @@ In API 53, Antigravity reports permissions with `permission_source: "launch"`. F
 
 API 60 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible legacy rows. Supporting legacy and fresh versions advertise `session_action_revision: true` in `GET /api/version`. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a legacy permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For legacy permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
 
-### Project-scope read metadata (legacy, API 37)
+### Instance-scope reads (legacy, API 62)
+
+`/api/agents` reports `scope_mode` in the full response and with `scope=live`. Instance responses carry `mail_instance_id` at the top level and on each row. Rows also carry `mail_agent_id` and `observation`. Tmux rows without a verified registration have `mail_agent_id: null` and `observation.state: "unknown"`. Read clients check that the roster and `/api/version` identify the same Mail instance and look up a numeric ID only when it identifies a unique registration. The `days` query still selects the history window.
+
+### Project-scope read metadata (legacy project mode, API 37)
 
 Legacy responses add top-level project_key, identifying the Dashboard project used to select historical registrations without tmux. It does not mean every roster row belongs to that project. Each agent row adds nullable project_key. Live tmux rows use the existing single registration-index read; names shared by projects, missing registrations and unavailable registration indexes yield null. Historical rows identify the project already selected by the exact-project SQL query. A Mail project is a coordination namespace, not a working-directory claim.
 
@@ -629,7 +644,7 @@ curl -s 'http://127.0.0.1:8770/api/deliverables?agent=WindyFermi'
 }
 ```
 
-At most 25 items are returned. If `AGENTSTACK_DELIVERABLE_ROOTS` is set, its `:`-separated roots are scanned recursively. Otherwise the base is selected in the order project, vault, cwd / Git root, and its `logs/` is used. Only items whose `LOG_*.md` frontmatter `agent:` matches the query agent are returned.
+At most 25 items are returned. If `AGENTSTACK_DELIVERABLE_ROOTS` is set, its `:`-separated roots are scanned recursively. Otherwise project mode looks for `logs/` under the project, vault, or working directory / Git root, in that order. Instance mode uses the existing roots supplied by `AGENTSTACK_LEGACY_DELIVERABLE_ROOT` or stored as `legacy_deliverable_roots` in `connections/local.json`. If the old project is still configured, its `logs/` is a fallback. With no candidates the result is empty. Only items whose `LOG_*.md` frontmatter `agent:` matches the query agent are returned.
 
 An item's `vault` is the vault name only when the file is inside `AGENTSTACK_VAULT`. In that case `rel` is a vault-relative path and the UI can create an Obsidian link. Outside the vault, `vault` is empty, `rel` is relative to the scan root, and the UI displays a non-link item. Top-level `vault` is a compatibility field returning the configured vault name.
 
@@ -818,6 +833,8 @@ Clear only the task override (omitted role, emoji, and group retain their values
 ```
 
 ## POST `/api/spawn`
+
+On WSL in legacy instance mode, a launch requires an existing `dir` within `AGENTSTACK_SPAWN_ROOTS`. The default is the Linux `$HOME`. To launch in a Windows folder, add its mounted path, such as `/mnt/c/...`, explicitly.
 
 To start a standard child with the browser integration off, keep the default `base` and send `tools.browser_off: true` (`--tools no-browser` on the CLI). Built-in harness tools remain available. `GET /api/spawn-names` advertises this option with `supports_browser_off: true`.
 

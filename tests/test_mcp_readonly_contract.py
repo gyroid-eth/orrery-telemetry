@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integrations/chatg
 from orrery_chatgpt_mcp.model import Dashboard, SUPPORTED_APIS, ToolError, invoke, snapshot
 
 PROJECT = "/fixture/selected"
+INSTANCE = "c0ffee00-1234-4567-89ab-123456789abc"
 
 
 def test_served_dashboard_generation_is_supported_by_both_readonly_modes():
@@ -58,7 +59,7 @@ def isolated_roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "DB_PATH", str(database))
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(tmp_path / "session-index"))
-    monkeypatch.setattr(server, "_project_key", lambda: PROJECT)
+    monkeypatch.setattr(server, "PROJECT_KEY", PROJECT)
     monkeypatch.setattr(server, "tmux_state", lambda: sessions)
     for attr in ("_codex_app_runtimes", "_deliverables_index", "_name_substitutions", "_persistent_profiles"):
         monkeypatch.setattr(server, attr, lambda: {})
@@ -72,6 +73,28 @@ def isolated_roster(monkeypatch, tmp_path):
     server._RETIRED_AT_CACHE.clear()
     server.invalidate_display_reuse()
     return database
+
+
+@pytest.fixture
+def instance_roster(isolated_roster, monkeypatch, tmp_path):
+    path = tmp_path / "connections/local.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"scope_mode": "instance", "canonical_project_key": PROJECT,
+                               "legacy_project_keys": ["/fixture/foreign"],
+                               "expected_server_instance_id": INSTANCE}))
+    with sqlite3.connect(isolated_roster) as db:
+        db.executescript("""
+            DELETE FROM agents WHERE project_id = 2;
+            DELETE FROM projects WHERE id = 2;
+            CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT);
+            CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance');
+        """)
+        db.execute("INSERT INTO mail_instances VALUES (1, ?)", (INSTANCE,))
+    monkeypatch.setattr(server, "PROJECT_KEY", "")
+    monkeypatch.setattr(server, "VAULT", "")
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._read_instance_scope(tmp_path))
+    return isolated_roster
 
 
 @contextlib.contextmanager
@@ -90,6 +113,7 @@ def test_mixed_projects_and_stopped_agents_from_real_dashboard(isolated_roster):
     with real_dashboard() as dashboard:
         raw = dashboard.read("/api/agents?days=30")
         assert raw["project_key"] == PROJECT
+        assert raw["scope_mode"] == dashboard.read("/api/version")["scope_mode"] == "project"
         rows = {row["name"]: row for row in raw["agents"]}
         assert rows["ForeignLive"]["project_key"] == "/fixture/foreign"
         assert rows["Ambiguous"]["project_key"] is None
@@ -110,6 +134,99 @@ def test_mixed_projects_and_stopped_agents_from_real_dashboard(isolated_roster):
                 invoke("orrery_get_agent", {"name": name}, dashboard, "legacy", project_key=PROJECT)
         with pytest.raises(ToolError):
             invoke("orrery_list_agents", {}, dashboard, "legacy", project_key="/fixture/foreign")
+
+
+def test_instance_roster_and_chatgpt_reads_from_real_dashboard(instance_roster):
+    with real_dashboard() as dashboard:
+        version = dashboard.read("/api/version")
+        assert version["scope_mode"] == "instance"
+        assert version["mail_instance_id"] == INSTANCE
+        for route in ("/api/agents?days=30", "/api/agents"):
+            roster = dashboard.read(route)
+            assert roster["scope_mode"] == "instance"
+            assert roster["mail_instance_id"] == INSTANCE
+            assert "project_key" not in roster
+            rows = {row["name"]: row for row in roster["agents"]}
+            assert rows["ScopedLive"]["mail_agent_id"] == 1
+            assert rows["Gone"]["mail_agent_id"] == 4
+            assert rows["Unregistered"]["mail_agent_id"] is None
+            assert rows["Unregistered"]["observation"]["state"] == "unknown"
+            assert rows["ForeignLive"]["mail_agent_id"] is None
+        status = invoke("orrery_status", {}, dashboard, "legacy")
+        assert status["scope"]["kind"] == "mail_instance"
+        assert status["observations"]["registered"] == 5
+        agents = invoke("orrery_list_agents", {}, dashboard, "legacy")["agents"]
+        assert any(agent["name"] == "Unregistered" and agent["running"] is None for agent in agents)
+        result = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 4}, dashboard, "legacy")
+        assert result["agent"]["name"] == "Gone"
+        for agent_id in (2, 6):
+            with pytest.raises(ToolError, match="unique registered identity"):
+                invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": agent_id}, dashboard, "legacy")
+
+
+def test_instance_http_and_mail_calls_refuse_mismatched_scope(instance_roster, monkeypatch):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    with real_dashboard() as dashboard:
+        dashboard.read("/api/agents")  # Prime the roster cache before the DB changes.
+        with sqlite3.connect(instance_roster) as db:
+            db.execute("UPDATE mail_instances SET instance_id = 'another-instance'")
+        for route in ("/api/version", "/api/agents"):
+            with pytest.raises(HTTPError) as error:
+                urlopen(f"http://{dashboard.host}:{dashboard.port}{route}", timeout=3)
+            assert error.value.code == 503
+
+    calls = []
+
+    def mail_call(method, params, timeout):
+        calls.append(params["name"])
+        return {"ok": True, "result": {"structuredContent": {
+            "status": "ok", "scope_mode": "instance", "server_instance_id": "another-instance",
+        }}}
+
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda *args: None)
+    monkeypatch.setattr(server, "_mcp_jsonrpc", mail_call)
+    result = server._mcp_call("register_agent", {"name": "FixtureAgent"})
+    assert result["error_code"] == "mail_instance_scope_mismatch"
+    assert calls == ["health_check"]
+
+
+def test_instance_mail_calls_omit_the_canonical_key_but_keep_an_explicit_origin(instance_roster, monkeypatch):
+    calls = []
+
+    def mail_call(method, params, timeout):
+        calls.append((params["name"], params["arguments"]))
+        result = {"status": "ok", "scope_mode": "instance", "server_instance_id": INSTANCE}
+        return {"ok": True, "result": {"structuredContent": result}}
+
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda *args: None)
+    monkeypatch.setattr(server, "_mcp_jsonrpc", mail_call)
+    for project in (PROJECT, "/fixture/foreign"):
+        assert server._mcp_call("retire_agent", {"project_key": project, "agent_name": "NewAgent"})["ok"]
+    assert calls == [("health_check", {}), ("retire_agent", {"agent_name": "NewAgent"}),
+                     ("health_check", {}), ("retire_agent", {"agent_name": "NewAgent", "project_key": "/fixture/foreign"})]
+
+
+@pytest.mark.parametrize("provider,program", [
+    ("claude", "claude-code"), ("codex", "codex-cli"), ("gemini", "antigravity"),
+    ("strata", "dsh"), ("deepseek", "hermes"),
+])
+def test_wsl_instance_spawn_requires_an_explicit_root_outside_home(instance_roster, monkeypatch, tmp_path, provider, program):
+    home, windows = (tmp_path / "home"), (tmp_path / "mnt/c/work")
+    home.mkdir()
+    windows.mkdir(parents=True)
+    script = tmp_path / "launcher"
+    script.touch()
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AGENTSTACK_SPAWN_ROOTS", raising=False)
+    spec = server.SpawnLaunchSpec(provider=provider, program=program, model="fixture", script=str(script))
+    payload = {"parent": "FixtureParent", "task": "verify", "dry_run": True, "dir": str(windows)}
+    assert "AGENTSTACK_SPAWN_ROOTS" in server.spawn_with_launch_spec(payload, spec)["error"]
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", str(windows))
+    result = server.spawn_with_launch_spec(payload, spec)
+    assert result["ok"] and result["argv"][-1] == str(windows)
 
 
 def test_unavailable_registration_index_never_assigns_live_project(isolated_roster, monkeypatch):

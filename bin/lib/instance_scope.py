@@ -17,6 +17,7 @@ class InstanceScope:
     canonical_project_key: str
     legacy_project_keys: frozenset[str]
     mail_instance_id: str
+    legacy_deliverable_roots: tuple[str, ...] = ()
 
     @property
     def internal_keys(self) -> frozenset[str]:
@@ -58,11 +59,14 @@ def read_scope(install: Path | str | None = None) -> InstanceScope | None:
         canonical = data.get("canonical_project_key")
         legacy = data.get("legacy_project_keys", [])
         instance = data.get("expected_server_instance_id")
+        roots = data.get("legacy_deliverable_roots", [])
         if (mode != "instance" or not _identifier(canonical) or not Path(canonical).is_absolute()
                 or not isinstance(legacy, list) or not all(_identifier(key) for key in legacy)
+                or not isinstance(roots, list)
+                or not all(_identifier(root) and Path(root).is_absolute() for root in roots)
                 or not _identifier(instance)):
             raise ValueError("invalid instance descriptor")
-        return InstanceScope(canonical, frozenset(legacy), instance)
+        return InstanceScope(canonical, frozenset(legacy), instance, tuple(roots))
     except (OSError, ValueError) as exc:
         raise ValueError("SCOPE_STATE_INVALID: cannot verify the local connection descriptor") from exc
 
