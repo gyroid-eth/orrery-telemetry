@@ -77,9 +77,37 @@ def test_read_only_retains_unknown_disclosure_and_hides_session_actions(phone):
     assert all(op != 'session' for op, payload in state['calls'])
 
 
+@pytest.mark.parametrize('phone', [{'session': True, 'permission_batch': True}], indirect=True)
+@pytest.mark.parametrize('both', [True, False])
+def test_phone_stages_permissions_and_confirms_once(phone, both):
+    _, js, wait, state = phone
+    state['gate'] = threading.Event()
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-apply-permissions')?.disabled === true")
+    assert js("document.querySelector('.reader-session-options button[value=personal]').disabled")
+    js("document.querySelector('.reader-session-options button[value=control]').click()")
+    js("document.querySelector('.reader-session-options button[value=temporary]').click()")
+    if not both:
+        js("document.querySelector('.reader-session-options button[value=temporary]').click()")
+    assert [payload['action'] for op, payload in state['calls'] if op == 'session'] == ['view']
+    js("document.querySelector('.reader-session-apply-permissions').click()")
+    wait("document.querySelector('#reader-session-title').textContent==='Restarting…'")
+    state['gate'].set()
+    wait("document.querySelector('#reader-session-title').textContent==='Permissions updated'")
+    expected = (dict(action='permissions', value=dict(computer_use='control', browser_mode='temporary'))
+                if both else dict(action='computer_use', value='control'))
+    assert [payload for op, payload in state['calls'] if op == 'session' and payload['action'] != 'view'] == [
+        dict(epoch='fixture-epoch', ticket='a'*32, **expected)
+    ]
+
+
 @pytest.mark.parametrize('action,extra,valid', [
     ('capability', {}, False),
     ('view', {'name':'FixtureTuring'}, True),
+    ('permissions', {'ticket':'b'*32, 'value':{'computer_use':'view','browser_mode':'temporary'}}, True),
+    ('permissions', {'ticket':'b'*32, 'value':{'computer_use':'view'}}, False),
+    ('permissions', {'ticket':'b'*32, 'value':{'computer_use':'view','browser_mode':'unknown'}}, False),
     ('view', {'name':'FixtureTuring','mail_agent_id':9}, False),
     ('view', {'name':'FixtureTuring','mail_agent_id':9,'mail_instance_id':'a'*32}, True),
     ('exit', {'ticket':'b'*32}, True),

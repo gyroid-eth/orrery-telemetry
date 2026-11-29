@@ -142,6 +142,42 @@ def test_permission_computer_view_preserves_browser_settings(stopped, monkeypatc
                                "screen": {"server": "orrery-screen", "access": "read"}}
 
 
+def test_joint_permission_check_and_resume_change_both_in_one_launch(stopped, monkeypatch):
+    _, record, provider, _ = stopped
+    monkeypatch.setenv("AGENTSTACK_HOME", str(ROOT))
+    monkeypatch.setattr(server.shutil, "which", lambda executable: "/bin/true")
+    monkeypatch.setattr(server, "_codex_resume_child_home", lambda *a, **k: None)
+    monkeypatch.setattr(server, "ABS_CLAUDE", sys.executable)
+    monkeypatch.setattr(server, "HOOKS_DIR", str(ROOT / "hooks"))
+    monkeypatch.setattr(server, "_claude_resume_proxy_runner", lambda: sys.executable)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda tool: {"existing_agent_id"})
+    save_selection(record, provider, "mail-only", {"browser": {"device": ""}, "mcp": ["reader"]})
+    before = record.read_bytes()
+    calls = []
+
+    def resume(name, **options):
+        calls.append((name, options))
+        assert json.loads(record.read_text())["tools"] == tools
+        return {"ok": True, "action": "resumed"}
+
+    tools = {"browser_mode": "off", "mcp": ["reader"],
+             "screen": {"server": "orrery-screen", "access": "read"}}
+    def check_relay(selection):
+        assert selection["tools"] == tools
+
+    monkeypatch.setattr(child_tools, "check_screen_relay", check_relay)
+    monkeypatch.setattr(server, "do_resume", resume)
+    permission = {"history_session_id": SID, "computer_use": "view", "browser_mode": "off"}
+    checked = server.do_jump(NAME, permission=permission, check_only=True)
+    assert checked.get("action") == "validated", checked
+    assert record.read_bytes() == before
+    assert not calls
+
+    result = server.do_jump(NAME, open_terminal=False, permission=permission, expected_start="stopped")
+    assert result["ok"] and result["tools_changed"] and result["tools"] == tools, result
+    assert calls == [(NAME, {"open_terminal": False, "expected_history_session_id": SID})]
+
+
 def test_restart_with_computer_off_reports_off_on_linux(stopped, monkeypatch):
     _, record, provider, state = stopped
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
@@ -304,6 +340,7 @@ def test_permission_rejects_whole_selection_and_invalid_patch_values(monkeypatch
     for options in ({"permission": browser, "base": "mail-only"}, {"permission": browser, "tools": {}},
                     {"permission": {**browser, "computer_use": "off"}},
                     {"permission": {**browser, "browser_mode": "temporary"}},
+                    {"permission": {"history_session_id": SID, "computer_use": "view", "browser_mode": "on"}},
                     {"permission": {"history_session_id": "../fixture", "browser_mode": "personal"}},
                     {"permission": {"history_session_id": SID, "browser_mode": "on"}},
                     {"permission": {"history_session_id": SID, "browser_use": 1}},

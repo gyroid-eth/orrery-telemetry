@@ -1172,7 +1172,7 @@ def claude_mcp_definitions(claude_json: str, cwd: str) -> dict:
 
 
 def change_permission(tools: dict, permission: dict, definitions: dict | None, *, managed_screen: bool = False) -> dict:
-    """Patch one permission in a saved, normalized selection."""
+    """Patch the requested permissions in a saved, normalized selection."""
     definitions = definitions if isinstance(definitions, dict) else {}
 
     def definition(name):
@@ -1185,6 +1185,7 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
 
     changed = dict(tools)
     mcp = list(tools.get("mcp", ()))
+    removed = set()
     if "computer_use" in permission:
         mode = permission["computer_use"]
         removed = {name for name in mcp if _cua_server(name, definition(name))}
@@ -1208,24 +1209,24 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
             if direct not in mcp:
                 mcp.append(direct)
             removed.discard(direct)
-    elif "browser_mode" in permission:
+    if "browser_mode" in permission:
         if tools.get("chrome_extension"):
             raise ToolsError("Disable the separately configured Chrome extension before changing Browser use")
         changed.pop("browser", None)
         changed.pop("browser_off", None)
         changed["browser_mode"] = permission["browser_mode"]
-        removed = {name for name in mcp if _codex_chrome_server(name, definition(name))}
-    elif permission["browser_use"]:
+        removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
+    elif permission.get("browser_use") is True:
         changed.pop("browser_off", None)
         changed.pop("browser_mode", None)
         changed.setdefault("browser", {})
         return changed
-    else:
+    elif "browser_use" in permission:
         if tools.get("chrome_extension"):
             raise ToolsError("Disable the separately configured Chrome extension before setting Browser Off")
         changed.pop("browser", None)
         changed.pop("browser_mode", None)
-        removed = {name for name in mcp if _codex_chrome_server(name, definition(name))}
+        removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
 
     for key, values in (("mcp", mcp), ("approve_all", tools.get("approve_all", ()))):
         kept = [name for name in values if name not in removed]

@@ -78,6 +78,9 @@
 
     function settings() {
       const body = frame('Session controls');
+      const combined = catalog.permission_batch === true;
+      const staged = {};
+      let submit;
       const reasons = Object.values(catalog.controls).map(setting => setting.reason);
       const sharedReason = reasons[0] && reasons.every(reason => reason === reasons[0]) ? reasons[0] : '';
       for (const [key, options] of Object.entries(modes)) {
@@ -100,12 +103,20 @@
           choices.setAttribute('role', 'group');
           choices.setAttribute('aria-labelledby', heading.id);
           for (const [value, label] of Object.entries(options)) {
+            const action = key === 'browser_use' ? 'browser_mode' : key;
             const choice = button(label, '', () => {
-              if (setting.value !== value) review({
-                action:key === 'browser_use' ? 'browser_mode' : key,
-                value, label, setting:key, effect:setting.action,
-              });
+              if (!combined) {
+                if (setting.value !== value) review({action, value, label, setting:key, effect:setting.action});
+                return;
+              }
+              if (setting.value === value || staged[action] === value) delete staged[action];
+              else staged[action] = value;
+              for (const option of choices.children) {
+                option.setAttribute('aria-pressed', String(option.value === (staged[action] ?? setting.value)));
+              }
+              submit.disabled = !Object.keys(staged).length;
             });
+            choice.value = value;
             choice.setAttribute('aria-pressed', String(setting.value === value));
             choice.disabled = !setting.options.includes(value);
             choices.append(choice);
@@ -123,7 +134,25 @@
         body.append(group);
       }
       if (sharedReason) body.append(el('p', 'reader-session-reason', mask(sharedReason)));
-      if (Object.values(catalog.controls).some(setting => setting.action === 'restart')) {
+      if (combined) {
+        const effect = catalog.controls.computer_use.action;
+        const verb = effect === 'restart' ? 'Restart' : 'Resume';
+        const name = mask(subject.name);
+        const interruption = effect === 'restart' ? ' Any work in progress will be interrupted.' : '';
+        const managed = catalog.managed_launch ? ' This session will move to an ORRERY-managed launch.' : '';
+        body.append(el('p', 'reader-session-help',
+          verb + ' ' + name + ' in the same conversation with the selected permissions.' + interruption + managed));
+        submit = button(verb, 'reader-session-submit reader-session-apply-permissions', () => {
+          const entries = Object.entries(staged);
+          if (entries.length === 2) apply({action:'permissions', value:{...staged}, effect});
+          else if (entries.length === 1) {
+            const [action, value] = entries[0];
+            apply({action, value, effect});
+          }
+        });
+        submit.disabled = true;
+        body.append(submit);
+      } else if (Object.values(catalog.controls).some(setting => setting.action === 'restart')) {
         body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
       }
       if (catalog.can_exit) {
