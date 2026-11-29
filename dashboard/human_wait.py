@@ -197,7 +197,8 @@ def observe(text, program, activity):
         return "clear"
     if activity == "ask":
         if program == "dsh":
-            title = "⏳ 等待审批" if any("⏳ 等待审批" in row for row in rows) else "Awaiting approval"
+            title = ("⏳ 等待审批" if any("⏳ 等待审批" in row or "Esc 拒绝" in row for row in rows)
+                     else "Awaiting approval")
             return Screen("approval", (title,))
         if program == "hermes":
             hint = "↑/↓ で選択、Enter で確定"

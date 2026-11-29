@@ -16,6 +16,11 @@ except ImportError:  # executable dashboard/server.py
 _ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)')
 _EDGES = ' \t\xa0\u3000│┃╭╮╰╯┌┐└┘─━┏┓┗┛'
 _DSH_APPROVAL = re.compile(r'(?:Awaiting approval · .+|⏳ 等待审批 · .+)')
+_DSH_APPROVAL_DIVIDER = re.compile(r' {4}─{8,} ' + _DSH_APPROVAL.pattern + r' ─{8,}\s*')
+_DSH_APPROVAL_OPTION = re.compile(r'(❯\s*)?([1-9]\d*)\. (\S.*)')
+_DSH_APPROVAL_PROCEED = {'Allow this operation?', '要允许这次操作吗？'}
+_DSH_ALLOW_ONCE = {'Yes, allow once', '允许（仅本次）'}
+_DSH_DECLINE = {'No', '拒绝'}
 _DSH_QUESTION = re.compile(r'(?:[▸▾]\s*)?📋 (?:Question \d+/\d+.*|提问 · 第 \d+/\d+ 题.*)')
 _DSH_CONFIRM = re.compile(
     r'↑/↓(?:/Tab)? (?:select · Enter confirm · (?:on No, type a reason · )?Esc reject'
@@ -40,7 +45,7 @@ _HERMES_APPROVAL_PROMPT = re.compile(r'⚠\ufe0f?(?:\s+❯)?(?:\s.*)?')
 _HERMES_QUESTION_PROMPT = re.compile(r'[?✎](?:\s+❯)?(?:\s.*)?')
 _DSH_DURATION = r'(?:\d+h(?: \d+m)?(?: \d+s)?|\d+m(?: \d+s)?|\d+s)'
 _DSH_TOKEN_NUMBER = r'\d+(?:\.\d+)?[kKmMbB]?'
-_DSH_TOKEN_PART = (r'[↑↓]\s+(?:↑ ' + _DSH_TOKEN_NUMBER + r' · )?↓ '
+_DSH_TOKEN_PART = (r'[↑↓]\s*(?:↑ ' + _DSH_TOKEN_NUMBER + r' · )?↓ '
                    + _DSH_TOKEN_NUMBER + r' tokens')
 _DSH_CLASSIC_BUSY = re.compile(
     r'[·•●]\s+[^\n()]+…\s+\(' + _DSH_DURATION
@@ -50,6 +55,40 @@ _DSH_METRICS = re.compile(
     r'(?:\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]? \d+(?:\.\d+)?%'
     r'|·(?:\s+·)*'
     r'|sys\s+\S+\s+pr\s+\S+\s+ast\s+\S+\s+th\s+\S+\s+tl\s+\S+\s+free\s+\S+)')
+
+
+def _dsh_approval_top(lines):
+    rows = [line for line in lines if line.strip()]
+    for index, title in enumerate(rows[1:], 1):
+        if not (_DSH_APPROVAL_DIVIDER.fullmatch(title)
+                and _DSH_CLASSIC_BUSY.fullmatch(rows[index - 1].strip())):
+            continue
+        body = rows[index + 1:]
+        # Ink can clip the panel at the bottom of the viewport, before the
+        # choices and normal status footer. A long indented command follows
+        # the divider in that frame.
+        if (len(body) >= 8 and all(line.startswith('      ') for line in body[:8])
+                and all(line.startswith('    ') and not _dsh_status_line(line.strip()) for line in body)):
+            return True
+    return False
+
+
+def _dsh_status_line(row):
+    return (row in {'esc to interrupt', 'esc 中断'}
+            or _DSH_METRICS.fullmatch(row) is not None
+            or parse_context(row, 'dsh')['ctx_used'] is not None)
+
+
+def _dsh_approval_menu(rows):
+    for count in (2, 3, 4):
+        if len(rows) <= count or rows[-count - 1] not in _DSH_APPROVAL_PROCEED:
+            continue
+        options = [_DSH_APPROVAL_OPTION.fullmatch(row) for row in rows[-count:]]
+        if (all(options) and sum(bool(option[1]) for option in options) == 1
+                and [int(option[2]) for option in options] == list(range(1, count + 1))):
+            labels = {option[3] for option in options}
+            return bool(labels & _DSH_ALLOW_ONCE and labels & _DSH_DECLINE)
+    return False
 
 
 def _dsh_extended_input(lines):
@@ -132,7 +171,8 @@ def _input_activity(lines, program):
 def parse_activity(text, program):
     """Return work/question/ask/wait or None; absence never implies idle or death.
 
-    dsh needs its title and a current operation footer. Hermes instead pairs
+    dsh uses its title and operation footer, with separate evidence for
+    clipped approval panels. Hermes pairs
     its current modal prompt with the operation footer, even if a long command
     pushes the title offscreen. The footer must be near the bottom.
     Native turns remain working while awaiting a modal. A visible ordinary
@@ -163,17 +203,23 @@ def parse_activity(text, program):
         for index in range(len(footer)):
             for end in range(index + 1, len(footer) + 1):
                 if hint.fullmatch(' '.join(footer[index:end])):
-                    yield index
+                    yield index, end
 
     def modal(title, hint):
         # Require the title before the matching operation, not a later quoted
         # title after an old footer. Wide/long panels outside this window are unknown.
         return any(any(title.fullmatch(previous)
                    for previous in titles[:len(titles) - len(footer) + index])
-                   for index in operations(hint))
+                   for index, _ in operations(hint))
 
     if program == 'dsh':
         if modal(_DSH_APPROVAL, _DSH_CONFIRM):
+            return 'ask'
+        for index, end in operations(_DSH_CONFIRM):
+            if (all(_dsh_status_line(row) for row in footer[end:])
+                    and _dsh_approval_menu(rows[:len(rows) - len(footer) + index])):
+                return 'ask'
+        if _dsh_approval_top(lines):
             return 'ask'
         if modal(_DSH_QUESTION, _DSH_ANSWER) or modal(_DSH_QUESTION, _DSH_FOLDED):
             return 'question'

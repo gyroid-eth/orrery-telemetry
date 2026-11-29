@@ -124,6 +124,18 @@ def test_existing_claude_codex_classification_is_unchanged(text, state):
 _CAPTURES = Path(__file__).parent / 'fixtures/native_activity'
 
 
+def test_dsh_clipped_approval_requires_current_panel_evidence():
+    cases = json.loads((_CAPTURES / 'approval-captures.json').read_text())['cases']
+    panels = {case['id']: case['active'] for case in cases}
+    top = panels['dsh-long-approval-clipped-controls']
+    bottom = panels['dsh-long-approval-clipped-title']
+    reviewing = next(row for row in top.splitlines() if 'Reviewing…' in row)
+    for view in (reviewing, '\n'.join(top.splitlines()[3:]), top + '\n  ⏺ Fixture completed.',
+                 bottom.replace('Allow this operation?', 'Tool result'),
+                 bottom.replace('❯1. Yes, allow once', ' 1. Yes, allow once')):
+        assert parse_activity(view, 'dsh') != 'ask'
+
+
 @pytest.mark.parametrize('program,file,state', [
     ('hermes', 'hermes-idle.txt', 'wait'),
     ('hermes', 'hermes-work.txt', 'work'),
