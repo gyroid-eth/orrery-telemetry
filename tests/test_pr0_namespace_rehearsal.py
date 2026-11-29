@@ -333,8 +333,9 @@ def test_dashboard_fallbacks_and_adapter_startup(monkeypatch, tmp_path):
     assert server._deliverable_roots() == [str(p / "logs") for p in (project, parallel)]
     with pytest.raises(adapter.ConfigurationError, match="explicit ORRERY_MCP_PROJECT_KEY"):
         adapter.Config.from_env({"ORRERY_MCP_MODE": "legacy"})
-    assert 58 in model.SUPPORTED_APIS["legacy"] and 59 not in model.SUPPORTED_APIS["legacy"]
-    observe(11, open_api=server.API_GENERATION, legacy_accepts_59=False,
+    assert {58, 59} <= model.SUPPORTED_APIS["legacy"]
+    assert 60 not in model.SUPPORTED_APIS["legacy"]
+    observe(11, open_api=server.API_GENERATION, legacy_accepts_59=True,
             old_adapter_requires_project_before_read=True, log_fallbacks=["project", "vault", "cwd", "explicit-multiple"])
 
 
