@@ -8348,36 +8348,68 @@ def _live_stuck_mail_drafts(signals, state, now):
             yield key, signal, episode, session
 
 
+def _send_stuck_mail_notice(name, signal, *, subject, body):
+    """Tell the sender once; fall back to the desktop when lineage is unknown."""
+    session = tmux_state().get(name)
+    if not _valid(name) or not session or session.get("mail_disabled") == "1":
+        return "no_session"
+    generation = _human_wait_generation(session)
+    parent = _stall_parent(name, generation)
+    registration = _resume_registration(name, None) if parent else None
+    status = "parent_unverified"
+    if registration:
+        row = dict(name=name, parent=parent, generation=generation, **registration)
+        status = _child_observation_mail(row, subject, body, human=True)
+    if status != "sent":
+        status = f"{status}/{_notify_stuck_mail_operator(name)}"
+    logging.warning("Stuck Mail notification for %s: %s", name, status)
+    return status
+
+
 def _scan_stuck_mail_drafts():
     now = time.time()
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
-    if not any(isinstance(entry, dict) and entry.get("owned_draft") for entry in state.values()):
+    if not any(isinstance(entry, dict) and (
+            entry.get("owned_draft")
+            or (entry.get("wait_count") or 0) >= mail_signals.STALLED_WAIT_COUNT)
+            for entry in state.values()):
         return
     signals = mail_signals.inventory(_signal_agent_dirs())
     for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
         if episode.get("alert_claimed") or now < episode.get("alert_retry_at", 0):
             continue
         name = signal.agent
-        generation = _human_wait_generation(session)
-        parent = _stall_parent(name, generation)
-        registration = _resume_registration(name, None) if parent else None
         claimed = mail_signals.update_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now)
         if claimed is None:
             continue
-        status = "parent_unverified"
-        if registration:
-            row = dict(name=name, parent=parent, generation=generation, **registration)
-            status = _child_observation_mail(
-                row, f"{name} の Mail 通知が端末入力欄に滞留",
-                "Mail 通知が宛先の端末入力欄に 3 分以上残っています。"
-                "Dashboard または Cockpit で宛先を確認できます。", human=True)
-        if status != "sent":
-            desktop = _notify_stuck_mail_operator(name)
-            if desktop == "desktop_unavailable" and status in ("failed", "parent_unverified"):
-                mail_signals.update_draft_alert(
-                    NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
-            status = f"{status}/{desktop}"
-        logging.warning("Stuck Mail draft for %s: %s", name, status)
+        status = _send_stuck_mail_notice(
+            name, signal,
+            subject=f"{name} の Mail 通知が端末入力欄に滞留",
+            body="Mail 通知が宛先の端末入力欄に 3 分以上残っています。"
+                 "Dashboard または Cockpit で宛先を確認できます。")
+        if status.endswith("desktop_unavailable") and status.split('/')[0] in ("failed", "parent_unverified"):
+            mail_signals.update_draft_alert(
+                NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
+    sessions = tmux_state()
+    for key, signal, entry in mail_signals.stalled_attempts(signals, state, now):
+        if entry.get("owned_draft"):
+            # The ownership path above reports the same episode.
+            continue
+        session = sessions.get(signal.agent)
+        if (not _valid(signal.agent) or not session
+                or session.get("mail_disabled") == "1"):
+            continue
+        since = entry["editor_blocked_since_epoch"]
+        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, key, signal, since, now):
+            continue
+        reason = entry.get("wait_reason") or "unknown"
+        attempts = entry.get("wait_count")
+        _send_stuck_mail_notice(
+            signal.agent, signal,
+            subject=f"{signal.agent} に通知が届いていない",
+            body=f"Mail の通知が宛先の端末入力欄に残り、送信を確認できません。"
+                 f"理由: {reason}、{attempts} 回。"
+                 "Dashboard または Cockpit で宛先を確認できます。")
 
 
 def _start_provider_stall_monitor():
@@ -12285,6 +12317,7 @@ def mail_watcher_health() -> dict:
     if not watcher or signals > 50:
         result["status"] = "red"
     elif (result["stuck_recipients"] or result["blocked_recipients"]
+          or result["stalled_recipients"]
           or result["notification_state_over_limit"]
           or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"

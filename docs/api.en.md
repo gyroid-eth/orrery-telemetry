@@ -691,6 +691,7 @@ The response includes at least these diagnostics:
   "signal_sessions_known":true,
   "blocked_recipients":[],
   "stuck_recipients":[],
+  "stalled_recipients":[],
   "last_success_age_s":4,
   "recent_results":{"success":3}
 }
@@ -703,6 +704,8 @@ API 11 keeps `signal_count` as the total, including legacy signals, and adds `ac
 `blocked_recipients` lists recipients whose terminal notification has remained unresolved for at least three minutes and still has a corresponding signal. These delays turn the health indicator `yellow` even when other recipients are receiving notifications. The `red` conditions take precedence. The dashboard Mail indicator shows the affected recipients.
 
 Starting with API 59, `stuck_recipients` lists recipients whose same terminal editor still contains a watcher-owned draft after three minutes. A recipient leaves the list when the match expires, the original pane is replaced, or the signal disappears. Dashboard and Cockpit use this list in their Mail displays.
+
+`stalled_recipients` lists recipients whose same notification failed at least three times, was retried within the last ten minutes, and still has a corresponding signal. It also covers drafts whose ownership could not be verified. The dashboard uses it for the `yellow` status and the Mail indicator, and the sender (parent) is told once per unresolved episode.
 
 ## GET `/portrait`
 
