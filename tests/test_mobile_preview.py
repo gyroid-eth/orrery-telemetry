@@ -6,6 +6,8 @@ cockpit, Tailscale, Mail database or production port is touched.
 """
 import base64
 from contextlib import contextmanager
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import struct
 import threading
@@ -88,6 +90,119 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
     result = json.loads(body)
     assert result == {'ok': True, 'kind': 'text', 'label': 'notes.md', 'text': '# Notes\n<script>x</script>',
                       'truncated': False, 'notice': 'Current file · may differ from the recorded edit'}
+
+
+def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
+    doc = 'D' * 32
+    child = 'N' * 32
+    binary = 'M' * 32
+    pdf = b'%PDF-1.4\nfixture'
+    target = '資料.pdf'
+    note = '次のノート'
+    calls = []
+
+    class DocumentCockpit(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def send(self, status, mime, data, content_range=None):
+            self.send_response(status)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(data)))
+            if content_range is not None:
+                self.send_header('Content-Range', content_range)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(data)
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append((self.command, self.path, request))
+            assert self.path == '/telemetry/conversation/markdown-note?mobile=1'
+            assert request['document'] == doc
+            if 'links' in request:
+                result = dict(ok=True, available=[True, False])
+            elif request.get('media') == 'pdf':
+                assert request == dict(document=doc, target=target, wiki=True, media='pdf')
+                result = dict(ok=True, kind='pdf', mime='application/pdf', label=target, media=binary)
+            else:
+                assert request['target'] == note
+                result = text('# 次のノート', document=child)
+            self.send(200, 'application/json', history.encode(result))
+
+        def do_GET(self):
+            parts = urlsplit(self.path)
+            query = parse_qs(parts.query)
+            calls.append((self.command, parts.path, query))
+            if parts.path == '/telemetry/conversation/preview':
+                assert query == {'ref': [COCKPIT_REF], 'mobile': ['1']}
+                self.send(200, 'application/json', history.encode(text('# Root', document=doc)))
+                return
+            assert parts.path == '/telemetry/conversation/markdown-media'
+            assert query == {'media': [binary]}
+            rng = self.headers.get('Range')
+            if rng == 'bytes=0-3':
+                self.send(206, 'application/pdf', pdf[:4], f'bytes 0-3/{len(pdf)}')
+            elif rng == 'bytes=128-':
+                self.send(416, 'application/octet-stream', b'', f'bytes */{len(pdf)}')
+            else:
+                assert rng is None
+                self.send(200, 'application/pdf', pdf)
+
+        do_HEAD = do_GET
+
+    def request(port, method, path, payload=None, **extra):
+        headers = {**OWNER, **extra}
+        body = None
+        if payload is not None:
+            headers.update({'Content-Type': 'application/json', 'Origin': 'https://' + OWNER['Host']})
+            body = history.encode(payload)
+        con = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        try:
+            con.request(method, path, body=body, headers=headers)
+            result = con.getresponse()
+            return result.status, result.headers, result.read()
+        finally:
+            con.close()
+
+    now = [0]
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), DocumentCockpit)) as upstream:
+        client = history.HistoryClient(upstream, clock=lambda: now[0])
+        ref = client._issue_ref('Vega', COCKPIT_REF)
+        with serving(reader(client=client)) as port:
+            status, body = get(port, '/view/conversation/preview?name=Vega&ref=' + ref)
+            assert status == 200 and doc.encode() not in body
+            document = json.loads(body)['document']
+            path = '/view/conversation/document'
+            payload = dict(name='Vega', document=document, links=[note, 'missing'])
+            assert request(port, 'POST', path, payload, **{'Tailscale-User-Login':'other@example.test'})[0] == 403
+            assert request(port, 'POST', path, dict(payload,name='Atlas'))[0] == 410
+            assert request(port, 'POST', path, dict(payload,document=doc))[0] == 400
+            assert len(calls) == 1
+            status, _, body = request(port, 'POST', path, payload)
+            assert status == 200 and json.loads(body)['available'] == [True, False]
+            request_body = dict(name='Vega', document=document)
+            status, _, body = request(port, 'POST', path, dict(request_body,target=note))
+            assert status == 200 and child.encode() not in body
+            assert history.TOKEN.fullmatch(json.loads(body)['document'])
+            status, _, body = request(port, 'POST', path, dict(request_body,target=target,wiki=True,media='pdf'))
+            assert status == 200 and binary.encode() not in body
+            assert [call[0] for call in calls] == ['GET', 'POST', 'POST', 'POST']
+            media_ref = json.loads(body)['media_ref']
+            url = '/view/conversation/document-media?name=Vega&ref=' + media_ref
+            status, headers, body = request(port, 'HEAD', url)
+            assert status == 200 and headers['Content-Type'] == 'application/pdf' and body == b''
+            assert headers['X-Frame-Options'] == 'SAMEORIGIN'
+            assert request(port, 'GET', url.replace('Vega','Atlas'))[0] == 410
+            assert request(port, 'GET', url, Range='bytes=0-3,5-8')[0] == 400
+            status, headers, body = request(port, 'GET', url, Range='bytes=0-3')
+            assert status == 206 and headers['Content-Range'] == f'bytes 0-3/{len(pdf)}' and body == pdf[:4]
+            status, headers, body = request(port, 'GET', url, Range='bytes=128-')
+            assert status == 416 and headers['Content-Range'] == f'bytes */{len(pdf)}' and body == b''
+            now[0] += history.TOKEN_SECONDS
+            assert request(port, 'POST', path, payload)[0] == 410
+            assert request(port, 'GET', url)[0] == 410
+
 
 
 def test_markdown_images_relay_distinct_visible_targets_and_use_the_existing_preview():

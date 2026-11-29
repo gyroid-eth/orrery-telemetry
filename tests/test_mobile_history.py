@@ -448,6 +448,21 @@ def test_phone_tool_group_range_uses_earliest_and_latest_when_middle_arrives_lat
 def test_conversation_source_has_no_html_sinks():
     import re
     source = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/conversation.js').read_text(), flags=re.S)
+    # Native document media loads only through the fixed, same-origin route.
+    # The relay-issued 32-hex reference and encoded agent name select the
+    # already admitted document attachment. PDF adds only a numeric fragment.
+    media = source.split('function nativeDocumentMedia(value,label,page){', 1)[1].split('\nfunction ', 1)[0]
+    assert "REF=/^[a-f0-9]{32}$/" in source
+    assert "if(!REF.test(value.media_ref??''))return null;" in media
+    assert "const url='/view/conversation/document-media?name='+encodeURIComponent(name)+'&ref='+value.media_ref;" in media
+    assert "if(value.kind==='video'&&/^video\\/(?:mp4|quicktime|webm)$/.test(value.mime))" in media
+    assert "if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;" in media
+    assert "const destination=url+(/^[1-9]\\d{0,8}$/.test(page??'')?'#page='+page:'');" in media
+    for use in ('video.src=url;', 'frame.src=destination;', 'expand.href=destination;'):
+        assert use in media and source.count(use) == 1
+        source = source.replace(use, '', 1)
+    # Closing a document clears existing media elements by selecting them.
+    source = source.replace("host.querySelectorAll('iframe,video')", '', 1)
     # Preview and thumbnails share the checked PNG source and cleanup. The
     # pending bubble also shows the image the person just picked, from an
     # object URL of that local File only.
@@ -478,7 +493,16 @@ def test_recorded_html_stays_text_and_tables_are_built_as_dom():
         older:null,limited:false}});
       const root=C.mount('Vega');body.append(root);await settle();
       const tags=new Set(root.all().map(e=>e.tagName));
-      for(const bad of ['IMG','SCRIPT','A','SVG','IFRAME','B','I'])assert.ok(!tags.has(bad),bad);
+      for(const bad of ['IMG','SCRIPT','A','IFRAME','B','I'])assert.ok(!tags.has(bad),bad);
+      // Markdown tables build one fixed Copy icon. Recorded SVG stays literal.
+      const icons=root.all().filter(e=>e.tagName==='SVG');assert.equal(icons.length,1);
+      const [copy]=icons;assert.equal(copy.parent.tagName,'BUTTON');
+      assert.equal(copy.parent.className,'cockpit-control conversation-table-copy');
+      assert.deepEqual(copy.attrs,{viewBox:'0 0 16 16',width:'16',height:'16',fill:'none',stroke:'currentColor',
+        'stroke-width':'1.4','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'});
+      assert.deepEqual(copy.children.map(e=>[e.tagName,e.attrs,e.children.length]),[
+        ['PATH',{d:'M6 6h7v7H6z M10 6V3H3v7h3'},0],
+      ]);
       assert.ok(root.textContent.includes(evil));
       assert.ok(root.textContent.includes('<svg onload=x>.png'));
       const table=root.all().find(e=>e.tagName==='TABLE');assert.ok(table);

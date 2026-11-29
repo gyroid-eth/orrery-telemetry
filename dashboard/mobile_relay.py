@@ -45,8 +45,9 @@ USAGE_TIMEOUT = 30
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-SHELL_CSP = CSP + "; frame-src 'self'"
-PANE_CSP = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+SHELL_CSP = CSP.replace("img-src 'self' data: blob:", "img-src 'self' data: blob: http: https:")
+SHELL_CSP += "; frame-src 'self'; media-src 'self'"
+PANE_CSP = SHELL_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,7 @@ def static_assets(root=HERE):
         '/network_view.js': (root/'mobile/network_view.js', 'text/javascript; charset=utf-8'),
         '/mail_comets.js': (root/'mobile/mail_comets.js', 'text/javascript; charset=utf-8'),
         '/conversation_markdown.js': (root/'mobile/conversation_markdown.js', 'text/javascript; charset=utf-8'),
+        '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
         '/conversation.js': (root/'mobile/conversation.js', 'text/javascript; charset=utf-8'),
         '/reader_reply_motion.js': (root/'mobile/reader_reply_motion.js', 'text/javascript; charset=utf-8'),
         '/reader_reply_motion.css': (root/'mobile/reader_reply_motion.css', 'text/css; charset=utf-8'),
@@ -307,16 +309,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None):
         if isinstance(data, dict):data=json.dumps(data,separators=(',',':'),allow_nan=False,ensure_ascii=not utf8).encode()
+        self._send_headers(status, len(data), mime, page=page)
+        if self.command != 'HEAD':self.wfile.write(data)
+
+    def _send_headers(self, status, length, mime, *, page=None, extra=()):
         self.send_response(status)
-        policy={'shell':SHELL_CSP,'pane':PANE_CSP}.get(page,CSP)
-        for key,value in [('Content-Type',mime),('Content-Length',str(len(data))),
+        policy={'shell':SHELL_CSP,'pane':PANE_CSP,'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
+        for key,value in [('Content-Type',mime),('Content-Length',str(length)),
                           ('Cache-Control','no-store'),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
-                          ('X-Frame-Options','SAMEORIGIN' if page=='pane' else 'DENY'),
-                          ('Permissions-Policy','camera=(), microphone=(), geolocation=()')]:
+                          ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media'} else 'DENY'),
+                          ('Permissions-Policy','camera=(), microphone=(), geolocation=()'), *extra]:
             self.send_header(key,value)
         self.end_headers()
-        if self.command != 'HEAD':self.wfile.write(data)
 
     def _admitted(self,*,write=False):
         cfg=self.server.mobile_config
@@ -414,6 +419,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(409 if exc.code=='history_changed' else 503 if exc.code in {'history_unavailable','dashboard_unavailable','history_slow'} else 200,
                            {'ok':False,'error':exc.code,'reason_code':exc.reason_code})
             except Exception:self._send(503,{'ok':False,'error':'history_unavailable','reason_code':''})
+            return
+        if parts.path=='/view/conversation/document-media' and self.server.mobile_config.history_enabled:
+            self._document_media_get(parts)
             return
         if parts.path in {'/view/conversation/preview','/view/conversation/diff',
                           '/view/conversation/detail'} and self.server.mobile_config.history_enabled:
@@ -524,6 +532,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):self.do_GET()
 
     def do_POST(self):
+        if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
+            self._document_post();return
         if self.path=='/view/spawn':
             self._spawn_post();return
         if self.path in {'/view/push/key','/view/push/status','/view/push/save','/view/push/remove'}:
@@ -548,6 +558,79 @@ class Handler(BaseHTTPRequestHandler):
             # repeats the send automatically.
             reason=str(error) if isinstance(error,mobile_input.InputUnavailable) and mobile_input.attachment_error(operation,str(error)) else 'input_unavailable'
             self._send(503,{'error':reason,'state':'unknown' if operation=='commit' else 'unavailable'})
+
+    def _document_media_get(self, parts):
+        query = parse_qs(parts.query, keep_blank_values=True)
+        ranges = self.headers.get_all('Range', [])
+        if (set(query) != {'name', 'ref'} or any(len(values) != 1 for values in query.values())
+                or not NAME.fullmatch(query['name'][0]) or not mobile_history.TOKEN.fullmatch(query['ref'][0])
+                or len(ranges) > 1 or ranges and not mobile_history.DOCUMENT_RANGE.fullmatch(ranges[0])):
+            self._send(400, {'ok': False, 'error': 'invalid_document'})
+            return
+        name, reference = query['name'][0], query['ref'][0]
+        if not self.server.mobile_store.known_name(name):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        started = False
+        try:
+            with self.server.mobile_history.document_stream(
+                    name, reference, self.command, ranges[0] if ranges else None) as (source, mime, length):
+                headers = [('Accept-Ranges', 'bytes')]
+                if source.status in (206, 416):
+                    headers.append(('Content-Range', source.getheader('Content-Range')))
+                self._send_headers(source.status, length, mime, page='media', extra=headers)
+                started = True
+                if self.command != 'HEAD':
+                    while length:
+                        chunk = source.read(min(length, 256 * 1024))
+                        if not chunk:
+                            self.close_connection = True
+                            break
+                        self.wfile.write(chunk)
+                        length -= len(chunk)
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'preview_expired'})
+        except (OSError, mobile_history.HistoryUnavailable) as exc:
+            if started:
+                self.close_connection = True
+            else:
+                error = exc.code if isinstance(exc, mobile_history.HistoryUnavailable) else 'preview_unavailable'
+                self._send(400, {'ok': False, 'error': error})
+
+    def _document_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        try:
+            payload = self._request_json(mobile_input.MAX_JSON_BYTES, 5)
+            name, reference = payload.pop('name'), payload.pop('document')
+            if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(reference, str) or not mobile_history.TOKEN.fullmatch(reference):
+                raise ValueError('invalid_document')
+            if set(payload) == {'links'}:
+                links = payload['links']
+                if not isinstance(links, list) or not 1 <= len(links) <= 128 or any(
+                        not isinstance(link, str) or not 0 < len(link) <= 2000 for link in links):
+                    raise ValueError('invalid_document')
+            elif set(payload) in ({'target'}, {'target', 'wiki', 'media'}):
+                if (not isinstance(payload['target'], str) or not 0 < len(payload['target']) <= 2000
+                        or 'wiki' in payload and (type(payload['wiki']) is not bool
+                                                     or payload['media'] not in ('image', 'pdf', 'video'))):
+                    raise ValueError('invalid_document')
+            else:
+                raise ValueError('invalid_document')
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            self._send(400, {'ok': False, 'error': 'invalid_document'})
+            return
+        if not self.server.mobile_store.known_name(name):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        try:
+            self._send(200, mobile_history.encode(self.server.mobile_history.document(name, reference, payload)))
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'preview_expired'})
+        except mobile_history.HistoryUnavailable as exc:
+            self._send(400, {'ok': False, 'error': exc.code})
 
     def _request_json(self, limit, timeout):
         def expire():

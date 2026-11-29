@@ -806,6 +806,43 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-preview-source{display:block;width:100%;height:100%;resize:none;padding:8px;border:1px solid var(--hair);border-radius:6px;background:var(--panel);font-size:16px}
 .mobile .conversation-preview-source:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
 .mobile .conversation-preview-markdown{font:14px/1.7 var(--reader-sans);color:var(--ink);overflow-wrap:anywhere;padding:4px 0 12px}
+.conversation-preview-markdown .markdown-callout{
+  --callout-color:var(--eng-google,#739aeb);
+  margin:0 0 12px;padding:8px 12px;border-radius:5px;border-inline-start:3px solid var(--callout-color);
+  background:color-mix(in srgb,var(--callout-color) 10%,var(--panel));
+}
+.markdown-callout[data-tone="info"]{--callout-color:var(--theme-status-question,#68c4ca)}
+.markdown-callout[data-tone="tip"]{--callout-color:color-mix(in oklab,var(--theme-status-question,#5fb3a3) 82%,var(--amber))}
+.markdown-callout[data-tone="success"]{--callout-color:color-mix(in oklab,var(--theme-status-question,#68c4ca) 62%,var(--amber))}
+.markdown-callout[data-tone="warning"]{--callout-color:var(--amber)}
+.markdown-callout[data-tone="danger"]{--callout-color:var(--theme-status-alert,#d2685e)}
+.markdown-callout[data-tone="quote"]{--callout-color:var(--ink-dim)}
+.markdown-callout-title{font-weight:600}
+summary.markdown-callout-title{list-style-position:inside;cursor:pointer}
+summary.markdown-callout-title::marker{color:var(--callout-color)}
+.markdown-callout-title:focus-visible{outline:1px solid var(--theme-focus-ring,var(--amber));outline-offset:3px}
+.markdown-callout-label{display:inline-flex;align-items:center;gap:6px;vertical-align:middle}
+.markdown-callout-label svg{width:16px;height:16px;flex:none;color:var(--callout-color)}
+.markdown-callout-body{margin-top:6px}
+.markdown-callout-body>:last-child{margin-bottom:0}
+.conversation-preview-markdown .markdown-highlight{color:inherit;background:color-mix(in srgb,var(--amber) 34%,transparent);border-radius:2px}
+.markdown-properties{margin:0 0 16px;border:1px solid var(--hair);border-radius:5px;background:var(--panel)}
+.markdown-properties-title{padding:8px 12px;border-bottom:1px solid var(--hair);font-weight:600}
+.markdown-properties dl{margin:0;padding:3px 12px}
+.markdown-property{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:10px;padding:5px 0}
+.markdown-property+.markdown-property{border-top:1px solid var(--hair)}
+.markdown-property dt{color:var(--ink-dim);overflow-wrap:anywhere}
+.markdown-property dd{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.markdown-property-item+.markdown-property-item{border-inline-start:1px solid var(--hair-2);padding-inline-start:8px}
+.markdown-property-tag{padding:0 6px;border-radius:999px;color:var(--ink);background:color-mix(in srgb,var(--amber) 15%,var(--panel))}
+.conversation-preview-markdown .markdown-wikilink[aria-disabled="true"]{color:var(--ink-dim);text-decoration:underline dotted;cursor:default}
+.conversation-preview-markdown .conversation-markdown-embed{display:inline-block;max-width:100%;vertical-align:top;overflow-wrap:anywhere}
+.conversation-preview-markdown .conversation-markdown-image{display:block;width:auto;height:auto;max-width:100%;border-radius:4px;object-fit:contain}
+.conversation-markdown-embed-pdf{display:block;width:100%}
+.conversation-markdown-pdf{display:block;width:100%;height:min(60vh,600px);border:0;background:#fff}
+.conversation-markdown-video{display:block;width:auto;height:auto;max-width:100%;max-height:55vh;border-radius:4px;background:#000}
+.conversation-markdown-expand{display:table;margin:4px 0 4px auto}
+.mobile .conversation-preview-back{flex:none;min-height:34px;padding:0 10px;border:1px solid var(--hair);border-radius:6px;background:none;color:var(--ink);font:11px var(--mono)}
 .conversation-preview-image{display:block;max-width:100%;height:auto;margin:0 auto;image-rendering:auto;background:repeating-conic-gradient(color-mix(in srgb,var(--hair) 60%,transparent) 0 25%,transparent 0 50%) 0 0/16px 16px}
 .mobile .conversation-preview-notice{flex:none;font:9px/1.6 var(--mono);color:var(--ink-dim)}
 
