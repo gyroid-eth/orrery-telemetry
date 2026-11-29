@@ -223,9 +223,9 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                 label, ref = _label(image.get('label')), image.get('id')
                 if label and '/' not in label and '\\' not in label and isinstance(ref, str) and COCKPIT_REF.fullmatch(ref):
                     step['image'] = {'kind': 'image', 'label': label, 'ref': issue(ref)}
-        if (provider == 'codex' and raw['kind'] == 'tool' and role == 'assistant'
-                and step['phase'] == 'complete' and step['tool'] == 'view_image'
-                and step['status'] != 'failed' and 'image' not in step
+        if (raw['kind'] == 'tool' and role == 'assistant'
+                and step['phase'] in ('call', 'complete')
+                and step.get('status') != 'failed' and 'image' not in step
                 and raw['step'].get('image_unavailable') is True):
             step['image_unavailable'] = True
         if issue_diff and role == 'assistant' and (raw['kind'], step['phase']) in {
