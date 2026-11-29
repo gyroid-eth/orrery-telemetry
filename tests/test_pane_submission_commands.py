@@ -102,6 +102,101 @@ def test_watcher_samples_the_last_frame_only_when_draft_confirmation_fails(monke
     assert samples == ([] if matches else observed[-1:])
 
 
+@pytest.mark.parametrize('layout', ['feature-box', 'no-feedback', 'room-for-full'])
+def test_claude_pastes_only_the_notice_that_fits_the_viewport(monkeypatch, tmp_path, layout):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    lock = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda _view: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
+    clock = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(clock) * .05, sleep=lambda _: None))
+    fixture = Path(__file__).with_name('fixtures') / 'claude-2.1.332-feature-feedback-preview-frame.txt'
+    captured = [''] * 12 + fixture.read_text(encoding='utf-8').splitlines()
+    start = next(i for i, row in enumerate(captured) if row.startswith('❯'))
+    visible = ' '.join([captured[start][2:], *(row.strip() for row in captured[start + 1:])])
+    notice = visible + ' and the remaining fixture notice has a final section.' * 3
+    rule = captured[start - 1]
+    above = captured[:start]
+    if layout == 'no-feedback':
+        above = [''] * (start - 1) + [rule]
+    height = 52 if layout == 'room-for-full' else len(captured)
+    draft = ''
+    buffer = ''
+    hide_lower = False
+    actions = []
+
+    def metadata(cursor):
+        return f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t35\t1\tclaude\t0\t99\t{height}'
+
+    # The captured viewport contains a prefix and no lower rule. A matching
+    # prefix cannot prove the rest of the input or its ownership.
+    excerpt = submission['frame'](metadata(len(captured) - 1), captured, '%1')
+    assert excerpt.editor == 'claude'
+    assert not submission['same_notice'](excerpt, notice)
+
+    def tmux(*args, input=None):
+        nonlocal buffer, draft
+        action = args[0]
+        stdout = ''
+        if action == 'display-message':
+            if draft == notice and height == len(captured):
+                rows, cursor = above + captured[start:], len(captured) - 1
+            else:
+                body = textwrap.wrap(draft, width=80) or ['']
+                rows = [*above, '❯\xa0' + body[0], *('  ' + line for line in body[1:]), rule]
+                cursor = len(rows) - 2
+                if hide_lower:
+                    rows = [''] * (height - cursor - 1) + rows[:-1]
+                    cursor = height - 1
+                else:
+                    rows.extend([''] * (height - len(rows)))
+            stdout = '\n'.join([metadata(cursor), *rows, ''])
+        elif action == 'load-buffer':
+            buffer = input
+        elif action == 'paste-buffer':
+            draft = buffer
+            actions.append(('paste', draft))
+        elif action == 'send-keys':
+            actions.append(('key', args[-1]))
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, stdout, '')
+
+    def attempt(text, admit=lambda: True):
+        return submit(tmux, admit, '%1', text, claim_handoff=lambda **_: True)
+
+    assert attempt(notice) == 'accepted'
+    assert len(actions) == 2 and actions[-1] == ('key', 'C-m')
+    pasted = actions[0][1]
+    if layout == 'room-for-full':
+        assert pasted == notice
+        return
+    assert 'Body preview: ' in pasted and pasted.endswith('Fetch inbox to read the rest.')
+    assert len(pasted) < len(notice)
+
+    # Retain the receipt from a paste whose last admission check was interrupted.
+    actions.clear()
+    assert attempt(notice, admit=lambda: not draft) == 'unknown'
+    assert actions == [('paste', pasted)]
+
+    # The same preview from a different original notice cannot use our receipt.
+    actions.clear()
+    assert attempt(notice + ' Another notice.') == 'refused'
+    assert not actions
+
+    hide_lower = True
+    assert attempt(notice) == 'refused'
+    assert not actions
+    hide_lower = False
+
+    # After a resize, recover the exact payload already written. Never paste
+    # the now-fitting full text into the editor or trim the preview again.
+    height = 52
+    assert attempt(notice) == 'accepted'
+    assert actions == [('key', 'C-m')]
+
+
 @pytest.mark.parametrize('mode', ['slow-echo', 'pending-match', 'pending-empty', 'pending-foreign'])
 def test_watcher_gives_a_slow_paste_its_own_deadline_and_never_repastes_on_retry(monkeypatch, tmp_path, mode):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))

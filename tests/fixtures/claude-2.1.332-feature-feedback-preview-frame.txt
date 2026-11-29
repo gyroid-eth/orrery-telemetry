@@ -1,0 +1,20 @@
+    - 確認は関係する試験だけで行います。
+    - 全件は CI で回します。
+
+✻ Sautéed for 25s · done 4:34 PM · 5 shells still running
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ✻ Feature request drafted: Isolated feature fixture…                                             │
+│ │ - What happened: The isolated application showed a synthetic editing request.                  │
+│ │ This line represents the continuation of the feedback draft preview.…                          │
+│ clear text to review, send, or dismiss · +1 more queued                                          │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+                                                        ✘ Auto-update failed · Run claude doctor
+───────────────────────────────────────────────────────────────────────────────────────────────────
+❯ ORRERY Mail notification: message from FixtureSender [normal]: Example branch pushed. Body
+  (complete; no inbox fetch needed): telemetry addressed the review and kept the example project
+  の手順とテストの結果を確認しました。必要な資料を別の環境に置きました。 ⏎ ローカルでは
+  短い確認と長い確認を別々に進めて、それぞれの結果を記録しました。まだ確認が必要な項目は
+  次の便で知らせます。Fixture tests passed in the isolated environment. ⏎ The scope is
+  only partly visible on this line here

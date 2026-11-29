@@ -852,7 +852,7 @@ deliver_worker() {
             result="submit_failed"
             if (( submit_rc == 3 )); then result="submit_deferred"; fi
             case "$submit_reason" in
-                input_not_found|pane_locked|pane_changed|editor_not_empty|editor_waiting|editor_changed|editor_compacting|paste_unavailable|load_buffer_failed|paste_failed|draft_not_confirmed|enter_failed|enter_not_confirmed|prior_delivery_unconfirmed|terminal_unavailable|submission_deadline|completion_mismatch|completion_unverified) ;;
+                input_not_found|pane_locked|pane_changed|editor_not_empty|editor_waiting|editor_changed|editor_compacting|paste_unavailable|load_buffer_failed|paste_failed|draft_not_confirmed|enter_failed|enter_not_confirmed|prior_delivery_unconfirmed|terminal_unavailable|submission_deadline|completion_mismatch|completion_unverified|notice_will_not_fit|notice_layout_changed) ;;
                 *) submit_reason="$result" ;;
             esac
         else
