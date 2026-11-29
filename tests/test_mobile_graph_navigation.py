@@ -81,6 +81,8 @@ def focus_graph(js,wait,state):
     agents=state['snapshot']['agents']
     agents[0]['role']='Coordinator'
     agents[1].update(name='SampleAgent',role='Review')
+    agents[6].update(state='finished',running=False,act_state=None)
+    agents[7].update(state='retired',running=False,retired=True,act_state=None)
     edges=[dict(source='Agent0',target=a['name'],kind='to',count=100 if i==1 else 80-i*10)
            for i,a in enumerate(agents[1:7],1)]
     edges.extend(dict(source='SampleAgent',target=a['name'],kind='to',count=200 if i==7 else 110-i*10)
@@ -107,7 +109,9 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
         js((Path(__file__).resolve().parents[1]/'dashboard/theme_core.js').read_text())
         js("document.documentElement.dataset.colorTheme='light';Object.entries(AgentStackColorThemeCore.deriveWarmPaperLightTheme().cssVariables).forEach(([k,v])=>document.documentElement.style.setProperty(k,v))")
     assert 'Focus: tap a peer to focus' in js("document.querySelector('#gsvg').getAttribute('aria-label')")
-    assert js("testNetwork.map.has('Agent5')&&!testNetwork.map.has('Agent7')")
+    assert js("testNetwork.elements.node.get('Agent6').grp.classList.contains('finished')")
+    assert js("testNetwork.elements.node.get('Agent7').grp.classList.contains('retired')")
+    assert js("testNetwork.map.size")==8
     assert js("testNetwork.elements.node.get('Agent0').grp.getAttribute('aria-label')")=='Open Reader for Agent0 · Coordinator'
     assert js("testNetwork.elements.node.get('SampleAgent').grp.getAttribute('aria-label')")=='Focus on SampleAgent · Review'
     capture(client,'focus-'+theme+'-'+pointer+'-before')
@@ -126,7 +130,7 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
     assert js("!document.querySelector('#gsvg').contains(document.activeElement)")
     assert js("document.querySelector('#gsvg :focus')===null")
     assert js("testNetwork.mode==='focus'&&!document.querySelector('#terminal-sheet').open&&!testNetwork.userView")
-    assert js("[...testNetwork.map.keys()]")==['SampleAgent','Agent7','Agent0','Agent2','Agent3','Agent4']
+    assert js("[...testNetwork.map.keys()].sort()")==['Agent0','Agent2','Agent3','Agent4','Agent5','Agent6','Agent7','SampleAgent']
     assert len(state['calls'])==calls
     assert js("document.querySelector('#gsvg .selnode').dataset.name")=='SampleAgent'
     assert js("testNetwork.elements.node.get('SampleAgent').grp.getAttribute('aria-label')")=='Open Reader for SampleAgent · Review'

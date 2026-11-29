@@ -1,78 +1,170 @@
-/* Mail activity from successive metadata snapshots; no content requests. */
+/* Phone access observes live Mail delivery metadata and uses the cockpit renderer. */
 (function(root){
 'use strict';
-class Counts{
+class Deliveries{
  constructor(){this.reset();}
- reset(){this.previous=null;this.scope=null;}
- observe(snapshot,active=true){
-  const timeline=snapshot.timeline,mail=snapshot.sources.mail;
-  if(!active||mail.status!=='available'||timeline.edges_truncated||!timeline.scope){this.reset();return [];}
-  const scope=JSON.stringify([snapshot.window,timeline.scope]),counts=new Map();
-  for(const edge of snapshot.graph.edges){
-   if(!['to','cc'].includes(edge.kind)||!Number.isSafeInteger(edge.count)||edge.count<0)continue;
-   const key=JSON.stringify([edge.source,edge.target]);
-   const row=counts.get(key)||{source:edge.source,target:edge.target,count:0};
-   row.count+=edge.count;counts.set(key,row);
+ reset(){this.scope=null;this.keys=new Set();this.observed=null;}
+ observe(snapshot,active){
+  const {timeline,window:period}=snapshot,mail=snapshot.sources.mail;
+  if(!active||mail.status!=='available'||!timeline.scope||!Number.isFinite(mail.observed_at)){
+   this.reset();return [];
   }
-  const changes=[];
-  if(this.previous&&this.scope===scope){
-   for(const[key,row]of counts){
-    const delta=row.count-(this.previous.get(key)?.count||0);
-    if(delta>0&&row.source!==row.target)changes.push({source:row.source,target:row.target,delta});
-   }
-  }
-  this.previous=counts;this.scope=scope;
-  return changes;
+  const scope=JSON.stringify([period,timeline.scope]);
+  if(scope===this.scope&&mail.observed_at<this.observed)return [];
+  const events=timeline.mail||[];
+  const incoming=scope===this.scope
+   ?events.filter(event=>event.source!==event.target&&event.event_at>=Math.floor(this.observed)&&!this.keys.has(event.key))
+   :[];
+  this.scope=scope;
+  this.observed=mail.observed_at;
+  this.keys=new Set(events.map(event=>event.key));
+  return incoming;
  }
 }
+
 class MailComets{
  constructor(network){
-  this.network=network;this.counts=new Counts();this.items=[];this.raf=0;
+  this.network=network;
+  this.effects=root.OrreryMailGraphEffects;
+  this.deliveries=new Deliveries();
+  this.inFlight=new Set();
+  this.ripples=new Map();
+  this.captions=new Map();
+  this.arrivals=this.effects?.createArrivals((name,arrival)=>{
+   const caption=this.captions.get(name);
+   if(!arrival){
+    this.network.elements.node.get(name)?.grp.classList.remove('has-mail-arrival');
+    caption.button.remove();this.captions.delete(name);return;
+   }
+   this.effects.paintCaption(caption.button,arrival);
+   caption.button.setAttribute('aria-label',`${arrival.subject}. Open Mail from ${caption.source} to ${name}`);
+   this.placeCaption(name,caption.button);
+  });
+  this.graphics=document.createElementNS('http://www.w3.org/2000/svg','g');
+  this.graphics.setAttribute('aria-hidden','true');
   this.layer=document.createElement('div');this.layer.className='mail-comets';network.net.appendChild(this.layer);
   this.motion=matchMedia('(prefers-reduced-motion:reduce)');
-  this.motion.addEventListener('change',()=>this.clear());
  }
+ visible=()=>!document.hidden&&!document.getElementById('graph-panel').hidden;
+ node=name=>this.network.map.get(name);
+ raise(){this.network.svg.appendChild(this.graphics);}
  update(snapshot){
-  const active=!document.hidden&&!document.getElementById('graph-panel').hidden;
-  const scope=this.counts.scope;
-  const changes=this.counts.observe(snapshot,active);
-  if(scope!==this.counts.scope)this.clear();
-  if(!active){this.clear();return;}
-  const now=performance.now();
-  // Aggregate each directed pair, and bound simultaneous work on small screens.
-  for(const change of changes.slice(0,12)){
-   if(!this.network.map.has(change.source)||!this.network.map.has(change.target))continue;
-   const button=document.createElement('button');button.type='button';button.className='mail-comet';
-   button.setAttribute('aria-label',`Open Mail: ${change.source} to ${change.target}, +${change.delta}`);
-   for(const cls of ['halo','tail','core']){const part=document.createElement('i');part.className=cls;button.appendChild(part);}
-   const count=document.createElement('span');count.className='comet-count';count.textContent='+'+change.delta;button.appendChild(count);
-   button.addEventListener('click',()=>{this.network.onMailPair?.(change.source,change.target);this.clear();});
-   this.layer.appendChild(button);this.items.push({...change,button,start:now,reduced:this.motion.matches});
+  if(!this.effects)return;
+  const scope=this.deliveries.scope;
+  const incoming=this.deliveries.observe(snapshot,this.visible());
+  if(scope!==this.deliveries.scope)this.clear();
+  const pairs=new Map();
+  for(const event of incoming){
+   if(!this.node(event.source)||!this.node(event.target))continue;
+   const key=JSON.stringify([event.source,event.target]);
+   const delivery=pairs.get(key)||{...event,count:0};
+   delivery.count++;
+   pairs.set(key,delivery);
   }
-  while(this.items.length>12)this.items.shift().button.remove();
-  if(this.items.length&&!this.raf)this.raf=requestAnimationFrame(time=>this.frame(time));
+  const slots=this.effects.MAX_COMETS-this.inFlight.size;
+  for(const event of [...pairs.values()].slice(0,slots))this.play(snapshot.window,event);
  }
- frame(now){
-  this.raf=0;
-  if(document.hidden||document.getElementById('graph-panel').hidden){this.pause();return;}
-  const {map,view}=this.network;
-  this.items=this.items.filter(item=>{
-   const a=map.get(item.source),b=map.get(item.target),age=now-item.start,duration=item.reduced?4500:3200;
-   if(!a||!b||age>=duration){item.button.remove();return false;}
-   const progress=item.reduced?.5:.12+.76*Math.min(1,age/2800);
-   const x=(a.x+(b.x-a.x)*progress-view.vx)*view.k,y=(a.y+(b.y-a.y)*progress-view.vy)*view.k;
-   item.button.style.left=x+'px';item.button.style.top=y+'px';
-   item.button.style.setProperty('--angle',Math.atan2(b.y-a.y,b.x-a.x)+'rad');
-   item.button.style.opacity=item.reduced?'1':String(Math.min(1,age/180,(duration-age)/400));
-   item.button.classList.toggle('still',item.reduced);
-   return true;
-  });
-  if(this.items.length)this.raf=requestAnimationFrame(time=>this.frame(time));
+ async message(period,event,controller){
+  const timeout=setTimeout(()=>controller.abort('subject_timeout'),1200);
+  try{
+   const params=new URLSearchParams({window:period,event:event.key,mode:'subject'});
+   const response=await fetch('/view/message?'+params,{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
+   if(response.ok){
+    const data=await response.json();
+    if(typeof data.subject==='string')return {subject:data.subject,importance:data.importance};
+   }
+  }catch(_){}
+  finally{clearTimeout(timeout);}
+  return {subject:'Mail arrived'};
  }
- clear(){if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.items=[];this.layer.replaceChildren();}
- pause(){this.clear();this.counts.reset();}
+ async play(period,event){
+  const controller=new AbortController();
+  const {source,target}=event;
+  this.inFlight.add(controller);
+  try{
+   const message=await this.message(period,event,controller);
+   if(!this.inFlight.has(controller)||!this.visible()||!this.node(source)||!this.node(target))return;
+   if(this.motion.matches){this.arrive(event,message);return;}
+   const button=this.button('mail-comet',source,target);
+   button.hidden=true;
+   this.layer.appendChild(button);
+   let delivered=false;
+   try{
+    await this.effects.animateComet({
+     target:this.graphics,node:this.node,fromName:source,toName:target,message,
+     path:(from,to)=>({point:t=>({x:from.x+(to.x-from.x)*t,y:from.y+(to.y-from.y)*t})}),
+     visible:this.visible,reduced:()=>this.motion.matches,
+     onFrame:point=>this.place(button,point),
+     onArrival:()=>{
+      delivered=true;
+      this.ripples.get(target)?.remove();
+      const ring=this.effects.playRipple({
+       target:this.graphics,node:()=>this.node(target),scale:()=>this.network.params.NSIZE/11,
+       visible:this.visible,reduced:()=>this.motion.matches,
+       onEnd:()=>{
+        if(this.ripples.get(target)===ring)this.ripples.delete(target);
+       },
+      });
+      this.ripples.set(target,ring);
+      this.arrive(event,message);
+     },
+    });
+    if(!delivered&&this.motion.matches&&this.inFlight.has(controller)&&this.visible()&&this.node(source)&&this.node(target)){
+     this.arrive(event,message);
+    }
+   }finally{button.remove();}
+  }finally{this.inFlight.delete(controller);}
+ }
+ button(className,source,target){
+  const button=document.createElement('button');button.type='button';button.className=className;
+  button.setAttribute('aria-label',`Open Mail: ${source} to ${target}`);
+  button.onclick=()=>{
+   this.network.onMailPair?.(source,target);
+   this.clear();
+  };
+  return button;
+ }
+ arrive({source,target,count},message){
+  const caption=this.captions.get(target);
+  if(caption?.source!==source){
+   caption?.button.remove();
+   const button=this.button('mail-arrival orrery-caption-arrival',source,target);
+   this.layer.appendChild(button);
+   this.captions.set(target,{source,button});
+  }
+  this.arrivals.show(target,message.subject,count);
+ }
+ place(button,point){
+  const {vx,vy,k}=this.network.view;
+  const x=(point.x-vx)*k,y=(point.y-vy)*k;
+  button.hidden=x<0||x>this.layer.clientWidth||y<0||y>this.layer.clientHeight;
+  button.style.left=x+'px';button.style.top=y+'px';
+ }
+ placeCaption(name,button){
+  const node=this.network.elements.node.get(name)?.grp;
+  const transform=node?.getScreenCTM();
+  if(!transform){button.hidden=true;return;}
+  const {left,top,width,height}=this.layer.getBoundingClientRect();
+  const x=transform.e-left,y=transform.f-top;
+  button.hidden=x<0||x>width||y<0||y>height;
+  node.classList.toggle('has-mail-arrival',!button.hidden);
+  if(button.hidden)return;
+  const offset=39*transform.d;
+  const margin=button.offsetWidth/2+4;
+  button.style.left=Math.max(margin,Math.min(width-margin,x))+'px';
+  button.style.top=(y+offset+22>height?Math.max(22,y-offset):y+offset)+'px';
+ }
+ placeCaptions(){
+  for(const [name,{button}] of this.captions)this.placeCaption(name,button);
+ }
+ clear(){
+  for(const controller of this.inFlight)controller.abort();
+  this.inFlight.clear();this.arrivals?.clear();this.ripples.clear();
+  this.graphics.replaceChildren();this.layer.replaceChildren();
+ }
+ pause(){this.clear();this.deliveries.reset();}
 }
-const api={Counts,MailComets};
+const api={Deliveries,MailComets};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.OrreryMobileComets=api;
 })(typeof window==='object'?window:globalThis);

@@ -58,10 +58,14 @@ def test_edges_roster_and_repeated_scope_selection_still_rebuild(phone):
     assert js('testNetwork.map.size')==2
 
 
-def test_focus_keeps_the_strongest_peers_when_counts_change(phone):
+def test_focus_keeps_all_peers_within_two_hops_when_counts_change(phone):
     _,js,wait,state=phone
-    graph(js,wait,state,7)
-    js("window.changed=structuredClone(testNetwork.snapshot);changed.graph.edges=changed.agents.slice(1).map((a,i)=>({source:'Agent0',target:a.name,kind:'to',count:10-i}));testNetwork.mode='focus';testNetwork.selected='Agent0';testNetwork.renderKey='';testNetwork.update(changed);testNetwork.pause()")
-    assert js("testNetwork.map.has('Agent1')&&!testNetwork.map.has('Agent6')")
+    graph(js,wait,state,9)
+    js("""window.changed=structuredClone(testNetwork.snapshot);
+      changed.graph.edges=changed.agents.slice(1,7).map((a,i)=>({source:'Agent0',target:a.name,kind:'to',count:10-i}));
+      changed.graph.edges.push({source:'Agent7',target:'Agent6',kind:'cc',count:1});
+      changed.graph.spawn=[{source:'Agent7',target:'Agent8'}];
+      testNetwork.mode='focus';testNetwork.selected='Agent0';testNetwork.renderKey='';testNetwork.update(changed);testNetwork.pause();""")
+    assert js("[...testNetwork.map.keys()].sort()")==[f'Agent{i}' for i in range(8)]
     js("changed=structuredClone(changed);changed.graph.edges.at(-1).count=100;testNetwork.update(changed);testNetwork.pause()")
-    assert js("testNetwork.map.has('Agent6')&&!testNetwork.map.has('Agent5')")
+    assert js("[...testNetwork.map.keys()].sort()")==[f'Agent{i}' for i in range(8)]

@@ -19,7 +19,11 @@ class NetworkView{
   this.comets=new window.OrreryMobileComets.MailComets(this);
  }
  dimensions(){const r=this.svg.getBoundingClientRect();return {w:r.width||354,h:r.height||350};}
- world(){return this.mode==='all'?{w:1050,h:850}:{w:600,h:480};}
+ world(size=this.map.size){
+  if(this.mode==='all')return {w:1050,h:850};
+  const scale=Math.max(1,Math.sqrt(size/18));
+  return {w:600*scale,h:480*scale};
+ }
  update(snapshot){
   this.snapshot=snapshot;this.agents=snapshot.agents;
   if(!this.agents.some(a=>a.name===this.selected)){
@@ -75,16 +79,24 @@ class NetworkView{
  }
  rebuild(){
   if(!this.snapshot)return;
-  let names=this.agents.map(a=>a.name);
+  const agents=new Map(this.agents.map(a=>[a.name,a]));
+  let names=[...agents.keys()];
   if(this.mode==='focus'){
-   const peers=new Map();
-   for(const e of this.snapshot.graph.edges){const n=e.source===this.selected?e.target:e.target===this.selected?e.source:null;if(n)peers.set(n,(peers.get(n)||0)+e.count);}
-   for(const e of this.snapshot.graph.spawn){const n=e.source===this.selected?e.target:e.target===this.selected?e.source:null;if(n&&!peers.has(n))peers.set(n,0);}
-   names=[this.selected,...[...peers].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,5).map(x=>x[0])].filter(Boolean);
+   // Desktop Network defaults to two undirected Mail/lineage hops.
+   const neighbors=new Map(names.map(name=>[name,new Set()]));
+   for(const {source,target} of [...this.snapshot.graph.edges,...this.snapshot.graph.spawn]){
+    if(!agents.has(source)||!agents.has(target))continue;
+    neighbors.get(source).add(target);neighbors.get(target).add(source);
+   }
+   const direct=neighbors.get(this.selected)||[];
+   const focus=new Set([this.selected,...direct].filter(Boolean));
+   for(const peer of direct)for(const name of neighbors.get(peer))focus.add(name);
+   names=[...focus];
   }
-  const keep=new Set(names),old=this.map,world=this.world();this.map=new Map();
+  const keep=new Set(names),old=this.map,world=this.world(names.length);
+  this.map=new Map();
   names.forEach((n,i)=>{
-   const a=this.agents.find(x=>x.name===n);if(!a)return;
+   const a=agents.get(n);if(!a)return;
    const prev=old.get(n),theta=i*2.3999632297,rad=35+Math.sqrt(i)*17;
    this.map.set(n,{x:prev?.x??world.w/2+Math.cos(theta)*rad,y:prev?.y??world.h/2+Math.sin(theta)*rad,vx:0,vy:0,fixed:n===this.dragged,
     ...this.metadata(a),deg:0});
@@ -126,6 +138,9 @@ class NetworkView{
   });
   core.paint(this.map,this.elements,this.params.NSIZE);
   if(this.highlighted)this.highlightLinks(this.highlighted);
+  this.comets.raise();
+  this.comets.placeCaptions();
+  this.comets.raise();
  }
  highlightLinks(name){
   this.highlighted=this.map.has(name)?name:'';
@@ -151,7 +166,10 @@ class NetworkView{
   const frame=()=>{
    const dragging=Boolean(this.dragged),cool=dragging?1:this.hot<30?.70:this.hot<60?.90:1;let move=0;
    for(let i=0;i<(this.reduced?6:1);i++)move=Math.max(move,core.step(this.map,this.edges,this.spawn,this.world(),this.params,cool));
-   if(first||dragging||move>=.01)core.paint(this.map,this.elements,this.params.NSIZE);
+   if(first||dragging||move>=.01){
+    core.paint(this.map,this.elements,this.params.NSIZE);
+    this.comets.placeCaptions();
+   }
    first=false;settled=!dragging&&move<.45?settled+1:0;this.hot--;
    if(!this.userView&&(this.hot%6===0||settled>=5))this.fit();
    if(dragging||this.hot>0&&settled<5)this.raf=requestAnimationFrame(frame);
@@ -164,6 +182,7 @@ class NetworkView{
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
   this.svg.setAttribute('viewBox',`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`);
+  this.comets.placeCaptions();
   document.getElementById('zoom-label').textContent=Math.round(v.k*100)+'%';
   this.net.classList.toggle('overview',v.k<.75);
  }
@@ -269,11 +288,12 @@ class NetworkView{
    points.clear();pan=pinch=null;
    this.releaseNode();highlight('');
   };
-  this.svg.addEventListener('pointerdown',e=>{
-   if(e.button!==0)return;
+  this.net.addEventListener('pointerdown',e=>{
+   const mail=e.target.closest('.mail-comets button');
+   if(e.button!==0||(!mail&&!this.svg.contains(e.target)))return;
    const target=e.target.closest('.node'),node=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
-   if(this.mode==='focus'&&node&&node!==this.selected)e.preventDefault();
+   if(mail||(this.mode==='focus'&&node&&node!==this.selected))e.preventDefault();
    points.set(e.pointerId,{x:e.clientX,y:e.clientY});this.svg.setPointerCapture(e.pointerId);
    if(points.size===2){
     const g=geometry(),r=this.svg.getBoundingClientRect();
@@ -282,7 +302,7 @@ class NetworkView{
    }
    if(points.size!==1)return;
    const hit=e.target.closest('.edge-hit'),grabbed=node&&!this.pickNode?this.map.get(node):null;
-   pan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node,camera:this.userView,
+   pan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node,mail,camera:this.userView,
     grab:grabbed?{x:grabbed.x,y:grabbed.y}:null,edge:hit?.dataset.kind==='comm'?[hit.dataset.s,hit.dataset.t]:null,moved:false};
    if(grabbed)this.userView=true;
    highlight(node||'');
@@ -326,7 +346,8 @@ class NetworkView{
     document.elementFromPoint(e.clientX,e.clientY)?.closest('#gsvg .node')?.dataset.name:'';
    highlight(hovered||'');
    if(old.moved||e.type!=='pointerup')return;
-   if(old.node)this.activateNode(old.node);
+   if(old.mail?.isConnected)old.mail.click();
+   else if(old.node)this.activateNode(old.node);
    else if(old.edge)this.onMailPair?.(...old.edge);
   };
   for(const type of ['pointerup','pointercancel','lostpointercapture'])this.svg.addEventListener(type,end);

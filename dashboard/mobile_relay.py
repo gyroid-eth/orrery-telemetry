@@ -86,6 +86,12 @@ class Config:
             raise ValueError('valid separate cockpit adapter port is required')
 
 
+GRAPH_EFFECTS_ASSETS = {
+    '/mail_graph_effects.js': ('text/javascript', 'application/javascript'),
+    '/mail_graph_effects.css': ('text/css',),
+}
+
+
 class Upstream:
     """Literal loopback plus a finite internal route set; no proxy/redirects."""
     def __init__(self, port):
@@ -109,8 +115,11 @@ class Upstream:
         return data
 
     def message(self,window,key,mode):
-        if window not in WINDOWS or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision'}:raise ValueError('message_query')
+        if window not in WINDOWS or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('message_query')
         return json.loads(self._read('/api/mobile-message?'+urlencode({'window':window,'event':key,'mode':mode}),'application/json',MAX_UPSTREAM_BYTES,expired=True))
+
+    def graph_effects_asset(self,path):
+        return self._read(path,GRAPH_EFFECTS_ASSETS[path],128*1024,missing=True)
 
     def mail_page(self,window,cursor,*,pair=None,direction='both'):
         query={'window':window}
@@ -373,6 +382,16 @@ class Handler(BaseHTTPRequestHandler):
             self._spawn_get(parts);return
         if self.path=='/view/push':
             self._send(200,self.server.mobile_push.capability());return
+        if self.path in GRAPH_EFFECTS_ASSETS:
+            mime=GRAPH_EFFECTS_ASSETS[self.path][0]+'; charset=utf-8'
+            if self.command=='HEAD':
+                self._send(200,b'',mime);return
+            try:
+                cockpit=Upstream(self.server.mobile_config.cockpit_port)
+                self._send(200,cockpit.graph_effects_asset(self.path),mime)
+            except LookupError:self._send(404,{'error':'graph_effects_unavailable'})
+            except (OSError,ValueError):self._send(503,{'error':'graph_effects_unavailable'})
+            return
         if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -472,13 +491,14 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]
-            allowed={'window','event'} if parts.path=='/view/message' else {'window','cursor','a','b','direction'}
+            allowed={'window','event','mode'} if parts.path=='/view/message' else {'window','cursor','a','b','direction'}
             if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:
                 self._send(400,{'error':'invalid_mail_query'});return
             key=query.get('event',[''])[0];cursor=query.get('cursor',[None])[0]
             pair=None;direction=query.get('direction',['both'])[0]
+            mode=query.get('mode',['content'])[0]
             if parts.path=='/view/message':
-                valid=bool(EVENT_KEY.fullmatch(key))
+                valid=bool(EVENT_KEY.fullmatch(key)) and mode in {'content','subject'}
             else:
                 pair_fields=set(query)&{'a','b','direction'}
                 if pair_fields:
@@ -492,7 +512,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404,{'error':'pair_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
-                if parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key)
+                if mode=='subject':payload=self.server.mobile_mail.subject(window,key)
+                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key)
                 elif pair is None:payload=self.server.mobile_mail.page(window,cursor)
                 else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction)
                 self._send(200,payload)
