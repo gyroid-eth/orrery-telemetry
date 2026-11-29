@@ -5,6 +5,7 @@ const core=window.OrreryNetworkCore;
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
+const NAME_WIDTH=154,NAME_HEIGHT=22;
 class NetworkView{
  constructor(onSelect,onMailPair,onOpen){
   this.svg=document.getElementById('gsvg');this.net=document.getElementById('net');
@@ -14,6 +15,8 @@ class NetworkView{
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';
   this.onOpen=onOpen;
+  this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
+  this.focusNames=new Map();
   try{
    const saved=JSON.parse(localStorage.getItem('orrery.mobile.network')||'{}');
    for(const[k,p]of Object.entries(core.parameters))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,saved[k]));
@@ -80,27 +83,61 @@ class NetworkView{
    const focused=entry.grp===document.activeElement;
    entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
   }
-  if(restack)this.stackNodes();
+  if(restack){
+   const running=[],attention=[];
+   for(const [name,g] of this.map){
+    if(g.retired||!(g.state==='run'||(!g.state&&g.running)))continue;
+    const {grp}=this.elements.node.get(name);
+    (g.actState==='ask'||g.actState==='question'?attention:running).push(grp);
+   }
+   this.svg.append(...running,...attention);
+  }
   core.paint(this.map,this.elements,this.params.NSIZE);
   if(this.highlighted)this.highlightLinks(this.highlighted);
   this.comets.raise();
+  this.svg.appendChild(this.nameLayer);
   this.comets.placeCaptions();
  }
- focusOverview(){return this.mode==='focus'&&this.view.k<.75;}
- stackNodes(){
-  const ordinary=[],running=[],attention=[],named=[];
-  const focus=document.activeElement;
-  for(const [name,g] of this.map){
-   const {grp}=this.elements.node.get(name);
-   if(this.focusOverview()&&(name===this.selected||name===this.highlighted)){
-    named.push(grp);
-   }else if(!g.retired&&(g.state==='run'||(!g.state&&g.running))){
-    (g.actState==='ask'||g.actState==='question'?attention:running).push(grp);
-   }else ordinary.push(grp);
+ portraitRadius(){return this.params.NSIZE*1.55;}
+ portraitSpacing(){return 2*this.portraitRadius()+15;}
+ separateFocusNodes(){
+  return this.mode==='focus'?core.separateNodes(this.map,this.portraitSpacing()):0;
+ }
+ crowdedFocus(){return this.edges.length>this.map.size*2;}
+ compactFocus(){
+  return this.mode==='focus'&&(this.view.k<.75||
+   this.crowdedFocus()&&this.portraitSpacing()*this.view.k<60);
+ }
+ syncFocusNames(){
+  const compact=this.compactFocus();
+  this.net.classList.toggle('compact-focus',compact);
+  const names=compact
+   ?[...new Set([this.selected,this.highlighted])].filter(name=>this.map.has(name)):[];
+  const key=JSON.stringify(names);
+  if(key!==this.nameKey){
+   this.nameKey=key;
+   this.nameLayer.replaceChildren();this.focusNames.clear();
+   for(const name of names){
+    const container=core.svgEl('foreignObject',{width:NAME_WIDTH,height:NAME_HEIGHT,'data-name':name});
+    const label=document.createElement('div');
+    const text=document.createElement('span');text.textContent=name;
+    label.appendChild(text);container.appendChild(label);this.nameLayer.appendChild(container);
+    this.focusNames.set(name,container);
+   }
   }
-  const anchor=this.comets.graphics.parentNode===this.svg?this.comets.graphics:null;
-  for(const group of [...ordinary,...running,...attention,...named])this.svg.insertBefore(group,anchor);
-  if(this.svg.contains(focus)&&document.activeElement!==focus)focus.focus({preventScroll:true});
+  this.placeFocusNames();
+ }
+ placeFocusNames(){
+  const {k,vx}=this.view,radius=this.portraitRadius()*k;
+  for(const [name,label] of this.focusNames){
+   const node=this.map.get(name);
+   if(!node)continue;
+   const screenX=(node.x-vx)*k;
+   const left=Math.max(4,Math.min(this.viewportWidth-NAME_WIDTH-4,screenX-NAME_WIDTH/2));
+   label.setAttribute('x',left-screenX);
+   label.setAttribute('y',name===this.selected?-radius-NAME_HEIGHT-4:radius+4);
+   label.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/k})`);
+  }
  }
  rebuild(){
   if(!this.snapshot)return;
@@ -163,9 +200,10 @@ class NetworkView{
   });
   core.paint(this.map,this.elements,this.params.NSIZE);
   if(this.highlighted)this.highlightLinks(this.highlighted);
-  else if(this.focusOverview())this.stackNodes();
   this.comets.raise();
+  this.svg.appendChild(this.nameLayer);
   this.comets.placeCaptions();
+  this.syncFocusNames();
  }
  highlightLinks(name){
   this.highlighted=this.map.has(name)?name:'';
@@ -178,11 +216,10 @@ class NetworkView{
   }
   for(const [node,{grp}] of this.elements.node){
    grp.classList.toggle('hl',adjacent.has(node));
-   grp.classList.toggle('focused-peer',node===selected);
   }
   for(const {tx,s,t} of this.elements.badge)tx.classList.toggle('hl',Boolean(selected&&(s===selected||t===selected)));
   this.net.classList.toggle('focus',Boolean(selected));
-  if(this.focusOverview())this.stackNodes();
+  this.syncFocusNames();
  }
  releaseNode(){
   const grabbed=this.map.get(this.dragged);if(grabbed){grabbed.fixed=false;this.hot=Math.max(this.hot,40);}
@@ -194,10 +231,14 @@ class NetworkView{
   let settled=0,first=true;
   const frame=()=>{
    const dragging=Boolean(this.dragged),cool=dragging?1:this.hot<30?.70:this.hot<60?.90:1;let move=0;
-   for(let i=0;i<(this.reduced?6:1);i++)move=Math.max(move,core.step(this.map,this.edges,this.spawn,this.world(),this.params,cool));
+   for(let i=0;i<(this.reduced?6:1);i++){
+    move=Math.max(move,core.step(this.map,this.edges,this.spawn,this.world(),this.params,cool));
+    move=Math.max(move,this.separateFocusNodes());
+   }
    if(first||dragging||move>=.01){
     core.paint(this.map,this.elements,this.params.NSIZE);
     this.comets.placeCaptions();
+    this.placeFocusNames();
    }
    first=false;settled=!dragging&&move<.45?settled+1:0;this.hot--;
    if(!this.userView&&(this.hot%6===0||settled>=5))this.fit();
@@ -207,17 +248,21 @@ class NetworkView{
   this.raf=requestAnimationFrame(frame);
  }
  pause(){this.cancelPointers();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.comets.pause();}
- fit(){const v=core.fit(this.map,this.dimensions());if(v)this.view=v;this.applyView();}
+ fit(){
+  const options=this.mode==='focus'
+   ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64}:undefined;
+  const view=core.fit(this.map,this.dimensions(),options);
+  if(view)this.view=view;
+  this.applyView();
+ }
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
+  this.viewportWidth=w;
   this.svg.setAttribute('viewBox',`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`);
-  this.net.style.setProperty('--graph-scale',v.k);
   this.comets.placeCaptions();
+  this.syncFocusNames();
   document.getElementById('zoom-label').textContent=Math.round(v.k*100)+'%';
-  const overview=v.k<.75;
-  const crossed=this.net.classList.contains('overview')!==overview;
-  this.net.classList.toggle('overview',overview);
-  if(crossed&&this.mode==='focus')this.stackNodes();
+  this.net.classList.toggle('overview',v.k<.75);
  }
  zoom(factor){
   const d=this.dimensions(),v=this.view,cx=v.vx+d.w/v.k/2,cy=v.vy+d.h/v.k/2;
@@ -296,7 +341,17 @@ class NetworkView{
    const label=document.createElement('label');label.className='lab';label.htmlFor='net-'+k;label.textContent=p.label;
    const val=document.createElement('span');val.className='val';
    const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);
-   input.addEventListener('input',()=>{tuning[k].set(Number(input.value));this.syncControls();save();if(p.apply==='repaint')core.paint(this.map,this.elements,this.params.NSIZE);else{if(p.apply==='rebuild')this.drawElements();this.hot=Math.max(this.hot,80);this.run();}});
+   input.addEventListener('input',()=>{
+    tuning[k].set(Number(input.value));this.syncControls();save();
+    if(p.apply==='repaint'){
+     this.separateFocusNodes();
+     core.paint(this.map,this.elements,this.params.NSIZE);
+     this.comets.placeCaptions();this.syncFocusNames();
+     if(this.mode==='all')return;
+    }
+    if(p.apply==='rebuild')this.drawElements();
+    this.hot=Math.max(this.hot,80);this.run();
+   });
    const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
    row.append(label,val,track);rows.appendChild(row);
    scrubbers.set(k,window.OrrerySpawnControls?.mountScrubber(input,{formatValue:tuning[k].fmt,stops:[]}));
@@ -360,7 +415,9 @@ class NetworkView{
     }
     grabbed.fixed=true;
     grabbed.x=pan.grab.x+dx/this.view.k;grabbed.y=pan.grab.y+dy/this.view.k;grabbed.vx=grabbed.vy=0;
+    this.separateFocusNodes();
     core.paint(this.map,this.elements,this.params.NSIZE);
+    this.placeFocusNames();
     this.hot=Math.max(this.hot,40);this.run();
    }else{
     this.view.vx=pan.vx-dx/this.view.k;this.view.vy=pan.vy-dy/this.view.k;this.applyView();

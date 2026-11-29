@@ -26,7 +26,9 @@ def test_overview_keeps_the_focus_name_below_the_75_percent_boundary(phone,scope
     for zoom,visible in [(1,True),(.749,False),(.75,True),(1.5,True)]:
         js('testNetwork.view.k='+str(zoom)+';testNetwork.applyView()')
         assert js("[...document.querySelectorAll('#gsvg>.node')].filter(n=>getComputedStyle(n.querySelector('text:not([class])')).display!=='none').map(n=>n.dataset.name).sort()")==(
-            ['Agent0','Agent1','Agent2'] if visible else ['Agent0'] if scope=='focus' else [])
+            ['Agent0','Agent1','Agent2'] if visible else [])
+        assert js("[...document.querySelectorAll('.focus-name-badges foreignObject')].map(label=>label.dataset.name)")==(
+            ['Agent0'] if scope=='focus' and not visible else [])
         assert js("[...document.querySelectorAll('#gsvg>.node .annot-lab,#gsvg>.node .annot-pill')].map(n=>getComputedStyle(n).display!=='none')")==[visible]*6
     assert js("getComputedStyle(document.querySelector('#gsvg .selnode>text:not([class])')).fontSize")==('11px' if selected_running else '10.5px')
     assert js("[...document.querySelectorAll('#gsvg .node:not(.selnode)>text:not([class])')].map(n=>getComputedStyle(n).fontSize)")==['10px']*2
@@ -40,9 +42,10 @@ def test_overview_retains_the_selected_peer_name(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state,'focus')
     js("testNetwork.view.k=.45;testNetwork.applyView();testNetwork.highlightLinks('Agent1')")
-    assert js("""[...document.querySelectorAll('#gsvg>.node')].filter(n=>
-       getComputedStyle(n.querySelector('text:not([class])')).display!=='none').map(n=>n.dataset.name).sort()""")==['Agent0','Agent1']
-    assert js("[...document.querySelectorAll('#gsvg>.node')].slice(-2).map(n=>n.dataset.name).sort()")==['Agent0','Agent1']
+    assert js("""[...document.querySelectorAll('.focus-name-badges foreignObject')].map(label=>[
+      label.dataset.name,Math.sign(Number(label.getAttribute('y'))),
+      getComputedStyle(label.querySelector('span')).backgroundColor!=='rgba(0, 0, 0, 0)',
+    ])""")==[['Agent0',-1,True],['Agent1',1,True]]
 
 
 def test_mobile_name_rule_does_not_change_desktop_node_styles(phone):

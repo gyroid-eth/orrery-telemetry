@@ -135,7 +135,10 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
     assert js("document.querySelector('#gsvg .selnode').dataset.name")=='SampleAgent'
     assert js("testNetwork.elements.node.get('SampleAgent').grp.getAttribute('aria-label')")=='Open Reader for SampleAgent · Review'
     assert js("testNetwork.elements.node.get('Agent0').grp.getAttribute('aria-label')")=='Focus on Agent0 · Coordinator'
-    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions());return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
+    assert js("""(()=>{
+      const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions(),{pad:testNetwork.portraitRadius(),insetX:28,insetY:64});
+      return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001);
+    })()""")
     capture(client,'focus-'+theme+'-'+pointer+'-after')
     point=node_point(js,wait,'SampleAgent')
     client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(point,id=1)])

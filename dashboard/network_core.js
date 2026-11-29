@@ -211,7 +211,43 @@ function paint(gmap,gEls,NSIZE=13){
   }
 }
 
-function fit(gmap,dims,{minK=0.3,maxK=2,pad=64}={}){
+// Resolve portrait collisions after the spring step. A local grid limits
+// comparisons to the adjacent cells, and each pass uses the new positions.
+function separateNodes(gmap,spacing){
+  const nodes=[...gmap.values()],limit=spacing*spacing;
+  let maxMove=0;
+  for(let pass=0;pass<6;pass++){
+    const cells=new Map();
+    let moved=false;
+    for(const node of nodes){
+      const column=Math.floor(node.x/spacing),row=Math.floor(node.y/spacing);
+      for(let y=row-1;y<=row+1;y++)for(let x=column-1;x<=column+1;x++){
+        for(const other of cells.get(x+','+y)||[]){
+          if(node.fixed&&other.fixed)continue;
+          let dx=node.x-other.x,dy=node.y-other.y;
+          const squared=dx*dx+dy*dy;
+          if(squared>=limit-.01)continue;
+          const distance=Math.sqrt(squared);
+          if(!distance)dx=1;
+          const free=(!node.fixed?1:0)+(!other.fixed?1:0);
+          const shift=(spacing-distance)/free;
+          const sx=shift*dx/(distance||1),sy=shift*dy/(distance||1);
+          if(!node.fixed){node.x+=sx;node.y+=sy;}
+          if(!other.fixed){other.x-=sx;other.y-=sy;}
+          maxMove=Math.max(maxMove,shift);
+          moved=true;
+        }
+      }
+      const key=Math.floor(node.x/spacing)+','+Math.floor(node.y/spacing);
+      if(!cells.has(key))cells.set(key,[]);
+      cells.get(key).push(node);
+    }
+    if(!moved)break;
+  }
+  return maxMove;
+}
+
+function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
   const K_MIN=minK,FIT_K_MAX=maxK,FIT_PAD=pad;
   const arr=[...gmap.values()];
   if(!arr.length)return;
@@ -223,12 +259,12 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64}={}){
   x0-=FIT_PAD;y0-=FIT_PAD;x1+=FIT_PAD;y1+=FIT_PAD;
   const {w,h}=dims;
   const bw=Math.max(1,x1-x0), bh=Math.max(1,y1-y0);
-  const k=Math.max(K_MIN,Math.min(FIT_K_MAX,Math.min(w/bw,h/bh)));
+  const k=Math.max(K_MIN,Math.min(FIT_K_MAX,Math.min(Math.max(1,w-2*insetX)/bw,Math.max(1,h-2*insetY)/bh)));
   // bbox 中心を画面中心に置く
   return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,buildElements,paintMailCounts,step,paint,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,buildElements,paintMailCounts,step,paint,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

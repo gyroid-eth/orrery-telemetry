@@ -397,12 +397,15 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .mobile #net.node-dragging .edge-hit{pointer-events:none}
 .mobile .node .portrait-initials{font:500 10px var(--mono);fill:var(--ink);pointer-events:none}
 #net.overview .node text:not([class]),#net.overview .node .annot-pill,#net.overview .node .annot-lab{display:none}
-.mobile #net.overview:not(.all-scope) .node:is(.selnode,.focused-peer,:focus-visible)>text:is(:not([class]),.nlab-subst){
-  display:block;font-size:calc(11px / var(--graph-scale,1));paint-order:stroke;
-  stroke:var(--bg);stroke-width:calc(2px / var(--graph-scale,1));stroke-linejoin:round;
+.mobile #net.compact-focus .node :is(text:not([class]),.nlab-subst,.annot-pill,.annot-lab){display:none}
+.mobile .focus-name-badges div{display:flex;align-items:center;justify-content:center;height:22px}
+.mobile .focus-name-badges span{
+  display:block;max-width:100%;padding:1px 6px;background:var(--bg);color:var(--ink);
+  border:1px solid var(--hair);border-radius:5px;
+  font:600 11px/1.4 'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif;
+  white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
 }
-.mobile #net.overview:not(.all-scope) .node.selnode>text:is(:not([class]),.nlab-subst){transform:translateY(-54px)}
-.mobile #net:not(.overview) .node>text:not([class]),.mobile #net:not(.overview) .node .annot-lab,.mobile #net:not(.overview) .node .annot-pill{display:block}
+.mobile #net:not(.overview):not(.compact-focus) .node>text:not([class]),.mobile #net:not(.overview):not(.compact-focus) .node .annot-lab,.mobile #net:not(.overview):not(.compact-focus) .node .annot-pill{display:block}
 .mobile #net:not(.overview) .node:not(.selnode)>text:not([class]){font-size:10px}
 .mobile #net .node .annot-lab{fill:var(--ink);font:600 9px var(--mono);letter-spacing:0}
 .mobile #net .node .annot-pill{fill:var(--panel);stroke:var(--hair)}
