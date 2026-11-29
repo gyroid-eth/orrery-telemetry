@@ -24,6 +24,11 @@ date '+%Y-%m-%d'
 
 In global mode the log destination is an explicit vault/work folder, not a Mail project key. Ask for a destination when it is absent; do not infer it from agent identity or use a Mail scope. Logging itself does not register an agent or fetch an inbox. Existing legacy destination selection below remains available outside global mode.
 
+When the installed local Mail connection is in instance scope, use the vault or
+working folder selected for the task to choose the log destination. Use the
+physical absolute path for any necessary reservation. The legacy destination
+rules below apply to project mode.
+
 ## Destination Strategy
 
 Use a two-layer destination strategy.

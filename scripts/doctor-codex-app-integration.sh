@@ -292,7 +292,7 @@ PY
   fi
 fi
 
-if [[ -n "$DELIVERY_DB" && -f "$DELIVERY_DB" ]]; then
+if [[ -n "$DELIVERY_DB" && -f "$DELIVERY_DB" && -z "$REQUEUE_MESSAGE" ]]; then
   while IFS=$'\t' read -r DELIVERY_AGENT DELIVERY_MESSAGE DELIVERY_STATUS \
     DELIVERY_ATTEMPTS DELIVERY_ERROR; do
     [[ -n "$DELIVERY_AGENT" ]] || continue
@@ -300,12 +300,16 @@ if [[ -n "$DELIVERY_DB" && -f "$DELIVERY_DB" ]]; then
   done < <(
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$INSTALL_DIR/src" \
       "$PYTHON_BIN" - "$DELIVERY_DB" <<'PY'
-import pathlib
+from pathlib import Path
 import sys
-from agentstack_codex_app.delivery import DeliveryManager
+from agentstack_codex_app.agent_mail_client import AgentMailError
+from agentstack_codex_app.daemon import delivery_scope_from_env, open_delivery_manager
 
-manager = DeliveryManager(pathlib.Path(sys.argv[1]))
-for row in manager.rows():
+try:
+    rows = open_delivery_manager(Path(sys.argv[1]), scope=delivery_scope_from_env()).rows()
+except (AgentMailError, OSError, ValueError) as error:
+    raise SystemExit(f"delivery state unavailable: {error}") from None
+for row in rows:
     if row["last_error"]:
         print(
             row["agent_name"],
@@ -323,31 +327,40 @@ if [[ -n "$REQUEUE_MESSAGE" && -n "$REQUEUE_AGENT" ]]; then
   if [[ -z "$DELIVERY_DB" || -z "$SNAPSHOT_PATH" ]]; then
     fail "delivery DB or snapshot path is not configured"
   elif PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$INSTALL_DIR/src" \
-    "$PYTHON_BIN" - "$DELIVERY_DB" "$SNAPSHOT_PATH" \
-      "${AGENTSTACK_PROJECT_KEY:-}" "$REQUEUE_AGENT" "$REQUEUE_MESSAGE" <<'PY'
-import pathlib
+    "$PYTHON_BIN" - "$DELIVERY_DB" "$SNAPSHOT_PATH" "$REQUEUE_AGENT" "$REQUEUE_MESSAGE" <<'PY'
+import os
+from pathlib import Path
 import sys
-from agentstack_codex_app.delivery import DeliveryManager
+from agentstack_codex_app.agent_mail_client import AgentMailError
+from agentstack_codex_app.daemon import delivery_scope_from_env, open_delivery_manager
 from agentstack_codex_app.snapshot import SnapshotStore, read_snapshot
 
-database, snapshot_path, project_key, agent_name, raw_message_id = sys.argv[1:]
+database, snapshot_path, agent_name, raw_message_id = sys.argv[1:]
 message_id = int(raw_message_id)
+try:
+    scope = delivery_scope_from_env()
+except (OSError, ValueError) as error:
+    raise SystemExit(f"delivery requeue refused: {error}") from None
+keys = scope.internal_keys if scope else {os.environ.get("AGENTSTACK_PROJECT_KEY", "")}
 snapshot = read_snapshot(snapshot_path)
-runtime = next(
-    (
-        item for item in snapshot["runtimes"]
-        if item["project_key"] == project_key and item["agent_name"] == agent_name
-    ),
-    None,
-)
-if runtime is None:
-    raise SystemExit("matching runtime snapshot not found")
+matches = [item for item in snapshot["runtimes"]
+           if item["project_key"] in keys and item["agent_name"] == agent_name]
+if len(matches) != 1:
+    raise SystemExit("requeue requires exactly one matching runtime snapshot")
+runtime = matches[0]
 if runtime["agent_id"] is not None:
     raise SystemExit("cold-wake requeue is supported only for root runtimes")
-manager = DeliveryManager(pathlib.Path(database))
-if not manager.requeue(project_key, agent_name, message_id):
+try:
+    manager = open_delivery_manager(Path(database), scope=scope)
+    for row in manager.rows():
+        if row["last_error"]:
+            print("warn: delivery agent={agent_name} message={message_id} status={status} "
+                  "attempts={attempt_count} error={last_error}".format(**row), file=sys.stderr)
+    status = manager.requeue(runtime["project_key"], agent_name, message_id, with_status=True)
+except (AgentMailError, OSError, ValueError) as error:
+    raise SystemExit(f"delivery requeue refused: {error}") from None
+if status is False:
     raise SystemExit("delivery is not failed/dead-letter or does not exist")
-status = manager.status(project_key, agent_name)
 runtime["state"] = "waiting"
 runtime["delivery"] = {
     "pending_count": status.pending_count,

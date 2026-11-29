@@ -19,6 +19,14 @@ Do not use Claude Code's built-in Agent or Task tool, agent teams, or `SendMessa
 The goal is not only to launch a child. The parent agent remains responsible for scoping the task, reducing collision risk, monitoring the child, reading the result, and reporting a verified outcome to the user.
 
 <!-- native-delegate:start -->
+## Active Mail instance
+
+When the installed local Mail connection is in instance scope, give the child
+its assigned working directory and the physical absolute paths it will edit.
+Use the managed launcher and the actual Mail tool schema. The installed
+connection supplies the coordination scope. The legacy project instructions
+below apply while the local connection is in project mode.
+
 ## DeepSeek / Local children, and every child of a dsh / Hermes parent: use the dashboard API
 
 Use the dashboard's standard `POST /api/spawn` in two cases. Explicit global mode still follows the global contract above.

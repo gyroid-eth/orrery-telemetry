@@ -29,6 +29,24 @@ def engine(env,provider='claude'):
     return m.Engine(provider,env=env)
 
 
+@pytest.mark.parametrize('provider', ['claude', 'codex'])
+def test_instance_selects_project_free_instruction_and_retains_legacy_provenance(env, provider):
+    before = engine(env, provider)
+    before.target.parent.mkdir()
+    before.target.write_bytes(before.block)
+    descriptor = before.install / 'connections/local.json'
+    descriptor.parent.mkdir()
+    descriptor.write_text(json.dumps({'scope_mode': 'project'}))
+    assert engine(env, provider).block == before.block
+    descriptor.write_text(json.dumps({'scope_mode': 'instance', 'expected_server_instance_id': 'test-scope',
+                                      'canonical_project_key': env['AGENTSTACK_PROJECT_KEY']}))
+    after = engine(env, provider)
+    assert after.known(before.block, before.target)
+    assert b'# Applicability' in after.block and b'agentstack-protected-roots' in after.block
+    assert b'project_key' not in after.block
+    assert env['AGENTSTACK_PROJECT_KEY'].encode() not in after.block
+
+
 def legacy(e,path,provider='claude'):
     item=next(x for x in e.catalog if x['provider']==provider)
     body=m.render(provider,item['template'].encode(),str(e.install),str(path.parent),'legacy-sed-v1')

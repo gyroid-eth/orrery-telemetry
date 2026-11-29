@@ -125,6 +125,9 @@ fi
 if [[ -f "$HISTORY_HELPER" ]]; then
   "$PYTHON_BIN" "$HISTORY_HELPER" configure "$mode" "$HISTORY_HOOKS"
 fi
+if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]]; then
+  AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$AGENTSTACK_HOME/hooks/gemini_interactive.py" configure-user-hooks "$mode" "$HISTORY_HOOKS"
+fi
 
 mkdir -p "$(dirname "$TARGET")"
 if [[ -f "$TARGET" ]]; then

@@ -7,8 +7,26 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 from datetime import datetime
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _scope_matcher():
+    library = Path(__file__).resolve().parents[1] / 'bin/lib/instance_scope.py'
+    return runpy.run_path(str(library))['project_matches']
+
+
+def same_registered_project(saved, expected, install=None):
+    install = Path(install or os.environ.get('AGENTSTACK_HOME') or Path.home() / '.agentstack')
+    if not os.path.lexists(install / 'connections/local.json'):
+        return saved == expected
+    try:
+        return _scope_matcher()(saved, expected, install)
+    except (OSError, ValueError):
+        return False
 
 
 def unbound(reason):
@@ -67,8 +85,9 @@ def binding(runtime_dir, name, registration, *, session_created=None):
         index = runtime / 'dsh-history' / (name + '.json')
         launch = _read(index)
         identity = dict(schema_version=1, provider='dsh', program='dsh', agent_name=name,
-                        agent_id=registration['agent_id'], project_key=registration['project_key'])
-        if any(launch.get(k) != v for k, v in identity.items()):
+                        agent_id=registration['agent_id'])
+        if (any(launch.get(k) != v for k, v in identity.items())
+                or not same_registered_project(launch.get('project_key'), registration['project_key'])):
             return unbound('identity_mismatch')
         if type(launch.get('agent_id')) is not int or type(launch.get('schema_version')) is not int:
             return unbound('identity_mismatch')

@@ -25,7 +25,8 @@ import subprocess
 import sys
 import tempfile
 
-BEGIN = {p: f'<!-- >>> claude-agent-stack (managed: agentstack-{p}-setup) -->'.encode() for p in ('claude', 'codex', 'harness')}
+BEGIN = {p: f'<!-- >>> claude-agent-stack (managed: agentstack-{p}-setup) -->'.encode()
+         for p in ('claude', 'codex', 'harness', 'gemini')}
 END = b'<!-- <<< claude-agent-stack -->'
 MESSAGES = {
     'identity-unavailable': 'This session is not participating in ORRERY; use agent-start <workdir> (Claude) or agent-start-codex <workdir> (Codex) to start a coordinated session.',
@@ -90,13 +91,28 @@ def replace_block(data, block):
     return data + (b'\n' if data and not data.endswith(b'\n') else b'') + block
 
 
-def harness_template(shared):
+def _harness_sections():
+    return Path(__file__).with_name('harness_instructions.md').read_bytes().split(
+        b'<!-- Instance scope reservations -->\n', 1)
+
+
+def instance_scope_active(install):
+    if not os.path.lexists(Path(install) / 'connections/local.json'):
+        return False
+    return runpy.run_path(str(Path(__file__).with_name('instance_scope.py')))['read_scope'](install) is not None
+
+
+def harness_template(shared, *, instance=False):
     """Compose neutral instructions from explicitly bounded shared sections.
 
     Include boundaries live in the neutral template. A changed or duplicated
     boundary is an error, never a successful render with missing safety rules.
     """
-    template = Path(__file__).with_name('harness_instructions.md').read_bytes()
+    template, instance_reservations = _harness_sections()
+    if instance:
+        start = template.index(b'## File reservations')
+        end = template.index(b'## Messaging Other Agents', start)
+        template = template[:start] + instance_reservations + b'\n' + template[end:]
     def include(match):
         start, end = match.group(1), match.group(2)
         if shared.splitlines().count(start) != 1 or shared.splitlines().count(end) != 1:
@@ -111,7 +127,7 @@ def harness_template(shared):
 
 def tool_refusal_block():
     """The same neutral rule for launchers that supply only the refusal section."""
-    template = Path(__file__).with_name('harness_instructions.md').read_bytes()
+    template, _ = _harness_sections()
     heading = b'## Tool refusals\n'
     if template.splitlines().count(heading.rstrip()) != 1:
         raise Refused('INSTRUCTION_SHARED_SECTION_INVALID', heading.decode().strip())
@@ -119,9 +135,9 @@ def tool_refusal_block():
 
 
 @cache
-def render(provider, template, install, project, renderer='literal-v2'):
-    if provider == 'harness':
-        template = harness_template(template)
+def render(provider, template, install, project, renderer='literal-v2', *, instance=False):
+    if provider in ('harness', 'gemini'):
+        template = harness_template(template, instance=instance)
     if renderer == 'legacy-sed-v1':
         # These are the actual released sed replacement rules (including '&',
         # backslashes and the delimiter). A sed error cannot prove provenance.
@@ -135,6 +151,11 @@ def render(provider, template, install, project, renderer='literal-v2'):
         for key, text in MESSAGES.items():
             body = body.replace(('__ORRERY_' + key.upper().replace('-', '_') + '__').encode(), text.encode())
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
+
+
+def _instance_provider_template(catalog, provider):
+    return next(item['template'].encode() for item in catalog
+                if item['provider'] == provider and item.get('scope_mode') == 'instance')
 
 
 def acl(path):
@@ -458,7 +479,12 @@ class Engine:
             home = Path(self.env.get('CODEX_HOME') or str(Path(self.env['HOME']) / '.codex')).absolute(); name = 'AGENTS.md'
         self.home, self.target = home, home / name
         self.template_home = Path(self.env.get('AGENTSTACK_TEMPLATE_HOME') or self.install)
-        self.template = (self.template_home / provider / name).read_bytes()
+        self.project_template = (self.template_home / provider / name).read_bytes()
+        self.template = self.project_template
+        self.catalog = json.loads(Path(__file__).with_name('instruction_templates.json').read_bytes())
+        if instance_scope_active(self.install):
+            self.template = _instance_provider_template(self.catalog, provider)
+            self.project = ''
         self.block = render(provider, self.template, str(self.install), self.project)
         self.target_entry, _ = snapshot(self.target)
         self.ledger = self.install / 'backups/instruction-migration' / provider / sha(self.target_entry['resolved_path'].encode())
@@ -466,7 +492,6 @@ class Engine:
         runtime = Path(self.env.get('AGENTSTACK_RUNTIME_DIR') or self.install / 'runtime').resolve()
         if self.ledger.resolve().is_relative_to(runtime) or runtime.is_relative_to(self.ledger.resolve()):
             raise Refused('INSTRUCTION_PATH_UNSAFE', 'migration ledger overlaps runtime')
-        self.catalog = json.loads((Path(__file__).parent / 'instruction_templates.json').read_bytes())
 
     def receipt(self):
         if not self.receipt_path.exists() and not self.receipt_path.is_symlink():
@@ -488,8 +513,10 @@ class Engine:
         # Deterministic selection also when a historical template did not use
         # every placeholder: separate-process plans must have identical bytes.
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
-        templates = ([{'template_id': sha(self.template), 'template': self.template.decode(),
-                       'renderer_id': 'literal-v2'}] if provider == self.provider else [])
+        templates = ([{'template_id': sha(template), 'template': template.decode(),
+                       'renderer_id': 'literal-v2'}
+                      for template in dict.fromkeys((self.template, self.project_template))]
+                     if provider == self.provider else [])
         templates += [item for item in self.catalog if item['provider'] == provider]
         for item in templates:
             for project in candidates:
@@ -869,6 +896,10 @@ def provider_instructions(home, provider, wrapper, project, *, configure=False, 
     if provider not in ('claude','codex'):return
     name='CLAUDE.md' if provider=='claude' else 'AGENTS.md'
     template=(Path(template_home if template_home is not None else wrapper)/provider/name).read_bytes()
+    if instance_scope_active(wrapper):
+        catalog = json.loads(Path(__file__).with_name('instruction_templates.json').read_bytes())
+        template = _instance_provider_template(catalog, provider)
+        project = ''
     block=render(provider,template,str(wrapper),project)
     path=Path(home)/name
     if path.is_symlink():

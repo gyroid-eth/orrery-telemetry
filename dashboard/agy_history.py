@@ -14,9 +14,9 @@ import tempfile
 from uuid import uuid4
 
 try:
-    from .dsh_history import _read, unbound
+    from .dsh_history import _read, same_registered_project, unbound
 except ImportError:  # Installed dashboard or CLI entry point.
-    from dsh_history import _read, unbound
+    from dsh_history import _read, same_registered_project, unbound
 
 
 PROGRAMS = frozenset({"agy", "antigravity", "antigravity-cli", "antigravity-agent"})
@@ -173,7 +173,7 @@ def binding(runtime, name, registration, session=None):
         launch = _read(index)
         if (launch.get("schema") != 1 or launch.get("agent_name") != name
                 or launch.get("agent_id") != registration.get("agent_id")
-                or launch.get("project_key") != registration.get("project_key")):
+                or not same_registered_project(launch.get("project_key"), registration.get("project_key"))):
             return unbound("identity_mismatch")
         if session is not None and any(launch.get(k) != session.get(k)
                                        for k in ("session_id", "created", "tmux_pid")):

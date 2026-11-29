@@ -17,6 +17,19 @@ Clock = Callable[[], datetime]
 
 
 @dataclass(frozen=True, slots=True)
+class DeliveryScope:
+    canonical_project_key: str
+    internal_keys: frozenset[str]
+    mail_instance_id: str
+
+
+class DeliveryScopeError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryStatus:
     pending_count: int
     leased_count: int
@@ -34,6 +47,8 @@ class DeliveryManager:
         *,
         migration_path: str | os.PathLike[str] | None = None,
         clock: Clock | None = None,
+        scope: DeliveryScope | None = None,
+        mail_instance: Callable[[], str] | None = None,
     ) -> None:
         self.database_path = Path(database_path).expanduser()
         self.migration_path = (
@@ -42,7 +57,16 @@ class DeliveryManager:
             else _default_migration_path()
         )
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.scope = scope
+        self.mail_instance = mail_instance
         self._initialize()
+
+    def _project(self, project_key: str) -> str:
+        if self.scope is None:
+            return project_key
+        if project_key not in self.scope.internal_keys:
+            raise ValueError("Delivery project is outside the active Mail instance")
+        return self.scope.canonical_project_key
 
     def observe(
         self,
@@ -52,6 +76,7 @@ class DeliveryManager:
     ) -> None:
         """Insert newly observed message IDs without reopening terminal rows."""
 
+        project_key = self._project(project_key)
         rows = [
             (project_key, agent_name, message_id)
             for message_id in sorted(set(message_ids))
@@ -78,6 +103,7 @@ class DeliveryManager:
     ) -> list[int]:
         """Mark formerly observed signals delivered after inbox consumption."""
 
+        project_key = self._project(project_key)
         present = {item for item in present_message_ids if _positive_int(item)}
         now_dt = self.clock()
         now = _timestamp(now_dt)
@@ -143,6 +169,7 @@ class DeliveryManager:
     ) -> list[int]:
         """Return one coalesced batch after recovering leases and due retries."""
 
+        project_key = self._project(project_key)
         present = sorted(
             {item for item in present_message_ids if _positive_int(item)}
         )
@@ -216,6 +243,7 @@ class DeliveryManager:
     ) -> list[int]:
         """Acquire a batch lease and increment attempts exactly once."""
 
+        project_key = self._project(project_key)
         ids = sorted({item for item in message_ids if _positive_int(item)})
         if not ids:
             return []
@@ -255,6 +283,7 @@ class DeliveryManager:
         *,
         lease_owner: str,
     ) -> None:
+        project_key = self._project(project_key)
         now = _timestamp(self.clock())
         with self._connect() as connection:
             for message_id in set(message_ids):
@@ -289,6 +318,7 @@ class DeliveryManager:
     ) -> None:
         """Fail a lease, promoting exhausted or blocked attempts to dead-letter."""
 
+        project_key = self._project(project_key)
         now = _timestamp(self.clock())
         with self._connect() as connection:
             for message_id in set(message_ids):
@@ -332,9 +362,12 @@ class DeliveryManager:
         project_key: str,
         agent_name: str,
         message_id: int,
-    ) -> bool:
+        *,
+        with_status: bool = False,
+    ) -> bool | DeliveryStatus:
         """Explicitly reset one failed or terminal delivery for operator replay."""
 
+        project_key = self._project(project_key)
         if not project_key or not agent_name or not _positive_int(message_id):
             raise ValueError("project_key, agent_name, and positive message_id required")
         now = _timestamp(self.clock())
@@ -371,30 +404,37 @@ class DeliveryManager:
                     now,
                 ),
             )
+            if with_status:
+                return self._status(connection, project_key, agent_name)
         return True
 
     def status(self, project_key: str, agent_name: str) -> DeliveryStatus:
+        project_key = self._project(project_key)
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT status, COUNT(*) AS count
-                FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ?
-                GROUP BY status
-                """,
-                (project_key, agent_name),
-            ).fetchall()
-            error = connection.execute(
-                """
-                SELECT last_error
-                FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ?
-                  AND last_error IS NOT NULL
-                ORDER BY updated_at DESC
-                LIMIT 1
-                """,
-                (project_key, agent_name),
-            ).fetchone()
+            return self._status(connection, project_key, agent_name)
+
+    @staticmethod
+    def _status(connection: sqlite3.Connection, project_key: str, agent_name: str) -> DeliveryStatus:
+        rows = connection.execute(
+            """
+            SELECT status, COUNT(*) AS count
+            FROM codex_app_delivery_state
+            WHERE project_key = ? AND agent_name = ?
+            GROUP BY status
+            """,
+            (project_key, agent_name),
+        ).fetchall()
+        error = connection.execute(
+            """
+            SELECT last_error
+            FROM codex_app_delivery_state
+            WHERE project_key = ? AND agent_name = ?
+              AND last_error IS NOT NULL
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (project_key, agent_name),
+        ).fetchone()
         counts = {str(row["status"]): int(row["count"]) for row in rows}
         return DeliveryStatus(
             pending_count=sum(
@@ -423,20 +463,45 @@ class DeliveryManager:
         return [dict(row) for row in rows]
 
     def _initialize(self) -> None:
+        if self.scope is not None:
+            self._check_mail_instance()
         self.database_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.database_path.parent, 0o700)
         migration = self.migration_path.read_text(encoding="utf-8")
-        with self._connect() as connection:
+        with self._connect(check_scope=False) as connection:
             connection.executescript(migration)
+            if self.scope is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("CREATE TABLE IF NOT EXISTS codex_app_delivery_metadata "
+                                   "(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                if not connection.execute("SELECT 1 FROM codex_app_delivery_state LIMIT 1").fetchone():
+                    connection.execute("INSERT OR IGNORE INTO codex_app_delivery_metadata VALUES (?, ?)",
+                                       ("expected_mail_instance_id", self.scope.mail_instance_id))
+                self._check_database_instance(connection)
         os.chmod(self.database_path, 0o600)
 
+    def _check_mail_instance(self) -> None:
+        if self.mail_instance is None or self.mail_instance() != self.scope.mail_instance_id:
+            raise DeliveryScopeError("mail_instance_mismatch", "Delivery Mail instance does not match the active connection")
+
+    def _check_database_instance(self, connection: sqlite3.Connection) -> None:
+        row = connection.execute("SELECT value FROM codex_app_delivery_metadata WHERE key = ?",
+                                 ("expected_mail_instance_id",)).fetchone()
+        if row is None or row[0] != self.scope.mail_instance_id:
+            raise DeliveryScopeError("delivery_ledger_instance_mismatch",
+                                     "Delivery ledger belongs to another or unverified Mail instance")
+
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, check_scope: bool = True) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.database_path, timeout=5)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 5000")
         try:
             with connection:
+                if check_scope and self.scope is not None:
+                    self._check_mail_instance()
+                    connection.execute("BEGIN IMMEDIATE")
+                    self._check_database_instance(connection)
                 yield connection
         finally:
             connection.close()

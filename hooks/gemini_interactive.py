@@ -103,17 +103,30 @@ def read_status(runtime, name, identity):
     return record if record.get("tmux") == identity else {}
 
 
-def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER):
-    command = shlex.join([python, str(Path(__file__).resolve()), "guard"])
+def _guard_events(python, *, user=False, matcher=GUARD_MATCHER, post=False):
+    script = str(Path(__file__).resolve())
+    writes = "|".join(WRITE_TOOLS)
+    command = shlex.join([python, script, "user-guard" if user else "guard"])
+    events = {"PreToolUse": [{"matcher": writes if user else matcher, "hooks": [
+        {"type": "command", "command": command, "timeout": 12},
+    ]}]}
+    if post:
+        command = shlex.join([python, script, "post-guard", *(["--user"] if user else [])])
+        events["PostToolUse"] = [{"matcher": writes, "hooks": [
+            {"type": "command", "command": command, "timeout": 12},
+        ]}]
+    return events
+
+
+def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER, post=None):
+    if post is None:
+        post = _instance_active()
     history = _history()
     reader = {"type": "command", "command": shlex.join([python, str(history_helper()), "hook"]),
               "timeout": 2}
     return {
         history["GROUP"] + suffix: {event: [reader] for event in history["HOOKS"]},
-        "orrery-child" + suffix: {"PreToolUse": [{
-            "matcher": matcher,
-            "hooks": [{"type": "command", "command": command, "timeout": 12}],
-        }]},
+        "orrery-child" + suffix: _guard_events(python, matcher=matcher, post=post),
     }
 
 
@@ -172,7 +185,8 @@ def validate_plan(plan, *, refresh_hooks=False):
         current = _configured_hooks(plan["python"])
         if saved != current:
             # Only upgrade the exact declaration written by the previous launcher.
-            if saved != _configured_hooks(plan["python"], matcher=PREVIOUS_GUARD_MATCHER):
+            if saved not in (_configured_hooks(plan["python"], post=False),
+                             _configured_hooks(plan["python"], matcher=PREVIOUS_GUARD_MATCHER, post=False)):
                 raise ValueError("Antigravity child reservation hook is unavailable")
             if refresh_hooks:
                 child_resume._atomic_json(path, current)
@@ -704,6 +718,8 @@ def run(runtime, name, task_file=None, conversation=None):
         env["AGENTSTACK_AGY_HISTORY_LAUNCH"] = subprocess.check_output(
             [sys.executable, str(history_helper()), "prepare", str(state["agent_id"]), identity],
             env=env, text=True, timeout=5).strip()
+        if _instance_active():
+            env["AGENTSTACK_GEMINI_LAUNCH_HOOK"] = "1"
         argv = command(plan, cwd, prompt=prompt, conversation=conversation, config_dir=config_dir,
                        screen_mode=screen_mode, parent=parent, selection=spec)
         if prompt is not None:
@@ -782,26 +798,160 @@ def _workspace_protected_roots(cwd, runtime):
     return runtime.resolve(), install
 
 
-def guard(event, cwd, *, runtime):
+def _instance_active():
+    install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
+    if not os.path.lexists(install / "connections/local.json"):
+        return False
+    read_scope = runpy.run_path(str(_home() / "bin/lib/instance_scope.py"))["read_scope"]
+    return read_scope(install) is not None
+
+
+def _managed_hook_is_loaded(runtime, name, cwd):
+    nonce = os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH")
+    if os.environ.get("AGENTSTACK_GEMINI_LAUNCH_HOOK") != "1" or not nonce or not name:
+        return False
+    history = _history()
+    try:
+        launch = history["_read"](history["_index"](runtime, name))
+        state_path = child_resume._paths(runtime, name)[0]
+        state = child_resume._load_state(state_path)
+        child_resume._validate_identity(state, agent_name=name, agent_id=launch["agent_id"],
+                                        project_key=launch["project_key"], program=PROGRAM)
+        if (launch["launch_id"] != nonce or launch["agent_name"] != name
+                or Path(launch["workspace"]) != cwd):
+            return False
+        plan = state["gemini_launch"]
+        if validate_plan(plan) != cwd:
+            return False
+        config_dir = state_path.with_suffix(".agy-config") if uses_launch_config(plan) else cwd
+        groups = history["_read"](_guard_config(config_dir))
+        expected = _guard_events(plan["python"], post=True)
+        return any(re.fullmatch(r"orrery-child(?:-[a-f0-9]{32})?", group) and events == expected
+                   for group, events in groups.items())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def configure_user_hooks(path, mode):
+    if mode == "install" and not _instance_active():
+        return
+    history = _history()
+    key = "orrery-user-guard"
+    expected = _guard_events(sys.executable, user=True, post=True)
+    try:
+        data = history["_read"](path)
+    except FileNotFoundError:
+        data = {}
+    if key in data and data[key] != expected:
+        raise ValueError("existing ORRERY user guard differs from the managed declaration")
+    if mode == "install" and key not in data:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data[key] = expected
+        child_resume._atomic_json(path, data)
+    elif mode == "uninstall" and key in data:
+        del data[key]
+        child_resume._atomic_json(path, data)
+
+
+def configure_user_instructions(path, mode):
+    if mode == "install" and not _instance_active():
+        return
+    if mode == "uninstall" and not path.is_file():
+        return
+    install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
+    renderer = runpy.run_path(str(_home() / "bin/lib/instruction_blocks.py"))
+    shared = (_home() / "codex/AGENTS.md").read_bytes()
+    block = renderer["render"]("gemini", shared, str(install), "", instance=True)
+    entry, original = renderer["snapshot"](path)
+    original_bytes = original or b""
+    span = renderer["parse"](original_bytes)
+    if mode == "uninstall" and (not span or span[2] != "gemini"):
+        return
+    if span and original_bytes[span[0]:span[1]] != block:
+        raise ValueError("existing Antigravity instruction block differs from the managed declaration")
+    if mode == "install":
+        updated = renderer["replace_block"](original_bytes, block)
+    elif span:
+        updated = original_bytes[:span[0]] + original_bytes[span[1]:]
+    else:
+        return
+    if updated == original_bytes:
+        return
+    target = Path(entry["resolved_path"])
+    entry["before_sha256"] = renderer["sha"](original) if original is not None else None
+    backup = None
+    if original is not None and renderer["_drvfs_metadata"](target, target.lstat()) is not None:
+        parent = install / "runtime/instruction-backups"
+        renderer["private_dir"](parent)
+        with tempfile.NamedTemporaryFile(dir=parent, prefix="agy-", delete=False) as saved:
+            saved.write(original)
+            saved.flush()
+            os.fsync(saved.fileno())
+            backup = saved.name
+    renderer["atomic"](target, updated, entry=entry, backup=backup)
+
+
+def _hook_document(event, cwd, mode, inputs, *, reservation_target=None):
+    document = {"tool_name": mode, "tool_input": inputs, "cwd": str(cwd),
+                "session_id": event.get("conversationId", "")}
+    if reservation_target is not None:
+        document.update(reservation_target=reservation_target, error=event.get("error"),
+                        tool_use_id=str(event.get("stepIdx", "")))
+    return json.dumps(document)
+
+
+def _run_guard_hooks(checks, payload, cwd, *, overwrite=None, timeout=3):
+    for hook in checks:
+        interpreter = sys.executable if hook.endswith(".py") else "/bin/bash"
+        result = subprocess.run([interpreter, str(_home() / "hooks" / hook)],
+                                input=payload, text=True, capture_output=True, cwd=cwd, timeout=timeout)
+        if result.returncode:
+            reason = getattr(result, "stderr", "").strip()
+            if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
+                return {"decision": "deny", "reason": reason}
+            return {"decision": "deny", "reason": f"ORRERY blocked this action ({hook})"}
+    return {"decision": "allow", **({"overwrite": overwrite} if overwrite else {})}
+
+
+def user_guard(event, cwd, *, post=False):
+    tool = event["toolCall"]
+    if tool["name"] not in WRITE_TOOLS or (post and event.get("error") not in (None, "", False)):
+        return {"decision": "allow"}
+    mode, path_key = WRITE_TOOLS[tool["name"]]
+    target = tool["args"][path_key]
+    payload = _hook_document(event, cwd, mode, {"file_path": target}, reservation_target=target)
+    hook = "release-file-reservation.sh" if post else "check-file-reservation.sh"
+    return _run_guard_hooks([hook], payload, cwd, timeout=10)
+
+
+def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
     tool = event["toolCall"]
     name, args = tool["name"], tool["args"]
     inputs = {}
     overwrite = None
+    reservation_target = None
     protected = _workspace_protected_roots(cwd, runtime)
+    if post and (name not in WRITE_TOOLS or event.get("error") not in (None, "", False)):
+        return {"decision": "allow"}
     if name in WRITE_TOOLS:
         mode, path_key = WRITE_TOOLS[name]
         target = (cwd / Path(args[path_key])).resolve()
-        if (args.get("IsArtifact") or not target.is_relative_to(cwd)
+        inside = target.is_relative_to(cwd)
+        parts = target.relative_to(cwd).parts if inside else target.parts
+        if not post and (args.get("IsArtifact") or (instance and args.get("ArtifactMetadata"))
+                or (not standalone and not inside)
                 or any(target.is_relative_to(root) for root in protected)
-                or any(part.casefold() == ".git" for part in target.relative_to(cwd).parts)
+                or any(part.casefold() == ".git" for part in parts)
                     or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):
             return {"decision": "deny", "reason": "Edit files only in the child worktree"}
         inputs["file_path"] = str(target)
+        if instance:
+            reservation_target = args[path_key]
     elif name == "run_command":
         workdir = (cwd / Path(args.get("Cwd") or cwd)).resolve()
-        if not workdir.is_relative_to(cwd) or any(workdir.is_relative_to(root) for root in protected):
+        if (not standalone and not workdir.is_relative_to(cwd)) or any(workdir.is_relative_to(root) for root in protected):
             return {"decision": "deny", "reason": "Run the command inside the child worktree"}
         if args.get("BypassSandbox") and os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on":
             return {"decision": "deny", "reason": "Use a sandboxed command inside the child worktree"}
@@ -814,23 +964,15 @@ def guard(event, cwd, *, runtime):
         inputs["file_path"] = str((cwd / Path(args[READ_TOOLS[name]])).resolve())
     else:
         return {"decision": "deny", "reason": "ORRERY could not identify the tool"}
-    payload = json.dumps({"tool_name": mode, "tool_input": inputs,
-                          "cwd": str(cwd), "session_id": event.get("conversationId", "")})
+    payload = _hook_document(event, cwd, mode, inputs, reservation_target=reservation_target)
     checks = ["deny-llm-key-read.py"]
     if mode != "Read":
         checks.append("check-agent-registered.sh")
     if name in WRITE_TOOLS:
         checks.append("check-file-reservation.sh")
-    for hook in checks:
-        interpreter = sys.executable if hook.endswith(".py") else "/bin/bash"
-        result = subprocess.run([interpreter, str(_home() / "hooks" / hook)],
-                                input=payload, text=True, capture_output=True, cwd=cwd, timeout=3)
-        if result.returncode:
-            reason = getattr(result, "stderr", "").strip()
-            if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
-                return {"decision": "deny", "reason": reason}
-            return {"decision": "deny", "reason": f"ORRERY blocked this action ({hook})"}
-    return {"decision": "allow", **({"overwrite": overwrite} if overwrite else {})}
+    if post:
+        checks = ["release-file-reservation.sh"]
+    return _run_guard_hooks(checks, payload, cwd, overwrite=overwrite, timeout=10 if instance else 3)
 
 
 def main():
@@ -851,6 +993,12 @@ def main():
     group.add_argument("--conversation")
     actions.add_parser("status")
     actions.add_parser("guard")
+    actions.add_parser("user-guard")
+    post = actions.add_parser("post-guard")
+    post.add_argument("--user", action="store_true")
+    user_hooks = actions.add_parser("configure-user-hooks")
+    user_hooks.add_argument("mode", choices=("install", "uninstall"))
+    user_hooks.add_argument("path", type=Path)
     headless = actions.add_parser("exec-headless")
     headless.add_argument("binary")
     headless.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -863,6 +1011,11 @@ def main():
         ready.add_argument("name")
         ready.add_argument("identity")
     args = parser.parse_args()
+    if args.action == "configure-user-hooks":
+        path = args.path.expanduser().absolute()
+        configure_user_instructions(path.with_name("AGENTS.md"), args.mode)
+        configure_user_hooks(path, args.mode)
+        return 0
     if args.action == "consent-hook":
         write_headless_consent_hook(args.cwd.resolve(strict=True))
         return 0
@@ -873,7 +1026,7 @@ def main():
         sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
         settings = json.dumps(terminal_settings(Path.home(), sandbox), separators=(",", ":"))
         os.execvp(args.binary, [args.binary, *terminal_mode(sandbox), "--settings", settings, *args.arguments])
-    runtime = Path(os.environ["AGENTSTACK_RUNTIME_DIR"])
+    runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or _home() / "runtime")
     if args.action in {"ready", "wake-ready"}:
         startup = _startup_state(runtime, args.name, args.identity)
         if startup:
@@ -884,7 +1037,7 @@ def main():
                 return 1
         activity = read_status(runtime, args.name, args.identity).get("activity")
         return 0 if activity == "wait" or (args.action == "ready" and activity) else 1
-    name = os.environ["AGENT_NAME"]
+    name = os.environ.get("AGENT_NAME")
     if args.action == "prepare":
         prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),
                 source=args.source, cwd=args.cwd, binary=args.binary, model=args.model, effort=args.effort,
@@ -895,11 +1048,26 @@ def main():
         status(runtime, name, json.loads(sys.stdin.buffer.read(256 * 1024)))
     else:
         try:
-            state = child_resume._load_state(child_resume._paths(runtime, name)[0])
-            child_resume._validate_identity(state, agent_name=name, program=PROGRAM,
-                                            project_key=os.environ["AGENTSTACK_PROJECT_KEY"])
-            decision = guard(json.loads(sys.stdin.buffer.read(1024 * 1024)),
-                             Path(state["gemini_launch"]["cwd"]), runtime=runtime)
+            post = args.action == "post-guard"
+            user = args.action == "user-guard" or (post and args.user)
+            active = _instance_active()
+            if (user or post) and not active:
+                print(json.dumps({"decision": "allow"}))
+                return 0
+            event = json.loads(sys.stdin.buffer.read(1024 * 1024))
+            if user:
+                cwd = Path(event.get("cwd") or Path.cwd()).resolve(strict=True)
+                if _managed_hook_is_loaded(runtime, name, cwd):
+                    decision = {"decision": "allow"}
+                else:
+                    decision = user_guard(event, cwd, post=post)
+            else:
+                state = child_resume._load_state(child_resume._paths(runtime, name)[0])
+                child_resume._validate_identity(state, agent_name=name, program=PROGRAM,
+                                                project_key=os.environ["AGENTSTACK_PROJECT_KEY"])
+                plan = state["gemini_launch"]
+                decision = guard(event, Path(plan["cwd"]), runtime=runtime, post=post,
+                                 instance=active, standalone=active and plan.get("standalone") is True)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
             decision = {"decision": "deny", "reason": "ORRERY could not check the child worktree"}
         print(json.dumps(decision))

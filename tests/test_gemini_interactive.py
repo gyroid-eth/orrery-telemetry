@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from dashboard import mobile_projection, server
+from dashboard import agy_history, mobile_projection, server
 from hooks import child_resume, gemini_interactive as agy, screen_state
 
 
@@ -308,10 +308,91 @@ def test_native_read_blocks_a_protected_key_file(managed, monkeypatch):
     assert agy.guard(event, cwd, runtime=runtime) == {"decision": "allow"}
 
 
+def test_native_write_and_successful_post_share_the_checked_hook_fields(tmp_path, monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((Path(argv[1]).name, json.loads(kwargs["input"])))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(agy.subprocess, "run", run)
+    cwd = tmp_path.resolve()
+    event = {"hookEventName": "PreToolUse", "conversationId": SID, "stepIdx": 4,
+             "toolCall": {"name": "write_file", "args": {"Path": "note.txt"}}}
+    assert agy.guard(event, cwd, runtime=cwd / "runtime", instance=True)["decision"] == "allow"
+    assert [name for name, _ in calls] == [
+        "deny-llm-key-read.py", "check-agent-registered.sh", "check-file-reservation.sh",
+    ]
+    admitted = calls[-1][1]
+    calls.clear()
+    post = {**event, "hookEventName": "PostToolUse", "error": ""}
+    assert agy.guard(post, cwd, runtime=cwd / "runtime", instance=True, post=True)["decision"] == "allow"
+    assert calls == [("release-file-reservation.sh", {**admitted, "error": ""})]
+    calls.clear()
+    agy.guard({**post, "error": "failed"}, cwd, runtime=cwd / "runtime", instance=True, post=True)
+    assert calls == []
+
+
+@pytest.mark.parametrize("parts,native_artifact,decision", [
+    (("workspace",), True, "allow"),
+    ((".git", "workspace"), False, "allow"),
+    (("workspace",), False, "deny"),
+])
+def test_project_edit_decisions_match_the_previous_guard(tmp_path, monkeypatch, parts, native_artifact, decision):
+    # Inputs and decisions recorded against aed49aa6 with successful lower hooks.
+    cwd = tmp_path.resolve().joinpath(*parts)
+    cwd.mkdir(parents=True)
+    path = ".git/index" if decision == "deny" else "note.txt"
+    raw = {"toolCall": {"name": "write_file", "args": {"Path": path,
+           "ArtifactMetadata": {"kind": "fixture"} if native_artifact else None}}}
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0))
+    assert agy.guard(raw, cwd, runtime=tmp_path / "runtime")["decision"] == decision
+
+
+def test_user_hook_suppression_requires_both_launch_and_managed_hooks(managed, monkeypatch):
+    runtime, cwd, state = managed
+    monkeypatch.setattr(agy, "_instance_active", lambda: True)
+    monkeypatch.setattr(agy, "history_helper", lambda: Path(agy_history.__file__))
+    hooks = cwd / ".agents/hooks.json"
+    child_resume._atomic_json(hooks, agy._configured_hooks(state["gemini_launch"]["python"]))
+    nonce = agy_history.prepare(runtime, cwd.parent, NAME, state["agent_id"], PROJECT, cwd, IDENTITY)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_LAUNCH_HOOK", "1")
+    monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", "wrong")
+    assert not agy._managed_hook_is_loaded(runtime, NAME, cwd)
+    monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", nonce)
+    assert agy._managed_hook_is_loaded(runtime, NAME, cwd)
+    hooks.unlink()
+    assert not agy._managed_hook_is_loaded(runtime, NAME, cwd)
+
+
+def test_user_instructions_are_instance_only_and_preserve_existing_bytes(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    descriptor = install / "connections/local.json"
+    descriptor.parent.mkdir(parents=True)
+    monkeypatch.setenv("AGENTSTACK_HOME", str(install))
+    config = tmp_path / "gemini/AGENTS.md"
+    config.parent.mkdir()
+    outside = b"User notes\r\nLeave these lines as written.\r\n"
+    config.write_bytes(outside)
+    agy.configure_user_instructions(config, "install")
+    assert config.read_bytes() == outside
+    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "expected_server_instance_id": "fixture-mail",
+                                           "canonical_project_key": str(tmp_path / "project")})
+    agy.configure_user_instructions(config, "install")
+    generated = config.read_bytes()
+    assert generated.startswith(outside)
+    assert b"# Applicability" in generated and b"project_key" not in generated
+    agy.configure_user_instructions(config, "install")
+    assert config.read_bytes() == generated
+    agy.configure_user_instructions(config, "uninstall")
+    assert config.read_bytes() == outside
+
+
 def test_managed_worktree_updates_only_the_previous_guard_config(managed):
     _, cwd, state = managed
     path = cwd / ".agents/hooks.json"
     config = json.loads(path.read_text())
+    assert set(config["orrery-child"]) == {"PreToolUse"}
     config["orrery-child"]["PreToolUse"][0]["matcher"] = (
         "view_file|write_to_file|replace_file_content|multi_replace_file_content|run_command"
     )
@@ -321,7 +402,9 @@ def test_managed_worktree_updates_only_the_previous_guard_config(managed):
     assert agy.validate_plan(plan) == cwd
     assert json.loads(path.read_text()) == config
     assert agy.validate_plan(plan, refresh_hooks=True) == cwd
-    assert json.loads(path.read_text()) == agy._configured_hooks(plan["python"])
+    current = json.loads(path.read_text())
+    assert current == agy._configured_hooks(plan["python"], post=False)
+    assert set(current["orrery-child"]) == {"PreToolUse"}
 
     config["orrery-child"]["PreToolUse"][0]["hooks"][0]["command"] = "/bin/true"
     child_resume._atomic_json(path, config)

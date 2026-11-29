@@ -59,3 +59,19 @@ For a tool refusal, send your parent:
 If standalone or sending also fails, report to the operator and stop.
 Wait for a pending approval's result; do not grant it yourself or change
 settings, credentials or hook trust to bypass a refusal.
+<!-- Instance scope reservations -->
+## File reservations — REQUIRED before editing
+
+Use `agentstack-protected-roots status --json --check-path <file>` to find the
+protected folder and its physical absolute reservation key. Before editing a
+protected file, reserve that key with a TTL of at least 600 seconds. Use the
+same key when renewing or releasing the reservation.
+
+Follow the actual tool schema. A bound proxy uses `reserve_files`,
+`renew_reservations`, and `release_reservations`. On an authenticated raw
+connection, use the reservation tools with your agent name and the absolute
+key. The active Mail instance determines the coordination scope.
+
+Reserve shared files through the managed connection even for shell edits.
+On conflict, coordinate with the current holder before editing. For a task in
+another shared folder, confirm your assignment with the parent first.

@@ -83,10 +83,10 @@ print("false" if failed else "true")
 # This is the same path/project resolver used by the PreToolUse guard. A
 # different root or path spelling can make release look successful while it
 # releases nothing.
-reservation_resolve_tool_context "$TOOL_OUTPUT" || exit 0
+reservation_resolve_tool_context "$TOOL_OUTPUT" post || exit 0
 
 if [ -f "$POLICY_LIB_EARLY" ] \
-    && [ "$(agentstack_session_binding_conflict "$SESSION_ID" "$RESERVATION_PROJECT_KEY" "${AGENT_NAME:-}")" = "conflict" ]; then
+    && [ "$(agentstack_session_binding_conflict "$SESSION_ID" "$RESERVATION_IDENTITY_PROJECT_KEY" "${AGENT_NAME:-}")" = "conflict" ]; then
     reservation_failure_log "release session=${SESSION_ID:-<none>} path=$REL_PATH error=identity-conflict"
     exit 0
 fi
@@ -101,19 +101,27 @@ fi
 case "$AGENT" in
     pending-*) exit 0 ;;
 esac
+if [ -n "$RESERVATION_RECEIPT" ]; then
+    if [ "$AGENT" != "$RESERVATION_SAVED_AGENT" ]; then
+        reservation_failure_log "release session=$SESSION_ID path=$REL_PATH error=receipt-owner-mismatch"
+        exit 0
+    fi
+    rm -f -- "$RESERVATION_RECEIPT" || exit 0
+fi
 
 RELEASE_GRACE_SECONDS="${AGENTSTACK_RELEASE_GRACE_SECONDS:-${FILE_RESERVATION_RELEASE_GRACE_SECONDS:-90}}"
 case "$RELEASE_GRACE_SECONDS" in
     ''|*[!0-9]*) RELEASE_GRACE_SECONDS=90 ;;
 esac
 
-PATHS_JSON=$(QUERY_REL_PATH="$REL_PATH" QUERY_ABS_PATH="$FILE_PATH" "${AGENTSTACK_PYTHON:-python3}" -c '
+PATHS_JSON=$(QUERY_REL_PATH="$REL_PATH" QUERY_ABS_PATH="$FILE_PATH" QUERY_INSTANCE="${RESERVATION_INSTANCE_ID:-}" "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import os
 import unicodedata
 
-relative = unicodedata.normalize("NFC", os.environ["QUERY_REL_PATH"])
-absolute = unicodedata.normalize("NFC", os.environ["QUERY_ABS_PATH"])
+relative, absolute = os.environ["QUERY_REL_PATH"], os.environ["QUERY_ABS_PATH"]
+if not os.environ["QUERY_INSTANCE"]:
+    relative, absolute = (unicodedata.normalize("NFC", path) for path in (relative, absolute))
 paths = [relative]
 if absolute != relative:
     paths.append(absolute)
@@ -125,7 +133,8 @@ if [ -z "$PATHS_JSON" ]; then
 fi
 
 release_now() {
-    reservation_release_request "$AGENT" "$RESERVATION_PROJECT_KEY" "$PATHS_JSON" >/dev/null 2>&1 || true
+    reservation_release_request "$AGENT" "$RESERVATION_PROJECT_KEY" "$PATHS_JSON" \
+        "${RESERVATION_LEASE_IDS:-}" "${RESERVATION_INSTANCE_ID:-}" >/dev/null 2>&1 || true
 }
 
 if [ "$RELEASE_GRACE_SECONDS" -le 0 ]; then
@@ -139,13 +148,15 @@ mkdir -p "$STATE_DIR" 2>/dev/null || {
     release_now
     exit 0
 }
-STATE_KEY=$(QUERY_AGENT="$AGENT" QUERY_REL_PATH="$REL_PATH" "${AGENTSTACK_PYTHON:-python3}" -c '
+STATE_KEY=$(QUERY_AGENT="$AGENT" QUERY_REL_PATH="$REL_PATH" QUERY_INSTANCE="$RESERVATION_INSTANCE_ID" "${AGENTSTACK_PYTHON:-python3}" -c '
 import hashlib
 import os
 import unicodedata
 
 agent = os.environ["QUERY_AGENT"]
-path = unicodedata.normalize("NFC", os.environ["QUERY_REL_PATH"])
+path = os.environ["QUERY_REL_PATH"]
+if not os.environ["QUERY_INSTANCE"]:
+    path = unicodedata.normalize("NFC", path)
 print(hashlib.sha1((agent + "\0" + path).encode("utf-8")).hexdigest())
 ' 2>/dev/null || echo "")
 if [ -z "$STATE_KEY" ]; then
@@ -177,6 +188,7 @@ nohup env \
     QUERY_AGENT="$AGENT" \
     QUERY_PROJECT_KEY="$RESERVATION_PROJECT_KEY" \
     QUERY_PATHS_JSON="$PATHS_JSON" \
+    QUERY_RELEASE_IDS="${RESERVATION_LEASE_IDS:-}" QUERY_INSTANCE="${RESERVATION_INSTANCE_ID:-}" \
     QUERY_STATE_FILE="$STATE_FILE" \
     QUERY_STATE_TOKEN="$STATE_TOKEN" \
     QUERY_GRACE_SECONDS="$RELEASE_GRACE_SECONDS" \

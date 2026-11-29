@@ -13,6 +13,11 @@ import re
 import sqlite3
 import stat
 
+try:
+    from .dsh_history import same_registered_project
+except ImportError:
+    from dsh_history import same_registered_project
+
 
 REASONS = {
     'registration_missing': 'Hermes registration is unavailable.',
@@ -90,9 +95,10 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
         runtime = Path(runtime_dir).resolve()
         children = runtime / 'child-agents'
         state = _json(children / (name + '.json'), snapshots)
-        identity = dict(agent_name=name, program='hermes', project_key=registration.get('project_key'),
-                        agent_id=registration.get('agent_id'))
-        if (not isinstance(identity['project_key'], str) or not identity['project_key']
+        project = registration.get('project_key')
+        identity = dict(agent_name=name, program='hermes', agent_id=registration.get('agent_id'))
+        if (not isinstance(project, str) or not project
+                or not same_registered_project(state.get('project_key'), project, install_home)
                 or type(identity['agent_id']) is not int or identity['agent_id'] <= 0
                 or any(registration.get(k) != v or state.get(k) != v for k, v in identity.items())
                 or state.get('harness') != 'hermes'):
@@ -108,7 +114,8 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
             return unbound('invalid_binding')
         source = _json(directory / 'input.json', snapshots)
         plan = _json(directory / 'launch.json', snapshots)
-        if (any(source.get(k) != identity[k] for k in ('agent_name', 'program', 'project_key'))
+        if (any(source.get(k) != identity[k] for k in ('agent_name', 'program'))
+                or not same_registered_project(source.get('project_key'), project, install_home)
                 or source.get('runtime_dir') != str(runtime) or source.get('state_dir') != str(directory)
                 or source.get('backend_id') != state.get('harness_backend')
                 or Path(source['product_root']).resolve() != Path(install_home).resolve()
@@ -118,7 +125,7 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
         # Installed generation/profiles may redirect to the persistent root;
         # the child namespace and everything below it may not redirect.
         profiles = (Path(install_home) / 'harnesses/hermes/profiles').resolve()
-        home = profiles / 'children' / hashlib.sha256(identity['project_key'].encode()).hexdigest() / name
+        home = profiles / 'children' / hashlib.sha256(source['project_key'].encode()).hexdigest() / name
         if (source.get('native_profile_env') != {'HERMES_HOME': str(home)}
                 or plan.get('profile_home') != str(home)
                 or plan.get('env', {}).get('HERMES_HOME') != str(home)

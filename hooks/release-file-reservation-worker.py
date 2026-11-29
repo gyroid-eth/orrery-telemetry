@@ -24,7 +24,7 @@ def main() -> None:
 
     common_lib = os.environ["QUERY_COMMON_LIB"]
     command = (
-        '. "$1"; reservation_release_request "$2" "$3" "$4" '
+        '. "$1"; reservation_release_request "$2" "$3" "$4" "$5" "$6" '
         ">/dev/null 2>&1"
     )
     subprocess.run(
@@ -37,6 +37,8 @@ def main() -> None:
             os.environ["QUERY_AGENT"],
             os.environ["QUERY_PROJECT_KEY"],
             os.environ["QUERY_PATHS_JSON"],
+            os.environ.get("QUERY_RELEASE_IDS", ""),
+            os.environ.get("QUERY_INSTANCE", ""),
         ],
         check=False,
         env=os.environ.copy(),

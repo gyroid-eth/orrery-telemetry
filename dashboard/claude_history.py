@@ -14,6 +14,11 @@ import os
 import re
 import stat
 
+try:
+    from .dsh_history import same_registered_project
+except ImportError:
+    from dsh_history import same_registered_project
+
 
 CONVERSATION_RESUME_OPTION = "@agentstack_claude_conversation_resume"
 
@@ -144,7 +149,7 @@ def history_binding(
         record.get("schema_version") == 2 and record.get("binding_kind") == "self"
         and type(record.get("agent_id")) is int and record["agent_id"] == aid
         and record.get("agent_name") == session
-        and record.get("project_key") == registration["project_key"]
+        and same_registered_project(record.get("project_key"), registration["project_key"])
         and record.get("registered_by") in ("", session)
         and record.get("provider") in (None, "claude")
         and record.get("program") in (None, registration["program"])
@@ -196,10 +201,11 @@ def history_binding(
         # confirm freshness for this launch after the self receipt has proved
         # ownership of the same native conversation.
         tmux_id, tmux_pid, receipt = conversation_resume or ("", 0, "")
+        proven_keys = {registration["project_key"], record["project_key"]}
         if not (re.fullmatch(r"\$\d+", tmux_id) and tmux_pid > 0
-                and receipt == conversation_resume_receipt(
-                    registration, sid, real_path, tmux_id=tmux_id,
-                    created=int(session_created), tmux_pid=tmux_pid)):
+                and any(receipt == conversation_resume_receipt(
+                    {**registration, "project_key": key}, sid, real_path, tmux_id=tmux_id,
+                    created=int(session_created), tmux_pid=tmux_pid) for key in proven_keys)):
             result = unbound("receipt_predates_session")
             result.update(metadata, history_binding="stale")
             return result

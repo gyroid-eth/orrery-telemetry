@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import runpy
 import secrets
 import socket
 import stat
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .agent_mail_client import AgentMailClient, AgentMailError, HttpJsonRpcTransport
-from .delivery import DeliveryManager
+from .delivery import DeliveryManager, DeliveryScope, DeliveryScopeError
 from .hook_entry import (
     MAX_EVENT_BYTES,
     runtime_dir_from_env,
@@ -96,6 +97,7 @@ class BridgeConfig:
     plugin_id: str = "agentstack-codex-app@agentstack-local"
     skip_git_repo_check: bool = False
     stale_after_seconds: float = 3600.0
+    delivery_scope: DeliveryScope | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "BridgeConfig":
@@ -166,6 +168,7 @@ class BridgeConfig:
             minimum=300,
             maximum=604800,
         )
+        scope = delivery_scope_from_env(env)
         return cls(
             runtime_dir=runtime_dir,
             socket_path=Path(socket_value).expanduser() if socket_value else runtime_dir / "bridge.sock",
@@ -197,6 +200,7 @@ class BridgeConfig:
             plugin_id=execution_settings["plugin_id"],
             skip_git_repo_check=execution_settings["skip_git_repo_check"],
             stale_after_seconds=stale_after_seconds,
+            delivery_scope=scope,
         )
 
 
@@ -305,43 +309,58 @@ class BridgeDaemon:
         self.identities = identity_store or IdentityStore(config.runtime_dir / "identity")
         self.snapshots = snapshot_store or SnapshotStore(config.snapshot_path)
         self.wake_coordinator = wake_coordinator
-        if (
-            self.wake_coordinator is None
-            and config.cold_wake_enabled
-            and config.signals_dir is not None
-        ):
-            delivery_path = (
-                config.delivery_db_path
-                if config.delivery_db_path is not None
-                else config.runtime_dir / "delivery.sqlite3"
-            )
-            self.wake_coordinator = WakeCoordinator(
-                DeliveryManager(delivery_path),
-                self.identities,
-                self.snapshots,
-                ExecResumeAdapter(
-                    codex_binary=config.codex_binary,
-                    plugin_id=config.plugin_id,
-                    skip_git_repo_check=config.skip_git_repo_check,
-                ),
-                signals_dir=config.signals_dir,
-                project_slug=lambda project_key: (
-                    config.project_slug or _project_slug(project_key)
-                ),
-                policy=WakePolicy(
-                    coalesce_seconds=config.wake_coalesce_seconds,
-                    lease_seconds=config.wake_lease_seconds,
-                    base_backoff_seconds=config.wake_base_backoff_seconds,
-                    max_backoff_seconds=config.wake_max_backoff_seconds,
-                    max_attempts=config.wake_max_attempts,
-                    wakes_per_hour=config.wake_limit_per_hour,
-                    process_timeout_seconds=config.wake_timeout_seconds,
-                ),
-            )
+        self._wake_enabled = wake_coordinator is not None or (config.cold_wake_enabled and config.signals_dir is not None)
+        self._wake_issue: str | None = None
+        if self._wake_enabled and self.wake_coordinator is None and config.delivery_scope is None:
+            self.wake_coordinator = self._new_wake_coordinator()
         self._events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._pending_fingerprints: dict[str, tuple[tuple[str, int, int], ...]] = {}
+
+    def _new_wake_coordinator(self) -> WakeCoordinator:
+        config = self.config
+        delivery_path = config.delivery_db_path or config.runtime_dir / "delivery.sqlite3"
+        return WakeCoordinator(
+            open_delivery_manager(delivery_path, scope=config.delivery_scope, agent_mail=self.agent_mail),
+            self.identities, self.snapshots,
+            ExecResumeAdapter(codex_binary=config.codex_binary, plugin_id=config.plugin_id,
+                              skip_git_repo_check=config.skip_git_repo_check),
+            signals_dir=config.signals_dir,
+            project_slug=lambda project_key: (
+                config.project_slug or _project_slug(config.delivery_scope.canonical_project_key
+                                                     if config.delivery_scope else project_key)
+            ),
+            policy=WakePolicy(
+                coalesce_seconds=config.wake_coalesce_seconds,
+                lease_seconds=config.wake_lease_seconds,
+                base_backoff_seconds=config.wake_base_backoff_seconds,
+                max_backoff_seconds=config.wake_max_backoff_seconds,
+                max_attempts=config.wake_max_attempts,
+                wakes_per_hour=config.wake_limit_per_hour,
+                process_timeout_seconds=config.wake_timeout_seconds,
+            ),
+        )
+
+    def _tick_wake(self) -> None:
+        issue = None
+        try:
+            if self.wake_coordinator is None:
+                self.wake_coordinator = self._new_wake_coordinator()
+            self.wake_coordinator.tick(self.identities.list_bindings())
+        except AgentMailError:
+            issue = "mail_unavailable_or_unverified"
+        except DeliveryScopeError as exc:
+            issue = exc.code
+        except Exception:
+            # An optional delivery failure must leave lifecycle telemetry running.
+            issue = "local_delivery_error"
+        if self.config.delivery_scope is not None and issue != self._wake_issue:
+            if issue is not None:
+                _diagnostic("cold_wake_paused", reason=issue)
+            else:
+                _diagnostic("cold_wake_resumed")
+            self._wake_issue = issue
 
     def process_event(
         self, event: Mapping[str, Any], *, enqueue_on_failure: bool = True
@@ -877,7 +896,7 @@ class BridgeDaemon:
         while True:
             now = time.monotonic()
             deadlines = [next_retry]
-            if self.wake_coordinator is not None:
+            if self._wake_enabled:
                 deadlines.append(next_wake)
             timeout = max(0.0, min(deadlines) - now)
             try:
@@ -893,13 +912,8 @@ class BridgeDaemon:
                     except (OSError, ValueError):
                         pass
                     next_retry = now + self.config.registration_retry_seconds
-                if self.wake_coordinator is not None and now >= next_wake:
-                    try:
-                        self.wake_coordinator.tick(self.identities.list_bindings())
-                    except Exception:
-                        # Cold wake is an optional delivery boundary. A broken
-                        # adapter or state DB must not stop lifecycle telemetry.
-                        pass
+                if self._wake_enabled and now >= next_wake:
+                    self._tick_wake()
                     next_wake = now + self.config.wake_poll_seconds
                 continue
             if event is None:
@@ -913,12 +927,8 @@ class BridgeDaemon:
                     session_id=str(event.get("session_id") or "unknown"),
                 )
             now = time.monotonic()
-            if self.wake_coordinator is not None and now >= next_wake:
-                try:
-                    self.wake_coordinator.tick(self.identities.list_bindings())
-                except Exception:
-                    # Keep the Bridge alive even when cold wake is degraded.
-                    pass
+            if self._wake_enabled and now >= next_wake:
+                self._tick_wake()
                 next_wake = now + self.config.wake_poll_seconds
 
     def _update_snapshot(
@@ -1113,6 +1123,53 @@ def _project_slug(project_key: str) -> str:
     return slug or "project"
 
 
+def delivery_scope_from_env(environ: Mapping[str, str] | None = None) -> DeliveryScope | None:
+    env = os.environ if environ is None else environ
+    install = Path(env.get("AGENTSTACK_HOME") or Path(env.get("HOME") or Path.home()) / ".agentstack")
+    project_key = (env.get("AGENTSTACK_PROJECT_KEY") or "").strip()
+    descriptor = install / "connections/local.json"
+    if not os.path.lexists(descriptor):
+        return None
+    parser = install / "bin/lib/instance_scope.py"
+    if not parser.is_file():
+        # A bridge updated before the core must still accept its old local
+        # descriptor. Active scope requires the installed core parser.
+        fd = os.open(descriptor, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("Unsafe local connection descriptor")
+            data = stream.read(262145)
+        if len(data) <= 262144:
+            record = json.loads(data)
+            if isinstance(record, dict) and record.get("scope_mode", "project") == "project":
+                return None
+        raise ValueError("Active Mail scope requires the installed core scope parser")
+    local = runpy.run_path(str(parser))["read_scope"](install)
+    if local is None:
+        return None
+    if project_key not in local.internal_keys:
+        raise ValueError("Bridge project is outside the active Mail instance")
+    return DeliveryScope(local.canonical_project_key, local.internal_keys, local.mail_instance_id)
+
+
+def _new_agent_mail(endpoint: str, bearer_token: str | None) -> AgentMailClient:
+    return AgentMailClient(HttpJsonRpcTransport(endpoint, bearer_token=bearer_token))
+
+
+def open_delivery_manager(
+    path: Path, *, scope: DeliveryScope | None, agent_mail: AgentMailClient | None = None,
+) -> DeliveryManager:
+    if scope is None:
+        return DeliveryManager(path)
+    if agent_mail is None:
+        endpoint = (os.environ.get("AGENTSTACK_MCP_URL") or "").strip()
+        if not endpoint:
+            raise ValueError("AGENTSTACK_MCP_URL must be configured")
+        agent_mail = _new_agent_mail(endpoint, os.environ.get("MCP_AGENT_MAIL_TOKEN") or None)
+    return DeliveryManager(path, scope=scope, mail_instance=agent_mail.active_instance_id)
+
+
 def _env_bool(value: str, name: str) -> bool:
     normalized = str(value).strip().lower()
     if normalized in {"1", "true", "yes", "on"}:
@@ -1241,11 +1298,7 @@ def serve() -> None:
         GlobalBridge(*selected).serve_forever()
         return
     config = BridgeConfig.from_env()
-    transport = HttpJsonRpcTransport(
-        config.agent_mail_endpoint,
-        bearer_token=config.agent_mail_bearer,
-    )
-    BridgeDaemon(config, AgentMailClient(transport)).serve_forever()
+    BridgeDaemon(config, _new_agent_mail(config.agent_mail_endpoint, config.agent_mail_bearer)).serve_forever()
 
 
 if __name__ == "__main__":
