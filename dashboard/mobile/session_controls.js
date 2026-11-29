@@ -76,12 +76,16 @@
       if (action) body.append(button(action.label, 'reader-session-submit', action.run));
     }
 
-    function settings() {
+    function settings(staged = {}) {
       const body = frame('Session controls');
       const combined = catalog.permission_batch === true;
-      const staged = {};
+      const controls = Object.values(catalog.controls);
+      const resumeChoices = controls.filter(setting => setting.action === 'resume').length;
+      const resumeWithSettings = combined ? resumeChoices > 0 : catalog.can_resume && resumeChoices === 1;
+      const stagePermissions = combined || resumeWithSettings;
+      const effect = resumeWithSettings ? 'resume' : catalog.controls.computer_use.action;
       let submit;
-      const reasons = Object.values(catalog.controls).map(setting => setting.reason);
+      const reasons = controls.map(setting => setting.reason);
       const sharedReason = reasons[0] && reasons.every(reason => reason === reasons[0]) ? reasons[0] : '';
       for (const [key, options] of Object.entries(modes)) {
         const setting = catalog.controls[key];
@@ -105,7 +109,7 @@
           for (const [value, label] of Object.entries(options)) {
             const action = key === 'browser_use' ? 'browser_mode' : key;
             const choice = button(label, '', () => {
-              if (!combined) {
+              if (!stagePermissions) {
                 if (setting.value !== value) review({action, value, label, setting:key, effect:setting.action});
                 return;
               }
@@ -114,10 +118,10 @@
               for (const option of choices.children) {
                 option.setAttribute('aria-pressed', String(option.value === (staged[action] ?? setting.value)));
               }
-              submit.disabled = !Object.keys(staged).length;
+              submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length;
             });
             choice.value = value;
-            choice.setAttribute('aria-pressed', String(setting.value === value));
+            choice.setAttribute('aria-pressed', String((staged[action] ?? setting.value) === value));
             choice.disabled = !setting.options.includes(value);
             choices.append(choice);
           }
@@ -134,46 +138,65 @@
         body.append(group);
       }
       if (sharedReason) body.append(el('p', 'reader-session-reason', mask(sharedReason)));
-      if (combined) {
-        const effect = catalog.controls.computer_use.action;
+      if (stagePermissions) {
         const verb = effect === 'restart' ? 'Restart' : 'Resume';
         const name = mask(subject.name);
         const interruption = effect === 'restart' ? ' Any work in progress will be interrupted.' : '';
         const managed = catalog.managed_launch ? ' This session will move to an ORRERY-managed launch.' : '';
-        body.append(el('p', 'reader-session-help',
-          verb + ' ' + name + ' in the same conversation with the selected permissions.' + interruption + managed));
-        submit = button(verb, 'reader-session-submit reader-session-apply-permissions', () => {
+        if (!resumeWithSettings) {
+          body.append(el('p', 'reader-session-help',
+            verb + ' ' + name + ' in the same conversation with the selected permissions.' + interruption + managed));
+        }
+        submit = button(verb, 'reader-session-submit ' + (resumeWithSettings ? 'reader-session-resume' : 'reader-session-apply-permissions'), () => {
           const entries = Object.entries(staged);
-          if (entries.length === 2) apply({action:'permissions', value:{...staged}, effect});
-          else if (entries.length === 1) {
-            const [action, value] = entries[0];
-            apply({action, value, effect});
+          const [action, value] = entries[0] || ['resume'];
+          const change = entries.length === 2 ? {action:'permissions', value:{...staged}, effect} : {action, value, effect};
+          if (resumeWithSettings) {
+            const selected = entries.map(([key, mode]) => {
+              const setting = key === 'browser_mode' ? 'browser_use' : key;
+              return labels[setting] + ' will be set to ' + modes[setting][mode];
+            });
+            review(change, selected, () => settings(staged));
+          } else {
+            apply(change);
           }
         });
-        submit.disabled = true;
+        if (resumeWithSettings) submit.prepend(glyph('forward'));
+        submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length;
         body.append(submit);
-      } else if (Object.values(catalog.controls).some(setting => setting.action === 'restart')) {
+      } else if (controls.some(setting => setting.action === 'restart')) {
         body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
       }
       if (catalog.can_exit) {
         body.append(button('Exit agent', 'reader-session-exit', () => review({action:'exit', effect:'exit'})));
       }
+      if (catalog.can_resume && !resumeWithSettings) {
+        const resume = button('Resume', 'reader-session-submit reader-session-resume', () => review({action:'resume', effect:'resume'}));
+        resume.prepend(glyph('forward'));
+        body.append(resume);
+      } else if (catalog.resume_reason) {
+        body.append(el('p', 'reader-session-reason', mask(catalog.resume_reason)));
+      }
     }
 
-    function review(change) {
+    function review(change, selected = [], back = settings) {
       const {action, setting, label, effect} = change;
       const exit = action === 'exit';
+      const resume = action === 'resume';
       const verb = exit ? 'Exit' : effect === 'restart' ? 'Restart' : 'Resume';
       const body = frame(verb + ' ' + mask(subject.name) + '?');
-      const text = exit ? 'This stops the current session.' : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
+      const text = exit ? 'This stops the current session.'
+        : resume ? 'The same conversation will resume with its saved permissions.'
+        : selected.length ? selected.join('. ') + '. The same conversation will resume.'
+        : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
       body.append(el('p', 'reader-session-message', text));
-      if (!exit && catalog.managed_launch) {
+      if (!exit && !resume && catalog.managed_launch) {
         body.append(el('p', 'reader-session-help', 'This session will move to an ORRERY-managed launch.'));
       }
-      const actions = el('div', 'reader-session-actions' + (exit ? ' reader-session-exit-review' : ''));
-      const cancel = button('Cancel', '', settings);
+      const actions = el('div', 'reader-session-actions' + (exit || effect === 'resume' ? ' reader-session-exit-review' : ''));
+      const cancel = button('Cancel', '', () => back());
       actions.append(cancel,
-        button(exit ? 'Confirm Exit' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
+        button(exit ? 'Confirm Exit' : effect === 'resume' ? 'Confirm Resume' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
       body.append(actions);
       queueMicrotask(() => cancel.focus({preventScroll:true}));
     }
@@ -198,12 +221,12 @@
       if (revision !== displayed) return;
       running = false;
       if (reply.ok) {
-        const title = {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
-        const message = {exited:'The roster confirmed that the session stopped.',
+        const title = action === 'resume' ? 'Agent resumed' : {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
+        const message = action === 'resume' ? 'The same conversation resumed.' : {exited:'The roster confirmed that the session stopped.',
           restarted:'The conversation resumed with the new permissions.',
           resumed:'The conversation resumed with the new permissions.'}[reply.result];
         notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
-        target.refresh?.();
+        target.refresh?.(effect);
       } else {
         notice(reply.stopped ? 'Session stopped' : 'Action could not be confirmed',
           reply.error, {label:'Refresh controls', run:load});
@@ -216,7 +239,7 @@
       notice('Session controls', 'Checking current permissions…');
       try {
         const {name, identity} = subject;
-        const reply = await call(subject, {action:'view', name, ...identity}, 12000);
+        const reply = await call(subject, {action:'view', name, ...identity, ...(subject.resume && {resume:true})}, 12000);
         if (displayed !== revision) return;
         if (!reply.ok) throw Error(reply.error);
         catalog = reply;

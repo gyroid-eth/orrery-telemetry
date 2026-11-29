@@ -117,6 +117,13 @@ ul.reader-session-reason { padding-inline-start: 18px; }
 .mobile .reader-session-body .reader-session-submit { color: var(--amber); border-color: var(--amber); }
 .mobile .reader-session-body .reader-session-apply-permissions { margin-bottom: 8px; }
 .mobile .reader-session-body .reader-session-apply-permissions:disabled { opacity: .5; cursor: default; }
+.mobile .reader-session-body > .reader-session-resume {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
 .mobile .reader-session-body .reader-session-exit {
   width: 100%;
   color: var(--session-danger);

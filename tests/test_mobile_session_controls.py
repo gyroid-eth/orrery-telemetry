@@ -102,6 +102,90 @@ def test_phone_stages_permissions_and_confirms_once(phone, both):
     ]
 
 
+@pytest.mark.parametrize('phone', [
+    {'session':True, 'resume':True}, {'session':True, 'resume':True, 'permission_batch':True},
+], indirect=True)
+def test_stopped_reader_confirms_plain_resume_once_and_reloads_the_pane(phone):
+    cdp,js,wait,state=phone
+    state['gate']=threading.Event()
+    js("OrreryMobileTerminal.close();OrreryMobileGraph.show();document.querySelector('[data-mode=all]').click()")
+    wait("Boolean(document.querySelector('#gsvg .node[data-name=SampleAgent]'))")
+    js("document.querySelector('#gsvg .node[data-name=SampleAgent]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))")
+    wait("Boolean(document.querySelector('.reader-session-trigger'))")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-submit')?.textContent==='Resume'")
+    assert js("document.querySelectorAll('.reader-session-submit').length") == 1
+    assert js("document.querySelector('.reader-session-submit use').getAttribute('href')")=='#icon-forward'
+    assert js("document.querySelector('.reader-session-current').textContent")=='View'
+    assert not js("document.querySelector('.reader-session-exit')")
+
+    def mutations():
+        return [p for op,p in state['calls'] if op=='session' and p['action']!='view']
+
+    bounds=js("""(()=>{const {x,y,width,height}=document.querySelector('.reader-session-submit').getBoundingClientRect();
+      return [x+width/2,y+height/2];})()""")
+    for _ in range(2):
+        for event_type in ('mousePressed','mouseReleased'):
+            cdp.call('Input.dispatchMouseEvent',type=event_type,x=bounds[0],y=bounds[1],button='left',clickCount=1)
+    assert not mutations()
+    js("if(document.querySelector('#reader-session-title').textContent==='Session controls')document.querySelector('.reader-session-submit').click()")
+    assert js("document.querySelector('#reader-session-title').textContent")=='Resume SampleAgent?'
+    assert js("document.activeElement.textContent")=='Cancel'
+    assert 'saved permissions' in js("document.querySelector('.reader-session-message').textContent")
+    js("document.querySelector('.reader-session-submit').click()")
+    wait("document.querySelector('#reader-session-title').textContent==='Resuming…'")
+    state['gate'].set()
+    wait("document.querySelector('#reader-session-title').textContent==='Agent resumed'")
+    wait("OrreryMobileTerminal.canReference()")
+    assert mutations()==[dict(epoch='fixture-epoch', action='resume', ticket='a'*32)]
+    assert js("document.querySelector('#terminal-sheet').open && Boolean(document.querySelector('[data-id=question]'))")
+
+
+@pytest.mark.parametrize('phone', [{'session':True, 'resume':True, 'permission_batch':True}], indirect=True)
+@pytest.mark.parametrize('both', [False, True])
+def test_stopped_reader_confirms_the_selected_permissions_in_the_same_resume(phone, both):
+    _, js, wait, state = phone
+    state['gate'] = threading.Event()
+    wait("Boolean(document.querySelector('.reader-session-trigger'))")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-resume')?.disabled === false")
+    js("document.querySelector('.reader-session-options button[value=control]').click()")
+    if both:
+        js("document.querySelector('.reader-session-options button[value=temporary]').click()")
+    assert js("document.querySelectorAll('.reader-session-submit').length") == 1
+    js("document.querySelector('.reader-session-resume').click()")
+    assert js("document.querySelector('#reader-session-title').textContent") == 'Resume SampleAgent?'
+    assert js("document.activeElement.textContent") == 'Cancel'
+    summary = js("document.querySelector('.reader-session-message').textContent")
+    assert 'Computer use will be set to Control' in summary
+    assert ('Browser use will be set to Temporary Chrome' in summary) is both
+    js("document.activeElement.click()")
+    assert js("document.querySelector('.reader-session-options button[value=control]').getAttribute('aria-pressed')") == 'true'
+    js("document.querySelector('.reader-session-resume').click()")
+    assert [payload['action'] for op, payload in state['calls'] if op == 'session'] == ['view']
+    assert js("document.querySelector('.reader-session-submit').textContent") == 'Confirm Resume'
+    js("document.querySelector('.reader-session-submit').click()")
+    wait("document.querySelector('#reader-session-title').textContent==='Resuming…'")
+    state['gate'].set()
+    wait("document.querySelector('#reader-session-title').textContent==='Permissions updated'")
+    wait("OrreryMobileTerminal.canReference()")
+    expected = (dict(action='permissions', value=dict(computer_use='control', browser_mode='temporary'))
+                if both else dict(action='computer_use', value='control'))
+    assert [p for op, p in state['calls'] if op == 'session' and p['action'] != 'view'] == [
+        dict(epoch='fixture-epoch', ticket='a'*32, **expected)
+    ]
+
+
+@pytest.mark.parametrize('phone', [{'session':True, 'resume':True, 'resume_reason':'No verified conversation'}], indirect=True)
+def test_stopped_reader_explains_unavailable_resume(phone):
+    _,js,wait,state=phone
+    wait("Boolean(document.querySelector('.reader-session-trigger'))")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-body')?.textContent.includes('No verified conversation')")
+    assert not js("[...document.querySelectorAll('.reader-session-body button')].some(button=>button.textContent==='Resume')")
+    assert all(op!='session' or payload['action']=='view' for op,payload in state['calls'])
+
+
 @pytest.mark.parametrize('action,extra,valid', [
     ('capability', {}, False),
     ('view', {'name':'FixtureTuring'}, True),
@@ -110,7 +194,12 @@ def test_phone_stages_permissions_and_confirms_once(phone, both):
     ('permissions', {'ticket':'b'*32, 'value':{'computer_use':'view','browser_mode':'unknown'}}, False),
     ('view', {'name':'FixtureTuring','mail_agent_id':9}, False),
     ('view', {'name':'FixtureTuring','mail_agent_id':9,'mail_instance_id':'a'*32}, True),
+    ('view', {'name':'FixtureTuring','resume':True}, True),
+    ('view', {'name':'FixtureTuring','resume':1}, False),
     ('exit', {'ticket':'b'*32}, True),
+    ('resume', {'ticket':'b'*32}, True),
+    ('resume', {'ticket':'b'*32,'name':'FixtureTuring'}, False),
+    ('resume', {'ticket':'b'*32,'value':'control'}, False),
     ('exit', {'ticket':'b'*32,'name':'FixtureTuring'}, False),
     ('browser_mode', {'ticket':'b'*32,'value':'personal'}, True),
     ('computer_use', {'ticket':'b'*32,'value':'personal'}, False),
@@ -126,3 +215,19 @@ def test_session_response_never_forwards_raw_roster_data():
         _session_response(dict(base, result='exited', history_session_id='private'), 'exit')
     result = dict(base, result='exited', stopped=True)
     assert _session_response(result, 'exit') == result
+    resumed=dict(base,result='resumed',warning='')
+    assert _session_response(resumed,'resume')==resumed
+    with pytest.raises(InputUnavailable, match='input_response_invalid'):
+        _session_response(dict(resumed,result='restarted'),'resume')
+
+
+def test_session_view_accepts_both_negotiated_features_without_leaking_proof():
+    control = dict(value='off', action='resume', options=['off'], reason='', observation='', unavailable={})
+    view = dict(contract='orrery-mobile-pane-v1', epoch='a'*32, ok=True,
+                controls=dict(computer_use=control, browser_use=control), ticket='b'*32,
+                can_exit=False, managed_launch=False, can_resume=True, resume_reason='', permission_batch=True)
+    assert _session_response(view, 'view') == view
+    without_reason = {key: value for key, value in view.items() if key != 'resume_reason'}
+    for malformed in (without_reason, dict(view, session_action_revision='c'*64)):
+        with pytest.raises(InputUnavailable, match='input_response_invalid'):
+            _session_response(malformed, 'view')

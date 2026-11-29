@@ -1466,8 +1466,9 @@ function readerBar(){
  if(enabled&&capability?.session_controls===true&&profile){
   sessionControls?.enhance(permissions,profile.paintPermissions,{
    name, identity:selector, epoch:capability?.epoch,
+   resume:capability.session_resume===true,
    inputBusy:busy()||phase==='review'||phase==='unknown',
-   refresh:()=>{void profile.refreshPermissions();conversation()?.refreshActivity?.();},
+   refresh:action=>{void profile.refreshPermissions();conversation()?.refreshActivity?.();if(action==='resume')void list();},
   });
  }
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};

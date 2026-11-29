@@ -79,6 +79,9 @@ def serve_reader(session=None):
     if session:
         agent.update(browser_use=False, computer_use_reason='Screen relay mode could not be verified')
     choice = dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='fixture-revision')
+    if state.get('resume'):
+        agent.update(running=False, state='gone', act_state=None)
+        state['targets']=[]
     def terminal_contract():
         return dict(contract='orrery-mobile-pane-v1', epoch=state.get('terminal_epoch','fixture-epoch'))
 
@@ -145,6 +148,7 @@ def serve_reader(session=None):
                                       limited=False, tail_only=False, **page))
             if path == '/view/terminal':
                 features = {'session_controls':True} if state.get('session') else {}
+                if state.get('resume'):features['session_resume']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
             if path == '/view/conversation/preview':
@@ -184,18 +188,26 @@ def serve_reader(session=None):
                 response = dict(terminal_contract(), ok=True)
                 action = payload['action']
                 if action == 'view':
+                    stopped=bool(state.get('resume') and not agent['running'])
+                    effect='resume' if stopped else 'restart'
                     controls = dict(
-                        computer_use=dict(value=None, action='restart', options=['off', 'view', 'control'],
-                                          reason='', observation='Screen relay mode could not be verified', unavailable={}),
-                        browser_use=dict(value='off', action='restart', options=['off', 'temporary'],
+                        computer_use=dict(value='view' if stopped else None, action=effect, options=['off', 'view', 'control'],
+                                          reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable={}),
+                        browser_use=dict(value='off', action=effect, options=['off', 'temporary'],
                                          reason='', observation='', unavailable={'personal':'My Chrome is unavailable'}),
                     )
                     features = {'permission_batch':True} if state.get('permission_batch') else {}
-                    return self.send(dict(response, controls=controls, can_exit=True, ticket='a'*32,
-                                          managed_launch=False, **features))
+                    resume_fields = {} if not payload.get('resume') else dict(
+                        can_resume=stopped and not state.get('resume_reason'), resume_reason=state.get('resume_reason',''))
+                    return self.send(dict(response, controls=controls, can_exit=not stopped, ticket='a'*32,
+                                          managed_launch=False, **features, **resume_fields))
                 state['gate'].wait(5)
                 if action == 'exit':
                     return self.send(dict(response, ok=False, error='The session no longer exists'))
+                if state.get('resume') and not agent['running']:
+                    agent.update(running=True, state='run', act_state='work')
+                    state['targets']=[choice]
+                    return self.send(dict(response, result='resumed', warning=''))
                 return self.send(dict(response, result='restarted', warning=''))
             state['calls'].append((operation, payload))
             if self.path == '/view/spawn' and state.get('spawn_receipt'):
