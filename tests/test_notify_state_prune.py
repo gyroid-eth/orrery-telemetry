@@ -9,6 +9,7 @@ it against a temporary runtime, exactly as the delivery workers do.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -29,11 +30,11 @@ def function(name: str) -> str:
 
 
 def state_mark_result(root: Path, agent='Fresh', key='1', *, retention=604800,
-                      maximum=20000) -> subprocess.CompletedProcess:
+                      maximum=20000, signals_dir: Path | None = None) -> subprocess.CompletedProcess:
     script = 'set -euo pipefail\n' + function('state_mark_result') + f'''
 STATE_FILE={shlex.quote(str(root / 'runtime/notify-state.json'))}
 STATE_DIR={shlex.quote(str(root / 'runtime'))}
-SIGNALS_DIR={shlex.quote(str(root / 'signals'))}
+SIGNALS_DIR={shlex.quote(str(signals_dir or root / 'signals'))}
 SCAN_INTERVAL=30
 RETRY_COOLDOWN=30
 NOTIFY_STATE_RETENTION={int(retention)}
@@ -58,7 +59,26 @@ def read_state(root: Path) -> dict:
     return json.loads((root / 'runtime/notify-state.json').read_text(encoding='utf-8'))
 
 
-def write_signal(root: Path, agent: str, key: str | None = None) -> Path:
+def signal_payload(agent: str, key: str | None, *, metadata: bool = True) -> dict:
+    """The two shapes ``emit_notification_signal`` actually writes.
+
+    With metadata, ``message.id`` is the key. With
+    ``AGENTSTACK_MAIL_NOTIFICATIONS_INCLUDE_METADATA=false`` the producer
+    writes no ``message`` object at all, while the file name is still the
+    message id; the watcher then keys it from the file identity.
+    """
+    payload = {'timestamp': '2026-11-29T00:00:00+00:00',
+               'project': 'fixture', 'agent': agent}
+    if metadata:
+        payload['message'] = {
+            'id': key, 'from': 'FixtureSender', 'subject': 'fixture',
+            'importance': 'normal',
+        }
+    return payload
+
+
+def write_signal(root: Path, agent: str, key: str | None = None, *,
+                 metadata: bool = True) -> Path:
     agents = root / 'signals/projects/fixture/agents'
     if key is None:
         agents.mkdir(parents=True, exist_ok=True)
@@ -66,8 +86,18 @@ def write_signal(root: Path, agent: str, key: str | None = None) -> Path:
     else:
         path = agents / agent / f'{key}.signal'
         path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{}', encoding='utf-8')
+    path.write_text(json.dumps(signal_payload(agent, key, metadata=metadata), indent=2),
+                    encoding='utf-8')
     return path
+
+
+def watcher_key(path: Path) -> str:
+    """Return the key the real reader hands to the delivery code."""
+    script = function('read_signal_meta') + f'\nread_signal_meta {shlex.quote(str(path))}\n'
+    result = subprocess.run(['/bin/bash', '-c', script], cwd=ROOT,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()[9]
 
 
 @pytest.fixture
@@ -214,6 +244,138 @@ def test_readers_never_observe_a_half_written_state(cache_root):
     assert not errors
     assert not list((cache_root / 'runtime').glob('notify-state.json.tmp'))
     assert len(read_state(cache_root)) <= 50
+
+
+needs_file_permissions = pytest.mark.skipif(
+    os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+    reason='this host does not enforce the permission bits under test')
+
+
+def test_metadata_disabled_signal_keeps_the_key_the_watcher_uses(cache_root):
+    """Regression: a signal without ``message`` has an mtime-... key.
+
+    The Mail producer writes the project/agent envelope and no message object
+    when AGENTSTACK_MAIL_NOTIFICATIONS_INCLUDE_METADATA=false, but still names
+    the file after the message id. Pruning must use the reader's key, not the
+    file name, or an old success row disappears while the signal is still
+    pending.
+    """
+    signal = write_signal(cache_root, 'Probe', '4242', metadata=False)
+    key = watcher_key(signal)
+    assert key.startswith('mtime-'), key
+    old = int(time.time()) - 30 * 86400
+    write_state(cache_root, {f'Probe:{key}': row('Probe', key, old)})
+
+    assert state_mark_result(cache_root, 'Other', '1').returncode == 0
+    assert f'Probe:{key}' in read_state(cache_root)
+
+    script = ('set -euo pipefail\n' + function('state_should_attempt')
+              + f'STATE_FILE={shlex.quote(str(cache_root / "runtime/notify-state.json"))}\n'
+              + f'state_should_attempt Probe {shlex.quote(key)}\n')
+    result = subprocess.run(['/bin/bash', '-c', script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1, 'the metadata-disabled signal became eligible again'
+
+
+def test_the_real_producer_generates_the_metadata_disabled_shape(cache_root):
+    """Use storage.py itself, not a hand-copied payload, for the regression."""
+    storage = pytest.importorskip('agentstack_mail.storage')
+    import asyncio
+    import types
+
+    settings = types.SimpleNamespace(notifications=types.SimpleNamespace(
+        enabled=True, include_metadata=False,
+        signals_dir=str(cache_root / 'signals'), debounce_ms=0))
+    emitted = asyncio.run(storage.emit_notification_signal(
+        settings, 'fixture', 'Probe',
+        {'id': 4242, 'from': 'FixtureSender', 'subject': 'fixture',
+         'importance': 'normal'}))
+    assert emitted is True
+    signal = cache_root / 'signals/projects/fixture/agents/Probe/4242.signal'
+    assert 'message' not in json.loads(signal.read_text(encoding='utf-8'))
+
+    key = watcher_key(signal)
+    assert key.startswith('mtime-'), key
+    old = int(time.time()) - 30 * 86400
+    write_state(cache_root, {f'Probe:{key}': row('Probe', key, old)})
+    assert state_mark_result(cache_root, 'Other', '1').returncode == 0
+    assert f'Probe:{key}' in read_state(cache_root)
+
+
+def test_delivery_uses_the_shared_key_for_a_metadata_disabled_signal(cache_root):
+    signal = write_signal(cache_root, 'Probe', '4242', metadata=False)
+    key = watcher_key(signal)
+    calls = cache_root / 'delivery-key'
+    script = ('set -euo pipefail\n' + function('read_signal_meta')
+              + function('handle_signal_file')
+              + f'state_should_attempt() {{ printf "%s" "$2" > {shlex.quote(str(calls))}; return 1; }}\n'
+              + f'handle_signal_file {shlex.quote(str(signal))}\n')
+    result = subprocess.run(['/bin/bash', '-c', script], cwd=ROOT,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding='utf-8') == key
+
+
+def test_metadata_disabled_key_is_not_evicted_by_the_cap(cache_root):
+    signal = write_signal(cache_root, 'Probe', '4242', metadata=False)
+    key = watcher_key(signal)
+    base = int(time.time()) - 10_000
+    state = {f'Probe:{key}': row('Probe', key, base)}
+    for number in range(10):
+        state[f'Dead{number}:1'] = row(f'Dead{number}', '1', base + number + 1)
+    write_state(cache_root, state)
+
+    assert state_mark_result(cache_root, maximum=5).returncode == 0
+    kept = read_state(cache_root)
+    assert f'Probe:{key}' in kept
+    assert len(kept) == 5
+    assert {f'Dead{number}:1' for number in range(7, 10)} <= set(kept)
+
+
+def test_an_invalid_signal_skips_pruning_but_saves_the_result(cache_root):
+    broken = cache_root / 'signals/projects/fixture/agents/Probe/4242.signal'
+    broken.parent.mkdir(parents=True)
+    broken.write_text('{not json', encoding='utf-8')
+    old = int(time.time()) - 30 * 86400
+    write_state(cache_root, {'Gone:1': row('Gone', '1', old)})
+
+    result = state_mark_result(cache_root)
+    assert result.returncode == 0, result.stderr
+    state = read_state(cache_root)
+    assert state['Fresh:1']['last_result'] == 'success'
+    assert 'Gone:1' in state, 'an undecidable signal must disable pruning'
+
+
+@needs_file_permissions
+def test_a_blocked_signal_tree_skips_pruning_but_saves_the_result(cache_root):
+    blocked = cache_root / 'blocked'
+    (blocked / 'signals').mkdir(parents=True)
+    old = int(time.time()) - 30 * 86400
+    write_state(cache_root, {'Gone:1': row('Gone', '1', old)})
+    blocked.chmod(0)
+    try:
+        result = state_mark_result(cache_root, signals_dir=blocked / 'signals')
+    finally:
+        blocked.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    state = read_state(cache_root)
+    assert state['Fresh:1']['last_result'] == 'success'
+    assert 'Gone:1' in state
+
+
+@needs_file_permissions
+def test_an_unreadable_signal_skips_pruning_but_saves_the_result(cache_root):
+    signal = write_signal(cache_root, 'Probe', '4242')
+    old = int(time.time()) - 30 * 86400
+    write_state(cache_root, {'Gone:1': row('Gone', '1', old)})
+    signal.chmod(0)
+    try:
+        result = state_mark_result(cache_root)
+    finally:
+        signal.chmod(0o600)
+    assert result.returncode == 0, result.stderr
+    state = read_state(cache_root)
+    assert state['Fresh:1']['last_result'] == 'success'
+    assert 'Gone:1' in state
 
 
 def test_mail_health_reports_an_oversized_state(tmp_path, monkeypatch):
