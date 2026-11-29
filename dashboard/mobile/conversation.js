@@ -308,7 +308,7 @@ SOFTWARE.
         content.append(make('pre','conversation-step-command-code',tool?'Input\n'+value.input:'$ '+value.command));
         if(lines.length)content.append(make('pre','conversation-step-command-output',
           (tool?'Output\n':'')+lines.slice(0,limit).join('\n')));
-        else if(!value.truncated||value.output===null||value.output_recorded===false)
+        else if(!value.truncated)
           content.append(make('p','conversation-step-detail-note',
             value.output===null||value.output_recorded===false?'Output not recorded':'No output'));
         if(lines.length>limit)showMore(panel,content,lines.length-limit,()=>paintCommand(lines.length));
@@ -326,7 +326,7 @@ SOFTWARE.
       const tool=record.detailKind==='tool';
       panel.hidden=false;toggle.setAttribute('aria-expanded','true');
       const notice=make('p',command?'conversation-step-detail-note':'conversation-step-diff-note',
-        tool?'Loading details…':command?'Loading command…':'Loading diff…');
+        'Loading details…');
       notice.setAttribute('role','status');panel.append(notice);
       try{
         const value=await loadDetail(kind,record.ref,request.signal);
@@ -342,26 +342,27 @@ SOFTWARE.
     }
     function detailControl(record,step){
       const stat=step.diff_stat;
-      const detailKind=['command','tool'].includes(step.detail_kind)?step.detail_kind:
-        ['Bash','Shell'].includes(step.tool)?'command':null;
-      const command=loadDetail&&key(step.detail_ref)&&detailKind;
-      const diff=loadDetail&&key(step.diff_ref)&&stat&&
+      const diff=loadDetail&&step.status==='done'&&key(step.diff_ref)&&stat&&typeof stat.new_file==='boolean'&&
         Number.isSafeInteger(stat.added)&&stat.added>=0&&Number.isSafeInteger(stat.removed)&&stat.removed>=0;
-      const nextKind=command?'detail':diff?'diff':'';
-      const nextRef=command?step.detail_ref:diff?step.diff_ref:null;
+      const fallbackKind=['command','tool'].includes(step.detail_kind)?step.detail_kind:
+        ['Bash','Shell'].includes(step.tool)?'command':null;
+      const detailKind=!diff&&loadDetail&&key(step.detail_ref)?fallbackKind:null;
+      const command=Boolean(detailKind);
+      const nextKind=diff?'diff':command?'detail':'';
+      const nextRef=diff?step.diff_ref:command?step.detail_ref:null;
       if(nextRef!==record.ref||nextKind!==record.kind||detailKind!==record.detailKind){
         closeDetail(record);record.ref=nextRef;record.kind=nextKind;record.detailKind=detailKind;record.toggle.hidden=!nextRef;
         if(nextRef)record.toggle.prepend(record.tool);else record.top.prepend(record.tool);
       }
       record.toggle.classList.toggle('conversation-step-diff-toggle',!command);
       record.panel.classList.toggle('conversation-step-diff',!command);
-      record.toggle.classList.toggle('conversation-step-command-toggle',Boolean(command));
+      record.toggle.classList.toggle('conversation-step-command-toggle',command);
       if(command)record.toggle.setAttribute('aria-label',step.tool+(detailKind==='tool'?' tool details':' command and output'));
       else record.toggle.removeAttribute('aria-label');
       record.disclosure.hidden=!command;
-      record.added.hidden=!diff||Boolean(command);
-      record.removed.hidden=!diff||Boolean(command)||stat.new_file;
-      if(!diff||command)return;
+      record.added.hidden=!diff;
+      record.removed.hidden=!diff||stat.new_file;
+      if(!diff)return;
       changed(record.added,'+'+stat.added);
       changed(record.removed,stat.new_file?'':'−'+stat.removed);
     }

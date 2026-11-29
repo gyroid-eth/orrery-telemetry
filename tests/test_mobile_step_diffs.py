@@ -53,7 +53,7 @@ def test_route_requires_owner_and_issued_diff_id_and_loads_one_step(provider):
 
     with cockpit(answer) as upstream:
         client = history.HistoryClient(upstream)
-        with serving(reader(client=client, store=Store(('SampleAgent', 'OtherFixture')))) as port:
+        with serving(reader(client=client, terminal=True, store=Store(('SampleAgent', 'OtherFixture')))) as port:
             status, body = get(port, '/view/conversation?name=SampleAgent')
             assert status == 200 and COCKPIT_REF.encode() not in body and b'<img' not in body
             rows = json.loads(body)['events']
@@ -76,7 +76,7 @@ def test_route_requires_owner_and_issued_diff_id_and_loads_one_step(provider):
             assert len(Cockpit.requests) == 2
             path, headers = Cockpit.requests[-1]
             assert urlsplit(path).path == '/telemetry/conversation/diff'
-            assert parse_qs(urlsplit(path).query) == {'ref': [COCKPIT_REF]}
+            assert parse_qs(urlsplit(path).query) == {'ref': [COCKPIT_REF], 'mobile': ['1']}
             assert not {'Origin', 'Tailscale-User-Login', 'Cookie'} & set(headers)
 
 
@@ -88,8 +88,8 @@ def test_history_disable_gate_and_expired_diff():
     with cockpit(lambda q: (400, {'ok': False, 'error': 'reference_expired'}) if 'ref' in q
                  else (200, {'ok': True, 'provider': 'claude', 'events': raw})) as upstream:
         client = history.HistoryClient(upstream)
-        with serving(reader(client=client, store=Store(('SampleAgent',)))) as port:
-            ref = client.page('SampleAgent')['events'][-1]['step']['diff_ref']
+        with serving(reader(client=client, terminal=True, store=Store(('SampleAgent',)))) as port:
+            ref = client.page('SampleAgent', details=True)['events'][-1]['step']['diff_ref']
             status, body = get(port, path+ref)
             assert status == 410 and json.loads(body)['error'] == 'diff_expired'
 
@@ -114,13 +114,9 @@ def test_diff_metadata_is_only_forwarded_for_supported_completed_edits(change):
 
 @pytest.mark.parametrize('lines', [[{'op': '+', 'text': 'x'}]*401,
                                   [{'op': '+', 'text': '日\"'*400}]*60])
-def test_decoded_diff_stays_within_line_and_utf8_wire_limits(lines):
-    result = history.project_diff(dict(PAYLOAD, hunks=[dict(header='@@ edit @@', lines=lines)]))
-    assert result['truncated']
-    assert len(history.encode(result)) <= 64*1024
-    assert 0 < len(result['hunks'][0]['lines']) <= 400
-    assert result['hunks'][0]['lines'][0] == lines[0]
-
+def test_decoded_diff_rejects_out_of_contract_wire_and_lines(lines):
+    with pytest.raises(history.HistoryUnavailable, match='diff_too_large'):
+        history.project_diff(dict(PAYLOAD, hunks=[dict(header='@@ edit @@', lines=lines)]))
 
 def test_invalid_diff_lines_are_refused():
     with pytest.raises(history.HistoryUnavailable, match='diff_unavailable'):
@@ -176,6 +172,42 @@ def test_inline_diff_loads_on_click_expands_as_text_and_masks_before_render(phon
     assert js("document.querySelector('.conversation-step-diff').hidden&&!document.querySelector('.conversation-step-diff').textContent")
 
 
+def test_dsh_diff_wins_when_call_and_result_arrive_on_separate_pages(phone):
+    _, js, wait, state = phone
+    call, result = recorded_steps('dsh')
+    call['step'].update(detail_kind='tool', detail_ref='Input_' + '_' * 26)
+    call['step']['detail'] = 'reader.md'
+    result['step']['diff_stat'] = dict(added=1, removed=1, new_file=False)
+    edit = dict(PAYLOAD, path='reader.md', hunks=[dict(header='@@ -1 +1 @@', lines=[
+        dict(op='-', text='Load the default profile.'),
+        dict(op='+', text='Load the Reader profile.'),
+    ])])
+    input_ref, older = 'd'*32, 'e'*32
+    current = history.project_page(dict(ok=True, provider='dsh', events=[result]),
+                                   issue_diff=lambda _: PHONE_REF)[0]
+    previous = history.project_page(dict(ok=True, provider='dsh', events=[call]),
+                                    issue_detail=lambda _: input_ref)[0]
+    assert current[0]['step']['diff_ref'] == PHONE_REF
+    assert previous[0]['step']['detail_ref'] == input_ref
+    state.update(provider='dsh', events=current, older=older,
+                 conversation_pages={older: dict(events=previous, older=None)},
+                 step_diffs={PHONE_REF: edit},
+                 step_details={input_ref: dict(ok=True, kind='tool', input='{"path":"reader.md"}',
+                                               output=None, truncated=False)})
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('.conversation-older:not([hidden])')")
+    js("document.querySelector('.conversation-older').click()")
+    wait("!!document.querySelector('.conversation-steps-toggle')")
+    js("document.querySelector('.conversation-steps-toggle').click()")
+    assert js("!!document.querySelector('.conversation-step-diff-toggle:not([hidden])')")
+    js("document.querySelector('.conversation-step-diff-toggle:not([hidden])').click()")
+    wait("document.querySelector('.conversation-step-diff-line[data-op=\"+\"] .conversation-step-diff-text')"
+         "?.textContent==='Load the Reader profile.'")
+    detail_requests = [path for path in state['get_calls']
+                       if urlsplit(path).path in ('/view/conversation/diff', '/view/conversation/detail')]
+    assert detail_requests == ['/view/conversation/diff?name=SampleAgent&ref='+PHONE_REF]
+
+
 def test_truncated_diff_can_close_and_invalid_history_discards_it(phone):
     js, wait, state = browser_setup(phone, 'claude', dict(PAYLOAD, truncated=True))
     js("document.querySelector('.conversation-step-diff-toggle').click()")
@@ -192,7 +224,7 @@ def test_closing_steps_discards_the_inflight_diff(phone):
     gate = state['step_diff_gate'] = Event()
     try:
         js("document.querySelector('.conversation-step-diff-toggle').click()")
-        wait("document.querySelector('.conversation-step-diff-note')?.textContent==='Loading diff…'")
+        wait("document.querySelector('.conversation-step-diff-note')?.textContent==='Loading details…'")
         js("document.querySelector('.conversation-steps-toggle').click()")
         gate.set()
         js("document.querySelector('.conversation-steps-toggle').click()")

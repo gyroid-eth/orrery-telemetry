@@ -44,7 +44,7 @@ class Store:
 class Recorder:
     def __init__(self):
         self.calls = []
-    def page(self, name, token=None):
+    def page(self, name, token=None, *, details=False):
         self.calls.append((name, token))
         return {'ok': True, 'agent': name, 'provider': 'claude', 'events': [], 'older': None,
                 'limited': False, 'tail_only': False}
@@ -60,9 +60,9 @@ def get(port, path, headers=OWNER):
         con.close()
 
 
-def reader(enabled=True, client=None, store=None):
+def reader(enabled=True, client=None, store=None, *, terminal=False):
     config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
-                          phone_policy_reviewed=enabled, history_enabled=enabled)
+                          phone_policy_reviewed=enabled, history_enabled=enabled, input_enabled=terminal)
     return relay.make_server(config, store=store or Store(), history_client=client, test_port=0)
 
 

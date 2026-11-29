@@ -408,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             # UTF-8 on the wire: \u escapes would double a Japanese page.
-            try:self._send(200,mobile_history.encode(self.server.mobile_history.page(nm,token)))
+            try:self._send(200,mobile_history.encode(self.server.mobile_history.page(nm,token,details=self.server.mobile_config.input_enabled)))
             except LookupError:self._send(410,{'ok':False,'error':'page_expired'})
             except mobile_history.HistoryUnavailable as exc:
                 self._send(409 if exc.code=='history_changed' else 503 if exc.code in {'history_unavailable','dashboard_unavailable','history_slow'} else 200,
@@ -420,6 +420,8 @@ class Handler(BaseHTTPRequestHandler):
             # Only a roster name and an ID this relay issued on a history page.
             # The request never contains a cockpit reference or path.
             kind=parts.path.rsplit('/',1)[1]
+            if kind!='preview' and not self.server.mobile_config.input_enabled:
+                self._send(403,{'ok':False,'error':kind+'_unavailable'});return
             allowed={'name','ref','thumbnail'} if kind=='preview' else {'name','ref'}
             query=parse_qs(parts.query,keep_blank_values=True)
             nm=query.get('name',[''])[0];ref=query.get('ref',[''])[0]
