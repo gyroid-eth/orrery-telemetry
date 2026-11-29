@@ -1,4 +1,5 @@
-"""Real phone page over opt-in CDP, with finite, synthetic APIs only."""
+"""Real phone page with finite, synthetic APIs only."""
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -65,11 +66,8 @@ def assert_mail_markdown(js, selector):
                          contained=True), result
 
 
-@pytest.fixture
-def phone(request):
-    cdp = os.environ.get('ORRERY_CDP_URL')
-    if not cdp:
-        pytest.skip('ORRERY_CDP_URL is required for the real phone page')
+@contextmanager
+def serve_reader(session=None):
     assets = static_assets(ROOT / 'dashboard')
     css = re.search(r'<style id="agentstack-dashboard-styles">(.*?)</style>', (ROOT / 'dashboard/index.html').read_text(), re.S)[1].encode()
     agent = dict(name='SampleAgent', provider='openai', model='', running=True, state='run', act_state='work', retired=False, ctx_used=30, last_active=None)
@@ -77,9 +75,7 @@ def phone(request):
     snapshot = dict(schema=1, window='day', observed_at=time.time(), sources={k: source for k in ['agents', 'graph', 'mail']}, agents=[agent], period=dict(seconds=86400, activity_unknown=0), graph=dict(nodes=[agent], edges=[], spawn=[], degraded=False, unrepresented_edges=0), timeline=dict(scope='0'*32, mail=[], states=[], events_truncated=False, edges_truncated=False, states_truncated=False))
     events = [dict(id='result', kind='text', role='assistant', text=RESULT, ts='2026-01-01T08:45:00Z'), dict(id='request', kind='text', role='user', text='Please check the large cache once more.', ts='2026-01-01T08:45:30Z'), dict(id='question', kind='text', role='assistant', text='Use the same inputs for the next run?', ts='2026-01-01T08:46:00Z')]
     state = dict(events=events, error=None, preview_error=False, calls=[], get_calls=[], mail=None, draft='', snapshot=snapshot)
-    parameters = getattr(request, 'param', (390, 844))
-    session = parameters if isinstance(parameters, dict) else {}
-    state.update(session)
+    state.update(session or {})
     if session:
         agent.update(browser_use=False, computer_use_reason='Screen relay mode could not be verified')
     choice = dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='fixture-revision')
@@ -235,6 +231,26 @@ def phone(request):
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}', state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def phone(request):
+    cdp = os.environ.get('ORRERY_CDP_URL')
+    if not cdp:
+        pytest.skip('ORRERY_CDP_URL is required for the real phone page')
+    parameters = getattr(request, 'param', (390, 844))
+    session = parameters if isinstance(parameters, dict) else {}
+    size = (390, 844) if isinstance(parameters, dict) else parameters
+    with serve_reader(session) as (origin, state):
+        yield from cdp_reader(cdp, origin, size, state)
+
+
+def cdp_reader(cdp, origin, size, state):
     tab = client = None
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(30)
@@ -245,9 +261,9 @@ def phone(request):
             client.call(method)
         client.call('Network.setCacheDisabled', cacheDisabled=True)
         client.call('Emulation.setFocusEmulationEnabled', enabled=True)
-        width, height = (390, 844) if session else parameters
+        width, height = size
         client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
-        client.call('Page.navigate', url=f'http://127.0.0.1:{server.server_port}/')
+        client.call('Page.navigate', url=origin+'/')
 
         def js(expression):
             result = client.call('Runtime.evaluate', expression=expression, returnByValue=True, awaitPromise=True)
@@ -262,7 +278,7 @@ def phone(request):
                 time.sleep(.03)
             raise AssertionError(expression + ': ' + str(js("document.querySelector('#terminal-sheet').innerText")))
 
-        header = 'History enabled' if session.get('read_only') else 'History · Terminal'
+        header = 'History enabled' if state.get('read_only') else 'History · Terminal'
         wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent===" + repr(header))
         js("OrreryMobileTerminal.open('SampleAgent')")
         wait("document.querySelector('[data-id=question]')!==null")
@@ -273,8 +289,6 @@ def phone(request):
             client.close()
         if tab:
             urllib.request.urlopen(cdp + '/json/close/' + tab['id']).close()
-        server.shutdown()
-        server.server_close()
         socket.setdefaulttimeout(old_timeout)
 
 

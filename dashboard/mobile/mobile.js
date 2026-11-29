@@ -726,10 +726,12 @@ poll();
 (()=>{'use strict';
 const pane=window.OrreryMobilePane;
 if(window.location?.pathname==='/reader-pane'&&!pane)return;
+const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visualViewport;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
+let readerWidth=0,readerRestHeight=0;
 const conversation=()=>window.OrreryMobileConversation;
 const readerMotion=window.OrreryReaderSendMotion;
 const sendFeedback=readerMotion?.createSendFeedback();
@@ -1376,7 +1378,27 @@ async function status(){
 function resizeSheet(){
  if(!sheet.open)return;const v=window.visualViewport,h=v?.height||innerHeight,offset=v?.offsetTop||0;
  sheet.style.height=(history?h:Math.min(746,h-(h<610?8:86)))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
- sheet.style.bottom=Math.max(0,innerHeight-h-offset)+'px';sheet.classList.toggle('terminal-keyboard',h<610);
+ if(history&&standaloneViewport){
+  // Anchor to one visual viewport rectangle. iOS can report innerHeight or
+  // the layout-relative offset on a different update from the visual viewport.
+  const root=document.documentElement;
+  if(root.clientWidth!==readerWidth){readerWidth=root.clientWidth;readerRestHeight=0;}
+  const unzoomedHeight=h*(v.scale||1);
+  readerRestHeight=Math.max(readerRestHeight,root.clientHeight,unzoomedHeight);
+  const top=Number.isFinite(v.pageTop)?v.pageTop:window.scrollY+offset;
+  sheet.style.top=Math.max(0,top)+'px';
+  sheet.style.removeProperty('bottom');
+  sheet.setAttribute('data-reader-viewport','');
+  sheet.toggleAttribute('data-reader-keyboard',unzoomedHeight+2<readerRestHeight);
+ }else{
+  if(standaloneViewport){
+   sheet.style.removeProperty('top');
+   sheet.removeAttribute('data-reader-viewport');
+   sheet.removeAttribute('data-reader-keyboard');
+  }
+  sheet.style.bottom=Math.max(0,innerHeight-h-offset)+'px';
+ }
+ sheet.classList.toggle('terminal-keyboard',h<610);
  refreshOutput();
 }
 window.visualViewport?.addEventListener('resize',resizeSheet);window.visualViewport?.addEventListener('scroll',resizeSheet);window.addEventListener('resize',resizeSheet);
