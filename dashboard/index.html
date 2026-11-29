@@ -37765,9 +37765,11 @@ async function mailHealthTick(){
     if(age!=null) parts.push('last ok: '+age+'s ago');
     if(d.signal_count>0) parts.push('signals: '+d.signal_count);
     const blocked=Array.isArray(d.blocked_recipients)?d.blocked_recipients:[];
+    const stuck=Array.isArray(d.stuck_recipients)?d.stuck_recipients:[];
     const label=el.querySelector('.mh-label');
-    const nextLabel=blocked.length?'mail delayed':'mail';
+    const nextLabel=stuck.length?'mail stuck':blocked.length?'mail delayed':'mail';
     if(label&&label.textContent!==nextLabel) label.textContent=nextLabel;
+    if(stuck.length) parts.push('Notification still in terminal input for '+stuck.join(', '));
     if(blocked.length) parts.push('Check the terminal input for '+blocked.join(', '));
     const rc=d.recent_results||{};
     if(Object.keys(rc).length) parts.push('10m: '+Object.entries(rc).map(([k,v])=>k+'='+v).join(' '));

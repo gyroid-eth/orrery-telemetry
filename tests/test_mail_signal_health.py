@@ -22,6 +22,100 @@ from _tmux_prompt_editor import editor_command, wait_for_prompt
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('parent,mail_status,desktop_status', [
+    ('', None, 'desktop'),
+    ('FixtureParent', 'sent', 'desktop'),
+    ('FixtureParent', 'failed', 'desktop_unavailable'),
+    ('FixtureParent', 'delivery_unknown', 'desktop_unavailable'),
+    ('FixtureParent', 'failed', 'desktop_unknown'),
+])
+def test_verified_stuck_draft_uses_live_pane_and_retries_definite_failure(
+    tmp_path, monkeypatch, parent, mail_status, desktop_status,
+):
+    now = int(time.time())
+    agents = tmp_path / 'agents'
+    recipient = agents / 'FixtureChild'
+    recipient.mkdir(parents=True)
+    pending = recipient / '3.signal'
+    pending.write_text('{}')
+    state_path = tmp_path / 'notify-state.json'
+    signal, = server.mail_signals.inventory([str(agents)])
+    entry = dict(agent='FixtureChild', msg_key='3', last_result='submit_failed',
+                 last_attempt_epoch=now-5, editor_handoff_epoch=now-190,
+                 owned_draft=dict(since=now-180, signal=signal.identity, pane_owner='100:200'))
+    key = 'FixtureChild:3'
+
+    def save():
+        state_path.write_text(json.dumps({key: entry}))
+
+    def stuck():
+        server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
+        return server.mail_watcher_health()['stuck_recipients']
+
+    alerts = []
+    results = iter([mail_status, 'sent'])
+    session = dict(server_pid='100', pane_pid=200, created=1, session_id='$1')
+    monkeypatch.setattr(server, 'NOTIFY_STATE_FILE', str(state_path))
+    monkeypatch.setattr(server, '_signal_agent_dirs', lambda: [str(agents)])
+    monkeypatch.setattr(server, '_MAIL_HEALTH_CACHE', {'ts': 0., 'data': None})
+    monkeypatch.setattr(server, '_launchctl_job_running', lambda _: False)
+    monkeypatch.setattr(server, '_systemd_user_unit_running', lambda _: False)
+    monkeypatch.setattr(server, '_pidfile_process_running', lambda *_: (True, 100))
+    monkeypatch.setattr(server.mail_signals, 'session_names', lambda: {'FixtureChild'})
+    monkeypatch.setattr(server, 'tmux_state', lambda: {'FixtureChild': session})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: parent)
+    monkeypatch.setattr(server, '_resume_registration', lambda *_:
+                        dict(agent_id=37, project_key='fixture', program='claude-code'))
+    monkeypatch.setattr(server, '_child_observation_mail', lambda row, *a, **kw:
+                        alerts.append(row['parent']) or next(results))
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name:
+                        alerts.append('desktop') or desktop_status)
+    monkeypatch.setattr(server.time, 'time', lambda: now)
+    entry['owned_draft']['since'] += 1
+    save()
+    assert stuck() == []
+    server._scan_stuck_mail_drafts()
+    assert not alerts
+
+    entry['owned_draft']['since'] -= 1
+    save()
+    assert stuck() == ['FixtureChild']
+    session['pane_pid'] = 201
+    assert stuck() == []
+    server._scan_stuck_mail_drafts()
+    assert not alerts
+    session['pane_pid'] = 200
+    server._scan_stuck_mail_drafts()
+    expected = ([parent] if parent else []) + ([] if mail_status == 'sent' else ['desktop'])
+    now += 59
+    server._scan_stuck_mail_drafts()
+    assert alerts == expected
+    now += 1
+    server._scan_stuck_mail_drafts()
+    if mail_status == 'failed' and desktop_status == 'desktop_unavailable':
+        expected.append(parent)
+    assert alerts == expected
+    assert server.mail_signals.read_notification_state(state_path)[key]['owned_draft']['alert_claimed']
+
+    entry['owned_draft']['observation_ttl'] = 360
+    entry['last_attempt_epoch'] = now-150
+    save()
+    assert stuck() == ['FixtureChild']
+    entry['last_attempt_epoch'] = now-361
+    save()
+    assert stuck() == []
+    entry['last_attempt_epoch'] = now
+    entry['last_result'] = 'success'
+    save()
+    assert stuck() == []
+    entry['last_result'] = 'submit_failed'
+    save()
+    pending.write_text('a replacement signal')
+    assert stuck() == []
+    server._scan_stuck_mail_drafts()
+    assert alerts == expected
+
+
 @pytest.fixture
 def retired_signals(tmp_path, monkeypatch):
     home = tmp_path / 'home'

@@ -336,6 +336,119 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0
     assert "editor_blocked_since_epoch" not in row
 
 
+def test_owned_draft_state_survives_recheck_and_clears_for_user_input(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+SCAN_INTERVAL=150
+RETRY_COOLDOWN=30
+run_to() { shift; "$@"; }
+sleep() { :; }
+release_delivery_lease() { :; }
+log() { printf '%s\n' "$*"; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input)
+            if [[ "$REASON" == "enter_not_confirmed" ]]; then
+                if [[ "${8:-}" != "--retry-pending" ]]; then
+                    printf '%s\n' submission:paste:attempted submission:paste:written \
+                        submission:submit:C-m:attempted submission:submit:C-m:sent >&2
+                fi
+                printf '%s\n' submission:confirm:occupied >&2
+            elif [[ "$REASON" == "editor_compacting" ]]; then
+                printf '%s\n' submission:paste:already_present >&2
+            fi
+            printf '%s\n' "$REASON" >&2
+            if [[ "$REASON" != "editor_not_empty" ]]; then
+                printf '%s\n' 'owned_draft:100:200' >&2
+            fi
+            return 4
+            ;;
+    esac
+}
+printf '%s\n' '{"ProbeAgent:777":{"editor_handoff_epoch":1}}' > "$STATE_FILE"
+for REASON in enter_not_confirmed editor_compacting editor_not_empty; do
+    deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+    cp "$STATE_FILE" "$1/$REASON.json"
+done
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=20)
+    submissions = [line.split(" stage=", 1) for line in result.stdout.splitlines() if "Submission:" in line]
+    assert [stage for _, stage in submissions] == (
+        ["paste result=written", "submit result=C-m:sent", "confirm result=occupied reason=enter_not_confirmed"]
+        + ["paste result=not_reached", "submit result=not_reached", "confirm result=occupied reason=enter_not_confirmed"]
+        + ["paste result=already_present", "submit result=not_reached", "confirm result=not_reached reason=editor_compacting"] * 4
+        + ["paste result=not_reached", "submit result=not_reached", "confirm result=not_reached reason=editor_not_empty"]
+    )
+    assert all(len({tag for tag, _ in submissions[offset:offset+3]}) == 1
+               for offset in range(0, len(submissions), 3))
+    assert len({tag for tag, _ in submissions}) == 7
+    first, second, last = [json.loads((tmp_path / (reason + ".json")).read_text())["ProbeAgent:777"]
+                           for reason in ("enter_not_confirmed", "editor_compacting", "editor_not_empty")]
+    assert first["owned_draft"] == second["owned_draft"]
+    assert first["owned_draft"]["pane_owner"] == "100:200"
+    assert first["owned_draft"]["signal"] == "12:34:56:78"
+    assert first["owned_draft"]["observation_ttl"] == 360
+    assert "owned_draft" not in last
+
+
+def test_watcher_retries_late_echo_in_one_worker_under_the_same_lease(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_DIR="$1"
+STATE_FILE="$1/state.json"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { echo "release:$*"; }
+log() { printf '%s\n' "$*"; }
+count=0
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input)
+            count=$((count + 1))
+            if (( count == 1 )); then
+                [[ "$#" == 7 && "$7" == 'ProbeAgent:777' ]] || return 90
+                printf '%s\n' submission:paste:written draft_not_confirmed >&2
+                return 4
+            fi
+            [[ "$#" == 8 && "$8" == '--retry-pending' ]] || return 91
+            if (( count == 2 )); then
+                printf '%s\n' prior_delivery_unconfirmed >&2
+                return 4
+            fi
+            printf '%s\n' submission:paste:already_present submission:submit:C-m:sent submission:confirm:empty_stable >&2
+            ;;
+    esac
+}
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=12)
+    assert result.stdout.count("stage=paste result=written") == 1
+    assert result.stdout.count("stage=submit result=C-m:sent") == 1
+    assert result.stdout.count("stage=confirm result=empty_stable reason=success") == 1
+    assert result.stdout.count("release:ProbeAgent 777 lease") == 1
+    row = json.loads((tmp_path / "state.json").read_text())["ProbeAgent:777"]
+    assert row["last_result"] == "success"
+
+
 # --- real fswatch on Linux -------------------------------------------------------
 
 def _inotify_watches(pid: int) -> set[int]:

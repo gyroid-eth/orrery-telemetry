@@ -27,6 +27,9 @@ METADATA = ('#{socket_path}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{cursor_y}\t#{pan
             '\t#{' + MCP_PREPARING + '}')
 POLL = .06
 TIMEOUT = 5.0
+DRAFT_PROBE_TIMEOUT = 2.0
+WATCHER_CLEAR_GRACE = .75
+CLAUDE_NOTICE_RENDER_GRACE = 7.0
 REDRAW_GRACE = 1.0
 SLASH_MENU_WAIT = .30
 SUBMISSION_CLEAR_GRACE = .25
@@ -53,6 +56,11 @@ SGR = re.compile(r'\x1b\[[0-9;:]*m')
 OSC8 = re.compile(r'\x1b\]8;[^;\x1b\x07]*;[^\x1b\x07]*(?:\x1b\\|\x07)')
 DIM = re.compile(r'\x1b\[(?:[0-9]+;)*2(?:;[0-9]+)*m')
 CLAUDE_QUEUE_HINT = 'Press up to edit queued messages'
+CLAUDE_COMPACTING = re.compile(r'[✢✳✶✻✽·] +Compacting conversation…'
+                               r'(?: \([0-9]+[hms](?: [0-9]+[ms])*\))?')
+CLAUDE_COMPACT_TIP = re.compile(r'\s+⎿\s+Tip:')
+CLAUDE_EFFORT = re.compile(r'\s+● \S+ · /effort')
+CLAUDE_EXPAND_PASTE = re.compile(r'paste again to expand(?:[ \t]{2,}● \S+ · /effort)?')
 CLAUDE_SUGGESTION = re.compile(r'^[  ]*\x1b\[(?:[0-9]+;)*2(?:;[0-9]+)*m[^\x1b]+(?:\x1b\[(?:0|22)?m[  ]*)?$')
 CLAUDE_ARGUMENT_HINT = re.compile(r'\x1b\[(?:38;5;246|(?:0;)?2)m[^\x1b]+'
                                   r'(?:\x1b\[(?:0|22|39)?m)?[ \t]*$')
@@ -142,6 +150,8 @@ class Frame:
     paste_lines: int | None = None
     command_ends_at_cursor: bool = False
     mcp_preparing: bool = False
+    compacting: bool = False
+    claude_paste: str | None = None
 
     @property
     def identity(self):
@@ -489,6 +499,19 @@ def _hermes_scrolled_draft(lines, plain, cursor, column):
     return None
 
 
+def _claude_compacting(above, footer):
+    # A collapsed paste can replace the interrupt hint while compaction
+    # continues above the composer.
+    if not any(CLAUDE_EXPAND_PASTE.fullmatch(row) or 'esc to interrupt' in row.split(' · ') for row in footer):
+        return False
+    rows = [row for row in above if row.strip() and not CLAUDE_EFFORT.fullmatch(row)]
+    for index in range(len(rows) - 1, -1, -1):
+        if CLAUDE_COMPACT_TIP.match(rows[index]) and all(row.startswith('    ') for row in rows[index+1:]):
+            rows = rows[:index]
+            break
+    return bool(rows and CLAUDE_COMPACTING.fullmatch(rows[-1].strip()))
+
+
 def frame(metadata, lines, pane):
     fields = metadata.split('\t')
     preparing = len(fields) == 10 and fields.pop() == '1'
@@ -546,7 +569,8 @@ def _frame(fields, lines, pane):
             draft='\n'.join(row.strip() for row in plain[start+1:cursor+1]).strip()
             return Frame(*base, draft, False, bracketed=bracketed,
                          foreground_command=command, editor='claude', scrolled=True, slash_view=slash_view,
-                         draft_continues='↓' in tail[0])
+                         draft_continues='↓' in tail[0] or column < _row_width(plain[cursor]),
+                         compacting=_claude_compacting(plain[:start], tail[1:]))
         match=PROMPT.match(line)
         if not match and '\x1b[38;5;145m' in lines[start].partition('❯')[2]:
             # The narrow dsh welcome screen can draw its hint flush against the glyph.
@@ -667,6 +691,11 @@ def _frame(fields, lines, pane):
             menu=previous_row.startswith(('enter/tab insert · esc close','enter insert · esc close'))
         editor = ('dsh' if boxed else 'hermes' if hermes else 'agy' if agy else
                   'codex' if glyph in ('›', '»') else 'claude' if upper or command=='claude' else None)
+        compacting = (editor == 'claude' and framed
+                      and _claude_compacting(plain[:start-1], tail[1:]))
+        claude_paste = (draft if editor == 'claude' and framed and cursor == start
+                        and column == _row_width(line) and COLLAPSED.fullmatch(draft)
+                        and any(CLAUDE_EXPAND_PASTE.fullmatch(row) for row in tail[1:]) else None)
         sized_paste = None
         dsh_paste = None
         if editor == 'codex' and CODEX_PASTE_STYLE.search(lines[start]):
@@ -711,7 +740,8 @@ def _frame(fields, lines, pane):
                      bool(hermes), boxed, bracketed, command,
                      slash_picker=editor is not None, selected_command=selected_command,
                      dsh_clipped=dsh_clipped, hermes_busy=hermes_busy, editor=editor,
-                     running=running, slash_view=slash_view, scrolled=scrolled,
+                     running=running or compacting, compacting=compacting,
+                     claude_paste=claude_paste, slash_view=slash_view, scrolled=scrolled,
                      draft_continues=more_below or bool(tail and not (lower or footer)),
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
                      command_ends_at_cursor=(cursor == start and SLASH_NAME.fullmatch(draft) is not None
@@ -832,7 +862,7 @@ def ready(observed, text, *, operator=False):
     expected = ''.join(text.split())
     if observed.scrolled:
         if observed.hermes or observed.editor == 'agy':
-            return same_notice(observed, text)
+            return same_notice(observed, text, allow_clipped=True)
         # Only the end of a tall draft is visible, so it must end the text.
         return not observed.draft_continues and len(shown)>=16 and expected.endswith(shown)
     if shown == expected:
@@ -896,30 +926,37 @@ def screen_command(pane):
     return ['capture-pane','-e','-p','-t',pane]
 
 
-def capture(command,pane):
+def capture(command,pane,*,on_frame=None):
     result=command(*metadata_command(pane),';',*screen_command(pane))
     if result.returncode:
         return None
     metadata,separator,screen=result.stdout.partition('\n')
-    return frame(metadata,screen.splitlines(),pane) if separator else None
+    if not separator:
+        return None
+    lines = screen.splitlines()
+    if on_frame is not None:
+        on_frame(metadata, lines)
+    return frame(metadata,lines,pane)
 
 
 def _notice_paste_digest(view, text):
-    if view.editor in ('agy', 'codex', 'dsh') and text.startswith('ORRERY Mail notification: message from '):
-        # Keep existing Codex and Antigravity receipts distinct from dsh.
+    if view.editor in ('agy', 'claude', 'codex', 'dsh') and text.startswith('ORRERY Mail notification: message from '):
+        # Keep existing receipts distinct by editor.
         provider = '' if view.editor == 'codex' else f'{view.editor}\0'
         return hashlib.sha256(f'{provider}{view.process}\0{text}'.encode()).digest()
     return b''
 
 
-def same_notice(view,text):
-    """Compare an entire notice or a visible tail in a known, clipped editor."""
+def same_notice(view, text, *, allow_clipped=False):
+    """Compare a full draft. The immediate paste check may also use its tail."""
     if (view.editor not in ('claude','codex','dsh','hermes','agy')
             or view.waiting or view.selected or not view.draft
             or view.draft_continues
             or not text.startswith('ORRERY Mail notification: message from ')):
         return False
     if view.scrolled or view.dsh_clipped:
+        if not allow_clipped:
+            return False
         remaining=text.rstrip()
         for line in reversed(view.draft.splitlines()):
             line=line.strip()
@@ -959,19 +996,35 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
-           prepare_mcp=False):
+           prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
+           enter_handoff=None):
     """Watcher path. Refused means a prompt was never pasted."""
-    end=time.monotonic()+TIMEOUT if deadline is None else deadline
+    timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
+    end = time.monotonic() + timeout if deadline is None else deadline
     fd=None
     pasted=False
+    draft_frame = None
 
-    def defer(status, reason):
+    def remember_frame(metadata, lines):
+        nonlocal draft_frame
+        draft_frame = (metadata, lines)
+
+    def defer(status, reason, *, owned=None):
         if on_wait is not None:
             on_wait(reason)
+        if owned is not None and on_owned_draft is not None:
+            on_owned_draft(owned)
         return status
 
+    def trace(stage, result):
+        if on_trace is not None:
+            on_trace(stage, result)
+
     def capture_input():
-        view = capture(command,pane)
+        if on_draft_failure is None:
+            view = capture(command,pane)
+        else:
+            view = capture(command,pane,on_frame=remember_frame)
         return confirm_wrapped_editor(view) if needs_wrapped_editor(view, text) else view
 
     def capture_draft(identity):
@@ -1002,6 +1055,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'pane_changed')
         if before.mcp_preparing and not (prepare_mcp and text == '/mcp'):
             return defer('refused', 'antigravity_mcp_preparing')
+        if before.compacting and before.empty:
+            return defer('refused', 'editor_compacting')
         if before.draft is None:
             return defer('refused', 'input_not_found')
         if before.waiting:
@@ -1009,13 +1064,35 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         resuming=not before.empty
         digest = _notice_paste_digest(before, text)
 
+        def claude_receipt(view):
+            if digest and view.claude_paste:
+                marker = COLLAPSED.fullmatch(view.claude_paste)
+                if marker and int(marker[1] or 0) == text.count('\n'):
+                    return digest + view.claude_paste.encode()
+            return b''
+
         def same_draft(view):
+            if (view.editor != before.editor or view.waiting or view.selected
+                    or view.scrolled or view.dsh_clipped):
+                return False
             if same_notice(view,text):
                 return True
+            if receipt := claude_receipt(view):
+                return os.pread(fd, len(receipt)+1, 0) == receipt
             # The capsule exposes only a count. A retry also needs the
             # digest saved under this pane's lock before our own paste.
             return (bool(digest) and view.editor == before.editor and _matches_paste_summary(view, text)
                     and os.pread(fd, len(digest)+1, 0) == digest)
+
+        if enter_handoff is not None and enter_handoff.enter_attempted():
+            # A prior process may have sent the key even if it was unable to
+            # record the outcome. A later empty screen cannot distinguish a
+            # completed submission from someone clearing the draft.
+            trace('confirm', 'empty_unconfirmed' if before.empty else 'occupied')
+            return defer('unknown', 'prior_delivery_unconfirmed' if before.empty else 'enter_not_confirmed',
+                         owned=before if same_draft(before) else None)
+        if retry_pending and before.empty:
+            return defer('unknown', 'prior_delivery_unconfirmed')
 
         if resuming and not same_draft(before):
             return defer('refused', 'editor_not_empty')
@@ -1023,6 +1100,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'paste_unavailable')
         if resuming and claim_handoff is not None and not claim_handoff(resuming=True):
             return defer('refused', 'pane_changed')
+        if resuming:
+            trace('paste', 'already_present')
+        if before.compacting:
+            return defer('unknown', 'editor_compacting', owned=before)
         name=None if resuming else 'orrery-submit-'+uuid.uuid4().hex
         pasted=resuming
         submit_key_attempted=False
@@ -1039,6 +1120,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'pane_changed')
                 if current.mcp_preparing and not (prepare_mcp and text == '/mcp'):
                     return defer('refused', 'antigravity_mcp_preparing')
+                if current.compacting:
+                    return defer('refused', 'editor_compacting')
                 if not current.empty or not current.allows_paste(text):
                     return defer('refused', 'editor_changed')
                 if claim_handoff is not None and not claim_handoff(resuming=False):
@@ -1047,16 +1130,41 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     os.ftruncate(fd, 0)
                     os.pwrite(fd, digest, 0)
                 pasted=True  # A timeout after the command starts cannot prove absence.
+                trace('paste', 'attempted')
                 if command('paste-buffer','-r','-p','-d','-b',name,'-t',pane).returncode:
+                    trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
+                trace('paste', 'written')
+                if claim_handoff is not None and deadline is None:
+                    # Give Claude a full deadline to draw the pasted input.
+                    # Target admission and paste setup can be slow under load.
+                    render_grace = CLAUDE_NOTICE_RENDER_GRACE if before.editor == 'claude' and digest else TIMEOUT
+                    end = time.monotonic() + render_grace
             previous=None
             problem=None
+            latest=None
+            draft_frame=None
             menu_wait = SlashMenuWait(text)
+
+            def remember_claude_paste(view):
+                # Record the native capsule ID while this paste is being
+                # observed. A different capsule can have the same line count.
+                if not resuming and (receipt := claude_receipt(view)):
+                    if os.pread(fd, len(digest)+1, 0) == digest:
+                        os.pwrite(fd, receipt[len(digest):], len(digest))
+
             def confirmed_draft(view):
-                return (not resuming or same_draft(view)) and menu_wait.ready(view)
+                return not view.compacting and (not resuming or same_draft(view)) and menu_wait.ready(view)
+
+            def incomplete(reason, view):
+                owned = view and view.identity == before.identity and same_draft(view)
+                return defer('unknown', reason, owned=view if owned else None)
+
             while time.monotonic()<end:
                 view=capture_input()
                 if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
+                latest=view
+                remember_claude_paste(view)
                 problem=completion_problem(view,text)
                 choice=(view.draft,view.selected_command) if confirmed_draft(view) or problem=='completion-mismatch' else None
                 if choice is not None and choice==previous:
@@ -1067,32 +1175,55 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     view=capture_input()
                     if not view or view.identity!=before.identity:
                         return defer('unknown', 'pane_changed')
+                    latest=view
+                    remember_claude_paste(view)
                     confirmed = confirmed_draft(view)
                     if (view.draft,view.selected_command)==choice:
                         if mismatched_command(view,text):
                             return defer('unknown', 'completion_mismatch')
                         if confirmed and time.monotonic()<end:
                             key = 'Tab' if view.codex_queue_hint else 'C-m'
+                            if enter_handoff is not None and not enter_handoff.mark_enter_attempted():
+                                return incomplete('prior_delivery_unconfirmed', view)
                             submit_key_attempted=True
+                            trace('submit', f'{key}:attempted')
                             if command('send-keys','-t',pane,key).returncode:
-                                return defer('unknown', 'enter_failed')
+                                trace('submit', f'{key}:failed')
+                                return incomplete('enter_failed', capture_input())
+                            trace('submit', f'{key}:sent')
                             entered_from = view
                             break
                 previous=choice
                 time.sleep(POLL)
             else:
+                if latest and latest.compacting and same_draft(latest):
+                    return incomplete('editor_compacting', latest)
                 reason = 'completion_unverified' if problem=='completion-unverified' else 'draft_not_confirmed'
-                return defer('unknown', reason)
+                if reason == 'draft_not_confirmed' and on_draft_failure is not None and draft_frame is not None:
+                    on_draft_failure(*draft_frame)
+                return incomplete(reason, latest)
             confirmation = SubmissionConfirmation(entered_from, text)
+            if claim_handoff is not None and deadline is None:
+                end = max(end, time.monotonic() + WATCHER_CLEAR_GRACE)
+            trace('confirm', 'checking')
+            checked_draft = None
+            saw_clear = False
             while time.monotonic()<end:
                 view=capture(command,pane)
-                if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
+                if not view or view.identity!=before.identity:
+                    trace('confirm', 'unavailable')
+                    return defer('unknown', 'pane_changed')
+                latest=view
+                checked_draft = view.draft
                 if confirmation.accepted(view):
+                    trace('confirm', 'empty_stable' if view.empty else 'accepted')
                     if digest:
                         os.ftruncate(fd, 0)
                     return 'accepted'
+                saw_clear = saw_clear or confirmation.clear_since is not None
                 time.sleep(POLL)
-            return defer('unknown', 'enter_not_confirmed')
+            trace('confirm', 'empty_unconfirmed' if saw_clear else 'occupied' if checked_draft else 'unavailable')
+            return incomplete('enter_not_confirmed', latest)
         finally:
             if name is not None:
                 if discard_unsubmitted and pasted and not submit_key_attempted:

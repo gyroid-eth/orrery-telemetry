@@ -1,10 +1,12 @@
 """Private legacy adapter: resolve once, re-admit actual target before effects."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import runpy
 import stat
 import sys
+import tempfile
 import time
 
 
@@ -18,6 +20,35 @@ class _NotificationHandoff:
         runtime = Path(os.environ.get('AGENTSTACK_RUNTIME_DIR', str(Path.home()/'.agentstack/runtime')))
         self.state = runtime / 'notify-state.json'
 
+    def record_draft_failure(self, metadata, lines):
+        """Replace the private sample with the viewport used by the failed check."""
+        fields = metadata.split('\t')
+        sample = {
+            'key': self.key,
+            'epoch': time.time(),
+            'pane': fields[2],
+            'cursor_x': int(fields[6]),
+            'cursor_y': int(fields[4]),
+            'first_row': max(0, len(lines) - 20),
+            'lines': [line[:1024] for line in lines[-20:]],
+        }
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.state.parent,
+                                             prefix='.notify-last-draft-', delete=False) as handle:
+                tmp = Path(handle.name)
+                json.dump(sample, handle)
+            tmp.replace(self.state.with_name('notify-last-draft.json'))
+        except OSError:
+            # A diagnostic write must leave delivery and retry decisions intact.
+            pass
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def current(self):
         try:
             st = self.signal.lstat()
@@ -26,13 +57,12 @@ class _NotificationHandoff:
         return (stat.S_ISREG(st.st_mode)
                 and f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}' == self.identity)
 
-    def claim(self, *, resuming):
+    @contextmanager
+    def _entry(self):
         import fcntl
 
         with open(str(self.state) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if not self.current():
-                return False
             try:
                 state = json.loads(self.state.read_text(encoding='utf-8'))
             except FileNotFoundError:
@@ -42,7 +72,21 @@ class _NotificationHandoff:
             entry = state.setdefault(self.key, {})
             if not isinstance(entry, dict):
                 raise ValueError('invalid watcher entry')
-            if entry.get('last_result') == 'success' or entry.get('terminal'):
+            yield state, entry
+
+    def _save(self, state):
+        tmp = self.state.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+        tmp.replace(self.state)
+
+    def _active(self, entry):
+        return self.current() and entry.get('last_result') != 'success' and not entry.get('terminal')
+
+    def claim(self, *, resuming):
+        with self._entry() as (state, entry):
+            if not self._active(entry):
+                return False
+            if entry.get('editor_submit_attempted'):
                 return False
             if entry.get('editor_handoff_epoch'):
                 return resuming
@@ -50,11 +94,25 @@ class _NotificationHandoff:
                            and entry.get('wait_reason') in {
                                'draft_not_confirmed', 'enter_not_confirmed', 'enter_failed', 'paste_failed',
                            })
+            if resuming and not old_failure:
+                return False
             entry['editor_handoff_epoch'] = int(time.time())
-            tmp = self.state.with_suffix('.json.tmp')
-            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
-            tmp.replace(self.state)
+            self._save(state)
             return resuming or not old_failure
+
+    def enter_attempted(self):
+        with self._entry() as (_, entry):
+            return bool(entry.get('editor_submit_attempted'))
+
+    def mark_enter_attempted(self):
+        with self._entry() as (state, entry):
+            if (not self._active(entry) or not entry.get('editor_handoff_epoch')
+                    or entry.get('editor_submit_attempted')):
+                return False
+            # Commit before tmux, including when the subprocess is interrupted.
+            entry['editor_submit_attempted'] = True
+            self._save(state)
+            return True
 
 
 def main(argv):
@@ -66,17 +124,29 @@ def main(argv):
         if argv and argv[0]=='stop-group':consumer.stop_group(argv[1]);return 0
         if argv and argv[0]=='submit-input':
             notice = None
+            retry_pending = False
             prepare_mcp = (len(argv) == 4 and argv[3] == '--prepare-agy-mcp'
                            and argv[1] == os.environ.get('TMUX_PANE'))
-            if len(argv) == 7 and argv[3] == '--notice':
-                notice = _NotificationHandoff(*argv[4:])
+            if argv[3:4] == ['--notice'] and argv[7:] in ([], ['--retry-pending']) and len(argv) >= 7:
+                notice = _NotificationHandoff(*argv[4:7])
+                retry_pending = len(argv) == 8
             elif len(argv) != 3 and not prepare_mcp:
                 return 2
             with Path(argv[2]).open(encoding='utf-8') as handle:
                 text=handle.read(262145)
             if not text.strip() or len(text.encode('utf-8'))>262144:return 2
+            def pending_draft(view):
+                print(f'owned_draft:{view.server}:{view.process}', file=sys.stderr)
+
+            def trace(stage, result):
+                print(f'submission:{stage}:{result}', file=sys.stderr, flush=True)
+
+            diagnostics = {'on_owned_draft': pending_draft, 'on_trace': trace,
+                           'on_draft_failure': notice.record_draft_failure} if notice else {}
             result = consumer.submit_text(argv[1], text, on_wait=lambda reason: print(reason, file=sys.stderr),
-                                          notice=notice, **({'prepare_mcp': True} if prepare_mcp else {}))
+                                          notice=notice, **diagnostics,
+                                          **({'retry_pending': True} if retry_pending else {}),
+                                          **({'prepare_mcp': True} if prepare_mcp else {}))
             return {'accepted':0,'refused':3,'unknown':4}[result]
         if argv and (argv[0] in ('attach','attach-session') or (argv[0]=='new-session' and '-A' in argv)):
             if argv[0]=='new-session' and consumer.transport.identity is None:

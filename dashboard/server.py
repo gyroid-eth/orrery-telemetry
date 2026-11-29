@@ -50,7 +50,7 @@ from collections import deque
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 58
+API_GENERATION = 59
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -8048,6 +8048,71 @@ def _human_wait_send(row, screen):
     return _child_observation_mail(row, *screen.message(row["name"]), human=True)
 
 
+def _notify_stuck_mail_operator(name: str) -> str:
+    title = "ORRERY Mail delayed"
+    body = f"A Mail notification is still in {name}'s terminal input."
+    if sys.platform == "darwin":
+        command = ["/usr/bin/osascript", "-e", "on run argv", "-e",
+                   "display notification (item 2 of argv) with title (item 1 of argv)",
+                   "-e", "end run", "--", title, body]
+    elif notifier := shutil.which("notify-send"):
+        command = [notifier, title, body]
+    else:
+        return "desktop_unavailable"
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=3)
+    except OSError:
+        return "desktop_unavailable"
+    except subprocess.TimeoutExpired:
+        return "desktop_unknown"
+    return "desktop" if result.returncode == 0 else "desktop_unavailable"
+
+
+def _live_stuck_mail_drafts(signals, state, now):
+    drafts = list(mail_signals.stuck_drafts(signals, state, now))
+    sessions = tmux_state() if drafts else {}
+    for key, signal, episode in drafts:
+        name = signal.agent
+        session = sessions.get(name)
+        if not _valid(name) or not session or session.get("mail_disabled") == "1":
+            continue
+        owner = f"{session.get('server_pid')}:{session.get('pane_pid')}"
+        if owner == episode.get("pane_owner"):
+            yield key, signal, episode, session
+
+
+def _scan_stuck_mail_drafts():
+    now = time.time()
+    state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
+    if not any(isinstance(entry, dict) and entry.get("owned_draft") for entry in state.values()):
+        return
+    signals = mail_signals.inventory(_signal_agent_dirs())
+    for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
+        if episode.get("alert_claimed") or now < episode.get("alert_retry_at", 0):
+            continue
+        name = signal.agent
+        generation = _human_wait_generation(session)
+        parent = _stall_parent(name, generation)
+        registration = _resume_registration(name, None) if parent else None
+        claimed = mail_signals.update_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now)
+        if claimed is None:
+            continue
+        status = "parent_unverified"
+        if registration:
+            row = dict(name=name, parent=parent, generation=generation, **registration)
+            status = _child_observation_mail(
+                row, f"{name} の Mail 通知が端末入力欄に滞留",
+                "Mail 通知が宛先の端末入力欄に 3 分以上残っています。"
+                "Dashboard または Cockpit で宛先を確認できます。", human=True)
+        if status != "sent":
+            desktop = _notify_stuck_mail_operator(name)
+            if desktop == "desktop_unavailable" and status in ("failed", "parent_unverified"):
+                mail_signals.update_draft_alert(
+                    NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
+            status = f"{status}/{desktop}"
+        logging.warning("Stuck Mail draft for %s: %s", name, status)
+
+
 def _start_provider_stall_monitor():
     global _provider_monitor, _provider_thread
     if FRESH_MODE or GLOBAL_MODE or os.name == "nt" or _provider_monitor is not None:
@@ -8058,6 +8123,10 @@ def _start_provider_stall_monitor():
     waits = human_wait.Monitor(Path(RUNTIME_DIR) / "human-waits.json", _human_wait_send)
 
     def observe():
+        try:
+            _scan_stuck_mail_drafts()
+        except (OSError, ValueError):
+            logging.exception("Stuck Mail draft observation failed")
         humans = []
         capacity = _provider_stall_samples(humans)
         try:
@@ -11671,34 +11740,30 @@ def mail_watcher_health() -> dict:
         "status": "unknown",
     }
 
-    state: dict = {}
-    if os.path.exists(NOTIFY_STATE_FILE):
-        try:
-            with open(NOTIFY_STATE_FILE, encoding="utf-8") as f:
-                saved = json.load(f)
-                if isinstance(saved, dict):
-                    state = saved
-            latest_success = 0
-            counts: dict[str, int] = {}
-            cutoff = now - 600
-            for entry in state.values():
-                if not isinstance(entry, dict):
-                    continue
-                lr = entry.get("last_result", "")
-                la = entry.get("last_attempt_epoch", 0) or 0
-                if la >= cutoff:
-                    counts[lr] = counts.get(lr, 0) + 1
-                ls = entry.get("last_success_epoch", 0) or 0
-                if ls > latest_success:
-                    latest_success = ls
-            result["recent_results"] = counts
-            if latest_success:
-                result["last_success_ts"] = latest_success
-                result["last_success_age_s"] = int(now - latest_success)
-        except (json.JSONDecodeError, OSError):
-            pass
+    state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
+    latest_success = 0
+    counts: dict[str, int] = {}
+    cutoff = now - 600
+    for entry in state.values():
+        if not isinstance(entry, dict):
+            continue
+        lr = entry.get("last_result", "")
+        la = entry.get("last_attempt_epoch", 0) or 0
+        if la >= cutoff:
+            counts[lr] = counts.get(lr, 0) + 1
+        ls = entry.get("last_success_epoch", 0) or 0
+        if ls > latest_success:
+            latest_success = ls
+    result["recent_results"] = counts
+    if latest_success:
+        result["last_success_ts"] = latest_success
+        result["last_success_age_s"] = int(now - latest_success)
 
-    result.update(mail_signals.counts(_signal_agent_dirs(), RUNTIME_DIR, now, notification_state=state))
+    agent_dirs = _signal_agent_dirs()
+    signals = mail_signals.inventory(agent_dirs)
+    result.update(mail_signals.counts(agent_dirs, RUNTIME_DIR, now, notification_state=state, signals=signals))
+    result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
+                                         in _live_stuck_mail_drafts(signals, state, now)})
 
     # 配送本体は mail-watcher に統合。GUI launchd domain が使えない環境でも
     # watcher 自身が持つ pidfile と command line を照合して実プロセスを判定する。
@@ -11730,7 +11795,8 @@ def mail_watcher_health() -> dict:
     #         が無いだけの健全 idle も green とし、誤警報 (健全なのに yellow) を防ぐ。
     if not watcher or signals > 50:
         result["status"] = "red"
-    elif result["blocked_recipients"] or (signals > 0 and (age is None or age > 120)):
+    elif (result["stuck_recipients"] or result["blocked_recipients"]
+          or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"
     else:
         result["status"] = "green"

@@ -63,6 +63,94 @@ def test_early_antigravity_footer_and_mcp_menu_are_recognized(prompt, footer):
     assert menu.slash_view == ("agy", "/mcp")
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_watcher_samples_the_last_frame_only_when_draft_confirmation_fails(monkeypatch, tmp_path, matches):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .03, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Ready.'
+    border = '─' * 80
+    draft = ''
+    observed, samples, reasons = [], [], []
+
+    def command(*args, input=None):
+        nonlocal draft
+        output = ''
+        if args[0] == 'display-message':
+            lines = [f'Viewport {len(observed)}', '✻ Bug report drafted: fixture',
+                     'clear text to review, send, or dismiss',
+                     ' ' * 38 + '✘ Auto-update failed · Run claude doctor',
+                     border, f'❯ {draft}', border, '1 feedback draft']
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t5\t0\t{len(draft) + 2}\t1\tclaude'
+            observed.append((metadata, lines))
+            output = '\n'.join([metadata, *lines, ''])
+        elif args[0] == 'paste-buffer':
+            draft = notice if matches else 'Different text left in the editor'
+        elif args[0] == 'send-keys':
+            assert matches and args[-1] == 'C-m'
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, output, '')
+
+    status = submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                    on_draft_failure=lambda metadata, lines: samples.append((metadata, lines)))
+    assert status == ('accepted' if matches else 'unknown')
+    assert reasons == ([] if matches else ['draft_not_confirmed'])
+    assert samples == ([] if matches else observed[-1:])
+
+
+@pytest.mark.parametrize('mode', ['slow-echo', 'pending-match', 'pending-empty', 'pending-foreign'])
+def test_watcher_gives_a_slow_paste_its_own_deadline_and_never_repastes_on_retry(monkeypatch, tmp_path, mode):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Ready.'
+    border = '─' * 80
+    draft = {'pending-match': notice, 'pending-foreign': 'A human draft'}.get(mode, '')
+    echo_at = None
+    effects, reasons = [], []
+
+    def command(*args, input=None):
+        nonlocal draft, echo_at
+        operation = args[0]
+        output = ''
+        if operation == 'display-message':
+            if echo_at is not None and now >= echo_at:
+                draft, echo_at = notice, None
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t1\t0\t{len(draft) + 2}\t1\tclaude'
+            output = '\n'.join([metadata, border, f'❯ {draft}', border, ''])
+        elif operation == 'load-buffer':
+            sleep(4.25)
+        elif operation == 'paste-buffer':
+            effects.append('paste')
+            echo_at = now + 1.5
+        elif operation == 'send-keys':
+            effects.append(args[-1])
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, output, '')
+
+    status = submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                    claim_handoff=lambda *, resuming: True, retry_pending=mode.startswith('pending'))
+    expect = {
+        'slow-echo': ('accepted', [], ['paste', 'C-m']),
+        'pending-match': ('accepted', [], ['C-m']),
+        'pending-empty': ('unknown', ['prior_delivery_unconfirmed'], []),
+        'pending-foreign': ('refused', ['editor_not_empty'], []),
+    }
+    assert (status, reasons, effects) == expect[mode]
+
+
 @pytest.mark.parametrize(('editor', 'body_length'), [
     ('agy', 111), ('claude', 111), ('codex', 111), ('dsh', 111), ('hermes', 111),
     ('hermes', 264), ('hermes', 2000),
@@ -486,17 +574,12 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
     frame = submission['Frame']
     empty = frame(*identity, '', False, editor=editor, bracketed=True)
     pending = frame(*identity, notice, False, editor=editor, bracketed=True)
-    if editor == 'agy':
-        border = '─' * 80
-        rows = [border, '\x1b[94m>\x1b[39m \x1b[90m↑ 7 more lines\x1b[39m',
-                '  ' + tail, border, 'auto · Gemini 4 Neon · xhigh']
-        metadata = f'/tmp/fixture.sock\t100\t%1\t200\t2\t0\t{len(tail)+2}\t1\tagy'
-        pending = submission['frame'](metadata, rows, '%1')
-        assert pending.scrolled
     after_key = iter(())
     consumed = False
     keys = []
     reasons = []
+    owned = []
+    trace = []
 
     def capture(command, pane):
         return next(after_key, empty if consumed and keys else pending)
@@ -509,12 +592,177 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
         return subprocess.CompletedProcess(args, 0, '', '')
 
     monkeypatch.setitem(scope, 'capture', capture)
-    assert submit(command, lambda: True, '%1', notice, on_wait=reasons.append) == 'unknown'
+    assert submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                  on_owned_draft=owned.append, on_trace=lambda *event: trace.append(event)) == 'unknown'
     assert keys == ['C-m'] and reasons == ['enter_not_confirmed']
+    assert owned == [pending]
+    assert trace == [('paste', 'already_present'), ('submit', 'C-m:attempted'), ('submit', 'C-m:sent'),
+                     ('confirm', 'checking'), ('confirm', 'empty_unconfirmed')]
     keys.clear()
+    trace.clear()
     consumed = True
-    assert submit(command, lambda: True, '%1', notice) == 'accepted'
+    assert submit(command, lambda: True, '%1', notice, on_trace=lambda *event: trace.append(event)) == 'accepted'
     assert keys == ['C-m']
+    assert trace[-1] == ('confirm', 'empty_stable')
+
+
+@pytest.mark.parametrize('transition', ['before-load', 'before-paste', 'after-paste'])
+def test_watcher_waits_at_each_claude_compaction_boundary(monkeypatch, tmp_path, transition):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .05, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Isolated summary.'
+    rule = '─' * 80
+    draft = ''
+    active = transition == 'before-load'
+    effects, waits, owned = [], [], []
+
+    def tmux(*args, input=None):
+        nonlocal draft, active
+        action = args[0]
+        if action == 'display-message':
+            above = ['✽ Compacting conversation… (3s)', '  ⎿  Tip: Try this',
+                     '      wrapped line', '', '     ● high · /effort'] if active else [
+                         '✽ Compacting conversation… (3s)', 'Compacted while idle, before the prompt cache expired']
+            footer = '⏸ manual mode on · esc to interrupt' if active else '⏸ manual mode on · ? for shortcuts'
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t{len(above)+1}\t0\t{len(draft)+2}\t1\tclaude'
+            screen = '\n'.join([meta, *above, rule, '❯\xa0' + draft, rule, footer, ''])
+            return subprocess.CompletedProcess(args, 0, screen, '')
+        effects.append(action)
+        if action == 'load-buffer':
+            assert input == notice
+            active = transition == 'before-paste' and effects.count('load-buffer') == 1
+        elif action == 'paste-buffer':
+            draft = notice
+            active = transition == 'after-paste'
+        elif action == 'send-keys':
+            assert args[-1] == 'C-m'
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(tmux, lambda: True, '%1', notice, on_wait=waits.append, on_owned_draft=owned.append)
+    assert waits == ['editor_compacting']
+    assert 'send-keys' not in effects
+    if transition == 'after-paste':
+        assert result == 'unknown' and len(owned) == 1
+    else:
+        assert result == 'refused' and not owned and 'paste-buffer' not in effects
+    active = False
+    if transition == 'after-paste':
+        effects.clear()
+        assert submit(tmux, lambda: True, '%1', notice) == 'accepted'
+        assert effects == ['send-keys']
+
+
+@pytest.mark.parametrize('layout', ['standalone', 'beside-effort'])
+@pytest.mark.parametrize('changed', [None, 'new-capsule', 'typed-marker', 'foreign-footer', 'compacting'])
+def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path, changed, layout):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .05, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: ' + 'long text ' * 160
+    rule = '─' * 104
+    transcript = []
+    paste_hint = '  paste again to expand'
+    if layout == 'beside-effort':
+        captured = (Path(__file__).with_name('fixtures') / 'claude-2.1.332-feedback-paste-frame.txt')
+        rows = captured.read_text(encoding='utf-8').splitlines()
+        prompt = next(i for i, line in enumerate(rows) if line.startswith('❯'))
+        transcript, rule, paste_hint = rows[:prompt-1], rows[prompt-1], rows[prompt+2]
+    draft = ''
+    native = True
+    consume = False
+    actions = []
+
+    def tmux(*args, input=None):
+        nonlocal draft
+        action = args[0]
+        if action == 'display-message':
+            above = transcript
+            if draft and changed == 'compacting':
+                above = ['✳ Compacting conversation… (3s)', '  ⎿  Tip: Try this']
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t{len(above)+1}\t0\t{len(draft)+2}\t1\tclaude'
+            footer = paste_hint if draft and native else ''
+            if consume and changed == 'foreign-footer':
+                footer = '  paste again to expand                   unrelated text'
+            screen = '\n'.join([meta, *above, rule, '❯\xa0' + draft, rule, footer, ''])
+            return subprocess.CompletedProcess(args, 0, screen, '')
+        actions.append(action)
+        if action == 'paste-buffer':
+            draft = '[Pasted text #1]'
+        elif action == 'send-keys' and consume:
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    owned = []
+    draft = '[Pasted text #1]'
+    assert submit(tmux, lambda: True, '%1', notice, on_owned_draft=owned.append) == 'refused'
+    assert not actions and not owned
+    draft = ''
+    assert submit(tmux, lambda: True, '%1', notice, on_owned_draft=owned.append) == 'unknown'
+    assert len(owned) == 1 and owned[0].claude_paste == draft
+    if changed == 'compacting':
+        assert owned[0].compacting and 'send-keys' not in actions
+        changed = None
+    actions.clear()
+    if changed == 'new-capsule':
+        draft = '[Pasted text #2]'
+    native = changed != 'typed-marker'
+    consume = True
+    result = submit(tmux, lambda: True, '%1', notice)
+    if changed:
+        assert result == 'refused' and actions == []
+    else:
+        assert result == 'accepted' and actions == ['send-keys'] and not path.read_bytes()
+
+
+def test_claude_records_a_capsule_that_appears_after_the_initial_render_budget(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: ' + 'long text ' * 160
+    capsule = '[Pasted text #1]'
+    rule = '─' * 104
+    appears_at = None
+    actions = []
+
+    def tmux(*args, input=None):
+        nonlocal appears_at
+        operation = args[0]
+        screen = ''
+        if operation == 'display-message':
+            draft = capsule if appears_at is not None and now >= appears_at else ''
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t1\t0\t{len(draft)+2}\t1\tclaude'
+            footer = 'paste again to expand                   ● high · /effort' if draft else ''
+            screen = '\n'.join([meta, rule, '❯ ' + draft, rule, footer, ''])
+        elif operation == 'paste-buffer':
+            actions.append('paste')
+            appears_at = now + 5.20
+        elif operation == 'send-keys':
+            assert now >= appears_at
+            assert path.read_bytes().endswith(capsule.encode())
+            actions.append(args[-1])
+            appears_at = None
+        return subprocess.CompletedProcess(args, 0, screen, '')
+
+    assert submit(tmux, lambda: True, '%1', notice, claim_handoff=lambda *, resuming: True) == 'accepted'
+    assert actions == ['paste', 'C-m']
 
 
 @pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])
@@ -552,17 +800,27 @@ def test_retry_does_not_paste_again_after_an_operator_clears_the_owned_draft(
         if args[0] == 'paste-buffer':
             assert (tmp_path / 'notify-state.json').is_file()
             draft = notice
+        if args[0] == 'send-keys':
+            persisted = (tmp_path / 'notify-state.json').read_text()
+            assert '"editor_submit_attempted": true' in persisted
         return subprocess.CompletedProcess(args, 0, '', '')
 
-    def attempt(key='Fixture:41428'):
+    def attempt(key='Fixture:41428', *, retry_pending=False):
         current = handoff(str(signal), signal_id, key)
         return submit(command, current.current, '%1', notice, on_wait=reasons.append,
-                      claim_handoff=current.claim)
+                      claim_handoff=current.claim, enter_handoff=current, retry_pending=retry_pending)
 
     monkeypatch.setitem(scope, 'capture', capture)
     assert attempt() == 'unknown'
     assert reasons[-1] == 'enter_not_confirmed'
-    assert 'paste-buffer' in calls
+    assert calls.count('paste-buffer') == calls.count('send-keys') == 1
+
+    for fast in (True, False):
+        calls.clear()
+        # Both a short probe and a later scan can see the same stale draft.
+        assert attempt(retry_pending=fast) == 'unknown'
+        assert reasons[-1] == 'enter_not_confirmed'
+        assert not calls
 
     calls.clear()
     draft = ''  # The operator submitted or cleared the draft between watcher runs.
@@ -608,7 +866,7 @@ def test_codex_reads_the_terminal_scroll_marker_without_stripping_typed_arrows()
     view = submission['frame'](metadata, rows, '%1')
     assert view.editor == 'codex' and view.scrolled and not view.draft_continues
     assert '↑' not in view.draft and submission['ready'](view, text)
-    assert submission['same_notice'](view, text)
+    assert not submission['same_notice'](view, text)
 
     rows[0] = rows[0].replace('\x1b[2m↑', '↑')
     typed = submission['frame'](metadata, rows, '%1')
@@ -622,7 +880,7 @@ def test_codex_reads_the_terminal_scroll_marker_without_stripping_typed_arrows()
     assert not submission['ready'](partial, text)
 
 
-def test_codex_resumes_captured_notice_with_one_space_before_scroll_arrow():
+def test_codex_checks_a_fresh_paste_with_one_space_before_scroll_arrow():
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     # Captured Codex layout with the mail body and local path replaced.
     # The right-edge scroll marker has only one space after the inline newline.
@@ -648,11 +906,11 @@ def test_codex_resumes_captured_notice_with_one_space_before_scroll_arrow():
     view = submission['frame'](metadata, rows, '%1')
     assert view.editor == 'codex' and view.scrolled and not view.draft_continues
     assert submission['ready'](view, notice)
-    assert submission['same_notice'](view, notice)
-    assert not submission['same_notice'](view, notice.replace('capture.png', 'other.png'))
+    assert not submission['same_notice'](view, notice)
+    assert not submission['ready'](view, notice.replace('capture.png', 'other.png'))
 
 
-def test_codex_resumes_captured_notice_with_scroll_arrow_attached_to_text():
+def test_codex_checks_a_fresh_paste_with_scroll_arrow_attached_to_text():
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     # Captured Codex layout with the body replaced. The arrow directly follows
     # the last visible character of the first row.
@@ -675,50 +933,39 @@ def test_codex_resumes_captured_notice_with_scroll_arrow_attached_to_text():
     view = submission['frame'](metadata, rows, '%1')
     assert view.scrolled and '↑' not in view.draft
     assert submission['ready'](view, notice)
-    assert submission['same_notice'](view, notice)
-    assert not submission['same_notice'](view, notice.replace('スマホ', 'デスクトップ'))
+    assert not submission['same_notice'](view, notice)
+    assert not submission['ready'](view, notice.replace('スマホ', 'デスクトップ'))
 
 
 @pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])
-@pytest.mark.parametrize('case', ['same', 'changed', 'generic-trailer'])
-def test_watcher_retries_a_scrolled_notice_from_its_visible_tail(monkeypatch, tmp_path, editor, case):
+def test_watcher_cannot_claim_or_send_a_scrolled_draft_with_a_matching_tail(monkeypatch, tmp_path, editor):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     frames = submit.__globals__
     monkeypatch.setitem(frames, 'try_lock',
                         lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
-    # A distinct section remains visible before the shared preview trailer.
+    # A human can use the same closing text with a different hidden prefix.
     trailer = ' ... Fetch inbox to read the rest.'
     body = '日本語の通知本文と折り返しを確かめます。Fixture 41097 shows the right ending.'
     notice = ('ORRERY Mail notification: message from FixtureSender [normal]: Ready. Body preview: '
               + body + trailer)
     draft = '本語の通知本文と折り返しを確かめます。\nFixture 41097 shows the right ending.' + trailer
-    if case == 'changed':
-        draft = draft.replace('right ending', 'wrong ending')
-    elif case == 'generic-trailer':
-        draft = trailer.strip()
     frame = submission['Frame']
     identity = (Path('/tmp/fixture.sock'), 100, '%1', 200)
     pending = frame(*identity, draft, False, editor=editor, bracketed=True,
                     scrolled=editor != 'dsh', dsh_clipped=editor == 'dsh')
-    empty = frame(*identity, '', False, editor=editor, bracketed=True)
     operations = []
     reasons = []
-    ticks = itertools.count()
-    monkeypatch.setitem(frames, 'time', SimpleNamespace(
-        monotonic=lambda: next(ticks) * .01, sleep=lambda _: None))
-    monkeypatch.setitem(frames, 'capture', lambda command, pane: empty if operations else pending)
+    owned = []
+    monkeypatch.setitem(frames, 'capture', lambda command, pane: pending)
 
     def command(*args):
         operations.append(args)
         return subprocess.CompletedProcess(args, 0, '', '')
 
-    result = submit(command, lambda: True, '%1', notice, on_wait=reasons.append)
-    if case == 'same':
-        assert result == 'accepted' and operations == [('send-keys', '-t', '%1', 'C-m')]
-        assert not reasons
-    else:
-        assert result == 'refused' and not operations and reasons == ['editor_not_empty']
+    result = submit(command, lambda: True, '%1', notice, on_wait=reasons.append, on_owned_draft=owned.append,
+                    claim_handoff=lambda *, resuming: resuming)
+    assert result == 'refused' and not operations and not owned and reasons == ['editor_not_empty']
 
 
 @pytest.mark.parametrize('case', [
@@ -780,8 +1027,6 @@ def test_watcher_submits_a_scrolled_agy_mail_notice(monkeypatch, tmp_path, case)
     result = submit(tmux, lambda: True, '%1', notice)
     if case == 'fresh':
         assert result == 'accepted' and effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
-    elif case == 'retry':
-        assert result == 'accepted' and effects == ['send-keys']
     else:
         assert result == 'refused' and not effects
 
@@ -841,9 +1086,6 @@ def test_watcher_submits_a_hermes_notice_with_its_prompt_scrolled_off(monkeypatc
     if case == 'fresh':
         assert result == 'accepted' and not reasons
         assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
-    elif case == 'retry':
-        assert result == 'accepted' and not reasons
-        assert effects == ['send-keys']
     else:
         assert result == 'refused' and not effects
         assert reasons == ['editor_not_empty']

@@ -1550,8 +1550,9 @@ def test_d12_selected_parity_source_order_exposes_external_application_seam() ->
     )
     delivery = _extract_shell_function(source, "deliver_worker")
     args = delivery.index('submit_args=(submit-input "$pane_id" "$paste_file")')
-    submit = delivery.index('run_to "$((TMUX_TIMEOUT + 2))" tmux "${submit_args[@]}"', args)
-    failure = delivery.index('if (( submit_rc != 0 )); then', submit)
+    submit = delivery.index('run_to "$timeout" tmux "${submit_args[@]}"', args)
+    cleanup = delivery.index('rm -f "$paste_file"', submit)
+    failure = delivery.index('if (( submit_rc != 0 )); then', cleanup)
     success = delivery.index(
         'state_mark_result "$agent_name" "$msg_key" "success" "watcher"', failure
     )

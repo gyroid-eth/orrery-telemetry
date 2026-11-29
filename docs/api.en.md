@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","api":58}
+{"name":"orrery-telemetry","version":"2026.09.16.1","api":59}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -667,6 +667,7 @@ The response includes at least these diagnostics:
   "orphan_signal_count":0,
   "signal_sessions_known":true,
   "blocked_recipients":[],
+  "stuck_recipients":[],
   "last_success_age_s":4,
   "recent_results":{"success":3}
 }
@@ -677,6 +678,8 @@ The header indicator uses the watcher process, signal backlog, most recent succe
 API 11 keeps `signal_count` as the total, including legacy signals, and adds `actionable_signal_count`, `orphan_signal_count` and `signal_sessions_known`. Only signals at least 24 hours old with a confirmed absent tmux recipient and no persistent headless runtime manifest are orphans. Measurement failures keep all signals actionable. A stopped watcher or more than 50 actionable signals is `red`; a pending actionable signal with no success in the last 120 seconds is `yellow`; otherwise health is `green`.
 
 `blocked_recipients` lists recipients whose terminal notification has remained unresolved for at least three minutes and still has a corresponding signal. These delays turn the health indicator `yellow` even when other recipients are receiving notifications. The `red` conditions take precedence. The dashboard Mail indicator shows the affected recipients.
+
+Starting with API 59, `stuck_recipients` lists recipients whose same terminal editor still contains a watcher-owned draft after three minutes. A recipient leaves the list when the match expires, the original pane is replaced, or the signal disappears. Dashboard and Cockpit use this list in their Mail displays.
 
 ## GET `/portrait`
 
