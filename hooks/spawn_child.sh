@@ -1639,42 +1639,34 @@ codex_accept_trust_dialog() {
     local attempt="$2"
     local max_attempts="$3"
     local log_prefix="${4:-spawn_child}"
+    local detected_screen="$5"
     if (( attempt > max_attempts )); then
         echo "[$log_prefix] Trust dialog persisted after ${max_attempts} attempts; aborting" >&2
         return 1
     fi
-    local pane_text
-    pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null || true)"
-    # The legacy C-m is allowed only for a screen positively identified as the
-    # old dialog. The new dialog, an empty capture, or anything unrecognised
-    # gets Enter only once the "1. Trust ..." row is seen selected: a narrow
-    # pane can wrap the label ("1. Trust and" / "continue"), and Enter on
-    # "Quit" ends the child.
-    if printf '%s' "$pane_text" | grep -q "Do you trust" \
-        && ! printf '%s' "$pane_text" | grep -qE "Trust this folder|Trust and|enter continue"; then
+    local pane_text selected
+    pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null)" || return 0
+    [[ "$pane_text" == "$detected_screen" ]] || return 0
+    selected="$(codex_trust_screen_up "$pane_text" selection)" || return 0
+    if [[ "$selected" == 2 ]]; then
+        tmux send-keys -t "$session_name" Up || return 0
+        sleep 1
+        pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null)" || return 0
+        selected="$(codex_trust_screen_up "$pane_text" selection)" || return 0
+        [[ "$(codex_trust_without_selection "$pane_text")" == "$(codex_trust_without_selection "$detected_screen")" ]] || return 0
+    fi
+    if [[ "$selected" == 1 ]]; then
         echo "[$log_prefix] Trust dialog detected; accepting with C-m (${attempt}/${max_attempts})" >&2
         tmux send-keys -t "$session_name" C-m
-        return 0
-    fi
-    if ! codex_trust_row_selected "$pane_text"; then
-        tmux send-keys -t "$session_name" Up
-        sleep 1
-        pane_text="$(tmux capture-pane -t "$session_name" -p 2>/dev/null || true)"
-    fi
-    if codex_trust_row_selected "$pane_text"; then
-        echo "[$log_prefix] Trust dialog detected; selecting 'Trust and continue' with C-m (${attempt}/${max_attempts})" >&2
-        tmux send-keys -t "$session_name" C-m
-    else
-        echo "[$log_prefix] Trust dialog detected but 'Trust and continue' is not selected; not pressing Enter (${attempt}/${max_attempts})" >&2
     fi
     return 0
 }
 
-# The selected row is the cursor glyph followed by "1. Trust"; the rest of the
-# label may have wrapped onto the next line.
-codex_trust_row_selected() {
-    printf '%s' "$1" | pane_normalize_nbsp \
-        | grep -qE '^[[:space:]]*(›|❯|>)[[:space:]]*1\.[[:space:]]*Trust([[:space:]]|$)'
+# Up may move the selection cursor. Every other line, including the directory
+# being trusted, must still match the original screen.
+codex_trust_without_selection() {
+    printf '%s\n' "$1" | pane_normalize_nbsp \
+        | sed -E 's/^[[:space:]]*(›|❯|>)?[[:space:]]*([12]\.[[:space:]]+(Trust and( continue)?|Yes, continue|Quit|Back to Agent Command Center|No, quit))[[:space:]]*$/\2/'
 }
 
 # Claude Code shows the same trust gate on a directory it has never opened.
@@ -2326,28 +2318,33 @@ codex_initial_task_status() {
 # Model and sign-in screens get no keys: their current layouts have not been
 # seen on a real screen, and a guess could answer a quoted phrase instead.
 codex_trust_screen_up() {
-    local region last exit_row
+    local region last title trust_row exit_row first second selected
     region="$(printf '%s\n' "$1" | pane_normalize_nbsp | pane_nonblank_tail 12)"
     printf '%s' "$region" | grep -qE 'Ask Codex to do anything|\? for shortcuts|esc to interrupt' && return 1
-    printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)[[:space:]]*[12]\.' || return 1
     last="$(printf '%s' "$region" | tail -n 1)"
     if [[ "$last" =~ ^[[:space:]]*enter\ continue\ ·\ esc\ (quit|back)[[:space:]]*$ ]]; then
+        title='^[[:space:]]*Trust this folder\?'
+        trust_row='Trust and( continue)?'
         case "${BASH_REMATCH[1]}" in
             quit) exit_row='Quit' ;;
             back) exit_row='Back to Agent Command Center' ;;
         esac
-        printf '%s' "$region" | grep -qE '^[[:space:]]*Trust this folder\?' \
-            && printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)?[[:space:]]*1\.[[:space:]]*Trust and( continue)?[[:space:]]*$' \
-            && printf '%s' "$region" | grep -qE "^[[:space:]]*(›|❯|>)?[[:space:]]*2\.[[:space:]]*${exit_row}[[:space:]]*$"
-        return
+    elif [[ "$last" =~ ^[[:space:]]*Press\ enter\ to\ continue[[:space:]]*$ ]]; then
+        title='Do you trust the contents of this directory\?'
+        trust_row='Yes, continue'
+        exit_row='No, quit'
+    else
+        return 1
     fi
-    if [[ "$last" =~ ^[[:space:]]*Press\ enter\ to\ continue[[:space:]]*$ ]]; then
-        printf '%s' "$region" | grep -qE 'Do you trust the contents of this directory\?' \
-            && printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)?[[:space:]]*1\.[[:space:]]*Yes, continue[[:space:]]*$' \
-            && printf '%s' "$region" | grep -qE '^[[:space:]]*(›|❯|>)?[[:space:]]*2\.[[:space:]]*No, quit[[:space:]]*$'
-        return
+    printf '%s\n' "$region" | grep -qE "$title" || return 1
+    first="$(printf '%s\n' "$region" | grep -E "^[[:space:]]*(›|❯|>)?[[:space:]]*1\.[[:space:]]*$trust_row[[:space:]]*$")" || return 1
+    second="$(printf '%s\n' "$region" | grep -E "^[[:space:]]*(›|❯|>)?[[:space:]]*2\.[[:space:]]*$exit_row[[:space:]]*$")" || return 1
+    [[ "$first$second" != *$'\n'* ]] || return 1
+    selected="$(printf '%s\n' "$first" "$second" | sed -nE 's/^[[:space:]]*(›|❯|>)[[:space:]]*([12])\..*/\2/p')"
+    [[ "$selected" == 1 || "$selected" == 2 ]] || return 1
+    if [[ "${2:-}" == selection ]]; then
+        printf '%s\n' "$selected"
     fi
-    return 1
 }
 
 # Whether Codex shows a turn in progress: its status line "<verb> (<elapsed> •
@@ -2504,7 +2501,7 @@ codex_watch_initial_task() {
         if codex_trust_screen_up "$pane_text"; then
             turn_seen=false
             trust_attempts=$((trust_attempts + 1))
-            codex_accept_trust_dialog "$session_name" "$trust_attempts" "$trust_max" "$log_prefix" || return 1
+            codex_accept_trust_dialog "$session_name" "$trust_attempts" "$trust_max" "$log_prefix" "$pane_text" || return 1
             sleep 3
             continue
         fi
