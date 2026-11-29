@@ -346,7 +346,8 @@ def test_mobile_launch_returns_only_a_safe_failure_reason(asynchronous):
                               input_enabled=True, phone_policy_reviewed=True)
         with serving(relay.make_server(config,store=Store(),input_client=Input(31),test_port=0)) as port:
             _, catalog = request(port, 'GET', '/view/spawn')
-            expected = {'state':'failed','failure_reason':'unsupported_tools'}
+            expected = {'state':'failed','failure_reason':'unsupported_tools','failure_stage':'settings',
+                        'failure_text':'The selected tools cannot be used with this harness.'}
             result = request(port, 'POST', '/view/spawn', payload(catalog))
             if asynchronous:
                 assert result == (200, {'state':'launching','name':'FixtureCurie'})
@@ -384,3 +385,34 @@ def test_lost_acknowledgement_stays_unknown_even_if_confirmation_is_repeated():
     assert answer == [{'state':'unknown'}]
     assert store.launch('a'*32,values) == {'state':'unknown'}
     assert len(submitted) == 1
+
+
+@pytest.mark.parametrize('structured', [False, True])
+@pytest.mark.parametrize('asynchronous', [False, True])
+def test_mobile_failure_text_never_carries_launcher_values(asynchronous, structured):
+    private = ('/home/fixture-user/private-folder/key.pem', 'Authorization: Bearer fixture-short',
+               '"api_key": "fixture-value"')
+    failure = {'ok':False, 'registration_retained':True,
+               'error':'agentstack: cannot resolve repository metadata for invocation target '
+                       '(spawn launcher exited with status 1); ' + '; '.join(private),
+               'detail':'\n'.join(private)}
+    if structured:
+        failure['failure'] = {'code':'git_metadata', 'stage':'workspace', 'exit_status':1,
+                              'text':' '.join(private), 'reason':private[0]}
+    calls = []
+    status_result = {'ok':True, 'name':'FixtureCurie', 'state':'failed', 'result':failure,
+                     **({'failure':failure['failure']} if structured else {})} if asynchronous else None
+    dashboard_api = fixture(calls, launch_result=None if asynchronous else failure, status_result=status_result)
+    with serving(dashboard_api) as dashboard, serving(fixture(calls)) as desktop:
+        config = relay.Config(OWNER, ORIGIN, upstream_port=dashboard, cockpit_port=desktop,
+                              input_enabled=True, phone_policy_reviewed=True)
+        with serving(relay.make_server(config,store=Store(),input_client=Input(31),test_port=0)) as port:
+            _, catalog = request(port, 'GET', '/view/spawn')
+            request(port, 'POST', '/view/spawn', payload(catalog))
+            _, result = request(port, 'GET', '/view/spawn/status?receipt=' + RECEIPT)
+    assert result['state'] == 'failed' and result['failure_stage'] == 'workspace'
+    assert result['failure_reason'] == 'check_graph'
+    assert result['failure_text'].startswith("Git could not read the working folder's repository")
+    flat = json.dumps(result)
+    for fragment in ('fixture-user', 'private-folder', 'key.pem', 'fixture-short', 'fixture-value', 'Bearer'):
+        assert fragment not in flat

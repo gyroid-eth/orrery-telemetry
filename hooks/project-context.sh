@@ -356,6 +356,10 @@ agentstack_resolve_invocation_context() {
                [ -d "$probe/.git/objects" ] || [ -d "$probe/.git/refs" ] ||
                { [ "$probe" = "$work_dir" ] && [ -d "$probe/.git" ]; } ||
                [ -n "$common" ]; then
+                # A launcher may supply a private note for this known failure.
+                if [ -f "${AGENTSTACK_LAUNCH_SHELL_LOG:-}" ]; then
+                    (printf 'kind=git_metadata\n' >> "$AGENTSTACK_LAUNCH_SHELL_LOG") 2>/dev/null || :
+                fi
                 printf 'agentstack: cannot resolve repository metadata for invocation target\n' >&2
                 return 1
             fi

@@ -971,6 +971,8 @@ Identity registration itself is not deleted after mail, token, or launcher failu
 
 Do not retry the same request unconditionally; inspect the retained identity.
 
+An immediate launch rejection or a failed launch returns a display-ready `failure` record with `stage`, a known `code`, fixed `text`, `registration_retained`, and `cleanup_incomplete`. Exit status is included when available. The response keeps `error` and `detail` for older clients. The phone builds its displayed explanation from known codes.
+
 Spawn uses `AGENTSTACK_MCP_URL` from generated `env.sh`, falling back to `http://127.0.0.1:18765/mcp` when unset. The default ORRERY Mail transport uses no bearer. Because it shares this value with launchers and hooks, update `env.sh` when changing the endpoint.
 
 ## Asynchronous spawn and `GET /api/spawn-status`

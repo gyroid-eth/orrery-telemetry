@@ -1,0 +1,226 @@
+"""Why a New agent launch failed, in words that are safe to show anywhere.
+
+A failed launch used to reach the phone as a fixed "check the launch settings"
+and the desktop as the launcher's exit status, while the cause sat only in
+``dashboard/logs/spawn.log`` (2026-11-29: a broken ``git`` on the machine).
+
+Launcher output can hold paths, file names and credentials, so none of it is
+passed on. A failure is reduced to a fixed code from ``TEXTS``, a few integers
+(exit status, seconds) and a CLI name from a fixed set; ``text`` builds the
+sentence from those alone. Launchers name the cause with one line::
+
+    [launch-failure] code=early_exit cli=Claude seconds=2 exit=1
+
+and a dashboard without that line (or an older Telemetry) is mapped from its
+error text by fixed patterns. Nothing here changes how a launch runs.
+"""
+from __future__ import annotations
+
+import re
+
+LOG_HINT = "dashboard/logs/spawn.log"
+LINE_PREFIX = "[launch-failure] "
+CLIS = ("Claude", "Codex", "dsh", "Hermes", "Antigravity")
+
+# code -> (stage, sentence). Placeholders take only validated values.
+TEXTS = {
+    "launch_folder": ("settings", "The launch folder cannot be used. Choose another folder."),
+    "agent_name": ("settings", "The agent name cannot be used. Choose another name."),
+    "model_unavailable": ("settings", "The model or harness is not available. Choose another one."),
+    "tools_unavailable": ("settings", "The selected tools cannot be used with this harness."),
+    "browser_setup": ("settings", "The browser for this agent is not set up on the computer."),
+    "codex_browser_config": ("settings", "Codex Browser requires [mcp_servers.chrome-devtools] "
+                                         "or a chrome-devtools-mcp server in config.toml."),
+    "request_rejected": ("settings", "The launch request was not accepted."),
+    "registration": ("registration", "The agent could not be registered with ORRERY Mail."),
+    "checkout": ("checkout", "The worktree checkout did not finish."),
+    "cd_failed": ("workspace", "The agent's shell could not enter the working folder."),
+    "git_metadata": ("workspace", "Git could not read the working folder's repository."),
+    "workspace": ("workspace", "The working folder check failed in the agent's shell."),
+    "cli_missing": ("startup", "{cli} could not be found on the computer."),
+    "cli_setup": ("startup", "{cli} needs its first-run setup on the computer. Open it once in a terminal."),
+    "cli_question": ("startup", "{cli} is asking a one-time question on the computer. "
+                                "Open it once in a terminal and answer it."),
+    "cli_screen": ("startup", "{cli} showed a screen ORRERY does not recognise."),
+    "login_exit": ("startup", "{cli} did not start. Its login shell stopped before the working folder check was recorded."),
+    "pane_identity": ("startup", "The launcher could not identify the {cli} pane."),
+    "early_exit": ("startup", "{cli} exited {seconds}after start, before it was ready."),
+    "not_ready": ("startup", "{cli} did not become ready in time."),
+    "first_task": ("startup", "{cli} did not accept its first task."),
+    "launcher_exit": ("launcher", "The launcher stopped."),
+    "dashboard_unavailable": ("launcher", "The dashboard could not process the launch."),
+    "launch_unconfirmed": ("launcher", "The launch could not be confirmed. Check the agent list before retrying."),
+}
+STAGES = ("settings", "registration", "checkout", "workspace", "startup", "launcher")
+# Codes whose detail is only in the launcher's log on the computer.
+_LOG_CODES = {"cd_failed", "workspace", "login_exit", "pane_identity", "cli_screen", "early_exit", "not_ready",
+              "first_task", "launcher_exit", "dashboard_unavailable"}
+
+_INT = re.compile(r"-?\d{1,6}")
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
+_PROVIDER = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_EXIT_IN_ERROR = re.compile(r"\((?:spawn launcher|worktree checkout) exited with status (-?\d{1,6})\)\s*(?:;|$)"
+                            r"|^(?:spawn launcher|worktree checkout) exited with status (-?\d{1,6})\b")
+
+# Fixed prefixes of dashboard and launcher errors (never their free text).
+_ERROR_CODES = (
+    (("dir must ", "dir does not exist:", "working directory ", "work_dir "), "launch_folder"),
+    (("name invalid", "name is occupied", "no available agent name"), "agent_name"),
+    (("configured URL/model selection is unavailable", "model not allowed", "unsupported model",
+      "model and harness are unavailable", "unsupported harness", "unsupported helper model", "provider not allowed",
+      "effort not supported", "effort required"),
+     "model_unavailable"),
+    (("unsupported_mcp_selection",), "tools_unavailable"),
+    (("My Chrome requires ", "Install Node.js to use Chrome DevTools"), "browser_setup"),
+    (("child_resume: tools.browser for a Codex child needs ",), "codex_browser_config"),
+    (("register_agent ", "set_contact_policy failed", "invalid child name from register",
+      "parent registration token unavailable"), "registration"),
+    (("worktree checkout",), "checkout"),
+    (("agentstack: cannot resolve repository metadata",), "git_metadata"),
+    (("agentstack: ",), "workspace"),
+    (("Error: no usable Codex CLI found",), "cli_missing"),
+    (("Claude Code's first-run setup",), "cli_setup"),
+    (("Claude Code is asking a one-time question",), "cli_question"),
+    (("spawn launcher did not finish readiness checks",), "not_ready"),
+)
+# Fixed launcher lines that name a cause the error does not (exact prefixes).
+_DETAIL_CODES = (
+    ("Harness prepare failed: unsupported_mcp_selection", "tools_unavailable"),
+    ("child_resume: tools.browser for a Codex child needs ", "codex_browser_config"),
+)
+_REQUEST_ERRORS = re.compile(r"^(?:unknown spawn fields\b|\w+ must be (?:a |an )?\w+$"
+                             r"|task (?:description |is )?required|parent name invalid|resources required)")
+_FRESH_ERRORS = {
+    "FRESH_SPAWN_DIRECTORY_REQUIRED": "launch_folder",
+    "FRESH_SPAWN_DIRECTORY_INVALID": "launch_folder",
+    "FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS": "launch_folder",
+    "FRESH_SPAWN_NAME_REQUIRED": "agent_name",
+    "FRESH_SPAWN_NAME_INVALID": "agent_name",
+    "FRESH_SPAWN_NAME_OCCUPIED": "agent_name",
+    "FRESH_SPAWN_FIELDS_INVALID": "request_rejected",
+    "FRESH_SPAWN_ARGUMENTS_INVALID": "request_rejected",
+    "FRESH_SPAWN_FEATURE_UNAVAILABLE": "request_rejected",
+    "FRESH_SPAWN_ANNOTATION_UNAVAILABLE": "request_rejected",
+    "FRESH_LOGICAL_PARENT_CONFLICT": "request_rejected",
+    "FRESH_LOGICAL_PARENT_REQUIRED": "request_rejected",
+    "FRESH_CHILD_TASK_INVALID": "request_rejected",
+    "FRESH_CHILD_RESOURCES_REQUIRED": "request_rejected",
+    "FRESH_SPAWN_PREPARED_NOT_CONFIRMED": "launch_unconfirmed",
+    "FRESH_DASHBOARD_UNAVAILABLE": "dashboard_unavailable",
+}
+
+
+def parse_line(line: str) -> dict | None:
+    """The validated fields of one ``[launch-failure]`` line, or None."""
+    if not isinstance(line, str) or not line.startswith(LINE_PREFIX):
+        return None
+    fields: dict = {}
+    for token in line[len(LINE_PREFIX):].split():
+        key, _, value = token.partition("=")
+        if key == "code" and value in TEXTS:
+            fields["code"] = value
+        elif key in ("exit", "seconds") and _INT.fullmatch(value):
+            fields["exit_status" if key == "exit" else "seconds"] = int(value)
+        elif key == "cli" and value in CLIS:
+            fields["cli"] = value
+    return fields if "code" in fields else None
+
+
+def from_log(text: str) -> dict | None:
+    """The first ``[launch-failure]`` line of a launcher's output."""
+    for line in (text or "").splitlines():
+        fields = parse_line(line.strip())
+        if fields:
+            return fields
+    return None
+
+
+def _code_from_error(error: str) -> str:
+    if error in _FRESH_ERRORS:
+        return _FRESH_ERRORS[error]
+    for prefixes, code in _ERROR_CODES:
+        if error.startswith(prefixes):
+            return code
+    if _REQUEST_ERRORS.match(error):
+        return "request_rejected"
+    return "launcher_exit"
+
+
+def _known_fields(failure: dict) -> dict:
+    if not isinstance(failure, dict):
+        return {}
+    code = failure.get("code")
+    if not isinstance(code, str) or code not in TEXTS:
+        return {}
+    fields = {"code": code}
+    if failure.get("cli") in CLIS:
+        fields["cli"] = failure["cli"]
+    for key, low, high in (("exit_status", -999, 999), ("seconds", 0, 99999)):
+        number = failure.get(key)
+        if type(number) is int and low <= number <= high:
+            fields[key] = number
+    return fields
+
+
+def _sentence(failure: dict) -> str:
+    code = failure["code"]
+    cli = failure.get("cli", "The agent")
+    seconds = failure.get("seconds")
+    seconds = f"{seconds}s " if seconds is not None else ""
+    sentence = TEXTS[code][1].format(cli=cli, seconds=seconds)
+    status = failure.get("exit_status")
+    if status is not None and code in ("early_exit", "launcher_exit", "cd_failed", "workspace", "git_metadata"):
+        sentence = sentence[:-1] + f" (exit status {status})."
+    if code == "git_metadata":
+        sentence += " Check the Git installation on the computer."
+    if code in _LOG_CODES:
+        sentence += f" Details are in {LOG_HINT} on the computer."
+    return sentence
+
+
+def describe(result: dict) -> dict:
+    """The public failure record for a failed launch result."""
+    result = result if isinstance(result, dict) else {}
+    failure = _known_fields(result.get("launch_failure"))
+    error = result.get("error") if isinstance(result.get("error"), str) else ""
+    if not failure:
+        failure["code"] = _code_from_error(error.strip())
+        detail = result.get("detail") if isinstance(result.get("detail"), str) else ""
+        if failure["code"] == "launcher_exit":
+            for line in detail.splitlines():
+                code = next((code for prefix, code in _DETAIL_CODES if line.startswith(prefix)), None)
+                if code:
+                    failure["code"] = code
+                    break
+    if "exit_status" not in failure:
+        match = _EXIT_IN_ERROR.search(error)
+        if match:
+            failure["exit_status"] = int(match.group(1) or match.group(2))
+    return public({**failure, "registration_retained": result.get("registration_retained"),
+                   "cleanup_incomplete": result.get("cleanup_incomplete")})
+
+
+def public(failure: dict, *, legacy_result: dict | None = None) -> dict:
+    """Rebuild a record from its validated fields; drops anything else."""
+    failure = failure if isinstance(failure, dict) else {}
+    clean = _known_fields(failure)
+    if not clean and legacy_result is not None:
+        return describe(legacy_result)
+    clean.setdefault("code", "launcher_exit")
+    clean["stage"] = TEXTS[clean["code"]][0]
+    clean["text"] = _sentence(clean)
+    clean["log"] = LOG_HINT
+    clean["registration_retained"] = failure.get("registration_retained") is True
+    clean["cleanup_incomplete"] = failure.get("cleanup_incomplete") is True
+    return clean
+
+
+def log_line(name: str, provider: str, failure: dict) -> str:
+    """The single dashboard.log line for one failed launch (no free text)."""
+    failure = public(failure)
+    name = name if isinstance(name, str) and _NAME.fullmatch(name) else "-"
+    provider = provider if isinstance(provider, str) and _PROVIDER.fullmatch(provider) else "-"
+    extra = "".join(f" {key}={failure[key]}" for key in ("exit_status", "seconds") if key in failure)
+    retained = " registration=retained" if failure["registration_retained"] else ""
+    return (f"spawn failed: name={name} provider={provider} stage={failure['stage']} code={failure['code']}"
+            f"{extra}{retained} text={failure['text']}")

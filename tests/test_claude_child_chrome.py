@@ -43,7 +43,11 @@ LEGACY_PROVIDER_INNER = (
     '"${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"; '
     '/bin/bash "$AGENTSTACK_HOOKS_DIR/cleanup-child-agent.sh"'
 )
-WORKSPACE_PRELUDE = 'cd "$AGENTSTACK_LAUNCH_WORK_DIR" || exit $?; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || exit $?; eval "$_ags_workspace_context"; unset _ags_workspace_context AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER; '
+# The login-shell prelude is defined once in spawn_child.sh; its behaviour is
+# covered by test_spawn_failure_reason.py.
+_SPAWN_TEXT = SPAWN.read_text(encoding="utf-8")
+_PRELUDE_START = _SPAWN_TEXT.index("CHILD_WORKSPACE_PRELUDE='") + len("CHILD_WORKSPACE_PRELUDE='")
+WORKSPACE_PRELUDE = _SPAWN_TEXT[_PRELUDE_START:_SPAWN_TEXT.index("'\n", _PRELUDE_START)] + ' '
 PRE_CHROME_INNER = WORKSPACE_PRELUDE + LEGACY_PROVIDER_INNER
 CHROME_INNER = PRE_CHROME_INNER.replace(
     '"${MCP_ARGS[@]}";', '"${MCP_ARGS[@]}" --chrome;'
@@ -183,8 +187,10 @@ def _builder_output(chrome: bool, flags: str = "") -> str:
     text = SPAWN.read_text(encoding="utf-8")
     start = text.index("claude_child_launch_command() {")
     end = text.index("\n}\n", start) + 3
+    prelude = text.index("CHILD_WORKSPACE_PRELUDE='")
     script = (
-        text[start:end]
+        text[prelude:text.index("'\n", prelude) + 2]
+        + text[start:end]
         + f'CHILD_SHELL=/bin/bash; CLAUDE_CHILD_CHROME={"true" if chrome else "false"}\n'
         + f'CLAUDE_CHILD_TOOL_FLAGS={shlex.quote(flags)}\n'
         + "claude_child_launch_command\n"

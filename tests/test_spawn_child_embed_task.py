@@ -626,9 +626,16 @@ def test_late_launcher_exit_skips_the_new_attempt_session_registry_and_worktree(
             assert child_resume.purge_one(runtime, name, reason='purged')
     managed = runtime / 'managed_agents.txt'
     managed.write_text(name + '\nOtherOwner\n')
-    before = {p: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns) for p in runtime.rglob('*') if p.is_file()}
+    old_note = runtime / 'child-agents' / f'{name}.launch-note.aaaaaa'
+    new_note = old_note.with_suffix('.bbbbbb')
+    old_note.write_text('stage=cd exit=1\n')
+    new_note.write_text('stage=entered\n')
+    before = {p: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
+              for p in runtime.rglob('*') if p.is_file() and p != old_note}
     spawn = SPAWN.read_text()
     wrappers = spawn[spawn.index('stage_child_registration() {'):spawn.index('# Verify that a Codex token')]
+    note_start = spawn.index('discard_child_shell_log() {')
+    discard_note = spawn[note_start:spawn.index('\n}\n', note_start) + 3]
     cleanup = spawn[spawn.index('    cleanup_preregister_failure() {'):spawn.index('    trap cleanup_preregister_failure EXIT')]
     marker = tmp_path / 'unwanted-shared-cleanup'
     script = ('set -eu\n' +
@@ -636,14 +643,17 @@ def test_late_launcher_exit_skips_the_new_attempt_session_registry_and_worktree(
               'CHILD_NAME=' + name + '\nCHILD_REGISTRATION_GENERATION=' + 'a' * 32 + '\n' +
               'PRE_REGISTERED_SUCCESS=false\nPRE_REGISTERED_ADOPTION_PENDING=true\n' +
               'PRE_REGISTERED_SESSION_STARTED=true\nPRE_REGISTERED_MANAGED_ADDED=true\n' +
+              'CHILD_SHELL_LOG="$FIXTURE_OLD_NOTE"\n' +
               'MANAGED_FILE=' + str(managed) + '\n' +
               'warn_if_uninjected() { :; }\n' +
               'discard_claude_launch_record() { touch ' + str(marker) + '; }\n' +
               'cleanup_worktree() { touch ' + str(marker) + '; }\n' +
-              wrappers + cleanup + '\ncleanup_preregister_failure\n')
-    result = subprocess.run(['/bin/bash', '-c', script], env=env, capture_output=True, text=True, timeout=10)
+              wrappers + discard_note + cleanup + '\ncleanup_preregister_failure\n')
+    result = subprocess.run(['/bin/bash', '-c', script], env={**env, 'FIXTURE_OLD_NOTE': str(old_note)},
+                            capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert 'nothing changed' in result.stderr
+    assert not old_note.exists()
     assert not marker.exists() and not pathlib.Path(env['FAKE_TMUX_LOG']).exists()
     for path, saved in before.items():
         assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == saved

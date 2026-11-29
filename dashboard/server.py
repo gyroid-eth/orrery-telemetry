@@ -77,7 +77,7 @@ if __name__ == '__main__':
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -91,6 +91,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_activity
     import dsh_history
     import hermes_history
+    import spawn_failure
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -10291,6 +10292,9 @@ def _spawn_launch_record(name: str, result: dict) -> None:
                       if now - v["ts"] > _SPAWN_LAUNCH_RETENTION]:
             _SPAWN_LAUNCHES.pop(stale, None)
         previous = _SPAWN_LAUNCHES.get(name)
+        if state == "failed" and "failure" not in result:
+            provider = result.get("provider") or (previous or {}).get("result", {}).get("provider") or ""
+            result = _spawn_failure_noted(name, provider, result)
         _SPAWN_LAUNCHES[name] = {
             "ts": now,
             "started": previous["started"] if previous else now,
@@ -10299,6 +10303,31 @@ def _spawn_launch_record(name: str, result: dict) -> None:
         }
     if state != "launching":
         _wsl_anchor_settle(name)
+
+
+def _spawn_failure_noted(name: str, provider: str, result: dict) -> dict:
+    """Attach the public cause of a failed launch and log it once.
+
+    ``failure`` holds only a fixed code, integers and flags (see
+    dashboard/spawn_failure.py); the launcher's own text stays in ``error``
+    and ``detail`` for the computer's screens and logs.
+    """
+    failure = spawn_failure.describe(result)
+    logging.warning("%s", spawn_failure.log_line(name, provider, failure))
+    return {**result, "failure": failure}
+
+
+def _spawn_log_failure(log_path) -> dict:
+    """The launcher's own ``[launch-failure]`` line, as a result field."""
+    try:
+        with open(log_path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - (1 << 20)))
+            text = f.read(1 << 20).decode("utf-8", errors="replace")
+    except (OSError, TypeError):
+        return {}
+    fields = spawn_failure.from_log(text)
+    return {"launch_failure": fields} if fields else {}
 
 
 _SPAWN_REASON_PREFIX = "[spawn_child] reason: "
@@ -10369,6 +10398,8 @@ def _spawn_log_tail_and_reason(log_path) -> tuple[str, str]:
                     else:
                         reason = "; ".join(visible)
                 reason = f"{reason}; {error}" if budget and len(reason) <= budget else error
+    if not reason:
+        reason = next((line.strip() for line in lines if line.startswith("agentstack: ")), "")
     return text[-1000:], reason[:500]
 
 
@@ -10385,6 +10416,7 @@ def spawn_launch_status(name: str) -> dict:
         "age": round(time.time() - entry["started"], 1),
         "error": result.get("error"),
         "detail": result.get("detail"),
+        **({"failure": result["failure"]} if result.get("failure") else {}),
         "result": result if entry["state"] != "launching" else None,
         **({"phase": result["phase"]} if result.get("phase") else {}),
     }
@@ -11588,7 +11620,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                     error = f"{action} exited with status {returncode}"
                     return failed_spawn_result(
                         f"{reason} ({error})" if reason else error,
-                        detail=tail)
+                        detail=tail, **_spawn_log_failure(log_path))
 
             probe = _tmux_run(['has-session', '-t', f'={child_name}'], capture_output=True, text=True)
             if probe.returncode:
@@ -11597,7 +11629,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 error = "spawn launcher exited before a live tmux session was created"
                 return failed_spawn_result(
                     f"{reason} ({error})" if reason else error,
-                    detail=tail)
+                    detail=tail, **_spawn_log_failure(log_path))
             return {
                 "ok": True,
                 **launch_notices,
@@ -12933,11 +12965,25 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
             return
+        if path == "/api/spawn":
+            result = do_spawn(body) if FRESH_MODE else do_spawn_held(body)
+            if not result.get("ok") and "failure" not in result:
+                result = _spawn_failure_noted(
+                    str(result.get("child_name") or body.get("name") or ""),
+                    str(result.get("provider") or body.get("provider") or ""), result)
+            if FRESH_MODE:
+                status = 200 if result.get("ok") else 409
+            elif result.get("ok"):
+                status = 202 if result.get("managed") else 200
+            else:
+                status = 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400
+            self._send(status, json.dumps(result, ensure_ascii=FRESH_MODE).encode(),
+                       "application/json; charset=utf-8")
+            return
         if FRESH_MODE:
             if (path == "/api/jump" and ("permission" in body or "check_only" in body)
                     or path == "/api/exit" and "history_session_id" in body):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
-            elif path=='/api/spawn':result=do_spawn(body)
             elif path in {'/api/jump','/api/exit','/api/kill'}:
                 try:
                     result=asyncio.run(_fresh_backend().target_action(path,body,opener=_open_terminal_tmux,
@@ -12972,8 +13018,6 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif path == "/api/jserr":
             result = _log_js_error(body)
-        elif path == "/api/spawn":
-            result = do_spawn_held(body)
         elif path == "/api/wsl-anchor/lease":
             result = wsl_anchor_page_lease(body)
         elif path == "/api/reactivate":
@@ -12982,8 +13026,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = body.get("mode", "both")
             result = do_kill(session, mode)
         self._send(
-            (202 if path == "/api/spawn" and result.get("managed") and result.get("ok")
-             else 200 if result.get("ok") else 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400),
+            (200 if result.get("ok") else 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400),
             json.dumps(result, ensure_ascii=False).encode(),
             "application/json; charset=utf-8",
         )

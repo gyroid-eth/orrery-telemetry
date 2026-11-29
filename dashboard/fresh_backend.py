@@ -245,7 +245,10 @@ class Backend:
         if name and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name):raise B1Error('FRESH_SPAWN_NAME_INVALID')
         raw=payload.get('dir','')
         if not raw:raise B1Error('FRESH_SPAWN_DIRECTORY_REQUIRED')
-        cwd=Path(raw).expanduser().resolve(strict=True)
+        try:
+            cwd=Path(raw).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            raise B1Error('FRESH_SPAWN_DIRECTORY_INVALID') from None
         if not cwd.is_dir() or not any(cwd==Path(r) or Path(r) in cwd.parents for r in roots):
             raise B1Error('FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS')
         resources=payload.get('resources',[])

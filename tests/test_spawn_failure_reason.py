@@ -1,0 +1,330 @@
+"""The cause of a failed New agent launch reaches the screens and dashboard.log.
+
+Only fixed codes, integers and fixed names leave the launcher; nothing a
+launcher printed (paths, file names, credentials) is passed on.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+
+import pytest
+
+from dashboard import mobile_spawn, server, spawn_failure
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SPAWN = ROOT / "hooks" / "spawn_child.sh"
+GEMINI = ROOT / "hooks" / "spawn_gemini_preregistered.sh"
+RETAINED = ("; child registration 'FixtureCurie' remains because the dashboard server "
+            "has no permission to delete it")
+# Fictitious values that must never reach a screen or the log line.
+PRIVATE = ("/home/fixture-user/private-folder/notes.md", "Authorization: Bearer fixture-short",
+           '"api_key": "fixture-value"', "fixture-user@example.invalid", "x" * 64)
+
+
+def _prelude() -> str:
+    text = SPAWN.read_text(encoding="utf-8")
+    start = text.index("CHILD_WORKSPACE_PRELUDE='") + len("CHILD_WORKSPACE_PRELUDE='")
+    return text[start:text.index("'\n", start)]
+
+
+def _function(name: str, path: pathlib.Path = SPAWN) -> str:
+    text = path.read_text(encoding="utf-8")
+    start = text.index(f"\n{name}() {{") + 1
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+def _assert_private_absent(value):
+    flat = repr(value)
+    for secret in PRIVATE:
+        assert secret not in flat
+    for fragment in ("fixture-user", "private-folder", "fixture-short", "fixture-value", "notes.md"):
+        assert fragment not in flat
+
+
+@pytest.mark.parametrize(("error", "code", "stage", "status"), [
+    ("agentstack: cannot resolve repository metadata for invocation target "
+     "(spawn launcher exited with status 1)" + RETAINED, "git_metadata", "workspace", 1),
+    ("agentstack: invocation target must be an existing directory (spawn launcher exited with status 1)",
+     "workspace", "workspace", 1),
+    ("spawn launcher did not finish readiness checks within 120s", "not_ready", "startup", None),
+    ("spawn launcher exited with status 2" + RETAINED, "launcher_exit", "launcher", 2),
+    ("spawn launcher exited before a live tmux session was created", "launcher_exit", "launcher", None),
+    ("register_agent failed: " + PRIVATE[0], "registration", "registration", None),
+    ("worktree checkout exited with status 128", "checkout", "checkout", 128),
+    ("dir does not exist: " + PRIVATE[0], "launch_folder", "settings", None),
+    ("unknown spawn fields: headles, typo", "request_rejected", "settings", None),
+    ("Claude Code's first-run setup is not finished on this machine. " + PRIVATE[1], "cli_setup", "startup", None),
+    ("free launcher text " + " ".join(PRIVATE), "launcher_exit", "launcher", None),
+])
+def test_errors_map_to_fixed_codes_without_their_text(error, code, stage, status):
+    failure = spawn_failure.describe({"ok": False, "error": error, "detail": " ".join(PRIVATE),
+                                      "registration_retained": True})
+    assert (failure["code"], failure["stage"], failure.get("exit_status")) == (code, stage, status)
+    assert failure["text"] == spawn_failure.public(failure)["text"]
+    assert failure["registration_retained"] is True and failure["cleanup_incomplete"] is False
+    _assert_private_absent(failure)
+
+
+def test_launcher_line_is_validated_field_by_field():
+    assert spawn_failure.parse_line("[launch-failure] code=early_exit cli=Claude seconds=2 exit=1") == {
+        "code": "early_exit", "cli": "Claude", "seconds": 2, "exit_status": 1}
+    assert spawn_failure.parse_line("[launch-failure] code=unknown cli=Claude") is None
+    assert spawn_failure.parse_line("[launch-failure] code=early_exit cli=" + PRIVATE[0] +
+                                    " exit=99999999 seconds=x text=" + PRIVATE[1]) == {"code": "early_exit"}
+    assert spawn_failure.from_log("noise\n" + PRIVATE[0] + "\n[launch-failure] code=git_metadata exit=1\n") == {
+        "code": "git_metadata", "exit_status": 1}
+    failure = spawn_failure.describe({"ok": False, "error": "spawn launcher exited with status 1",
+                                      "launch_failure": {"code": "early_exit", "cli": "Claude", "seconds": 2}})
+    assert failure["text"] == ("Claude exited 2s after start, before it was ready (exit status 1). "
+                               "Details are in dashboard/logs/spawn.log on the computer.")
+
+
+def test_codex_browser_rejection_keeps_the_configuration_hint():
+    failure = spawn_failure.describe({
+        "error": "spawn launcher exited with status 1",
+        "detail": "child_resume: tools.browser for a Codex child needs " + PRIVATE[0],
+    })
+    assert failure["code"] == "codex_browser_config"
+    assert "chrome-devtools-mcp server in config.toml." in failure["text"]
+    _assert_private_absent(failure)
+
+
+def test_public_rebuilds_text_and_drops_unknown_fields():
+    record = spawn_failure.public({"code": "git_metadata", "stage": "launcher", "text": PRIVATE[0],
+                                   "exit_status": 1, "cli": PRIVATE[2], "extra": PRIVATE[3]})
+    assert record == {"code": "git_metadata", "exit_status": 1, "stage": "workspace",
+                      "text": ("Git could not read the working folder's repository (exit status 1). "
+                               "Check the Git installation on the computer."),
+                      "log": spawn_failure.LOG_HINT, "registration_retained": False, "cleanup_incomplete": False}
+    assert spawn_failure.public({"code": PRIVATE[0]})["code"] == "launcher_exit"
+    assert spawn_failure.public({"code": []})["code"] == "launcher_exit"
+    invalid = {"code": "git_metadata", "seconds": {"path": PRIVATE[0]}, "exit_status": PRIVATE[1],
+               "cli": [PRIVATE[2]]}
+    _assert_private_absent(spawn_failure.describe({"launch_failure": invalid}))
+
+
+def test_log_line_has_no_free_text():
+    line = spawn_failure.log_line(PRIVATE[0], PRIVATE[1], {"code": "early_exit", "cli": "Codex", "seconds": 3,
+                                                           "registration_retained": True, "text": PRIVATE[2]})
+    assert line == ("spawn failed: name=- provider=- stage=startup code=early_exit seconds=3 "
+                    "registration=retained text=Codex exited 3s after start, before it was ready. "
+                    "Details are in dashboard/logs/spawn.log on the computer.")
+
+
+def test_helper_line_becomes_the_launcher_cause(tmp_path):
+    log = tmp_path / "launch.log"
+    log.write_text("=== spawn child=FixtureCurie ===\n"
+                   "agentstack: cannot resolve repository metadata for invocation target\n"
+                   "[launch-failure] code=git_metadata cli=Claude exit=1\n")
+    assert server._spawn_log_tail_and_reason(log)[1] == (
+        "agentstack: cannot resolve repository metadata for invocation target")
+    assert server._spawn_log_failure(log) == {"launch_failure": {"code": "git_metadata", "cli": "Claude",
+                                                                 "exit_status": 1}}
+    assert server._spawn_log_failure(tmp_path / "missing.log") == {}
+    log.write_text("previous launcher output\n" * 50000 + "[launch-failure] code=early_exit cli=Hermes exit=5\n")
+    assert server._spawn_log_failure(log)["launch_failure"]["exit_status"] == 5
+    log.write_text("Error: first\nagentstack: second\n")
+    assert server._spawn_log_tail_and_reason(log)[1] == "Error: first"
+
+
+def test_failed_async_launch_is_recorded_once_with_its_cause(caplog, monkeypatch):
+    monkeypatch.setattr(server, "_wsl_anchor_settle", lambda _name: None)
+    name = "FixtureFailureCurie"
+    server._spawn_launch_record(name, {"ok": True, "pending": True, "child_name": name, "provider": "claude"})
+    with caplog.at_level(logging.WARNING):
+        server._spawn_launch_record(name, {
+            "ok": False, "child_name": name, "registration_retained": True,
+            "error": "agentstack: cannot resolve repository metadata for invocation target "
+                     "(spawn launcher exited with status 1)" + RETAINED.replace("FixtureCurie", name),
+            "detail": " ".join(PRIVATE),
+            "launch_failure": {"code": "git_metadata", "cli": "Claude", "exit_status": 1}})
+    status = server.spawn_launch_status(name)
+    assert status["state"] == "failed"
+    assert status["failure"]["code"] == "git_metadata" and status["failure"]["stage"] == "workspace"
+    assert status["failure"]["registration_retained"] is True
+    _assert_private_absent(status["failure"])
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("spawn failed:")]
+    assert len(lines) == 1 and lines[0].startswith(
+        f"spawn failed: name={name} provider=claude stage=workspace code=git_metadata exit_status=1 "
+        "registration=retained text=Git could not read")
+    _assert_private_absent(lines)
+
+
+@pytest.mark.parametrize("structured", ["current", "old-structured", "legacy"])
+def test_phone_receipt_has_only_fixed_text_for_new_and_old_telemetry(structured):
+    result = {"ok": False, "error": "agentstack: cannot resolve repository metadata for invocation target "
+                                    "(spawn launcher exited with status 1); " + "; ".join(PRIVATE),
+              "detail": " ".join(PRIVATE)}
+    if structured == "current":
+        result["failure"] = {"code": "git_metadata", "stage": "workspace", "exit_status": 1,
+                             "text": " ".join(PRIVATE), "reason": PRIVATE[0]}
+    elif structured == "old-structured":
+        result["failure"] = {"stage": "workspace", "reason": " ".join(PRIVATE)}
+    receipt = mobile_spawn.Receipt("a" * 32, 0.0)
+    receipt.failed({"ok": True, "state": "failed", "result": result})
+    public = receipt.public()
+    assert public["failure_stage"] == "workspace"
+    assert public["failure_text"] == (
+        "Git could not read the working folder's repository (exit status 1). Check the Git installation on the computer.")
+    _assert_private_absent(public)
+
+
+SHELLS = [shell for shell in ("/bin/bash", shutil.which("zsh")) if shell]
+
+
+def _run_prelude(shell, tmp_path, helper_body, *, note="file", work_dir=None):
+    helper = SPAWN.with_name("project-context.sh")
+    if helper_body is not None:
+        helper = tmp_path / "helper.sh"
+        helper.write_text(helper_body)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
+           "AGENTSTACK_LAUNCH_WORK_DIR": str(work_dir or tmp_path),
+           "AGENTSTACK_LAUNCH_CONTEXT_HELPER": str(helper),
+           "AGENTSTACK_LAUNCH_PROJECT_KEY": "fixture"}
+    note_path = tmp_path / "child.launch-note"
+    if note == "file":
+        note_path.write_text("")
+        env["AGENTSTACK_LAUNCH_SHELL_LOG"] = str(note_path)
+    elif note == "missing":
+        env["AGENTSTACK_LAUNCH_SHELL_LOG"] = str(tmp_path / "no-such-dir" / "child.launch-note")
+    done = subprocess.run([shell, "-c", _prelude() + ' echo "ran:$FIXTURE"'],
+                          env=env, capture_output=True, text=True, timeout=30)
+    return done, note_path
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_prelude_success_is_unchanged_with_or_without_diagnostics(shell, tmp_path):
+    body = "echo 'note: fixture warning' >&2; echo 'export FIXTURE=1'\n"
+    outcomes = []
+    for note in ("file", "missing", None):
+        done, note_path = _run_prelude(shell, tmp_path, body, note=note)
+        outcomes.append((done.returncode, done.stdout, done.stderr))
+        if note == "file":
+            assert note_path.read_text() == "stage=entered\n"
+    assert outcomes[0] == outcomes[1] == outcomes[2] == (0, "ran:1\n", "note: fixture warning\n")
+    assert not (tmp_path / "no-such-dir").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_prelude_failure_keeps_stderr_and_runs_helper_once(shell, tmp_path):
+    message = "agentstack: " + " ".join(PRIVATE) + "a" * 8192
+    body = f"echo ran >> invocations; printf '%s\\n' '{message}' >&2; exit 3\n"
+    done, note_path = _run_prelude(shell, tmp_path, body)
+    assert done.returncode == 3 and "ran:" not in done.stdout
+    assert done.stderr == message + "\n"
+    assert note_path.read_text() == "stage=entered\nstage=workspace exit=3\n"
+    assert (tmp_path / "invocations").read_text() == "ran\n"
+    done, _ = _run_prelude(shell, tmp_path, body, note="missing")
+    assert (done.returncode, done.stderr) == (3, message + "\n")
+
+
+def test_prelude_records_the_workspace_helpers_git_failure(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: absent\n")
+    done, note = _run_prelude("/bin/bash", tmp_path, None)
+    assert done.returncode == 1
+    assert "cannot resolve repository metadata for invocation target" in done.stderr
+    assert note.read_text() == "stage=entered\nkind=git_metadata\nstage=workspace exit=1\n"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_prelude_notes_a_missing_working_folder(shell, tmp_path):
+    done, note_path = _run_prelude(shell, tmp_path, "echo 'export FIXTURE=3'\n", work_dir=tmp_path / "missing")
+    assert done.returncode != 0 and "ran:" not in done.stdout
+    assert note_path.read_text() == f"stage=entered\nstage=cd exit={done.returncode}\n"
+
+
+def _early_exit(tmp_path, note_text, *, cli="Claude"):
+    note = tmp_path / "child.launch-note"
+    if note_text is not None:
+        note.write_text(note_text)
+    functions = "".join(_function(name) for name in (
+        "spawn_note", "launch_failure", "discard_child_shell_log", "report_child_early_exit"))
+    script = (functions + f'SPAWN_INCIDENT_LOG="{tmp_path}/incidents.log"\n'
+              f'CHILD_SHELL_LOG="{note}"\nreport_child_early_exit {cli} 2\n')
+    done = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert not note.exists()
+    _assert_private_absent(done.stderr)
+    return [line for line in done.stderr.splitlines() if line.startswith("[launch-failure] ")]
+
+
+def test_early_exit_uses_the_note_and_ignores_anything_else(tmp_path):
+    assert _early_exit(tmp_path, "stage=entered\nkind=git_metadata\nstage=workspace exit=1\n") == [
+        "[launch-failure] code=git_metadata cli=Claude seconds=2 exit=1"]
+    assert _early_exit(tmp_path, "stage=cd exit=1\n", cli="Codex") == [
+        "[launch-failure] code=cd_failed cli=Codex seconds=2 exit=1"]
+    assert _early_exit(tmp_path, " ".join(PRIVATE) + "\n" + "y" * 4096) == [
+        "[launch-failure] code=early_exit cli=Claude seconds=2"]
+    assert _early_exit(tmp_path, None) == ["[launch-failure] code=early_exit cli=Claude seconds=2"]
+    assert _early_exit(tmp_path, "", cli="Codex") == ["[launch-failure] code=login_exit cli=Codex seconds=2"]
+
+
+def test_note_file_is_private_and_optional(tmp_path):
+    script = (_function("append_child_workspace_environment") +
+              f'umask 022; TMUX_ENV_ARGS=(); CHILD_NAME=FixtureCurie; CHILD_STATE_DIR="{tmp_path}"\n'
+              'WORK_DIR=/w; PROJECT_KEY=k; PROJECT_CONTEXT_HELPER=/h\n'
+              'append_child_workspace_environment; printf "%s\\n" "$CHILD_SHELL_LOG" "${TMUX_ENV_ARGS[@]}"\n'
+              f'CHILD_STATE_DIR="{tmp_path}/missing"; TMUX_ENV_ARGS=()\n'
+              'append_child_workspace_environment; printf "[%s]\\n" "$CHILD_SHELL_LOG"\n')
+    done = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    note = pathlib.Path(lines[0])
+    assert note.parent == tmp_path and note.name.startswith("FixtureCurie.launch-note.")
+    assert stat.S_IMODE(note.stat().st_mode) == 0o600 and note.read_text() == ""
+    assert f"AGENTSTACK_LAUNCH_SHELL_LOG={note}" in lines
+    assert lines[-1] == "[]"
+
+
+@pytest.mark.parametrize("identity_found", [False, True])
+def test_antigravity_runner_sends_the_workspace_failure_to_the_starter(tmp_path, identity_found):
+    note = tmp_path / "runner.launch-note"
+    note.touch()
+    (tmp_path / ".git").write_text("gitdir: absent\n")
+    runner = tmp_path / "runner.sh"
+    template = GEMINI.read_text()
+    prelude = template[template.index('cat > "$RUNNER_FILE" <<EOF'):template.index("\ngit_excludes_file=")]
+    render = ('RUNNER_FILE="$1"; LAUNCH_NOTE="$2"; WORKSPACE_DIR="$3"; PROJECT_CONTEXT_HELPER="$4"\n'
+              + prelude + "\nEOF\n")
+    subprocess.run(["/bin/bash", "-c", render, "--", str(runner), str(note), str(tmp_path),
+                    str(SPAWN.with_name("project-context.sh"))], check=True, timeout=30)
+    started = subprocess.run(["/bin/bash", str(runner)], capture_output=True, text=True, timeout=30)
+    assert started.returncode == 1
+    assert "cannot resolve repository metadata for invocation target" in started.stderr
+    assert note.read_text() == "kind=git_metadata\nstage=workspace exit=1\n"
+    start = template.index('if [[ "$INTERACTIVE" == 1 ]]; then\n  identity=')
+    readiness = template[start:template.index('\nmkdir -p "$(dirname "$MANAGED_FILE")"', start)]
+    script = r"""set -eu
+LAUNCH_NOTE="$1"
+INTERACTIVE=1
+CHILD_NAME=FixtureCurie
+RUNTIME_DIR=/fixture
+PYTHON_BIN=not_ready
+INTERACTIVE_HELPER=/fixture/helper
+PROG=fixture
+not_ready() { return 1; }
+tmux() {
+  case "$1" in
+    display-message)
+      if [[ "$2" == "-p" && "$IDENTITY_FOUND" == true ]]; then
+        printf 'FixtureCurie|$1|1|2\n'
+      else
+        return 7
+      fi ;;
+    has-session) return 1 ;;
+    *) return 9 ;;
+  esac
+}
+""" + _function("report_start_failure", GEMINI) + readiness
+    done = subprocess.run(["/bin/bash", "-c", script, "--", str(note)],
+                          env={**os.environ, "IDENTITY_FOUND": str(identity_found).lower()},
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == (1 if identity_found else 7)
+    assert [line for line in done.stderr.splitlines() if line.startswith("[launch-failure] ")] == [
+        "[launch-failure] code=git_metadata cli=Antigravity exit=1"]

@@ -34,6 +34,7 @@ def preview_env(monkeypatch, tmp_path):
     monkeypatch.setattr(server.subprocess, "Popen", forbidden)
     monkeypatch.delenv("AGENTSTACK_CLAUDE_MODELS", raising=False)
     monkeypatch.delenv("AGENTSTACK_CODEX_MODELS", raising=False)
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "install"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     return tmp_path, str(script)
 
@@ -155,6 +156,7 @@ def test_unknown_fields_are_http_400_before_model_resolution(
                                "provider": provider, "dry_run": dry_run, "headles": True,
                                "typo": 1})
     assert code == 400
+    assert result.pop("failure")["code"] == "request_rejected"
     assert result == {"ok": False, "error": "unknown spawn fields: headles, typo"}
 
 
@@ -164,6 +166,7 @@ def test_invalid_dry_run_is_http_400(preview_env, spawn_http, invalid):
     code, result = spawn_http({"standalone": True, "task": "dry", "dir": str(directory),
                                "dry_run": invalid})
     assert code == 400
+    assert result.pop("failure")["code"] == "request_rejected"
     assert result == {"ok": False, "error": "dry_run must be boolean"}
 
 
@@ -219,4 +222,39 @@ def test_invalid_cockpit_fields_are_http_400(preview_env, spawn_http, field, val
     directory, _ = preview_env
     code, result = spawn_http({"standalone": True, "task": "dry", "dir": str(directory),
                                "dry_run": True, field: value})
-    assert code == 400 and result == {"ok": False, "error": message}
+    assert code == 400 and result.pop("failure")["code"] == "request_rejected"
+    assert result == {"ok": False, "error": message}
+
+
+@pytest.mark.parametrize(("mode", "exists"), [("legacy", False), ("fresh", False), ("fresh", True)])
+def test_working_folder_refusal_adds_safe_failure_and_one_log(
+        preview_env, spawn_http, monkeypatch, caplog, mode, exists):
+    directory, _ = preview_env
+    absent = directory / "private-folder" / "local-project"
+    if exists:
+        absent.mkdir(parents=True)
+    payload = {"standalone": True, "task": "check", "dir": str(absent),
+               "name": "FixtureCurie", "provider": "claude"}
+    if mode == "fresh":
+        from dashboard.fresh_backend import Backend
+        allowed = directory / "allowed"
+        allowed.mkdir()
+        monkeypatch.setattr(provider_server, "FRESH_MODE", True)
+        monkeypatch.setattr(provider_server, "_fresh_backend", lambda: Backend)
+        monkeypatch.setattr(provider_server, "_spawn_roots", lambda: [str(allowed)])
+    else:
+        payload["dry_run"] = True
+    code, result = spawn_http(payload)
+    assert code == (409 if mode == "fresh" else 400)
+    assert result["failure"]["code"] == "launch_folder"
+    assert result["failure"]["stage"] == "settings"
+    assert "private-folder" not in str(result["failure"])
+    if mode == "fresh":
+        expected = "FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS" if exists else "FRESH_SPAWN_DIRECTORY_INVALID"
+        assert result["error"] == result["error_code"] == expected
+    else:
+        assert result["error"] == f"dir does not exist: {absent}"
+    log = [message for message in caplog.messages if message.startswith("spawn failed:")]
+    assert len(log) == 1
+    assert "name=FixtureCurie provider=claude stage=settings code=launch_folder" in log[0]
+    assert "private-folder" not in log[0]

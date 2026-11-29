@@ -87,6 +87,14 @@
     ['launch_directory', 'Choose another launch folder.'],
     ['check_graph', 'Check the graph before trying again.'],
   ]);
+  const failureStages = new Map([
+    ['settings', 'Launch settings'],
+    ['registration', 'Registration'],
+    ['checkout', 'Worktree checkout'],
+    ['workspace', 'Working folder'],
+    ['startup', 'Agent start'],
+    ['launcher', 'Launcher'],
+  ]);
   const modelGroups = new Map();
   let modelIndex = -1;
   let catalog, route, selection, receipt = '', submitting = false, timer = 0, catalogRequest;
@@ -436,7 +444,16 @@
     } else if (state === 'failed') {
       saveReceipt('');
       show('result', 'Launch failed.');
-      notice.append(document.createElement('br'), failureReasons.get(data.failure_reason) || 'Check the launch settings and try again.');
+      const stage = failureStages.get(data.failure_stage);
+      const text = typeof data.failure_text === 'string' ? data.failure_text : '';
+      const cause = text ? (stage ? stage + ': ' : '') + text
+        : (stage ? stage + ': no cause was recorded.' : 'No cause was recorded.')
+          + ' See dashboard/logs/spawn.log on the computer.';
+      const why = document.createElement('span');
+      why.className = 'spawn-failure-cause';
+      why.textContent = cause;
+      notice.append(document.createElement('br'), why, document.createElement('br'),
+        failureReasons.get(data.failure_reason) || 'Check the launch settings and try again.');
       resultButton('Edit', loadCatalog);
     } else if (state === 'submitting' || state === 'launching') {
       show('result', state === 'launching' ? 'Starting ' + name + '…' : 'Submitting launch…');
