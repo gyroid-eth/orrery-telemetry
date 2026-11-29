@@ -73,13 +73,14 @@ class NetworkView{
    state:a.state,present:a.state!=='gone'&&a.state!=='unknown',actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||''};
  }
  refreshMetadata(){
-  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false;
+  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false;
   for(const[name,g]of this.map){
    const meta=this.metadata(agents.get(name));
    if(!Object.keys(meta).some(key=>g[key]!==meta[key]))continue;
    restack=restack||['running','retired','state','actState'].some(key=>g[key]!==meta[key]);
    Object.assign(g,meta);
    const entry=this.elements.node.get(name),node=this.renderNode(name,g);
+   workingRedrawn=workingRedrawn||node.classList.contains('act-work');
    const focused=entry.grp===document.activeElement;
    entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
   }
@@ -93,6 +94,7 @@ class NetworkView{
    this.svg.append(...running,...attention);
   }
   core.paint(this.map,this.elements,this.params.NSIZE);
+  if(restack||workingRedrawn)this.syncWorkingRings();
   if(this.highlighted)this.highlightLinks(this.highlighted);
   this.comets.raise();
   this.svg.appendChild(this.nameLayer);
@@ -138,6 +140,13 @@ class NetworkView{
    label.setAttribute('x',left-screenX);
    label.setAttribute('y',name===this.selected?-radius-NAME_HEIGHT-4:radius+4);
    label.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/k})`);
+  }
+ }
+ syncWorkingRings(){
+  // Replaced or reinserted SVG rings can get new CSS animations. Start
+  // each spin at the document timeline's origin so the angle stays continuous.
+  for(const animation of this.svg.getAnimations?.({subtree:true})||[]){
+   if(animation.animationName==='motion-spin'&&animation.startTime!==0)animation.startTime=0;
   }
  }
  rebuild(){
@@ -200,6 +209,7 @@ class NetworkView{
    },events:{}
   });
   core.paint(this.map,this.elements,this.params.NSIZE);
+  this.syncWorkingRings();
   if(this.highlighted)this.highlightLinks(this.highlighted);
   this.comets.raise();
   this.svg.appendChild(this.nameLayer);
