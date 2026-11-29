@@ -378,7 +378,7 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 }
 .mobile #net .node.selnode .ring{r:21;opacity:.85;stroke:var(--ink);stroke-width:1}
 .mobile #net .node.selnode:focus-visible .ring{stroke-width:1.5}
-.mobile #net .node.selnode :is(.node-halo,.ctx-arc-glow,.motion-ring){opacity:0;animation:none}
+.mobile #net .node.selnode :is(.node-halo,.ctx-arc-glow){opacity:0;animation:none}
 .mobile #net .node.selnode :is(.qbub .bq,.askbub .bx){animation:none;filter:none}
 .mobile #net .node.selnode .ctx-arc{stroke-width:.8;opacity:.7}
 .mobile #net .node.selnode .ctx-track{stroke-width:.8}

@@ -3,6 +3,8 @@ import base64
 import os
 from pathlib import Path
 
+import pytest
+
 from mobile_reader_browser import phone
 
 
@@ -80,3 +82,59 @@ def test_focus_keeps_period_mail_lineage_and_retired_peers_within_two_hops(phone
        priorEdge.getAttribute('stroke-width')==='6.00'&&priorBadge.textContent==='100'""")
     js("changed=structuredClone(changed);changed.window='15m';changed.graph.edges.shift();testNetwork.update(changed);testNetwork.pause()")
     assert js("!testNetwork.map.has('Agent7')&&!testNetwork.map.has('Agent8')")
+
+
+@pytest.mark.parametrize("mode", ["all", "focus"])
+def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
+    client, js, wait, state = phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    graph(js, wait, state)
+    js(f"""(() => {{
+      const snapshot=structuredClone(testNetwork.snapshot);
+      snapshot.agents[0].act_state=snapshot.agents[1].act_state='work';
+      snapshot.graph.edges=[{{source:'Agent0',target:'Agent1',kind:'to',count:1}}];
+      testNetwork.mode={mode!r};
+      testNetwork.update(snapshot);testNetwork.pause();
+    }})()""")
+    rings = "['Agent0','Agent1'].map(name => getComputedStyle(testNetwork.elements.node.get(name).grp.querySelector('.motion-ring')))"
+    assert js(f"{rings}.map(style => [style.opacity, style.animationName])") == [
+        ['0.9', 'motion-spin'], ['0.9', 'motion-spin'],
+    ]
+    wait("Number(getComputedStyle(document.querySelector('#gsvg .selnode .ring')).opacity)>0")
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='reduce')])
+    assert js(f"{rings}.map(style => [style.opacity, style.animationName])") == [
+        ['0.9', 'none'], ['0.9', 'none'],
+    ]
+
+
+def test_working_ring_preserves_phase_when_the_phone_graph_updates(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    graph(js, wait, state)
+    drift = js("""(async () => {
+      const snapshot=structuredClone(testNetwork.snapshot);
+      snapshot.agents[1].act_state='work';
+      testNetwork.update(snapshot);
+      const frame=() => new Promise(resolve=>requestAnimationFrame(resolve));
+      const sample=() => {
+        const ring=testNetwork.elements.node.get('Agent1').grp.querySelector('.motion-ring');
+        return [ring.getAnimations()[0].effect.getComputedTiming().progress, document.timeline.currentTime];
+      };
+      const drift=[];
+      for (const change of [
+        () => { snapshot.agents[1].ctx_used=31; },
+        () => { snapshot.agents[2].act_state='question'; },
+        () => { snapshot.graph.edges.push({source:'Agent0',target:'Agent1',kind:'to',count:1}); },
+      ]) {
+        await new Promise(resolve=>setTimeout(resolve,375));
+        const [before,start]=sample();
+        change();
+        testNetwork.update(snapshot);testNetwork.pause();
+        await frame();await frame();
+        const [after,end]=sample();
+        const difference=after-before-(end-start)/1500;
+        drift.push(Math.abs(difference-Math.round(difference)));
+      }
+      return drift;
+    })()""")
+    assert max(drift) < .07, drift
