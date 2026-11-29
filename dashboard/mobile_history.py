@@ -4,7 +4,7 @@ No connection or process starts on import. The phone supplies only a canonical
 agent name and, for older pages, an opaque token this reader issued. The phone
 supplies no file path, transcript cursor or cockpit reference. The
 reader calls one fixed loopback cockpit route, which resolves the dashboard's
-bound record itself and rechecks it after reading; it does not mask text. This
+bound record itself and rechecks it after reading; it prepares the displayed step detail. This
 module keeps an explicit allow-list of event fields and bounds every page.
 
 File and image previews follow the same rule. The relay replaces cockpit IDs
@@ -67,13 +67,6 @@ MAX_COMMAND_LINES = 400
 # JSON can encode one control byte as six bytes. Allow for the response envelope.
 MAX_DETAIL_UPSTREAM = (MAX_COMMAND_BYTES + MAX_COMMAND_OUTPUT) * 6 + 1024
 DETAIL_ERRORS = frozenset({'detail_unavailable', 'detail_too_large', 'detail_changed'})
-ANSI_SEQUENCE = re.compile(
-    r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]'  # CSI (including SGR)
-    r'|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)'  # OSC
-    r'|(?:\x1b[PX^_]|\x90|\x98|\x9e|\x9f)[^\x1b\x9c]*(?:\x1b\\|\x9c|$)'
-    r'|\x1b[ -/]*[0-~]'
-)
-DISPLAY_CONTROLS = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 SHOW_FILES = re.compile(r'mcp__orrery[-_]mail__show_files\Z')
 THUMBNAIL_SIDE = 320
@@ -232,7 +225,7 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                     step['image'] = {'kind': 'image', 'label': label, 'ref': issue(ref)}
         if issue_diff and role == 'assistant' and (raw['kind'], step['phase']) in {
             ('tool_result', 'result'), ('tool', 'complete'),
-        }:
+        } and (provider != 'dsh' or step['phase'] == 'result'):
             stat, ref = raw['step'].get('diff_stat'), raw['step'].get('diff_ref')
             if (step['status'] != 'failed' and isinstance(ref, str) and COCKPIT_REF.fullmatch(ref)
                     and isinstance(stat, dict) and type(stat.get('new_file')) is bool
@@ -240,7 +233,10 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                     and (not stat['new_file'] or stat['removed'] == 0)):
                 step['diff_stat'] = {k: stat[k] for k in ('added', 'removed', 'new_file')}
                 step['diff_ref'] = issue_diff(ref)
-        if role == 'assistant' and (
+        detail_kind = raw['step'].get('detail_kind')
+        native_detail = (detail_kind in ('command', 'tool')
+                         and (raw['kind'], step['phase']) in {('tool', 'call'), ('tool', 'complete'), ('tool_result', 'result')})
+        if role == 'assistant' and (native_detail or
             (provider, raw['kind'], step['phase']) == ('claude', 'tool_result', 'result')
             or ((provider, raw['kind'], step['phase']) == ('codex', 'tool', 'complete')
                 and step['tool'] == 'Shell')
@@ -251,6 +247,8 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
             ref = raw['step'].get('detail_ref')
             if issue_detail and isinstance(ref, str) and COCKPIT_REF.fullmatch(ref):
                 step['detail_ref'] = issue_detail(ref)
+                if native_detail:
+                    step['detail_kind'] = detail_kind
     call_id = raw.get('tool_call_id')
     if raw.get('kind') == 'tool' and role == 'assistant' and isinstance(call_id, str) and TOKEN.fullmatch(call_id):
         result['tool_call_id'] = call_id
@@ -331,7 +329,7 @@ def project_page(raw, issue=None, issue_diff=None, *, issue_detail=None):
                       kind='tool', role='assistant', text='Tool result', step_wrapper=True)
                  if isinstance(x, dict) and x.get('kind') == 'tool_result'
                  and x.get('role') == 'assistant' else x for x in items]
-    if provider not in ('claude', 'codex'):
+    if provider not in ('claude', 'codex', 'dsh'):
         issue_diff = None
     projection = dict(issue=issue, issue_diff=issue_diff, provider=provider, issue_detail=issue_detail)
     pairs = [(e, x) for x in items for e in (project_event(x, **projection),) if e]
@@ -365,67 +363,56 @@ def project_page(raw, issue=None, issue_diff=None, *, issue_detail=None):
 
 
 def project_diff(raw):
-    """Allow-list one recorded diff, with exact UTF-8 wire and line bounds."""
-    if (not isinstance(raw, dict) or not isinstance(raw.get('path'), str) or type(raw.get('new_file')) is not bool
-            or type(raw.get('truncated')) is not bool or not isinstance(raw.get('hunks'), list)):
+    """Validate the cockpit diff and carry only its display fields."""
+    if (not isinstance(raw, dict) or raw.get('ok') is not True or not isinstance(raw.get('path'), str)
+            or type(raw.get('new_file')) is not bool or type(raw.get('truncated')) is not bool
+            or not isinstance(raw.get('hunks'), list) or len(raw['hunks']) > MAX_DIFF_LINES):
         raise HistoryUnavailable('diff_unavailable')
-    result = {'ok': True, 'path': _label(raw['path'], 1024), 'new_file': raw['new_file'],
-              'hunks': [], 'truncated': raw['truncated']}
-    size, count = len(encode(result)), 0
+    hunks, count = [], 0
     for item in raw['hunks']:
         if (not isinstance(item, dict) or not isinstance(item.get('header'), str)
                 or not isinstance(item.get('lines'), list)):
             raise HistoryUnavailable('diff_unavailable')
-        header, cut = _text(item['header'], 2048)
-        if cut:
-            result['truncated'] = True
-        hunk = {'header': header, 'lines': []}
-        hunk_size = len(encode(hunk)) + bool(result['hunks'])
-        if size + hunk_size > MAX_DIFF_BYTES or count >= MAX_DIFF_LINES:
-            result['truncated'] = True
-            break
-        result['hunks'].append(hunk)
-        size += hunk_size
+        lines = []
+        count += len(item['lines'])
+        if count > MAX_DIFF_LINES:
+            raise HistoryUnavailable('diff_too_large')
         for line in item['lines']:
             if (not isinstance(line, dict) or line.get('op') not in (' ', '+', '-')
                     or not isinstance(line.get('text'), str)):
                 raise HistoryUnavailable('diff_unavailable')
-            text, _ = _text(line['text'], MAX_DIFF_BYTES)
-            value = {'op': line['op'], 'text': text}
-            line_size = len(encode(value)) + bool(hunk['lines'])
-            if size + line_size > MAX_DIFF_BYTES or count >= MAX_DIFF_LINES:
-                result['truncated'] = True
-                if not hunk['lines']:
-                    result['hunks'].pop()
-                return result
-            hunk['lines'].append(value)
-            size += line_size
-            count += 1
+            lines.append({'op': line['op'], 'text': line['text']})
+        hunks.append({'header': item['header'], 'lines': lines})
+    result = {'ok': True, 'path': raw['path'], 'new_file': raw['new_file'],
+              'hunks': hunks, 'truncated': raw['truncated']}
+    if len(encode(result)) > MAX_DIFF_BYTES:
+        raise HistoryUnavailable('diff_too_large')
     return result
 
 
-def _command_text(text, limit):
-    text = ANSI_SEQUENCE.sub('', text).replace('\r\n', '\n').replace('\r', '\n')
-    return _text(DISPLAY_CONTROLS.sub('', text), limit)
-
-
 def project_command(raw):
-    """Bound command text and output again at the phone boundary."""
-    if (not isinstance(raw, dict) or raw.get('ok') is not True or raw.get('kind') != 'command'
-            or not isinstance(raw.get('command'), str) or not isinstance(raw.get('output'), str)
-            or type(raw.get('truncated')) is not bool):
+    """Validate the cockpit reply while preserving its prepared display text."""
+    if (not isinstance(raw, dict) or raw.get('ok') is not True or raw.get('kind') not in ('command', 'tool')
+            or type(raw.get('truncated')) is not bool or 'output' not in raw):
+        raise HistoryUnavailable('detail_unavailable')
+    tool = raw['kind'] == 'tool'
+    field = 'input' if tool else 'command'
+    inputs, output = raw.get(field), raw['output']
+    if (not isinstance(inputs, str) or not (isinstance(output, str) or tool and output is None)
+            or 'output_recorded' in raw and type(raw['output_recorded']) is not bool):
         raise HistoryUnavailable('detail_unavailable')
     exit_code = raw.get('exit_code')
-    if exit_code is not None and (type(exit_code) is not int or abs(exit_code) >= 2**53):
+    if not tool and exit_code is not None and (type(exit_code) is not int or not -2**31 <= exit_code < 2**31):
         raise HistoryUnavailable('detail_unavailable')
-    command, command_cut = _command_text(raw['command'], MAX_COMMAND_BYTES)
-    output, output_cut = _command_text(raw['output'], MAX_COMMAND_OUTPUT)
-    lines = output.splitlines(keepends=True)
-    if len(lines) > MAX_COMMAND_LINES:
-        output = ''.join(lines[:MAX_COMMAND_LINES])
-        output_cut = True
-    return dict(ok=True, kind='command', command=command, output=output, exit_code=exit_code,
-                truncated=raw['truncated'] or command_cut or output_cut)
+    if (len(inputs.encode('utf-8')) > MAX_COMMAND_BYTES or len((output or '').encode('utf-8')) > MAX_COMMAND_OUTPUT
+            or (output or '').removesuffix('\n').count('\n') >= MAX_COMMAND_LINES):
+        raise HistoryUnavailable('detail_too_large')
+    result = {'ok': True, 'kind': raw['kind'], field: inputs, 'output': output, 'truncated': raw['truncated']}
+    if not tool:
+        result['exit_code'] = exit_code
+        if raw.get('output_recorded') is False:
+            result['output_recorded'] = False
+    return result
 
 
 def png_size(data):
@@ -527,7 +514,7 @@ class HistoryClient:
         self._ref_keys = {}
         self._lock = threading.Lock()
 
-    def page(self, name, token=None):
+    def page(self, name, token=None, *, details=False):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise HistoryUnavailable('invalid_agent')
         before = None
@@ -548,8 +535,8 @@ class HistoryClient:
                                      raw.get('reason_code', '') if isinstance(raw, dict) else '')
         events, older, limited, omitted = project_page(
             raw, lambda ref: self._issue_ref(name, ref),
-            lambda ref: self._issue_ref(name, ref, kind='diff'),
-            issue_detail=lambda ref: self._issue_ref(name, ref, kind='detail'))
+            (lambda ref: self._issue_ref(name, ref, kind='diff')) if details else None,
+            issue_detail=(lambda ref: self._issue_ref(name, ref, kind='detail')) if details else None)
         issued = self._issue_token(name, older) if older is not None else None
         provider = raw.get('provider') if raw.get('provider') in {'codex', 'claude', 'dsh', 'hermes', 'antigravity'} else ''
         result = {'ok': True, 'agent': name, 'provider': provider, 'events': events,
@@ -597,7 +584,7 @@ class HistoryClient:
 
     def _step_detail(self, name, ref, kind, limit, project):
         cockpit_ref = self._resolve_ref(name, ref, kind)
-        status, raw = self._get(f'/telemetry/conversation/{kind}?' + urlencode({'ref': cockpit_ref}),
+        status, raw = self._get(f'/telemetry/conversation/{kind}?' + urlencode({'ref': cockpit_ref, 'mobile': '1'}),
                                 limit=limit, too_large=kind + '_too_large')
         if status == 200 and isinstance(raw, dict) and raw.get('ok') is True:
             return project(raw)

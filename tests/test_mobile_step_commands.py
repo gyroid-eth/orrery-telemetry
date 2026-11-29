@@ -46,7 +46,7 @@ def test_route_requires_owner_and_issued_command_id(provider):
 
     with cockpit(answer) as upstream:
         client = history.HistoryClient(upstream)
-        with serving(reader(client=client, store=Store(('SampleAgent', 'OtherFixture')))) as port:
+        with serving(reader(client=client, terminal=True, store=Store(('SampleAgent', 'OtherFixture')))) as port:
             status, body = get(port, '/view/conversation?name=SampleAgent')
             assert status == 200
             assert all(secret not in body for secret in (COCKPIT_REF.encode(), b'Fixture Key', b'<img'))
@@ -69,7 +69,7 @@ def test_route_requires_owner_and_issued_command_id(provider):
             assert len(Cockpit.requests) == 2
             path, headers = Cockpit.requests[-1]
             assert urlsplit(path).path == '/telemetry/conversation/detail'
-            assert parse_qs(urlsplit(path).query) == {'ref': [COCKPIT_REF]}
+            assert parse_qs(urlsplit(path).query) == {'ref': [COCKPIT_REF], 'mobile': ['1']}
             assert not {'Origin', 'Tailscale-User-Login', 'Cookie'} & set(headers)
 
 
@@ -80,10 +80,42 @@ def test_history_disable_gate_and_expired_command():
     with cockpit(lambda q: (400, {'ok': False, 'error': 'reference_expired'}) if 'ref' in q
                  else (200, {'ok': True, 'provider': 'claude', 'events': raw})) as upstream:
         client = history.HistoryClient(upstream)
-        with serving(reader(client=client, store=Store(('SampleAgent',)))) as port:
-            ref = client.page('SampleAgent')['events'][-1]['step']['detail_ref']
+        with serving(reader(client=client, terminal=True, store=Store(('SampleAgent',)))) as port:
+            ref = client.page('SampleAgent', details=True)['events'][-1]['step']['detail_ref']
             status, body = get(port, ROUTE+ref)
             assert status == 410 and json.loads(body)['error'] == 'detail_expired'
+
+
+@pytest.mark.parametrize(('provider', 'kind'), [
+    ('dsh', 'command'), ('hermes', 'tool'), ('antigravity', 'tool'),
+])
+def test_native_tool_uses_the_same_lazy_detail_route(provider, kind):
+    paired = provider != 'antigravity'
+    event = dict(id='recorded', kind='tool_result' if paired else 'tool', role='assistant', text='Result',
+                 step=dict(id='a'*32, phase='result' if paired else 'complete', tool='write_file',
+                           status='done', detail_kind=kind, detail_ref=COCKPIT_REF))
+    answer = dict(ok=True, kind=kind, output='recorded result', truncated=False)
+    if kind=='command':
+        answer.update(command='printf ready', exit_code=0)
+    else:
+        answer.update(input='recorded input')
+    with cockpit(lambda q: (200, dict(answer, internal='hidden')) if 'ref' in q
+                 else (200, dict(ok=True, provider=provider, events=[event]))) as upstream:
+        client = history.HistoryClient(upstream)
+        with serving(reader(client=client, terminal=True, store=Store(('SampleAgent',)))) as port:
+            step = client.page('SampleAgent', details=True)['events'][0]['step']
+            assert step['detail_kind']==kind and step['detail_ref']!=COCKPIT_REF
+            assert 'output' not in step
+            status, raw = get(port, ROUTE+step['detail_ref'])
+            assert status==200 and json.loads(raw)==answer
+
+
+def test_missing_native_outputs_stay_distinct_from_empty_output():
+    shell = history.project_command(dict(ok=True, kind='command', command='pwd', output='', exit_code=None,
+                                         truncated=False, output_recorded=False))
+    tool = history.project_command(dict(ok=True, kind='tool', input='{}', output=None, truncated=False))
+    assert shell['output_recorded'] is False and shell['output']==''
+    assert tool['output'] is None
 
 
 @pytest.mark.parametrize(('provider', 'tool', 'phase', 'code', 'ref', 'code_visible', 'ref_visible'), [
@@ -121,22 +153,27 @@ def test_claude_result_keeps_command_reference_with_or_without_known_exit(code, 
     assert rows[1]['text'] == ''
 
 
-def test_command_projection_strips_ansi_and_keeps_literal_text():
-    value = history.project_command(dict(PAYLOAD, command='\x1b[32m'+COMMAND+'\x1b[0m',
-        output='\x1b]8;;https://example.test\x1b\\'+HTML+'\x1b]8;;\x07\r\n'
-               '\x9b31mred\x9b0m\x1bPprivate\x1b\\\x00\tline\n'))
-    assert value == dict(PAYLOAD, output=HTML+'\nred\tline\n')
+def test_projected_text_is_the_display_text_prepared_by_cockpit():
+    assert history.project_command(dict(PAYLOAD, irrelevant='discarded')) == PAYLOAD
 
 
-@pytest.mark.parametrize('output', ['日' * 26000, 'one line\n' * 401])
-def test_command_limits_count_utf8_output_bytes_and_lines(output):
-    value = history.project_command(dict(PAYLOAD, command='日'*4000, output=output))
-    assert value['truncated']
-    assert len(value['command'].encode()) <= 8*1024
-    assert len(value['output'].encode()) <= 64*1024
-    assert len(value['output'].splitlines()) <= 400
-    assert '\ufffd' not in value['output'] + value['command']
-    assert value['output'] and output.startswith(value['output'])
+@pytest.mark.parametrize(('field','value'), [
+    ('command', '日' * 4000), ('output', '日' * 26000), ('output', 'one line\n' * 401),
+])
+def test_command_rejects_out_of_contract_utf8_bytes_and_lines(field, value):
+    with pytest.raises(history.HistoryUnavailable, match='detail_too_large'):
+        history.project_command({**PAYLOAD, field: value})
+
+
+def test_read_only_phone_history_does_not_issue_or_accept_step_details():
+    raw = recorded_steps('claude')
+    with cockpit(lambda q: (200, dict(ok=True, provider='claude', events=raw))) as upstream:
+        client = history.HistoryClient(upstream)
+        with serving(reader(client=client, store=Store(('SampleAgent',)))) as port:
+            _, body = get(port, '/view/conversation?name=SampleAgent')
+            assert 'detail_ref' not in json.loads(body)['events'][-1]['step']
+            assert get(port, ROUTE+PHONE_REF)[0] == 403
+            assert len(Cockpit.requests) == 1
 
 
 @pytest.mark.parametrize('invalid', [dict(kind='text'), dict(command=[]), dict(output={}), dict(exit_code=True)])
@@ -212,7 +249,7 @@ def test_closing_steps_discards_inflight_command(phone):
     gate = state['step_detail_gate'] = Event()
     try:
         js("document.querySelector('.conversation-step-command-toggle').click()")
-        wait("document.querySelector('.conversation-step-detail-note')?.textContent==='Loading command…'")
+        wait("document.querySelector('.conversation-step-detail-note')?.textContent==='Loading details…'")
         js("document.querySelector('.conversation-steps-toggle').click()")
         gate.set()
         js("document.querySelector('.conversation-steps-toggle').click()")
