@@ -27,6 +27,8 @@ METADATA = ('#{socket_path}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{cursor_y}\t#{pan
             '\t#{' + MCP_PREPARING + '}')
 POLL = .06
 TIMEOUT = 5.0
+DRAFT_PROBE_TIMEOUT = 2.0
+WATCHER_CLEAR_GRACE = .75
 REDRAW_GRACE = 1.0
 SLASH_MENU_WAIT = .30
 SUBMISSION_CLEAR_GRACE = .25
@@ -923,12 +925,17 @@ def screen_command(pane):
     return ['capture-pane','-e','-p','-t',pane]
 
 
-def capture(command,pane):
+def capture(command,pane,*,on_frame=None):
     result=command(*metadata_command(pane),';',*screen_command(pane))
     if result.returncode:
         return None
     metadata,separator,screen=result.stdout.partition('\n')
-    return frame(metadata,screen.splitlines(),pane) if separator else None
+    if not separator:
+        return None
+    lines = screen.splitlines()
+    if on_frame is not None:
+        on_frame(metadata, lines)
+    return frame(metadata,lines,pane)
 
 
 def _notice_paste_digest(view, text):
@@ -988,11 +995,17 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
-           prepare_mcp=False,on_owned_draft=None,on_trace=None):
+           prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False):
     """Watcher path. Refused means a prompt was never pasted."""
-    end=time.monotonic()+TIMEOUT if deadline is None else deadline
+    timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
+    end = time.monotonic() + timeout if deadline is None else deadline
     fd=None
     pasted=False
+    draft_frame = None
+
+    def remember_frame(metadata, lines):
+        nonlocal draft_frame
+        draft_frame = (metadata, lines)
 
     def defer(status, reason, *, owned=None):
         if on_wait is not None:
@@ -1006,7 +1019,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             on_trace(stage, result)
 
     def capture_input():
-        view = capture(command,pane)
+        if on_draft_failure is None:
+            view = capture(command,pane)
+        else:
+            view = capture(command,pane,on_frame=remember_frame)
         return confirm_wrapped_editor(view) if needs_wrapped_editor(view, text) else view
 
     def capture_draft(identity):
@@ -1035,6 +1051,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         before=capture_draft(current.identity)
         if not before or before.identity!=current.identity:
             return defer('refused', 'pane_changed')
+        if retry_pending and before.empty:
+            return defer('unknown', 'prior_delivery_unconfirmed')
         if before.mcp_preparing and not (prepare_mcp and text == '/mcp'):
             return defer('refused', 'antigravity_mcp_preparing')
         if before.compacting and before.empty:
@@ -1107,9 +1125,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
                 trace('paste', 'written')
+                if claim_handoff is not None and deadline is None:
+                    # Give Claude a full deadline to draw the pasted input.
+                    # Target admission and paste setup can be slow under load.
+                    end = time.monotonic() + TIMEOUT
             previous=None
             problem=None
             latest=None
+            draft_frame=None
             menu_wait = SlashMenuWait(text)
 
             def remember_claude_paste(view):
@@ -1163,8 +1186,12 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if latest and latest.compacting and same_draft(latest):
                     return incomplete('editor_compacting', latest)
                 reason = 'completion_unverified' if problem=='completion-unverified' else 'draft_not_confirmed'
+                if reason == 'draft_not_confirmed' and on_draft_failure is not None and draft_frame is not None:
+                    on_draft_failure(*draft_frame)
                 return incomplete(reason, latest)
             confirmation = SubmissionConfirmation(entered_from, text)
+            if claim_handoff is not None and deadline is None:
+                end = max(end, time.monotonic() + WATCHER_CLEAR_GRACE)
             trace('confirm', 'checking')
             checked_draft = None
             saw_clear = False

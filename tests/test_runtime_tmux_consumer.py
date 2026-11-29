@@ -1,10 +1,12 @@
 """Effects after successful initial admission must recheck the actual target."""
+import json
 import os
 from pathlib import Path
 import runpy
 import socket
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import pytest
 ROOT=Path(__file__).resolve().parents[1]
 API=runpy.run_path(str(ROOT/'bin/lib/runtime_tmux.py'))
@@ -374,6 +376,45 @@ def test_actual_private_cli_retains_known_refusal_reason(consumer,monkeypatch,ca
     assert cli['main'](['attach-session','-t','Alpha'])==2
     streams=capsys.readouterr()
     assert streams.out=='' and streams.err.strip()=='LEGACY_TARGET_IS_GLOBAL'
+
+
+def test_watcher_cli_keeps_one_private_draft_failure_sample(tmp_path, monkeypatch, capsys):
+    cli = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    monkeypatch.setenv('AGENTSTACK_RUNTIME_DIR', str(tmp_path))
+    notice = tmp_path / 'input'
+    notice.write_text('fixture notice', encoding='utf-8')
+    path = tmp_path / 'notify-last-draft.json'
+    metadata = '/tmp/fixture.sock\t100\t%1\t200\t24\t0\t52\t1\tclaude'
+    rows = [f'Line {i}' for i in range(24)] + ['\x1b[2m❯ fixture notice\x1b[0m', '', 'a' * 1050]
+    kwargs_seen = []
+
+    def submit_text(pane, text, **kwargs):
+        kwargs_seen.append(kwargs)
+        if callback := kwargs.get('on_draft_failure'):
+            callback(metadata, rows)
+            kwargs['on_wait']('draft_not_confirmed')
+            return 'unknown'
+        return 'accepted'
+
+    fake = SimpleNamespace(submit_text=submit_text)
+    monkeypatch.setitem(cli['main'].__globals__, 'runpy', SimpleNamespace(
+        run_path=lambda item: API if Path(item).name == 'runtime_tmux.py' else {'LegacyConsumer': lambda *a, **kw: fake}))
+    args = ['submit-input', '%1', str(notice)]
+    for key in ('Alpha:41', 'Alpha:42'):
+        assert cli['main'](args + ['--notice', str(tmp_path / 'signal'), 'identity', key]) == 4
+        snapshot = json.loads(path.read_text(encoding='utf-8'))
+        assert snapshot['key'] == key
+        assert (snapshot['pane'], snapshot['cursor_x'], snapshot['cursor_y']) == ('%1', 52, 24)
+        assert snapshot['first_row'] == 7
+        assert snapshot['lines'] == rows[-20:-1] + ['a' * 1024]
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob('.notify-last-draft-*'))
+    assert cli['main'](args + ['--notice', str(tmp_path / 'signal'), 'identity', 'Alpha:42', '--retry-pending']) == 4
+    assert kwargs_seen[-1]['retry_pending'] is True
+    assert cli['main'](args) == 0
+    assert 'on_draft_failure' not in kwargs_seen[-1]
+    assert json.loads(path.read_text(encoding='utf-8'))['key'] == snapshot['key']
+    assert capsys.readouterr().err.splitlines() == ['draft_not_confirmed'] * 3
 
 
 

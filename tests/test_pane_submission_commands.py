@@ -63,6 +63,94 @@ def test_early_antigravity_footer_and_mcp_menu_are_recognized(prompt, footer):
     assert menu.slash_view == ("agy", "/mcp")
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_watcher_samples_the_last_frame_only_when_draft_confirmation_fails(monkeypatch, tmp_path, matches):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    now = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(now) * .03, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Ready.'
+    border = '─' * 80
+    draft = ''
+    observed, samples, reasons = [], [], []
+
+    def command(*args, input=None):
+        nonlocal draft
+        output = ''
+        if args[0] == 'display-message':
+            lines = [f'Viewport {len(observed)}', '✻ Bug report drafted: fixture',
+                     'clear text to review, send, or dismiss',
+                     ' ' * 38 + '✘ Auto-update failed · Run claude doctor',
+                     border, f'❯ {draft}', border, '1 feedback draft']
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t5\t0\t{len(draft) + 2}\t1\tclaude'
+            observed.append((metadata, lines))
+            output = '\n'.join([metadata, *lines, ''])
+        elif args[0] == 'paste-buffer':
+            draft = notice if matches else 'Different text left in the editor'
+        elif args[0] == 'send-keys':
+            assert matches and args[-1] == 'C-m'
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, output, '')
+
+    status = submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                    on_draft_failure=lambda metadata, lines: samples.append((metadata, lines)))
+    assert status == ('accepted' if matches else 'unknown')
+    assert reasons == ([] if matches else ['draft_not_confirmed'])
+    assert samples == ([] if matches else observed[-1:])
+
+
+@pytest.mark.parametrize('mode', ['slow-echo', 'pending-match', 'pending-empty', 'pending-foreign'])
+def test_watcher_gives_a_slow_paste_its_own_deadline_and_never_repastes_on_retry(monkeypatch, tmp_path, mode):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: Ready.'
+    border = '─' * 80
+    draft = {'pending-match': notice, 'pending-foreign': 'A human draft'}.get(mode, '')
+    echo_at = None
+    effects, reasons = [], []
+
+    def command(*args, input=None):
+        nonlocal draft, echo_at
+        operation = args[0]
+        output = ''
+        if operation == 'display-message':
+            if echo_at is not None and now >= echo_at:
+                draft, echo_at = notice, None
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t1\t0\t{len(draft) + 2}\t1\tclaude'
+            output = '\n'.join([metadata, border, f'❯ {draft}', border, ''])
+        elif operation == 'load-buffer':
+            sleep(4.25)
+        elif operation == 'paste-buffer':
+            effects.append('paste')
+            echo_at = now + 1.5
+        elif operation == 'send-keys':
+            effects.append(args[-1])
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, output, '')
+
+    status = submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
+                    claim_handoff=lambda *, resuming: True, retry_pending=mode.startswith('pending'))
+    expect = {
+        'slow-echo': ('accepted', [], ['paste', 'C-m']),
+        'pending-match': ('accepted', [], ['C-m']),
+        'pending-empty': ('unknown', ['prior_delivery_unconfirmed'], []),
+        'pending-foreign': ('refused', ['editor_not_empty'], []),
+    }
+    assert (status, reasons, effects) == expect[mode]
+
+
 @pytest.mark.parametrize(('editor', 'body_length'), [
     ('agy', 111), ('claude', 111), ('codex', 111), ('dsh', 111), ('hermes', 111),
     ('hermes', 264), ('hermes', 2000),
