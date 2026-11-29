@@ -390,6 +390,8 @@ In API 52, a running legacy Claude Code or Codex CLI agent without a launch reco
 
 In API 53, Antigravity reports permissions with `permission_source: "launch"`. For a running session with a verified launch generation, computer use reports the current relay mode with `computer_use_source: "relay"`. A saved ORRERY selection carries `computer_use_source: "launch"` or `browser_use_source: "launch"` for the corresponding tool. Unknown values are `null` and carry a reason.
 
+API 59 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible legacy rows. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a legacy permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For legacy permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
+
 ### Project-scope read metadata (legacy, API 37)
 
 Legacy responses add top-level project_key, identifying the Dashboard project used to select historical registrations without tmux. It does not mean every roster row belongs to that project. Each agent row adds nullable project_key. Live tmux rows use the existing single registration-index read; names shared by projects, missing registrations and unavailable registration indexes yield null. Historical rows identify the project already selected by the exact-project SQL query. A Mail project is a coordination namespace, not a working-directory claim.
