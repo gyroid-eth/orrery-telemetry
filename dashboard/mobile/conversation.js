@@ -489,7 +489,7 @@ let capability=null,gen=0,timer=0,name='',root=null,list=null,status=null,olderB
 const WAIT=20000;
 /* Poll and Show older each own a controller, so neither aborts the other. */
 const controllers={poll:null,older:null,preview:null};
-let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false;
+let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null;
 let events=[],seen=new Set(),older=null,pending=[],failures=0,olderLoad=null,following=true,savedTop=0;
 const pendingRows=new WeakMap(),matchedSends=new Set();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
@@ -915,10 +915,10 @@ function renderMarkdownImages(host,images,renderer,{barePaths=false}={}){
  }
  // The bundled renderer already recognizes images and keeps raw HTML literal.
  // Only the Reader can resolve its image markers against this event's IDs.
- for(const marker of host.querySelectorAll('span.markdown-image[title]')){
+ for(const marker of host.querySelectorAll('a[data-markdown-image],span.markdown-image[title]')){
   if(marker.parentElement.closest('a,[data-path-label],.markdown-link-text'))continue;
-  const target=marker.title,text=marker.textContent;
-  const alt=text.startsWith('[image: ')?text.slice(8,-1):'';
+  const target=marker.dataset.localPath||marker.title,text=marker.textContent;
+  const alt=marker.dataset.markdownImage??(text.startsWith('[image: ')?text.slice(8,-1):'');
   const caption=alt?alt+' ('+target+')':target;
   if(/^https?:\/\//i.test(target)){
    const destination=/[<>]/.test(target)?target:'<'+target+'>';
@@ -933,7 +933,10 @@ function renderMarkdownImages(host,images,renderer,{barePaths=false}={}){
   const ref=refs.get(target),label=target.split('/').pop();
   if(ref){
    marker.replaceWith(thumbnail({ref,label,markdown:true},alt||label,caption));
-  }else marker.textContent=caption;
+  }else{
+   const label=make('span','markdown-image',caption);label.title=target;
+   marker.replaceWith(label);
+  }
  }
  if(!barePaths||!refs.size)return;
  // Use the same path candidates as the desktop. Match a whole line of
@@ -1008,10 +1011,16 @@ function pngSource(v){
   &&Number.isInteger(v.width)&&Number.isInteger(v.height)&&v.width>0&&v.height>0&&v.width<=MAX_SIDE&&v.height<=MAX_SIDE&&v.width*v.height<=MAX_PIXELS
   ?'data:image/png;base64,'+v.data:null;
 }
+function stopPreviewMedia(host){
+ for(const img of host.querySelectorAll('img'))clearImage(img);
+ for(const media of host.querySelectorAll('iframe,video')){
+  media.removeAttribute('src');if(media.tagName==='VIDEO')media.load();
+ }
+}
 function closePreview(restoreFocus=false){
- controllers.preview?.abort();controllers.preview=null;dropSave();
+ controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
  previewRequest=null;previewRetry=false;
- if(panel){for(const img of panel.querySelectorAll('img'))clearImage(img);panel.replaceChildren();panel.remove();}
+ if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();}
  panel=null;
  if(restoreFocus&&previewFocus?.isConnected)previewFocus.focus?.({preventScroll:true});previewFocus=null;
 }
@@ -1037,17 +1046,166 @@ function saveButton(head,close,label,blob){
  };
  head.insertBefore(b,close);
 }
-function markdownPreview(text,head,close,view){
+async function documentRequest(reference,body,signal){
+ const abort=new AbortController(),stop=()=>abort.abort();
+ if(signal.aborted)stop();else signal.addEventListener('abort',stop,{once:true});
+ const timer=setTimeout(stop,WAIT);
+ try{
+  const response=await fetch('/view/conversation/document',{
+   method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal,
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({name,document:reference,...body}),
+  });
+  const raw=await response.text();
+  if(raw.length>MAX_PREVIEW_BYTES)throw Error('preview_too_large');
+  const value=JSON.parse(raw);
+  if(!response.ok||value?.ok!==true)throw Error(value?.error||'preview_unavailable');
+  return value;
+ }finally{signal.removeEventListener('abort',stop);clearTimeout(timer);}
+}
+
+function documentHeading(doc,value){
+ const normalized=text=>text.trim().normalize('NFC').toLowerCase();
+ return [...doc.querySelectorAll('.markdown-heading')].find(node=>normalized(node.textContent)===normalized(value));
+}
+function documentWikiLink(link){
+ const node=make('a','markdown-wikilink',link.label);
+ node.wikiLink=link;node.setAttribute('aria-disabled','true');node.title='Note not found';
+ return node;
+}
+async function resolveDocumentLinks(doc,reference,follow,signal){
+ const links=new Map();
+ function enable(node){
+  node.href='#';node.title='Open '+node.wikiLink.label;node.removeAttribute('aria-disabled');
+  node.onclick=event=>{event.preventDefault();event.stopPropagation();follow(node.wikiLink);};
+ }
+ for(const node of doc.querySelectorAll('.markdown-wikilink')){
+  const {target,heading}=node.wikiLink;
+  if(!target){if(documentHeading(doc,heading))enable(node);continue;}
+  if(!links.has(target))links.set(target,[]);
+  links.get(target).push(node);
+ }
+ const encoder=new TextEncoder();
+ const batches=[];let batch=[],bytes=0;
+ for(const target of links.keys()){
+  const size=encoder.encode(JSON.stringify(target)).length+1;
+  if(batch.length===128||bytes+size>15*1024){batches.push(batch);batch=[];bytes=0;}
+  batch.push(target);bytes+=size;
+ }
+ if(batch.length)batches.push(batch);
+ try{
+  for(const targets of batches){
+   const data=await documentRequest(reference,{links:targets},signal);
+   if(signal.aborted)return;
+   targets.forEach((target,i)=>{if(data.available?.[i]===true)links.get(target).forEach(enable);});
+  }
+ }catch(_){/* The original labels remain readable if resolution is unavailable. */}
+}
+function nativeDocumentMedia(value,label,page){
+ if(!REF.test(value.media_ref??''))return null;
+ const url='/view/conversation/document-media?name='+encodeURIComponent(name)+'&ref='+value.media_ref;
+ if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
+  const video=make('video','conversation-markdown-video');video.controls=true;video.playsInline=true;
+  video.preload='metadata';video.setAttribute('aria-label',label);video.src=url;
+  return video;
+ }
+ if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
+ const destination=url+(/^[1-9]\d{0,8}$/.test(page??'')?'#page='+page:'');
+ const holder=make('span','conversation-markdown-embed-pdf');
+ const frame=make('iframe','conversation-markdown-pdf');frame.title=label;frame.loading='lazy';
+ const expand=make('a','conversation-markdown-expand','Full screen PDF');
+ expand.href=destination;expand.target='_blank';expand.rel='noopener noreferrer';
+ frame.src=destination;holder.append(expand,frame);
+ return holder;
+}
+function documentEmbed(embed){
+ const node=make('span','conversation-markdown-embed');
+ node.dataset.documentEmbed='';
+ node.documentEmbed=embed;
+ node.append(make('span','markdown-image-label',embed.alt));
+ return node;
+}
+function showDocumentImages(doc,reference,signal){
+ for(const node of doc.querySelectorAll('[data-markdown-remote-src]')){
+  const caption=node.textContent,src=node.dataset.markdownRemoteSrc;
+  const img=make('img','conversation-markdown-image');img.alt=node.dataset.markdownRemoteImage;
+  img.referrerPolicy='no-referrer';img.loading='lazy';img.decoding='async';
+  img.addEventListener('error',()=>node.replaceChildren(document.createTextNode(caption)),{once:true});
+  delete node.dataset.markdownRemoteSrc;delete node.dataset.markdownRemoteImage;
+  node.replaceChildren(img);img.src=src;
+ }
+ const queue=[];let active=0;
+ function pump(){
+  while(active<4&&queue.length&&!signal.aborted){
+   const node=queue.shift(),embed=node.documentEmbed;
+   if(!node.isConnected)continue;
+   active++;
+   documentRequest(reference,{target:embed.target,wiki:embed.wiki,media:embed.kind},signal).then(value=>{
+    if(!node.isConnected||signal.aborted)return;
+    let content;
+    if(pngSource(value)){
+     content=make('img','conversation-markdown-image');content.alt=embed.alt;
+     content.width=value.width;content.height=value.height;paintImage(content,value);
+    }else content=nativeDocumentMedia(value,embed.alt,embed.page);
+    if(!content)throw Error('preview_unavailable');
+    if(embed.width)content.style.width=embed.width+'px';
+    if(embed.height)content.style.aspectRatio=embed.width+' / '+embed.height;
+    node.replaceChildren(content);node.style.minHeight='';
+   }).catch(()=>{if(!signal.aborted)node.textContent=embed.alt+' · Preview unavailable';})
+     .finally(()=>{active--;pump();});
+  }
+ }
+ const observer=new IntersectionObserver(entries=>{
+  for(const entry of entries)if(entry.isIntersecting){observer.unobserve(entry.target);queue.push(entry.target);}
+  pump();
+ },{root:doc.closest('.conversation-preview-body'),rootMargin:'160px'});
+ for(const node of doc.querySelectorAll('[data-document-embed]')){
+  if(node.documentEmbed.kind)observer.observe(node);
+  else node.textContent+=' · Preview unavailable';
+ }
+ signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+ return observer;
+}
+
+function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={}){
  const source=make('textarea','conversation-preview-text conversation-preview-source');
  source.setAttribute('aria-label','Markdown source');
  source.autocapitalize='off';source.spellcheck=false;source.value=text;
  // A textarea normalizes line endings. Keep the original bytes for an unchanged download.
  const original=source.value,read=()=>source.value===original?text:source.value;
+ let mediaObserver=null;
  function draw(value){
-  const doc=body(value,true);doc.classList.add('conversation-preview-markdown');return doc;
+  if(!REF.test(reference??'')){
+   const doc=body(value,true);doc.classList.add('conversation-preview-markdown');return doc;
+  }
+  documentReading?.abort();
+  const controller=new AbortController();documentReading=controller;
+  const doc=make('div','conversation-text conversation-preview-markdown');
+  markdown().renderDocument(value,doc,{obsidian:true,wikiLink:documentWikiLink,media:documentEmbed,codeControls:true});
+  const open=link=>follow(link,read(),{
+   callouts:[...doc.querySelectorAll('details.markdown-callout')].map(node=>node.open),
+   heights:[...doc.querySelectorAll('[data-document-embed]')].map(node=>node.offsetHeight),
+  });
+  resolveDocumentLinks(doc,reference,open,controller.signal);
+  return doc;
+ }
+ function show(doc){
+  if(!REF.test(reference??''))return;
+  mediaObserver ||= showDocumentImages(doc,reference,documentReading.signal);
  }
  let rendered=text,doc=draw(text);
  view.append(doc);
+ show(doc);
+ if(saved?.callouts)doc.querySelectorAll('details.markdown-callout').forEach((node,index)=>{
+  if(saved.callouts[index]!==undefined)node.open=saved.callouts[index];
+ });
+ if(saved?.heights)doc.querySelectorAll('[data-document-embed]').forEach((node,index)=>{
+  if(saved.heights[index])node.style.minHeight=saved.heights[index]+'px';
+ });
+ if(saved?.scrollTop)view.scrollTop=saved.scrollTop;
+ if(heading){
+  const destination=documentHeading(doc,heading);
+  if(destination)view.scrollTop+=destination.getBoundingClientRect().top-view.getBoundingClientRect().top;
+ }
  const toggle=make('button','icon-button conversation-preview-toggle');toggle.type='button';
  const namespace='http://www.w3.org/2000/svg';
  const svg=document.createElementNS(namespace,'svg'),path=document.createElementNS(namespace,'path');
@@ -1063,8 +1221,13 @@ function markdownPreview(text,head,close,view){
  toggle.onclick=()=>{
   const editing=!source.isConnected;
   const value=read();
-  if(!editing&&rendered!==value){rendered=value;doc=draw(value);}
+  if(editing&&REF.test(reference??'')){
+   documentReading?.abort();documentReading=null;
+   stopPreviewMedia(doc);mediaObserver=null;doc=null;
+  }
+  if(!editing&&(!doc||rendered!==value)){rendered=value;doc=draw(value);}
   view.replaceChildren(editing?source:doc);
+  if(!editing)show(doc);
   view.scrollTop=0;
   label(editing);
   if(editing)source.focus({preventScroll:true});
@@ -1073,38 +1236,65 @@ function markdownPreview(text,head,close,view){
  return read;
 }
 function pngBytes(data){const raw=atob(data),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
-async function openPreview(x){
+async function openPreview(x,options={}){
+ const {trail=[],saved,heading,focus=document.activeElement}=options;
  closePreview();if(!root)return;
- previewRequest=x;
- previewFocus=document.activeElement;
+ previewRequest={x,options};
+ previewFocus=focus;
  const g=gen,box=make('div','conversation-preview');panel=box;box.setAttribute('role','dialog');box.setAttribute('aria-label','Preview of '+x.label);
  const head=make('div','conversation-preview-head'),close=make('button','conversation-preview-close','Close');close.type='button';close.onclick=()=>closePreview(true);
- head.append(make('strong','',x.label),close);
+ const title=make('strong','',x.label);
+ if(trail.length){
+  const back=make('button','conversation-preview-back','Back');back.type='button';
+  back.onclick=()=>{
+   const previous=trail.at(-1);
+   openPreview(previous.ref,{trail:trail.slice(0,-1),saved:previous,focus});
+  };
+  head.append(back);
+ }
+ head.append(title,close);
  const state=make('p','conversation-preview-status','Loading preview…');state.setAttribute('role','status');
  const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);
  close.focus?.({preventScroll:true});
  const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},WAIT);
  let v=null,status=0;
  try{
-  const r=await fetch('/view/conversation/preview?name='+encodeURIComponent(name)+'&ref='+x.ref,
-   {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
-  status=r.status;const raw=await r.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');v=JSON.parse(raw);
- }catch(_){v=late?{ok:false,error:'history_slow'}:null;}
+  if(saved)v=saved.data;
+  else if(x.note)v=await documentRequest(x.note.reference,{target:x.note.target},c.signal);
+  else{
+   const r=await fetch('/view/conversation/preview?name='+encodeURIComponent(name)+'&ref='+x.ref,
+    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+   status=r.status;const raw=await r.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');v=JSON.parse(raw);
+  }
+ }catch(error){v={ok:false,error:late?'history_slow':error.message};}
  finally{clearTimeout(t);if(controllers.preview===c)controllers.preview=null;}
  if(g!==gen||panel!==box)return;
  previewRequest=null;
  if(status===410)v={ok:false,error:'preview_expired'};
+ const label=x.note&&v?.label?v.label:x.label;
+ title.textContent=label;box.setAttribute('aria-label','Preview of '+label);
  if(v?.ok===true&&v.kind==='text'&&typeof v.text==='string'&&!x.markdown){
   state.textContent=v.truncated===true?'Showing the start of the file.':'';
   const text=v.text;
   let read=()=>text;
-  if(/\.(?:md|markdown)$/i.test(x.label)&&markdown())read=markdownPreview(text,head,close,view);
-  else view.append(make('pre','conversation-preview-text',text));
-  saveButton(head,close,x.label,()=>new Blob([read()],{type:'text/plain;charset=utf-8'}));
+  if(/\.(?:md|markdown)$/i.test(label)&&markdown()){
+   const follow=(link,source,layout)=>{
+    const previous={ref:x,data:{...v,text:source},...layout,scrollTop:view.scrollTop};
+    const next={trail:[...trail,previous].slice(-32),heading:link.heading,focus};
+    if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target}},next);
+    else openPreview(x,{...next,saved:{data:previous.data,...layout}});
+   };
+   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading});
+  }else view.append(make('pre','conversation-preview-text',text));
+  saveButton(head,close,label,()=>new Blob([read()],{type:'text/plain;charset=utf-8'}));
  }else if(v?.ok===true&&pngSource(v)){
-  const img=make('img','conversation-preview-image');img.alt=x.label;img.width=v.width;img.height=v.height;
+  const img=make('img','conversation-preview-image');img.alt=label;img.width=v.width;img.height=v.height;
   paintImage(img,v);state.textContent='';view.append(img);
-  const data=v.data,blob=()=>new Blob([pngBytes(data)],{type:'image/png'});blob.image=true;saveButton(head,close,x.label,blob);
+  const data=v.data,blob=()=>new Blob([pngBytes(data)],{type:'image/png'});blob.image=true;saveButton(head,close,label,blob);
+ }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
+  const native=nativeDocumentMedia(v,label);
+  if(native){state.textContent='';view.append(native);}
+  else state.textContent='Preview unavailable right now.';
  }else{
   if(x.markdown)for(const item of thumbnails.values())if(item.x.markdown&&item.x.ref===x.ref){
    item.controller?.abort();thumbnailFailed(item);
@@ -1484,7 +1674,7 @@ document.addEventListener('visibilitychange',()=>{
   for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
   referenceJump=null;clearReferenceFlash();olderLoad=null;if(olderButton)olderButton.hidden=!older;
  }else if(root){
-  if(previewRetry&&previewRequest&&panel){const x=previewRequest,focus=previewFocus;openPreview(x);previewFocus=focus;}
+  if(previewRetry&&previewRequest&&panel){const {x,options}=previewRequest;openPreview(x,{...options,focus:previewFocus});}
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);

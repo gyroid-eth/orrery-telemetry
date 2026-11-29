@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def bundled():
     header, source = (ROOT / 'dashboard/mobile/conversation_markdown.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ d12a266 ')
+    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ 0ed525a ')
     return source
 
 
 def test_bundled_parser_has_the_reviewed_upstream_digest():
-    assert hashlib.sha256(bundled()).hexdigest() == '9382246debb5ad63fdadf69e67c188537e1938e315264bfd40a28195632f7bc1'
+    assert hashlib.sha256(bundled()).hexdigest() == '24edf84728ce4e4da1a137153db4652055b765463cb6f3ba4da313a4ec45c8b1'
 
 
 def test_bundled_parser_matches_upstream_byte_for_byte():

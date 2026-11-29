@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
+from contextlib import contextmanager
 import http.client
 import io
 import json
@@ -52,6 +53,7 @@ TOKEN_SECONDS = 600
 # takes several seconds when the computer is busy (2-8 s at load 12-14).
 UPSTREAM_TIMEOUT = 15
 MAX_REFS = 1024
+MAX_DOCUMENT_REFS = 256
 MAX_PREVIEW_TEXT = 32 * 1024
 MAX_PREVIEW_PNG = 4 * 1024 * 1024
 MAX_PREVIEW_SIDE = 8192
@@ -67,6 +69,11 @@ MAX_COMMAND_LINES = 400
 # JSON can encode one control byte as six bytes. Allow for the response envelope.
 MAX_DETAIL_UPSTREAM = (MAX_COMMAND_BYTES + MAX_COMMAND_OUTPUT) * 6 + 1024
 DETAIL_ERRORS = frozenset({'detail_unavailable', 'detail_too_large', 'detail_changed'})
+DOCUMENT_FILE_TYPES = {
+    'pdf': {'application/pdf'},
+    'video': {'video/mp4', 'video/quicktime', 'video/webm'},
+}
+DOCUMENT_RANGE = re.compile(r'bytes=(?:[0-9]{1,19}-[0-9]{0,19}|-[0-9]{1,19})\Z')
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 SHOW_FILES = re.compile(r'mcp__orrery[-_]mail__show_files\Z')
 THUMBNAIL_SIDE = 320
@@ -76,7 +83,7 @@ ERRORS = frozenset({
     'history_changed', 'history_unavailable', 'dashboard_unavailable', 'claude_next_phase',
     'record_too_large', 'invalid_cursor', 'invalid_agent', 'history_slow',
     'preview_unavailable', 'preview_too_large', 'preview_type_denied', 'preview_path_denied',
-    'preview_changed', 'preview_permission_denied',
+    'preview_changed', 'preview_permission_denied', 'preview_not_found',
 }) | DIFF_ERRORS | DETAIL_ERRORS
 
 
@@ -518,6 +525,10 @@ class HistoryClient:
         self._token_keys = {}
         self._refs = OrderedDict()
         self._ref_keys = {}
+        # An open note can sit idle past a history page's lifetime. The
+        # bounded document LRU lets cockpit revalidate that grant on use.
+        self._document_refs = OrderedDict()
+        self._document_keys = {}
         self._lock = threading.Lock()
 
     def page(self, name, token=None, *, details=False):
@@ -568,19 +579,111 @@ class HistoryClient:
             # Older bridge versions only accept the reference here.
             status, raw = self._get(route + urlencode({'ref': cockpit_ref}),
                                     limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
-        if status != 200 or not isinstance(raw, dict) or raw.get('ok') is not True:
-            error = raw.get('error') if isinstance(raw, dict) else None
-            if error == 'reference_expired':
-                raise LookupError('preview_expired')
-            if error == 'record_too_large':
-                # The cockpit record holding the reference, not the file.
-                raise HistoryUnavailable('preview_too_large')
-            known = isinstance(error, str) and error in ERRORS and error != 'history_unavailable'
-            raise HistoryUnavailable(error if known else 'preview_unavailable')
-        preview = project_preview(raw)
+        self._require_preview(status, raw)
+        preview = self._project_file(name, raw, documents=not thumbnail and not legacy)
         if thumbnail and preview['kind'] != 'image':
             raise HistoryUnavailable('preview_type_denied')
         return thumbnail_preview(preview) if thumbnail and legacy else preview
+
+    @staticmethod
+    def _require_preview(status, raw):
+        if status == 200 and isinstance(raw, dict) and raw.get('ok') is True:
+            return
+        error = raw.get('error') if isinstance(raw, dict) else None
+        if error == 'reference_expired':
+            raise LookupError('preview_expired')
+        if error == 'record_too_large':
+            raise HistoryUnavailable('preview_too_large')
+        known = isinstance(error, str) and error in ERRORS and error != 'history_unavailable'
+        raise HistoryUnavailable(error if known else 'preview_unavailable')
+
+    def _project_file(self, name, raw, *, documents=True):
+        preview = project_preview(raw)
+        token = raw.get('document')
+        if (documents and preview['kind'] == 'text' and isinstance(token, str)
+                and COCKPIT_REF.fullmatch(token)):
+            preview['document'] = self._issue_ref(name, token, kind='document')
+        return preview
+
+    @staticmethod
+    def _document_media_path(token, target, wiki):
+        query = {'document': token, 'mobile': '1', 'target': target, 'wiki': '1' if wiki else '0'}
+        return '/telemetry/conversation/markdown-media?' + urlencode(query)
+
+    def document(self, name, reference, request):
+        token = self._resolve_ref(name, reference, 'document')
+        if media := request.get('media'):
+            path = self._document_media_path(token, request['target'], request['wiki'])
+            if media != 'image':
+                return self._grant_document_media(name, path, media, '')
+            status, raw = self._get(path, limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+            self._require_preview(status, raw)
+            data = project_preview(raw)
+            if data['kind'] != 'image':
+                raise HistoryUnavailable('preview_type_denied')
+            return data
+        status, raw = self._get('/telemetry/conversation/markdown-note?mobile=1',
+                                body={'document': token, **request}, limit=MAX_PREVIEW_UPSTREAM,
+                                too_large='preview_too_large')
+        self._require_preview(status, raw)
+        if 'links' in request:
+            available = raw.get('available')
+            if (not isinstance(available, list) or len(available) != len(request['links'])
+                    or any(type(found) is not bool for found in available)):
+                raise HistoryUnavailable('preview_unavailable')
+            return {'ok': True, 'available': available}
+        if raw.get('kind') in ('pdf', 'video'):
+            path = self._document_media_path(token, request['target'], True)
+            return self._grant_document_media(name, path, raw['kind'], _label(raw.get('label')))
+        return self._project_file(name, raw)
+
+    def _grant_document_media(self, name, path, kind, label):
+        with self._document_binary(path, kind, 'HEAD', None) as (_, mime, _):
+            ref = self._issue_ref(name, (path, kind), kind='document-media')
+        return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
+
+    def document_stream(self, name, ref, method, range_header):
+        path, kind = self._resolve_ref(name, ref, 'document-media')
+        return self._document_binary(path, kind, method, range_header)
+
+    @contextmanager
+    def _document_binary(self, path, kind, method, range_header):
+        con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)
+        try:
+            headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
+            if range_header:
+                headers['Range'] = range_header
+            con.request(method, path, headers=headers)
+            response = con.getresponse()
+            mime = response.getheader('Content-Type', '').split(';')[0].strip().lower()
+            if response.status == 400:
+                error = response.getheader('X-Orrery-Preview-Error')
+                self._require_preview(400, {'error': error})
+            length = response.getheader('Content-Length', '')
+            content_range = response.getheader('Content-Range', '')
+            if (response.status not in (200, 206, 416) or not re.fullmatch(r'[0-9]{1,19}', length)
+                    or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):
+                raise HistoryUnavailable('preview_unavailable')
+            size = int(length)
+            if response.status == 416:
+                if size != 0 or not re.fullmatch(r'bytes \*/[0-9]{1,19}', content_range):
+                    raise HistoryUnavailable('preview_unavailable')
+                mime = 'application/octet-stream'
+            else:
+                if mime not in DOCUMENT_FILE_TYPES[kind]:
+                    raise HistoryUnavailable('preview_type_denied')
+                if response.status == 206:
+                    match = re.fullmatch(r'bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})', content_range)
+                    if not match:
+                        raise HistoryUnavailable('preview_unavailable')
+                    start, end, total = map(int, match.groups())
+                    if end < start or end >= total or size != end - start + 1:
+                        raise HistoryUnavailable('preview_unavailable')
+            yield response, mime, size
+        except (OSError, http.client.HTTPException):
+            raise HistoryUnavailable('preview_unavailable') from None
+        finally:
+            con.close()
 
     def diff(self, name, ref):
         return self._step_detail(name, ref, 'diff', MAX_DIFF_BYTES, project_diff)
@@ -606,16 +709,22 @@ class HistoryClient:
     def _resolve_ref(self, name, ref, kind):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise HistoryUnavailable('invalid_agent')
+        documents = kind in {'document', 'document-media'}
+        table = self._document_refs if documents else self._refs
         with self._lock:
             self._expire()
-            entry = self._refs.get(ref) if isinstance(ref, str) and TOKEN.fullmatch(ref) else None
-        if entry is None or entry[0] != name or entry[1][0] != kind:
-            raise LookupError(kind + '_expired')
+            entry = table.get(ref) if isinstance(ref, str) and TOKEN.fullmatch(ref) else None
+            if entry is None or entry[0] != name or entry[1][0] != kind:
+                raise LookupError(kind + '_expired')
+            if documents:
+                table.move_to_end(ref)
         return entry[1][1]
 
     def _issue_ref(self, name, cockpit_ref, *, kind='preview'):
         """One phone ID per (agent, kind, cockpit reference), renewed while its
         page is polled, like page tokens."""
+        if kind in {'document', 'document-media'}:
+            return self._issue(self._document_refs, self._document_keys, MAX_DOCUMENT_REFS, name, (kind, cockpit_ref))
         return self._issue(self._refs, self._ref_keys, MAX_REFS, name, (kind, cockpit_ref))
 
     def _issue_token(self, name, cursor):
@@ -650,7 +759,7 @@ class HistoryClient:
                 del table[key]
                 keys.pop((owner, kept), None)
 
-    def _get(self, path, *, limit=MAX_UPSTREAM_BYTES, too_large='history_unavailable'):
+    def _get(self, path, *, limit=MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)
         timer = None
         deadline = time.monotonic() + UPSTREAM_TIMEOUT
@@ -670,8 +779,12 @@ class HistoryClient:
             timer.start()
             # Originless loopback request to the fixed cockpit route. No phone
             # header, owner login or cookie is forwarded.
-            con.request('GET', path, headers={'Host': f'127.0.0.1:{self.port}',
-                                              'Accept': 'application/json', 'Connection': 'close'})
+            headers = {'Host': f'127.0.0.1:{self.port}', 'Accept': 'application/json', 'Connection': 'close'}
+            if body is None:
+                con.request('GET', path, headers=headers)
+            else:
+                headers['Content-Type'] = 'application/json'
+                con.request('POST', path, body=encode(body), headers=headers)
             response = con.getresponse()
             if (response.status not in {200, 400, 409, 502}
                     or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
