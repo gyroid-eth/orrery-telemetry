@@ -55,6 +55,9 @@ UPSTREAM_TIMEOUT = 15
 MAX_REFS = 1024
 MAX_DOCUMENT_REFS = 256
 MAX_PREVIEW_TEXT = 32 * 1024
+# Cockpit limits Markdown to 128 * 1024 Unicode code points. Allow those bytes
+# here so that relative links can reach headings after the text preview cap.
+MAX_DOCUMENT_TEXT = 4 * 128 * 1024
 MAX_PREVIEW_PNG = 4 * 1024 * 1024
 MAX_PREVIEW_SIDE = 8192
 MAX_PREVIEW_PIXELS = 8_000_000
@@ -458,14 +461,14 @@ def png_size(data):
     return width, height
 
 
-def project_preview(raw):
+def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
     """A bounded text start or a checked PNG. No path, MIME passthrough or HTML."""
     if not isinstance(raw, dict) or raw.get('ok') is not True:
         raise HistoryUnavailable('preview_unavailable')
     label = _label(raw.get('label'))
     notice = _label(raw.get('notice'))
     if raw.get('kind') == 'text' and raw.get('mime', 'text/plain') == 'text/plain' and isinstance(raw.get('text'), str):
-        body, cut = _text(raw['text'], MAX_PREVIEW_TEXT)
+        body, cut = _text(raw['text'], text_limit)
         return {'ok': True, 'kind': 'text', 'label': label, 'text': body, 'truncated': cut, 'notice': notice}
     if raw.get('kind') != 'image' or raw.get('mime') != 'image/png':
         raise HistoryUnavailable('preview_type_denied')
@@ -598,10 +601,11 @@ class HistoryClient:
         raise HistoryUnavailable(error if known else 'preview_unavailable')
 
     def _project_file(self, name, raw, *, documents=True):
-        preview = project_preview(raw)
         token = raw.get('document')
-        if (documents and preview['kind'] == 'text' and isinstance(token, str)
-                and COCKPIT_REF.fullmatch(token)):
+        scoped = (documents and raw.get('kind') == 'text' and isinstance(token, str)
+                  and COCKPIT_REF.fullmatch(token))
+        preview = project_preview(raw, text_limit=MAX_DOCUMENT_TEXT if scoped else MAX_PREVIEW_TEXT)
+        if scoped:
             preview['document'] = self._issue_ref(name, token, kind='document')
         return preview
 

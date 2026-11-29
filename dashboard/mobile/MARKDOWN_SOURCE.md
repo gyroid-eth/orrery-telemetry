@@ -1,7 +1,7 @@
 # Bundled Markdown renderer
 
 `conversation_markdown.js` is from `gyroid-eth/orrery`,
-`bridge/conversation_markdown.js` at commit `0ed525a`, under the
+`bridge/conversation_markdown.js` at commit `fe38205`, under the
 PolyForm Perimeter License 1.0.1 (Copyright © 2026 gyroid).
 The first line records provenance; every byte after that line is unchanged.
 Mobile styling and integration belong in `mobile.css` and `conversation.js`.
@@ -24,5 +24,5 @@ HTTP(S) image targets become links. An absolute raster path on its own line in
 an assistant reply opens the preview when tapped if the event has an ID for it.
 
 `conversation_document.js` mirrors `bridge/conversation_document.js` from the same repository.
-Its source blob is `086c9a46e36e5a8e8401ae65a3e1a003cb754e23`. Copy the upstream body without editing it.
+Its source blob is `2d28a7a35a2fc410524f19b04641657dc298a14c`. Copy the upstream body without editing it.
 The helper shares link activation, headings, media elements and reading position.
