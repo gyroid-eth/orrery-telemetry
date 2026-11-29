@@ -235,7 +235,8 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                 step['diff_ref'] = issue_diff(ref)
         detail_kind = raw['step'].get('detail_kind')
         native_detail = (detail_kind in ('command', 'tool')
-                         and (raw['kind'], step['phase']) in {('tool', 'call'), ('tool', 'complete'), ('tool_result', 'result')})
+                         and (raw['kind'], step['phase']) in {('tool', 'call'), ('tool', 'complete'),
+                                                              ('tool_result', 'result'), ('mail', 'complete')})
         if role == 'assistant' and (native_detail or
             (provider, raw['kind'], step['phase']) == ('claude', 'tool_result', 'result')
             or ((provider, raw['kind'], step['phase']) == ('codex', 'tool', 'complete')
