@@ -38,6 +38,49 @@ def test_mobile_lists_update_an_antigravity_context_meter(phone):
     wait(picker + "===null && " + meter + "===null")
 
 
+def test_reader_heading_shows_model_harness_and_effort_without_a_new_box(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    values = "[...document.querySelectorAll('.reader-runtime>span')].map(s=>[s.className,s.textContent])"
+
+    def shows(pairs):
+        return values + ".map(([c,t])=>c+':'+t).join('|')===" + repr('|'.join(c + ':' + t for c, t in pairs))
+
+    agent.update(model='claude-opus-4-5-20251101', harness='claude', effort='xhigh')
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait(shows([['reader-model', 'claude-opus-4-5-20251101'],
+                ['reader-harness', 'Claude Code'], ['reader-effort', 'xhigh']]))
+    assert js("document.querySelector('.reader-runtime').getAttribute('aria-label')") == (
+        'Model claude-opus-4-5-20251101, Harness Claude Code, Effort xhigh')
+    # The facts live in the existing heading bar, read inside it and above the record.
+    assert js("document.querySelector('.reader-runtime').closest('.reader-bar')!==null")
+    assert js("document.querySelectorAll('.reader-runtime').length") == 1
+    assert js("""(() => {
+        const bar = document.querySelector('.reader-bar').getBoundingClientRect();
+        const runtime = document.querySelector('.reader-runtime').getBoundingClientRect();
+        const first = document.querySelector('.conversation-byline')?.getBoundingClientRect();
+        return runtime.height > 0 && runtime.top >= bar.top && runtime.bottom <= bar.bottom
+            && runtime.right <= innerWidth && (!first || first.top >= bar.bottom);
+    })()""")
+
+    # A harness without a recorded effort shows no effort, never a filler word.
+    agent.update(harness='hermes', effort=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait(shows([['reader-model', 'claude-opus-4-5-20251101'], ['reader-harness', 'Hermes']]))
+
+    # An unknown harness keeps the other facts and invents no label for itself.
+    agent.update(harness='shell', effort='low')
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait(shows([['reader-model', 'claude-opus-4-5-20251101'], ['reader-effort', 'low']]))
+
+    # With no fact at all the line is absent and the name keeps the heading.
+    agent.update(model='', harness=None, effort=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-runtime').hidden===true")
+    assert js("document.querySelector('.reader-runtime').textContent") == ''
+    assert js("document.querySelector('.reader-bar h2').textContent") == 'SampleAgent'
+
+
 def test_local_inkling_uses_thinking_machines_logo_in_reader(phone):
     _, js, wait, state = phone
     state['snapshot']['agents'][0].update(provider='local', locality='local', model='inkling-2-mini')

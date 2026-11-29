@@ -22,6 +22,13 @@ WINDOWS = {'all': None, 'day': 86400, '15m': 900,
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 MODEL = re.compile(r'[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)?\Z')
 EVENT_KEY = re.compile(r'[a-f0-9]{32}\Z')
+# The desktop card's harness labels are keyed by harness kind, so the phone
+# carries that kind and not a program name. Nothing else may cross.
+HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
+                   'codex': 'codex', 'codex-cli': 'codex',
+                   'antigravity': 'antigravity', 'dsh': 'dsh', 'hermes': 'hermes'}
+# Same bound the card applies to a recorded per-turn effort.
+EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
 ACTS = {'work', 'wait', 'ask', 'question'}
 PHASE_ELAPSED = re.compile(
@@ -93,6 +100,15 @@ def project_agent(row):
             'ctx_used': number(row.get('ctx_used'), maximum=100) if running is True else None,
             # HTTP observation time does not prove a context sampling time.
             'context_sampled_at': None, 'last_active': number(row.get('last_active'))}
+    # Harness and effort are the model facts the desktop card already shows.
+    # A harness outside the known kinds, or an effort the card would reject,
+    # is dropped rather than replaced: a harness without effort shows none.
+    harness = HARNESS_ALIASES.get(str(row.get('harness_kind') or row.get('program') or '').lower(), '')
+    if harness:
+        result['harness'] = harness
+    effort = row.get('effort')
+    if isinstance(effort, str) and EFFORT.fullmatch(effort):
+        result['effort'] = effort
     annotation = row.get('annot')
     role = annotation.get('role') if isinstance(annotation, dict) else None
     # Only the operator's short display role crosses this boundary, never

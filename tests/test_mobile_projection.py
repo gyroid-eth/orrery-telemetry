@@ -447,3 +447,20 @@ def test_mobile_model_projection_keeps_raw_identifier_after_full_display(raw):
     agent=inputs()['agents']['agents'][0]
     agent.update(model=server._display_model(raw),model_raw=raw)
     assert project_agents({'agents':[agent]})[0]['model']==raw
+
+
+def test_harness_and_effort_cross_the_projection_only_as_known_values():
+    from dashboard.mobile_projection import project_agent
+    row=dict(name='Alpha',harness_kind='claude',effort='xhigh')
+    projected=project_agent(row)
+    assert (projected['harness'],projected['effort'])==('claude','xhigh')
+    # The program name is the fallback when no harness kind was recorded.
+    assert project_agent(dict(row,harness_kind=None,program='hermes'))['harness']=='hermes'
+    assert project_agent(dict(row,harness_kind='claude-code'))['harness']=='claude'
+    # A harness with no recorded effort carries no effort at all, not a filler.
+    assert 'effort' not in project_agent(dict(row,effort=None))
+    assert 'harness' not in project_agent(dict(row,harness_kind=None,program=''))
+    for invalid in ('shell','x'*32,'dsh/../sh',' claude','claude ','Claude Code',12,{'k':'claude'},True):
+        assert 'harness' not in project_agent(dict(row,harness_kind=invalid))
+    for invalid in ('XHigh','','xhigh ','-low','x'*33,3,False,{'k':'xhigh'}):
+        assert 'effort' not in project_agent(dict(row,effort=invalid))

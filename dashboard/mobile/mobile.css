@@ -871,7 +871,7 @@ summary.markdown-callout-title::marker{color:var(--callout-color)}
 }
 .mobile .reader-fullscreen:before{display:none}
 .reader-fullscreen{
-  --reader-bar-bottom:calc(48px + env(safe-area-inset-top));
+  --reader-bar-bottom:calc(64px + env(safe-area-inset-top));
   --reader-content-top:var(--reader-bar-bottom);
   --reader-conversation-top:calc(var(--reader-bar-bottom) + 12px);
 }
@@ -885,7 +885,8 @@ html[data-demo="on"] .reader-bar::after{
 }
 .reader-bar{
   --reader-action-width:40px;
-  position:absolute;z-index:5;inset:0 0 auto;display:flex;align-items:center;gap:1px;
+  position:absolute;z-index:5;inset:0 0 auto;display:flex;align-items:center;flex-wrap:wrap;align-content:center;
+  gap:1px;row-gap:3px;
   height:var(--reader-bar-bottom);
   padding:env(safe-area-inset-top) max(7px,env(safe-area-inset-right)) 0 max(7px,env(safe-area-inset-left));
   border-bottom:1px solid var(--hair);background:color-mix(in srgb,var(--panel) 96%,transparent);backdrop-filter:blur(10px);
@@ -898,6 +899,14 @@ html[data-demo="on"] .reader-bar::after{
 .reader-person img,.reader-initials{flex:none;width:25px;height:25px;border:1px solid var(--hair);border-radius:50%;filter:grayscale(1);object-fit:cover}
 .reader-person img{position:absolute;left:0}.reader-initials{display:grid;place-items:center;font:12px var(--serif);color:var(--ink-dim)}
 .reader-name{display:flex;flex-direction:column;justify-content:center;min-width:0}
+/* Model, harness and effort share the bar's second line: values sit side by
+   side with spacing instead of separator glyphs, as elsewhere in ORRERY. */
+.reader-runtime{display:flex;align-items:baseline;gap:8px;flex:0 0 auto;width:calc(100% - 29px);margin-left:29px;
+  height:12px;font:10px/1.2 var(--mono);color:var(--ink-dim);white-space:nowrap;overflow:hidden}
+.reader-runtime[hidden]{display:none}
+.reader-runtime>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.reader-runtime>.reader-model{flex:0 1 auto;color:var(--ink)}
+.reader-runtime>.reader-harness,.reader-runtime>.reader-effort{flex:none}
 .reader-permissions{display:flex;align-items:center;gap:4px;height:14px;margin-top:1px}.reader-permissions[hidden]{display:none}
 .reader-permission{position:relative;display:grid;place-items:center;width:16px;height:14px;color:var(--ink-dim)}
 .reader-permission .mobile-icon{width:13px;height:13px;stroke-width:1.8}

@@ -129,6 +129,24 @@ function paintPermissions(box){
  box.replaceChildren(...elements);
  box.hidden=!marks.length;
 }
+// The same harness names the desktop card uses, so the phone adds no vocabulary.
+const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
+function paintRuntime(box){
+ const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
+ const values=[
+  ['reader-model','Model',typeof a.model==='string'?a.model:''],
+  ['reader-harness','Harness',HARNESS_LABELS[a.harness]||''],
+  ['reader-effort','Effort',typeof a.effort==='string'?a.effort:''],
+ ].filter(entry=>entry[2]);
+ const signature=JSON.stringify(values);if(box.dataset.signature===signature)return;box.dataset.signature=signature;
+ // A harness without a recorded effort shows no effort, never a filler word.
+ box.replaceChildren(...values.map(([cls,label,value])=>{
+  const span=node('span',cls,value);span.title=label+': '+value;span.setAttribute('aria-hidden','true');return span;
+ }));
+ box.hidden=!values.length;
+ if(values.length)box.setAttribute('aria-label',values.map(([,label,value])=>label+' '+value).join(', '));
+ else box.removeAttribute('aria-label');
+}
 function contextRemaining(agent){
  const used=agent.ctx_used;
  return agent.running&&OrreryMobileIdentity.roster()&&Number.isFinite(used)&&used>=0&&used<=100
@@ -149,7 +167,7 @@ function contextMeter(agent){
  meter.append(fill);
  return meter;
 }
-window.OrreryMobileProfile={forName:readerProfile,paintPermissions,contextMeter,refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
+window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
@@ -392,6 +410,7 @@ function render(data){
  window.OrreryMobileConversation?.refreshProfiles?.();
  window.OrreryMobileConversation?.refreshActivity?.();
  for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
+ for(const box of document.querySelectorAll('.reader-runtime[data-agent]'))paintRuntime(box);
  $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
 function syncFilters(){
@@ -1461,6 +1480,7 @@ function readerBar(){
  // Permission marks sit under the name so they never take its width.
  const label=make('div','reader-name'),permissions=make('div','reader-permissions');permissions.dataset.agent=name;permissions.hidden=true;label.append(title,permissions);
  who.append(initials,portrait,label,make('span','reader-state'));bar.append(who);
+ const runtime=make('div','reader-runtime');runtime.dataset.agent=name;runtime.hidden=true;runtime.setAttribute('role','group');
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
  if(enabled&&capability?.session_controls===true&&profile){
@@ -1480,6 +1500,9 @@ function readerBar(){
  }
  const bell=window.OrreryMobilePush?.button(name);if(bell){bell.disabled=busy();bar.insertBefore(bell,bar.lastElementChild);}
  if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)bar.insertBefore(add,bar.lastElementChild);}
+ // Model, harness and effort take their own line under the name, using the
+ // bar's full width so a long model identifier is never cut for the icon row.
+ bar.append(runtime);window.OrreryMobileProfile?.paintRuntime?.(runtime);
  sheet.append(bar);queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
 function fitInput(field,animate=false){
