@@ -4,7 +4,7 @@ A live-roster client polls /api/agents every 3 s and shows only the live rows
 (running, or category "agent", never warm-up) -- about 3 % of a 30-day answer
 of half a megabyte. `scope=live` returns those rows unchanged plus `retired`,
 the names the full answer marks retired, which such a client uses to unpin.
-Without `scope` the answer is the full one, with additive project metadata, for the
+Without `scope` the answer is the full one, with additive scope metadata, for the
 DECK, the installer, the self-test and every other client.
 
 Both scopes share the one roster computation of a history window
@@ -69,12 +69,10 @@ def http():
 
 
 def test_without_scope_preserves_full_rows_and_declares_project_metadata(roster, http):
-    body = http("/api/agents")
-    payload = json.loads(body)
-    old = json.dumps({"ts": payload["ts"], "history_days": server.HISTORY_DAYS_DEFAULT,
-                      "project_key": server._project_key() or None, "agents": ROWS}, ensure_ascii=False).encode()
-    assert body == old
-    assert "scope" not in payload and "retired" not in payload
+    payload = json.loads(http("/api/agents"))
+    assert payload == {"ts": payload["ts"], "history_days": server.HISTORY_DAYS_DEFAULT,
+                       "project_key": server._project_key() or None, "agents": ROWS,
+                       "scope_mode": "project"}
 
 
 @pytest.mark.parametrize("scope", ["", "all", "LIVE", "live2"])
@@ -85,6 +83,7 @@ def test_other_scopes_are_the_full_answer(roster, http, scope):
 def test_live_scope_keeps_the_live_rows_whole_and_lists_the_retired(roster, http):
     payload = json.loads(http("/api/agents?scope=live"))
     assert payload["scope"] == "live"
+    assert payload["scope_mode"] == "project"
     assert [row["name"] for row in payload["agents"]] == LIVE
     assert payload["agents"] == [row for row in ROWS if row["name"] in LIVE]  # every field kept
     assert payload["retired"] == RETIRED
