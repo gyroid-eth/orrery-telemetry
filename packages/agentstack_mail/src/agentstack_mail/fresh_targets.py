@@ -30,6 +30,12 @@ SELECTORS = {'session','mail_instance_id','mail_agent_id'}
 DISPLAY_FORMAT = '#{session_id}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_current_command}'
 
 
+def launch_revision(client, current, intent, receipt, ended, route):
+    return digest(dict(context=client.context_digest, binding=client.context['binding_digest'],
+                       identity=identity(client), current=current, intent=intent, receipt=receipt,
+                       ended=ended.record if ended is not None else None, route=route))
+
+
 @dataclass
 class Selected:
     client: FreshBoundClient
@@ -134,9 +140,7 @@ class Targets:
                     pinned(client,route)
                     if route.get('kind')!='orrery-fresh-tmux-route-v1' or route.get('launch_id')!=current['launch_id']:
                         raise B1Error('FRESH_TMUX_TARGET_CHANGED')
-                signature=digest(dict(context=client.context_digest,binding=client.context['binding_digest'],
-                    identity=identity(client),current=current,intent=intent,receipt=receipt,
-                    ended=ended.record if ended is not None else None,route=route))
+                signature=launch_revision(client,current,intent,receipt,ended,route)
                 return Selected(client,row.name,run,intent,receipt,ended,route,signature)
           except B1Error:raise
           except (OSError,ValueError,TypeError,KeyError):
@@ -304,8 +308,10 @@ class Targets:
             self._membership.pop(expected,None)
             raise
 
-    async def exit(self, query):
+    async def exit(self, query, *, expected_start=None):
         selected=await self.select(query)
+        if expected_start is not None and (selected.ended is not None or expected_start != selected.signature):
+            raise B1Error('FRESH_TMUX_TARGET_CHANGED')
         if selected.ended is not None:return await self.cleanup(query,mode='tmux')
         transport,row=self.pane(selected)
         await self.again(selected)

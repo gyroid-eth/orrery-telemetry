@@ -377,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path=='/view/terminal':
             if self.command=='HEAD':self._send(200,b'');return
-            if not self.server.mobile_config.input_enabled:
+            if not self.server.mobile_can_send():
                 self._send(200,{'contract':mobile_input.CONTRACT,'enabled':False});return
             try:self._send(200,self.server.mobile_input.call('capability'))
             except Exception:self._send(503,{'error':'input_unavailable','enabled':False})
@@ -531,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in {'/view/push/key','/view/push/status','/view/push/save','/view/push/remove'}:
             self._push_post();return
         operation=self.path.removeprefix('/view/terminal/')
-        if (not self.server.mobile_config.input_enabled or not self.path.startswith('/view/terminal/')
+        if (not self.server.mobile_can_send() or not self.path.startswith('/view/terminal/')
                 or operation not in mobile_input.OPERATIONS):
             self._no_method();return
         self.close_connection=True
@@ -563,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:timer.cancel()
 
     def _spawn_capability(self):
-        if self.server.mobile_config.input_enabled:
+        if self.server.mobile_can_send():
             try:capability=self.server.mobile_input.call('capability')
             except (OSError,ValueError):raise mobile_spawn.SpawnError('launch_unavailable',503) from None
             if capability.get('enabled') is True and capability.get('contract')==mobile_input.CONTRACT:
@@ -589,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503,{'error':'launch_unavailable'})
 
     def _spawn_post(self):
-        if not self.server.mobile_config.input_enabled:
+        if not self.server.mobile_can_send():
             self._no_method();return
         self.close_connection=True
         if not self._admitted(write=True):
@@ -633,11 +633,12 @@ class ReaderServer(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None):
+def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None, can_send=None):
     # Tests can request an ephemeral loopback port; CLI has no bind-host option.
     server=ReaderServer(('127.0.0.1',config.listen_port if test_port is None else test_port),Handler)
     server.daemon_threads=True
     server.mobile_config=config
+    server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
     server.mobile_store=store if store is not None else SnapshotStore(upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
@@ -724,11 +725,20 @@ def run_from_settings(path,parser):
         config=mobile_settings.relay_config(settings)
     except ValueError as exc:
         parser.error('settings file: '+str(exc))
-    return serve(config)
+    def can_send():
+        if not config.input_enabled:
+            return False
+        try:
+            current = mobile_settings.load(path)
+        except (OSError, ValueError):
+            return False
+        return (current['access'] and current['send'] and current['policy_reviewed_at'] is not None
+                and current['owner_login'] == config.owner_login and current['public_origin'] == config.public_origin)
+    return serve(config, can_send=can_send)
 
 
-def serve(config):
-    server=make_server(config)
+def serve(config, *, can_send=None):
+    server=make_server(config, can_send=can_send)
     print(f'Mobile reader listening on 127.0.0.1:{config.listen_port}; {history_note(config)} Serve and device policy are operator-managed.',flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

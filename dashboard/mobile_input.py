@@ -38,7 +38,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'session':{'epoch','action'}}
-SESSION_ACTIONS={'capability':set(),'view':{'name'},'exit':{'ticket'},
+SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'}}
 
 def request_fields(operation,payload,*,fresh=None):
@@ -56,7 +56,7 @@ def request_fields(operation,payload,*,fresh=None):
                 fields|={'mail_instance_id','mail_agent_id'}
                 if (not _matches(EPOCH,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
                         or payload['mail_agent_id']<=0):return False
-        elif action!='capability' and not _matches(EPOCH,payload.get('ticket')):return False
+        elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
@@ -144,11 +144,10 @@ def _public_target(value,*,proof=True,fresh=False):
 def _session_response(value, action):
     base = {'contract', 'epoch', 'ok'}
     if value.get('ok') is False:
-        if set(value) == base | {'error'} and isinstance(value['error'], str) and 0 < len(value['error']) <= 600:
+        if (base | {'error'} <= set(value) <= base | {'error', 'stopped'}
+                and isinstance(value['error'], str) and type(value.get('stopped', False)) is bool):
             return value
     elif value.get('ok') is True:
-        if action == 'capability' and set(value) == base | {'available'} and value['available'] is True:
-            return value
         if action == 'view' and set(value) == base | {'ticket', 'controls', 'can_exit', 'managed_launch'}:
             controls = value['controls']
             if (type(value['can_exit']) is bool and type(value['managed_launch']) is bool
@@ -161,21 +160,21 @@ def _session_response(value, action):
                             or set(item) != {'value', 'action', 'reason', 'observation', 'options', 'unavailable'}
                             or item['value'] not in (*modes, None, *(('on',) if key == 'browser_use' else ()))
                             or item['action'] not in ('restart', 'resume', None)
-                            or any(not isinstance(item[field], str) or len(item[field]) > 500
+                            or any(not isinstance(item[field], str)
                                    for field in ('reason', 'observation'))
                             or not isinstance(item['options'], list)
                             or any(mode not in modes for mode in item['options'])
                             or not isinstance(item['unavailable'], dict)
-                            or any(mode not in modes or not isinstance(reason, str) or len(reason) > 500
+                            or any(mode not in modes or not isinstance(reason, str)
                                    for mode, reason in item['unavailable'].items())):
                         break
                 else:
                     return value
-        if action == 'exit' and set(value) == base | {'result'} and value['result'] == 'exited':
+        if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
             return value
         if (action in {'computer_use', 'browser_mode'} and set(value) == base | {'result', 'warning'}
                 and value['result'] in ('restarted', 'resumed')
-                and isinstance(value['warning'], str) and len(value['warning']) <= 500):
+                and isinstance(value['warning'], str)):
             return value
     raise InputUnavailable('input_response_invalid')
 
@@ -203,9 +202,11 @@ class InputClient:
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
-            if (set(value)!={'contract','api','epoch','enabled','supported','ack'} or type(value['api']) is not int
+            required={'contract','api','epoch','enabled','supported','ack'}
+            if (not required<=set(value)<=required|{'session_controls'} or type(value['api']) is not int
                     or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
-                    or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'):
+                    or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
+                    or 'session_controls' in value and value['session_controls'] is not True):
                 raise InputUnavailable('input_capability_incompatible')
             self.fresh=value['api']==34
             return value
@@ -269,7 +270,7 @@ class InputClient:
     def _post(self,operation,data,*,attachment_label=None):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
-        timeout=190 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
+        timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
         connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
         timer=None; deadline=time.monotonic()+timeout
         try:
@@ -279,6 +280,7 @@ class InputClient:
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
+            if operation=='capability':headers['X-ORRERY-Mobile-Session-Controls']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
             connection.request('POST','/_mobile/terminal/'+operation,body=data,headers={
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',

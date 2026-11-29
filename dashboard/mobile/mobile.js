@@ -1396,7 +1396,7 @@ function readerBar(){
  who.append(initials,portrait,label,make('span','reader-state'));bar.append(who);
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
- if(enabled&&profile){
+ if(enabled&&capability?.session_controls===true&&profile){
   sessionControls?.enhance(permissions,profile.paintPermissions,{
    name, identity:selector, epoch:capability?.epoch,
    inputBusy:busy()||phase==='review'||phase==='unknown',

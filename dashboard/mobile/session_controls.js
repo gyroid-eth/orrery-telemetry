@@ -32,7 +32,6 @@
   function create(request) {
     const sheet = el('dialog', 'reader-session-sheet');
     sheet.setAttribute('aria-labelledby', 'reader-session-title');
-    let capability = null;
     let trigger, subject, catalog;
     let running = false;
     let revision = 0;
@@ -79,6 +78,8 @@
 
     function settings() {
       const body = frame('Session controls');
+      const reasons = Object.values(catalog.controls).map(setting => setting.reason);
+      const sharedReason = reasons[0] && reasons.every(reason => reason === reasons[0]) ? reasons[0] : '';
       for (const [key, options] of Object.entries(modes)) {
         const setting = catalog.controls[key];
         const group = el('section', 'reader-session-setting');
@@ -92,9 +93,9 @@
         if (setting.value === null || setting.observation) {
           group.append(el('p', 'reader-session-reason', mask(setting.observation || 'Current permission could not be verified.')));
         }
-        if (setting.reason) {
+        if (setting.reason && setting.reason !== sharedReason) {
           group.append(el('p', 'reader-session-reason', mask(setting.reason)));
-        } else {
+        } else if (!setting.reason) {
           const choices = el('div', 'reader-session-options');
           choices.setAttribute('role', 'group');
           choices.setAttribute('aria-labelledby', heading.id);
@@ -107,11 +108,6 @@
             });
             choice.setAttribute('aria-pressed', String(setting.value === value));
             choice.disabled = !setting.options.includes(value);
-            if (!setting.options.includes(value)) {
-              const reason = setting.unavailable[value] || 'Unavailable for this session';
-              choice.setAttribute('aria-label', label + ' · ' + mask(reason));
-              choice.title = mask(reason);
-            }
             choices.append(choice);
           }
           group.append(choices);
@@ -126,6 +122,7 @@
         }
         body.append(group);
       }
+      if (sharedReason) body.append(el('p', 'reader-session-reason', mask(sharedReason)));
       if (Object.values(catalog.controls).some(setting => setting.action === 'restart')) {
         body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
       }
@@ -144,10 +141,12 @@
       if (!exit && catalog.managed_launch) {
         body.append(el('p', 'reader-session-help', 'This session will move to an ORRERY-managed launch.'));
       }
-      const actions = el('div', 'reader-session-actions');
-      actions.append(button('Cancel', '', settings),
-        button(exit ? 'Exit agent' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
+      const actions = el('div', 'reader-session-actions' + (exit ? ' reader-session-exit-review' : ''));
+      const cancel = button('Cancel', '', settings);
+      actions.append(cancel,
+        button(exit ? 'Confirm Exit' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
       body.append(actions);
+      queueMicrotask(() => cancel.focus({preventScroll:true}));
     }
 
     async function apply(change) {
@@ -163,7 +162,7 @@
         'Waiting for Telemetry to confirm the result.');
       let reply;
       try {
-        reply = await call(target, payload, 195000);
+        reply = await call(target, payload, 240000);
       } catch (_) {
         reply = {ok:false, error:'Connection lost before the result arrived. Check the session before trying again.'};
       }
@@ -177,7 +176,8 @@
         notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
         target.refresh?.();
       } else {
-        notice('Action could not be confirmed', reply.error, {label:'Refresh controls', run:load});
+        notice(reply.stopped ? 'Session stopped' : 'Action could not be confirmed',
+          reply.error, {label:'Refresh controls', run:load});
       }
     }
 
@@ -203,26 +203,19 @@
 
     function enhance(box, paint, target) {
       if (!target.epoch) return;
-      if (capability?.epoch !== target.epoch) {
-        capability = {epoch:target.epoch, check:call(target, {action:'capability'}, 5000)
-          .then(result => result.available === true).catch(() => false)};
-      }
-      capability.check.then(available => {
-        if (!available || !box.isConnected) return;
-        const entry = button('', 'reader-session-trigger', () => {
-          trigger = entry;
-          subject = target;
-          if (!sheet.isConnected) document.body.append(sheet);
-          sheet.showModal();
-          load();
-        });
-        entry.disabled = target.inputBusy;
-        entry.setAttribute('aria-haspopup', 'dialog');
-        entry.setAttribute('aria-label', 'Session controls for ' + mask(target.name));
-        box.sessionControl = entry;
-        delete box.dataset.signature;
-        paint(box);
+      const entry = button('', 'reader-session-trigger', () => {
+        trigger = entry;
+        subject = target;
+        if (!sheet.isConnected) document.body.append(sheet);
+        sheet.showModal();
+        load();
       });
+      entry.disabled = target.inputBusy;
+      entry.setAttribute('aria-haspopup', 'dialog');
+      entry.setAttribute('aria-label', 'Session controls for ' + mask(target.name));
+      box.sessionControl = entry;
+      delete box.dataset.signature;
+      paint(box);
     }
 
     return {enhance, close};

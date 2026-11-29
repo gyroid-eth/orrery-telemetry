@@ -136,8 +136,9 @@ def phone(request):
                 return self.send(dict(ok=True, agent=agent, provider=state.get('provider',''),
                                       limited=False, tail_only=False, **page))
             if path == '/view/terminal':
+                features = {'session_controls':True} if state.get('session') else {}
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
-                                      enabled=not state.get('read_only'), ack='tmux-command-accepted'))
+                                      enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
             if path == '/view/conversation/preview':
                 preview=state.get('file_preview',dict(ok=True, kind='text', text='File contents', notice='Current file, not a recorded snapshot.'))
                 if 'thumbnail=1' in self.path and preview.get('kind')=='image':
@@ -174,8 +175,6 @@ def phone(request):
                 state['calls'].append((operation, payload))
                 response = dict(terminal_contract(), ok=True)
                 action = payload['action']
-                if action == 'capability':
-                    return self.send(dict(response, available=True))
                 if action == 'view':
                     controls = dict(
                         computer_use=dict(value=None, action='restart', options=['off', 'view', 'control'],

@@ -163,7 +163,7 @@ BASE = ['--owner-login', OWNER, '--public-origin', ORIGIN]
 
 def config_from(argv, monkeypatch):
     seen = {}
-    monkeypatch.setattr(relay, 'serve', lambda config: seen.setdefault('config', config) and 0)
+    monkeypatch.setattr(relay, 'serve', lambda config, **options: seen.setdefault('config', config) and 0)
     assert relay.main(argv) == 0
     return seen['config']
 
@@ -280,13 +280,21 @@ def test_turning_on_writes_a_private_file_and_a_job_that_runs_the_reader_with_it
     assert result['relay']['job'] == 'loaded'
 
 
-def test_changing_a_setting_restarts_the_job(env):
+def test_disabling_only_send_keeps_the_job_connected(env, monkeypatch):
     turn_on()
+    policy = {}
+    ms.apply({'policy_reviewed': True})
+    monkeypatch.setattr(relay, 'serve', lambda config, **options: policy.update(options) or 0)
+    assert relay.main(['--config', str(ms.settings_path())]) == 0
+    assert policy['can_send']() is True
     before = len(env.calls())
     ms.apply({'send': False})
     calls = env.calls()[before:]
+    assert 'bootout' not in calls and 'bootstrap' not in calls
+    assert policy['can_send']() is False
+    ms.apply({'send': True})
+    calls = env.calls()[before:]
     assert calls.index('bootout') < calls.index('bootstrap')
-    assert json.loads(ms.settings_path().read_text())['send'] is False
 
 
 def test_turning_off_stops_the_job_and_removes_its_plist(env):
@@ -324,7 +332,7 @@ def test_hand_started_reader_is_shown_and_settings_change_nothing_until_it_stops
 def test_own_running_job_on_the_port_is_not_mistaken_for_another_reader(env):
     turn_on()
     with holding(env.port):
-        ms.apply({'send': False})
+        ms.apply({'policy_reviewed': True})
     assert env.calls().count('bootstrap') == 2
 
 
@@ -405,7 +413,7 @@ def test_old_job_that_does_not_stop_changes_nothing(env, monkeypatch):
     before = ms.settings_path().read_bytes()
     monkeypatch.setenv('FAKE_LAUNCHD_STUCK', '1')
     monkeypatch.setattr(ms.time, 'sleep', lambda s: None)
-    for change in ({'send': False}, {'access': False}):
+    for change in ({'policy_reviewed': True}, {'access': False}):
         with pytest.raises(ms.SettingsError, match='job_stuck'):
             ms.apply(change)
         assert ms.settings_path().read_bytes() == before and ms.plist_path().exists()

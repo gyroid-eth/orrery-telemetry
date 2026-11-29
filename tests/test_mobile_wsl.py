@@ -174,7 +174,7 @@ def test_phone_access_start_change_and_off_through_cli(wsl, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)['settings']['access'] is False
     assert not wsl.unit.exists() and not wsl.active.exists()
     assert [args[0] for args in calls(wsl.system_calls) if args[0] != 'show'] == [
-        'daemon-reload', 'enable', 'stop', 'daemon-reload', 'enable', 'disable', 'daemon-reload',
+        'daemon-reload', 'enable', 'disable', 'daemon-reload',
     ]
     assert all(args in (['status', '--json'], ['serve', 'status', '--json']) for args in calls(wsl.ts_calls))
 

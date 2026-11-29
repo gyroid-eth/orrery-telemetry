@@ -870,3 +870,45 @@ def test_session_operation_uses_the_phone_write_boundary(case):
         finally:
             connection.close()
     assert calls == ([('session', payload)] if case == 'owner' else [])
+
+
+def test_disabling_send_keeps_the_pending_result_connected():
+    entered, finish = threading.Event(), threading.Event()
+    replies = []
+    allowed = True
+
+    class Input:
+        def call(self, operation, payload):
+            assert operation == 'session'
+            entered.set()
+            assert finish.wait(3)
+            return dict(ok=False, error='Resume skipped', stopped=True)
+
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                          input_enabled=True, phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), input_client=Input(), test_port=0,
+                               can_send=lambda: allowed)
+    headers = {'Host':'viewer.example.ts.net:9443', 'Tailscale-User-Login':'owner@example.test',
+               'Origin':'https://viewer.example.ts.net:9443', 'Content-Type':'application/json'}
+    payload = json.dumps(dict(action='exit', epoch='a'*32, ticket='b'*32))
+
+    def send(port):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+        try:
+            conn.request('POST', '/view/terminal/session', body=payload, headers=headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
+    with serving(server) as port:
+        worker = threading.Thread(target=lambda: replies.append(send(port)))
+        worker.start()
+        try:
+            assert entered.wait(3)
+            allowed = False
+            assert send(port)[0] == 405
+        finally:
+            finish.set()
+            worker.join(4)
+    assert replies == [(200, dict(ok=False, error='Resume skipped', stopped=True))]

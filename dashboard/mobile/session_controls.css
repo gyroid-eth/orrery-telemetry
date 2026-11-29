@@ -111,6 +111,9 @@
 ul.reader-session-reason { padding-inline-start: 18px; }
 .reader-session-message { margin: 5px 0 14px; overflow-wrap: anywhere; }
 .reader-session-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.reader-session-exit-review { grid-template-columns: 1fr; }
+.reader-session-exit-review button:first-child { grid-row: 2; }
+.reader-session-exit-review button:last-child { grid-row: 1; }
 .mobile .reader-session-body .reader-session-submit { color: var(--amber); border-color: var(--amber); }
 .mobile .reader-session-body .reader-session-exit {
   width: 100%;

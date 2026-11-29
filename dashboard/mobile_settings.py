@@ -387,6 +387,9 @@ def _apply_wsl(change: dict, now):
             unit.remove()
             save(settings)
             return status()
+        if active and change == {'send': False}:
+            save(settings)
+            return status()
         if active:
             unit.stop()
         save(settings)
@@ -420,6 +423,11 @@ def apply(change: dict, *, now=None) -> dict:
             raise SettingsError('launchd_unavailable')
         if not loaded and listening(settings['listen_port']):
             raise SettingsError('port_in_use')
+        if loaded and change == {'send': False}:
+            # The relay stops admitting new writes from this file. Preserve
+            # connections carrying results of already dispatched requests.
+            save(settings)
+            return status()
         if loaded:
             _bootout()  # job_stuck here leaves the file as it was
         save(settings)
