@@ -159,6 +159,8 @@ By default, a target declaration through `--resources` is required, and conflict
 
 `AGENTSTACK_CHILD_DEFAULT_TOOLS` applies to new Claude, Codex, dsh and Hermes launches that omit `--base` / `--tools` / `--codex-mcp` on the CLI or `base` / `tools` in the standard `/api/spawn`. The final directory and provider determine which default items are usable. Omissions appear in spawn output and first instructions. Explicit selections and resume retain their fail-closed path. See [defaults](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#installer-defaults).
 
+Generated Chrome DevTools MCP configurations for My Chrome and Temporary Chrome pin `1.10.1`. Update the pin at release time after checking `tools/list` against the classification table.
+
 When a Claude child opens the one-time Chrome extension question, the terminal stays open and the cockpit shows it under **need you**. Answer in that terminal and Claude continues with the task supplied at launch.
 
 ### `cleanup-child-agent.sh`
