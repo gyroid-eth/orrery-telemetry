@@ -86,6 +86,38 @@ def test_history_disable_gate_and_expired_command():
             assert status == 410 and json.loads(body)['error'] == 'detail_expired'
 
 
+@pytest.mark.parametrize(('provider', 'kind'), [
+    ('dsh', 'command'), ('hermes', 'tool'), ('antigravity', 'tool'),
+])
+def test_native_tool_uses_the_same_lazy_detail_route(provider, kind):
+    paired = provider != 'antigravity'
+    event = dict(id='recorded', kind='tool_result' if paired else 'tool', role='assistant', text='Result',
+                 step=dict(id='a'*32, phase='result' if paired else 'complete', tool='write_file',
+                           status='done', detail_kind=kind, detail_ref=COCKPIT_REF))
+    answer = dict(ok=True, kind=kind, output='recorded result', truncated=False)
+    if kind=='command':
+        answer.update(command='printf ready', exit_code=0)
+    else:
+        answer.update(input='recorded input')
+    with cockpit(lambda q: (200, dict(answer, internal='hidden')) if 'ref' in q
+                 else (200, dict(ok=True, provider=provider, events=[event]))) as upstream:
+        client = history.HistoryClient(upstream)
+        with serving(reader(client=client, store=Store(('SampleAgent',)))) as port:
+            step = client.page('SampleAgent')['events'][0]['step']
+            assert step['detail_kind']==kind and step['detail_ref']!=COCKPIT_REF
+            assert 'output' not in step
+            status, raw = get(port, ROUTE+step['detail_ref'])
+            assert status==200 and json.loads(raw)==answer
+
+
+def test_missing_native_outputs_stay_distinct_from_empty_output():
+    shell = history.project_command(dict(ok=True, kind='command', command='pwd', output='', exit_code=None,
+                                         truncated=False, output_recorded=False))
+    tool = history.project_command(dict(ok=True, kind='tool', input='{}', output=None, truncated=False))
+    assert shell['output_recorded'] is False and shell['output']==''
+    assert tool['output'] is None
+
+
 @pytest.mark.parametrize(('provider', 'tool', 'phase', 'code', 'ref', 'code_visible', 'ref_visible'), [
     ('codex', 'Shell', 'complete', 0, COCKPIT_REF, True, True),
     ('codex', 'Shell', 'complete', 7, COCKPIT_REF, True, True),

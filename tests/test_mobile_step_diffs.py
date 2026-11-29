@@ -27,10 +27,11 @@ PAYLOAD = {
 
 def recorded_steps(provider, ref=COCKPIT_REF):
     step_id = 'b' * 32
-    if provider == 'claude':
+    if provider in ('claude', 'dsh'):
+        tool = 'Edit' if provider == 'claude' else 'edit'
         return [
-            dict(id='edit', kind='tool', role='assistant', text='Edit', ts='',
-                 step=dict(id=step_id, phase='call', tool='Edit', detail='report.txt')),
+            dict(id='edit', kind='tool', role='assistant', text=tool, ts='',
+                 step=dict(id=step_id, phase='call', tool=tool, detail='report.txt')),
             dict(id='result', kind='tool_result', role='assistant', text=HTML, ts='',
                  step=dict(id=step_id, phase='result', status='done', diff_stat=STAT, diff_ref=ref,
                            output=HTML), diff=PAYLOAD),
@@ -40,7 +41,7 @@ def recorded_steps(provider, ref=COCKPIT_REF):
                            detail='report.txt', diff_stat=STAT, diff_ref=ref), diff=PAYLOAD)]
 
 
-@pytest.mark.parametrize('provider', ['claude', 'codex'])
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'dsh'])
 def test_route_requires_owner_and_issued_diff_id_and_loads_one_step(provider):
     raw = recorded_steps(provider)
     raw[0]['references'] = [dict(id=COCKPIT_REF, label='report.txt', kind='file')]

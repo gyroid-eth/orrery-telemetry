@@ -232,7 +232,7 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                     step['image'] = {'kind': 'image', 'label': label, 'ref': issue(ref)}
         if issue_diff and role == 'assistant' and (raw['kind'], step['phase']) in {
             ('tool_result', 'result'), ('tool', 'complete'),
-        }:
+        } and (provider != 'dsh' or step['phase'] == 'result'):
             stat, ref = raw['step'].get('diff_stat'), raw['step'].get('diff_ref')
             if (step['status'] != 'failed' and isinstance(ref, str) and COCKPIT_REF.fullmatch(ref)
                     and isinstance(stat, dict) and type(stat.get('new_file')) is bool
@@ -240,7 +240,10 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
                     and (not stat['new_file'] or stat['removed'] == 0)):
                 step['diff_stat'] = {k: stat[k] for k in ('added', 'removed', 'new_file')}
                 step['diff_ref'] = issue_diff(ref)
-        if role == 'assistant' and (
+        detail_kind = raw['step'].get('detail_kind')
+        native_detail = (detail_kind in ('command', 'tool')
+                         and (raw['kind'], step['phase']) in {('tool', 'complete'), ('tool_result', 'result')})
+        if role == 'assistant' and (native_detail or
             (provider, raw['kind'], step['phase']) == ('claude', 'tool_result', 'result')
             or ((provider, raw['kind'], step['phase']) == ('codex', 'tool', 'complete')
                 and step['tool'] == 'Shell')
@@ -251,6 +254,8 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
             ref = raw['step'].get('detail_ref')
             if issue_detail and isinstance(ref, str) and COCKPIT_REF.fullmatch(ref):
                 step['detail_ref'] = issue_detail(ref)
+                if native_detail:
+                    step['detail_kind'] = detail_kind
     call_id = raw.get('tool_call_id')
     if raw.get('kind') == 'tool' and role == 'assistant' and isinstance(call_id, str) and TOKEN.fullmatch(call_id):
         result['tool_call_id'] = call_id
@@ -331,7 +336,7 @@ def project_page(raw, issue=None, issue_diff=None, *, issue_detail=None):
                       kind='tool', role='assistant', text='Tool result', step_wrapper=True)
                  if isinstance(x, dict) and x.get('kind') == 'tool_result'
                  and x.get('role') == 'assistant' else x for x in items]
-    if provider not in ('claude', 'codex'):
+    if provider not in ('claude', 'codex', 'dsh'):
         issue_diff = None
     projection = dict(issue=issue, issue_diff=issue_diff, provider=provider, issue_detail=issue_detail)
     pairs = [(e, x) for x in items for e in (project_event(x, **projection),) if e]
@@ -410,22 +415,32 @@ def _command_text(text, limit):
 
 
 def project_command(raw):
-    """Bound command text and output again at the phone boundary."""
-    if (not isinstance(raw, dict) or raw.get('ok') is not True or raw.get('kind') != 'command'
-            or not isinstance(raw.get('command'), str) or not isinstance(raw.get('output'), str)
-            or type(raw.get('truncated')) is not bool):
+    """Bound recorded inputs and outputs again at the phone boundary."""
+    if (not isinstance(raw, dict) or raw.get('ok') is not True or raw.get('kind') not in ('command', 'tool')
+            or type(raw.get('truncated')) is not bool or 'output' not in raw):
+        raise HistoryUnavailable('detail_unavailable')
+    tool = raw['kind'] == 'tool'
+    field = 'input' if tool else 'command'
+    if (not isinstance(raw.get(field), str)
+            or not (isinstance(raw['output'], str) or tool and raw['output'] is None)):
         raise HistoryUnavailable('detail_unavailable')
     exit_code = raw.get('exit_code')
-    if exit_code is not None and (type(exit_code) is not int or abs(exit_code) >= 2**53):
+    if not tool and exit_code is not None and (type(exit_code) is not int or abs(exit_code) >= 2**53):
         raise HistoryUnavailable('detail_unavailable')
-    command, command_cut = _command_text(raw['command'], MAX_COMMAND_BYTES)
-    output, output_cut = _command_text(raw['output'], MAX_COMMAND_OUTPUT)
+    inputs, input_cut = _command_text(raw[field], MAX_COMMAND_BYTES)
+    output, output_cut = _command_text(raw['output'] or '', MAX_COMMAND_OUTPUT)
     lines = output.splitlines(keepends=True)
     if len(lines) > MAX_COMMAND_LINES:
         output = ''.join(lines[:MAX_COMMAND_LINES])
         output_cut = True
-    return dict(ok=True, kind='command', command=command, output=output, exit_code=exit_code,
-                truncated=raw['truncated'] or command_cut or output_cut)
+    result = {'ok': True, 'kind': raw['kind'], field: inputs,
+              'output': output if raw['output'] is not None else None,
+              'truncated': raw['truncated'] or input_cut or output_cut}
+    if not tool:
+        result['exit_code'] = exit_code
+        if raw.get('output_recorded') is False:
+            result['output_recorded'] = False
+    return result
 
 
 def png_size(data):
