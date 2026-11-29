@@ -83,6 +83,13 @@ importance_at_least() {
 #   - 一時的な失敗は再試行し、確認済みの宛先不在は通知だけを取り下げる
 STATE_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
 STATE_FILE="${STATE_DIR}/notify-state.json"
+# (agent, message) ごとの配送結果は重複通知を防ぐために残すが、signal が消えた
+# 行まで永久に持つ必要はない。配達済み・宛先不在などで signal が無い行を一定
+# 期間後に落とし、件数にも上限を置く（下の state_mark_result が書き込み時に行う）。
+# 値を短くしすぎると、同じ message key が再び signal として現れたときに再通知
+# し得る。既定は 7 日。上限を超えた分は、signal が無い行だけを古い順に落とす。
+NOTIFY_STATE_RETENTION="${AGENTSTACK_NOTIFY_STATE_RETENTION_SECONDS:-604800}"
+NOTIFY_STATE_MAX_ENTRIES="${AGENTSTACK_NOTIFY_STATE_MAX_ENTRIES:-20000}"
 LEASE_DIR="${STATE_DIR}/notify-locks"
 # periodic scan で取りこぼし救済。Linux の fswatch（inotify）は再帰 watch を自前で
 # 足すので、新しくできた受信者フォルダの watch が付く前に書かれた signal は通知
@@ -259,10 +266,109 @@ PY
 state_mark_result() {
     local waiting
     waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" \
-        "${SCAN_INTERVAL:-30}" "${RETRY_COOLDOWN:-30}" <<'PY'
-import fcntl, json, sys, time
+        "${SCAN_INTERVAL:-30}" "${RETRY_COOLDOWN:-30}" "${SIGNALS_DIR:-}" \
+        "${NOTIFY_STATE_RETENTION:-604800}" "${NOTIFY_STATE_MAX_ENTRIES:-20000}" <<'PY'
+import fcntl, json, os, sys, time
 from pathlib import Path
-path, agent, msg_key, result, source, reason, pane_owner, signal_identity, scan, cooldown = sys.argv[1:]
+(path, agent, msg_key, result, source, reason, pane_owner, signal_identity,
+ scan, cooldown, signals_dir, retention, maximum) = sys.argv[1:]
+
+
+def positive_int(raw, default):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+retention = positive_int(retention, 7 * 24 * 60 * 60)
+maximum = positive_int(maximum, 20000)
+
+
+def signal_inventory(root):
+    """Return (per-message keys, legacy agents, complete).
+
+    Only ``agents/<name>/<key>.signal`` and ``agents/<name>.signal`` prove
+    that a message can still be delivered. Any other layout (or an unreadable
+    directory) makes absence unknowable, and absence is required before this
+    function lets a state row be removed.
+    """
+    keys, legacy, complete = set(), set(), True
+    if not root.is_dir():
+        return keys, legacy, False
+
+    def failed(_error):
+        nonlocal complete
+        complete = False
+
+    for directory, dirnames, filenames in os.walk(root, onerror=failed, followlinks=False):
+        parent = Path(directory)
+        # A symlinked directory could hide the signal that this row needs.
+        if any((parent / name).is_symlink() for name in dirnames):
+            complete = False
+        for name in filenames:
+            if not name.endswith(".signal"):
+                continue
+            if parent.name == "agents":
+                legacy.add(name[:-7])
+            elif parent.parent.name == "agents":
+                keys.add((parent.name, name[:-7]))
+            else:
+                complete = False
+    return keys, legacy, complete
+
+
+def prune_state(data, root, now):
+    """Drop rows whose signal is gone and whose last attempt is old enough.
+
+    Without a signal file the watcher cannot deliver that message again, so
+    the row only matters for retry cooldown and the dashboard's recent view.
+    Rows whose signal still exists are kept even when old: dropping those
+    would let the next scan inject the same notification a second time.
+    """
+    keys, legacy, complete = signal_inventory(root)
+    if not complete:
+        return data
+
+    def pending(entry):
+        name, key = entry.get("agent"), entry.get("msg_key")
+        if not isinstance(name, str) or not isinstance(key, str):
+            return True
+        return name in legacy or (name, key) in keys
+
+    kept = {}
+    for key, entry in data.items():
+        if not isinstance(entry, dict):
+            kept[key] = entry
+            continue
+        if pending(entry):
+            kept[key] = entry
+            continue
+        attempt = entry.get("last_attempt_epoch")
+        if isinstance(attempt, (int, float)) and not isinstance(attempt, bool) and attempt > 0:
+            if now - attempt < retention:
+                kept[key] = entry
+                continue
+        # No signal can deliver this row again and the attempt is old (or
+        # undated): the row is spent.
+    if len(kept) <= maximum:
+        return kept
+
+    # The cap is a safety net, not a licence to forget a live signal. Evict
+    # the oldest spent rows only; if every row still has a signal, keep them
+    # all and let mail health report the oversize instead of dropping state.
+    removable = []
+    for key, entry in kept.items():
+        if key == compound or not isinstance(entry, dict) or pending(entry):
+            continue
+        removable.append((entry.get("last_attempt_epoch") or 0, key))
+    removable.sort()
+    for _, key in removable[:len(kept) - maximum]:
+        kept.pop(key, None)
+    return kept
+
+
 compound = f"{agent}:{msg_key}"
 p = Path(path)
 p.parent.mkdir(parents=True, exist_ok=True)
@@ -276,6 +382,8 @@ try:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
+        data = {}
+    if not isinstance(data, dict):
         data = {}
     now = int(time.time())
     entry = data.get(compound, {})
@@ -317,6 +425,8 @@ try:
         entry.pop("wait_count", None)
         entry.pop("wait_reason", None)
     data[compound] = entry
+    if signals_dir:
+        data = prune_state(data, Path(signals_dir), now)
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)  # atomic swap so a reader never sees a half-written file

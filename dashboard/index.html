@@ -37764,6 +37764,8 @@ async function mailHealthTick(){
     else parts.push('watcher: DOWN');
     if(age!=null) parts.push('last ok: '+age+'s ago');
     if(d.signal_count>0) parts.push('signals: '+d.signal_count);
+    if(d.notification_state_entries>0) parts.push('notify state: '+d.notification_state_entries+' entries');
+    if(d.notification_state_over_limit) parts.push('notify state over limit (cap '+(d.notification_state_limit||'?')+')');
     const blocked=Array.isArray(d.blocked_recipients)?d.blocked_recipients:[];
     const stuck=Array.isArray(d.stuck_recipients)?d.stuck_recipients:[];
     const label=el.querySelector('.mh-label');

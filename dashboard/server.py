@@ -11884,6 +11884,7 @@ def mail_watcher_health() -> dict:
     }
 
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
+    result.update(mail_signals.notification_state_stats(NOTIFY_STATE_FILE, state))
     latest_success = 0
     counts: dict[str, int] = {}
     cutoff = now - 600
@@ -11933,12 +11934,14 @@ def mail_watcher_health() -> dict:
     # red:    watcher 不在 / 生きている宛先・直近24時間の signal 大量滞留 (>50)
     # session 不在が確認できた古い signal だけを分ける。測定失敗や headless は除外しない。
     # yellow: watcher 生存だが pending signal が捌けていない (滞留 + 直近配送なし
-    #         = 配送が遅れている兆候)
+    #         = 配送が遅れている兆候)。通知状態ファイルが上限の 2 倍に達した
+    #         場合も yellow: 整理が追いつかず、毎回の書き込みが重くなっている。
     # green:  それ以外。watcher 生存かつ (backlog 無し or 直近配送あり)。トラフィック
     #         が無いだけの健全 idle も green とし、誤警報 (健全なのに yellow) を防ぐ。
     if not watcher or signals > 50:
         result["status"] = "red"
     elif (result["stuck_recipients"] or result["blocked_recipients"]
+          or result["notification_state_over_limit"]
           or signals > 0 and (age is None or age > 120)):
         result["status"] = "yellow"
     else:
