@@ -491,6 +491,7 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
     keys = []
     reasons = []
     owned = []
+    trace = []
 
     def capture(command, pane):
         return next(after_key, empty if consumed and keys else pending)
@@ -504,13 +505,17 @@ def test_watcher_requires_a_stable_clear_after_the_submit_key(monkeypatch, tmp_p
 
     monkeypatch.setitem(scope, 'capture', capture)
     assert submit(command, lambda: True, '%1', notice, on_wait=reasons.append,
-                  on_owned_draft=owned.append) == 'unknown'
+                  on_owned_draft=owned.append, on_trace=lambda *event: trace.append(event)) == 'unknown'
     assert keys == ['C-m'] and reasons == ['enter_not_confirmed']
     assert owned == [pending]
+    assert trace == [('paste', 'already_present'), ('submit', 'C-m:attempted'), ('submit', 'C-m:sent'),
+                     ('confirm', 'checking'), ('confirm', 'empty_unconfirmed')]
     keys.clear()
+    trace.clear()
     consumed = True
-    assert submit(command, lambda: True, '%1', notice) == 'accepted'
+    assert submit(command, lambda: True, '%1', notice, on_trace=lambda *event: trace.append(event)) == 'accepted'
     assert keys == ['C-m']
+    assert trace[-1] == ('confirm', 'empty_stable')
 
 
 @pytest.mark.parametrize('transition', ['before-load', 'before-paste', 'after-paste'])

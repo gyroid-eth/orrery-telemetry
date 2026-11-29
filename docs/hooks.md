@@ -210,6 +210,8 @@ Claude Code の会話圧縮中は貼り付けと送信を待機します。貼�
 
 照合できた通知が3分以上滞留すると、dashboard と cockpit に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。
 
+端末への送信試行ごとに、同じ `attempt` を持つ3行の `Submission` を watcher log に記録します。`paste` は tmux への貼り付け、`submit` は送信キー、`confirm` は入力欄の確認結果です。`sent` は tmux がキー送信を受理したことを示します。`empty_stable` は入力欄が空になったことを確認できた状態で、`empty_unconfirmed` は一時的に空に見えた状態です。記録項目は宛先、メッセージ ID、試行 ID と各段の結果です。
+
 ## Codex との違い
 
 Codex CLI の optional ORRERY plugin に、`PreToolUse` / `^apply_patch$` の予約 guard があります。Codex の `tool_input.command` に入る patch 本文から、Add / Update / Delete の全 path と Move の移動元・移動先を取り出し、payload の絶対 cwd で解決して [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) に渡します。header と filename は Codex 0.159.2 の状態別規則に合わせ、先頭空白名を保持し、Add/Delete のインデント付き header と Update の context を区別します。Environment 選択 header は拒否します。Delete と Move 元は親 directory を解決した entry、書き込みは参照先の物理 path を確認します。global mode は server が最終 symlink を参照先に正規化するため、その entry の削除を拒否します。

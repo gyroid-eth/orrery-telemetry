@@ -988,7 +988,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
-           prepare_mcp=False,on_owned_draft=None):
+           prepare_mcp=False,on_owned_draft=None,on_trace=None):
     """Watcher path. Refused means a prompt was never pasted."""
     end=time.monotonic()+TIMEOUT if deadline is None else deadline
     fd=None
@@ -1000,6 +1000,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         if owned is not None and on_owned_draft is not None:
             on_owned_draft(owned)
         return status
+
+    def trace(stage, result):
+        if on_trace is not None:
+            on_trace(stage, result)
 
     def capture_input():
         view = capture(command,pane)
@@ -1068,6 +1072,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'paste_unavailable')
         if resuming and claim_handoff is not None and not claim_handoff(resuming=True):
             return defer('refused', 'pane_changed')
+        if resuming:
+            trace('paste', 'already_present')
         if before.compacting:
             return defer('unknown', 'editor_compacting', owned=before)
         name=None if resuming else 'orrery-submit-'+uuid.uuid4().hex
@@ -1096,8 +1102,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     os.ftruncate(fd, 0)
                     os.pwrite(fd, digest, 0)
                 pasted=True  # A timeout after the command starts cannot prove absence.
+                trace('paste', 'attempted')
                 if command('paste-buffer','-r','-p','-d','-b',name,'-t',pane).returncode:
+                    trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
+                trace('paste', 'written')
             previous=None
             problem=None
             latest=None
@@ -1141,8 +1150,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         if confirmed and time.monotonic()<end:
                             key = 'Tab' if view.codex_queue_hint else 'C-m'
                             submit_key_attempted=True
+                            trace('submit', f'{key}:attempted')
                             if command('send-keys','-t',pane,key).returncode:
+                                trace('submit', f'{key}:failed')
                                 return incomplete('enter_failed', capture_input())
+                            trace('submit', f'{key}:sent')
                             entered_from = view
                             break
                 previous=choice
@@ -1153,15 +1165,24 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 reason = 'completion_unverified' if problem=='completion-unverified' else 'draft_not_confirmed'
                 return incomplete(reason, latest)
             confirmation = SubmissionConfirmation(entered_from, text)
+            trace('confirm', 'checking')
+            checked_draft = None
+            saw_clear = False
             while time.monotonic()<end:
                 view=capture(command,pane)
-                if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
+                if not view or view.identity!=before.identity:
+                    trace('confirm', 'unavailable')
+                    return defer('unknown', 'pane_changed')
                 latest=view
+                checked_draft = view.draft
                 if confirmation.accepted(view):
+                    trace('confirm', 'empty_stable' if view.empty else 'accepted')
                     if digest:
                         os.ftruncate(fd, 0)
                     return 'accepted'
+                saw_clear = saw_clear or confirmation.clear_since is not None
                 time.sleep(POLL)
+            trace('confirm', 'empty_unconfirmed' if saw_clear else 'occupied' if checked_draft else 'unavailable')
             return incomplete('enter_not_confirmed', latest)
         finally:
             if name is not None:

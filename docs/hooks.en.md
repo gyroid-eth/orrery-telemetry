@@ -193,6 +193,8 @@ The watcher waits to paste or submit while Claude Code is compacting the convers
 
 When a matched notification remains in the editor for three minutes, Dashboard and Cockpit show the recipient and Telemetry attempts an alert via Mail to the parent or a desktop notification. Telemetry retries after at least one minute if both routes definitively failed.
 
+Each terminal submission attempt writes three `Submission` lines to the watcher log under the same `attempt` ID. The `paste` stage records the tmux paste, `submit` records the submit key, and `confirm` records the editor check. `sent` means tmux accepted the key command. `empty_stable` records a confirmed clear and `empty_unconfirmed` records a momentary clear. The entries contain the recipient, message and attempt IDs, and the stage results.
+
 ## Differences for Codex
 
 The optional ORRERY Codex CLI plugin includes a `PreToolUse` / `^apply_patch$` reservation guard. Its adapter extracts every Add / Update / Delete path and both endpoints of a Move from the patch in `tool_input.command`, resolves them against the payload's absolute cwd, and passes them to [`check-file-reservation.sh`](../hooks/check-file-reservation.sh). Header and filename extraction follows the state rules of Codex 0.159.2: leading filename spaces are preserved, indented Add/Delete headers are recognized, and Update context lines remain context. Environment-selection patch headers are refused. Delete and Move sources check the directory entry (resolving its parent), while writes check the physical target. Global mode refuses deletion of a final symlink because its server currently normalizes that entry to the target.

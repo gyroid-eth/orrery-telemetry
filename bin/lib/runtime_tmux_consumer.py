@@ -80,8 +80,11 @@ def main(argv):
             def pending_draft(view):
                 print(f'owned_draft:{view.server}:{view.process}', file=sys.stderr)
 
+            def trace(stage, result):
+                print(f'submission:{stage}:{result}', file=sys.stderr, flush=True)
+
             result = consumer.submit_text(argv[1], text, on_wait=lambda reason: print(reason, file=sys.stderr),
-                                          notice=notice, **({'on_owned_draft': pending_draft} if notice else {}),
+                                          notice=notice, **({'on_owned_draft': pending_draft, 'on_trace': trace} if notice else {}),
                                           **({'prepare_mcp': True} if prepare_mcp else {}))
             return {'accepted':0,'refused':3,'unknown':4}[result]
         if argv and (argv[0] in ('attach','attach-session') or (argv[0]=='new-session' and '-A' in argv)):

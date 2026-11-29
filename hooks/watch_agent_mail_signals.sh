@@ -801,6 +801,7 @@ deliver_worker() {
         return 0
     fi
     local paste_file submit_rc=0 diagnostic_file submit_reason="" pane_owner=""
+    local diagnostic attempt paste_stage=not_reached submit_stage=not_reached confirm_stage=not_reached
     paste_file=$(mktemp "${TMPDIR:-/tmp}/agentstack-notify.XXXXXX") || paste_file=""
     if [[ -z "$paste_file" ]] || ! printf '%s' "$prompt" > "$paste_file"; then
         [[ -n "$paste_file" ]] && rm -f "$paste_file"
@@ -821,20 +822,40 @@ deliver_worker() {
     AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$((TMUX_TIMEOUT + 2))" tmux "${submit_args[@]}" \
         2>"${diagnostic_file:-/dev/null}" || submit_rc=$?
     rm -f "$paste_file"
+    attempt="${diagnostic_file##*.}"
     if [[ -n "$diagnostic_file" ]]; then
-        {
-            IFS= read -r submit_reason || true
-            IFS= read -r pane_owner || pane_owner=""
-        } < "$diagnostic_file"
+        while IFS= read -r diagnostic; do
+            case "$diagnostic" in
+                owned_draft:*) pane_owner="$diagnostic" ;;
+                submission:paste:attempted|submission:paste:written|submission:paste:failed|submission:paste:already_present)
+                    paste_stage="${diagnostic#submission:paste:}" ;;
+                submission:submit:C-m:attempted|submission:submit:C-m:sent|submission:submit:C-m:failed|submission:submit:Tab:attempted|submission:submit:Tab:sent|submission:submit:Tab:failed)
+                    submit_stage="${diagnostic#submission:submit:}" ;;
+                submission:confirm:checking|submission:confirm:empty_stable|submission:confirm:empty_unconfirmed|submission:confirm:occupied|submission:confirm:unavailable|submission:confirm:accepted)
+                    confirm_stage="${diagnostic#submission:confirm:}" ;;
+                *) [[ -n "$submit_reason" ]] || submit_reason="$diagnostic" ;;
+            esac
+        done < "$diagnostic_file"
         rm -f "$diagnostic_file"
+    else
+        paste_stage=unavailable submit_stage=unavailable confirm_stage=unavailable
     fi
+    local result="success"
     if (( submit_rc != 0 )); then
-        local result="submit_failed"
+        result="submit_failed"
         if (( submit_rc == 3 )); then result="submit_deferred"; fi
         case "$submit_reason" in
             input_not_found|pane_locked|pane_changed|editor_not_empty|editor_waiting|editor_changed|editor_compacting|paste_unavailable|load_buffer_failed|paste_failed|draft_not_confirmed|enter_failed|enter_not_confirmed|prior_delivery_unconfirmed|terminal_unavailable|submission_deadline|completion_mismatch|completion_unverified) ;;
             *) submit_reason="$result" ;;
         esac
+    else
+        submit_reason="success"
+    fi
+    local submission="Submission: agent=$agent_name message=$msg_key attempt=${attempt:-unavailable}"
+    log "  $submission stage=paste result=$paste_stage" || true
+    log "  $submission stage=submit result=$submit_stage" || true
+    log "  $submission stage=confirm result=$confirm_stage reason=$submit_reason" || true
+    if (( submit_rc != 0 )); then
         if [[ ! "$pane_owner" =~ ^owned_draft:[1-9][0-9]*:[1-9][0-9]*$ ]]; then pane_owner=""; fi
         state_mark_result "$agent_name" "$msg_key" "$result" "watcher" "$submit_reason" "${pane_owner#owned_draft:}" "$signal_identity"
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"

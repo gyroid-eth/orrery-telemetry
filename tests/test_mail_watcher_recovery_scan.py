@@ -349,7 +349,7 @@ SCAN_INTERVAL=150
 RETRY_COOLDOWN=30
 run_to() { shift; "$@"; }
 release_delivery_lease() { :; }
-log() { :; }
+log() { printf '%s\n' "$*"; }
 tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
@@ -357,6 +357,13 @@ tmux() {
         display-message) printf '%%1\n' ;;
         show-environment) : ;;
         submit-input)
+            if [[ "$REASON" == "enter_not_confirmed" ]]; then
+                printf '%s\n' submission:paste:attempted submission:paste:written \
+                    submission:submit:C-m:attempted submission:submit:C-m:sent \
+                    submission:confirm:checking submission:confirm:occupied >&2
+            elif [[ "$REASON" == "editor_compacting" ]]; then
+                printf '%s\n' submission:paste:already_present >&2
+            fi
             printf '%s\n' "$REASON" >&2
             if [[ "$REASON" != "editor_not_empty" ]]; then
                 printf '%s\n' 'owned_draft:100:200' >&2
@@ -371,8 +378,16 @@ for REASON in enter_not_confirmed editor_compacting editor_not_empty; do
     cp "$STATE_FILE" "$1/$REASON.json"
 done
 '''
-    subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
-                   capture_output=True, text=True, check=True, timeout=20)
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=20)
+    submissions = [line.split(" stage=", 1) for line in result.stdout.splitlines() if "Submission:" in line]
+    assert [stage for _, stage in submissions] == [
+        "paste result=written", "submit result=C-m:sent", "confirm result=occupied reason=enter_not_confirmed",
+        "paste result=already_present", "submit result=not_reached", "confirm result=not_reached reason=editor_compacting",
+        "paste result=not_reached", "submit result=not_reached", "confirm result=not_reached reason=editor_not_empty",
+    ]
+    assert all(len({tag for tag, _ in submissions[offset:offset+3]}) == 1 for offset in (0, 3, 6))
+    assert len({tag for tag, _ in submissions}) == 3
     first, second, last = [json.loads((tmp_path / (reason + ".json")).read_text())["ProbeAgent:777"]
                            for reason in ("enter_not_confirmed", "editor_compacting", "editor_not_empty")]
     assert first["owned_draft"] == second["owned_draft"]
