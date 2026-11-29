@@ -159,6 +159,8 @@ class Frame:
     claude_paste: str | None = None
     claude_notice_size: tuple[int, int] | None = None
     claude_bottom_visible: bool = False
+    pane_width: int = 0
+    bottom_clipped: bool = False
 
     @property
     def identity(self):
@@ -506,6 +508,58 @@ def _hermes_scrolled_draft(lines, plain, cursor, column):
     return None
 
 
+def _hermes_clipped_draft(lines, plain, cursor):
+    """Read the last composer when the caret row was clipped out of its frame.
+
+    A wide character that does not fit at the right edge wraps early, leaving
+    a blank cell, but prompt_toolkit counts rows by cell width.  The composer's
+    height can therefore be one row short of the rendered content.  When the
+    draft reaches the eight-row cap, the caret row falls below the widget and
+    prompt_toolkit reports no position at all (0,0).  Locate the composer from
+    its status bar and rule instead of from the caret.
+    """
+    top = None
+    for index in range(len(plain) - 1, 0, -1):
+        if (BORDER.fullmatch(plain[index].strip())
+                and HERMES_STATUS.match(plain[index - 1].strip())):
+            top = index
+            break
+    if top is None:
+        return None
+    width = len(plain[top].strip())
+    if width < 8:
+        return None
+    rows = []
+    end = len(plain)
+    for index in range(top + 1, len(plain)):
+        stripped = plain[index].strip()
+        if BORDER.fullmatch(stripped):
+            end = index
+            break
+        if len(rows) >= HERMES_EDITOR_ROWS or len(plain[index].rstrip()) > width:
+            return None
+        rows.append(stripped)
+    # The composer is the final block: only blanks may follow a lower rule.
+    if any(row.strip() for row in plain[end + 1:]):
+        return None
+    if not any(rows):
+        return None
+    if top < cursor < end:
+        # The caret is inside the composer; the regular scan or the scrolled
+        # reader owns this frame.
+        return None
+    prompt_visible = bool(PROMPT.match(rows[0]))
+    if prompt_visible:
+        prefix, glyph, first = PROMPT.match(rows[0]).groups()
+        if glyph != '❯' or prefix.strip():
+            return None
+        rows[0] = first
+    draft = '\n'.join(rows).strip()
+    if not draft:
+        return None
+    return draft, _hermes_running(lines, plain, top + 1), not prompt_visible, width
+
+
 def _claude_compacting(above, footer):
     # A collapsed paste can replace the interrupt hint while compaction
     # continues above the composer.
@@ -570,6 +624,12 @@ def _frame(fields, lines, pane, *, size=None):
                      hermes_busy=busy, running=busy,
                      draft_continues=column < _row_width(plain[cursor]),
                      slash_view=slash_view)
+    if clipped_hermes := _hermes_clipped_draft(lines, plain, cursor):
+        draft, busy, top_clipped, width = clipped_hermes
+        return Frame(*base, draft, False, hermes=True, bracketed=bracketed,
+                     foreground_command=command, scrolled=top_clipped, editor='hermes',
+                     hermes_busy=busy, running=busy, slash_view=slash_view,
+                     pane_width=width, bottom_clipped=True)
     for start in range(cursor,-1,-1):
         line=plain[start].rstrip()
         if BORDER.fullmatch(line.strip()):
@@ -878,8 +938,8 @@ def ready(observed, text, *, operator=False):
         return command is not None and command!='/' and command==observed.draft==observed.selected_command
     shown = ''.join(observed.draft.split())
     expected = ''.join(text.split())
-    if observed.scrolled:
-        if observed.hermes or observed.editor == 'agy':
+    if observed.scrolled or observed.bottom_clipped:
+        if observed.hermes or observed.editor == 'agy' or observed.bottom_clipped:
             return same_notice(observed, text, allow_clipped=True)
         # Only the end of a tall draft is visible, so it must end the text.
         return not observed.draft_continues and len(shown)>=16 and expected.endswith(shown)
@@ -958,7 +1018,7 @@ def capture(command,pane,*,on_frame=None):
 
 
 def _notice_paste_digest(view, text, *, original=None):
-    if view.editor in ('agy', 'claude', 'codex', 'dsh') and text.startswith(NOTICE_PREFIX):
+    if view.editor in ('agy', 'claude', 'codex', 'dsh', 'hermes') and text.startswith(NOTICE_PREFIX):
         # Keep existing receipts distinct by editor.
         provider = '' if view.editor == 'codex' else f'{view.editor}\0'
         if original is not None and original != text:
@@ -1001,25 +1061,82 @@ def _claude_notice_fits(view, text):
     return rows <= available
 
 
+def _same_clipped_prefix(view, text):
+    """Verify a visible slice that starts inside the text and is cut at its end.
+
+    The composer can draw every row but the caret's own row, so the visible
+    draft is a contiguous slice of the notice.  Accept it only when that slice
+    ends exactly where the next character would not fit, and the withheld tail
+    is no more than one row: anything longer means we are not looking at the
+    end of this notice.
+    """
+    width = view.pane_width
+    rows = [line.strip() for line in view.draft.splitlines()]
+    rows = [line for line in rows if line]
+    if not width or not rows:
+        return False
+    # The visible slice sits at the end of the notice. Repeated Japanese
+    # phrases make the same row appear many times, so try the last
+    # occurrences first instead of the first few.
+    starts = []
+    position = text.rfind(rows[0])
+    while position >= 0 and len(starts) < 64:
+        starts.append(position)
+        position = text.rfind(rows[0], 0, position)
+    for start in starts:
+        cursor = start
+        for index, row in enumerate(rows):
+            if index:
+                while cursor < len(text) and text[cursor] in ' \t':
+                    cursor += 1
+            if not text.startswith(row, cursor):
+                break
+            cursor += len(row)
+        else:
+            remaining = text[cursor:]
+            if not remaining or _row_width(remaining) > width:
+                continue
+            # The withheld content starts a new row because the next glyph
+            # does not fit after the last visible row.
+            if _row_width(rows[-1]) + _row_width(remaining[0]) <= width:
+                continue
+            if visible_cells(''.join(rows)) < 24:
+                continue
+            return True
+    return False
+
+
 def same_notice(view, text, *, allow_clipped=False):
-    """Compare a full draft. The immediate paste check may also use its tail."""
+    """Compare a draft, optionally with its scrolled or clipped edges."""
     if (view.editor not in ('claude','codex','dsh','hermes','agy')
             or view.waiting or view.selected or not view.draft
             or view.draft_continues
             or not text.startswith('ORRERY Mail notification: message from ')):
         return False
-    if view.scrolled or view.dsh_clipped:
+    if view.scrolled or view.dsh_clipped or view.bottom_clipped:
         if not allow_clipped:
             return False
+        if not view.bottom_clipped:
+            remaining=text.rstrip()
+            for line in reversed(view.draft.splitlines()):
+                line=line.strip()
+                if not remaining.endswith(line):
+                    return False
+                remaining=remaining.removesuffix(line).rstrip()
+            # The generic inbox hint is shared by many unrelated notifications.
+            content_end=len(NOTICE_TRAILER.sub('',text.rstrip()))
+            return bool(remaining and visible_cells(text[len(remaining):content_end])>=24)
         remaining=text.rstrip()
         for line in reversed(view.draft.splitlines()):
             line=line.strip()
             if not remaining.endswith(line):
-                return False
+                break
             remaining=remaining.removesuffix(line).rstrip()
-        # The generic inbox hint is shared by many unrelated notifications.
-        content_end=len(NOTICE_TRAILER.sub('',text.rstrip()))
-        return bool(remaining and visible_cells(text[len(remaining):content_end])>=24)
+        else:
+            content_end=len(NOTICE_TRAILER.sub('',text.rstrip()))
+            if remaining and visible_cells(text[len(remaining):content_end])>=24:
+                return True
+        return _same_clipped_prefix(view, text)
     remaining=text
     for line in view.draft.splitlines():
         line=line.strip()
@@ -1136,9 +1253,25 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return digest + view.claude_paste.encode()
             return b''
 
+        def stored_digest():
+            try:
+                return os.pread(fd, len(digest), 0)
+            except OSError:
+                # A fixture lock may be a pipe or /dev/null; it cannot own a
+                # receipt, so no clipped draft can be claimed from it.
+                return b''
+
         def same_draft(view):
-            if (view.editor != before.editor or view.waiting or view.selected
-                    or view.scrolled or view.dsh_clipped or not visible_draft_end(view)):
+            if view.editor != before.editor or view.waiting or view.selected:
+                return False
+            if view.scrolled or view.dsh_clipped or view.bottom_clipped:
+                # A clipped draft hides part of its text. Claim it only when
+                # this pane's lock records that we pasted this exact notice:
+                # a matching visible tail could also be a human's own draft.
+                return (bool(digest) and visible_draft_end(view)
+                        and same_notice(view, text, allow_clipped=True)
+                        and stored_digest() == digest)
+            if not visible_draft_end(view):
                 return False
             if same_notice(view,text):
                 return True
@@ -1200,8 +1333,12 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if claim_handoff is not None and not claim_handoff(resuming=False):
                     return defer('unknown', 'prior_delivery_unconfirmed')
                 if digest:
-                    os.ftruncate(fd, 0)
-                    os.pwrite(fd, digest, 0)
+                    try:
+                        os.ftruncate(fd, 0)
+                        os.pwrite(fd, digest, 0)
+                    except OSError:
+                        # The receipt is advisory; never fail a paste on it.
+                        pass
                 pasted=True  # A timeout after the command starts cannot prove absence.
                 trace('paste', 'attempted')
                 if command('paste-buffer','-r','-p','-d','-b',name,'-t',pane).returncode:
@@ -1292,7 +1429,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if confirmation.accepted(view):
                     trace('confirm', 'empty_stable' if view.empty else 'accepted')
                     if digest:
-                        os.ftruncate(fd, 0)
+                        try:
+                            os.ftruncate(fd, 0)
+                        except OSError:
+                            pass
                     return 'accepted'
                 saw_clear = saw_clear or confirmation.clear_since is not None
                 time.sleep(POLL)

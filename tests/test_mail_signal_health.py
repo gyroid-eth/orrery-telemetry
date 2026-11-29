@@ -514,3 +514,54 @@ def test_cleanup_cli_uses_installed_environment_and_defaults_to_preview(tmp_path
     assert applied.returncode == 0, applied.stderr
     assert '1 signals removed' in applied.stdout
     assert not path.exists()
+
+
+def test_repeated_unconfirmed_drafts_are_reported_and_told_once(tmp_path, monkeypatch):
+    now = int(time.time())
+    agents = tmp_path / 'agents'
+    pending = agents / 'FixtureChild' / '7.signal'
+    pending.parent.mkdir(parents=True)
+    pending.write_text('{}')
+    state_path = tmp_path / 'notify-state.json'
+    entry = {
+        'agent': 'FixtureChild', 'msg_key': '7', 'last_result': 'submit_failed',
+        'last_attempt_epoch': now - 5, 'editor_blocked_since_epoch': now - 90,
+        'wait_count': 3, 'wait_reason': 'input_not_found',
+    }
+    state_path.write_text(json.dumps({'FixtureChild:7': entry}))
+    session = dict(server_pid='100', pane_pid=200, created=1, session_id='$1')
+    monkeypatch.setattr(server, 'NOTIFY_STATE_FILE', str(state_path))
+    monkeypatch.setattr(server, '_signal_agent_dirs', lambda: [str(agents)])
+    monkeypatch.setattr(server, '_MAIL_HEALTH_CACHE', {'ts': 0., 'data': None})
+    monkeypatch.setattr(server, '_launchctl_job_running', lambda _: False)
+    monkeypatch.setattr(server, '_systemd_user_unit_running', lambda _: False)
+    monkeypatch.setattr(server, '_pidfile_process_running', lambda *_: (True, 100))
+    monkeypatch.setattr(server.mail_signals, 'session_names', lambda: {'FixtureChild'})
+    monkeypatch.setattr(server, 'tmux_state', lambda: {'FixtureChild': session})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: 'FixtureParent')
+    monkeypatch.setattr(server, '_resume_registration', lambda *_:
+                        dict(agent_id=37, project_key='fixture', program='claude-code'))
+    alerts = []
+    monkeypatch.setattr(server, '_child_observation_mail', lambda row, subject, body, **kw:
+                        alerts.append(subject) or 'sent')
+    health = server.mail_watcher_health()
+    assert health['stalled_recipients'] == ['FixtureChild']
+    assert health['status'] == 'yellow'
+    # One message per unresolved episode, even as the watcher keeps retrying.
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    assert alerts[0].startswith('FixtureChild')
+    assert server.mail_signals.read_notification_state(state_path)['FixtureChild:7']['stalled_alert_since'] == now - 90
+    # A subsequent retry of the same episode does not repeat the message.
+    stored = server.mail_signals.read_notification_state(state_path)
+    stored['FixtureChild:7'].update(wait_count=4, last_attempt_epoch=now)
+    state_path.write_text(json.dumps(stored))
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    # A successful delivery ends the episode.
+    stored['FixtureChild:7'].update(last_result='success', wait_count=0)
+    state_path.write_text(json.dumps(stored))
+    assert list(server.mail_signals.stalled_attempts(
+        server.mail_signals.inventory([str(agents)]),
+        server.mail_signals.read_notification_state(state_path), now + 1)) == []

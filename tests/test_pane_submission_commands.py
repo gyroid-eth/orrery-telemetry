@@ -1225,3 +1225,141 @@ def test_expired_submit_after_load_still_deletes_its_buffer(monkeypatch):
     assert submit(command, lambda: True, '%1', 'Fixture notice', on_wait=reasons.append) == 'refused'
     assert reasons == ['submission_deadline']
     assert len(loaded) == 1 and loaded == deleted
+
+
+def _wrapped_hermes_rows(text, width=64):
+    """Rows prompt_toolkit draws for one line, including the caret's space."""
+    from unicodedata import east_asian_width
+
+    rows, current, column = [], [], 0
+    for char in '❯ ' + text + ' ':
+        cells = 2 if east_asian_width(char) in ('F', 'W') else 1
+        if column + cells > width:
+            rows.append(''.join(current))
+            current, column = [], 0
+        current.append(char)
+        column += cells
+    rows.append(''.join(current))
+    return rows
+
+
+@pytest.mark.parametrize('width,pieces', [(64, 24), (49, 3)])
+def test_hermes_reads_a_wrapped_japanese_notice_whose_caret_row_is_clipped(width, pieces):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    notice = ('ORRERY Mail notification: message from ProOpus [normal]: 作業の確認。 '
+              'Body (complete; no inbox fetch needed): '
+              + '保存）、そのあと別の画面で開いて内容を確認します。' * pieces
+              + ' 最後に識別用の印を記録します。')
+    rows = _wrapped_hermes_rows(notice, width)
+    # A wide character wraps one cell early, so the cell count undercounts the
+    # rows. The composer height is that count, which leaves the caret row below
+    # the widget: prompt_toolkit reports no position at all (0,0). Only the
+    # rows above the caret are drawn.
+    from unicodedata import east_asian_width
+    cells = sum(2 if east_asian_width(c) in ('F', 'W') else 1 for c in '❯ ' + notice + ' ')
+    height = min(8, max(1, -(-cells // width)))
+    assert len(rows) > height
+    visible = rows[-height - 1:-1]
+    assert len(visible) == height
+    screen = [' ☤ fixture · 2%', '─' * width, *visible, '─' * width]
+    metadata = f'/tmp/fixture.sock\t100\t%1\t200\t0\t0\t0\t1\thermes'
+    view = submission['frame'](metadata, screen, '%1')
+    assert view is not None and view.hermes and view.bottom_clipped
+    assert submission['ready'](view, notice)
+    # The withheld row is part of the notice: a different ending is refused.
+    assert not submission['ready'](view, notice.replace('記録します', '記録しました'))
+
+
+def _clipped_hermes_fixture(submission, notice, *, width=64):
+    rows = _wrapped_hermes_rows(notice, width)
+    visible = rows[-9:-1]
+    status = ' ☤ fixture · 2%'
+    border = '─' * width
+    pending = [status, border, *visible, border]
+    idle = [status, border, '❯ ', border]
+    return pending, idle
+
+
+@pytest.mark.parametrize('owned', [True, False])
+def test_watcher_recovers_only_its_own_clipped_hermes_draft(monkeypatch, tmp_path, owned):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    lock = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda view: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    notice = ('ORRERY Mail notification: message from FixtureSender [normal]: 作業の確認。 '
+              'Body (complete; no inbox fetch needed): '
+              + '保存）、そのあと別の画面で開いて内容を確認します。' * 24
+              + ' 最後に識別用の印を記録します。')
+    pending, idle = _clipped_hermes_fixture(submission, notice)
+    screen = pending
+    effects, reasons, owned_drafts = [], [], []
+
+    empty = submission['frame']('/tmp/fixture.sock\t100\t%1\t200\t2\t0\t2\t1\thermes', idle, '%1')
+    if owned:
+        digest = submission['_notice_paste_digest'](empty, notice)
+        assert digest
+        lock.write_bytes(digest)
+
+    def tmux(*args, input=None):
+        nonlocal screen
+        operation = args[0]
+        if operation == 'display-message':
+            # The clipped screen has no mapped caret; the idle composer does.
+            row, column = (2, 2) if screen is idle else (0, 0)
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t{row}\t0\t{column}\t1\thermes'
+            return subprocess.CompletedProcess(args, 0, '\n'.join([metadata, *screen, '']), '')
+        effects.append(operation)
+        if operation == 'send-keys':
+            assert args[-1] == 'C-m'
+            screen = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(tmux, lambda: True, '%1', notice, on_wait=reasons.append,
+                    on_owned_draft=owned_drafts.append)
+    if owned:
+        assert result == 'accepted' and effects == ['send-keys']
+        assert not reasons
+    else:
+        assert result == 'refused' and not effects
+        assert reasons == ['editor_not_empty']
+
+
+def test_watcher_submits_a_fresh_notice_whose_caret_row_is_clipped(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    notice = ('ORRERY Mail notification: message from FixtureSender [normal]: 作業の確認。 '
+              'Body (complete; no inbox fetch needed): '
+              + '保存）、そのあと別の画面で開いて内容を確認します。' * 24
+              + ' 最後に識別用の印を記録します。')
+    pending, idle = _clipped_hermes_fixture(submission, notice)
+    screen = idle
+    effects, reasons = [], []
+
+    def tmux(*args, input=None):
+        nonlocal screen
+        operation = args[0]
+        if operation == 'display-message':
+            row, column = (2, 2) if screen is idle else (0, 0)
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t{row}\t0\t{column}\t1\thermes'
+            return subprocess.CompletedProcess(args, 0, '\n'.join([metadata, *screen, '']), '')
+        effects.append(operation)
+        if operation == 'load-buffer':
+            assert input == notice
+        elif operation == 'paste-buffer':
+            screen = pending
+        elif operation == 'send-keys':
+            assert args[-1] == 'C-m'
+            screen = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    assert submit(tmux, lambda: True, '%1', notice, on_wait=reasons.append) == 'accepted'
+    assert not reasons
+    assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
