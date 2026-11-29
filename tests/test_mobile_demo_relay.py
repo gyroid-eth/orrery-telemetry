@@ -1,10 +1,11 @@
 """The owner-only Demo reader has literal loopback routes and bounded bodies."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from dashboard import mobile_relay as relay
+from dashboard import mobile_diagnostics, mobile_history, mobile_relay as relay
 from test_mobile_relay import Store, request, serving
 
 
@@ -43,7 +44,7 @@ def test_new_routes_keep_owner_admission_and_head_does_not_fetch(path):
     (200,dict(ON,words=['x'*16385]),'error'),
     (200,dict(ON,extra='secret'),'error'),
 ])
-def test_http_errors_never_silently_disable_demo(status,value,expected):
+def test_http_errors_never_silently_disable_demo(status,value,expected,capsys):
     seen=[]
     class Backend(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
@@ -61,12 +62,46 @@ def test_http_errors_never_silently_disable_demo(status,value,expected):
             assert result['supported']==(expected!='unsupported')
             assert result['on']==(expected=='on')
         assert seen==[('/telemetry/demo',f'127.0.0.1:{port}','application/json')]
+    lines=capsys.readouterr().err.splitlines()
+    if expected in {'off','on'}:
+        assert lines==[]
+    else:
+        reason=f'http_{status}' if status!=200 else 'invalid_response'
+        assert len(lines)==1
+        assert lines[0].split()[1:3]==['cockpit_read','path=/telemetry/demo']
+        assert lines[0].endswith(f' reason={reason}')
 
 
-def test_reader_without_a_running_desktop_keeps_its_original_view():
+def test_slow_cockpit_read_logs_only_fixed_path_and_elapsed_time(monkeypatch,capsys):
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self,*_):pass
+        def do_GET(self):
+            assert self.path=='/telemetry/conversation?agent=SampleAgent'
+            data=b'{"text":"Synthetic private content"}'
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Backend)) as port:
+        clock=mobile_diagnostics.time.monotonic
+        monkeypatch.setattr(mobile_diagnostics,'time',SimpleNamespace(monotonic=lambda:clock()+2.1))
+        client=mobile_history.HistoryClient(port)
+        status,body=client._get('/telemetry/conversation?agent=SampleAgent')
+        assert status==200 and body['text']=='Synthetic private content'
+    [(stamp,event,path,elapsed,reason)]=[line.split() for line in capsys.readouterr().err.splitlines()]
+    assert stamp.endswith('+00:00')
+    assert event=='cockpit_read'
+    assert path=='path=/telemetry/conversation'
+    assert int(elapsed.removeprefix('elapsed_ms='))>=2100
+    assert reason=='reason=slow'
+
+
+def test_reader_without_a_running_desktop_keeps_its_original_view(capsys):
     server=ThreadingHTTPServer(('127.0.0.1',0),BaseHTTPRequestHandler)
     port=server.server_port;server.server_close()
     assert relay.DemoClient(port).status()==dict(OFF,supported=False)
+    assert capsys.readouterr().err.strip().endswith('reason=connection_refused')
 
 
 @pytest.mark.parametrize('mime',['text/javascript','application/javascript'])

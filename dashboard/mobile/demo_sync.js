@@ -2,9 +2,10 @@
 (function(){
   'use strict';
   const html=document.documentElement;
+  const POLL_MS=4000;
   html.dataset.demoSync='pending';
   let running=null,last='',loaded=false;
-  let wasOn=false;
+  let wasOn=false,confirmedSupport=false,graceTimer=null;
   try{wasOn=localStorage.getItem('orrery.mobile.demo-active.v1')==='1';}catch(_){}
   function panel(error){
     html.dataset.demoSync='failed';
@@ -28,9 +29,22 @@
       document.head.append(element);
     });
   }
-  async function apply(state){
+  function validate(state){
     if(!state||state.version!==1||typeof state.supported!=='boolean'||typeof state.on!=='boolean'||!Array.isArray(state.words))throw new Error('Demo state unavailable');
-    if(!state.supported&&wasOn)throw new Error('Waiting for the desktop Demo state');
+    if(!state.supported&&(confirmedSupport||wasOn))throw new Error('Waiting for the desktop Demo state');
+    return state;
+  }
+  function readFailed(error){
+    if(!last||html.dataset.demoSync!=='ready'){panel(error);return;}
+    // A known-on mask already protects the page. For known-off, allow three
+    // regular polling intervals before hiding in case desktop enabled masking.
+    if(!wasOn&&graceTimer===null)graceTimer=setTimeout(()=>{
+      graceTimer=null;
+      panel(error);
+    },3*POLL_MS);
+  }
+  async function apply(state){
+    clearTimeout(graceTimer);graceTimer=null;
     const key=JSON.stringify(state);
     if(key===last){html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();return;}
     html.dataset.demoSync='pending';
@@ -42,7 +56,10 @@
       loaded=true;
     }
     if(loaded)window.OrreryDemo.refresh(state);
-    if(state.supported){wasOn=state.on;try{if(wasOn)localStorage.setItem('orrery.mobile.demo-active.v1','1');else localStorage.removeItem('orrery.mobile.demo-active.v1');}catch(_){}}
+    if(state.supported){
+      confirmedSupport=true;wasOn=state.on;
+      try{if(wasOn)localStorage.setItem('orrery.mobile.demo-active.v1','1');else localStorage.removeItem('orrery.mobile.demo-active.v1');}catch(_){}
+    }
     last=key;html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();
   }
   function refresh(){
@@ -50,10 +67,11 @@
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),3500);
     running=fetch('/view/demo',{cache:'no-store',signal:abort.signal}).then(response=>{
       if(!response.ok)throw new Error('Demo state unavailable');return response.json();
-    }).then(apply).catch(panel).finally(()=>{clearTimeout(timer);running=null;});
+    }).then(validate).then(state=>apply(state).catch(panel),readFailed)
+      .finally(()=>{clearTimeout(timer);running=null;});
     return running;
   }
   window.OrreryMobileDemo=Object.freeze({refresh});
-  refresh();setInterval(()=>{if(!document.hidden)refresh();},4000);
+  refresh();setInterval(()=>{if(!document.hidden)refresh();},POLL_MS);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 })();
