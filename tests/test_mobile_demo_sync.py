@@ -46,31 +46,71 @@ def test_desktop_demo_changes_mask_and_restore_without_losing_the_draft(phone):
     if folder:
         output=Path(folder);output.mkdir(parents=True,exist_ok=True)
         (output/'mobile-demo.png').write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
+    state['demo_error']=True
+    js('OrreryMobileDemo.refresh()')
+    assert js("document.documentElement.dataset.demoSync")=='ready'
+    state['demo_error']=False
     state['demo']=dict(OFF,supported=False)
     js('OrreryMobileDemo.refresh()')
-    assert js("document.documentElement.dataset.demoSync")=='failed'
+    assert js("document.documentElement.dataset.demoSync")=='ready'
+    assert js("document.querySelector('#demo-probe').textContent")=='****** on ********* /Users/****/notes'
     assert js("document.querySelector('#terminal-text').value")==raw
 
 
-def test_unavailable_demo_hides_then_recovers_without_reloading(phone):
-    client,js,wait,state=phone
+def test_known_off_allows_short_outages_without_losing_the_draft(phone):
+    _,js,wait,state=phone
+    wait("document.documentElement.dataset.demoSync==='ready'")
     js("document.querySelector('#terminal-text').value='Keep this draft';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
+    # Advance only the outage grace timer. Network and reader timers run normally.
+    js("""(() => {
+        const schedule=window.setTimeout, cancel=window.clearTimeout;
+        window.setTimeout=(fn,delay,...args)=>{
+            if(delay!==12000)return schedule(fn,delay,...args);
+            window.demoGrace=fn;
+            return -1;
+        };
+        window.clearTimeout=id=>id===-1 ? delete window.demoGrace : cancel(id);
+    })()""")
     state['demo_error']=True
     js('OrreryMobileDemo.refresh()')
+    assert js("document.documentElement.dataset.demoSync")=='ready'
+    assert js("getComputedStyle(document.body).visibility")=='visible'
+    assert js("typeof demoGrace")=='function'
+    state['demo_error']=False
+    js('OrreryMobileDemo.refresh()')
+    assert js("typeof demoGrace")=='undefined'
+
+    state['demo']=dict(OFF,supported=False)
+    js('OrreryMobileDemo.refresh();')
+    assert js("document.documentElement.dataset.demoSync")=='ready'
+    js('window.firstGrace=window.demoGrace;OrreryMobileDemo.refresh()')
+    assert js("typeof demoGrace==='function'&&window.firstGrace===demoGrace")
+    js('demoGrace()')
     assert js("document.documentElement.dataset.demoSync")=='failed'
     assert js("getComputedStyle(document.body).visibility")=='hidden'
     assert js("getComputedStyle(document.querySelector('#terminal-sheet')).visibility")=='hidden'
     assert js("getComputedStyle(document.querySelector('.mobile-demo-status')).visibility")=='visible'
     assert js("document.querySelector('.mobile-demo-status').matches(':modal')")
-    assert js("document.querySelector('.mobile-demo-status').textContent.includes('Retry')")
+    state['demo']=OFF
+    js('OrreryMobileDemo.refresh()')
+    assert js("document.documentElement.dataset.demoSync")=='ready'
+    assert js("document.querySelector('#terminal-text').value")=='Keep this draft'
+
+
+def test_first_failed_read_hides_until_retry_succeeds(phone):
+    client,js,wait,state=phone
+    state['demo_error']=True
+    client.call('Page.reload')
+    wait("document.querySelector('.mobile-demo-status')?.matches(':modal')")
+    assert js("getComputedStyle(document.body).visibility")=='hidden'
     folder=os.environ.get('MOBILE_DEMO_CAPTURE_DIR')
     if folder:
         output=Path(folder);output.mkdir(parents=True,exist_ok=True)
         (output/'mobile-demo-error.png').write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
     state['demo_error']=False
-    js('OrreryMobileDemo.refresh()')
-    assert js("document.documentElement.dataset.demoSync")=='ready'
-    assert js("document.querySelector('#terminal-text').value")=='Keep this draft'
+    js("document.querySelector('.mobile-demo-status button').click()")
+    wait("document.documentElement.dataset.demoSync==='ready'")
+    assert js("getComputedStyle(document.body).visibility")=='visible'
 
 
 def test_first_demo_load_is_hidden_until_the_mask_is_ready(phone):

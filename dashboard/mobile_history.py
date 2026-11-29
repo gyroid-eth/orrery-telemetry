@@ -31,6 +31,11 @@ import time
 from urllib.parse import urlencode
 import zlib
 
+try:
+    from dashboard.mobile_diagnostics import log_cockpit_read
+except ModuleNotFoundError:
+    from mobile_diagnostics import log_cockpit_read
+
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 TOKEN = re.compile(r'[a-f0-9]{32}\Z')
 # Cockpit cursors are opaque to the phone. They stay in this process.
@@ -665,12 +670,16 @@ class HistoryClient:
     @contextmanager
     def _document_binary(self, path, kind, method, range_header):
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)
+        started = time.monotonic()
+        reason = 'unavailable'
+        headers_ready = False
         try:
             headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
             if range_header:
                 headers['Range'] = range_header
             con.request(method, path, headers=headers)
             response = con.getresponse()
+            reason = f'http_{response.status}' if response.status >= 400 else 'invalid_response'
             mime = response.getheader('Content-Type', '').split(';')[0].strip().lower()
             if response.status == 400:
                 error = response.getheader('X-Orrery-Preview-Error')
@@ -695,11 +704,18 @@ class HistoryClient:
                     start, end, total = map(int, match.groups())
                     if end < start or end >= total or size != end - start + 1:
                         raise HistoryUnavailable('preview_unavailable')
+            # Measure availability of the response, independent of how long
+            # the phone takes to consume a streamed file.
+            log_cockpit_read(path, started)
+            headers_ready = True
             yield response, mime, size
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as exc:
+            reason = 'timeout' if isinstance(exc, TimeoutError) else 'connection'
             raise HistoryUnavailable('preview_unavailable') from None
         finally:
             con.close()
+            if not headers_ready:
+                log_cockpit_read(path, started, reason)
 
     def diff(self, name, ref):
         return self._step_detail(name, ref, 'diff', MAX_DIFF_BYTES, project_diff)
@@ -780,7 +796,9 @@ class HistoryClient:
     def _get(self, path, *, limit=MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=UPSTREAM_TIMEOUT)
         timer = None
-        deadline = time.monotonic() + UPSTREAM_TIMEOUT
+        started = time.monotonic()
+        deadline = started + UPSTREAM_TIMEOUT
+        reason = 'unavailable'
         # Running out of time is its own code: waiting and retrying fixes it.
         late = threading.Event()
         try:
@@ -804,6 +822,7 @@ class HistoryClient:
                 headers['Content-Type'] = 'application/json'
                 con.request('POST', path, body=encode(body), headers=headers)
             response = con.getresponse()
+            reason = f'http_{response.status}' if response.status != 200 else 'invalid_response'
             if (response.status not in {200, 400, 409, 502}
                     or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                     or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):
@@ -823,12 +842,25 @@ class HistoryClient:
             # is refused even when what arrived happens to parse.
             if length is not None and len(data) != int(length):
                 raise HistoryUnavailable('history_unavailable')
-            return response.status, json.loads(data)
-        except HistoryUnavailable:
+            value = json.loads(data)
+            if response.status == 200:
+                reason = None
+            return response.status, value
+        except HistoryUnavailable as exc:
+            if exc.code == 'history_slow':
+                reason = 'timeout'
             raise
-        except (OSError, http.client.HTTPException, ValueError, UnicodeError):
-            raise HistoryUnavailable('history_slow' if late.is_set() or time.monotonic() >= deadline else 'history_unavailable') from None
+        except (OSError, http.client.HTTPException, ValueError, UnicodeError) as exc:
+            timed_out = late.is_set() or time.monotonic() >= deadline
+            if timed_out or isinstance(exc, TimeoutError):
+                reason = 'timeout'
+            elif isinstance(exc, OSError):
+                reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
+            elif isinstance(exc, http.client.HTTPException):
+                reason = 'protocol'
+            raise HistoryUnavailable('history_slow' if timed_out else 'history_unavailable') from None
         finally:
             if timer is not None:
                 timer.cancel()
             con.close()
+            log_cockpit_read(path, started, reason)

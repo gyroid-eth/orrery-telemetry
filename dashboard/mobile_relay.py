@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit, urlencode
 try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
+    from dashboard.mobile_diagnostics import log_cockpit_read
     from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
     from dashboard import mobile_input
     from dashboard import mobile_history
@@ -31,6 +32,7 @@ try:
 except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
+    from mobile_diagnostics import log_cockpit_read
     from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
     import mobile_input
     import mobile_history
@@ -88,8 +90,9 @@ class Config:
 
 class Upstream:
     """Literal loopback plus a finite internal route set; no proxy/redirects."""
-    def __init__(self, port):
+    def __init__(self, port, *, cockpit_reads=False):
         self.port = port
+        self.cockpit_reads = cockpit_reads
 
     def __call__(self, key):
         if key == 'agents':
@@ -130,8 +133,8 @@ class Upstream:
         return mobile_usage.project(raw, now=int(time.time()))
 
     def spawn_catalog(self):
-        data=self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23)
-        return mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES)
+        return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
+                          decode=lambda data: mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES))
 
     def spawn_agent(self,payload):
         data=self._read('/api/spawn','application/json',65536,timeout=90,
@@ -143,11 +146,13 @@ class Upstream:
         data=self._read('/api/spawn-status?name='+name,'application/json',65536)
         return mobile_input.decode_json(data,max_bytes=65536)
 
-    def _read(self,path,mime,limit,*,expired=False,missing=False,timeout=None,payload=None,statuses=(200,)):
+    def _read(self,path,mime,limit,*,expired=False,missing=False,timeout=None,payload=None,statuses=(200,),decode=None):
         timeout = UPSTREAM_TIMEOUT if timeout is None else timeout
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         timer = None
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
+        reason = 'unavailable'
         try:
             con.connect()
             sock = con.sock
@@ -165,23 +170,40 @@ class Upstream:
                 body=json.dumps(payload,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
             con.request('GET' if body is None else 'POST',path,body=body,headers=headers)
             response = con.getresponse()
+            reason = f'http_{response.status}' if response.status not in statuses else 'content_type'
             if expired and response.status==410:raise LookupError('upstream_event_or_cursor_expired')
             if missing and response.status==404:raise LookupError('upstream_unsupported')
             if response.status not in statuses or response.getheader('Content-Type','').split(';')[0].strip().lower() not in types:
                 raise ValueError('upstream_unavailable')
             if response.getheader('Content-Encoding', 'identity').lower() != 'identity':
+                reason = 'encoding'
                 raise ValueError('upstream_encoding')
+            reason = 'size'
             length = response.getheader('Content-Length')
             if length is not None and (not length.isdigit() or int(length)>limit):
                 raise ValueError('upstream_size')
             data=response.read(limit+1)
             if len(data)>limit:raise ValueError('upstream_size')
-            return data
-        except (http.client.HTTPException, UnicodeError) as exc:
+            reason = 'invalid_response'
+            result = decode(data) if decode is not None else data
+            reason = None
+            return result
+        except http.client.HTTPException as exc:
+            reason = 'timeout' if time.monotonic() >= deadline else 'protocol'
+            raise ValueError('upstream_protocol') from exc
+        except OSError as exc:
+            if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+                reason = 'timeout'
+            else:
+                reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
+            raise
+        except UnicodeError as exc:
             raise ValueError('upstream_protocol') from exc
         finally:
             if timer is not None:timer.cancel()
             con.close()
+            if self.cockpit_reads and payload is None:
+                log_cockpit_read(path, started, reason)
 
 
 class DemoClient:
@@ -189,14 +211,18 @@ class DemoClient:
     ASSETS={'/demo-mask.js':'/demo_mask.js','/demo-mode.js':'/demo_mode.js'}
 
     def __init__(self,port):
-        self.upstream=Upstream(port)
+        self.upstream=Upstream(port,cockpit_reads=True)
 
     def status(self):
         # Shared preference values are at most 16 Ki characters; allow their
         # UTF-8 expansion plus the finite user/host identity envelope.
-        try:raw=self.upstream._read('/telemetry/demo','application/json',128*1024,missing=True)
+        try:return self.upstream._read('/telemetry/demo','application/json',128*1024,missing=True,
+                                       decode=self._decode_status)
         except LookupError:return {'version':1,'supported':False,'on':False,'words':[],'identity':None}
         except ConnectionRefusedError:return {'version':1,'supported':False,'on':False,'words':[],'identity':None}
+
+    @staticmethod
+    def _decode_status(raw):
         value=json.loads(raw)
         if (not isinstance(value,dict) or set(value)!={'version','on','words','identity'} or
                 type(value['version']) is not int or value['version']!=1 or type(value['on']) is not bool or
@@ -743,7 +769,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_input=(input_client if input_client is not None else
                          mobile_input.InputClient(config.cockpit_port,config.owner_login,managed_send=can_send is not None)
                          if config.input_enabled else None)
-    server.mobile_spawn=mobile_spawn.MobileSpawn(Upstream(config.cockpit_port).spawn_catalog,
+    server.mobile_spawn=mobile_spawn.MobileSpawn(Upstream(config.cockpit_port,cockpit_reads=True).spawn_catalog,
                                                 upstream.spawn_agent,upstream.spawn_status)
     server.mobile_history=(history_client if history_client is not None else
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
