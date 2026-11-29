@@ -841,3 +841,100 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
                     assert response.status==200 and json.loads(data)['text']==text
                     assert len(data)<=16384 and b'\\u754c' not in data
                 finally: con.close()
+
+
+@pytest.mark.parametrize('case', ['owner', 'read_only', 'wrong_owner', 'wrong_origin'])
+def test_session_operation_uses_the_phone_write_boundary(case):
+    calls = []
+    class Input:
+        def call(self, operation, payload=None):
+            calls.append((operation, payload))
+            return dict(ok=True, result='exited')
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                          input_enabled=case != 'read_only', phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), input_client=Input(), test_port=0)
+    payload = dict(action='exit', epoch='a'*32, ticket='b'*32)
+    headers = {'Host':'viewer.example.ts.net:9443', 'Tailscale-User-Login':'owner@example.test',
+               'Origin':'https://viewer.example.ts.net:9443', 'Content-Type':'application/json'}
+    if case == 'wrong_owner':
+        headers['Tailscale-User-Login'] = 'someone@example.test'
+    if case == 'wrong_origin':
+        headers['Origin'] = 'https://other.example.ts.net:9443'
+    with serving(server) as port:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        try:
+            connection.request('POST', '/view/terminal/session', body=json.dumps(payload), headers=headers)
+            response = connection.getresponse()
+            response.read()
+            assert response.status == {'owner':200, 'read_only':405, 'wrong_owner':403, 'wrong_origin':403}[case]
+        finally:
+            connection.close()
+    assert calls == ([('session', payload)] if case == 'owner' else [])
+
+
+def test_disabling_send_keeps_the_pending_result_connected():
+    entered, finish = threading.Event(), threading.Event()
+    replies = []
+    allowed = True
+
+    class Input:
+        def call(self, operation, payload):
+            assert operation == 'session'
+            entered.set()
+            assert finish.wait(3)
+            return dict(ok=False, error='Resume skipped', stopped=True)
+
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                          input_enabled=True, phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), input_client=Input(), test_port=0,
+                               can_send=lambda: allowed)
+    headers = {'Host':'viewer.example.ts.net:9443', 'Tailscale-User-Login':'owner@example.test',
+               'Origin':'https://viewer.example.ts.net:9443', 'Content-Type':'application/json'}
+    payload = json.dumps(dict(action='exit', epoch='a'*32, ticket='b'*32))
+
+    def send(port):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+        try:
+            conn.request('POST', '/view/terminal/session', body=payload, headers=headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
+    with serving(server) as port:
+        worker = threading.Thread(target=lambda: replies.append(send(port)))
+        worker.start()
+        try:
+            assert entered.wait(3)
+            allowed = False
+            assert send(port)[0] == 405
+        finally:
+            finish.set()
+            worker.join(4)
+    assert replies == [(200, dict(ok=False, error='Resume skipped', stopped=True))]
+
+
+@pytest.mark.parametrize('managed', [False, True])
+def test_session_client_marks_only_managed_send_requests(managed):
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    headers = []
+    class Cockpit(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            headers.append(self.headers.get('X-ORRERY-Mobile-Managed-Send'))
+            value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            body = json.dumps(dict(contract=CONTRACT, epoch=value['epoch'], ok=True, result='exited', stopped=True)).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Cockpit)) as port:
+        client = InputClient(port, 'owner@example.test', managed_send=managed)
+        result = client.call('session', dict(epoch='a'*32, action='exit', ticket='b'*32))
+    assert result['stopped'] is True
+    assert headers == ['1' if managed else None]

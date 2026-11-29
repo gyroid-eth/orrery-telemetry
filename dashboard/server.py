@@ -50,7 +50,7 @@ from collections import deque
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 59
+API_GENERATION = 60
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -1075,6 +1075,53 @@ def _agent_process_pid(
             return pid
         stack.extend(children.get(pid, ()))
     return None
+
+
+def _action_process_births(pids):
+    if not pids:
+        return {}
+    try:
+        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", "pid=,lstart="],
+                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    births = {}
+    for line in out.stdout.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and parts[0].isascii() and parts[0].isdigit():
+            births[int(parts[0])] = parts[1].strip()
+    return births
+
+
+def _action_launch_fields(session, program, tree):
+    """Bind the tmux incarnation and the provider under its active pane."""
+    sid, server = session.get("session_id", ""), session.get("server_pid", "")
+    pane = session.get("pane_pid")
+    if (not re.fullmatch(r"\$\d+", sid) or not str(server).isdigit()
+            or not session.get("created") or not tree or pane not in tree[0]):
+        return None
+    provider = _agent_process_pid(pane, tree, program) or pane
+    return (sid, str(server), session["created"], pane, provider, session.get("codex_launch_id", ""))
+
+
+def _action_launch_revision(fields, births):
+    if fields is None or any(pid not in births for pid in fields[3:5]):
+        return None
+    return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
+
+
+def _expected_action_launch(session, expected, program, *, allow_stopped=False):
+    if not isinstance(expected, str) or not (
+        re.fullmatch(r"[0-9a-f]{64}", expected) or allow_stopped and expected == "stopped"
+    ):
+        return False
+    current = tmux_state().get(session)
+    if expected == "stopped":
+        return current is None
+    if current is None:
+        return False
+    fields = _action_launch_fields(current, program, _process_tree_snapshot(fresh=True))
+    return fields is not None and _action_launch_revision(fields, _action_process_births(set(fields[3:5]))) == expected
 
 
 def _agent_process_alive(
@@ -2459,7 +2506,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
     registrations = _batched_registrations()
     # One `ps` snapshot per refresh (4.5s TTL) shared by every registered
     # agent, Codex and Claude alike.
-    process_tree = _process_tree_snapshot() if mail_agents else None
+    process_tree = _process_tree_snapshot() if sessions else None
     codex_apps = _codex_app_runtimes()
     now = int(time.time())
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
@@ -2615,6 +2662,20 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         finally:
             if con is not None:
                 con.close()
+
+    action_launches = {
+        row["name"]: fields for row in rows
+        if row["category"] in {"agent", "finished"} and row["name"] in sessions
+        if (fields := _action_launch_fields(sessions[row["name"]], row["program"], process_tree)) is not None
+    }
+    births = _action_process_births({pid for fields in action_launches.values() for pid in fields[3:5]})
+    for row in rows:
+        fields = action_launches.get(row["name"])
+        revision = _action_launch_revision(fields, births)
+        if revision is not None:
+            row["session_action_revision"] = revision
+            row["session_action_pane"] = hashlib.sha256(
+                json.dumps([fields[:4], births[fields[3]]]).encode()).hexdigest()
 
     screen_launches = (_card_screen_launches() if any(
         row["running"] and row.get("program") in ("", "claude", "claude-code", "antigravity", *harness_runtime.HARNESSES)
@@ -8713,11 +8774,14 @@ def _permission_resume_material(session, sid, *, live=None):
 
 
 def do_jump(session: str, *, open_terminal: bool | None = None,
-            base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET) -> dict:
+            base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
+            expected_start=_TOOLS_UNSET) -> dict:
     """A tools request selects tools for a stopped agent's next launch."""
     if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.\-]+", session):
         return {"ok": False, "error": "invalid session name"}
     requested = base is not _TOOLS_UNSET or tools is not _TOOLS_UNSET
+    if expected_start is not _TOOLS_UNSET and permission is _TOOLS_UNSET:
+        return {"ok": False, "error": "A launch proof requires a permission request"}
     if check_only is not _TOOLS_UNSET and (type(check_only) is not bool or permission is _TOOLS_UNSET):
         return {"ok": False, "error": "check_only requires a permission request and a boolean value"}
     if permission is not _TOOLS_UNSET:
@@ -8747,7 +8811,8 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
             if requested:
                 return report(_jump_with_tools(session, module, base=base, tools=tools,
                                                permission=None if permission is _TOOLS_UNSET else permission,
-                                               open_terminal=open_terminal, check_only=check_only is True, audit=audit))
+                                               open_terminal=open_terminal, check_only=check_only is True, audit=audit,
+                                               **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {})))
             return _do_jump(session, open_terminal=open_terminal)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
@@ -8777,7 +8842,8 @@ def _permission_stopped_terminal(session, sessions):
     return f"{live['session_id']}|{live['created']}|{live['server_pid']}"
 
 
-def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, permission=None, check_only=False):
+def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, permission=None, check_only=False,
+                     expected_start=_TOOLS_UNSET):
     boot = module.boot_time()
     live = _child_session_live(session, boot)
     if live is None:
@@ -8936,6 +9002,9 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         if keep_browser_off:
             candidate["browser_disabled"] = True
         profile = None
+    if expected_start is not _TOOLS_UNSET and not _expected_action_launch(
+            session, expected_start, program, allow_stopped=True):
+        return {"ok": False, "error": "The session launch changed. Choose permissions again"}
     if check_only:
         if provider in {"claude", "codex"}:
             selection.check_screen_relay(spec)
@@ -11430,9 +11499,9 @@ def _pane_agent_process(session: str, ps_output: str | None = None) -> str:
     return ""
 
 
-def do_exit(session: str, *, history_session_id=_TOOLS_UNSET) -> dict:
+def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET) -> dict:
     if history_session_id is _TOOLS_UNSET:
-        return _do_exit(session)
+        return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
     if not isinstance(session, str) or not _valid(session) or session.startswith(("warm-", "pending-")):
         return {"ok": False, "error": "Invalid or protected session"}
     try:
@@ -11443,7 +11512,8 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET) -> dict:
                 return {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
             program, provider, _state, record, saved, _cwd = _permission_resume_material(
                 session, history_session_id, live=live)
-            result = _do_exit(session, sessions=sessions, verified_program=program)
+            result = _do_exit(session, sessions=sessions, verified_program=program,
+                              **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
             if (result.get("ok") and provider == "claude" and saved.get("launch_id") == _CLAUDE_DEFAULT_LAUNCH
                     and not os.path.lexists(record)):
                 policy = _claude_chrome_policy_module()
@@ -11491,7 +11561,7 @@ def _write_exit_refusal_frame(session, reason, frame):
         logging.warning("Exit refused session=%s reason=%s frame=%s", session, reason, path)
 
 
-def _do_exit(session: str, *, sessions=None, verified_program=None) -> dict:
+def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET) -> dict:
     """running/finished エージェントに `/exit` を送り、Claude を graceful exit させる。
 
     安全弁:
@@ -11517,6 +11587,10 @@ def _do_exit(session: str, *, sessions=None, verified_program=None) -> dict:
                 "error": f"agent '{session}' category={target['category']} "
                          "- only running/finished are exitable",
                 "category": target.get("category")}
+    if expected_start is not _TOOLS_UNSET and sessions is None:
+        sessions = tmux_state()
+        if session not in sessions or not re.fullmatch(r"\$\d+", sessions[session].get("session_id", "")):
+            return {"ok": False, "error": "The session launch changed. Choose Exit again"}
     selector = session
     if verified_program is not None and target.get("program") != verified_program:
         return {"ok": False, "error": "The agent's provider changed before exit"}
@@ -11540,6 +11614,11 @@ def _do_exit(session: str, *, sessions=None, verified_program=None) -> dict:
     # measured `agy` PID, and leave the bash runner alive so it can report,
     # release reservations, retire the child, and clean transient state.
     program = verified_program or _agent_program(session)
+    def same_launch():
+        return expected_start is _TOOLS_UNSET or _expected_action_launch(
+            session, expected_start, target.get("program") or program)
+    if not same_launch():
+        return {"ok": False, "error": "The session launch changed. Choose Exit again"}
     if (
         target["category"] == "agent"
         and program.startswith("antigravity")
@@ -11547,7 +11626,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None) -> dict:
         and _tmux_session_env(session, "AGENTSTACK_GEMINI_INTERACTIVE") != "1"
     ):
         provider_pid = _fresh_agent_process_pid(session, program)
-        if provider_pid is None:
+        if provider_pid is None or not same_launch():
             return {
                 "ok": False,
                 "error": "Antigravity process could not be revalidated; refusing to signal",
@@ -11599,7 +11678,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None) -> dict:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
     error, interrupted = _MODE_API['runtime_tmux_api']()['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        lambda: observed_target() == observed, pane, interrupt_key=interrupt_key,
+        lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
         activity=lambda screen: harness_activity.parse_activity(screen, program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(session, reason, frame))
     if error:
@@ -11925,7 +12004,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:from dashboard.fresh_backend import CAPABILITIES
                 except ModuleNotFoundError:from fresh_backend import CAPABILITIES
                 payload=dict(name='orrery-telemetry',version=_resolve_version(),api=API_GENERATION,
-                             runtime_mode='fresh',mail_instance_id=config['instance_id'],capabilities=CAPABILITIES)
+                             runtime_mode='fresh',mail_instance_id=config['instance_id'],
+                             capabilities=CAPABILITIES,session_action_revision=True)
             elif path=='/api/agents':
                 if set(query)-{'days','scope'}:raise ValueError('invalid_query')
                 _parse_history_days(query.get('days',[''])[0])
@@ -12189,7 +12269,8 @@ class Handler(BaseHTTPRequestHandler):
             # API (ORRERY cockpit): raise it only when something they rely on
             # is added or changes meaning; record it in a changelog.d fragment.
             # Managed this way from 2 on; every earlier release reported 1.
-            self._send(200, json.dumps({"name": "orrery-telemetry", "version": version, "api": API_GENERATION}).encode(), "application/json; charset=utf-8")
+            self._send(200, json.dumps({"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
+                                        "session_action_revision": True}).encode(), "application/json; charset=utf-8")
         elif path == "/api/mobile-portrait":
             import ipaddress
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:
@@ -12605,17 +12686,15 @@ class Handler(BaseHTTPRequestHandler):
             elif "open" in body and type(body["open"]) is not bool:
                 result = {"ok": False, "error": "open must be a boolean"}
             else:
-                options = {key: body[key] for key in ("base", "tools", "permission", "check_only") if key in body}
+                options = {key: body[key] for key in ("base", "tools", "permission", "check_only", "expected_start") if key in body}
                 if "open" in body:
                     options["open_terminal"] = body["open"]
                 result = do_jump(session, **options)
         elif path == "/api/exit":
-            if "history_session_id" not in body:
-                result = do_exit(session)
-            elif body.get("runtime_mode") not in (None, "legacy"):
+            if "history_session_id" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
             else:
-                result = do_exit(session, history_session_id=body["history_session_id"])
+                result = do_exit(session, **{key: body[key] for key in ("history_session_id", "expected_start") if key in body})
         elif path == "/api/annotate":
             # 役割ラベルの upsert/削除。name は session でも name でも受ける。
             nm = body.get("name") or body.get("session") or ""

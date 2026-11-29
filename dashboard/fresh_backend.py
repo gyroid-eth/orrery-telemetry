@@ -58,7 +58,7 @@ class Backend:
 
     async def target_action(self, path, payload, *, opener=None, open_default=True):
         from agentstack_mail.fresh_targets import Targets, SELECTORS
-        extra={'mode'} if path=='/api/kill' else {'open'}
+        extra={'mode'} if path=='/api/kill' else {'expected_start'} if path=='/api/exit' else {'open'}
         if set(payload)-SELECTORS-extra or 'open' in payload and type(payload['open']) is not bool:
             raise B1Error('FRESH_TARGET_QUERY_INVALID')
         targets=Targets(self.client,self.root)
@@ -69,8 +69,10 @@ class Backend:
                 result.update(error=CLEANUP_ATTACHED_MESSAGE,error_code='FRESH_CLEANUP_ATTACHED')
             return result
         if path=='/api/exit':
-            if 'open' in payload:raise B1Error('FRESH_TARGET_QUERY_INVALID')
-            return await targets.exit(query)
+            expected = payload.get('expected_start')
+            if 'expected_start' in payload and (not isinstance(expected,str) or not re.fullmatch(r'[0-9a-f]{64}',expected)):
+                raise B1Error('FRESH_TARGET_QUERY_INVALID')
+            return await targets.exit(query, **({'expected_start':expected} if expected is not None else {}))
         return await targets.jump(query,open_terminal=payload.get('open',open_default),opener=opener)
 
     async def read(self, route, query):
@@ -97,7 +99,7 @@ class Backend:
         finally:await runtime.close()
 
     async def roster(self):
-        from agentstack_mail.fresh_targets import Targets, Selected
+        from agentstack_mail.fresh_targets import Targets, Selected, launch_revision
         from agentstack_mail.fresh_end import read_run_end
         context, proof = self.client._load()
         runtime = await FreshRuntime.open(Path(context['root']) / 'config.json')
@@ -123,7 +125,8 @@ class Backend:
                         if backend=='strata':row['locality']='local'
                     launch=client.path.parent/'launch';current=launch/'current.json'
                     if not current.exists():continue
-                    launch_id=_read_private(current)['launch_id']
+                    selection=_read_private(current)
+                    launch_id=selection['launch_id']
                     if str(UUID(launch_id))!=launch_id:raise B1Error('FRESH_LAUNCH_RECEIPT_MISMATCH')
                     run=launch/'runs'/launch_id
                     intent=_read_private(run/'intent.json');pinned(client,intent)
@@ -140,9 +143,8 @@ class Backend:
                             route=_read_private(run/'tmux.json');pinned(client,route)
                             Targets.validate_display_route(route)
                             if route.get('launch_id')!=launch_id:raise B1Error('FRESH_TMUX_TARGET_CHANGED')
-                            from agentstack_mail.storage_origin_contract import digest
-                            signature=digest(dict(context=client.context_digest,intent=intent,receipt=receipt,route=route,
-                                ended=outcome.record if outcome is not None else None))
+                            signature=launch_revision(client,selection,intent,receipt,outcome,route)
+                            if not ended:row['session_action_revision']=signature
                             selections.append(Selected(client,row['name'],run,intent,receipt,outcome,route,signature))
                     # A receipt proves native startup, not a currently live OS process.
                 except (B1Error,OSError,ValueError,KeyError):
@@ -173,6 +175,7 @@ class Backend:
                     observation=dict(state='unknown',age_ms=None,reason='unobserved'))
                 if fact is not None:
                     row.update(fact,observation=dict(state='observed',age_ms=round((time.monotonic()-cache[1])*1000),reason=None))
+                if row['running'] is not True:row.pop('session_action_revision',None)
             return dict(mail_instance_id=context['mail_instance_id'], agents=rows,observation_truncated=len(contexts)>128)
         finally:await runtime.close()
 

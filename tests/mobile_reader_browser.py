@@ -77,6 +77,11 @@ def phone(request):
     snapshot = dict(schema=1, window='day', observed_at=time.time(), sources={k: source for k in ['agents', 'graph', 'mail']}, agents=[agent], period=dict(seconds=86400, activity_unknown=0), graph=dict(nodes=[agent], edges=[], spawn=[], degraded=False, unrepresented_edges=0), timeline=dict(scope='0'*32, mail=[], states=[], events_truncated=False, edges_truncated=False, states_truncated=False))
     events = [dict(id='result', kind='text', role='assistant', text=RESULT, ts='2026-01-01T08:45:00Z'), dict(id='request', kind='text', role='user', text='Please check the large cache once more.', ts='2026-01-01T08:45:30Z'), dict(id='question', kind='text', role='assistant', text='Use the same inputs for the next run?', ts='2026-01-01T08:46:00Z')]
     state = dict(events=events, error=None, preview_error=False, calls=[], get_calls=[], mail=None, draft='', snapshot=snapshot)
+    parameters = getattr(request, 'param', (390, 844))
+    session = parameters if isinstance(parameters, dict) else {}
+    state.update(session)
+    if session:
+        agent.update(browser_use=False, computer_use_reason='Screen relay mode could not be verified')
     choice = dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='fixture-revision')
     def terminal_contract():
         return dict(contract='orrery-mobile-pane-v1', epoch=state.get('terminal_epoch','fixture-epoch'))
@@ -131,7 +136,9 @@ def phone(request):
                 return self.send(dict(ok=True, agent=agent, provider=state.get('provider',''),
                                       limited=False, tail_only=False, **page))
             if path == '/view/terminal':
-                return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane', enabled=True, ack='tmux-command-accepted'))
+                features = {'session_controls':True} if state.get('session') else {}
+                return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
+                                      enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
             if path == '/view/conversation/preview':
                 preview=state.get('file_preview',dict(ok=True, kind='text', text='File contents', notice='Current file, not a recorded snapshot.'))
                 if 'thumbnail=1' in self.path and preview.get('kind')=='image':
@@ -162,6 +169,24 @@ def phone(request):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
             operation = self.path.rsplit('/', 1)[-1]
+            if self.path == '/view/terminal/session':
+                if not state.get('session'):
+                    return self.send(dict(error='input_unavailable'), status=503)
+                state['calls'].append((operation, payload))
+                response = dict(terminal_contract(), ok=True)
+                action = payload['action']
+                if action == 'view':
+                    controls = dict(
+                        computer_use=dict(value=None, action='restart', options=['off', 'view', 'control'],
+                                          reason='', observation='Screen relay mode could not be verified', unavailable={}),
+                        browser_use=dict(value='off', action='restart', options=['off', 'temporary'],
+                                         reason='', observation='', unavailable={'personal':'My Chrome is unavailable'}),
+                    )
+                    return self.send(dict(response, controls=controls, can_exit=True, ticket='a'*32, managed_launch=False))
+                state['gate'].wait(5)
+                if action == 'exit':
+                    return self.send(dict(response, ok=False, error='The session no longer exists'))
+                return self.send(dict(response, result='restarted', warning=''))
             state['calls'].append((operation, payload))
             if self.path == '/view/spawn' and state.get('spawn_receipt'):
                 return self.send(state['spawn_receipt'])
@@ -220,7 +245,7 @@ def phone(request):
             client.call(method)
         client.call('Network.setCacheDisabled', cacheDisabled=True)
         client.call('Emulation.setFocusEmulationEnabled', enabled=True)
-        width, height = getattr(request, 'param', (390, 844))
+        width, height = (390, 844) if session else parameters
         client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
         client.call('Page.navigate', url=f'http://127.0.0.1:{server.server_port}/')
 
@@ -237,7 +262,8 @@ def phone(request):
                 time.sleep(.03)
             raise AssertionError(expression + ': ' + str(js("document.querySelector('#terminal-sheet').innerText")))
 
-        wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent==='History · Terminal'")
+        header = 'History enabled' if session.get('read_only') else 'History · Terminal'
+        wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent===" + repr(header))
         js("OrreryMobileTerminal.open('SampleAgent')")
         wait("document.querySelector('[data-id=question]')!==null")
         js('document.fonts.ready')
