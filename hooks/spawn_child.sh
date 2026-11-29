@@ -1400,6 +1400,43 @@ append_child_workspace_environment() {
         -e "AGENTSTACK_LAUNCH_PROJECT_KEY=$PROJECT_KEY"
         -e "AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS=$AGENTSTACK_EXTRA_PROTECTED_ROOTS"
         -e "AGENTSTACK_LAUNCH_CONTEXT_HELPER=$PROJECT_CONTEXT_HELPER")
+    CHILD_SHELL_LOG="$CHILD_STATE_DIR/$CHILD_NAME.launch-shell.log"
+    rm -f "$CHILD_SHELL_LOG" 2>/dev/null || true
+    TMUX_ENV_ARGS+=(-e "AGENTSTACK_LAUNCH_SHELL_LOG=$CHILD_SHELL_LOG")
+}
+
+# The first commands of every child's login shell: enter the working folder and
+# resolve its workspace. When either fails the shell exits and tmux removes the
+# pane with whatever it printed, so a launch on a machine with a broken `git`
+# ended with an empty screen and no reason (2026-11-29). Their stderr is also
+# kept in AGENTSTACK_LAUNCH_SHELL_LOG for the launcher to report; on success it
+# is shown as before and the file is emptied. Exit statuses are unchanged.
+# Double quotes only: the launch commands embed this in single quotes.
+CHILD_WORKSPACE_PRELUDE='_ags_shell_log="${AGENTSTACK_LAUNCH_SHELL_LOG:-/dev/null}"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" 2>>"$_ags_shell_log" || { _ags_rc=$?; printf "%s\n" "cd to the working folder failed (exit $_ags_rc)" >>"$_ags_shell_log"; cat "$_ags_shell_log" >&2; exit $_ags_rc; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY" 2>>"$_ags_shell_log")" || { _ags_rc=$?; printf "%s\n" "workspace check failed (exit $_ags_rc)" >>"$_ags_shell_log"; cat "$_ags_shell_log" >&2; exit $_ags_rc; }; cat "$_ags_shell_log" >&2; : >"$_ags_shell_log"; eval "$_ags_workspace_context"; unset _ags_workspace_context _ags_shell_log _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
+
+# One reason line for a child whose session ended before its CLI was ready.
+# The login shell's own failure comes first; otherwise the last screen line;
+# otherwise how long it lived. The dashboard shows this line.
+report_child_early_exit() {
+    local cli="$1" waited="$2" last_screen="${3:-}" shell_text="" last_line=""
+    if [[ -n "${CHILD_SHELL_LOG:-}" && -s "$CHILD_SHELL_LOG" ]]; then
+        shell_text="$(pane_diagnostic_lines < "$CHILD_SHELL_LOG" | tail -n 5)"
+    fi
+    rm -f "${CHILD_SHELL_LOG:-}" 2>/dev/null || true
+    if [[ -n "$shell_text" ]]; then
+        spawn_note "The agent's login shell stopped before $cli started. Its output:
+$(printf '%s\n' "$shell_text" | sed 's/^/    | /')"
+        last_line="$(printf '%s\n' "$shell_text" | grep -v -E '^(cd to the working folder|workspace check) failed \(exit [0-9]+\)$' | tail -n 1)"
+        [[ -n "$last_line" ]] || last_line="$(printf '%s\n' "$shell_text" | tail -n 1)"
+        spawn_reason "The agent's login shell stopped before $cli started: $last_line"
+        return 0
+    fi
+    last_line="$(printf '%s' "$last_screen" | pane_normalize_nbsp | pane_nonblank_tail 1 | cut -c1-200)"
+    if [[ -n "$last_line" ]]; then
+        spawn_reason "$cli exited ${waited}s after start, before it was ready. Last line on its screen: $last_line"
+    else
+        spawn_reason "$cli exited ${waited}s after start, before it was ready, with nothing on its screen"
+    fi
 }
 
 codex_child_environment_exports_quoted() {
@@ -2079,6 +2116,7 @@ wait_for_claude_ready() {
         fi
         if ! tmux has-session -t "=$session_name" 2>/dev/null; then
             claude_record_failure "$session_name" "Claude terminated before readiness" "$last_seen"
+            report_child_early_exit Claude "$waited" "$last_seen"
             echo "[$log_prefix] Claude session '$session_name' died after ${waited}s (last screen above and in $SPAWN_INCIDENT_LOG)." >&2
             echo "[$log_prefix] Aborting: Claude terminated before readiness." >&2
             return 1
@@ -2486,6 +2524,7 @@ codex_watch_initial_task() {
             codex_session_alive "$session_name" || session_rc=$?
             if [[ "$session_rc" == 1 ]]; then
                 echo "[$log_prefix] Codex session '$session_name' died after ${waited}s (explicit session absence)." >&2
+                report_child_early_exit Codex "$waited" "${pane_text:-}"
                 return 2
             fi
             # A valid has-session observation can outlive a transient capture
@@ -3037,7 +3076,7 @@ build_embedded_task_prompt() {
 # text travels in a private file (a tmux environment value has a size limit)
 # that the child's shell reads once and removes.
 claude_child_launch_command() {
-    local inner='cd "$AGENTSTACK_LAUNCH_WORK_DIR" || exit $?; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || exit $?; eval "$_ags_workspace_context"; unset _ags_workspace_context AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER; export PATH="$HOME/.local/bin:$PATH"; MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
+    local inner="$CHILD_WORKSPACE_PRELUDE"' export PATH="$HOME/.local/bin:$PATH"; MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
     if [[ -n "${CLAUDE_CHILD_TOOL_FLAGS:-}" ]]; then
         inner+=" $CLAUDE_CHILD_TOOL_FLAGS"
     fi
@@ -3686,7 +3725,7 @@ ${TASK}"
             "$CHILD_SHELL"' -lc '"'"'
                 '"$(codex_child_environment_exports_quoted)"'
                 '"$CODEX_CHILD_PATH_SETUP_QUOTED"';
-                cd "$AGENTSTACK_LAUNCH_WORK_DIR" || exit $?; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || exit $?; eval "$_ags_workspace_context"; unset _ags_workspace_context AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;
+                '"$CHILD_WORKSPACE_PRELUDE"'
                 # The child never sources a user-side bootstrap: identity comes
                 # from the reserved name and token file, and a failing script
                 # under set -e would take the whole session with it (2026-09-03).
@@ -3904,6 +3943,7 @@ ${TASK}"
             || echo "Warning: successful child handoff cleanup failed; private handoff remains" >&2
     fi
     PRE_REGISTERED_SUCCESS=true
+    rm -f "${CHILD_SHELL_LOG:-}" 2>/dev/null || true
     if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
         claude_watch_initial_task "$CHILD_NAME" "$PARENT_NAME" "$CHILD_TOKEN_FILE" "$CHILD_PROMPT"
     fi
@@ -4589,7 +4629,7 @@ elif [[ "$USE_CODEX" == true ]]; then
         "$CHILD_SHELL"' -lc '"'"'
                 '"$(codex_child_environment_exports_quoted)"'
                 '"$CODEX_CHILD_PATH_SETUP_QUOTED"';
-                cd "$AGENTSTACK_LAUNCH_WORK_DIR" || exit $?; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || exit $?; eval "$_ags_workspace_context"; unset _ags_workspace_context AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;
+                '"$CHILD_WORKSPACE_PRELUDE"'
             # See the pre-registered path: no user-side bootstrap is sourced.
             # See the pre-registered path: the product owns the launch flags and
             # never hands off to a user-side launcher.
@@ -4709,6 +4749,7 @@ fi
 
 open_child_terminal "$CHILD_NAME"
 SPAWN_COMPLETED=true
+rm -f "${CHILD_SHELL_LOG:-}" 2>/dev/null || true
 if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
     claude_watch_initial_task "$CHILD_NAME" "$PARENT_NAME" "$CHILD_TOKEN_FILE" "$CHILD_PROMPT"
 fi

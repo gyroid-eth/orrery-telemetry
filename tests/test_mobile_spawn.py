@@ -346,7 +346,7 @@ def test_mobile_launch_returns_only_a_safe_failure_reason(asynchronous):
                               input_enabled=True, phone_policy_reviewed=True)
         with serving(relay.make_server(config,store=Store(),input_client=Input(31),test_port=0)) as port:
             _, catalog = request(port, 'GET', '/view/spawn')
-            expected = {'state':'failed','failure_reason':'unsupported_tools'}
+            expected = {'state':'failed','failure_reason':'unsupported_tools','failure_stage':'launcher'}
             result = request(port, 'POST', '/view/spawn', payload(catalog))
             if asynchronous:
                 assert result == (200, {'state':'launching','name':'FixtureCurie'})

@@ -10,8 +10,10 @@ import time
 
 try:
     from dashboard.mobile_input import NAME
+    from dashboard import spawn_failure
 except ModuleNotFoundError:
     from mobile_input import NAME
+    import spawn_failure
 
 
 RECEIPT = re.compile(r'[a-f0-9]{32}\Z')
@@ -199,6 +201,19 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
     return payload
 
 
+def _failure_detail(response):
+    """The stage code and cleaned cause sentence of a failed launch."""
+    result = response.get('result')
+    if isinstance(result, dict):
+        response = {**response, **result}
+    failure = response.get('failure')
+    if not isinstance(failure, dict):
+        failure = spawn_failure.describe(response)
+    stage = failure.get('stage')
+    stage = stage if stage in spawn_failure.STAGES else 'launcher'
+    return stage, spawn_failure.clean(failure.get('reason') or '')
+
+
 def _failure_reason(response):
     """Publish only fixed codes. Launcher diagnostics may contain local data."""
     result = response.get('result')
@@ -236,10 +251,18 @@ class Receipt:
     name: str | None = None
     status_until: float | None = None
     failure_reason: str | None = None
+    failure_stage: str | None = None
+    failure_text: str = ''
 
     def public(self):
         return {'state':self.state, **({'name':self.name} if self.name else {}),
-                **({'failure_reason':self.failure_reason} if self.failure_reason else {})}
+                **({'failure_reason':self.failure_reason} if self.failure_reason else {}),
+                **({'failure_stage':self.failure_stage} if self.failure_stage else {}),
+                **({'failure_text':self.failure_text} if self.failure_text else {})}
+
+    def failed(self, response):
+        self.failure_reason = _failure_reason(response)
+        self.failure_stage, self.failure_text = _failure_detail(response)
 
 
 class MobileSpawn:
@@ -327,14 +350,15 @@ class MobileSpawn:
             receipt = Receipt(epoch, self._clock() + RECEIPT_TTL)
             self._receipts[receipt_id] = receipt
 
-        status_until = failure_reason = None
+        status_until = None
+        failure = None
         try:
             result = self._launch(_options(model, route, directory, task.strip(), role.strip(),
                                            effort or route['default_effort'],
                                            computer, browser, configurable, browser_mode=mode))
             if result.get('ok') is False:
                 state, name = 'failed', None
-                failure_reason = _failure_reason(result)
+                failure = result
             elif result.get('ok') is True and _matches_name(result.get('child_name')):
                 state, name = ('launching' if result.get('pending') is True else 'ready'), result['child_name']
                 seconds = result.get('verdict_deadline_seconds')
@@ -347,7 +371,8 @@ class MobileSpawn:
             state, name = 'unknown', None
         with self._lock:
             receipt.state, receipt.name, receipt.status_until = state, name, status_until
-            receipt.failure_reason = failure_reason
+            if failure is not None:
+                receipt.failed(failure)
             return receipt.public()
 
     def status(self, epoch, receipt_id):
@@ -371,7 +396,7 @@ class MobileSpawn:
                 if result.get('ok') is True and result.get('name') == name and state in {'ready','failed'}:
                     receipt.state = state
                     if state == 'failed':
-                        receipt.failure_reason = _failure_reason(result)
+                        receipt.failed(result)
                 elif receipt.status_until is not None and self._clock() >= receipt.status_until:
                     receipt.state = 'unknown'
             return receipt.public()

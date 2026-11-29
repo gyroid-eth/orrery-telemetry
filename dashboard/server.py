@@ -73,7 +73,7 @@ if __name__ == '__main__':
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -87,6 +87,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_activity
     import dsh_history
     import hermes_history
+    import spawn_failure
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -10053,6 +10054,9 @@ def _spawn_launch_record(name: str, result: dict) -> None:
                       if now - v["ts"] > _SPAWN_LAUNCH_RETENTION]:
             _SPAWN_LAUNCHES.pop(stale, None)
         previous = _SPAWN_LAUNCHES.get(name)
+        if state == "failed" and "failure" not in result:
+            provider = result.get("provider") or (previous or {}).get("result", {}).get("provider") or ""
+            result = _spawn_failure_noted(name, provider, result)
         _SPAWN_LAUNCHES[name] = {
             "ts": now,
             "started": previous["started"] if previous else now,
@@ -10061,6 +10065,13 @@ def _spawn_launch_record(name: str, result: dict) -> None:
         }
     if state != "launching":
         _wsl_anchor_settle(name)
+
+
+def _spawn_failure_noted(name: str, provider: str, result: dict) -> dict:
+    """Attach the shareable cause of a failed launch and log it once."""
+    failure = spawn_failure.describe(result)
+    logging.warning("%s", spawn_failure.log_line(name, provider, failure))
+    return {**result, "failure": failure}
 
 
 _SPAWN_REASON_PREFIX = "[spawn_child] reason: "
@@ -10131,6 +10142,8 @@ def _spawn_log_tail_and_reason(log_path) -> tuple[str, str]:
                     else:
                         reason = "; ".join(visible)
                 reason = f"{reason}; {error}" if budget and len(reason) <= budget else error
+    if not reason:
+        reason = next((line.strip() for line in lines if line.startswith("agentstack: ")), "")
     return text[-1000:], reason[:500]
 
 
@@ -10147,6 +10160,7 @@ def spawn_launch_status(name: str) -> dict:
         "age": round(time.time() - entry["started"], 1),
         "error": result.get("error"),
         "detail": result.get("detail"),
+        **({"failure": result["failure"]} if result.get("failure") else {}),
         "result": result if entry["state"] != "launching" else None,
         **({"phase": result["phase"]} if result.get("phase") else {}),
     }
@@ -12709,6 +12723,12 @@ class Handler(BaseHTTPRequestHandler):
             result = _log_js_error(body)
         elif path == "/api/spawn":
             result = do_spawn_held(body)
+            if isinstance(result, dict) and not result.get("ok"):
+                # The response keeps its contract; the screens derive the
+                # same stage from its error. Only the log line is added.
+                _spawn_failure_noted(
+                    str(result.get("child_name") or body.get("name") or ""),
+                    str(result.get("provider") or body.get("provider") or ""), result)
         elif path == "/api/wsl-anchor/lease":
             result = wsl_anchor_page_lease(body)
         elif path == "/api/reactivate":

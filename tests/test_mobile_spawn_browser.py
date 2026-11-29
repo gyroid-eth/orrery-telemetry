@@ -20,10 +20,20 @@ def open_local_editor(phone, source=local_catalog):
         task.dispatchEvent(new Event('input'));""")
 
 
+NO_CAUSE = 'No cause was recorded. See dashboard/logs/spawn.log on the computer.\n'
+
+
 @pytest.mark.parametrize('reason, message', [
-    ('unsupported_tools', 'Turn off optional tools or choose another harness.'),
-    ('model_unavailable', 'Choose another model or harness.'),
-    ('/fixture/private configuration', 'Check the launch settings and try again.'),
+    ('unsupported_tools', NO_CAUSE + 'Turn off optional tools or choose another harness.'),
+    ('model_unavailable', NO_CAUSE + 'Choose another model or harness.'),
+    ('/fixture/private configuration', NO_CAUSE + 'Check the launch settings and try again.'),
+    ({'failure_reason':'check_settings', 'failure_stage':'workspace',
+      'failure_text':'agentstack: cannot resolve repository metadata for invocation target'},
+     'Working folder: agentstack: cannot resolve repository metadata for invocation target\n'
+     'Check the launch settings and try again.'),
+    ({'failure_reason':'check_settings', 'failure_stage':'startup'},
+     'Agent start: no cause was recorded. See dashboard/logs/spawn.log on the computer.\n'
+     'Check the launch settings and try again.'),
 ])
 def test_local_tool_selection_and_launch_failure(phone, reason, message):
     _, js, wait, state = phone
@@ -38,7 +48,7 @@ def test_local_tool_selection_and_launch_failure(phone, reason, message):
     js("directory.value='0';directory.dispatchEvent(new Event('change'));document.querySelector('#spawn-editor').requestSubmit()")
     assert js("document.querySelector('#spawn-browser').getAttribute('aria-checked')") == 'false'
     assert not js("Boolean(document.querySelector('#spawn-summary [aria-label^=Browser]'))")
-    state['spawn_receipt'] = {'state':'failed','failure_reason':reason}
+    state['spawn_receipt'] = {'state':'failed', **(reason if isinstance(reason, dict) else {'failure_reason':reason})}
     js("document.querySelector('#spawn-confirm').click()")
     wait("document.querySelector('#spawn-notice').textContent.startsWith('Launch failed.')")
     assert js("document.querySelector('#spawn-notice').innerText") == 'Launch failed.\n' + message
