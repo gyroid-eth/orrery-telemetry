@@ -522,8 +522,13 @@ def command(state_dir, name, *, tools=None):
         raise ValueError('native_identity_mismatch')
     manifest_file = source.get('manifest_file')
     if source.get('workspace_restricted') or (manifest_file and Path(manifest_file).is_file()):
-        native_connections.require_workspace(native_connections.read_manifest(manifest_file),
-                                             source['backend_id'], source['cwd'])
+        manifest = native_connections.read_manifest(manifest_file)
+        entries = manifest.get('backends') if isinstance(manifest, dict) else None
+        # A legacy launch may carry an empty manifest. Enforce the recorded
+        # restriction, or a connection the manifest declares.
+        if source.get('workspace_restricted') or (
+                isinstance(entries, dict) and source['backend_id'] in entries):
+            native_connections.require_workspace(manifest, source['backend_id'], source['cwd'])
     runner = dynamic_prelaunch(source)
     if runner is not None:
         generate_plan(source, runner, tools=tools)
