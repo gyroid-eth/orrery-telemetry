@@ -724,6 +724,47 @@ def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path,
         assert result == 'accepted' and actions == ['send-keys'] and not path.read_bytes()
 
 
+def test_claude_records_a_capsule_that_appears_after_the_initial_render_budget(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    path = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    notice = 'ORRERY Mail notification: message from Fixture [normal]: ' + 'long text ' * 160
+    capsule = '[Pasted text #1]'
+    rule = '─' * 104
+    appears_at = None
+    actions = []
+
+    def tmux(*args, input=None):
+        nonlocal appears_at
+        operation = args[0]
+        screen = ''
+        if operation == 'display-message':
+            draft = capsule if appears_at is not None and now >= appears_at else ''
+            meta = f'/tmp/fixture.sock\t100\t%1\t200\t1\t0\t{len(draft)+2}\t1\tclaude'
+            footer = 'paste again to expand                   ● high · /effort' if draft else ''
+            screen = '\n'.join([meta, rule, '❯ ' + draft, rule, footer, ''])
+        elif operation == 'paste-buffer':
+            actions.append('paste')
+            appears_at = now + 5.20
+        elif operation == 'send-keys':
+            assert now >= appears_at
+            assert path.read_bytes().endswith(capsule.encode())
+            actions.append(args[-1])
+            appears_at = None
+        return subprocess.CompletedProcess(args, 0, screen, '')
+
+    assert submit(tmux, lambda: True, '%1', notice, claim_handoff=lambda *, resuming: True) == 'accepted'
+    assert actions == ['paste', 'C-m']
+
+
 @pytest.mark.parametrize('editor', ['agy', 'claude', 'codex', 'dsh', 'hermes'])
 def test_retry_does_not_paste_again_after_an_operator_clears_the_owned_draft(
     monkeypatch, tmp_path, editor,
@@ -759,17 +800,27 @@ def test_retry_does_not_paste_again_after_an_operator_clears_the_owned_draft(
         if args[0] == 'paste-buffer':
             assert (tmp_path / 'notify-state.json').is_file()
             draft = notice
+        if args[0] == 'send-keys':
+            persisted = (tmp_path / 'notify-state.json').read_text()
+            assert '"editor_submit_attempted": true' in persisted
         return subprocess.CompletedProcess(args, 0, '', '')
 
-    def attempt(key='Fixture:41428'):
+    def attempt(key='Fixture:41428', *, retry_pending=False):
         current = handoff(str(signal), signal_id, key)
         return submit(command, current.current, '%1', notice, on_wait=reasons.append,
-                      claim_handoff=current.claim)
+                      claim_handoff=current.claim, enter_handoff=current, retry_pending=retry_pending)
 
     monkeypatch.setitem(scope, 'capture', capture)
     assert attempt() == 'unknown'
     assert reasons[-1] == 'enter_not_confirmed'
-    assert 'paste-buffer' in calls
+    assert calls.count('paste-buffer') == calls.count('send-keys') == 1
+
+    for fast in (True, False):
+        calls.clear()
+        # Both a short probe and a later scan can see the same stale draft.
+        assert attempt(retry_pending=fast) == 'unknown'
+        assert reasons[-1] == 'enter_not_confirmed'
+        assert not calls
 
     calls.clear()
     draft = ''  # The operator submitted or cleared the draft between watcher runs.

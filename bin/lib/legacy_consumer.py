@@ -54,6 +54,7 @@ class LegacyConsumer:
         return self.tmux['module_api']('pane_submission')['submit'](
             command,admitted,pane,text,on_wait=on_wait,
             claim_handoff=notice.claim if notice is not None else None,
+            **({'enter_handoff': notice} if notice is not None else {}),
             **({'on_owned_draft': on_owned_draft} if on_owned_draft is not None else {}),
             **({'on_trace': on_trace} if on_trace is not None else {}),
             **({'on_draft_failure': on_draft_failure} if on_draft_failure is not None else {}),

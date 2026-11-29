@@ -298,6 +298,7 @@ try:
         entry.setdefault("editor_blocked_since_epoch", now)
     if result == "success" or entry.get("terminal"):
         entry.pop("editor_handoff_epoch", None)
+        entry.pop("editor_submit_attempted", None)
     if pane_owner and signal_identity and entry.get("editor_handoff_epoch"):
         episode = entry.get("owned_draft") or {}
         if (episode.get("pane_owner"), episode.get("signal")) != (pane_owner, signal_identity):
@@ -818,7 +819,7 @@ deliver_worker() {
     submit_args=(submit-input "$pane_id" "$paste_file")
     if [[ -n "$signal_identity" ]]; then
         submit_args+=(--notice "$signal_file" "$signal_identity" "$agent_name:$msg_key")
-        timeout=$((TMUX_TIMEOUT + 7))
+        timeout=$((TMUX_TIMEOUT + 9))
     fi
     # Keep the same delivery lease during the short retries. They may resume
     # a matching draft but must never paste again, even if the editor is empty.
@@ -868,8 +869,11 @@ deliver_worker() {
             waiting_for_echo=false
         fi
         case "$submit_reason" in
-            draft_not_confirmed|editor_compacting|enter_not_confirmed|enter_failed)
+            draft_not_confirmed|editor_compacting)
                 [[ "$waiting_for_echo" == true || "$pane_owner" =~ ^owned_draft:[1-9][0-9]*:[1-9][0-9]*$ ]] || break
+                ;;
+            enter_not_confirmed|enter_failed)
+                [[ "$submit_stage" != not_reached ]] || break
                 ;;
             prior_delivery_unconfirmed)
                 [[ "$waiting_for_echo" == true ]] || break

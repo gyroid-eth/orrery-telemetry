@@ -29,6 +29,7 @@ POLL = .06
 TIMEOUT = 5.0
 DRAFT_PROBE_TIMEOUT = 2.0
 WATCHER_CLEAR_GRACE = .75
+CLAUDE_NOTICE_RENDER_GRACE = 7.0
 REDRAW_GRACE = 1.0
 SLASH_MENU_WAIT = .30
 SUBMISSION_CLEAR_GRACE = .25
@@ -995,7 +996,8 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
-           prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False):
+           prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
+           enter_handoff=None):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1051,8 +1053,6 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         before=capture_draft(current.identity)
         if not before or before.identity!=current.identity:
             return defer('refused', 'pane_changed')
-        if retry_pending and before.empty:
-            return defer('unknown', 'prior_delivery_unconfirmed')
         if before.mcp_preparing and not (prepare_mcp and text == '/mcp'):
             return defer('refused', 'antigravity_mcp_preparing')
         if before.compacting and before.empty:
@@ -1083,6 +1083,16 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             # digest saved under this pane's lock before our own paste.
             return (bool(digest) and view.editor == before.editor and _matches_paste_summary(view, text)
                     and os.pread(fd, len(digest)+1, 0) == digest)
+
+        if enter_handoff is not None and enter_handoff.enter_attempted():
+            # A prior process may have sent the key even if it was unable to
+            # record the outcome. A later empty screen cannot distinguish a
+            # completed submission from someone clearing the draft.
+            trace('confirm', 'empty_unconfirmed' if before.empty else 'occupied')
+            return defer('unknown', 'prior_delivery_unconfirmed' if before.empty else 'enter_not_confirmed',
+                         owned=before if same_draft(before) else None)
+        if retry_pending and before.empty:
+            return defer('unknown', 'prior_delivery_unconfirmed')
 
         if resuming and not same_draft(before):
             return defer('refused', 'editor_not_empty')
@@ -1128,7 +1138,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if claim_handoff is not None and deadline is None:
                     # Give Claude a full deadline to draw the pasted input.
                     # Target admission and paste setup can be slow under load.
-                    end = time.monotonic() + TIMEOUT
+                    render_grace = CLAUDE_NOTICE_RENDER_GRACE if before.editor == 'claude' and digest else TIMEOUT
+                    end = time.monotonic() + render_grace
             previous=None
             problem=None
             latest=None
@@ -1172,6 +1183,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             return defer('unknown', 'completion_mismatch')
                         if confirmed and time.monotonic()<end:
                             key = 'Tab' if view.codex_queue_hint else 'C-m'
+                            if enter_handoff is not None and not enter_handoff.mark_enter_attempted():
+                                return incomplete('prior_delivery_unconfirmed', view)
                             submit_key_attempted=True
                             trace('submit', f'{key}:attempted')
                             if command('send-keys','-t',pane,key).returncode:
