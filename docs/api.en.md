@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":63}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":64}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -101,7 +101,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–63, and fresh generations 34–50, 52, 53 and 55–63. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–64, and fresh generations 34–50, 52, 53 and 55–64. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -1080,5 +1080,7 @@ Phone access exposes recorded step details to the authenticated owner when Termi
 When History and Terminal are enabled, steps with recorded details carry a `detail_ref`. `GET /view/conversation/detail?name=<NAME>&ref=<id>` accepts an ID issued for that agent. General tool details return `{ok, kind:"tool", input, output, truncated}`, with `output: null` when the result was unavailable in the record. Cockpit bounds input to 8 KiB and output to 64 KiB and 400 lines.
 
 Codex Read details cover completed native MCP Read records. Ordinary `function_call` records are outside this scope.
+
+API 64 adds `session_resume: true` to `GET /view/terminal` when Cockpit supports Phone Reader Resume. With owner authentication and Send from phone enabled, send `resume: true` with `action: "view"` to `POST /view/terminal/session` to get `can_resume` and `resume_reason` for a stopped conversation. After confirmation, send `action: "resume"` with the same `epoch` and the one-use `ticket`. Cockpit verifies the conversation and stopped state, then sends `open: false` to the same `POST /api/jump` used by desktop.
 
 Phone access replaces a cockpit document grant with a relay-issued `document` ID in the file preview. Cockpit selects the nearest enclosing Obsidian vault, the Git repository, or the starting file’s folder, in that order. Linked previews inherit this scope and support Markdown, PNG, JPEG, GIF, WebP, PDF and supported video files. With owner authentication and History enabled, `POST /view/conversation/document` takes `name` and `document`, plus `links` for resolution, `target` to open a file, or `target/wiki/media` for an attachment. The `links` array takes wiki targets as strings and relative Markdown targets as `{"target":"../guide.md"}` objects. To open a relative target, include `"wiki":false` with `target`. The relay resolves wiki and relative targets in separate requests, so wiki links work with older Cockpit versions. Notes and PNGs retain the preview limits. PDFs and videos use an agent-scoped `media_ref` through `GET /view/conversation/document-media?name=…&ref=…`, which relays HEAD and single byte ranges. The relay holds up to 256 document and media IDs and expires them after 600 seconds. Cockpit checks the source conversation binding and verifies the attached file against the original grant before streaming.

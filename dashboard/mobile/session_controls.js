@@ -158,22 +158,31 @@
       if (catalog.can_exit) {
         body.append(button('Exit agent', 'reader-session-exit', () => review({action:'exit', effect:'exit'})));
       }
+      if (catalog.can_resume) {
+        const resume = button('Resume', 'reader-session-submit reader-session-resume', () => review({action:'resume', effect:'resume'}));
+        resume.prepend(glyph('forward'));
+        body.append(resume);
+      } else if (catalog.resume_reason) {
+        body.append(el('p', 'reader-session-reason', mask(catalog.resume_reason)));
+      }
     }
 
     function review(change) {
       const {action, setting, label, effect} = change;
       const exit = action === 'exit';
+      const resume = action === 'resume';
       const verb = exit ? 'Exit' : effect === 'restart' ? 'Restart' : 'Resume';
       const body = frame(verb + ' ' + mask(subject.name) + '?');
-      const text = exit ? 'This stops the current session.' : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
+      const text = exit ? 'This stops the current session.' : resume ? 'The same conversation will resume with its saved permissions.'
+        : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
       body.append(el('p', 'reader-session-message', text));
-      if (!exit && catalog.managed_launch) {
+      if (!exit && !resume && catalog.managed_launch) {
         body.append(el('p', 'reader-session-help', 'This session will move to an ORRERY-managed launch.'));
       }
-      const actions = el('div', 'reader-session-actions' + (exit ? ' reader-session-exit-review' : ''));
+      const actions = el('div', 'reader-session-actions' + (exit || resume ? ' reader-session-exit-review' : ''));
       const cancel = button('Cancel', '', settings);
       actions.append(cancel,
-        button(exit ? 'Confirm Exit' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
+        button(exit ? 'Confirm Exit' : resume ? 'Confirm Resume' : verb, exit ? 'reader-session-exit' : 'reader-session-submit', () => apply(change)));
       body.append(actions);
       queueMicrotask(() => cancel.focus({preventScroll:true}));
     }
@@ -198,12 +207,12 @@
       if (revision !== displayed) return;
       running = false;
       if (reply.ok) {
-        const title = {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
-        const message = {exited:'The roster confirmed that the session stopped.',
+        const title = action === 'resume' ? 'Agent resumed' : {exited:'Agent exited', restarted:'Permissions updated', resumed:'Permissions updated'}[reply.result];
+        const message = action === 'resume' ? 'The same conversation resumed.' : {exited:'The roster confirmed that the session stopped.',
           restarted:'The conversation resumed with the new permissions.',
           resumed:'The conversation resumed with the new permissions.'}[reply.result];
         notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
-        target.refresh?.();
+        target.refresh?.(action);
       } else {
         notice(reply.stopped ? 'Session stopped' : 'Action could not be confirmed',
           reply.error, {label:'Refresh controls', run:load});
@@ -216,7 +225,7 @@
       notice('Session controls', 'Checking current permissions…');
       try {
         const {name, identity} = subject;
-        const reply = await call(subject, {action:'view', name, ...identity}, 12000);
+        const reply = await call(subject, {action:'view', name, ...identity, ...(subject.resume && {resume:true})}, 12000);
         if (displayed !== revision) return;
         if (!reply.ok) throw Error(reply.error);
         catalog = reply;

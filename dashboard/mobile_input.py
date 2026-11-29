@@ -38,7 +38,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'session':{'epoch','action'}}
-SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},
+SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'}}
 
@@ -53,6 +53,9 @@ def request_fields(operation,payload,*,fresh=None):
         fields|=SESSION_ACTIONS[action]
         if action=='view':
             if not _matches(NAME,payload.get('name')):return False
+            if 'resume' in payload:
+                if payload['resume'] is not True:return False
+                fields.add('resume')
             if 'mail_instance_id' in payload or 'mail_agent_id' in payload:
                 fields|={'mail_instance_id','mail_agent_id'}
                 if (not _matches(EPOCH,payload.get('mail_instance_id')) or type(payload.get('mail_agent_id')) is not int
@@ -155,8 +158,11 @@ def _session_response(value, action):
             return value
     elif value.get('ok') is True:
         view_fields = base | {'ticket', 'controls', 'can_exit', 'managed_launch'}
-        if (action == 'view' and view_fields <= set(value) <= view_fields | {'permission_batch'}
-                and ('permission_batch' not in value or value['permission_batch'] is True)):
+        resume_fields = {'can_resume', 'resume_reason'}
+        if (action == 'view' and view_fields <= set(value) <= view_fields | resume_fields | {'permission_batch'}
+                and ('permission_batch' not in value or value['permission_batch'] is True)
+                and (not resume_fields.intersection(value) or resume_fields <= set(value)
+                     and type(value['can_resume']) is bool and isinstance(value['resume_reason'], str))):
             controls = value['controls']
             if (type(value['can_exit']) is bool and type(value['managed_launch']) is bool
                     and (value['ticket'] is None or _matches(EPOCH, value['ticket']))
@@ -180,8 +186,8 @@ def _session_response(value, action):
                     return value
         if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
             return value
-        if (action in {'computer_use', 'browser_mode', 'permissions'} and set(value) == base | {'result', 'warning'}
-                and value['result'] in ('restarted', 'resumed')
+        if (action in {'computer_use', 'browser_mode', 'permissions', 'resume'} and set(value) == base | {'result', 'warning'}
+                and value['result'] in (('resumed',) if action == 'resume' else ('restarted', 'resumed'))
                 and isinstance(value['warning'], str)):
             return value
     raise InputUnavailable('input_response_invalid')
@@ -212,10 +218,11 @@ class InputClient:
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
             required={'contract','api','epoch','enabled','supported','ack'}
-            if (not required<=set(value)<=required|{'session_controls'} or type(value['api']) is not int
+            if (not required<=set(value)<=required|{'session_controls','session_resume'} or type(value['api']) is not int
                     or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
                     or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
-                    or 'session_controls' in value and value['session_controls'] is not True):
+                    or 'session_controls' in value and value['session_controls'] is not True
+                    or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)):
                 raise InputUnavailable('input_capability_incompatible')
             self.fresh=value['api']==34
             return value
@@ -289,7 +296,8 @@ class InputClient:
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
-            if operation=='capability':headers['X-ORRERY-Mobile-Session-Controls']='1'
+            if operation=='capability':
+                headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label

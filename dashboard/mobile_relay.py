@@ -422,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 capability=self.server.mobile_input.call('capability')
                 if not self.server.mobile_session_controls:
-                    capability={key:value for key,value in capability.items() if key!='session_controls'}
+                    capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume'}}
                 self._send(200,capability)
             except Exception:self._send(503,{'error':'input_unavailable','enabled':False})
             return
