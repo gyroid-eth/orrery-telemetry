@@ -300,15 +300,13 @@ if [[ -n "$DELIVERY_DB" && -f "$DELIVERY_DB" && -z "$REQUEUE_MESSAGE" ]]; then
   done < <(
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$INSTALL_DIR/src" \
       "$PYTHON_BIN" - "$DELIVERY_DB" <<'PY'
-from dataclasses import replace
 from pathlib import Path
 import sys
 from agentstack_codex_app.agent_mail_client import AgentMailError
-from agentstack_codex_app.daemon import BridgeConfig, open_delivery_manager
+from agentstack_codex_app.daemon import delivery_scope_from_env, open_delivery_manager
 
 try:
-    config = replace(BridgeConfig.from_env(), delivery_db_path=Path(sys.argv[1]))
-    rows = open_delivery_manager(config).rows()
+    rows = open_delivery_manager(Path(sys.argv[1]), scope=delivery_scope_from_env()).rows()
 except (AgentMailError, OSError, ValueError) as error:
     raise SystemExit(f"delivery state unavailable: {error}") from None
 for row in rows:
@@ -330,17 +328,20 @@ if [[ -n "$REQUEUE_MESSAGE" && -n "$REQUEUE_AGENT" ]]; then
     fail "delivery DB or snapshot path is not configured"
   elif PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$INSTALL_DIR/src" \
     "$PYTHON_BIN" - "$DELIVERY_DB" "$SNAPSHOT_PATH" "$REQUEUE_AGENT" "$REQUEUE_MESSAGE" <<'PY'
-from dataclasses import replace
+import os
 from pathlib import Path
 import sys
 from agentstack_codex_app.agent_mail_client import AgentMailError
-from agentstack_codex_app.daemon import BridgeConfig, open_delivery_manager
+from agentstack_codex_app.daemon import delivery_scope_from_env, open_delivery_manager
 from agentstack_codex_app.snapshot import SnapshotStore, read_snapshot
 
 database, snapshot_path, agent_name, raw_message_id = sys.argv[1:]
 message_id = int(raw_message_id)
-config = replace(BridgeConfig.from_env(), delivery_db_path=Path(database))
-keys = config.delivery_scope.internal_keys if config.delivery_scope else {config.project_key}
+try:
+    scope = delivery_scope_from_env()
+except (OSError, ValueError) as error:
+    raise SystemExit(f"delivery requeue refused: {error}") from None
+keys = scope.internal_keys if scope else {os.environ.get("AGENTSTACK_PROJECT_KEY", "")}
 snapshot = read_snapshot(snapshot_path)
 matches = [item for item in snapshot["runtimes"]
            if item["project_key"] in keys and item["agent_name"] == agent_name]
@@ -350,7 +351,7 @@ runtime = matches[0]
 if runtime["agent_id"] is not None:
     raise SystemExit("cold-wake requeue is supported only for root runtimes")
 try:
-    manager = open_delivery_manager(config)
+    manager = open_delivery_manager(Path(database), scope=scope)
     for row in manager.rows():
         if row["last_error"]:
             print("warn: delivery agent={agent_name} message={message_id} status={status} "

@@ -168,8 +168,7 @@ class BridgeConfig:
             minimum=300,
             maximum=604800,
         )
-        install = Path(env.get("AGENTSTACK_HOME") or Path(env.get("HOME") or Path.home()) / ".agentstack")
-        scope = _load_delivery_scope(install, project_key)
+        scope = delivery_scope_from_env(env)
         return cls(
             runtime_dir=runtime_dir,
             socket_path=Path(socket_value).expanduser() if socket_value else runtime_dir / "bridge.sock",
@@ -321,8 +320,10 @@ class BridgeDaemon:
 
     def _new_wake_coordinator(self) -> WakeCoordinator:
         config = self.config
+        delivery_path = config.delivery_db_path or config.runtime_dir / "delivery.sqlite3"
         return WakeCoordinator(
-            open_delivery_manager(config, self.agent_mail), self.identities, self.snapshots,
+            open_delivery_manager(delivery_path, scope=config.delivery_scope, agent_mail=self.agent_mail),
+            self.identities, self.snapshots,
             ExecResumeAdapter(codex_binary=config.codex_binary, plugin_id=config.plugin_id,
                               skip_git_repo_check=config.skip_git_repo_check),
             signals_dir=config.signals_dir,
@@ -1122,7 +1123,10 @@ def _project_slug(project_key: str) -> str:
     return slug or "project"
 
 
-def _load_delivery_scope(install: Path, project_key: str) -> DeliveryScope | None:
+def delivery_scope_from_env(environ: Mapping[str, str] | None = None) -> DeliveryScope | None:
+    env = os.environ if environ is None else environ
+    install = Path(env.get("AGENTSTACK_HOME") or Path(env.get("HOME") or Path.home()) / ".agentstack")
+    project_key = (env.get("AGENTSTACK_PROJECT_KEY") or "").strip()
     descriptor = install / "connections/local.json"
     if not os.path.lexists(descriptor):
         return None
@@ -1149,16 +1153,21 @@ def _load_delivery_scope(install: Path, project_key: str) -> DeliveryScope | Non
     return DeliveryScope(local.canonical_project_key, local.internal_keys, local.mail_instance_id)
 
 
-def _new_agent_mail(config: BridgeConfig) -> AgentMailClient:
-    return AgentMailClient(HttpJsonRpcTransport(config.agent_mail_endpoint, bearer_token=config.agent_mail_bearer))
+def _new_agent_mail(endpoint: str, bearer_token: str | None) -> AgentMailClient:
+    return AgentMailClient(HttpJsonRpcTransport(endpoint, bearer_token=bearer_token))
 
 
-def open_delivery_manager(config: BridgeConfig, agent_mail: AgentMailClient | None = None) -> DeliveryManager:
-    path = config.delivery_db_path or config.runtime_dir / "delivery.sqlite3"
-    mail_instance = None
-    if config.delivery_scope is not None:
-        mail_instance = (agent_mail if agent_mail is not None else _new_agent_mail(config)).active_instance_id
-    return DeliveryManager(path, scope=config.delivery_scope, mail_instance=mail_instance)
+def open_delivery_manager(
+    path: Path, *, scope: DeliveryScope | None, agent_mail: AgentMailClient | None = None,
+) -> DeliveryManager:
+    if scope is None:
+        return DeliveryManager(path)
+    if agent_mail is None:
+        endpoint = (os.environ.get("AGENTSTACK_MCP_URL") or "").strip()
+        if not endpoint:
+            raise ValueError("AGENTSTACK_MCP_URL must be configured")
+        agent_mail = _new_agent_mail(endpoint, os.environ.get("MCP_AGENT_MAIL_TOKEN") or None)
+    return DeliveryManager(path, scope=scope, mail_instance=agent_mail.active_instance_id)
 
 
 def _env_bool(value: str, name: str) -> bool:
@@ -1289,7 +1298,7 @@ def serve() -> None:
         GlobalBridge(*selected).serve_forever()
         return
     config = BridgeConfig.from_env()
-    BridgeDaemon(config, _new_agent_mail(config)).serve_forever()
+    BridgeDaemon(config, _new_agent_mail(config.agent_mail_endpoint, config.agent_mail_bearer)).serve_forever()
 
 
 if __name__ == "__main__":

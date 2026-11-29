@@ -1109,13 +1109,10 @@ print(json.dumps(DeliveryManager(sys.argv[1]).rows()))
     assert _plugin_list(home)["installed"] == []
 
 
-def test_doctor_requeue_verifies_instance_and_unique_snapshot(tmp_path, monkeypatch):
+@pytest.fixture
+def doctor_delivery_install(tmp_path, monkeypatch):
     app = ROOT / "integrations/codex_app"
     monkeypatch.syspath_prepend(str(app / "src"))
-    from agentstack_codex_app.delivery import DeliveryManager, DeliveryScope
-    from agentstack_codex_app.identity_store import build_binding
-    from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
-
     home = tmp_path / "home"
     core = home / ".agentstack"
     install = core / "integrations/codex_app"
@@ -1129,6 +1126,64 @@ def test_doctor_requeue_verifies_instance_and_unique_snapshot(tmp_path, monkeypa
     runtime = install / "runtime"
     run_db = runtime / "delivery.sqlite3"
     snapshot_path = runtime / "snapshot.json"
+    launchd = install / "launchd"
+    launchd.mkdir()
+    (launchd / "org.agentstack.codex-app-bridge.plist").write_bytes(plistlib.dumps({
+        "StandardOutPath": str(runtime / "bridge.stdout.log"),
+        "StandardErrorPath": str(runtime / "bridge.stderr.log"),
+    }))
+
+    def doctor(*args, **settings):
+        env_file = install / "env.sh"
+        env_file.write_text("".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in {
+            "AGENTSTACK_HOME": core, "AGENTSTACK_PYTHON": sys.executable,
+            "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.codex-app-requeue",
+            "AGENTSTACK_CODEX_APP_RUNTIME_DIR": runtime, "AGENTSTACK_CODEX_APP_DELIVERY_DB": run_db,
+            "AGENTSTACK_CODEX_APP_SNAPSHOT": snapshot_path, **settings,
+        }.items()))
+        env_file.chmod(0o600)
+        return subprocess.run(["bash", str(ROOT / "scripts/doctor-codex-app-integration.sh"),
+                               "--install-dir", str(install), "--allow-stopped", *args],
+                              env=_environment(home), capture_output=True, text=True, timeout=15)
+
+    return home, core, run_db, snapshot_path, doctor
+
+
+def test_project_doctor_displays_and_requeues_without_codex_binary(doctor_delivery_install):
+    from agentstack_codex_app.delivery import DeliveryManager
+    from agentstack_codex_app.identity_store import build_binding
+    from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
+
+    home, _, run_db, snapshot_path, doctor = doctor_delivery_install
+    project, agent = str(home / "project"), "ExampleAgent"
+    binary = Path(_stub_codex(home))
+    binary.unlink()
+    settings = {"AGENTSTACK_PROJECT_KEY": project, "AGENTSTACK_CODEX_BINARY": binary,
+                "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp"}
+
+    manager = DeliveryManager(run_db)
+    binding = build_binding(session_id="project-session", agent_id=None, agent_name=agent, project_key=project)
+    snapshots = SnapshotStore(snapshot_path)
+    snapshots.upsert(runtime_record(binding, {"cwd": project, "model": "fixture"}, state="blocked"))
+    manager.observe(project, agent, [77])
+    manager.acquire(project, agent, [77], lease_owner="fixture", lease_seconds=30)
+    manager.mark_failed(project, agent, [77], lease_owner="fixture", error_code="fixture", max_attempts=1)
+
+    diagnostic = doctor(**settings)
+    assert diagnostic.returncode == 0, diagnostic.stderr
+    assert "delivery agent=ExampleAgent message=77 status=dead_letter" in diagnostic.stderr
+    result = doctor("--requeue-message", "77", "--agent-name", agent, **settings)
+    assert result.returncode == 0, result.stderr
+    assert manager.rows()[0]["status"] == "pending"
+    assert snapshots.get(binding["external_id"])["delivery"]["wake_status"] == "pending"
+
+
+def test_doctor_requeue_verifies_instance_and_unique_snapshot(doctor_delivery_install):
+    from agentstack_codex_app.delivery import DeliveryManager, DeliveryScope
+    from agentstack_codex_app.identity_store import build_binding
+    from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
+
+    home, core, run_db, snapshot_path, doctor = doctor_delivery_install
     canonical, old = str(home / "canonical"), str(home / "old")
     instance, served = "original-mail", ["original-mail"]
     descriptor = core / "connections/local.json"
@@ -1152,12 +1207,6 @@ def test_doctor_requeue_verifies_instance_and_unique_snapshot(tmp_path, monkeypa
     delivery.observe(old, owner, [77])
     delivery.acquire(old, owner, [77], lease_owner="fixture", lease_seconds=30)
     delivery.mark_failed(old, owner, [77], lease_owner="fixture", error_code="fixture", max_attempts=1)
-    launchd = install / "launchd"
-    launchd.mkdir()
-    (launchd / "org.agentstack.codex-app-bridge.plist").write_bytes(plistlib.dumps({
-        "StandardOutPath": str(runtime / "bridge.stdout.log"),
-        "StandardErrorPath": str(runtime / "bridge.stderr.log"),
-    }))
     health_requests = []
 
     class Mail(BaseHTTPRequestHandler):
@@ -1177,23 +1226,12 @@ def test_doctor_requeue_verifies_instance_and_unique_snapshot(tmp_path, monkeypa
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Mail) as server:
-        env_file = install / "env.sh"
-        env_file.write_text("".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in {
-            "AGENTSTACK_HOME": core, "AGENTSTACK_PYTHON": sys.executable,
-            "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.codex-app-requeue",
-            "AGENTSTACK_PROJECT_KEY": canonical, "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{server.server_port}/mcp",
-            "AGENTSTACK_CODEX_APP_RUNTIME_DIR": runtime, "AGENTSTACK_CODEX_APP_DELIVERY_DB": run_db,
-            "AGENTSTACK_CODEX_APP_SNAPSHOT": snapshot_path,
-        }.items()))
-        env_file.chmod(0o600)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
         def requeue():
-            return subprocess.run(["bash", str(ROOT / "scripts/doctor-codex-app-integration.sh"),
-                                   "--install-dir", str(install), "--allow-stopped", "--requeue-message", "77",
-                                   "--agent-name", owner], env=_environment(home), capture_output=True,
-                                  text=True, timeout=15)
+            return doctor("--requeue-message", "77", "--agent-name", owner,
+                          AGENTSTACK_PROJECT_KEY=canonical, AGENTSTACK_MCP_URL=f"http://127.0.0.1:{server.server_port}/mcp")
 
         def expect_refused(message):
             before = run_db.read_bytes(), snapshot_path.read_bytes()
