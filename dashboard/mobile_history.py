@@ -609,18 +609,44 @@ class HistoryClient:
             preview['document'] = self._issue_ref(name, token, kind='document')
         return preview
 
-    def document(self, name, reference, request):
-        token = self._resolve_ref(name, reference, 'document')
+    def _document_request(self, token, request):
         status, raw = self._get('/telemetry/conversation/markdown-note?mobile=1',
                                 body={'document': token, **request}, limit=MAX_PREVIEW_UPSTREAM,
                                 too_large='preview_too_large')
         self._require_preview(status, raw)
+        return raw
+
+    def _document_links(self, token, links):
+        # Older Cockpits accept Wiki strings only. Keep relative requests
+        # separate so one unsupported group cannot disable the other.
+        available = [False] * len(links)
+        complete = False
+        failure = None
+        for kind in (str, dict):
+            positions = [index for index, link in enumerate(links) if isinstance(link, kind)]
+            if not positions:
+                continue
+            try:
+                raw = self._document_request(token, {'links': [links[index] for index in positions]})
+                found = raw.get('available')
+                if (not isinstance(found, list) or len(found) != len(positions)
+                        or any(type(value) is not bool for value in found)):
+                    raise HistoryUnavailable('preview_unavailable')
+            except (HistoryUnavailable, LookupError) as exc:
+                failure = exc
+                continue
+            complete = True
+            for index, value in zip(positions, found):
+                available[index] = value
+        if not complete:
+            raise failure or HistoryUnavailable('preview_unavailable')
+        return {'ok': True, 'available': available}
+
+    def document(self, name, reference, request):
+        token = self._resolve_ref(name, reference, 'document')
         if 'links' in request:
-            available = raw.get('available')
-            if (not isinstance(available, list) or len(available) != len(request['links'])
-                    or any(type(found) is not bool for found in available)):
-                raise HistoryUnavailable('preview_unavailable')
-            return {'ok': True, 'available': available}
+            return self._document_links(token, request['links'])
+        raw = self._document_request(token, request)
         if 'media' in request and raw.get('kind') != request['media']:
             raise HistoryUnavailable('preview_type_denied')
         if raw.get('kind') in ('pdf', 'video'):

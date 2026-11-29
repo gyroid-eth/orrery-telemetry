@@ -102,6 +102,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
     relative = '../docs/Guide%20one.md'
     child_text = '# 次のノート\n\n' + 'Paragraph.\n\n' * 3000 + '## Linked heading'
     calls = []
+    old_cockpit = False
 
     class DocumentCockpit(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -123,8 +124,15 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert self.path == '/telemetry/conversation/markdown-note?mobile=1'
             assert request['document'] == doc
             if 'links' in request:
-                assert request['links'] == [note, {'target': relative}]
-                result = dict(ok=True, available=[True, False])
+                targets = request['links']
+                assert targets in ([note, 'missing'], [{'target': relative}])
+                if targets == [note, 'missing']:
+                    result = dict(ok=True, available=[True, False])
+                elif old_cockpit:
+                    self.send(400, 'application/json', history.encode(dict(ok=False, error='invalid_query')))
+                    return
+                else:
+                    result = dict(ok=True, available=[True])
             elif request.get('media') == 'pdf':
                 assert request == dict(document=doc, target=target, wiki=True, media='pdf')
                 result = dict(ok=True, kind='pdf', mime='application/pdf', label=target, media=binary)
@@ -178,14 +186,18 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert status == 200 and doc.encode() not in body
             document = json.loads(body)['document']
             path = '/view/conversation/document'
-            payload = dict(name='Vega', document=document, links=[note, {'target': relative}])
+            payload = dict(name='Vega', document=document, links=[{'target': relative}, note, 'missing'])
             assert request(port, 'POST', path, payload, **{'Tailscale-User-Login':'other@example.test'})[0] == 403
             assert request(port, 'POST', path, dict(payload,name='Atlas'))[0] == 410
             assert request(port, 'POST', path, dict(payload,document=doc))[0] == 400
             assert request(port, 'POST', path, dict(payload,links=[{'target': relative, 'wiki': True}]))[0] == 400
             assert len(calls) == 1
             status, _, body = request(port, 'POST', path, payload)
-            assert status == 200 and json.loads(body)['available'] == [True, False]
+            assert status == 200 and json.loads(body)['available'] == [True, True, False]
+            old_cockpit = True
+            status, _, body = request(port, 'POST', path, payload)
+            assert status == 200 and json.loads(body)['available'] == [False, True, False]
+            old_cockpit = False
             request_body = dict(name='Vega', document=document)
             status, _, body = request(port, 'POST', path, dict(request_body,target=note))
             assert status == 200 and child.encode() not in body
@@ -196,7 +208,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert json.loads(body)['truncated'] is False
             status, _, body = request(port, 'POST', path, dict(request_body,target=target,wiki=True,media='pdf'))
             assert status == 200 and binary.encode() not in body
-            assert [call[0] for call in calls] == ['GET', 'POST', 'POST', 'POST', 'POST']
+            assert [call[0] for call in calls] == ['GET'] + ['POST'] * 7
             media_ref = json.loads(body)['media_ref']
             url = '/view/conversation/document-media?name=Vega&ref=' + media_ref
             status, headers, body = request(port, 'HEAD', url)
