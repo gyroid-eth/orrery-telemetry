@@ -115,6 +115,62 @@ def test_catalog_exposes_declared_connection_without_leaking_routes():
     assert 'must-stay-private' not in json.dumps(rows)
 
 
+def test_connection_workspaces_follow_registered_worktrees(tmp_path, monkeypatch):
+    root, worktree, other = (tmp_path / name for name in ('public', 'linked', 'private'))
+
+    def git(path, *args):
+        return subprocess.run(['git', '-C', str(path), *args], capture_output=True, text=True, check=True)
+
+    for path in (root, other):
+        path.mkdir()
+        git(path, 'init')
+    git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
+    git(root, 'worktree', 'add', '--detach', str(worktree))
+    document = {'backends': {'opencode-go': {'kind': 'deepseek', 'model': 'deepseek-v4.1-flash',
+                                             'allowed_workspaces': [str(root)]},
+                             'deepseek': {'model': 'deepseek-flash'}}}
+    admit = native_connections.require_workspace
+    inside = worktree / 'src'
+    inside.mkdir()
+    admit(document, 'opencode-go', root)
+    admit(document, 'opencode-go', inside)
+    admit(document, 'deepseek', other)
+    (root / 'escape').symlink_to(other)
+    nested = root / 'nested'
+    nested.mkdir()
+    git(nested, 'init')
+    monkeypatch.setenv('GIT_DIR', str(root / '.git'))
+    monkeypatch.setenv('GIT_WORK_TREE', str(root))
+    for path in (other, root / 'escape', nested):
+        with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+            admit(document, 'opencode-go', path)
+    (worktree / '.git').unlink()
+    monkeypatch.delenv('GIT_DIR')
+    monkeypatch.delenv('GIT_WORK_TREE')
+    git(worktree, 'init')
+    with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+        admit(document, 'opencode-go', worktree)
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+def test_generators_admit_a_restricted_connection_only_in_its_workspace(harness):
+    with configured(harness) as (module, case, root, document):
+        manifest = module.read(case.manifest)
+        allowed = root / 'allowed'
+        allowed.mkdir()
+        manifest['backends']['strata']['allowed_workspaces'] = [str(allowed)]
+        if harness == 'dsh':
+            module.save(case.manifest, manifest)
+        else:
+            case.save(case.manifest, manifest)
+        selected = {**document, 'backend_id': 'strata', 'model': MODEL}
+        with pytest.raises(ValueError, match='connection_workspace_not_allowed'):
+            module.validate_input({**selected, 'cwd': str(root)})
+        assert module.validate_input({**selected, 'cwd': str(allowed)})
+        rows = catalog_providers(manifest['backends'], {}, mode='legacy', enabled=True)
+        assert rows[0]['workspace_restricted'] is True and str(allowed) not in json.dumps(rows)
+
+
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
 def test_legacy_generator_control_and_foreign_helper_refusal(harness):
     with configured(harness) as (module, case, root, document):

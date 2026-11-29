@@ -67,6 +67,7 @@ def validate_input(document):
                           'invalid_credential_ref', 'credential_reference_conflict',
                           'unsupported_credential_store', 'credential_reader_unavailable',
                           'invalid_connection_kind', 'connection_kind_changed',
+                          'invalid_connection_workspaces', 'connection_workspace_not_allowed',
                           'ambiguous_connection_configuration'}:
             raise
         raise ValueError('invalid_runtime') from None
@@ -112,8 +113,16 @@ def _validate(document):
     backend = document['backend_id']
     manifest = CONNECTIONS['read_manifest'](document['manifest_file'])
     kind, backend_definition = CONNECTIONS['resolve_connection'](manifest, backend)
+    if 'cwd' in document:
+        CONNECTIONS['require_workspace'](manifest, backend, document['cwd'])
     dynamic = SERVER_MODELS['dynamic'](backend_definition)
-    selected_url = SERVER_MODELS['selection'](backend_definition, document)['server_url'] if dynamic else None
+    go = backend_definition.get('model_source') == CONNECTIONS['GO_MODEL_SOURCE']
+    selected_url = None
+    if go:
+        SERVER_MODELS['model_id'](document.get('model'))
+        selected_url = CONNECTIONS['GO_INFERENCE']['hermes']
+    elif dynamic:
+        selected_url = SERVER_MODELS['selection'](backend_definition, document)['server_url']
     if 'backend_kind' in document and document['backend_kind'] != kind:
         raise ValueError('connection_kind_changed')
     template_file = Path(manifest['harnesses']['hermes']['config_file'])
@@ -129,13 +138,13 @@ def _validate(document):
     provider = provider.strip()
     default_model = selected['model']
     allowed_models = backend_definition.get('models', [backend_definition.get('model', default_model)])
-    if not dynamic and (not isinstance(allowed_models, list) or not allowed_models or not all(isinstance(row, str) and row for row in allowed_models)):
+    if not (dynamic or go) and (not isinstance(allowed_models, list) or not allowed_models or not all(isinstance(row, str) and row for row in allowed_models)):
         raise ValueError('model_mismatch')
     model = document.get('model')
-    if not model or not dynamic and model not in allowed_models:
+    if not model or not (dynamic or go) and model not in allowed_models:
         raise ValueError('model_mismatch')
     helper = document.get('helper_model', 'same')
-    if helper != 'same' and (dynamic or helper not in allowed_models):
+    if helper != 'same' and (dynamic or go or helper not in allowed_models):
         raise ValueError('invalid_helper_model')
     resume = document.get('resume_session_id')
     if resume is not None and (not isinstance(resume, str) or not resume.strip()
@@ -165,7 +174,7 @@ def _validate(document):
             raise ValueError('credential_reader_unavailable')
         reader = runpy.run_path(str(reader_file))
         reader['validate_ref'](credential_ref)
-        reader['validate_environment']()
+        reader['validate_environment'](credential_ref)
         route['key_cmd'] = shlex.join(reader['command'](
             product, document['manifest_file'], backend, str(python)))
         credential_context = reader['context']()
@@ -175,7 +184,7 @@ def _validate(document):
         raise ValueError('invalid_runtime')
     # Explicit operator context is preserved; no guessed trial defaults/caps.
     context = spec.get('context_length', inherited.get('model', {}).get('context_length'))
-    if dynamic:
+    if dynamic or go:
         context, _ = SERVER_MODELS['context'](backend_definition, {'meta': document.get('server_context')})
     if context is not None:
         if type(context) is not int or context <= 0:
@@ -568,6 +577,7 @@ def main():
     except Exception as error:
         allowed = {'unknown_backend', 'model_mismatch', 'invalid_effort', 'builtin_provider_collision',
                    'invalid_connection_kind', 'connection_kind_changed', 'ambiguous_connection_configuration',
+                   'invalid_connection_workspaces', 'connection_workspace_not_allowed',
                    'invalid_runtime', 'invalid_route', 'invalid_input', 'invalid_telemetry_config', 'invalid_mcp_config', 'unsupported_mcp_selection',
                    'inherited_mcp_conflict', 'owned_link_conflict', 'invalid_helper_model',
                    'invalid_resume_session_id', 'native_resume_profile_changed', 'native_provider_conflict',

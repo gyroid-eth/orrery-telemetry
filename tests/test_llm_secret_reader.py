@@ -55,6 +55,26 @@ def test_lookup_uses_selected_argv_and_minimal_context(prepared, monkeypatch):
     assert 'synthetic-reader-value' not in json.dumps((argv, options))
 
 
+def test_keychain_reference_uses_exact_service_and_account(tmp_path, monkeypatch):
+    tool = tmp_path / 'security'
+    tool.write_text('synthetic fixture, never executed')
+    tool.chmod(0o700)
+    monkeypatch.setattr(reader, 'SECURITY_TOOL', str(tool))
+    monkeypatch.setattr(reader.sys, 'platform', 'darwin')
+    ref = {'store': 'keychain', 'service': 'fixture-service', 'account': 'fixture-account'}
+    reader.validate_environment(ref)
+
+    def run(argv, **kwargs):
+        assert argv == [str(tool), 'find-generic-password', '-s', 'fixture-service',
+                        '-a', 'fixture-account', '-w']
+        assert kwargs['stdin'] == subprocess.DEVNULL
+        return SimpleNamespace(returncode=0, stdout=b'fixture-value\n')
+
+    assert reader.read_ref(ref, runner=run) == 'fixture-value'
+    with pytest.raises(ValueError, match='invalid_credential_ref'):
+        reader.validate_ref({**ref, 'account': '-unexpected-option'})
+
+
 @pytest.mark.parametrize('rc,output', [(1, b'private-error'), (0, b''), (0, b'\xff'),
     (0, b'first\nsecond\n'), (0, b'key\x00'), (0, b'x' * 65537)])
 def test_failure_never_returns_ambient_or_raw_output(prepared, rc, output):

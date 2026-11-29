@@ -15,6 +15,8 @@ import sys
 import types
 
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/native_connections.py'))
+GO_MODEL_SOURCE = CONNECTIONS['GO_MODEL_SOURCE']
+DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
 
 
 if __package__:
@@ -35,7 +37,7 @@ def catalog_providers(backends, availability, *, mode, enabled):
         return []
     providers = []
     for backend_id, kind, spec in CONNECTIONS['declared_connections']({'backends': backends}):
-        if spec.get('model_source') == 'server':
+        if spec.get('model_source') in DISCOVERED_MODEL_SOURCES:
             continue
         label = {'deepseek': 'DeepSeek', 'strata': 'Strata'}.get(backend_id, backend_id)
         locality = 'local' if kind == 'strata' else 'cloud'
@@ -62,6 +64,8 @@ def catalog_providers(backends, availability, *, mode, enabled):
         }
         if (first or {}).get('default_effort') in provider['efforts']:
             provider['effort_default'] = first['default_effort']
+        if 'allowed_workspaces' in spec:
+            provider['workspace_restricted'] = True
         providers.append(provider)
     return providers
 
@@ -101,7 +105,7 @@ def load_standard_inputs(config_file, *, mode):
         return {}, {}, False
     availability = {}
     for backend, kind, spec in CONNECTIONS['declared_connections'](manifest):
-        if spec.get('model_source') == 'server':
+        if spec.get('model_source') in DISCOVERED_MODEL_SOURCES:
             continue
         availability[backend] = {}
         for model in harness_helpers.configured_models(manifest, backend):
@@ -153,20 +157,24 @@ def standard_catalog(config_file, *, mode):
             provider['default_model'] = ids[0] if ids else None
     result = [provider for provider in providers if provider['models']]
     for backend, kind, spec in CONNECTIONS['declared_connections'](manifest):
-        if spec.get('model_source') == 'server':
+        source = spec.get('model_source')
+        if source in DISCOVERED_MODEL_SOURCES:
             label = spec.get('label') or backend
             result.append({'id': backend, 'kind': kind, 'label': label, 'server': label,
-                'locality': 'local', 'dynamic_models': True, 'model_source': 'server',
-                'models': [], 'default_model': None, 'model_error': 'discovery_required',
-                'efforts': [], 'context': None, 'context_source': 'unreported'})
+                'locality': 'cloud' if source == GO_MODEL_SOURCE else 'local',
+                'dynamic_models': True, 'model_source': source,
+                'models': [], 'default_model': CONNECTIONS['GO_DEFAULT_MODEL'] if source == GO_MODEL_SOURCE else None,
+                'model_error': 'discovery_required',
+                'efforts': [], 'context': None, 'context_source': 'unreported',
+                **({'workspace_restricted': True} if 'allowed_workspaces' in spec else {})})
     return result
 
 
-def dynamic_selection(config_file, *, mode, backend, harness, model, url_index, url_key=None):
+def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=None, url_key=None):
     """Static POST admission; the actual command checks the selected server."""
     manifest = CONNECTIONS['read_manifest'](config_file)
     _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
-    if manifest.get('enabled') is not True or spec.get('model_source') != 'server':
+    if manifest.get('enabled') is not True or spec.get('model_source') not in DISCOVERED_MODEL_SOURCES:
         raise ValueError('harness_not_enabled')
     if mode not in {'legacy','fresh'}:
         raise ValueError('unsupported_mode')
@@ -178,6 +186,31 @@ def dynamic_selection(config_file, *, mode, backend, harness, model, url_index, 
     if opt_in.exists() and _read(opt_in).get('enabled') is not True:
         raise ValueError('disabled_by_opt_in')
     return thin_launcher().selection(config_file, harness, backend, model, None, url_index, None, url_key)
+
+
+def _go_catalog(provider, config, config_file, *, mode):
+    models_api = thin_launcher().opencode_go_models
+    statuses = {}
+    for harness in ('dsh', 'hermes'):
+        try:
+            dynamic_selection(config_file, mode=mode, backend=provider['id'], harness=harness,
+                              model=provider['default_model'])
+            statuses[harness] = None
+        except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            statuses[harness] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
+    models = []
+    for model in models_api.read_models(config, public_if_key_missing=True).values():
+        harnesses = []
+        for harness, status in statuses.items():
+            reason = models_api.harness_reason(model, harness) or status
+            harnesses.append({'id': harness, 'available': reason is None, 'reason': reason,
+                              'default': reason is None and not any(h['available'] for h in harnesses),
+                              **UNKNOWN, 'helper_models': [dict(harness_helpers.SAME)]})
+        models.append({'id': model['id'], 'label': model['name'], 'display_name': model['name'],
+                       'default': model['id'] == provider['default_model'], 'context': model['context'],
+                       'context_source': 'server' if model['context'] else 'unreported',
+                       'vision': model['vision'], 'harnesses': harnesses})
+    return {**provider, 'models': models, 'model_error': None}
 
 
 def discover_catalog(providers, config_file, *, mode):
@@ -193,10 +226,14 @@ def discover_catalog(providers, config_file, *, mode):
         if not provider.get('dynamic_models'):
             result.append(provider)
             continue
-        public = {**provider, 'models': [], 'endpoints': []}
+        public = {**provider, 'models': []}
         try:
             manifest = CONNECTIONS['read_manifest'](config_file)
             _, config = CONNECTIONS['resolve_connection'](manifest, provider['id'])
+            if config.get('model_source') == GO_MODEL_SOURCE:
+                result.append(_go_catalog(provider, config, config_file, mode=mode))
+                continue
+            public['endpoints'] = []
             launcher = thin_launcher()
             server_models = launcher.native_server_models
             values = server_models.urls(config)

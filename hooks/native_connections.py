@@ -4,12 +4,18 @@ IDs identify configured connections. Kinds select the transport family and must
 never replace the ID when looking up routes, credentials, helpers or sessions.
 """
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 
 
 LEGACY_KINDS = {'deepseek': 'deepseek', 'strata': 'strata'}
 KINDS = frozenset(LEGACY_KINDS.values())
+GO_MODEL_SOURCE = 'opencode-go'
+GO_DEFAULT_MODEL = 'deepseek-v4.1-flash'
+GO_API_ROOT = 'https://opencode.ai/inference/go'
+GO_INFERENCE = {'dsh': GO_API_ROOT + '/anthropic/v1', 'hermes': GO_API_ROOT + '/openai/v1'}
 RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex-cli',
                           'gemini', 'dsh', 'hermes', 'auto', 'main', 'same', 'custom'})
 _ID = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z', re.ASCII)
@@ -46,7 +52,69 @@ def resolve_connection(manifest, connection_id):
     kind = connection_kind(connection_id, spec.get('kind', _MISSING))
     if spec.get('model_source') == 'server' and kind != 'strata':
         raise ValueError('invalid_connection_kind')
+    if spec.get('model_source') == GO_MODEL_SOURCE and (connection_id != GO_MODEL_SOURCE
+            or kind != 'deepseek' or 'allowed_workspaces' not in spec or 'credential_ref' not in spec):
+        raise ValueError('invalid_connection_kind')
+    if 'allowed_workspaces' in spec:
+        roots = spec['allowed_workspaces']
+        if (not isinstance(roots, list) or not all(isinstance(root, str) and '\0' not in root
+                and Path(root).is_absolute() for root in roots)):
+            raise ValueError('invalid_connection_workspaces')
     return kind, spec
+
+
+def _git_output(path, *args):
+    # The process may have been launched from a different repository. Inspect
+    # the requested path using Git's own worktree registry.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    try:
+        result = subprocess.run(['git', '-C', str(path), *args],
+                                capture_output=True, text=True, env=env, timeout=3)
+        return result.stdout if result.returncode == 0 else ''
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ''
+
+
+def _git_workspace(path):
+    lines = _git_output(path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir').splitlines()
+    if len(lines) != 2 or not all(Path(line).is_absolute() for line in lines):
+        return None
+    return tuple(Path(line).resolve(strict=True) for line in lines)
+
+
+def require_workspace(manifest, connection_id, cwd):
+    _, spec = resolve_connection(manifest, connection_id)
+    if 'allowed_workspaces' not in spec:
+        return
+    try:
+        target = Path(cwd).resolve(strict=True)
+        if not target.is_dir():
+            raise ValueError('connection_workspace_not_allowed')
+        workspace = None
+        for entry in spec['allowed_workspaces']:
+            try:
+                root = Path(entry).resolve(strict=True)
+            except OSError:
+                continue
+            if not root.is_dir():
+                continue
+            if not os.path.lexists(root / '.git'):
+                if target.is_relative_to(root):
+                    return
+                continue
+            repository = _git_workspace(root)
+            if repository is None:
+                continue
+            workspace = workspace or _git_workspace(target)
+            if target.is_relative_to(root) and workspace == repository:
+                return
+            if repository[0] == root and workspace and workspace[1] == repository[1]:
+                worktrees = _git_output(root, 'worktree', 'list', '--porcelain', '-z').split('\0')
+                if target.is_relative_to(workspace[0]) and 'worktree ' + str(workspace[0]) in worktrees:
+                    return
+    except (OSError, RuntimeError, TypeError):
+        pass
+    raise ValueError('connection_workspace_not_allowed')
 
 
 def declared_connections(manifest):

@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 64
+API_GENERATION = 65
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10949,6 +10949,14 @@ def do_spawn(payload: dict) -> dict:
     _request, error = _spawn_request(payload)
     if error:
         return error
+    if is_native and any(row.get('id') == provider and row.get('workspace_restricted') for row in connection_rows):
+        try:
+            manifest = connections['read_manifest'](os.environ['AGENTSTACK_MANAGED_SPAWN_CONFIG'])
+            directory = _request.get('work_dir') or _request['dir']
+            connections['require_workspace'](manifest, provider, Path(directory).expanduser())
+        except (OSError, ValueError, KeyError, TypeError):
+            return {'ok': False, 'error_code': 'connection_workspace_not_allowed',
+                    'error': 'This connection is available only in its configured workspaces. Choose an allowed folder.'}
     claude_catalog = _claude_catalog() if provider == "claude" else None
     if claude_catalog and claude_catalog.error:
         return {"ok": False, "error": claude_catalog.error}
@@ -10963,7 +10971,9 @@ def do_spawn(payload: dict) -> dict:
     default_model = (
         _claude_spawn_default_model()
         if provider == "claude"
-        else ""  # Codex resolves its default from the current local catalog.
+        else next((row['default_model'] for row in connection_rows
+                   if row.get('id') == provider and row.get('model_source') == 'opencode-go'), '')
+        # Codex resolves its default from the current local catalog.
     )
     model = (payload.get("model") or default_model).strip()
     effort = (payload.get("effort") or "").strip().lower()
@@ -11034,15 +11044,17 @@ def do_spawn(payload: dict) -> dict:
         selections = []
         dynamic = next((row for row in connection_rows if row.get('id') == provider
                         and row.get('dynamic_models') is True), None)
+        dynamic_go = dynamic and dynamic.get('model_source') == 'opencode-go'
         if dynamic:
             if effort or helper_model not in (None, 'same'):
                 return {'ok': False, 'error': 'dynamic model effort is unreported; helper must be same'}
             try:
-                if not isinstance(payload.get('url_key'), str) or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key']):
+                if not dynamic_go and (not isinstance(payload.get('url_key'), str)
+                        or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key'])):
                     raise ValueError('url_selection_required')
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
                     mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
-                    model=model, url_index=payload.get('url_index'), url_key=payload['url_key'])
+                    model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'))
                 selections.append({'id': harness, 'available': True})
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 hint = _spawn_harness_setup_hint(harness, str(exc))
@@ -11074,7 +11086,8 @@ def do_spawn(payload: dict) -> dict:
         spec = SpawnLaunchSpec(
             provider=provider, program=harness, model=model, script=SPAWN_SCRIPT,
             provider_args=("--harness", harness, "--backend", provider)
-                + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key']) if dynamic else ()) + helper_args
+                + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key'])
+                   if dynamic and not dynamic_go else ()) + helper_args
                 + (('--web-search', web_search) if web_search else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
         )

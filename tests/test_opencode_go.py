@@ -1,0 +1,104 @@
+import io
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from dashboard import managed_catalog
+from dashboard.quotas.opencode_go import OpenCodeGoUsageProvider
+from dashboard.quotas.opencode_go_worker import ENDPOINT, fetch_usage
+from hooks import harness_child, opencode_go_models
+
+
+MODEL_LIST = {'data': [
+    {'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash', 'type': 'chat',
+     'limit': {'context': 1000000}, 'api': {'chat-completions': {}},
+     'modalities': {'input': ['text', 'image/jpeg']}},
+    {'id': 'next-model', 'name': 'New Chat Model', 'type': 'chat',
+     'api': {'responses': {}}, 'capabilities': {'tools': {'supported': False}}},
+    {'id': 'embed', 'type': 'embedding'},
+]}
+
+
+def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_path, monkeypatch):
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        'opencode-go': {'kind': 'deepseek', 'label': 'OpenCode Go', 'model_source': 'opencode-go',
+                        'credential_ref': {'fixture': True}, 'allowed_workspaces': [str(tmp_path)]},
+    }}))
+    models_api = managed_catalog.thin_launcher().opencode_go_models
+    monkeypatch.setattr(managed_catalog, 'dynamic_selection', lambda *args, **kwargs: {})
+    monkeypatch.setattr(models_api, 'read_models', lambda *args, **kwargs: models_api.parse_models(MODEL_LIST))
+    rows = managed_catalog.standard_catalog(manifest, mode='legacy')
+    assert rows[0]['dynamic_models'] and rows[0]['workspace_restricted'] and rows[0]['locality'] == 'cloud'
+    assert not rows[0]['models']
+    result, = managed_catalog.discover_catalog(rows, manifest, mode='legacy')
+    default, new, embedding = result['models']
+    assert default['default'] and default['display_name'] == 'DeepSeek V4.1 Flash'
+    assert default['context'] == 1000000 and default['vision']
+    assert all(row['available'] for row in default['harnesses'])
+    assert [(row['available'], row['reason']) for row in new['harnesses']] == [
+        (False, 'model_tools_unsupported'), (True, None),
+    ]
+    assert {row['reason'] for row in embedding['harnesses']} == {'chat_model_required'}
+    assert all('url_index' not in model for model in result['models'])
+
+
+def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, tmp_path):
+    config = {'credential_ref': {'fixture': True}, 'model_source': 'opencode-go'}
+    def payload(url, key):
+        assert url == 'https://opencode.ai/inference/go/v1/models'
+        assert key == 'fixture-token'
+        return MODEL_LIST
+    monkeypatch.setattr(opencode_go_models.llm_secret_reader, 'read_ref', lambda ref: 'fixture-token')
+    monkeypatch.setattr(opencode_go_models.native_server_models, 'model_payload', payload)
+    monkeypatch.setattr(harness_child.native_connections, 'read_manifest', lambda path: {})
+    monkeypatch.setattr(harness_child.native_connections, 'resolve_connection', lambda *args: ('deepseek', config))
+    monkeypatch.setattr(harness_child.native_connections, 'require_workspace', lambda *args: None)
+    monkeypatch.setattr(harness_child, 'selection', lambda *args: {'workspace_restricted': True})
+    source = {'manifest_file': str(tmp_path/'manifest.json'), 'backend_id': 'opencode-go', 'cwd': str(tmp_path),
+              'program': 'dsh', 'model': 'deepseek-v4.1-flash'}
+    assert harness_child.dynamic_prelaunch(source)['workspace_restricted']
+    assert source['server_context'] == {'n_ctx': 1000000}
+    assert source['server_input_modalities'] == ['text', 'image']
+    with pytest.raises(ValueError, match='model_tools_unsupported'):
+        harness_child.dynamic_prelaunch({**source, 'model': 'next-model'})
+    with pytest.raises(ValueError, match='model_not_served'):
+        harness_child.dynamic_prelaunch({**source, 'model': 'missing'})
+    with pytest.raises(ValueError, match='chat_model_required'):
+        harness_child.dynamic_prelaunch({**source, 'model': 'embed', 'program': 'hermes'})
+
+
+def test_go_worker_and_quota_projection_use_all_three_windows(tmp_path, monkeypatch):
+    class FixtureEndpoint:
+        def open(self, request, *, timeout):
+            assert request.full_url == ENDPOINT and timeout == 8
+            assert request.get_header('Authorization') == 'Bearer fixture-only'
+            return io.BytesIO(json.dumps({'usage': {
+                'rolling': {'status': 'ok', 'percent': 30, 'resetsAt': '2026-11-29T23:00:00Z'},
+                'weekly': {'status': 'rate-limited', 'percent': 100},
+                'monthly': {'status': 'ok', 'percent': 12.5},
+            }}).encode())
+
+    response = fetch_usage('fixture-only', opener=FixtureEndpoint())
+    assert response['ok'] and 'fixture-only' not in json.dumps(response)
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        'opencode-go': {'kind': 'deepseek', 'credential_ref': {'fixture': True}},
+    }}))
+    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(manifest))
+    monkeypatch.setenv('OPENCODE_GO_API_KEY', 'a-key-in-the-parent')
+
+    def runner(argv, **kwargs):
+        assert argv[-1] == str(manifest)
+        assert 'OPENCODE_GO_API_KEY' not in kwargs['env']
+        return SimpleNamespace(returncode=0, stdout=json.dumps(response))
+
+    provider = OpenCodeGoUsageProvider(runner=runner)
+    assert provider.is_enabled()
+    snapshot = provider.read()
+    assert snapshot.status == 'ok' and snapshot.provider == 'opencode-go'
+    assert [(window.id, window.remaining_percent) for window in snapshot.buckets] == [
+        ('rolling', 70.0), ('weekly', 0.0), ('monthly', 87.5),
+    ]
+    assert snapshot.buckets[0].resets_at is not None

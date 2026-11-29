@@ -34,6 +34,12 @@ Appearing in the catalog does not confirm successful startup or work. In Telemet
 
 Managed Hermes runtimes prepare the upstream-pinned `exa` extra during installation. Existing installations receive a new runtime generation; update private runtime references to match the new `current.json` before launching a new child. Exa search then uses the SDK in that fixed environment, without installing it into a separate environment on the first search.
 
+Set `backends.<id>.allowed_workspaces` to absolute paths to limit where a connection can launch. A Git repository root also admits registered worktrees with the same Git common directory. An empty list rejects all launches. New agent shows the restriction, and startup and resume check the effective working directory. Runtime tools follow their own permissions.
+
+Add an `opencode-go` connection with `kind: deepseek`, `model_source: opencode-go`, a dedicated `credential_ref`, and the public repository roots in `allowed_workspaces`. On macOS the reference has the form `{"store":"keychain","service":"opencode-go-api","account":"your-account"}`. Add a matching backend to the dsh configuration and a dedicated custom profile to Hermes.
+
+The picker gets the model list from OpenCode Go and defaults to `deepseek-v4.1-flash`. It uses the workspace list when the key is available and can preview the public list while the key is missing. Coding agents use chat models. dsh also requires tool calls when the server reports that capability. Launch checks the selected model against the workspace list, then uses Anthropic Messages for dsh or OpenAI Chat Completions for Hermes. The usage reader uses the same credential. [OpenCode Go model list](https://opencode.ai/docs/console/api/models/#inference-model-lists)
+
 ## Effort capabilities and defaults
 
 Handwritten `efforts` / `default_effort` fields in a manifest do not establish capability. Each selected model's harness entry carries `efforts`, `default_effort` and `effort_source`; the picker and validation of explicit POST requests use that same entry.

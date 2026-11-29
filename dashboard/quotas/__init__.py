@@ -9,6 +9,7 @@ from .claude_route import ClaudeQuotaRoute
 from .codex import CodexQuotaProvider
 from .service import QuotaService
 from .deepseek import DeepSeekBalanceProvider
+from .opencode_go import OpenCodeGoUsageProvider
 
 
 def build_default_service(*, dsh_enabled=None) -> QuotaService:
@@ -18,6 +19,7 @@ def build_default_service(*, dsh_enabled=None) -> QuotaService:
             CodexQuotaProvider(),
             AntigravityQuotaProvider(),
             *([DeepSeekBalanceProvider(dsh_enabled)] if dsh_enabled is not None else []),
+            OpenCodeGoUsageProvider(),
         ],
         default_ttl_seconds=60,
         stale_seconds=600,
