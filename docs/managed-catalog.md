@@ -4,19 +4,21 @@
 
 ## 現在の組合せ
 
-[provider・model・harness の説明](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#provider-model-harness)から、次の表で使う経路を選びます。API の4組は設定が整えば選択できる候補であり、手元の資格・接続先・model での実機成功を意味しません。
+[provider・model・harness の説明](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#provider-model-harness)から、次の表で使う経路を選びます。API の6組は設定が整えば選択できる候補であり、手元の資格・接続先・model での実機成功を意味しません。
 
 | provider ID / 接続先 | harness | model と準備条件 |
 | --- | --- | --- |
 | `claude` / Claude Code の既存経路 | Claude Code（`claude-code`） | CLI のログインと既存 model catalog を使う。新しい汎用 Anthropic API 接続の設定ではない |
 | `codex` / Codex CLI の既存経路 | Codex CLI（`codex-cli`） | CLI のログイン・利用権限と版に応じた model catalog を使う |
 | `gemini` / Google Antigravity | Antigravity CLI（`agy`） | サインイン済みのアカウントとカタログの model 候補を使う。[Gemini の導入ガイド](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md) |
+| `opencode-go` / 画面では OpenCode Go | `dsh` | 専用の `credential_ref` と `allowed_workspaces`、接続先が返す有料の会話 model が必要 |
+| `opencode-go` / 画面では OpenCode Go | `hermes` | 同上。Hermes には専用のカスタム profile も必要 |
 | `deepseek` / 設定済み DeepSeek backend | `dsh` | 固定 DeepSeek adapter と資格の参照、設定済みの正式 model ID が必要 |
 | `deepseek` / 設定済み DeepSeek backend | `hermes` | 明示 profile と資格の参照が必要。公式 DeepSeek の対象 `/anthropic` route は thinking を保持する `/v1` Chat Completions に投影する |
 | `strata` / 画面では Local | `dsh` | 既存 adapter に合う API と資格の参照、設定済みの正式 model ID が必要。任意の Local server を保証しない |
 | `strata` / 画面では Local | `hermes` | Chat Completions / Anthropic Messages の route を明示設定する。手動 effort の能力公開と、実 Local server の受理・効果の確認は別 |
 
-API を使う4組の実機での確認範囲は現在 macOS の legacy mode です。Ubuntu WSL の追加の静的経路は次節に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
+API を使う6組の実機での確認範囲は現在 macOS です。DeepSeek / Local の4組は legacy mode で確認し、OpenCode Go は dsh と Hermes の両方で実キーを使った往復を確認しています。Ubuntu WSL の追加の静的経路は次節に記載します。同じ backend の `models`（未指定なら `model` 1件）にある正式 ID を主・補助 model の候補とし、選んだ model × harness ごとに利用可否を検査します。別 provider の資格や未設定の model を推測して補いません。
 
 [Codex App Bridge](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md) は Desktop 向けの任意統合です。対応する provider と harness の組合せは上の表を参照してください。
 
@@ -31,13 +33,15 @@ Ubuntu WSL 向けに、明示した Secret Service 参照を持つ Linux の静�
 
 `dashboard.managed_catalog.standard_catalog(config_file, *, mode)` は標準 spawn の選択肢を返します。`hooks.harness_child.selection()` と同じ世代・設定の静的な検査を使い、model ごとに利用可能性と固定理由を返します。鍵・登録・provider API には接続しません。起動時にも共通 launcher が検査します。
 
-provider ID は deepseek/strata、harness ID は dsh/hermes。manifest の同じ backend の正式 model を主と補助の候補に使い、generator の対応能力に従って公開します。未 opt-in は空配列、legacy 以外は unsupported_mode、Mac/Linux 以外は unsupported_platform です。Linux では明示した Secret Service 参照と静的に準備された reader/runtime が必要です。私有 URL・account・実行 path を公開しません。
+provider ID は deepseek/strata/opencode-go、harness ID は dsh/hermes。manifest の同じ backend の正式 model を主と補助の候補に使い、generator の対応能力に従って公開します。未 opt-in は空配列、legacy 以外は unsupported_mode、Mac/Linux 以外は unsupported_platform です。Linux では明示した Secret Service 参照と静的に準備された reader/runtime が必要です。私有 URL・account・実行 path を公開しません。
 
-設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。Telemetry 同梱 NEW AGENT でも、catalog で available な DeepSeek / Local の model と Harness（dsh または Hermes）を選べます。cockpit を追加した環境の New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
+設定が整って catalog に並んでも、起動や作業の成功は別に確かめます。Telemetry 同梱 NEW AGENT でも、catalog で available な DeepSeek / Local / OpenCode Go の model と Harness（dsh または Hermes）を選べます。cockpit を追加した環境の New Agent / Harness / Lineage と Mail の[通し確認](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md#5-しりとりで通しの確認をする)を参照してください。画面を使わない起動には [API reference](api.md) の provider・model・harness・親・認証の契約を使います。
 
 `backends.<id>.allowed_workspaces` に物理絶対パスを指定すると、対象のフォルダに起動を限定します。Git リポジトリのルートを指定すると、Git に登録済みで同じ共通ディレクトリを使う worktree も許可します。空の配列では起動を拒否します。New agent は制限の有無を表示し、起動と再開では実際の作業フォルダを検証します。実行中のツールは別途設定した権限に従います。
 
-manifest に `opencode-go` 接続を追加し、`kind: deepseek`、`model_source: opencode-go`、専用の `credential_ref`、公開リポジトリのルートを並べた `allowed_workspaces` を指定します。macOS の参照は `{"store":"keychain","service":"opencode-go-api","account":"your-account"}` の形式です。dsh の構成に対応する backend を、Hermes に専用のカスタム profile を追加します。
+manifest に `opencode-go` 接続を追加し、`kind: deepseek`、`label: OpenCode Go`、`model_source: opencode-go`、専用の `credential_ref`、公開リポジトリのルートを並べた `allowed_workspaces` を指定します。macOS の参照は `{"store":"keychain","service":"opencode-go-api","account":"your-account"}` の形式です。dsh の構成に対応する backend を、Hermes に専用のカスタム profile を追加します。
+
+初めて使うときは、OS の鍵置き場に鍵を入れ、manifest に接続を足し、New agent で選びます。macOS では `security add-generic-password -U -s opencode-go-api -a your-account -w` を実行し、末尾の `-w` が出す入力待ちに鍵を入れてください（値をコマンドや設定ファイルに書かない）。`allowed_workspaces` は公開リポジトリのルートだけにし、接続を足したら New agent で provider に OpenCode Go、model に既定の DeepSeek V4.1 Flash を選びます。
 
 `workspace_git_pins` には、確認済みの主 checkout ごとに、物理ルートをキー、`hooks.native_connections.git_workspace_pin(root)` の戻り値を値として指定します。この値は checkout と Git の共通ディレクトリを識別します。新たに clone し直した場合は、リポジトリを確認してから値を更新します。
 
