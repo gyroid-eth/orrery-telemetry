@@ -338,19 +338,23 @@ macOS では archive の stage と commit に native Git を使い、大きな i
 Python で読み書きする CPU 負荷を減らします。author・committer・message・
 Agent trailer と commit の順序、既存の commit hook の呼び出しと失敗の扱いは
 維持します。非同期 queue・batch のまとめ方・lock・retry と、macOS 以外の
-分岐は変更しません。index の形式や Git の利用者設定も変更しません。
+分岐は変更しません。index の形式や利用者の global Git 設定は変更しません。
 監査fileはignoreやtext/clean filterを通さず、生bytesとfile modeをindexへ登録します。
 
 trade-off は Git の projection に限られます。process や machine の
 hard shutdown は、tool が返った後で commit を取り消してしまうことが
 あります。database は commit されたままで、audit file は archive の
 working tree に uncommitted な file として残ります。次に server が
-起動したとき、既存の archive heal pass が stale な lock artifact を
+起動したとき、既存の archive heal pass が stale な Mail lock artifact（Git 自身の lock は除く）を
 除去し、untracked かつ modified な audit file を発見して、service が
 work を受け付け始める前に同期的に commit します。recovery や
 maintenance の失敗は log されますが、database や file を破棄することは
 ありません。
 
+新規・既存の Mail archive を開くとき、その repository に限って
+`maintenance.auto=false` を設定し、通常の Git commit などに付随する
+自動メンテナンスを抑止します。開発対象 repository と global config、
+`gc.auto` のしきい値は変更しません。
 Startup では `git gc --auto` もチェックしますが、`.git` 以下の marker に
 よって最大でも 24 時間に 1 回にレート制限されます。この日次の上限に
 より、毎回の restart で object-count のチェックすら払わずに済みます。
@@ -358,6 +362,9 @@ Startup では `git gc --auto` もチェックしますが、`.git` 以下の ma
 loose-object や pack のしきい値がそれを必要だと判断したときだけです。
 Git が実際に maintenance を始めたときは、`gc.autoDetach=false` により、
 完了と失敗が startup の heal pass から観測可能なままになります。
+同一 archive では GC の期限判定・実行・成功 marker の更新を
+プロセス間の排他で保護し、別の process が実行中なら重複起動せずに
+終了します。
 
 規模感として、2026-08-14 の Tier-1 計測は、開発用 MacBook Pro、Python
 3.12.2、ephemeral な loopback server、空の scratch archive、3 回の

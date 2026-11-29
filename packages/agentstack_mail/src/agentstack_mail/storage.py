@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, AsyncIterator, Iterable, Sequence, TypeVar, cast
 
-from filelock import SoftFileLock, Timeout
+from filelock import FileLock, SoftFileLock, Timeout
 from git import Actor, Repo
 from git.index.fun import run_commit_hook
 from git.exc import GitCommandError
@@ -52,6 +52,7 @@ _IMAGE_PATTERN = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<path>[^)]+)\)")
 _SUBJECT_SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 _ARCHIVE_GC_INTERVAL_SECONDS = 24 * 60 * 60
 _ARCHIVE_GC_MARKER_NAME = "agentstack-gc-auto.last"
+_ARCHIVE_GC_LOCK_NAME = "agentstack-gc-auto.guard"
 _GITPYTHON_INDEX_OPERATION_LOCK = threading.Lock()
 
 
@@ -1236,6 +1237,35 @@ async def ensure_archive(settings: Settings, slug: str) -> ProjectArchive:
     )
 
 
+def _archive_gc_lock(root: Path) -> FileLock:
+    # A kernel-backed lock is not subject to the age-based cleanup of Mail's
+    # audit locks. Keep it under .git, outside the audit history.
+    return FileLock(str(root / ".git" / _ARCHIVE_GC_LOCK_NAME))
+
+
+def _disable_archive_auto_maintenance(root: Path, repo: Repo) -> None:
+    """Suppress implicit maintenance only in this managed Git archive."""
+
+    # Address the archive config explicitly, not the user's global config or
+    # a repository selected by an inherited Git environment variable.
+    config_path = str(Path(repo.git_dir) / "config")
+
+    def disabled() -> bool:
+        try:
+            values = repo.git.config("--file", config_path, "--get-all", "maintenance.auto")
+        except GitCommandError as exc:
+            if exc.status == 1:  # No such setting.
+                return False
+            raise
+        return values.splitlines() == ["false"]
+
+    if disabled():
+        return
+    with _archive_gc_lock(root).acquire(timeout=10):
+        if not disabled():
+            repo.git.config("--file", config_path, "--replace-all", "maintenance.auto", "false")
+
+
 async def _ensure_repo(root: Path, settings: Settings) -> Repo:
     """Get or create a Repo for the given root, with caching to prevent file handle leaks.
 
@@ -1304,6 +1334,14 @@ async def _ensure_repo(root: Path, settings: Settings) -> Repo:
                             repo.close()
                         raise
 
+            # Configure both new and existing archives before caching the
+            # repository or allowing its first native commit.
+            try:
+                await _to_thread(_disable_archive_auto_maintenance, root, repo)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    repo.close()
+                raise
             _REPO_CACHE.put(cache_key, repo)
 
         # Initialize archive contents outside the cache lock.
@@ -1315,10 +1353,7 @@ async def _ensure_repo(root: Path, settings: Settings) -> Repo:
             # A brand-new repository cannot benefit from gc. Seed the rate-limit
             # marker so an immediate restart does not mutate Git internals just
             # to confirm that its object count is still below the auto threshold.
-            await _write_text(
-                root / ".git" / _ARCHIVE_GC_MARKER_NAME,
-                datetime.now(timezone.utc).isoformat() + "\n",
-            )
+            await _to_thread(_seed_archive_gc_marker, root)
         return repo
 
 
@@ -2274,34 +2309,67 @@ def _archive_gc_due(root: Path, *, now: float | None = None) -> bool:
     return current - last_check >= _ARCHIVE_GC_INTERVAL_SECONDS
 
 
-async def _run_archive_gc_auto(root: Path) -> None:
-    """Run Git's threshold-gated gc synchronously and record the successful check."""
+def _run_archive_gc_auto(root: Path) -> None:
+    """Run Git's threshold-gated gc synchronously, without detaching."""
 
-    def _run() -> None:
-        git_root = _windows_git_path(root)
-        repo = Repo(str(git_root))
-        try:
-            # --auto delegates the expensive-run decision to Git's object-count
-            # thresholds. The config form works on older macOS Git versions
-            # that do not expose gc's newer --no-detach command-line flag.
-            repo.git.execute(
-                [
-                    "git",
-                    "-C",
-                    str(git_root),
-                    "-c",
-                    "gc.autoDetach=false",
-                    "gc",
-                    "--auto",
-                    "--quiet",
-                ]
-            )
-        finally:
-            repo.close()
+    git_root = _windows_git_path(root)
+    with Repo(str(git_root)) as repo:
+        # --auto delegates the expensive-run decision to Git's object-count
+        # thresholds. The config form works on older macOS Git versions
+        # that do not expose gc's newer --no-detach command-line flag.
+        repo.git.execute(
+            [
+                "git",
+                "-C",
+                str(git_root),
+                "-c",
+                "gc.autoDetach=false",
+                "gc",
+                "--auto",
+                "--quiet",
+            ]
+        )
 
-    await _to_thread(_run)
+
+def _record_archive_gc_check(root: Path) -> None:
     marker = root / ".git" / _ARCHIVE_GC_MARKER_NAME
-    await _write_text(marker, datetime.now(timezone.utc).isoformat() + "\n")
+    marker.write_text(datetime.now(timezone.utc).isoformat() + "\n", encoding="utf-8")
+
+
+def _seed_archive_gc_marker(root: Path) -> None:
+    try:
+        with _archive_gc_lock(root).acquire(timeout=0):
+            if not (root / ".git" / _ARCHIVE_GC_MARKER_NAME).exists():
+                _record_archive_gc_check(root)
+    except Timeout:
+        # An actual startup GC check is already in progress. Let it record
+        # success itself rather than seeding its marker during execution.
+        pass
+
+
+def _check_archive_gc(root: Path) -> dict[str, Any]:
+    """Check, run and record GC under one archive-wide process lock."""
+
+    summary: dict[str, Any] = {"gc_due": False, "gc_checked": False, "gc_error": None}
+    try:
+        # Avoid creating/touching a guard file on a normal, not-due startup.
+        summary["gc_due"] = _archive_gc_due(root)
+        if not summary["gc_due"]:
+            return summary
+        with _archive_gc_lock(root).acquire(timeout=0):
+            # The marker may have changed after the fast-path check.
+            summary["gc_due"] = _archive_gc_due(root)
+            if summary["gc_due"]:
+                _run_archive_gc_auto(root)
+                _record_archive_gc_check(root)
+                summary["gc_checked"] = True
+    except Timeout:
+        # Another process is performing the check. Do not wait for its GC or
+        # start a second one; it owns the success marker.
+        pass
+    except Exception as exc:
+        summary["gc_error"] = str(exc)
+    return summary
 
 
 async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
@@ -2327,6 +2395,11 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     for lock_path_item in sorted(root.rglob("*.lock"), key=str):
         # rglob returns Path objects at runtime; cast for type checker
         lock_path = cast(Path, lock_path_item)
+        # Git's own locks do not carry Mail owner metadata. Another process
+        # may be updating config or packing refs; never heal those as stale
+        # Mail locks. The commit retry path handles stale Git index locks.
+        if lock_path.is_relative_to(root / ".git"):
+            continue
         summary["locks_scanned"] += 1
         try:
             lock = AsyncFileLock(lock_path, timeout_seconds=0.0, stale_timeout_seconds=0.0)
@@ -2339,6 +2412,8 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     for metadata_path_item in sorted(root.rglob("*.lock.owner.json"), key=str):
         # rglob returns Path objects at runtime; cast for type checker
         metadata_path = cast(Path, metadata_path_item)
+        if metadata_path.is_relative_to(root / ".git"):
+            continue
         name = metadata_path.name
         if not name.endswith(".owner.json"):
             continue
@@ -2354,6 +2429,18 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
             continue
 
     if not (root / ".git").is_dir():
+        return summary
+
+    # Startup recovery can commit before the first ensure_archive() call.
+    # Configure the existing archive first, and do not commit if that fails.
+    def configure_existing() -> None:
+        with Repo(str(_windows_git_path(root))) as repo:
+            _disable_archive_auto_maintenance(root, repo)
+
+    try:
+        await _to_thread(configure_existing)
+    except Exception as exc:
+        summary["recovery_error"] = str(exc)
         return summary
 
     try:
@@ -2372,13 +2459,9 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     except Exception as exc:
         summary["recovery_error"] = str(exc)
 
-    summary["gc_due"] = _archive_gc_due(root)
-    if summary["gc_due"]:
-        try:
-            await _run_archive_gc_auto(root)
-            summary["gc_checked"] = True
-        except Exception as exc:
-            summary["gc_error"] = str(exc)
+    # Keep the OS lock, subprocess and marker in the same worker thread.
+    # Cancellation of the awaiting coroutine cannot release a running GC's lock.
+    summary.update(await _to_thread(_check_archive_gc, root))
 
     return summary
 

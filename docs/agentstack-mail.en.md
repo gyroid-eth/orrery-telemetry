@@ -300,23 +300,29 @@ rewriting a large index in Python. Author, committer, message, Agent trailers,
 commit order, and existing commit-hook invocation and failure behavior are
 preserved. The asynchronous queue, batching policy, locks, retries, and
 non-macOS branches stay the same. This does not change the index format or
-the user’s Git configuration.
+the user’s global Git configuration.
 Staging records original audit bytes and file modes without ignore rules or text/clean filters.
 
 The trade-off is limited to the Git projection. A hard process or machine
 shutdown can cancel a commit after the tool has returned. The database remains
 committed and the audit files remain as uncommitted files in the archive working
 tree. At the next server startup, the existing archive heal pass removes stale
-lock artifacts, discovers untracked and modified audit files, and commits them
+Mail lock artifacts (not Git's own locks), discovers untracked and modified audit files, and commits them
 synchronously before the service starts accepting work. A recovery or
 maintenance failure is logged but does not discard the database or files.
 
+Opening either a new or an existing Mail archive sets `maintenance.auto=false`
+only in that repository, suppressing implicit maintenance from ordinary Git
+commands. The user's global config, development repositories and the
+`gc.auto` threshold are unchanged.
 Startup also checks `git gc --auto`, rate-limited by a marker under `.git` to at
 most once every 24 hours. The daily limit avoids paying even the object-count
 check on every restart; `--auto` supplies the second gate, so a repack runs only
 when Git's own loose-object or pack thresholds say it is warranted. When Git
 does start maintenance, `gc.autoDetach=false` keeps completion and failure
-observable to the startup heal pass.
+observable to the startup heal pass. An archive-wide interprocess lock
+protects the due check, execution and success marker update. If another
+process holds it, startup skips the duplicate GC check.
 
 For scale, the 2026-08-14 Tier-1 measurements were taken on the development
 MacBook Pro, with Python 3.12.2, an ephemeral loopback server, an empty scratch
