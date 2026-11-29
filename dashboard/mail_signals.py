@@ -19,6 +19,20 @@ EDITOR_BLOCK_AGE_SECONDS = 3 * 60
 DEFAULT_DRAFT_OBSERVATION_TTL = 120
 
 
+def _positive_env(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# The watcher prunes spent notification rows and caps how many it keeps. This
+# value is only for reporting: the watcher owns the actual write, and both read
+# the same environment override so health cannot disagree with it.
+NOTIFICATION_STATE_MAX_ENTRIES = _positive_env("AGENTSTACK_NOTIFY_STATE_MAX_ENTRIES", 20000)
+
+
 @dataclass(frozen=True)
 class Signal:
     path: Path
@@ -118,6 +132,29 @@ def read_notification_state(path):
     except (OSError, ValueError):
         return {}
     return state if isinstance(state, dict) else {}
+
+
+def notification_state_stats(path, state=None, *, maximum=None):
+    """Report the size of the delivery cache without changing it.
+
+    ``over_limit`` is True once the cache reaches twice the watcher's cap. The
+    watcher prunes spent rows on every write, so this is the signal that
+    pruning could not keep up (usually a large live-signal backlog).
+    """
+    if state is None:
+        state = read_notification_state(path)
+    maximum = maximum or NOTIFICATION_STATE_MAX_ENTRIES
+    entries = len(state)
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        size = 0
+    return {
+        'notification_state_entries': entries,
+        'notification_state_bytes': size,
+        'notification_state_limit': maximum,
+        'notification_state_over_limit': entries > 2 * maximum,
+    }
 
 
 def stuck_drafts(signals, state, now):

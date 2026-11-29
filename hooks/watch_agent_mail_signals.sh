@@ -83,6 +83,13 @@ importance_at_least() {
 #   - 一時的な失敗は再試行し、確認済みの宛先不在は通知だけを取り下げる
 STATE_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
 STATE_FILE="${STATE_DIR}/notify-state.json"
+# (agent, message) ごとの配送結果は重複通知を防ぐために残すが、signal が消えた
+# 行まで永久に持つ必要はない。配達済み・宛先不在などで signal が無い行を一定
+# 期間後に落とし、件数にも上限を置く（下の state_mark_result が書き込み時に行う）。
+# 値を短くしすぎると、同じ message key が再び signal として現れたときに再通知
+# し得る。既定は 7 日。上限を超えた分は、signal が無い行だけを古い順に落とす。
+NOTIFY_STATE_RETENTION="${AGENTSTACK_NOTIFY_STATE_RETENTION_SECONDS:-604800}"
+NOTIFY_STATE_MAX_ENTRIES="${AGENTSTACK_NOTIFY_STATE_MAX_ENTRIES:-20000}"
 LEASE_DIR="${STATE_DIR}/notify-locks"
 # periodic scan で取りこぼし救済。Linux の fswatch（inotify）は再帰 watch を自前で
 # 足すので、新しくできた受信者フォルダの watch が付く前に書かれた signal は通知
@@ -120,6 +127,9 @@ fi
 LEASE_TTL=$((HEADLESS_REPLY_TIMEOUT + 30))
 PERSISTENT_DELIVER="${AGENTSTACK_PERSISTENT_DELIVER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/agentstack-persistent-deliver}"
 GEMINI_INTERACTIVE_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gemini_interactive.py"
+# 配送と整理で「同じ通知」の判定を共有する。watcher と同じ hooks に置き、
+# 部分的なコピーで動かす試験では cwd の hooks/ からも探す。
+NOTIFICATION_KEY_HELPER="${AGENTSTACK_NOTIFICATION_KEY_HELPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notification_key.py}"
 mkdir -p "$STATE_DIR" "$LEASE_DIR"
 
 log() { echo "[mail-watcher $(date '+%H:%M:%S')] $*"; }
@@ -181,38 +191,40 @@ run_to() {
 # 件名なしの通知を1回送って success にし、signal を消してしまう。invalid なら
 # 呼び出し側は何も記録せず signal を残し、次の scan で読み直す。
 read_signal_meta() {
-    python3 - "$1" <<'PY'
-import json, os, sys
-path = sys.argv[1]
+    # The key line at the end is computed by notification_key.py, the same
+    # module state_mark_result uses to decide whether a state row is spent.
+    python3 - "$1" "${NOTIFICATION_KEY_HELPER:-}" <<'PY'
+import sys
+from pathlib import Path
+path, helper = sys.argv[1], sys.argv[2]
+for directory in ((Path(helper).parent if helper else None),
+                  Path.cwd() / "hooks", Path.cwd() / "bin/lib"):
+    if directory is not None and (directory / "notification_key.py").is_file():
+        sys.path.insert(0, str(directory))
+        break
 try:
-    with open(path, encoding="utf-8") as fh:
-        st = os.fstat(fh.fileno())
-        data = json.load(fh)
-        after = os.fstat(fh.fileno())
-        if (st.st_mtime_ns, st.st_size) != (after.st_mtime_ns, after.st_size):
-            raise ValueError('signal changed while reading')
+    from notification_key import notification_key, read_signal
+    message, st = read_signal(path)
 except Exception:
-    data = None
-if not isinstance(data, dict) or not isinstance(data.get("message") or {}, dict):
     # Still print every line the caller reads: a short read would fail under
     # the watcher's set -e and end the whole watcher.
-    print("invalid" + "\n" * 8, end="")
+    print("invalid" + "\n" * 9, end="")
     raise SystemExit(0)
-msg = data.get("message") or {}
 print("ok")
-print(msg.get("id") or "")
-print(msg.get("from") or "unknown")
-print((msg.get("subject") or "(no subject)")[:80])
-print(msg.get("importance") or "normal")
+print(message.get("id") or "")
+print(message.get("from") or "unknown")
+print((message.get("subject") or "(no subject)")[:80])
+print(message.get("importance") or "normal")
 print(int(st.st_mtime))
 # Use the same source-character limit as the server and proxy. Flatten after
 # measuring so the visible line-break markers cannot clip a complete body.
-body = msg.get("body_snippet")
+body = message.get("body_snippet")
 body = body if isinstance(body, str) else ""
 body_limit = 2000
 print(body[:body_limit].replace("\r", " ").replace("\n", " ⏎ "))
-print("1" if msg.get("body_truncated") or len(body) > body_limit else "0")
+print("1" if message.get("body_truncated") or len(body) > body_limit else "0")
 print(f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}")
+print(notification_key(message, st))
 PY
 }
 
@@ -259,13 +271,159 @@ PY
 state_mark_result() {
     local waiting
     waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" \
-        "${SCAN_INTERVAL:-30}" "${RETRY_COOLDOWN:-30}" <<'PY'
-import fcntl, json, sys, time
+        "${SCAN_INTERVAL:-30}" "${RETRY_COOLDOWN:-30}" "${SIGNALS_DIR:-}" \
+        "${NOTIFY_STATE_RETENTION:-604800}" "${NOTIFY_STATE_MAX_ENTRIES:-20000}" \
+        "${NOTIFICATION_KEY_HELPER:-}" <<'PY'
+import fcntl, json, os, sys, time
 from pathlib import Path
-path, agent, msg_key, result, source, reason, pane_owner, signal_identity, scan, cooldown = sys.argv[1:]
+(path, agent, msg_key, result, source, reason, pane_owner, signal_identity,
+ scan, cooldown, signals_dir, retention, maximum, key_helper) = sys.argv[1:]
+
+
+def positive_int(raw, default):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+retention = positive_int(retention, 7 * 24 * 60 * 60)
+maximum = positive_int(maximum, 20000)
+
+
+def load_key_module(helper):
+    candidates = []
+    if helper:
+        candidates.append(Path(helper).parent)
+    candidates.extend((Path.cwd() / "hooks", Path.cwd() / "bin/lib"))
+    for directory in candidates:
+        try:
+            if (directory / "notification_key.py").is_file():
+                sys.path.insert(0, str(directory))
+                break
+        except OSError:
+            continue
+    import notification_key
+    return notification_key
+
+
+def signal_inventory(root, helper):
+    """Return (keys, legacy agents, complete) for the signals on disk.
+
+    A key is the one the watcher would record for that file, computed by the
+    shared notification_key module. The bare filename is added too: older
+    watchers used it, and keeping a row is always safer than dropping one.
+    Any unreadable or unknown file makes ``complete`` false so the caller
+    skips pruning instead of guessing that a live notification is gone.
+    """
+    keys, legacy, complete = set(), set(), True
+    try:
+        if not root.is_dir():
+            return keys, legacy, False
+        module = load_key_module(helper)
+    except (OSError, ImportError):
+        return keys, legacy, False
+
+    def failed(_error):
+        nonlocal complete
+        complete = False
+
+    try:
+        for directory, dirnames, filenames in os.walk(root, onerror=failed, followlinks=False):
+            parent = Path(directory)
+            # A symlinked directory could hide the signal that this row needs.
+            try:
+                if any((parent / name).is_symlink() for name in dirnames):
+                    complete = False
+            except OSError:
+                complete = False
+            for name in filenames:
+                if not name.endswith(".signal"):
+                    continue
+                if parent.name == "agents":
+                    legacy.add(name[:-7])
+                elif parent.parent.name == "agents":
+                    try:
+                        message, info = module.read_signal(parent / name)
+                    except FileNotFoundError:
+                        # A worker removed it; there is nothing left to protect.
+                        continue
+                    except Exception:
+                        complete = False
+                        continue
+                    keys.add((parent.name, module.notification_key(message, info)))
+                    keys.add((parent.name, name[:-7]))
+                else:
+                    complete = False
+    except OSError:
+        complete = False
+    return keys, legacy, complete
+
+
+def prune_state(data, inventory, now):
+    """Drop rows whose signal is gone and whose last attempt is old enough.
+
+    ``inventory`` is a snapshot taken before the state lock. Without a signal
+    file the watcher cannot deliver that message again, so the row only
+    matters for retry cooldown and the dashboard's recent view. Rows whose
+    signal still exists are kept even when old: dropping those would let the
+    next scan inject the same notification a second time.
+    """
+    keys, legacy, complete = inventory
+    if not complete:
+        return data
+
+    def pending(entry):
+        name, key = entry.get("agent"), entry.get("msg_key")
+        if not isinstance(name, str) or not isinstance(key, str):
+            return True
+        return name in legacy or (name, key) in keys
+
+    kept = {}
+    for key, entry in data.items():
+        if not isinstance(entry, dict):
+            kept[key] = entry
+            continue
+        if pending(entry):
+            kept[key] = entry
+            continue
+        attempt = entry.get("last_attempt_epoch")
+        if isinstance(attempt, (int, float)) and not isinstance(attempt, bool) and attempt > 0:
+            if now - attempt < retention:
+                kept[key] = entry
+                continue
+        # No signal can deliver this row again and the attempt is old (or
+        # undated): the row is spent.
+    if len(kept) <= maximum:
+        return kept
+
+    # The cap is a safety net, not a licence to forget a live signal. Evict
+    # the oldest spent rows only; if every row still has a signal, keep them
+    # all and let mail health report the oversize instead of dropping state.
+    removable = []
+    for key, entry in kept.items():
+        if key == compound or not isinstance(entry, dict) or pending(entry):
+            continue
+        removable.append((entry.get("last_attempt_epoch") or 0, key))
+    removable.sort()
+    for _, key in removable[:len(kept) - maximum]:
+        kept.pop(key, None)
+    return kept
+
 compound = f"{agent}:{msg_key}"
 p = Path(path)
 p.parent.mkdir(parents=True, exist_ok=True)
+# Read the signal tree before taking the state lock: a slow or failing scan
+# must never delay or prevent storing this delivery result. The snapshot is
+# only used to protect live rows; a notification created concurrently has a
+# different id and cannot match an old row.
+inventory = None
+if signals_dir:
+    try:
+        inventory = signal_inventory(Path(signals_dir), key_helper)
+    except Exception:
+        inventory = None
 # 配送 worker を background 化したため複数プロセスが同時に state を read-modify-
 # write する。flock で直列化しないと key の lost-update が起きる (success が消え
 # て二重 inject)。lock は同一 fd close / プロセス死で自動解放されるので hang し
@@ -276,6 +434,8 @@ try:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
+        data = {}
+    if not isinstance(data, dict):
         data = {}
     now = int(time.time())
     entry = data.get(compound, {})
@@ -317,6 +477,12 @@ try:
         entry.pop("wait_count", None)
         entry.pop("wait_reason", None)
     data[compound] = entry
+    if inventory is not None:
+        try:
+            data = prune_state(data, inventory, now)
+        except Exception:
+            # Pruning is housekeeping; the delivery result above still lands.
+            pass
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)  # atomic swap so a reader never sees a half-written file
@@ -583,17 +749,18 @@ handle_signal_file() {
     # Retry state and leases distinguish delivery from a transient failure.
     # 重複処理防止は state_should_attempt + acquire_delivery_lease で行う。
     # bash 3.2 (macOS system) 互換: mapfile を使わず逐次 read する。
-    local meta_status msg_id from subject importance mtime body_snippet body_truncated msg_key signal_identity
+    local meta_status msg_id from subject importance body_snippet body_truncated msg_key signal_identity derived_key
     {
         IFS= read -r meta_status
         IFS= read -r msg_id
         IFS= read -r from
         IFS= read -r subject
         IFS= read -r importance
-        IFS= read -r mtime
+        IFS= read -r _
         IFS= read -r body_snippet
         IFS= read -r body_truncated
         IFS= read -r signal_identity || signal_identity=""
+        IFS= read -r derived_key || derived_key=""
     } < <(read_signal_meta "$signal_file")
     if [[ "${meta_status:-}" != "ok" ]]; then
         # 書きかけか壊れた signal。記録も削除もせず、次の scan に回す。
@@ -603,10 +770,11 @@ handle_signal_file() {
     from="${from:-unknown}"
     subject="${subject:-(no subject)}"
     importance="${importance:-normal}"
-    mtime="${mtime:-0}"
     body_snippet="${body_snippet:-}"
     body_truncated="${body_truncated:-0}"
-    msg_key="${msg_id:-mtime-${mtime}-${signal_identity}}"
+    # The reader computes this with the same module the pruning pass uses.
+    # Falling back to the id keeps fixtures that stub nine lines working.
+    msg_key="${derived_key:-$msg_id}"
 
     # `set -e` 下で `|| return` だと return が直前の exit code を継承して
     # 関数が non-zero で抜け、呼び出し元の while ループが止まる。

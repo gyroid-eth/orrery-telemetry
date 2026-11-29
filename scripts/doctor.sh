@@ -415,11 +415,15 @@ print("|".join((
     str(health.get("signal_count", 0)),
     str(health.get("actionable_signal_count", health.get("signal_count", 0))),
     str(health.get("orphan_signal_count", 0)),
+    str(health.get("notification_state_entries", 0)),
+    str(health.get("notification_state_limit", 0)),
+    "1" if health.get("notification_state_over_limit") else "0",
 )))
 PY
 )"
-  local running hstatus age signals actionable orphans
-  IFS='|' read -r running hstatus age signals actionable orphans <<< "$record"
+  local running hstatus age signals actionable orphans state_entries state_limit state_over
+  IFS='|' read -r running hstatus age signals actionable orphans \
+    state_entries state_limit state_over <<< "$record"
   # Judge by status, not just watcher_running: the same /api/mail-watcher-health
   # can report watcher_running=true with status=red (>50 pending signals) or
   # status=yellow (signals pending with no recent delivery) when the watcher
@@ -428,6 +432,9 @@ PY
   if [[ "${orphans:-0}" != "0" ]]; then
     echo "warn: ${orphans} old Mail signals have no session (total=${signals}, actionable=${actionable}); notification files retained, Mail inbox unchanged" >&2
     printf '      preview with the installed env: source %q; %q %q; add --prune to remove only old signals whose sessions are still absent\n' "$INSTALL_DIR/env.sh" "$python_bin" "$INSTALL_DIR/dashboard/mail_signals.py" >&2
+  fi
+  if [[ "${state_over:-0}" == "1" ]]; then
+    echo "warn: Mail notification state has ${state_entries:-0} entries (watcher cap ${state_limit:-0}); old delivered rows are no longer being pruned fast enough" >&2
   fi
   if [[ "$hstatus" == "green" ]]; then
     echo "ok: mail watcher healthy (status: green, watcher_running=${running:-0})"
