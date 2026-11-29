@@ -136,6 +136,36 @@ def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduce
         '/view/message?window=day&event=' + event['key'] + '&mode=subject']
 
 
+@pytest.mark.parametrize('edge', ['right', 'bottom'])
+@pytest.mark.parametrize('reduced', [False, True], ids=['effects', 'reduced-motion'])
+def test_arrival_caption_stays_in_view_after_panning_to_the_edge(phone, edge, reduced):
+    _, js, wait, state = prepare_effects(phone, 2, reduced)
+    state['graph_subject'] = dict(subject='Verify the complete release checklist', importance='normal')
+    deliver(js, 'Agent1')
+    js("cancelAnimationFrame(testNetwork.raf);testNetwork.raf=0;testNetwork.userView=true")
+    if not reduced:
+        wait("flights.length===1")
+        js("advance(flights,10000);advance(flights,11700)")
+    wait("document.querySelector('.mail-arrival')!==null")
+    measured=js("""(edge=>{
+      const net=testNetwork,node=net.map.get('Agent1'),{w,h}=net.dimensions();
+      const x=edge==='right'?w-15:w/2,y=edge==='bottom'?h-15:h/2,k=1.3;
+      net.view={k,vx:node.x-x/k,vy:node.y-y/k};
+      net.applyView();
+      const view=net.svg.getBoundingClientRect();
+      const label=document.querySelector('.mail-arrival').closest('foreignObject');
+      const box=label.getBoundingClientRect();
+      return {
+        visible:getComputedStyle(label).visibility==='visible',width:box.width,
+        inside:box.left>=view.left&&box.right<=view.right&&box.top>=view.top&&box.bottom<=view.bottom,
+        above:box.bottom<view.top+y,below:box.top>view.top+y,
+      };
+    })("""+json.dumps(edge)+""")""")
+    assert measured['visible'] and abs(measured['width']-200)<.1
+    assert measured['inside'], measured
+    assert measured['above' if edge=='bottom' else 'below'], measured
+
+
 def test_seventh_pair_in_the_same_poll_starts_after_a_slot_frees(phone):
     _, js, wait, state = prepare_effects(phone, 8)
     deliver(js, *(f'Agent{i}' for i in range(7,0,-1)))

@@ -24,6 +24,7 @@ class Deliveries{
 
 const SVG='http://www.w3.org/2000/svg';
 const MAX_QUEUED_COMETS=40;
+const CAPTION_WIDTH=200,CAPTION_HEIGHT=20,CAPTION_INSET=4;
 let sharedEffects;
 function loadEffects(){
  if(!sharedEffects){
@@ -147,8 +148,7 @@ class MailComets{
   }
   if(!caption){
    const shape=document.createElementNS(SVG,'foreignObject');
-   shape.setAttribute('width',200);shape.setAttribute('height',20);
-   shape.setAttribute('x',-100);
+   shape.setAttribute('width',CAPTION_WIDTH);shape.setAttribute('height',CAPTION_HEIGHT);
    const label=document.createElement('div');label.className='mail-arrival orrery-caption-arrival';
    shape.appendChild(label);this.graphics.appendChild(shape);
    caption={shape,label};this.captions.set(name,caption);
@@ -159,12 +159,21 @@ class MailComets{
  placeCaption(name,shape){
   const node=this.node(name);
   if(!node){shape.setAttribute('visibility','hidden');return;}
-  const zoom=this.network.view.k;
+  const {vx,vy,k:zoom}=this.network.view;
+  const {w,h}=this.network.viewport??this.network.dimensions();
+  const x=(node.x-vx)*zoom,y=(node.y-vy)*zoom;
+  const inView=x>=0&&x<=w&&y>=0&&y<=h;
+  this.network.elements.node.get(name)?.grp.classList.toggle('has-mail-arrival',inView);
+  if(!inView){shape.setAttribute('visibility','hidden');return;}
   const offset=39*this.network.params.NSIZE/13*zoom;
+  const left=Math.max(CAPTION_INSET,Math.min(w-CAPTION_WIDTH-CAPTION_INSET,x-CAPTION_WIDTH/2));
+  const bottomLimit=h-CAPTION_HEIGHT-CAPTION_INSET;
+  const below=y+offset-CAPTION_HEIGHT/2;
+  const top=below<=bottomLimit?below:y-offset-CAPTION_HEIGHT/2;
+  shape.setAttribute('x',left-x);
+  shape.setAttribute('y',Math.max(CAPTION_INSET,Math.min(bottomLimit,top))-y);
   shape.removeAttribute('visibility');
-  shape.setAttribute('y',offset-10);
   shape.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/zoom})`);
-  this.network.elements.node.get(name)?.grp.classList.add('has-mail-arrival');
  }
  placeCaptions(){
   for(const [name,{shape}] of this.captions)this.placeCaption(name,shape);

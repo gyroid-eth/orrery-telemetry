@@ -133,7 +133,8 @@ class NetworkView{
    const node=this.map.get(name);
    if(!node)continue;
    const screenX=(node.x-vx)*k;
-   const left=Math.max(4,Math.min(this.viewportWidth-NAME_WIDTH-4,screenX-NAME_WIDTH/2));
+   const width=this.viewport?.w??this.dimensions().w;
+   const left=Math.max(4,Math.min(width-NAME_WIDTH-4,screenX-NAME_WIDTH/2));
    label.setAttribute('x',left-screenX);
    label.setAttribute('y',name===this.selected?-radius-NAME_HEIGHT-4:radius+4);
    label.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/k})`);
@@ -257,7 +258,7 @@ class NetworkView{
  }
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
-  this.viewportWidth=w;
+  this.viewport={w,h};
   this.svg.setAttribute('viewBox',`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`);
   this.comets.placeCaptions();
   this.syncFocusNames();
