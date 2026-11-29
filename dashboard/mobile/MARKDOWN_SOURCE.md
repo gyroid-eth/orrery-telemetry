@@ -24,5 +24,5 @@ HTTP(S) image targets become links. An absolute raster path on its own line in
 an assistant reply opens the preview when tapped if the event has an ID for it.
 
 `conversation_document.js` mirrors `bridge/conversation_document.js` from the same repository.
-Its source blob is `212c8bf5f055a514254a18865a7b3b4d6961e09d`. Copy the upstream body without editing it.
+Its source blob is `0c063a2909cac4926d5d6f3cfb0bef92cefa0d6d`. Copy the upstream body without editing it.
 The helper shares link activation, headings, media elements and reading position.

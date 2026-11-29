@@ -739,12 +739,11 @@ const documentDraft=()=>replyReference?.value.kind==='document';
 function addReference(value,beforeFocus){
  if(phase!=='editing'||!previewOK||!target||value.agent!==name||!value.isCurrent())return false;
  const documents=window.OrreryConversationDocument;
- const reply=documentDraft()?(documents.draftReply(text)??text):text;
- const quote=value.kind==='document'?documents.quoteDraft(value,reply):null;
- if(value.kind==='document'&&!quote){message='Shorten the input to make room for the quote.';render();return false;}
+ const quote=value.kind==='document'?documents.formatQuote(value,draftText()):null;
+ if(value.kind==='document'&&!quote){value.onError?.('The file path, heading or reply leaves no room for a quote.');return false;}
  beforeFocus?.();
- text=quote?.draft??reply;
- replyReference={value,target:referenceTarget(),shortened:quote?.shortened};
+ const {onError,...reference}=value;
+ replyReference={value:quote?{...reference,text:quote.text,shortened:quote.shortened}:reference,target:referenceTarget()};
  render({restoreFocus:false});window.OrreryReaderReplyMotion?.confirmReference?.(sheet.querySelector('.reader-reference-card'));
  const field=q('#terminal-text');
  field?.focus({preventScroll:true});field?.setSelectionRange(field.value.length,field.value.length);
@@ -1103,9 +1102,13 @@ function inputError(value){
 function validText(value){return typeof value==='string'&&value.trim()&&!inputError(value);}
 function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];}
 const draftText=()=>[text.replace(/[\r\n]+$/u,''),...attachments.map(attachment=>attachment.marker)].filter(Boolean).join(' ');
-const inputText=(draft=draftText())=>{
- if(!replyReference||documentDraft())return draft;
+const inputText=(draft=draftText(),room=draft)=>{
+ if(!replyReference)return draft;
  const r=replyReference.value;
+ if(documentDraft()){
+  const quote=window.OrreryConversationDocument.formatQuote(r,room);
+  return quote?quote.prefix+draft:'';
+ }
  const heading=r.agent+' · '+r.role+(r.ts?' · '+r.ts:'');
  return 'Reference: '+heading+' | Recorded message: '+r.eventId+' | Quote: '+JSON.stringify(r.text)+' | Reply: '+draft;
 };
@@ -1156,7 +1159,11 @@ function refreshQuestion(){
 }
 function inputErrorNote(){
  const note=make('p','terminal-input-error');note.id='terminal-input-error';note.setAttribute('role','status');
- note.refresh=()=>{note.textContent=referenceError()||inputError(inputText());note.hidden=!note.textContent;};note.refresh();return note;
+ note.refresh=()=>{
+  const value=inputText();
+  note.textContent=referenceError()||(documentDraft()&&!value?'The quote and input do not fit. Shorten or remove the quote.':inputError(value));
+  note.hidden=!note.textContent;
+ };note.refresh();return note;
 }
 function refreshAttachmentControls(){
  const add=q('#terminal-image-add'),panel=add?.closest('.reader-input-bar');
@@ -1261,7 +1268,8 @@ async function uploadAttachments(files,source){
    if(result.enabled!==true||result.target?.choice!==t.choice||result.target?.revision!==t.revision||
     !sameTarget(result.target)||typeof result.path!=='string'||!result.path.startsWith('/'))throw Error('unavailable');
    const quoted="'"+result.path.replaceAll("'","'\\''")+"'",marker='['+kind+': '+quoted+']';
-   if(!validText([inputText(),marker].filter(Boolean).join(' ')))throw Error(kind+'_text_too_large');
+   const draft=[draftText(),marker].filter(Boolean).join(' ');
+   if(!validText(draft)||!validText(inputText(draft)))throw Error(kind+'_text_too_large');
    attachments.push({kind,marker,label:file.name,file,url:kind==='image'?URL.createObjectURL(file):null});
   }
   message='';
@@ -1315,7 +1323,7 @@ async function send(){
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
- const display={text:inputText(text.replace(/[\r\n]+$/u,'')),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
+ const display={text:inputText(text.replace(/[\r\n]+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,origin,at:Date.now(),display,draft,pending:null,question:prepared.question};
@@ -1402,10 +1410,6 @@ function readerBar(){
  sheet.append(bar);queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
 function fitInput(field,animate=false){
- if(documentDraft()){
-  const room=Math.max(120,Math.min(240,(window.visualViewport?.height||innerHeight)*.42));
-  field.style.height='44px';field.style.height=Math.min(room,Math.max(44,field.scrollHeight))+'px';return;
- }
  if(readerMotion){readerMotion.fit(field,animate);return;}
  field.style.height='44px';field.style.height=Math.min(120,Math.max(44,field.scrollHeight))+'px';
 }
@@ -1492,14 +1496,22 @@ function readerInputBar(){
  if(replyReference&&phase!=='review'){
   const r=replyReference.value,card=make('section','reader-reference-card');card.setAttribute('aria-label','Reply reference');
   const at=new Date(r.ts),clock=Number.isFinite(at.getTime())?at.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'';
-  const detail=documentDraft()?(replyReference.shortened?'Document quote shortened':'Document quote'):'Selected text';
-  const label=make('div','reader-reference-label',r.agent+' · '+detail+(clock?' · '+clock:''));
+  const detail=documentDraft()?[r.path,r.heading,r.shortened?'Quote shortened':''].filter(Boolean).join(' · '):
+   r.agent+' · Selected text'+(clock?' · '+clock:'');
+  const label=make('div','reader-reference-label',detail);label.title=detail;
   const remove=action('×','reader-reference-remove',()=>{
-   if(documentDraft())text=window.OrreryConversationDocument.draftReply(text)??text;
    replyReference=null;render();q('#terminal-text')?.focus({preventScroll:true});
   });remove.setAttribute('aria-label','Remove reference');remove.disabled=busy();
   card.append(label);
-  if(!documentDraft()){
+  if(documentDraft()){
+   const edit=make('textarea','reader-reference-edit');edit.rows=3;edit.value=r.text;edit.disabled=busy();
+   edit.setAttribute('aria-label','Document quote');
+   edit.oninput=()=>{
+    replyReference={...replyReference,value:{...replyReference.value,text:edit.value}};
+    panel.refreshInput?.();
+   };
+   card.append(edit);
+  }else{
    const quote=make('blockquote','reader-reference-quote',r.text);quote.title=r.text;card.append(quote);
   }
   card.append(remove);panel.append(card);
@@ -1520,15 +1532,16 @@ function readerInputBar(){
   const review=action(phase==='preparing'?'…':'↑','terminal-primary reader-input-send',reviewInput);review.id='terminal-review';review.title='Review input';review.setAttribute('aria-label','Review input');review.disabled=!available||!previewOK||!!attachmentController||!inputValid();
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
+  panel.refreshInput=()=>{
+   const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
+   review.disabled=!previewOK||!!attachmentController||!inputValid();refreshReference();layoutInputBar(panel);
+  };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
    if(!['editing','accepted','refused'].includes(phase))return;
    if(['accepted','refused'].includes(phase)){cancelIntent();sendFeedback?.reset();phase='editing';panel.querySelector('.reader-receipt')?.remove();}
    text=field.value;
-   if(documentDraft()&&!text.trim()){
-    replyReference=null;panel.classList.remove('has-reference');panel.querySelector('.reader-reference-card')?.remove();
-   }
-   count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';count.hidden=!inputText();review.disabled=!previewOK||!!attachmentController||!inputValid();refreshReference();fitInput(field,!!inputObserver);layoutInputBar(panel);
+   fitInput(field,!!inputObserver);panel.refreshInput();
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
   renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,review);panel.append(label,row,count,error);

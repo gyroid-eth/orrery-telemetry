@@ -27,8 +27,8 @@ def test_bundled_parser_matches_upstream_byte_for_byte():
 
 def test_bundled_document_helper_matches_the_reviewed_source():
     header, source = (ROOT / 'dashboard/mobile/conversation_document.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob 212c8bf5f055a514254a18865a7b3b4d6961e09d ')
-    assert hashlib.sha256(source).hexdigest() == '7685bcd1061ae0b1bd2ae575c43afb116cdf19491326651215b65dc605605b2b'
+    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob 0c063a2909cac4926d5d6f3cfb0bef92cefa0d6d ')
+    assert hashlib.sha256(source).hexdigest() == '829c7038a811fde8e09267c0f789e9fe3692d1265af47875b9f2e94fe3c16662'
     upstream = os.environ.get('ORRERY_MARKDOWN_SOURCE')
     if upstream:
         helper = Path(upstream).with_name('conversation_document.js')
