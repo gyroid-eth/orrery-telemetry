@@ -10068,10 +10068,28 @@ def _spawn_launch_record(name: str, result: dict) -> None:
 
 
 def _spawn_failure_noted(name: str, provider: str, result: dict) -> dict:
-    """Attach the shareable cause of a failed launch and log it once."""
+    """Attach the public cause of a failed launch and log it once.
+
+    ``failure`` holds only a fixed code, integers and flags (see
+    dashboard/spawn_failure.py); the launcher's own text stays in ``error``
+    and ``detail`` for the computer's screens and logs.
+    """
     failure = spawn_failure.describe(result)
     logging.warning("%s", spawn_failure.log_line(name, provider, failure))
     return {**result, "failure": failure}
+
+
+def _spawn_log_failure(log_path) -> dict:
+    """The launcher's own ``[launch-failure]`` line, as a result field."""
+    try:
+        with open(log_path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - (1 << 20)))
+            text = f.read(1 << 20).decode("utf-8", errors="replace")
+    except (OSError, TypeError):
+        return {}
+    fields = spawn_failure.from_log(text)
+    return {"launch_failure": fields} if fields else {}
 
 
 _SPAWN_REASON_PREFIX = "[spawn_child] reason: "
@@ -11354,7 +11372,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                     error = f"{action} exited with status {returncode}"
                     return failed_spawn_result(
                         f"{reason} ({error})" if reason else error,
-                        detail=tail)
+                        detail=tail, **_spawn_log_failure(log_path))
 
             probe = _tmux_run(['has-session', '-t', f'={child_name}'], capture_output=True, text=True)
             if probe.returncode:
@@ -11363,7 +11381,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
                 error = "spawn launcher exited before a live tmux session was created"
                 return failed_spawn_result(
                     f"{reason} ({error})" if reason else error,
-                    detail=tail)
+                    detail=tail, **_spawn_log_failure(log_path))
             return {
                 "ok": True,
                 **launch_notices,
@@ -12723,10 +12741,9 @@ class Handler(BaseHTTPRequestHandler):
             result = _log_js_error(body)
         elif path == "/api/spawn":
             result = do_spawn_held(body)
-            if isinstance(result, dict) and not result.get("ok"):
-                # The response keeps its contract; the screens derive the
-                # same stage from its error. Only the log line is added.
-                _spawn_failure_noted(
+            if isinstance(result, dict) and not result.get("ok") and "failure" not in result:
+                # An added field: older pages keep reading ``error``.
+                result = _spawn_failure_noted(
                     str(result.get("child_name") or body.get("name") or ""),
                     str(result.get("provider") or body.get("provider") or ""), result)
         elif path == "/api/wsl-anchor/lease":

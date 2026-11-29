@@ -366,6 +366,31 @@ TASK_EVENT_FILE="$RUNTIME_DIR/gemini-task-$CHILD_NAME.ndjson"
 RUNNER_FILE="$RUNTIME_DIR/gemini-runner-$CHILD_NAME.sh"
 RESULT_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.ndjson"
 STDERR_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.stderr.log"
+LAUNCH_NOTE=""
+
+discard_launch_note() {
+  [[ -z "$LAUNCH_NOTE" ]] || rm -f "$LAUNCH_NOTE" 2>/dev/null || true
+}
+
+# One machine-readable cause for the dashboard (dashboard/spawn_failure.py).
+report_start_failure() {
+  local code="$1" line stage="" status="" kind=""
+  if [[ -n "$LAUNCH_NOTE" && -s "$LAUNCH_NOTE" ]]; then
+    while IFS= read -r line; do
+      if [[ "$line" == kind=git_metadata ]]; then
+        kind=git_metadata
+      elif [[ "$line" =~ ^stage=(cd|workspace)\ exit=([0-9]{1,3})$ ]]; then
+        stage="${BASH_REMATCH[1]}" status="${BASH_REMATCH[2]}"
+      fi
+    done < <(head -c 128 "$LAUNCH_NOTE" 2>/dev/null)
+  fi
+  if [[ "$stage" == cd ]]; then
+    code=cd_failed
+  elif [[ "$stage" == workspace ]]; then
+    code="${kind:-workspace}"
+  fi
+  echo "[launch-failure] code=$code cli=Antigravity${status:+ exit=$status}" >&2
+}
 WORKTREE_CREATED=false
 RESERVED=false
 TMUX_STARTED=false
@@ -391,6 +416,7 @@ mail_helper() {
 
 cleanup_failure() {
   status=$?
+  discard_launch_note
   if [[ $status -ne 0 ]]; then
     if [[ "$TMUX_STARTED" == true && -n "$CHILD_NAME" ]]; then
       tmux kill-session -t "=$CHILD_NAME" >/dev/null 2>&1 || true
@@ -553,10 +579,18 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   rm -f "$CHILD_TOKEN_FILE" "$CHILD_TOKEN_FILE.binding.json"
 fi
 
+# Optional private note for failures before Antigravity starts.
+LAUNCH_NOTE="$(mktemp "$RUNTIME_DIR/gemini-$CHILD_NAME.launch-note.XXXXXX" 2>/dev/null)" || LAUNCH_NOTE=""
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
-cd $(printf '%q' "$WORKSPACE_DIR") || exit 1
+_ags_note() {
+  local note=$(printf '%q' "$LAUNCH_NOTE")
+  if [[ -f "\$note" ]]; then
+    (printf 'stage=%s exit=%s\n' "\$1" "\$2" >> "\$note") 2>/dev/null || :
+  fi
+}
+cd $(printf '%q' "$WORKSPACE_DIR") || { _ags_note cd "\$?"; exit 1; }
 export AGENT_NAME=$(printf '%q' "$CHILD_NAME")
 export PARENT_AGENT=$(printf '%q' "$PARENT_AGENT")
 export AGENTSTACK_RESERVED_IDENTITY=1
@@ -575,8 +609,9 @@ ${AGENTSTACK_DSH_NODE:+export AGENTSTACK_DSH_NODE=$(printf '%q' "$AGENTSTACK_DSH
 ${WSL_INTEROP:+export WSL_INTEROP=$(printf '%q' "$WSL_INTEROP")}
 ${WSL_DISTRO_NAME:+export WSL_DISTRO_NAME=$(printf '%q' "$WSL_DISTRO_NAME")}
 export AGENTSTACK_EXTRA_PROTECTED_ROOTS=$(printf '%q' "$AGENTSTACK_EXTRA_PROTECTED_ROOTS")
-. $(printf '%q' "$PROJECT_CONTEXT_HELPER") || exit 1
-agentstack_apply_workspace_context "\$PWD" "\$AGENTSTACK_PROJECT_KEY" || exit 1
+. $(printf '%q' "$PROJECT_CONTEXT_HELPER") || { _ags_note workspace "\$?"; exit 1; }
+AGENTSTACK_LAUNCH_SHELL_LOG=$(printf '%q' "$LAUNCH_NOTE") \
+  agentstack_apply_workspace_context "\$PWD" "\$AGENTSTACK_PROJECT_KEY" || { _ags_note workspace "\$?"; exit 1; }
 git_excludes_file=$(printf '%q' "$GIT_EXCLUDES_FILE")
 git_config_count="\${GIT_CONFIG_COUNT:-0}"
 case "\$git_config_count" in
@@ -653,9 +688,15 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   until startup_status=$(AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" "$PYTHON_BIN" "$INTERACTIVE_HELPER" ready "$CHILD_NAME" "$identity"); do
     if [[ -n "$startup_status" ]]; then
       echo "$PROG: $startup_status" >&2
+      report_start_failure first_task
       exit 1
-    elif (( SECONDS >= deadline )) || ! tmux has-session -t "=$CHILD_NAME" 2>/dev/null; then
+    elif (( SECONDS >= deadline )); then
       echo "$PROG: Antigravity did not accept its first task. Check CLI sign-in, worktree trust and MCP setup." >&2
+      report_start_failure first_task
+      exit 1
+    elif ! tmux has-session -t "=$CHILD_NAME" 2>/dev/null; then
+      echo "$PROG: Antigravity exited before it was ready." >&2
+      report_start_failure early_exit
       exit 1
     fi
     sleep 0.25
@@ -664,5 +705,6 @@ fi
 
 mkdir -p "$(dirname "$MANAGED_FILE")"
 grep -qxF "$CHILD_NAME" "$MANAGED_FILE" 2>/dev/null || printf '%s\n' "$CHILD_NAME" >> "$MANAGED_FILE"
+discard_launch_note
 trap - EXIT HUP INT TERM
 printf '%s\n' "$CHILD_NAME"

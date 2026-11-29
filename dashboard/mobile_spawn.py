@@ -202,16 +202,17 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
 
 
 def _failure_detail(response):
-    """The stage code and cleaned cause sentence of a failed launch."""
+    """The stage and fixed sentence of a failed launch, rebuilt here.
+
+    Only the record's code, integers and fixed names are used; an older
+    Telemetry without the record is mapped from its error by fixed patterns.
+    Launcher text never reaches the phone.
+    """
     result = response.get('result')
     if isinstance(result, dict):
         response = {**response, **result}
-    failure = response.get('failure')
-    if not isinstance(failure, dict):
-        failure = spawn_failure.describe(response)
-    stage = failure.get('stage')
-    stage = stage if stage in spawn_failure.STAGES else 'launcher'
-    return stage, spawn_failure.clean(failure.get('reason') or '')
+    record = spawn_failure.public(response.get('failure'), legacy_result=response)
+    return record['stage'], record['text']
 
 
 def _failure_reason(response):
@@ -219,7 +220,10 @@ def _failure_reason(response):
     result = response.get('result')
     if isinstance(result, dict):
         response = {**response, **result}
-    if response.get('cleanup_incomplete') is True:
+    failure = response.get('failure')
+    retention_flags = ('cleanup_incomplete', 'registration_retained')
+    if any(response.get(flag) is True or isinstance(failure, dict) and failure.get(flag) is True
+           for flag in retention_flags):
         return 'check_graph'
     code = response.get('error_code')
     if code in ('spawn_pair_unavailable', 'url_selection_required'):

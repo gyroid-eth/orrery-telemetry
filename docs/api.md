@@ -957,6 +957,8 @@ non-git directory では Codex が trust dialog を出すことがあります�
 
 を含めます。同じ request を無条件 retry せず、残った identity を確認してください。
 
+起動要求の即時拒否と起動中の失敗は、表示用の `failure` を返します。`stage`、固定コードの `code`、固定文の `text`、`registration_retained`、`cleanup_incomplete`、必要に応じて終了コードなどが入ります。旧クライアント用の `error` と `detail` は引き続き返ります。スマホの表示には固定コードから組み立てた理由を使います。
+
 spawn は generated `env.sh` の `AGENTSTACK_MCP_URL`（未設定時は `http://127.0.0.1:18765/mcp` に fallback）を使います。既定の ORRERY Mail transport は bearer を使いません。launcher / hook と同じ値を共有するので、endpoint を変更する場合は `env.sh` 側を更新してください。
 
 ## 非同期 spawn と `GET /api/spawn-status`
