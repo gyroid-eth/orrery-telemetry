@@ -88,12 +88,16 @@ def test_history_disable_gate_and_expired_command():
 
 @pytest.mark.parametrize(('provider', 'kind'), [
     ('dsh', 'command'), ('hermes', 'tool'), ('antigravity', 'tool'),
+    ('claude', 'tool'), ('codex', 'tool'),
 ])
 def test_native_tool_uses_the_same_lazy_detail_route(provider, kind):
-    paired = provider != 'antigravity'
-    event = dict(id='recorded', kind='tool_result' if paired else 'tool', role='assistant', text='Result',
+    paired = provider not in ('antigravity', 'codex')
+    event_kind = 'mail' if provider=='antigravity' else 'tool_result' if paired else 'tool'
+    event = dict(id='recorded', kind=event_kind, role='assistant', text='Result',
                  step=dict(id='a'*32, phase='result' if paired else 'complete', tool='write_file',
                            status='done', detail_kind=kind, detail_ref=COCKPIT_REF))
+    if event_kind=='mail':
+        event['mail']=[dict(direction='sent', subject='Recorded result')]
     answer = dict(ok=True, kind=kind, output='recorded result', truncated=False)
     if kind=='command':
         answer.update(command='printf ready', exit_code=0)
