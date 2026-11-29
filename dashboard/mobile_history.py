@@ -525,8 +525,8 @@ class HistoryClient:
         self._token_keys = {}
         self._refs = OrderedDict()
         self._ref_keys = {}
-        # An open note can sit idle past a history page's lifetime. The
-        # bounded document LRU lets cockpit revalidate that grant on use.
+        # Documents and media have a separate bounded table and a fixed
+        # lifetime. Only cockpit can authorize a new upstream grant.
         self._document_refs = OrderedDict()
         self._document_keys = {}
         self._lock = threading.Lock()
@@ -605,23 +605,8 @@ class HistoryClient:
             preview['document'] = self._issue_ref(name, token, kind='document')
         return preview
 
-    @staticmethod
-    def _document_media_path(token, target, wiki):
-        query = {'document': token, 'mobile': '1', 'target': target, 'wiki': '1' if wiki else '0'}
-        return '/telemetry/conversation/markdown-media?' + urlencode(query)
-
     def document(self, name, reference, request):
         token = self._resolve_ref(name, reference, 'document')
-        if media := request.get('media'):
-            path = self._document_media_path(token, request['target'], request['wiki'])
-            if media != 'image':
-                return self._grant_document_media(name, path, media, '')
-            status, raw = self._get(path, limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
-            self._require_preview(status, raw)
-            data = project_preview(raw)
-            if data['kind'] != 'image':
-                raise HistoryUnavailable('preview_type_denied')
-            return data
         status, raw = self._get('/telemetry/conversation/markdown-note?mobile=1',
                                 body={'document': token, **request}, limit=MAX_PREVIEW_UPSTREAM,
                                 too_large='preview_too_large')
@@ -632,18 +617,19 @@ class HistoryClient:
                     or any(type(found) is not bool for found in available)):
                 raise HistoryUnavailable('preview_unavailable')
             return {'ok': True, 'available': available}
+        if 'media' in request and raw.get('kind') != request['media']:
+            raise HistoryUnavailable('preview_type_denied')
         if raw.get('kind') in ('pdf', 'video'):
-            path = self._document_media_path(token, request['target'], True)
-            return self._grant_document_media(name, path, raw['kind'], _label(raw.get('label')))
+            kind, mime, token = raw['kind'], raw.get('mime'), raw.get('media')
+            if mime not in DOCUMENT_FILE_TYPES[kind] or not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
+                raise HistoryUnavailable('preview_type_denied')
+            ref = self._issue_ref(name, (token, kind), kind='document-media')
+            return {'ok': True, 'kind': kind, 'label': _label(raw.get('label')), 'mime': mime, 'media_ref': ref}
         return self._project_file(name, raw)
 
-    def _grant_document_media(self, name, path, kind, label):
-        with self._document_binary(path, kind, 'HEAD', None) as (_, mime, _):
-            ref = self._issue_ref(name, (path, kind), kind='document-media')
-        return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
-
     def document_stream(self, name, ref, method, range_header):
-        path, kind = self._resolve_ref(name, ref, 'document-media')
+        token, kind = self._resolve_ref(name, ref, 'document-media')
+        path = '/telemetry/conversation/markdown-media?' + urlencode({'media': token})
         return self._document_binary(path, kind, method, range_header)
 
     @contextmanager
@@ -716,15 +702,14 @@ class HistoryClient:
             entry = table.get(ref) if isinstance(ref, str) and TOKEN.fullmatch(ref) else None
             if entry is None or entry[0] != name or entry[1][0] != kind:
                 raise LookupError(kind + '_expired')
-            if documents:
-                table.move_to_end(ref)
         return entry[1][1]
 
     def _issue_ref(self, name, cockpit_ref, *, kind='preview'):
         """One phone ID per (agent, kind, cockpit reference), renewed while its
         page is polled, like page tokens."""
         if kind in {'document', 'document-media'}:
-            return self._issue(self._document_refs, self._document_keys, MAX_DOCUMENT_REFS, name, (kind, cockpit_ref))
+            return self._issue(self._document_refs, self._document_keys, MAX_DOCUMENT_REFS,
+                               name, (kind, cockpit_ref), renew=False)
         return self._issue(self._refs, self._ref_keys, MAX_REFS, name, (kind, cockpit_ref))
 
     def _issue_token(self, name, cursor):
@@ -733,11 +718,13 @@ class HistoryClient:
         table does not grow with every poll."""
         return self._issue(self._tokens, self._token_keys, MAX_TOKENS, name, cursor)
 
-    def _issue(self, table, keys, limit, name, value):
+    def _issue(self, table, keys, limit, name, value, *, renew=True):
         with self._lock:
             self._expire()
             expires = self.clock() + TOKEN_SECONDS
             issued = keys.get((name, value))
+            if issued is not None and not renew:
+                return issued
             if issued is None:
                 issued = secrets.token_hex(16)
                 keys[(name, value)] = issued
@@ -750,7 +737,8 @@ class HistoryClient:
 
     def _expire(self):
         now = self.clock()
-        for table, keys in ((self._tokens, self._token_keys), (self._refs, self._ref_keys)):
+        for table, keys in ((self._tokens, self._token_keys), (self._refs, self._ref_keys),
+                            (self._document_refs, self._document_keys)):
             while table:
                 key = next(iter(table))
                 owner, kept, expires = table[key]

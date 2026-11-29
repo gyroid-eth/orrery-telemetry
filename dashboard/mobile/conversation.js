@@ -1063,92 +1063,40 @@ async function documentRequest(reference,body,signal){
  }finally{signal.removeEventListener('abort',stop);clearTimeout(timer);}
 }
 
-function documentHeading(doc,value){
- const normalized=text=>text.trim().normalize('NFC').toLowerCase();
- return [...doc.querySelectorAll('.markdown-heading')].find(node=>normalized(node.textContent)===normalized(value));
-}
-function documentWikiLink(link){
- const node=make('a','markdown-wikilink',link.label);
- node.wikiLink=link;node.setAttribute('aria-disabled','true');node.title='Note not found';
- return node;
-}
-async function resolveDocumentLinks(doc,reference,follow,signal){
- const links=new Map();
- function enable(node){
-  node.href='#';node.title='Open '+node.wikiLink.label;node.removeAttribute('aria-disabled');
-  node.onclick=event=>{event.preventDefault();event.stopPropagation();follow(node.wikiLink);};
- }
- for(const node of doc.querySelectorAll('.markdown-wikilink')){
-  const {target,heading}=node.wikiLink;
-  if(!target){if(documentHeading(doc,heading))enable(node);continue;}
-  if(!links.has(target))links.set(target,[]);
-  links.get(target).push(node);
- }
- const encoder=new TextEncoder();
- const batches=[];let batch=[],bytes=0;
- for(const target of links.keys()){
-  const size=encoder.encode(JSON.stringify(target)).length+1;
-  if(batch.length===128||bytes+size>15*1024){batches.push(batch);batch=[];bytes=0;}
-  batch.push(target);bytes+=size;
- }
- if(batch.length)batches.push(batch);
- try{
-  for(const targets of batches){
-   const data=await documentRequest(reference,{links:targets},signal);
-   if(signal.aborted)return;
-   targets.forEach((target,i)=>{if(data.available?.[i]===true)links.get(target).forEach(enable);});
-  }
- }catch(_){/* The original labels remain readable if resolution is unavailable. */}
-}
 function nativeDocumentMedia(value,label,page){
  if(!REF.test(value.media_ref??''))return null;
  const url='/view/conversation/document-media?name='+encodeURIComponent(name)+'&ref='+value.media_ref;
  if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
-  const video=make('video','conversation-markdown-video');video.controls=true;video.playsInline=true;
-  video.preload='metadata';video.setAttribute('aria-label',label);video.src=url;
+  const video=window.OrreryConversationDocument.mediaElement('video',label);video.src=url;
   return video;
  }
  if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
  const destination=url+(/^[1-9]\d{0,8}$/.test(page??'')?'#page='+page:'');
  const holder=make('span','conversation-markdown-embed-pdf');
- const frame=make('iframe','conversation-markdown-pdf');frame.title=label;frame.loading='lazy';
+ const frame=window.OrreryConversationDocument.mediaElement('pdf',label);frame.loading='lazy';
  const expand=make('a','conversation-markdown-expand','Full screen PDF');
  expand.href=destination;expand.target='_blank';expand.rel='noopener noreferrer';
  frame.src=destination;holder.append(expand,frame);
  return holder;
 }
-function documentEmbed(embed){
- const node=make('span','conversation-markdown-embed');
- node.dataset.documentEmbed='';
- node.documentEmbed=embed;
- node.append(make('span','markdown-image-label',embed.alt));
- return node;
-}
 function showDocumentImages(doc,reference,signal){
- for(const node of doc.querySelectorAll('[data-markdown-remote-src]')){
-  const caption=node.textContent,src=node.dataset.markdownRemoteSrc;
-  const img=make('img','conversation-markdown-image');img.alt=node.dataset.markdownRemoteImage;
-  img.referrerPolicy='no-referrer';img.loading='lazy';img.decoding='async';
-  img.addEventListener('error',()=>node.replaceChildren(document.createTextNode(caption)),{once:true});
-  delete node.dataset.markdownRemoteSrc;delete node.dataset.markdownRemoteImage;
-  node.replaceChildren(img);img.src=src;
- }
+ const documentView=window.OrreryConversationDocument;
+ documentView.showRemoteImages(doc);
  const queue=[];let active=0;
  function pump(){
   while(active<4&&queue.length&&!signal.aborted){
-   const node=queue.shift(),embed=node.documentEmbed;
+   const node=queue.shift(),embed=node.documentMedia;
    if(!node.isConnected)continue;
    active++;
    documentRequest(reference,{target:embed.target,wiki:embed.wiki,media:embed.kind},signal).then(value=>{
     if(!node.isConnected||signal.aborted)return;
     let content;
     if(pngSource(value)){
-     content=make('img','conversation-markdown-image');content.alt=embed.alt;
+     content=documentView.mediaElement('image',embed.alt);
      content.width=value.width;content.height=value.height;paintImage(content,value);
     }else content=nativeDocumentMedia(value,embed.alt,embed.page);
     if(!content)throw Error('preview_unavailable');
-    if(embed.width)content.style.width=embed.width+'px';
-    if(embed.height)content.style.aspectRatio=embed.width+' / '+embed.height;
+    documentView.sizeMedia(content,embed);
     node.replaceChildren(content);node.style.minHeight='';
    }).catch(()=>{if(!signal.aborted)node.textContent=embed.alt+' · Preview unavailable';})
      .finally(()=>{active--;pump();});
@@ -1159,8 +1107,7 @@ function showDocumentImages(doc,reference,signal){
   pump();
  },{root:doc.closest('.conversation-preview-body'),rootMargin:'160px'});
  for(const node of doc.querySelectorAll('[data-document-embed]')){
-  if(node.documentEmbed.kind)observer.observe(node);
-  else node.textContent+=' · Preview unavailable';
+  if(node.documentMedia)observer.observe(node);
  }
  signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
  return observer;
@@ -1172,6 +1119,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
  source.autocapitalize='off';source.spellcheck=false;source.value=text;
  // A textarea normalizes line endings. Keep the original bytes for an unchanged download.
  const original=source.value,read=()=>source.value===original?text:source.value;
+ const documentView=window.OrreryConversationDocument;
  let mediaObserver=null;
  function draw(value){
   if(!REF.test(reference??'')){
@@ -1180,12 +1128,11 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
   documentReading?.abort();
   const controller=new AbortController();documentReading=controller;
   const doc=make('div','conversation-text conversation-preview-markdown');
-  markdown().renderDocument(value,doc,{obsidian:true,wikiLink:documentWikiLink,media:documentEmbed,codeControls:true});
-  const open=link=>follow(link,read(),{
-   callouts:[...doc.querySelectorAll('details.markdown-callout')].map(node=>node.open),
-   heights:[...doc.querySelectorAll('[data-document-embed]')].map(node=>node.offsetHeight),
-  });
-  resolveDocumentLinks(doc,reference,open,controller.signal);
+  markdown().renderDocument(value,doc,{obsidian:true,wikiLink:documentView.wikiLink,
+   media:spec=>documentView.embed(reference,spec),codeControls:true});
+  const open=link=>follow(link,read(),documentView.captureLayout(doc,view));
+  documentView.resolveLinks(doc,reference,
+   (id,links,signal)=>documentRequest(id,{links},signal),open,controller.signal);
   return doc;
  }
  function show(doc){
@@ -1195,17 +1142,9 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading}={
  let rendered=text,doc=draw(text);
  view.append(doc);
  show(doc);
- if(saved?.callouts)doc.querySelectorAll('details.markdown-callout').forEach((node,index)=>{
-  if(saved.callouts[index]!==undefined)node.open=saved.callouts[index];
- });
- if(saved?.heights)doc.querySelectorAll('[data-document-embed]').forEach((node,index)=>{
-  if(saved.heights[index])node.style.minHeight=saved.heights[index]+'px';
- });
+ documentView?.restoreLayout(doc,saved);
  if(saved?.scrollTop)view.scrollTop=saved.scrollTop;
- if(heading){
-  const destination=documentHeading(doc,heading);
-  if(destination)view.scrollTop+=destination.getBoundingClientRect().top-view.getBoundingClientRect().top;
- }
+ if(heading)documentView?.jump(doc,heading,view);
  const toggle=make('button','icon-button conversation-preview-toggle');toggle.type='button';
  const namespace='http://www.w3.org/2000/svg';
  const svg=document.createElementNS(namespace,'svg'),path=document.createElementNS(namespace,'path');
@@ -1279,7 +1218,7 @@ async function openPreview(x,options={}){
   let read=()=>text;
   if(/\.(?:md|markdown)$/i.test(label)&&markdown()){
    const follow=(link,source,layout)=>{
-    const previous={ref:x,data:{...v,text:source},...layout,scrollTop:view.scrollTop};
+    const previous={ref:x,data:{...v,text:source},...layout};
     const next={trail:[...trail,previous].slice(-32),heading:link.heading,focus};
     if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target}},next);
     else openPreview(x,{...next,saved:{data:previous.data,...layout}});

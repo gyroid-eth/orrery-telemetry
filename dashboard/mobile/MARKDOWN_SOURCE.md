@@ -22,3 +22,7 @@ The mobile Reader decorates the renderer's `a[data-markdown-image]` markers.
 Local raster images use only preview IDs issued for their conversation event.
 HTTP(S) image targets become links. An absolute raster path on its own line in
 an assistant reply opens the preview when tapped if the event has an ID for it.
+
+`conversation_document.js` mirrors `bridge/conversation_document.js` from the same repository.
+Its source blob is `086c9a46e36e5a8e8401ae65a3e1a003cb754e23`. Copy the upstream body without editing it.
+The helper shares link activation, headings, media elements and reading position.

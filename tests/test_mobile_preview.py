@@ -95,6 +95,7 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
 def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
     doc = 'D' * 32
     child = 'N' * 32
+    binary = 'M' * 32
     pdf = b'%PDF-1.4\nfixture'
     target = '資料.pdf'
     note = '次のノート'
@@ -121,6 +122,9 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert request['document'] == doc
             if 'links' in request:
                 result = dict(ok=True, available=[True, False])
+            elif request.get('media') == 'pdf':
+                assert request == dict(document=doc, target=target, wiki=True, media='pdf')
+                result = dict(ok=True, kind='pdf', mime='application/pdf', label=target, media=binary)
             else:
                 assert request['target'] == note
                 result = text('# 次のノート', document=child)
@@ -135,7 +139,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
                 self.send(200, 'application/json', history.encode(text('# Root', document=doc)))
                 return
             assert parts.path == '/telemetry/conversation/markdown-media'
-            assert query == {'document': [doc], 'mobile': ['1'], 'target': [target], 'wiki': ['1']}
+            assert query == {'media': [binary]}
             rng = self.headers.get('Range')
             if rng == 'bytes=0-3':
                 self.send(206, 'application/pdf', pdf[:4], f'bytes 0-3/{len(pdf)}')
@@ -175,7 +179,6 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert request(port, 'POST', path, dict(payload,name='Atlas'))[0] == 410
             assert request(port, 'POST', path, dict(payload,document=doc))[0] == 400
             assert len(calls) == 1
-            now[0] += 16 * 60
             status, _, body = request(port, 'POST', path, payload)
             assert status == 200 and json.loads(body)['available'] == [True, False]
             request_body = dict(name='Vega', document=document)
@@ -183,7 +186,8 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert status == 200 and child.encode() not in body
             assert history.TOKEN.fullmatch(json.loads(body)['document'])
             status, _, body = request(port, 'POST', path, dict(request_body,target=target,wiki=True,media='pdf'))
-            assert status == 200 and doc.encode() not in body and target.encode() not in body
+            assert status == 200 and binary.encode() not in body
+            assert [call[0] for call in calls] == ['GET', 'POST', 'POST', 'POST']
             media_ref = json.loads(body)['media_ref']
             url = '/view/conversation/document-media?name=Vega&ref=' + media_ref
             status, headers, body = request(port, 'HEAD', url)
@@ -195,6 +199,10 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert status == 206 and headers['Content-Range'] == f'bytes 0-3/{len(pdf)}' and body == pdf[:4]
             status, headers, body = request(port, 'GET', url, Range='bytes=128-')
             assert status == 416 and headers['Content-Range'] == f'bytes */{len(pdf)}' and body == b''
+            now[0] += history.TOKEN_SECONDS
+            assert request(port, 'POST', path, payload)[0] == 410
+            assert request(port, 'GET', url)[0] == 410
+
 
 
 def test_markdown_images_relay_distinct_visible_targets_and_use_the_existing_preview():
