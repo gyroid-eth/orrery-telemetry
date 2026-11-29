@@ -135,11 +135,10 @@ def test_lineage_forgets_a_session_that_is_gone(tmp_path, monkeypatch):
 @pytest.fixture
 def graph_http(monkeypatch):
     now = [100.0]
-    monkeypatch.setattr(server, "_GRAPH_REUSE", server._TimedReuse(4.0, lambda: now[0]))
+    monkeypatch.setattr(server, "_GRAPH_REUSE", server._DisplayReuse(4.0, lambda: now[0]))
     calls = []
     monkeypatch.setattr(server, "_graph_response",
                         lambda days, show_all, spawn_only: calls.append((days, show_all, spawn_only)) or {"n": len(calls)})
-    server._HTTP_SINGLE_FLIGHT.clear()
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_port}"
@@ -169,8 +168,6 @@ def test_graph_is_reused_within_the_window_and_per_query(graph_http):
     assert get("/api/graph?all=1") == {"n": 1}
     get("/api/graph?all=1&spawn_only=1")
     assert len(calls) == 2  # a different query is its own answer
-    now[0] += 0.2
-    assert get("/api/graph?all=1") == {"n": 3}
 
 
 def test_a_post_drops_the_graph_answer(graph_http):
@@ -179,6 +176,30 @@ def test_a_post_drops_the_graph_answer(graph_http):
     post("/api/kill")
     get("/api/graph")
     assert len(calls) == 2
+
+
+def test_expired_graph_returns_while_refresh_runs(graph_http, monkeypatch):
+    get, _, _, now = graph_http
+    path = "/api/graph?all=1"
+    assert get(path) == {"n": 1}
+    started, release = threading.Event(), threading.Event()
+
+    def refresh(*args):
+        started.set()
+        assert release.wait(5)
+        return {"n": 2}
+
+    monkeypatch.setattr(server, "_graph_response", refresh)
+    now[0] += 4.0
+    try:
+        assert get(path) == {"n": 1}
+        assert started.wait(5)
+        pending = server._GRAPH_REUSE._pending[("graph", 4.0, True, False)][1]
+        assert get(path) == {"n": 1}
+    finally:
+        release.set()
+    pending.result(timeout=5)
+    assert get(path) == {"n": 2}
 
 
 def test_the_stall_monitor_samples_every_ten_seconds_by_default():

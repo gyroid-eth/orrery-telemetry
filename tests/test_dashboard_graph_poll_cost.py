@@ -77,11 +77,8 @@ def roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_terminal_adapter", lambda: "fixture")
     server._RETIRED_AT_CACHE.clear()
     server._RESUME_CAPABILITY_CACHE.clear()
-    if hasattr(server, "_HTTP_SINGLE_FLIGHT"):
-        server._HTTP_SINGLE_FLIGHT.clear()
-    # These tests are about single flight: nothing may be reused over time.
-    monkeypatch.setattr(server, "_AGENTS_REUSE", server._TimedReuse(0.0))
-    monkeypatch.setattr(server, "_GRAPH_REUSE", server._TimedReuse(0.0))
+    monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(4.0))
+    monkeypatch.setattr(server, "_GRAPH_REUSE", server._DisplayReuse(4.0))
     opened = []
     original = server._db
 
@@ -181,75 +178,41 @@ def test_batched_lookups_answer_like_the_per_row_ones(roster):
             assert batched == direct, name
 
 
-@pytest.mark.parametrize("path", ["/api/graph?all=1", "/api/agents?days=all"])
-def test_overlapping_polls_share_computations_without_getting_older(roster, http, monkeypatch, path):
-    """Four polls at once cost two computations, and none gets an older one.
-
-    The first starts a computation; the three that arrive during it wait for
-    the next one, which starts after they arrived (DESIGN 4-3).
-    """
-    started = []
-    real_graph, real_agents = server.graph_payload, server.build_agents
-
-    def slow(real):
-        def wrapper(*args, **kwargs):
-            started.append(time.monotonic())
-            time.sleep(0.3)
-            return real(*args, **kwargs)
-        return wrapper
-
-    monkeypatch.setattr(server, "graph_payload", slow(real_graph))
-    monkeypatch.setattr(server, "build_agents", slow(real_agents))
-    arrived, results = {}, {}
-
-    def poll(index, delay):
-        time.sleep(delay)
-        arrived[index] = time.monotonic()
-        results[index] = http(path)
-
-    threads = [threading.Thread(target=poll, args=(index, 0 if index == 0 else 0.1)) for index in range(4)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=60)
-    assert len(started) == 2, started
-    assert results[1] == results[2] == results[3]
-    # Every late request was answered by the computation that began after it arrived.
-    assert all(started[1] >= arrived[index] for index in (1, 2, 3))
-    # Nothing is kept once served: the next poll computes afresh.
-    http(path)
-    assert len(started) == 3
-
-
-def test_a_failed_computation_does_not_fail_the_requests_waiting_for_the_next(roster):
-    flight = server._SingleFlight()
+def test_graph_cold_followers_share_the_running_computation(roster, http, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    joined = threading.Semaphore(0)
     calls = []
+    real_graph, wait = server.graph_payload, server.wait
 
-    def compute():
+    def slow(*args, **kwargs):
         calls.append(1)
-        if len(calls) == 1:
-            time.sleep(0.2)
-            raise RuntimeError("fixture")
-        return b"ok"
+        entered.set()
+        assert release.wait(5)
+        return real_graph(*args, **kwargs)
 
-    errors, bodies = [], []
+    def observe_wait(*args, **kwargs):
+        joined.release()
+        return wait(*args, **kwargs)
 
-    def one():
-        try:
-            bodies.append(flight.get(("k",), compute))
-        except RuntimeError as exc:
-            errors.append(exc)
-
-    first = threading.Thread(target=one)
-    first.start()
-    time.sleep(0.05)
-    others = [threading.Thread(target=one) for _ in range(2)]
-    for thread in others:
-        thread.start()
-    for thread in [first, *others]:
-        thread.join(timeout=10)
-    assert len(errors) == 1 and bodies == [b"ok", b"ok"]
-    assert flight._states == {}
+    monkeypatch.setattr(server, "graph_payload", slow)
+    monkeypatch.setattr(server, "wait", observe_wait)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(http("/api/graph?all=1")))
+               for _ in range(3)]
+    threads[0].start()
+    try:
+        assert entered.wait(5)
+        for thread in threads[1:]:
+            thread.start()
+        for _ in threads[1:]:
+            assert joined.acquire(timeout=5)
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(timeout=10)
+    assert calls == [1]
+    assert len(results) == 3 and results[0] == results[1] == results[2]
 
 
 def without_batching(monkeypatch):
@@ -273,6 +236,21 @@ def test_agents_payload_is_unchanged_by_the_batched_read(roster, monkeypatch):
     assert server.build_agents(None) == batched
 
 
+def test_slow_agents_refresh_logs_the_main_phases_once(roster, monkeypatch, caplog):
+    clock = [100.0]
+    mail = server.agentmail_state
+
+    def time_mail():
+        clock[0] += 2.5
+        return mail()
+
+    monkeypatch.setattr(server.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(server, "agentmail_state", time_mail)
+    server.build_agents(None)
+    lines = [row.message for row in caplog.records if "Slow /api/agents refresh" in row.message]
+    assert len(lines) == 1 and "total_ms=2500 mail_ms=2500" in lines[0]
+
+
 @pytest.mark.parametrize("query", ["all=1", "days=4", "days=0.00001"])
 def test_spawn_only_body_is_the_full_payloads_lineage(roster, http, query):
     """spawn_only returns exactly what it returned when cut from the full payload."""
@@ -285,66 +263,36 @@ def test_spawn_only_body_is_the_full_payloads_lineage(roster, http, query):
                        "degraded": full["degraded"]}
 
 
-def test_an_always_failing_computation_never_runs_twice_at_once(roster):
-    """#161 review P3-2: after a failure each waiter recomputed on its own (up to 4 at once)."""
-    flight = server._SingleFlight()
-    running, peak, lock = [0], [0], threading.Lock()
+def test_a_cold_follower_waits_at_most_the_limit(monkeypatch):
+    reuse = server._DisplayReuse(4.0)
+    monkeypatch.setattr(reuse, "WAIT_LIMIT", 0.1)
+    entered, release = threading.Event(), threading.Event()
 
     def compute():
-        with lock:
-            running[0] += 1
-            peak[0] = max(peak[0], running[0])
-        try:
-            time.sleep(0.3)
-            raise RuntimeError("fixture")
-        finally:
-            with lock:
-                running[0] -= 1
+        entered.set()
+        assert release.wait(5)
+        return b"late"
 
-    errors = []
-
-    def one():
-        try:
-            flight.get(("k",), compute)
-        except RuntimeError as exc:
-            errors.append(exc)
-
-    threads = [threading.Thread(target=one) for _ in range(6)]
-    for thread in threads:
-        thread.start()
-        time.sleep(0.02)
-    for thread in threads:
-        thread.join(timeout=20)
-    assert not any(thread.is_alive() for thread in threads)
-    assert len(errors) == 6 and peak[0] == 1
-    assert flight._states == {}
-
-
-def test_a_wait_past_the_limit_is_answered_busy(roster, monkeypatch):
-    """#161 review P3-1: a waiter had no upper bound."""
-    flight = server._SingleFlight()
-    monkeypatch.setattr(server._SingleFlight, "WAIT_LIMIT", 0.2)
-    release = threading.Event()
-    done = []
-    leader = threading.Thread(target=lambda: done.append(flight.get(("k",), lambda: release.wait(5) and b"late")))
+    results = []
+    leader = threading.Thread(target=lambda: results.append(reuse.get(("k",), compute)))
     leader.start()
-    time.sleep(0.05)
-    started = time.monotonic()
-    with pytest.raises(server._SingleFlightBusy):
-        flight.get(("k",), lambda: b"never")
-    assert time.monotonic() - started < 2
-    release.set()
-    leader.join(timeout=10)
-    assert done == [b"late"]
-    assert flight._states == {}
+    try:
+        assert entered.wait(5)
+        with pytest.raises(server._DisplayBusy):
+            reuse.get(("k",), pytest.fail)
+    finally:
+        release.set()
+        leader.join(timeout=10)
+    assert results == [b"late"]
 
 
 def test_busy_poll_gets_503_with_retry_after(roster, http, monkeypatch):
     def busy(_key, _compute):
-        raise server._SingleFlightBusy()
+        raise server._DisplayBusy()
 
-    monkeypatch.setattr(server._HTTP_SINGLE_FLIGHT, "get", busy)
-    for path in ("/api/agents", "/api/graph?all=1&spawn_only=1"):
+    for reuse, path in ((server._AGENTS_REUSE, "/api/agents"),
+                        (server._GRAPH_REUSE, "/api/graph?all=1&spawn_only=1")):
+        monkeypatch.setattr(reuse, "get", busy)
         with pytest.raises(urllib.error.HTTPError) as caught:
             http(path)
         assert caught.value.code == 503
@@ -362,57 +310,6 @@ def test_deck_and_network_keep_their_view_when_busy(function, endpoint):
     fetch = body.index(f"await fetch({endpoint}")
     guard = body.index("if(r.status===503)return", fetch)
     assert guard < body.index("await r.json()", fetch)
-
-
-def test_a_retry_after_failures_stays_the_only_computation(roster):
-    """#166 review P2-1: the retrying waiter left the registry, so a new request ran a second one."""
-    flight = server._SingleFlight()
-    running, peak, lock = [0], [0], threading.Lock()
-    calls, hold = [], threading.Event()
-
-    def compute():
-        with lock:
-            running[0] += 1
-            peak[0] = max(peak[0], running[0])
-            calls.append(1)
-            call = len(calls)
-        try:
-            if call <= 2:
-                time.sleep(0.2)
-                raise RuntimeError("fixture")
-            hold.wait(5)
-            return b"ok"
-        finally:
-            with lock:
-                running[0] -= 1
-
-    results = []
-
-    def one():
-        try:
-            results.append(flight.get(("k",), compute))
-        except RuntimeError:
-            results.append("error")
-
-    first = [threading.Thread(target=one) for _ in range(3)]
-    for thread in first:
-        thread.start()
-        time.sleep(0.02)
-    # The first two computations fail; the third (the retry) is held.
-    deadline = time.monotonic() + 5
-    while len(calls) < 3 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert len(calls) == 3
-    assert flight._states, "the retrying computation must stay registered"
-    late = threading.Thread(target=one)
-    late.start()
-    time.sleep(0.1)
-    hold.set()
-    for thread in [*first, late]:
-        thread.join(timeout=10)
-    assert peak[0] == 1
-    assert results.count("error") == 2 and results.count(b"ok") == 2, results
-    assert flight._states == {}
 
 
 def test_network_shows_graph_error_instead_of_a_successful_empty_count():

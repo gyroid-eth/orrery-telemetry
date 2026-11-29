@@ -8,7 +8,7 @@ Without `scope` the answer is the full one, with additive project metadata, for 
 DECK, the installer, the self-test and every other client.
 
 Both scopes share the one roster computation of a history window
-(_SingleFlight key ("agents", days)); only the written answer differs, so a
+(key ("agents", days)); only the written answer differs, so a
 live request and a full request that wait together must each get their own
 shape.
 """
@@ -52,7 +52,6 @@ def roster(monkeypatch):
 
     fake_build_agents.delay = 0.0
     monkeypatch.setattr(server, "build_agents", fake_build_agents)
-    server._HTTP_SINGLE_FLIGHT.clear()
     server.invalidate_display_reuse()
     return fake_build_agents, calls
 
@@ -108,11 +107,18 @@ def test_retired_follows_the_history_window(roster, http):
 
 @pytest.mark.parametrize("order", [("live", "full", "live"), ("full", "live", "full")])
 def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order, monkeypatch):
-    """The first request computes; the other two arrive while it runs and
-    share the next computation. The order is held by events, not by sleeps."""
+    """Both followers share the cold computation while retaining their own scope."""
     _, calls = roster
     entered, gate = threading.Event(), threading.Event()
     real_build = server.build_agents
+    wait = server.wait
+    joined = threading.Semaphore(0)
+
+    def observe_wait(*args, **kwargs):
+        joined.release()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(server, "wait", observe_wait)
 
     def first_one_blocks(history_days=server.HISTORY_DAYS_DEFAULT):
         if not entered.is_set():
@@ -136,14 +142,8 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
         for thread in threads[1:]:
             thread.start()
             started.append(thread)
-        flight, key = server._HTTP_SINGLE_FLIGHT, ("agents", server.HISTORY_DAYS_DEFAULT)
-        deadline = time.monotonic() + 10
-        while True:  # both followers have joined the next computation
-            with flight._cond:
-                if flight._states.get(key, {}).get("wanted", {}).get(2) == 2:
-                    break
-            assert time.monotonic() < deadline, "the followers never joined"
-            time.sleep(0.005)
+        for _ in threads[1:]:
+            assert joined.acquire(timeout=10)
     finally:
         # Even when a wait above fails, no request is left behind.
         gate.set()
@@ -156,7 +156,7 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
             assert payload["scope"] == "live" and [r["name"] for r in payload["agents"]] == LIVE
         else:
             assert "scope" not in payload and payload["agents"] == ROWS
-    assert len(calls) == 2  # the running one, then one shared by both followers
+    assert len(calls) == 1
 
 
 def test_different_windows_do_not_share(roster, http):
