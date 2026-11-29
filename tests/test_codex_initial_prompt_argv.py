@@ -149,7 +149,7 @@ def _extract(func: str) -> str:
 
 
 def _launcher_functions() -> str:
-    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_row_selected",
+    names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_without_selection",
              "codex_accept_trust_dialog", "codex_trust_screen_up", "codex_turn_running_on_screen",
              "injection_utf8_locale", "codex_task_pinned_on_screen", "codex_turn_finished_on_screen",
              "codex_watch_initial_task")
@@ -457,7 +457,7 @@ def test_a_trust_screen_after_a_running_line_is_answered_first(tmp_path):
 
 
 def _finished(screen: str, prompt: str) -> int:
-    body = ("\n".join(_extract(n) for n in ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_row_selected",
+    body = ("\n".join(_extract(n) for n in ("pane_nonblank_tail", "pane_normalize_nbsp",
                                            "codex_trust_screen_up", "injection_utf8_locale",
                                            "codex_task_pinned_on_screen", "codex_turn_finished_on_screen"))
             + '\ncodex_turn_finished_on_screen "$SCREEN" "$PROMPT"\n')

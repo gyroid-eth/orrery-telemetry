@@ -709,26 +709,19 @@ def test_unproven_mcp_error_is_not_explicit_session_absence():
 
 def test_trust_dialog_uses_carriage_return_and_has_a_hard_attempt_limit():
     helper = _extract("codex_accept_trust_dialog")
-    # capture-pane shows the legacy dialog; send-keys is echoed.
-    fake_tmux = """
-tmux() {
-    case "$1" in
-        capture-pane) printf '%s\\n' "  Do you trust the contents of this directory?" "› 1. Yes, continue" ;;
-        *) printf '%s\\n' "$*" ;;
-    esac
-}
-"""
+    script = _accept_script_with_screens(
+        [_CODEX_TRUST_OLD], "codex_accept_trust_dialog",
+        extra=_CODEX_TRUST_HELPERS, detected=True,
+    )
     accepted = _run_bash(
-        helper + fake_tmux
-        + '\ncodex_accept_trust_dialog Child 1 10 test-prefix\n'
+        script, {"SCREEN_0": _CODEX_TRUST_OLD, "DETECTED_SCREEN": _CODEX_TRUST_OLD},
     )
     assert accepted.returncode == 0
-    assert accepted.stdout.strip() == "send-keys -t Child C-m"
+    assert accepted.stdout.strip() == "KEYS:send-keys -t Child C-m"
     assert "(1/10)" in accepted.stderr
 
     exhausted = _run_bash(
-        helper + fake_tmux
-        + '\ncodex_accept_trust_dialog Child 11 10 test-prefix\n'
+        helper + '\ncodex_accept_trust_dialog Child 11 10 test-prefix ""\n'
     )
     assert exhausted.returncode != 0
     assert exhausted.stdout == ""
@@ -1400,13 +1393,19 @@ def test_codex_trust_detector_sees_old_and_new_wordings():
     assert _run_bash(detector + '\ncodex_trust_dialog_present "$PANE"\n', {"PANE": _CODEX_FOOTER_PADDED}).returncode != 0
 
 
-def _codex_accept_with_screens(screens: list[str]) -> list[str]:
-    script = _accept_script_with_screens(screens, "codex_accept_trust_dialog", extra=("codex_trust_row_selected",))
-    return [line for line in _run_bash(script, {f"SCREEN_{i}": x for i, x in enumerate(screens)}).stdout.splitlines()
-            if line.startswith("KEYS:")]
+_CODEX_TRUST_HELPERS = ("pane_nonblank_tail", "codex_trust_screen_up", "codex_trust_without_selection")
+
+def _codex_accept_with_screens(screens: list[str], *, detected_screen: str | None = None) -> list[str]:
+    script = _accept_script_with_screens(screens, "codex_accept_trust_dialog",
+                                         extra=_CODEX_TRUST_HELPERS, detected=True)
+    env = {f"SCREEN_{i}": x for i, x in enumerate(screens)}
+    env["DETECTED_SCREEN"] = screens[0] if detected_screen is None else detected_screen
+    result = _run_bash(script, env)
+    assert result.returncode == 0, result.stderr
+    return [line for line in result.stdout.splitlines() if line.startswith("KEYS:")]
 
 
-def _accept_script_with_screens(screens, func, extra=()):
+def _accept_script_with_screens(screens, func, extra=(), *, detected=False):
     """The same capture-pane / send-keys stub as _accept_with_screens, for any accept helper."""
     lines = [
         'SCREEN_IDX_FILE="$(mktemp)"; printf 0 > "$SCREEN_IDX_FILE"',
@@ -1424,11 +1423,12 @@ def _accept_script_with_screens(screens, func, extra=()):
         "}",
         "sleep() { :; }",
     ]
+    detected_arg = ' "$(printf %s "$DETECTED_SCREEN")"' if detected else ""
     return (
         "SCREENS=(" + " ".join(f'"$SCREEN_{i}"' for i in range(len(screens))) + ")\n"
         + "\n".join(lines) + "\n"
         + "\n".join(_extract(name) for name in ("pane_normalize_nbsp", *extra, func))
-        + f"\n{func} Child 1 10 test-prefix\n"
+        + f"\n{func} Child 1 10 test-prefix{detected_arg}\n"
     )
 
 
@@ -1479,13 +1479,40 @@ def test_codex_wrapped_label_with_trust_selected_is_confirmed():
 
 
 def test_codex_empty_or_unrecognised_capture_is_never_confirmed():
-    assert "KEYS:send-keys -t Child C-m" not in _codex_accept_with_screens(["", ""])
-    assert "KEYS:send-keys -t Child C-m" not in _codex_accept_with_screens(["Trust this folder?\n", "Trust this folder?\n"])
+    assert _codex_accept_with_screens([""]) == []
+    assert _codex_accept_with_screens(["Trust this folder?\n"]) == []
+
+
+_TRUST_172 = (_ROOT / "tests/fixtures/codex-0.172-trust-frame.txt").read_text(encoding="utf-8")
+_RESTRICTED_172 = (_ROOT / "tests/fixtures/codex-0.172-restricted-frame.txt").read_text(encoding="utf-8")
+_TRUST_172_BACK_SELECTED = _TRUST_172.replace("› 1.", "  1.").replace("  2.", "› 2.")
+
+
+@pytest.mark.parametrize("next_screen", [
+    _RESTRICTED_172,
+    _CODEX_FOOTER_PADDED,
+    _TRUST_172.replace("/fixture/repository", "/fixture/other-repository"),
+], ids=["open-restricted", "composer", "different-trust-target"])
+def test_codex_trust_screen_change_stops_sending_keys(next_screen):
+    assert _codex_accept_with_screens([next_screen], detected_screen=_TRUST_172) == []
+    assert _codex_accept_with_screens([_TRUST_172_BACK_SELECTED, next_screen]) == [
+        "KEYS:send-keys -t Child Up",
+    ]
+
+
+def test_codex_trust_screen_allows_selecting_then_accepting_the_same_folder():
+    assert _codex_accept_with_screens([_TRUST_172_BACK_SELECTED, _TRUST_172]) == [
+        "KEYS:send-keys -t Child Up", "KEYS:send-keys -t Child C-m",
+    ]
+
+
+def test_codex_trust_screen_with_two_selections_gets_no_keys():
+    assert _codex_accept_with_screens([_TRUST_172.replace("  2.", "› 2.")]) == []
 
 
 def test_codex_trust_heading_is_not_mistaken_for_the_selected_row():
-    heading = "> Trust this folder?\n  1. Trust and continue\n› 2. Quit\n"
-    assert _codex_accept_with_screens([heading, heading]) == ["KEYS:send-keys -t Child Up"]
+    heading = "  Trust this folder?\n  1. Trust and continue\n› 2. Quit\n  enter continue · esc quit\n"
+    assert _codex_accept_with_screens([heading]) == ["KEYS:send-keys -t Child Up"]
 
 
 # --- #60: no startup update screen in a product-launched Codex ----------------
