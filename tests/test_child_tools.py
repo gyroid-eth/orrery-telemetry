@@ -1270,6 +1270,18 @@ def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path
     assert not unavailable and all("temporary" in modes for modes in choices.values())
 
 
+@pytest.mark.parametrize(("mode", "option"), [("personal", "--autoConnect"), ("temporary", "--isolated")])
+def test_generated_browser_uses_the_pinned_classified_version(monkeypatch, mode, option):
+    monkeypatch.setattr(child_tools.sys, "platform", "darwin")
+    monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
+
+    name, definition = child_tools._browser_mcp(mode)
+
+    assert name == "chrome-devtools"
+    assert definition["args"] == ["-y", "chrome-devtools-mcp@1.10.1", option, "--no-usage-statistics"]
+    assert child_tools.table_entry(definition)[:2] == ("chrome-devtools-mcp", "1.10.1")
+
+
 def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1292,8 +1304,8 @@ def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeyp
     name, definition = child_tools._browser_mcp("personal")
     assert name == "chrome-devtools"
     assert definition["command"] == str(windows_node)
-    assert definition["args"][1:] == ["-y", "chrome-devtools-mcp@latest", "--autoConnect", "--no-usage-statistics"]
-    assert child_tools.table_entry(definition)[0] == "chrome-devtools-mcp"
+    assert definition["args"][1:] == ["-y", "chrome-devtools-mcp@1.10.1", "--autoConnect", "--no-usage-statistics"]
+    assert child_tools.table_entry(definition)[:2] == ("chrome-devtools-mcp", "1.10.1")
     script.unlink()
     assert child_tools.launch_browser_modes({})["antigravity"] == ["off"]
 

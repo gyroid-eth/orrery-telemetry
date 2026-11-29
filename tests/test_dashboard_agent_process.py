@@ -33,6 +33,7 @@ def test_matchers_use_exact_arguments_only():
     assert agent_process.is_screen(_SCREEN)
     assert not agent_process.is_screen(["python", "-m", "agentstack_mail.other"])
     assert agent_process.is_devtools(_DEVTOOLS)
+    assert agent_process.is_devtools(["npm", "exec", "chrome-devtools-mcp@1.10.1"])
     assert agent_process.is_devtools(["node", "/cache/node_modules/chrome-devtools-mcp/build/src/index.js"])
     assert not agent_process.is_devtools(_SHELL)
     assert agent_process.chrome_flag(["claude", "--chrome", "--no-chrome"]) is False

@@ -113,9 +113,9 @@ TOOL_TABLE: dict[str, dict[str, dict[str, tuple[str, ...]]]] = {
     },
 }
 # Browser MCP: chrome-devtools-mcp. Source: the tools/list of 1.10.1 (30
-# tools, read with an MCP initialize + tools/list on 2026-10-05). The real
-# definition is usually unpinned (``npx chrome-devtools-mcp@latest``), so a
-# version that is not listed, or no version at all, is classified by tool NAME
+# tools, read with an MCP initialize + tools/list on 2026-10-05). Generated
+# definitions use that version. A user configuration with an unlisted version
+# or without a pin is classified by tool NAME
 # (the "*" entry): only the names below are exposed and approved, one by one,
 # and a tool a newer version adds is neither exposed nor approved. "all" is
 # listed only for a pinned version, so ``mcp:<server>:all`` still needs one.
@@ -136,9 +136,10 @@ _CHROME_DEVTOOLS_OPERATE = (
     "performance_start_trace", "performance_stop_trace", "lighthouse_audit",
     "get_network_request", "take_screenshot", "take_snapshot",
 )
+CHROME_DEVTOOLS_VERSION = "1.10.1"
 TOOL_TABLE["chrome-devtools-mcp"] = {
     "*": {"read": _CHROME_DEVTOOLS_READ, "operate": _CHROME_DEVTOOLS_OPERATE},
-    "1.10.1": {
+    CHROME_DEVTOOLS_VERSION: {
         "read": _CHROME_DEVTOOLS_READ,
         "operate": _CHROME_DEVTOOLS_OPERATE,
         "all": tuple(sorted(_CHROME_DEVTOOLS_READ + _CHROME_DEVTOOLS_OPERATE)),
@@ -882,7 +883,8 @@ def _browser_mcp(mode, codex_config=None):
     else:
         runtime = (_windows_browser_npx() if sys.platform == "linux" and running_in_wsl() else _browser_npx())
         options = ["--autoConnect"]
-    args = [*runtime.get("args", ()), "-y", "chrome-devtools-mcp@latest", *options, "--no-usage-statistics"]
+    package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
+    args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
     return "chrome-devtools", {**runtime, "args": args}
 
 
