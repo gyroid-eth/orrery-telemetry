@@ -345,6 +345,8 @@ STATE_DIR="$1"
 TMPDIR="$1"
 PERSISTENT_DELIVER="$1/missing-headless-helper"
 TMUX_TIMEOUT=5
+SCAN_INTERVAL=150
+RETRY_COOLDOWN=30
 run_to() { shift; "$@"; }
 release_delivery_lease() { :; }
 log() { :; }
@@ -376,6 +378,7 @@ done
     assert first["owned_draft"] == second["owned_draft"]
     assert first["owned_draft"]["pane_owner"] == "100:200"
     assert first["owned_draft"]["signal"] == "12:34:56:78"
+    assert first["owned_draft"]["observation_ttl"] == 360
     assert "owned_draft" not in last
 
 

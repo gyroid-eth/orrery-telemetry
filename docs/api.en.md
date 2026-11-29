@@ -679,7 +679,7 @@ API 11 keeps `signal_count` as the total, including legacy signals, and adds `ac
 
 `blocked_recipients` lists recipients whose terminal notification has remained unresolved for at least three minutes and still has a corresponding signal. These delays turn the health indicator `yellow` even when other recipients are receiving notifications. The `red` conditions take precedence. The dashboard Mail indicator shows the affected recipients.
 
-Starting with API 59, `stuck_recipients` lists recipients whose terminal editor still contains a watcher-owned draft after three minutes. The list clears when the watcher can no longer match the draft or its signal disappears. Dashboard and Cockpit use this list in their Mail displays.
+Starting with API 59, `stuck_recipients` lists recipients whose same terminal editor still contains a watcher-owned draft after three minutes. A recipient leaves the list when the match expires, the original pane is replaced, or the signal disappears. Dashboard and Cockpit use this list in their Mail displays.
 
 ## GET `/portrait`
 

@@ -189,7 +189,9 @@ When updating the guard scheme, stop the old watcher and its delivery workers th
 
 The delivery target is only the tmux session whose name exactly matches the agent. After sending notification text literally, it submits with a separate `C-m` call, avoiding bare shells and unrelated sessions. tmux calls run in timeout-controlled workers so a server stall cannot stop the entire watcher. On the third deferred attempt for the same notification, the watcher logs the recipient, message ID and reason. It logs changes in reason on subsequent attempts.
 
-The watcher waits to paste or submit while Claude Code is compacting the conversation. It resumes an already pasted notification when it can match the draft to its own paste. It leaves an operator's draft in the editor. When a matched notification remains in the editor for three minutes, Dashboard and Cockpit show the recipient and Telemetry attempts one alert via Mail to the parent or a desktop notification.
+The watcher waits to paste or submit while Claude Code is compacting the conversation. It resumes an already pasted notification when it can match the draft to its own paste. It leaves an operator's draft in the editor. For a collapsed paste left over from before the update, or a scrolled draft with only its ending visible, find the recipient under `mail delayed`, check the full text in the terminal, and submit it manually.
+
+When a matched notification remains in the editor for three minutes, Dashboard and Cockpit show the recipient and Telemetry attempts an alert via Mail to the parent or a desktop notification. Telemetry retries after at least one minute if both routes definitively failed.
 
 ## Differences for Codex
 

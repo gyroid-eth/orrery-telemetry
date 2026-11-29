@@ -859,7 +859,7 @@ def ready(observed, text, *, operator=False):
     expected = ''.join(text.split())
     if observed.scrolled:
         if observed.hermes or observed.editor == 'agy':
-            return same_notice(observed, text)
+            return same_notice(observed, text, allow_clipped=True)
         # Only the end of a tall draft is visible, so it must end the text.
         return not observed.draft_continues and len(shown)>=16 and expected.endswith(shown)
     if shown == expected:
@@ -939,14 +939,16 @@ def _notice_paste_digest(view, text):
     return b''
 
 
-def same_notice(view,text):
-    """Compare an entire notice or a visible tail in a known, clipped editor."""
+def same_notice(view, text, *, allow_clipped=False):
+    """Compare a full draft. The immediate paste check may also use its tail."""
     if (view.editor not in ('claude','codex','dsh','hermes','agy')
             or view.waiting or view.selected or not view.draft
             or view.draft_continues
             or not text.startswith('ORRERY Mail notification: message from ')):
         return False
     if view.scrolled or view.dsh_clipped:
+        if not allow_clipped:
+            return False
         remaining=text.rstrip()
         for line in reversed(view.draft.splitlines()):
             line=line.strip()
@@ -1048,6 +1050,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return b''
 
         def same_draft(view):
+            if (view.editor != before.editor or view.waiting or view.selected
+                    or view.scrolled or view.dsh_clipped):
+                return False
             if same_notice(view,text):
                 return True
             if receipt := claude_receipt(view):

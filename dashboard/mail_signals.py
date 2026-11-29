@@ -15,9 +15,8 @@ import time
 # A recently stopped recipient can resume and still receive its notification.
 ORPHAN_AGE_SECONDS = 24 * 60 * 60
 EDITOR_BLOCK_AGE_SECONDS = 3 * 60
-# The default watcher rechecks every 30 seconds. Expire evidence if it stops
-# probing the editor, even if the Mail signal is still pending.
-DRAFT_OBSERVATION_MAX_AGE_SECONDS = 120
+# Older watcher state used a fixed two-minute observation window.
+DEFAULT_DRAFT_OBSERVATION_TTL = 120
 
 
 @dataclass(frozen=True)
@@ -136,14 +135,16 @@ def stuck_drafts(signals, state, now):
         if signal is None:
             continue
         since, attempted = episode.get('since'), entry.get('last_attempt_epoch')
+        ttl = episode.get('observation_ttl', DEFAULT_DRAFT_OBSERVATION_TTL)
         if (type(since) is int and type(attempted) is int
+                and type(ttl) is int and ttl > 0
                 and 0 < since <= min(attempted, now - EDITOR_BLOCK_AGE_SECONDS)
-                and now - DRAFT_OBSERVATION_MAX_AGE_SECONDS <= attempted <= now):
+                and now - ttl <= attempted <= now):
             yield key, signal, episode
 
 
-def claim_draft_alert(path, key, signal, episode, now):
-    """Claim one alert under the watcher's existing state lock."""
+def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
+    """Claim a pending alert or defer a claim whose delivery definitively failed."""
     import fcntl
 
     path = Path(path)
@@ -151,33 +152,39 @@ def claim_draft_alert(path, key, signal, episode, now):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_notification_state(path)
         entry = state.get(key)
-        if (not isinstance(entry, dict) or entry.get('owned_draft') != episode
-                or episode.get('alert_claimed')):
-            return False
-        try:
-            current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
-        except OSError:
-            return False
-        if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
-            return False
-        entry['owned_draft']['alert_claimed'] = True
+        if not isinstance(entry, dict) or entry.get('owned_draft') != episode:
+            return None
+        updated = entry['owned_draft']
+        if retry_at is None:
+            if updated.get('alert_claimed') or now < updated.get('alert_retry_at', 0):
+                return None
+            try:
+                current = Signal(signal.path, signal.agent, signal.path.lstat(), signal.message_key)
+            except OSError:
+                return None
+            if not stat.S_ISREG(current.info.st_mode) or next(stuck_drafts([current], {key: entry}, now), None) is None:
+                return None
+            updated['alert_claimed'] = True
+        else:
+            updated.pop('alert_claimed', None)
+            updated['alert_retry_at'] = retry_at
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
-        return True
+        return updated
 
 
-def counts(agent_dirs: list[str], runtime_dir: str, now: float, *, notification_state: dict | None = None) -> dict:
-    signals = inventory(agent_dirs)
+def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
+           notification_state: dict | None = None, signals: list[Signal] | None = None) -> dict:
+    if signals is None:
+        signals = inventory(agent_dirs)
     sessions = session_names() if signals else set()
     orphans = sum(is_orphan(signal, sessions, Path(runtime_dir), now) for signal in signals)
     present = [signal for signal in signals if sessions is None or signal.agent in sessions]
-    state = notification_state or {}
     return {'signal_count': len(signals), 'orphan_signal_count': orphans,
             'actionable_signal_count': len(signals) - orphans,
             'signal_sessions_known': sessions is not None,
-            'blocked_recipients': _blocked_recipients(present, state, now),
-            'stuck_recipients': sorted({signal.agent for _, signal, _ in stuck_drafts(present, state, now)})}
+            'blocked_recipients': _blocked_recipients(present, notification_state or {}, now)}
 
 
 @contextmanager

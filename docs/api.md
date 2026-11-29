@@ -682,7 +682,7 @@ API 11 から、`signal_count` は残っている全 signal（legacy を含む�
 
 `blocked_recipients` は、入力欄への通知が3分以上未解決で、対応する signal が残っている宛先の一覧です。この診断があると、ほかの宛先への通知が届いていても `yellow` になります（`red` の条件は優先します）。dashboard の Mail 表示から宛先を確認できます。
 
-API 59 から、`stuck_recipients` は watcher が貼り付けた通知を照合でき、入力欄に3分以上残っている宛先を返します。入力欄の照合が途切れたり、対応する signal が消えたりすると一覧から外れます。dashboard と cockpit の Mail 表示がこの一覧を使います。
+API 59 から、`stuck_recipients` は watcher が貼り付けた通知を照合でき、同じ端末の入力欄に3分以上残っている宛先を返します。照合が途切れるか、端末が置き換わるか、対応する signal が消えると一覧から外れます。dashboard と cockpit の Mail 表示がこの一覧を使います。
 
 ## GET `/portrait`
 

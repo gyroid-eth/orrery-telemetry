@@ -37770,8 +37770,7 @@ async function mailHealthTick(){
     const nextLabel=stuck.length?'mail stuck':blocked.length?'mail delayed':'mail';
     if(label&&label.textContent!==nextLabel) label.textContent=nextLabel;
     if(stuck.length) parts.push('Notification still in terminal input for '+stuck.join(', '));
-    const other=blocked.filter(name=>!stuck.includes(name));
-    if(other.length) parts.push('Check the terminal input for '+other.join(', '));
+    if(blocked.length) parts.push('Check the terminal input for '+blocked.join(', '));
     const rc=d.recent_results||{};
     if(Object.keys(rc).length) parts.push('10m: '+Object.entries(rc).map(([k,v])=>k+'='+v).join(' '));
     el.title='mail health: '+parts.join(' · ');

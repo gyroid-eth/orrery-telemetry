@@ -8061,9 +8061,24 @@ def _notify_stuck_mail_operator(name: str) -> str:
         return "desktop_unavailable"
     try:
         result = subprocess.run(command, capture_output=True, timeout=3)
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return "desktop_unavailable"
+    except subprocess.TimeoutExpired:
+        return "desktop_unknown"
     return "desktop" if result.returncode == 0 else "desktop_unavailable"
+
+
+def _live_stuck_mail_drafts(signals, state, now):
+    drafts = list(mail_signals.stuck_drafts(signals, state, now))
+    sessions = tmux_state() if drafts else {}
+    for key, signal, episode in drafts:
+        name = signal.agent
+        session = sessions.get(name)
+        if not _valid(name) or not session or session.get("mail_disabled") == "1":
+            continue
+        owner = f"{session.get('server_pid')}:{session.get('pane_pid')}"
+        if owner == episode.get("pane_owner"):
+            yield key, signal, episode, session
 
 
 def _scan_stuck_mail_drafts():
@@ -8071,24 +8086,16 @@ def _scan_stuck_mail_drafts():
     state = mail_signals.read_notification_state(NOTIFY_STATE_FILE)
     if not any(isinstance(entry, dict) and entry.get("owned_draft") for entry in state.values()):
         return
-    alerts = [(key, signal, episode) for key, signal, episode in
-              mail_signals.stuck_drafts(mail_signals.inventory(_signal_agent_dirs()), state, now)
-              if not episode.get("alert_claimed")]
-    if not alerts:
-        return
-    sessions = tmux_state()
-    for key, signal, episode in alerts:
+    signals = mail_signals.inventory(_signal_agent_dirs())
+    for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
+        if episode.get("alert_claimed") or now < episode.get("alert_retry_at", 0):
+            continue
         name = signal.agent
-        session = sessions.get(name)
-        if not _valid(name) or not session or session.get("mail_disabled") == "1":
-            continue
-        owner = f"{session.get('server_pid')}:{session.get('pane_pid')}"
-        if owner != episode.get("pane_owner"):
-            continue
         generation = _human_wait_generation(session)
         parent = _stall_parent(name, generation)
         registration = _resume_registration(name, None) if parent else None
-        if not mail_signals.claim_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now):
+        claimed = mail_signals.update_draft_alert(NOTIFY_STATE_FILE, key, signal, episode, now)
+        if claimed is None:
             continue
         status = "parent_unverified"
         if registration:
@@ -8098,7 +8105,11 @@ def _scan_stuck_mail_drafts():
                 "Mail 通知が宛先の端末入力欄に 3 分以上残っています。"
                 "Dashboard または Cockpit で宛先を確認できます。", human=True)
         if status != "sent":
-            status = f"{status}/{_notify_stuck_mail_operator(name)}"
+            desktop = _notify_stuck_mail_operator(name)
+            if desktop == "desktop_unavailable" and status in ("failed", "parent_unverified"):
+                mail_signals.update_draft_alert(
+                    NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
+            status = f"{status}/{desktop}"
         logging.warning("Stuck Mail draft for %s: %s", name, status)
 
 
@@ -11748,7 +11759,11 @@ def mail_watcher_health() -> dict:
         result["last_success_ts"] = latest_success
         result["last_success_age_s"] = int(now - latest_success)
 
-    result.update(mail_signals.counts(_signal_agent_dirs(), RUNTIME_DIR, now, notification_state=state))
+    agent_dirs = _signal_agent_dirs()
+    signals = mail_signals.inventory(agent_dirs)
+    result.update(mail_signals.counts(agent_dirs, RUNTIME_DIR, now, notification_state=state, signals=signals))
+    result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
+                                         in _live_stuck_mail_drafts(signals, state, now)})
 
     # 配送本体は mail-watcher に統合。GUI launchd domain が使えない環境でも
     # watcher 自身が持つ pidfile と command line を照合して実プロセスを判定する。

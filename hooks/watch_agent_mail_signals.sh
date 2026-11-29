@@ -258,10 +258,11 @@ PY
 
 state_mark_result() {
     local waiting
-    waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" <<'PY'
+    waiting=$(python3 - "$STATE_FILE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" \
+        "${SCAN_INTERVAL:-30}" "${RETRY_COOLDOWN:-30}" <<'PY'
 import fcntl, json, sys, time
 from pathlib import Path
-path, agent, msg_key, result, source, reason, pane_owner, signal_identity = sys.argv[1:]
+path, agent, msg_key, result, source, reason, pane_owner, signal_identity, scan, cooldown = sys.argv[1:]
 compound = f"{agent}:{msg_key}"
 p = Path(path)
 p.parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +302,7 @@ try:
         episode = entry.get("owned_draft") or {}
         if (episode.get("pane_owner"), episode.get("signal")) != (pane_owner, signal_identity):
             episode = {"pane_owner": pane_owner, "signal": signal_identity, "since": now}
+        episode["observation_ttl"] = max(120, 2 * (int(scan) + int(cooldown)))
         entry["owned_draft"] = episode
     else:
         entry.pop("owned_draft", None)
