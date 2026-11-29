@@ -2,7 +2,13 @@
 from types import SimpleNamespace
 from pathlib import Path
 import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import textwrap
+import time
 
 import pytest
 
@@ -88,7 +94,10 @@ def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, progra
 
     def capture(argv, **kwargs):
         calls.append(argv)
-        assert argv == ['capture-pane', '-p', '-J', '-t', '=ExampleAgent:', '-S', '-45']
+        expected = ['capture-pane', '-p', '-J', '-t', '=ExampleAgent:']
+        if program == 'dsh':
+            expected.append('-e')
+        assert argv == expected
         return SimpleNamespace(returncode=0, stdout=text[0])
 
     monkeypatch.setattr(server, '_tmux_run', capture)
@@ -124,16 +133,81 @@ def test_existing_claude_codex_classification_is_unchanged(text, state):
 _CAPTURES = Path(__file__).parent / 'fixtures/native_activity'
 
 
-def test_dsh_clipped_approval_requires_current_panel_evidence():
+@pytest.fixture
+def dsh_long_approval_panels():
     cases = json.loads((_CAPTURES / 'approval-captures.json').read_text())['cases']
-    panels = {case['id']: case['active'] for case in cases}
-    top = panels['dsh-long-approval-clipped-controls']
-    bottom = panels['dsh-long-approval-clipped-title']
-    reviewing = next(row for row in top.splitlines() if 'Reviewing…' in row)
-    for view in (reviewing, '\n'.join(top.splitlines()[3:]), top + '\n  ⏺ Fixture completed.',
+    return {case['id']: case['active'] for case in cases}
+
+
+def test_dsh_clipped_approval_requires_current_panel_evidence(dsh_long_approval_panels):
+    top = dsh_long_approval_panels['dsh-long-approval-clipped-controls']
+    bottom = dsh_long_approval_panels['dsh-long-approval-clipped-title']
+    spinner = next(row for row in top.splitlines() if 'tokens)' in row)
+    for view in (spinner, '\n'.join(top.splitlines()[3:]), top + '\n  ⏺ Fixture completed.',
                  bottom.replace('Allow this operation?', 'Tool result'),
                  bottom.replace('❯1. Yes, allow once', ' 1. Yes, allow once')):
         assert parse_activity(view, 'dsh') != 'ask'
+    # A model can quote the shape of a pane, including the spinner and focus glyph.
+    for view in (top, bottom):
+        assert parse_activity(view, 'dsh') == 'ask'
+        assert parse_activity(re.sub(r'\x1b\[[0-9;]*m', '', view), 'dsh') is None
+
+
+@pytest.mark.parametrize('title,preface', [
+    ('Awaiting approval · bash', 'Approval request from background session fixture'),
+    ('⏳ 等待审批 · bash', '来自后台会话 fixture 的审批请求'),
+    ('Awaiting approval · bash', 'Run fixture command'),
+    ('⏳ 等待审批 · bash', '运行测试命令'),
+])
+def test_dsh_clipped_approval_accepts_native_preface(dsh_long_approval_panels, title, preface):
+    top = dsh_long_approval_panels['dsh-long-approval-clipped-controls']
+    lines = top.replace('Awaiting approval · bash', title).splitlines()
+    command = next(i for i, line in enumerate(lines) if 'printf ' in line)
+    lines.insert(command, f'    \x1b[38;5;153m{preface}\x1b[39m')
+    assert parse_activity('\n'.join(lines), 'dsh') == 'ask'
+    assert parse_activity('\n'.join(lines[:command + 8]), 'dsh') is None
+
+
+@pytest.mark.skipif(shutil.which('tmux') is None, reason='requires tmux')
+def test_dsh_approval_in_tmux_scrollback_is_not_current(monkeypatch, dsh_long_approval_panels):
+    panel = dsh_long_approval_panels['dsh-long-approval-clipped-title']
+    with tempfile.TemporaryDirectory(prefix='dsh-scroll-', dir='/tmp') as folder:
+        tmux = ['tmux', '-S', f'{folder}/tmux', '-f', '/dev/null']
+        marker = Path(folder) / 'ready'
+        script = '''
+from pathlib import Path
+import sys
+import time
+sys.stdout.write(sys.argv[1].rstrip() + '\\n' * 24)
+sys.stdout.flush()
+Path(sys.argv[2]).touch()
+time.sleep(20)
+'''
+        def run(args, **kwargs):
+            return subprocess.run(tmux + args, **kwargs)
+
+        session = 'DshScrollbackFixture'
+        name = f'={session}:'
+        try:
+            run(['new-session', '-d', '-x', '120', '-y', '24', '-s', session,
+                 sys.executable, '-u', '-c', script, panel, str(marker)], check=True, timeout=5)
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert marker.exists()
+
+            def capture(*args):
+                return run(['capture-pane', '-p', '-J', '-t', name, *args],
+                           check=True, capture_output=True, text=True, timeout=5).stdout
+
+            assert not capture().strip()
+            assert parse_activity(capture('-e', '-S', '-45'), 'dsh') == 'ask'
+            monkeypatch.setattr(server, '_tmux_run', run)
+            result = server._native_context_runtime(session, 1, '$1', 'dsh')
+            assert result['act_state'] is None
+            assert server._human_wait_captures[session][2]['dsh'] is None
+        finally:
+            run(['kill-server'], capture_output=True, timeout=5)
 
 
 @pytest.mark.parametrize('program,file,state', [

@@ -19,12 +19,13 @@ from its canonical launch task or runtime binding.
 
 ## Activity classification boundary
 
-API 24 observes native activity from the same captured pane as context.
+API 24 observes native activity and context from the visible pane, without scrollback.
 `dashboard.harness_activity.parse_activity(text, program)` returns `work`,
 `question`, `ask` or `wait` only from supported current controls. dsh questions
 need the panel title and operation hint. Long approval panels can also be
-recognized from the framed title under the active spinner and the indented
-command, or from the visible decision menu and operation hint.
+recognized from the styled divider under the active spinner and the indented
+command after any panel preface, or from the highlighted decision menu and
+operation hint. An unstyled copy of only these controls stays unknown.
 Hermes pairs the current modal prompt (`⚠` for approval, `?`/`✎` for
 questions) with the matching operation hint. A long command can push its title
 offscreen without hiding those controls; that still reports `ask`/`question`.

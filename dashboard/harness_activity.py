@@ -18,6 +18,10 @@ _EDGES = ' \t\xa0\u3000│┃╭╮╰╯┌┐└┘─━┏┓┗┛'
 _DSH_APPROVAL = re.compile(r'(?:Awaiting approval · .+|⏳ 等待审批 · .+)')
 _DSH_APPROVAL_DIVIDER = re.compile(r' {4}─{8,} ' + _DSH_APPROVAL.pattern + r' ─{8,}\s*')
 _DSH_APPROVAL_OPTION = re.compile(r'(❯\s*)?([1-9]\d*)\. (\S.*)')
+# With capture-pane -e -J, tmux can emit the previous row's reset before the indent.
+_DSH_STYLE_PREFIX = r'^(?: *\x1b\[[0-9;]*m)*? *'
+_DSH_FOREGROUND = re.compile(_DSH_STYLE_PREFIX + r'\x1b\[(3[0-7]|9[0-7]|38;5;\d+|38;2;\d+;\d+;\d+)m')
+_DSH_FOCUSED_OPTION = re.compile(_DSH_STYLE_PREFIX + r'\x1b\[1m')
 _DSH_APPROVAL_PROCEED = {'Allow this operation?', '要允许这次操作吗？'}
 _DSH_ALLOW_ONCE = {'Yes, allow once', '允许（仅本次）'}
 _DSH_DECLINE = {'No', '拒绝'}
@@ -57,18 +61,25 @@ _DSH_METRICS = re.compile(
     r'|sys\s+\S+\s+pr\s+\S+\s+ast\s+\S+\s+th\s+\S+\s+tl\s+\S+\s+free\s+\S+)')
 
 
-def _dsh_approval_top(lines):
-    rows = [line for line in lines if line.strip()]
-    for index, title in enumerate(rows[1:], 1):
+def _dsh_approval_top(lines, raw_lines):
+    rows = [(line, raw) for line, raw in zip(lines, raw_lines) if line.strip()]
+    for index, (title, raw_title) in enumerate(rows[1:], 1):
+        divider_style = _DSH_FOREGROUND.match(raw_title)
         if not (_DSH_APPROVAL_DIVIDER.fullmatch(title)
-                and _DSH_CLASSIC_BUSY.fullmatch(rows[index - 1].strip())):
+                and divider_style
+                and _DSH_CLASSIC_BUSY.fullmatch(rows[index - 1][0].strip())):
             continue
         body = rows[index + 1:]
-        # Ink can clip the panel at the bottom of the viewport, before the
-        # choices and normal status footer. A long indented command follows
-        # the divider in that frame.
-        if (len(body) >= 8 and all(line.startswith('      ') for line in body[:8])
-                and all(line.startswith('    ') and not _dsh_status_line(line.strip()) for line in body)):
+        if not all(line.startswith('    ') and not _dsh_status_line(line.strip()) for line, _ in body):
+            continue
+        # ApprovalPanel renders warnings and the optional title at four
+        # spaces, then command rows at six, in a distinct foreground style.
+        start = next((i for i, (line, _) in enumerate(body) if not re.match(r' {4}\S', line)), len(body))
+        command = body[start:start + 8]
+        if len(command) != 8 or not all(line.startswith('      ') for line, _ in command):
+            continue
+        styles = [_DSH_FOREGROUND.match(raw) for _, raw in command]
+        if all(style and style[1] != divider_style[1] for style in styles):
             return True
     return False
 
@@ -79,7 +90,7 @@ def _dsh_status_line(row):
             or parse_context(row, 'dsh')['ctx_used'] is not None)
 
 
-def _dsh_approval_menu(rows):
+def _dsh_approval_menu(rows, raw_rows):
     for count in (2, 3, 4):
         if len(rows) <= count or rows[-count - 1] not in _DSH_APPROVAL_PROCEED:
             continue
@@ -87,7 +98,12 @@ def _dsh_approval_menu(rows):
         if (all(options) and sum(bool(option[1]) for option in options) == 1
                 and [int(option[2]) for option in options] == list(range(1, count + 1))):
             labels = {option[3] for option in options}
-            return bool(labels & _DSH_ALLOW_ONCE and labels & _DSH_DECLINE)
+            # Ink highlights the selected row. A plain copy of the choice
+            # labels and arrows is ambiguous when the title is offscreen.
+            return bool(labels & _DSH_ALLOW_ONCE and labels & _DSH_DECLINE
+                        and any(option[1] and _DSH_FOCUSED_OPTION.match(raw)
+                                and _DSH_FOREGROUND.match(raw)
+                                for option, raw in zip(options, raw_rows[-count:])))
     return False
 
 
@@ -182,8 +198,10 @@ def parse_activity(text, program):
         return None
     if parse_question(text, program):
         return 'question'
-    lines = _ANSI.sub('', text).replace('\r', '').splitlines()[-45:]
+    raw_lines = text.replace('\r', '').splitlines()[-45:]
+    lines = [_ANSI.sub('', line) for line in raw_lines]
     rows = [row.strip(_EDGES) for row in lines]
+    raw_rows = [raw for row, raw in zip(rows, raw_lines) if row]
     rows = [row for row in rows if row]
     if not rows:
         return None
@@ -216,10 +234,11 @@ def parse_activity(text, program):
         if modal(_DSH_APPROVAL, _DSH_CONFIRM):
             return 'ask'
         for index, end in operations(_DSH_CONFIRM):
+            menu_end = len(rows) - len(footer) + index
             if (all(_dsh_status_line(row) for row in footer[end:])
-                    and _dsh_approval_menu(rows[:len(rows) - len(footer) + index])):
+                    and _dsh_approval_menu(rows[:menu_end], raw_rows[:menu_end])):
                 return 'ask'
-        if _dsh_approval_top(lines):
+        if _dsh_approval_top(lines, raw_lines):
             return 'ask'
         if modal(_DSH_QUESTION, _DSH_ANSWER) or modal(_DSH_QUESTION, _DSH_FOLDED):
             return 'question'

@@ -8394,9 +8394,11 @@ def _native_context_runtime(session, created, session_id, program):
     evidence = None
     if _valid(session):
         try:
-            # A pane target needs the colon after an exact session selector.
-            capture = _tmux_run(['capture-pane', '-p', '-J', '-t', f'={session}:', '-S', '-45'],
-                                capture_output=True, text=True, timeout=3)
+            # Use only the viewport. Scrollback can contain a dismissed modal.
+            args = ['capture-pane', '-p', '-J', '-t', f'={session}:']
+            if program == 'dsh':
+                args.append('-e')  # Preserve the UI styles that identify clipped panels.
+            capture = _tmux_run(args, capture_output=True, text=True, timeout=3)
             if capture.returncode == 0:
                 result = harness_context.parse_context(capture.stdout, program)
                 result['act_state'] = harness_activity.parse_activity(capture.stdout, program)
