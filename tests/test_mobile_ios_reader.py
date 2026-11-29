@@ -14,7 +14,7 @@ VIEWPORT = """(standalone) => {
     const sizes = {height: 874, pageTop: 0, offsetTop: 0, innerHeight: 874};
     const viewport = window.visualViewport;
     for (const key of ['height', 'pageTop', 'offsetTop']) {
-        Object.defineProperty(viewport, key, {get: () => sizes[key]});
+        Object.defineProperty(viewport, key, {configurable: true, get: () => sizes[key]});
     }
     Object.defineProperty(window, 'innerHeight', {get: () => sizes.innerHeight});
     window.setReaderViewport = (values, event) => {
@@ -101,6 +101,36 @@ def test_ios_reader_realigns_when_viewport_settles_without_an_event(webkit, lagg
             sample_viewport(page, {lagging: newer_top}, None)
             room = dock.bounding_box()
             assert room['y'] + room['height'] == pytest.approx(viewport_bottom, abs=1)
+        finally:
+            page.context.close()
+
+
+def test_ios_reader_stops_resampling_until_the_next_viewport_event(webkit):
+    with serve_reader() as (origin, _):
+        page = open_reader(webkit, origin)
+        try:
+            page.locator('#terminal-text').focus()
+            sample_viewport(page, OPEN)
+            readings = page.evaluate("""async baseline => {
+                const viewport = visualViewport;
+                const {get} = Object.getOwnPropertyDescriptor(viewport, 'pageTop');
+                let reads = 0;
+                Object.defineProperty(viewport, 'pageTop', {get: () => { reads++; return get(); }});
+                async function advance(count) {
+                    for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+                }
+                setReaderViewport({...baseline, pageTop: 110}, 'scroll');
+                await advance(35);
+                const limit = reads;
+                await advance(5);
+                const stopped = reads;
+                setReaderViewport({}, 'resize');
+                await advance(3);
+                return {limit, stopped, restarted: reads};
+            }""", OPEN)
+            assert readings['stopped'] == readings['limit'], readings
+            assert readings['limit'] == 31  # The event's own read plus 30 frames.
+            assert readings['restarted'] > readings['stopped'] + 1
         finally:
             page.context.close()
 
