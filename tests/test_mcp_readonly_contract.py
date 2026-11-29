@@ -58,6 +58,7 @@ def isolated_roster(monkeypatch, tmp_path):
                 for name in ("ScopedLive", "ForeignLive", "Finished", "Ambiguous", "Unregistered", "RetiredButLive")}
     monkeypatch.setattr(server, "DB_PATH", str(database))
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "CODEX_LAUNCH_DIR", str(tmp_path / "codex-launches"))
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(tmp_path / "session-index"))
     monkeypatch.setattr(server, "PROJECT_KEY", PROJECT)
     monkeypatch.setattr(server, "tmux_state", lambda: sessions)
@@ -86,9 +87,16 @@ def instance_roster(isolated_roster, monkeypatch, tmp_path):
         db.executescript("""
             DELETE FROM agents WHERE project_id = 2;
             DELETE FROM projects WHERE id = 2;
+            UPDATE projects SET id = 7 WHERE id = 1;
+            UPDATE agents SET project_id = 7;
             CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT);
             CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT);
             INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance');
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                                   created_ts TEXT, importance TEXT, subject TEXT, body_md TEXT);
+            CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER, kind TEXT);
+            INSERT INTO messages VALUES (1, 7, 1, datetime('now'), 'normal', 'Fixture subject', 'Fixture body');
+            INSERT INTO message_recipients VALUES (1, 4, 'to');
         """)
         db.execute("INSERT INTO mail_instances VALUES (1, ?)", (INSTANCE,))
     monkeypatch.setattr(server, "PROJECT_KEY", "")
@@ -148,20 +156,86 @@ def test_instance_roster_and_chatgpt_reads_from_real_dashboard(instance_roster):
             assert "project_key" not in roster
             rows = {row["name"]: row for row in roster["agents"]}
             assert rows["ScopedLive"]["mail_agent_id"] == 1
+            assert rows["ScopedLive"]["observation"]["state"] == "unknown"
             assert rows["Gone"]["mail_agent_id"] == 4
             assert rows["Unregistered"]["mail_agent_id"] is None
             assert rows["Unregistered"]["observation"]["state"] == "unknown"
             assert rows["ForeignLive"]["mail_agent_id"] is None
         status = invoke("orrery_status", {}, dashboard, "legacy")
         assert status["scope"]["kind"] == "mail_instance"
-        assert status["observations"]["registered"] == 5
+        assert status["observations"]["registered"] == 6
         agents = invoke("orrery_list_agents", {}, dashboard, "legacy")["agents"]
         assert any(agent["name"] == "Unregistered" and agent["running"] is None for agent in agents)
         result = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 4}, dashboard, "legacy")
         assert result["agent"]["name"] == "Gone"
+        retired = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 9}, dashboard, "legacy")["agent"]
+        assert retired["name"] == "RetiredButLive" and retired["retired"]
+        assert retired["running"] is None and retired["observation"]["state"] == "unknown"
         for agent_id in (2, 6):
             with pytest.raises(ToolError, match="unique registered identity"):
                 invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": agent_id}, dashboard, "legacy")
+
+
+def test_instance_pane_observation_requires_a_matching_launch(instance_roster, monkeypatch):
+    sessions = server.tmux_state()
+    marker = "ab" * 16
+    sessions["ScopedLive"]["codex_launch_id"] = marker
+    launch_dir = Path(server.CODEX_LAUNCH_DIR)
+    launch_dir.mkdir()
+    launch = launch_dir / "1.json"
+    launch.write_text(json.dumps({"schema_version": 1, "provider": "codex", "program": "codex-cli",
+                                  "agent_id": 1, "agent_name": "ScopedLive", "project_key": PROJECT,
+                                  "launch_id": marker, "binding_conflicted": False}))
+    launch.chmod(0o600)
+    key = "AGENTSTACK_CODEX_LAUNCH_ID"
+    monkeypatch.setattr(server, "_tmux", lambda args: f"{key}={marker}\n"
+                        if args == ["show-environment", "-t", "=ScopedLive", key] else "")
+
+    def agent():
+        return next(row for row in server.build_agents() if row["name"] == "ScopedLive")
+
+    assert agent()["observation"]["state"] == "observed"
+    sessions["ScopedLive"]["codex_launch_id"] = "cd" * 16
+    row = agent()
+    assert row["mail_agent_id"] == 1 and row["observation"]["state"] == "unknown"
+
+
+def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_roster, monkeypatch, tmp_path):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+    from dashboard import graph_data
+
+    monkeypatch.setitem(sys.modules, "graph_data", graph_data)
+    monkeypatch.setattr(graph_data, "DB_PATH", str(tmp_path / "unused-legacy-graph.sqlite3"))
+    monkeypatch.setattr(graph_data, "PROJECT_HUMAN_KEY", "")
+    monkeypatch.setattr(graph_data, "PROJECT_ID", 1)
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+    monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
+    with real_dashboard() as dashboard:
+        def get(route):
+            with urlopen(f"http://{dashboard.host}:{dashboard.port}{route}", timeout=3) as response:
+                return json.load(response)
+
+        graph_route = "/api/graph?all=1"
+        graph = get(graph_route)
+        assert graph["nodes"] and graph["edges"][0]["target"] == "Gone"
+        assert get(graph_route + "&spawn_only=1")["spawn_only"] is True
+        metadata = get("/api/mobile-mail?window=all")
+        page = get("/api/mobile-mail-page?window=all")
+        event = metadata["events"][0]
+        assert event == page["events"][0] and event["target"] == "Gone"
+        detail = get(f"/api/mobile-message?window=all&event={event['key']}")
+        assert detail["body"] == "Fixture body"
+        assert get("/api/mobile-cache-page")["items"][0]["body"] == "Fixture body"
+
+        with sqlite3.connect(instance_roster) as db:
+            db.execute("UPDATE mail_instances SET instance_id = 'another-instance'")
+        for route in (graph_route, graph_route + "&spawn_only=1", "/api/mobile-mail?window=all"):
+            with pytest.raises(HTTPError) as denied:
+                get(route)
+            assert denied.value.code == 503
+        with pytest.raises(sqlite3.OperationalError, match="instance scope mismatch"):
+            server._raw_graph()
 
 
 def test_instance_http_and_mail_calls_refuse_mismatched_scope(instance_roster, monkeypatch):

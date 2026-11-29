@@ -238,8 +238,34 @@ def test_pair_private_file_and_explicit_rotation(tmp_path):
     assert not gateway.path_allowed("/mcp/" + token)
 
 
+def test_legacy_pair_without_a_key_requires_instance_before_creating_or_rotating(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    monkeypatch.setenv("ORRERY_MCP_MODE", "legacy")
+    monkeypatch.setenv("ORRERY_MCP_STATE_DIR", str(state))
+    monkeypatch.delenv("ORRERY_MCP_PROJECT_KEY", raising=False)
+    with fake_http_server({"/api/version": {**LEGACY, "scope_mode": "project"}}) as backend:
+        monkeypatch.setenv("ORRERY_MCP_DASHBOARD_URL", f"http://127.0.0.1:{backend}")
+        assert server.main(["pair"]) == 2
+        assert not state.exists()
+        monkeypatch.setenv("ORRERY_MCP_PROJECT_KEY", PROJECT)
+        assert server.main(["pair"]) == 0
+        file = state / "pairing.json"
+        original = file.read_bytes()
+        monkeypatch.delenv("ORRERY_MCP_PROJECT_KEY")
+        assert server.main(["pair", "--rotate"]) == 2
+        assert "requires one explicit ORRERY_MCP_PROJECT_KEY" in capsys.readouterr().err
+        assert file.read_bytes() == original
+
+    instance = {"scope_mode": "instance", "mail_instance_id": INSTANCE}
+    with fake_http_server({"/api/version": {**LEGACY, **instance},
+                           "/api/agents?days=30": {**instance, "history_days": 30, "agents": []}}) as backend:
+        monkeypatch.setenv("ORRERY_MCP_DASHBOARD_URL", f"http://127.0.0.1:{backend}")
+        assert server.main(["pair", "--rotate"]) == 0
+        assert file.read_bytes() != original
+
+
 def test_pair_refuses_insecure_file_permissions(tmp_path):
-    config = Config("legacy", "http://127.0.0.1:8770", 8791, tmp_path / "state")
+    config = Config("legacy", "http://127.0.0.1:8770", 8791, tmp_path / "state", PROJECT)
     pair(config)
     file = config.state_dir / "pairing.json"
     file.chmod(0o644)

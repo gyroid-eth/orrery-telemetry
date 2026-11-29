@@ -271,6 +271,9 @@ def _has_column(con: sqlite3.Connection, table: str, column: str) -> bool:
 
 def _resolve_project_id(con) -> int:
     """明示keyを解決し、未指定の場合だけ既定projectを使う。"""
+    verified_id = getattr(con, "mail_project_id", None)
+    if verified_id is not None:
+        return verified_id
     if not PROJECT_HUMAN_KEY:
         return PROJECT_ID
     row = con.execute(
@@ -529,34 +532,40 @@ def mobile_mail_cache_page(con,pid,cursor=None,*,now=None,cursors=None,max_bytes
             'complete':not more,'reason':reason,'observed_at':int(now)}
 
 
-def mail_mark():
+def mail_mark(*, connection: sqlite3.Connection | None = None):
     """Mail に新しい message か宛先が入ったかの印。build_graph と同じ DB・同じ ro の
     経路で読む。読めない（無い・busy）ときは待たずに None。
 
     宛先の行も見るのは、message の行だけが先に見える瞬間に作った graph を、
     同じ印のまま残さないため。どちらも主キーの索引で引くので安い。"""
-    if not os.path.exists(DB_PATH):
-        return None
+    owned = connection is None
+    con = connection
     try:
-        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0)
-        try:
-            return tuple(con.execute(
-                "SELECT (SELECT MAX(id) FROM messages),"
-                " (SELECT MAX(message_id) FROM message_recipients)").fetchone())
-        finally:
-            con.close()
+        if owned:
+            if not os.path.exists(DB_PATH):
+                return None
+            con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0)
+        return tuple(con.execute(
+            "SELECT (SELECT MAX(id) FROM messages),"
+            " (SELECT MAX(message_id) FROM message_recipients)").fetchone())
     except sqlite3.Error:
         return None
+    finally:
+        if owned and con is not None:
+            con.close()
 
 
-def build_graph() -> dict:
+def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
     diagnostics = _TimestampDiagnostics()
-    if not os.path.exists(DB_PATH):
-        return {
-            "nodes": [], "edges": [], "spawn": [],
-            "timestamp_diagnostics": diagnostics.payload(), "degraded": False,
-        }
-    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    owned = connection is None
+    con = connection
+    if owned:
+        if not os.path.exists(DB_PATH):
+            return {
+                "nodes": [], "edges": [], "spawn": [],
+                "timestamp_diagnostics": diagnostics.payload(), "degraded": False,
+            }
+        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         cur = con.cursor()
@@ -766,7 +775,8 @@ def build_graph() -> dict:
         }
 
     finally:
-        con.close()
+        if owned:
+            con.close()
 
 
 if __name__ == "__main__":

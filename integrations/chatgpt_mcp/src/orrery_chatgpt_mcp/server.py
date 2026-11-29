@@ -103,6 +103,9 @@ def read_secret(config: Config) -> str:
 
 
 def pair(config: Config, *, rotate: bool = False) -> None:
+    if config.mode == "legacy" and config.project_key is None:
+        # An omitted key is valid only for a verified legacy instance.
+        snapshot(Dashboard(config.dashboard_url), config.mode)
     _prepare_state(config)
     target = _file(config)
     if target.exists() and not rotate:
