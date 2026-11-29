@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"api":60}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"api":61}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -1030,7 +1030,7 @@ API 30 adds opaque `scope` and `next_cursor` to metadata. `GET /view/mail?window
 
 `GET /view/message?window=<period>&event=<key>` returns the subject and body for a single tapped message after authentication. It matches issued metadata against the current project, to/cc delivery, period and canonical event. The new loopback-only `/api/mobile-message` accepts the same query plus `mode=content|revision|subject`, performing canonical admission before either read. Internal results use a 512-character subject,64 KiB UTF-8 body, truncation flags and opaque fingerprint/revision. The phone receives only event/subject/body/truncation flags. Revision hashes cover the visible bounded content and original byte length; they do not guarantee detection of same-length edits beyond the truncated view. Content is literal text, with no read/ACK writes, attachments, replies or operations. All responses are no-store and content is neither logged nor persisted. Close/new tap/period/view/background/pagehide clear DOM and abort requests; request generations discard late results.
 
-Starting with API 60, the graph requests the same route with `mode=subject` for new deliveries. The owner and issued delivery are checked before the handler reads and returns up to 160 subject characters and the message importance. Snapshots and Mail lists carry delivery metadata.
+Starting with API 61, the graph requests the same route with `mode=subject` for new deliveries. The owner and issued delivery are checked before the handler reads and returns up to 160 subject characters and the message importance. Snapshots and Mail lists carry delivery metadata.
 
 The loopback metadata page route is `/api/mobile-mail-page`. The internal fixed 24 h cache route is `/api/mobile-cache-page?cursor=<token>` (no cursor initially); it has no external relay route. Only an authenticated snapshot starts the single worker. It reads up to 32 distinct messages per batch, with actual serialized responses below 4 MiB, a 120-second sweep budget,25 ms yields and at least 60 seconds after completion before retry. Bounds are 63 nonempty pages,2000 distinct messages and 32 MiB of logical JSON bytes. Incomplete 24 h coverage is partial/unavailable. JSON-escaped batches shrink to fit. Snapshot `mail_cache` returns only status/messages/logical_bytes/bounds/reason, never the cache dictionary or content.
 

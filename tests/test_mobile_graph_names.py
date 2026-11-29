@@ -20,12 +20,13 @@ def named_graph(js,wait,state,scope='all',selected_running=True):
 
 @pytest.mark.parametrize('scope',['focus','all'])
 @pytest.mark.parametrize('selected_running',[True,False])
-def test_all_names_and_roles_share_the_75_percent_boundary(phone,scope,selected_running):
+def test_overview_keeps_the_focus_name_below_the_75_percent_boundary(phone,scope,selected_running):
     _,js,wait,state=phone
     named_graph(js,wait,state,scope,selected_running)
     for zoom,visible in [(1,True),(.749,False),(.75,True),(1.5,True)]:
         js('testNetwork.view.k='+str(zoom)+';testNetwork.applyView()')
-        assert js("[...document.querySelectorAll('#gsvg>.node')].map(n=>getComputedStyle(n.querySelector('text:not([class])')).display!=='none')")==[visible]*3
+        assert js("[...document.querySelectorAll('#gsvg>.node')].filter(n=>getComputedStyle(n.querySelector('text:not([class])')).display!=='none').map(n=>n.dataset.name).sort()")==(
+            ['Agent0','Agent1','Agent2'] if visible else ['Agent0'] if scope=='focus' else [])
         assert js("[...document.querySelectorAll('#gsvg>.node .annot-lab,#gsvg>.node .annot-pill')].map(n=>getComputedStyle(n).display!=='none')")==[visible]*6
     assert js("getComputedStyle(document.querySelector('#gsvg .selnode>text:not([class])')).fontSize")==('11px' if selected_running else '10.5px')
     assert js("[...document.querySelectorAll('#gsvg .node:not(.selnode)>text:not([class])')].map(n=>getComputedStyle(n).fontSize)")==['10px']*2
@@ -33,6 +34,15 @@ def test_all_names_and_roles_share_the_75_percent_boundary(phone,scope,selected_
     js("testNetwork.select('Agent1');testNetwork.pause();testNetwork.view.k=1;testNetwork.applyView()")
     assert js("getComputedStyle(document.querySelector('#gsvg .selnode>text:not([class])')).fontSize")=='11px'
     assert js("getComputedStyle(testNetwork.elements.node.get('Agent0').grp.querySelector('text:not([class])')).fontSize")=='10px'
+
+
+def test_overview_retains_the_selected_peer_name(phone):
+    _,js,wait,state=phone
+    named_graph(js,wait,state,'focus')
+    js("testNetwork.view.k=.45;testNetwork.applyView();testNetwork.highlightLinks('Agent1')")
+    assert js("""[...document.querySelectorAll('#gsvg>.node')].filter(n=>
+       getComputedStyle(n.querySelector('text:not([class])')).display!=='none').map(n=>n.dataset.name).sort()""")==['Agent0','Agent1']
+    assert js("[...document.querySelectorAll('#gsvg>.node')].slice(-2).map(n=>n.dataset.name).sort()")==['Agent0','Agent1']
 
 
 def test_mobile_name_rule_does_not_change_desktop_node_styles(phone):

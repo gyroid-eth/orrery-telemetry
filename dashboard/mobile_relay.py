@@ -382,16 +382,6 @@ class Handler(BaseHTTPRequestHandler):
             self._spawn_get(parts);return
         if self.path=='/view/push':
             self._send(200,self.server.mobile_push.capability());return
-        if self.path in GRAPH_EFFECTS_ASSETS:
-            mime=GRAPH_EFFECTS_ASSETS[self.path][0]+'; charset=utf-8'
-            if self.command=='HEAD':
-                self._send(200,b'',mime);return
-            try:
-                cockpit=Upstream(self.server.mobile_config.cockpit_port)
-                self._send(200,cockpit.graph_effects_asset(self.path),mime)
-            except LookupError:self._send(404,{'error':'graph_effects_unavailable'})
-            except (OSError,ValueError):self._send(503,{'error':'graph_effects_unavailable'})
-            return
         if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -546,14 +536,21 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path=='/reader-pane' and parts.query:
             self._send(404,{'ok':False,'error':'not_found'});return
         asset=self.server.mobile_assets.get(parts.path)
-        if asset is None:
+        graph_asset=GRAPH_EFFECTS_ASSETS.get(parts.path)
+        if asset is None and graph_asset is None:
             self._send(404,{'ok':False,'error':'not_found'});return
-        file,mime=asset
         try:
-            if file.is_symlink():raise OSError('asset_symlink')
-            data=render_app_metadata(parts.path,file.read_bytes(),self.server.mobile_config.public_origin)
+            if graph_asset is not None:
+                mime=graph_asset[0]+'; charset=utf-8'
+                cockpit=Upstream(self.server.mobile_config.cockpit_port)
+                data=b'' if self.command=='HEAD' else cockpit.graph_effects_asset(parts.path)
+            else:
+                file,mime=asset
+                if file.is_symlink():raise OSError('asset_symlink')
+                data=render_app_metadata(parts.path,file.read_bytes(),self.server.mobile_config.public_origin)
             page={'/':'shell','/reader-pane':'pane'}.get(parts.path)
             self._send(200,data,mime,page=page)
+        except LookupError:self._send(404,{'ok':False,'error':'not_found'})
         except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
 
     def do_HEAD(self):self.do_GET()

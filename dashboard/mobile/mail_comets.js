@@ -22,37 +22,53 @@ class Deliveries{
  }
 }
 
+const SVG='http://www.w3.org/2000/svg';
+const MAX_QUEUED_COMETS=40;
+let sharedEffects;
+function loadEffects(){
+ if(!sharedEffects){
+  const style=document.createElement('link');
+  style.rel='stylesheet';style.href='/mail_graph_effects.css';
+  const script=document.createElement('script');
+  script.src='/mail_graph_effects.js';script.async=true;
+  const load=element=>new Promise((resolve,reject)=>{
+   element.onload=resolve;element.onerror=reject;
+   document.head.appendChild(element);
+  });
+  // Start after the first Graph snapshot. A slow or older cockpit only
+  // affects these optional effects, including when the shell opens off-graph.
+  sharedEffects=Promise.all([load(style),load(script)]).then(()=>root.OrreryMailGraphEffects,()=>null);
+ }
+ return sharedEffects;
+}
 class MailComets{
  constructor(network){
   this.network=network;
-  this.effects=root.OrreryMailGraphEffects;
   this.deliveries=new Deliveries();
+  this.queue=[];
   this.inFlight=new Set();
   this.ripples=new Map();
   this.captions=new Map();
-  this.arrivals=this.effects?.createArrivals((name,arrival)=>{
-   const caption=this.captions.get(name);
-   if(!arrival){
-    this.network.elements.node.get(name)?.grp.classList.remove('has-mail-arrival');
-    caption.button.remove();this.captions.delete(name);return;
-   }
-   this.effects.paintCaption(caption.button,arrival);
-   caption.button.setAttribute('aria-label',`${arrival.subject}. Open Mail from ${caption.source} to ${name}`);
-   this.placeCaption(name,caption.button);
-  });
-  this.graphics=document.createElementNS('http://www.w3.org/2000/svg','g');
+  this.graphics=document.createElementNS(SVG,'g');
   this.graphics.setAttribute('aria-hidden','true');
-  this.layer=document.createElement('div');this.layer.className='mail-comets';network.net.appendChild(this.layer);
+  this.graphics.setAttribute('pointer-events','none');
   this.motion=matchMedia('(prefers-reduced-motion:reduce)');
  }
  visible=()=>!document.hidden&&!document.getElementById('graph-panel').hidden;
+ reduced=()=>this.motion.matches;
  node=name=>this.network.map.get(name);
  raise(){this.network.svg.appendChild(this.graphics);}
  update(snapshot){
-  if(!this.effects)return;
-  const scope=this.deliveries.scope;
-  const incoming=this.deliveries.observe(snapshot,this.visible());
+  const visible=this.visible(),scope=this.deliveries.scope;
+  const incoming=this.deliveries.observe(snapshot,visible);
   if(scope!==this.deliveries.scope)this.clear();
+  if(!visible)return;
+  this.loading??=loadEffects().then(effects=>{
+   if(!effects)return;
+   this.effects=effects;
+   this.arrivals=effects.createArrivals((name,arrival)=>this.paintCaption(name,arrival));
+   this.drain();
+  });
   const pairs=new Map();
   for(const event of incoming){
    if(!this.node(event.source)||!this.node(event.target))continue;
@@ -61,8 +77,17 @@ class MailComets{
    delivery.count++;
    pairs.set(key,delivery);
   }
-  const slots=this.effects.MAX_COMETS-this.inFlight.size;
-  for(const event of [...pairs.values()].slice(0,slots))this.play(snapshot.window,event);
+  // Mail metadata is newest first. Queue older deliveries ahead of newer ones.
+  for(const event of [...pairs.values()].reverse())this.queue.push({period:snapshot.window,event});
+  if(this.queue.length>MAX_QUEUED_COMETS)this.queue.splice(0,this.queue.length-MAX_QUEUED_COMETS);
+  this.drain();
+ }
+ drain(){
+  if(!this.effects||!this.visible())return;
+  while(this.queue.length&&this.inFlight.size<this.effects.MAX_COMETS){
+   const {period,event}=this.queue.shift();
+   if(this.node(event.source)&&this.node(event.target))this.play(period,event);
+  }
  }
  async message(period,event,controller){
   const timeout=setTimeout(()=>controller.abort('subject_timeout'),1200);
@@ -78,89 +103,77 @@ class MailComets{
   return {subject:'Mail arrived'};
  }
  async play(period,event){
+  const {source,target,count}=event;
   const controller=new AbortController();
-  const {source,target}=event;
   this.inFlight.add(controller);
+  const current=()=>this.inFlight.has(controller)&&this.visible()&&this.node(source)&&this.node(target);
   try{
    const message=await this.message(period,event,controller);
-   if(!this.inFlight.has(controller)||!this.visible()||!this.node(source)||!this.node(target))return;
-   if(this.motion.matches){this.arrive(event,message);return;}
-   const button=this.button('mail-comet',source,target);
-   button.hidden=true;
-   this.layer.appendChild(button);
+   if(!current())return;
+   if(this.reduced()){this.arrivals.show(target,message.subject,count);return;}
    let delivered=false;
-   try{
-    await this.effects.animateComet({
-     target:this.graphics,node:this.node,fromName:source,toName:target,message,
-     path:(from,to)=>({point:t=>({x:from.x+(to.x-from.x)*t,y:from.y+(to.y-from.y)*t})}),
-     visible:this.visible,reduced:()=>this.motion.matches,
-     onFrame:point=>this.place(button,point),
-     onArrival:()=>{
-      delivered=true;
-      this.ripples.get(target)?.remove();
-      const ring=this.effects.playRipple({
-       target:this.graphics,node:()=>this.node(target),scale:()=>this.network.params.NSIZE/11,
-       visible:this.visible,reduced:()=>this.motion.matches,
-       onEnd:()=>{
-        if(this.ripples.get(target)===ring)this.ripples.delete(target);
-       },
-      });
-      this.ripples.set(target,ring);
-      this.arrive(event,message);
-     },
-    });
-    if(!delivered&&this.motion.matches&&this.inFlight.has(controller)&&this.visible()&&this.node(source)&&this.node(target)){
-     this.arrive(event,message);
-    }
-   }finally{button.remove();}
-  }finally{this.inFlight.delete(controller);}
- }
- button(className,source,target){
-  const button=document.createElement('button');button.type='button';button.className=className;
-  button.setAttribute('aria-label',`Open Mail: ${source} to ${target}`);
-  button.onclick=()=>{
-   this.network.onMailPair?.(source,target);
-   this.clear();
-  };
-  return button;
- }
- arrive({source,target,count},message){
-  const caption=this.captions.get(target);
-  if(caption?.source!==source){
-   caption?.button.remove();
-   const button=this.button('mail-arrival orrery-caption-arrival',source,target);
-   this.layer.appendChild(button);
-   this.captions.set(target,{source,button});
+   await this.effects.animateComet({
+    target:this.graphics,node:this.node,fromName:source,toName:target,message,
+    path:(from,to)=>({point:t=>({x:from.x+(to.x-from.x)*t,y:from.y+(to.y-from.y)*t})}),
+    visible:this.visible,reduced:this.reduced,
+    onArrival:()=>{
+     delivered=true;
+     this.ripples.get(target)?.remove();
+     const ring=this.effects.playRipple({
+      target:this.graphics,node:()=>this.node(target),scale:()=>this.network.params.NSIZE/11,
+      visible:this.visible,reduced:this.reduced,
+      onEnd:()=>{
+       if(this.ripples.get(target)===ring)this.ripples.delete(target);
+      },
+     });
+     this.ripples.set(target,ring);
+     this.arrivals.show(target,message.subject,count);
+    },
+   });
+   if(!delivered&&this.reduced()&&current())this.arrivals.show(target,message.subject,count);
+  }finally{
+   this.inFlight.delete(controller);
+   this.drain();
   }
-  this.arrivals.show(target,message.subject,count);
  }
- place(button,point){
-  const {vx,vy,k}=this.network.view;
-  const x=(point.x-vx)*k,y=(point.y-vy)*k;
-  button.hidden=x<0||x>this.layer.clientWidth||y<0||y>this.layer.clientHeight;
-  button.style.left=x+'px';button.style.top=y+'px';
- }
- placeCaption(name,button){
+ paintCaption(name,arrival){
   const node=this.network.elements.node.get(name)?.grp;
-  const transform=node?.getScreenCTM();
-  if(!transform){button.hidden=true;return;}
-  const {left,top,width,height}=this.layer.getBoundingClientRect();
-  const x=transform.e-left,y=transform.f-top;
-  button.hidden=x<0||x>width||y<0||y>height;
-  node.classList.toggle('has-mail-arrival',!button.hidden);
-  if(button.hidden)return;
-  const offset=39*transform.d;
-  const margin=button.offsetWidth/2+4;
-  button.style.left=Math.max(margin,Math.min(width-margin,x))+'px';
-  button.style.top=(y+offset+22>height?Math.max(22,y-offset):y+offset)+'px';
+  let caption=this.captions.get(name);
+  if(!arrival){
+   node?.classList.remove('has-mail-arrival');
+   caption?.shape.remove();
+   this.captions.delete(name);
+   return;
+  }
+  if(!caption){
+   const shape=document.createElementNS(SVG,'foreignObject');
+   shape.setAttribute('width',200);shape.setAttribute('height',20);
+   shape.setAttribute('x',-100);
+   const label=document.createElement('div');label.className='mail-arrival orrery-caption-arrival';
+   shape.appendChild(label);this.graphics.appendChild(shape);
+   caption={shape,label};this.captions.set(name,caption);
+  }
+  this.effects.paintCaption(caption.label,arrival);
+  this.placeCaption(name,caption.shape);
+ }
+ placeCaption(name,shape){
+  const node=this.node(name);
+  if(!node){shape.setAttribute('visibility','hidden');return;}
+  const zoom=this.network.view.k;
+  const offset=39*this.network.params.NSIZE/13*zoom;
+  shape.removeAttribute('visibility');
+  shape.setAttribute('y',offset-10);
+  shape.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/zoom})`);
+  this.network.elements.node.get(name)?.grp.classList.add('has-mail-arrival');
  }
  placeCaptions(){
-  for(const [name,{button}] of this.captions)this.placeCaption(name,button);
+  for(const [name,{shape}] of this.captions)this.placeCaption(name,shape);
  }
  clear(){
+  this.queue.length=0;
   for(const controller of this.inFlight)controller.abort();
   this.inFlight.clear();this.arrivals?.clear();this.ripples.clear();
-  this.graphics.replaceChildren();this.layer.replaceChildren();
+  this.graphics.replaceChildren();
  }
  pause(){this.clear();this.deliveries.reset();}
 }

@@ -90,7 +90,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"api":60}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"api":61}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -1033,7 +1033,7 @@ API30ではmetadataに不透明な`scope`と`next_cursor`を追加します。`G
 
 `GET /view/message?window=<period>&event=<key>` は、認証後の1件タップに対応する件名と本文を返します。relayの発行済metadataと、現在project・to/cc宛先・期間・eventを照合します。新しいloopback限定`/api/mobile-message`は同queryに`mode=content|revision|subject`を受け、改訂確認でもcanonical照合を先に行います。512文字のsubject、64KiB UTF-8のbodyと切詰めflag、opaque fingerprint/revisionを内部で使い、スマホへはevent/subject/body/切詰めflagだけを返します。revisionは公開する範囲の文字列と元byte長に対するdigestで、切詰め範囲外の同じ長さの変更を識別する保証はありません。本文はliteral textのみ。read/ACK・添付・返信・操作はありません。no-store、本文のログ/永続保存なし。close/別tap/期間/画面/背景/pagehideでDOMとrequestを消し、世代番号で遅延応答を捨てます。
 
-API 60 から、グラフの新着表示は同じ経路に `mode=subject` を指定します。所有者認証と発行済み配信の照合を通った件名（最大160文字）と重要度だけを読み取り、返します。スナップショットと Mail 一覧は配信メタデータを返します。
+API 61 から、グラフの新着表示は同じ経路に `mode=subject` を指定します。所有者認証と発行済み配信の照合を通った件名（最大160文字）と重要度だけを読み取り、返します。スナップショットと Mail 一覧は配信メタデータを返します。
 
 metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cache batchは`/api/mobile-cache-page?cursor=<token>`（初回cursorなし）です。後者は外部relayのroute mapには存在しません。認証済みsnapshot取得後にだけ単一workerを開始し、最大32通ずつ、実JSON応答4MiB未満、120秒のsweep予算、25ms yield、完了後60秒以上の再試行間隔で読みます。最大63非空page・2000 distinct message・32MiBのJSON論理byte量に制限し、全24hの収録が終わらない場合はpartial/unavailableです。JSON escapeで大きくなるbatchは縮小します。`mail_cache`には進捗status/messages/logical_bytes/上限/reasonだけを返し、cache辞書や本文は含めません。
 

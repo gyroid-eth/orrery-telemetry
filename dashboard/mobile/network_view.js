@@ -2,6 +2,9 @@
 (function(){
 'use strict';
 const core=window.OrreryNetworkCore;
+const compare=(a,b)=>a<b?-1:a>b?1:0;
+const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
+ JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
 class NetworkView{
  constructor(onSelect,onMailPair,onOpen){
   this.svg=document.getElementById('gsvg');this.net=document.getElementById('net');
@@ -29,19 +32,29 @@ class NetworkView{
   if(!this.agents.some(a=>a.name===this.selected)){
    this.selected=this.agents.find(a=>a.running)?.name||this.agents[0]?.name||'';this.userView=false;
   }
-  const names=this.agents.map(a=>a.name);
-  const searchKey=JSON.stringify(this.agents.map(a=>[a.name,a.role]));
+  const roster=[...this.agents].sort((a,b)=>compare(a.name,b.name));
+  const searchKey=JSON.stringify(roster.map(a=>[a.name,a.role]));
   if(searchKey!==this.searchKey){this.searchKey=searchKey;this.search();}
-  const key=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',
-   snapshot.agents.map(a=>[a.name,a.role,a.provider,a.model,a.locality,a.running,a.retired,a.state,a.act_state,typeof a.ctx_used==='number'?Math.round(a.ctx_used):null]),
-   snapshot.graph.edges.map(e=>[e.source,e.target,e.kind,e.count]),snapshot.graph.spawn]);
-  if(key!==this.renderKey){
-   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',names,
-    snapshot.graph.edges.map(e=>[e.source,e.target,e.kind,e.count]),snapshot.graph.spawn]);
-   this.renderKey=key;
-   if(layoutKey!==this.layoutKey){this.layoutKey=layoutKey;this.rebuild();}
-   else this.refreshMetadata();
+  // Upstream sorts Mail edges by count. Use a stable topology order so even
+  // a change that moves a row to the top can keep the existing SVG elements.
+  const mail=snapshot.graph.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
+  this.mail=mail.map(([,edge])=>edge);
+  const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
+   mail.map(([key])=>key),snapshot.graph.spawn]);
+  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.role,a.provider,a.model,a.locality,a.running,a.retired,a.state,a.act_state,
+   typeof a.ctx_used==='number'?Math.round(a.ctx_used):null]));
+  const countKey=JSON.stringify(this.mail.map(edge=>edge.count));
+  if(layoutKey!==this.layoutKey){
+   this.layoutKey=layoutKey;this.rebuild();
+  }else{
+   if(renderKey!==this.renderKey)this.refreshMetadata();
+   if(countKey!==this.countKey){
+    const edges=this.visibleMail();
+    core.paintMailCounts(this.elements,this.edges,edges,this.params.LWMUL);
+    this.edges=edges;
+   }
   }
+  this.renderKey=renderKey;this.countKey=countKey;
   this.comets.update(snapshot);
   this.selection();
   const mailStatus=this.snapshot.sources.mail.status;
@@ -51,6 +64,7 @@ class NetworkView{
   const prefix=mailStatus==='unavailable'?'Mail unavailable · ':!rosterFresh||mailStatus==='stale'?'Last known · ':'';
   document.getElementById('netinfo').textContent=!rosterObserved?'Agent roster unavailable':prefix+this.map.size+' / '+this.agents.length+' agents · '+this.edges.length+' Mail links'+(this.snapshot.timeline.edges_truncated?' · truncated':'');
  }
+ visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}
  metadata(a){
   return {provider:a.provider,model:a.model,locality:a.locality,running:a.running===true,retired:a.retired,
    state:a.state,present:a.state!=='gone'&&a.state!=='unknown',actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||''};
@@ -66,16 +80,27 @@ class NetworkView{
    const focused=entry.grp===document.activeElement;
    entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
   }
-  if(restack){
-   const running=[],attention=[];
-   for(const[name,g]of this.map){
-    const state=g.retired?'retired':(g.state||(g.running?'run':g.present?'finished':'gone'));
-    if(state==='run'){running.push(this.elements.node.get(name).grp);if(g.actState==='ask'||g.actState==='question')attention.push(this.elements.node.get(name).grp);}
-   }
-   running.forEach(node=>this.svg.append(node));attention.forEach(node=>this.svg.append(node));
-  }
+  if(restack)this.stackNodes();
   core.paint(this.map,this.elements,this.params.NSIZE);
   if(this.highlighted)this.highlightLinks(this.highlighted);
+  this.comets.raise();
+  this.comets.placeCaptions();
+ }
+ focusOverview(){return this.mode==='focus'&&this.view.k<.75;}
+ stackNodes(){
+  const ordinary=[],running=[],attention=[],named=[];
+  const focus=document.activeElement;
+  for(const [name,g] of this.map){
+   const {grp}=this.elements.node.get(name);
+   if(this.focusOverview()&&(name===this.selected||name===this.highlighted)){
+    named.push(grp);
+   }else if(!g.retired&&(g.state==='run'||(!g.state&&g.running))){
+    (g.actState==='ask'||g.actState==='question'?attention:running).push(grp);
+   }else ordinary.push(grp);
+  }
+  const anchor=this.comets.graphics.parentNode===this.svg?this.comets.graphics:null;
+  for(const group of [...ordinary,...running,...attention,...named])this.svg.insertBefore(group,anchor);
+  if(this.svg.contains(focus)&&document.activeElement!==focus)focus.focus({preventScroll:true});
  }
  rebuild(){
   if(!this.snapshot)return;
@@ -102,7 +127,7 @@ class NetworkView{
     ...this.metadata(a),deg:0});
   });
   if(this.dragged&&!this.map.has(this.dragged))this.releaseNode();
-  this.edges=this.snapshot.graph.edges.filter(e=>keep.has(e.source)&&keep.has(e.target));
+  this.edges=this.visibleMail();
   this.spawn=this.snapshot.graph.spawn.filter(e=>keep.has(e.source)&&keep.has(e.target));
   for(const e of this.edges){this.map.get(e.source).deg++;this.map.get(e.target).deg++;}
   this.net.classList.toggle('all-scope',this.mode==='all');this.net.classList.toggle('dense',this.map.size>300);
@@ -138,9 +163,9 @@ class NetworkView{
   });
   core.paint(this.map,this.elements,this.params.NSIZE);
   if(this.highlighted)this.highlightLinks(this.highlighted);
+  else if(this.focusOverview())this.stackNodes();
   this.comets.raise();
   this.comets.placeCaptions();
-  this.comets.raise();
  }
  highlightLinks(name){
   this.highlighted=this.map.has(name)?name:'';
@@ -151,9 +176,13 @@ class NetworkView{
    ln.classList.toggle('hl',connected);
    if(connected)adjacent.add(s===selected?t:s);
   }
-  for(const [node,{grp}] of this.elements.node)grp.classList.toggle('hl',adjacent.has(node));
+  for(const [node,{grp}] of this.elements.node){
+   grp.classList.toggle('hl',adjacent.has(node));
+   grp.classList.toggle('focused-peer',node===selected);
+  }
   for(const {tx,s,t} of this.elements.badge)tx.classList.toggle('hl',Boolean(selected&&(s===selected||t===selected)));
   this.net.classList.toggle('focus',Boolean(selected));
+  if(this.focusOverview())this.stackNodes();
  }
  releaseNode(){
   const grabbed=this.map.get(this.dragged);if(grabbed){grabbed.fixed=false;this.hot=Math.max(this.hot,40);}
@@ -182,9 +211,13 @@ class NetworkView{
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
   this.svg.setAttribute('viewBox',`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`);
+  this.net.style.setProperty('--graph-scale',v.k);
   this.comets.placeCaptions();
   document.getElementById('zoom-label').textContent=Math.round(v.k*100)+'%';
-  this.net.classList.toggle('overview',v.k<.75);
+  const overview=v.k<.75;
+  const crossed=this.net.classList.contains('overview')!==overview;
+  this.net.classList.toggle('overview',overview);
+  if(crossed&&this.mode==='focus')this.stackNodes();
  }
  zoom(factor){
   const d=this.dimensions(),v=this.view,cx=v.vx+d.w/v.k/2,cy=v.vy+d.h/v.k/2;
@@ -288,12 +321,11 @@ class NetworkView{
    points.clear();pan=pinch=null;
    this.releaseNode();highlight('');
   };
-  this.net.addEventListener('pointerdown',e=>{
-   const mail=e.target.closest('.mail-comets button');
-   if(e.button!==0||(!mail&&!this.svg.contains(e.target)))return;
+  this.svg.addEventListener('pointerdown',e=>{
+   if(e.button!==0)return;
    const target=e.target.closest('.node'),node=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
-   if(mail||(this.mode==='focus'&&node&&node!==this.selected))e.preventDefault();
+   if(this.mode==='focus'&&node&&node!==this.selected)e.preventDefault();
    points.set(e.pointerId,{x:e.clientX,y:e.clientY});this.svg.setPointerCapture(e.pointerId);
    if(points.size===2){
     const g=geometry(),r=this.svg.getBoundingClientRect();
@@ -302,7 +334,7 @@ class NetworkView{
    }
    if(points.size!==1)return;
    const hit=e.target.closest('.edge-hit'),grabbed=node&&!this.pickNode?this.map.get(node):null;
-   pan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node,mail,camera:this.userView,
+   pan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node,camera:this.userView,
     grab:grabbed?{x:grabbed.x,y:grabbed.y}:null,edge:hit?.dataset.kind==='comm'?[hit.dataset.s,hit.dataset.t]:null,moved:false};
    if(grabbed)this.userView=true;
    highlight(node||'');
@@ -346,8 +378,7 @@ class NetworkView{
     document.elementFromPoint(e.clientX,e.clientY)?.closest('#gsvg .node')?.dataset.name:'';
    highlight(hovered||'');
    if(old.moved||e.type!=='pointerup')return;
-   if(old.mail?.isConnected)old.mail.click();
-   else if(old.node)this.activateNode(old.node);
+   if(old.node)this.activateNode(old.node);
    else if(old.edge)this.onMailPair?.(...old.edge);
   };
   for(const type of ['pointerup','pointercancel','lostpointercapture'])this.svg.addEventListener(type,end);

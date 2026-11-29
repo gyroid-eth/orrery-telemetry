@@ -52,6 +52,30 @@ function createDefs(gsvg){
   d.appendChild(cp);
   gsvg.appendChild(d);
 }
+const mailPairKey=(source,target)=>source<target?source+'|'+target:target+'|'+source;
+function mailTotals(edges){
+  const totals=new Map();
+  for(const {source,target,count} of edges){
+    const key=mailPairKey(source,target);
+    totals.set(key,(totals.get(key)||0)+(count||0));
+  }
+  return totals;
+}
+function mailStroke(count,multiplier){
+  return (multiplier*Math.max(1,Math.min(6,1+Math.log2((count||1)+1)))).toFixed(2);
+}
+function paintMailCounts(elements,previous,edges,multiplier){
+  edges.forEach(({count},index)=>{
+    if(count!==previous[index].count){
+      elements.edge[index].ln.setAttribute('stroke-width',mailStroke(count,multiplier));
+    }
+  });
+  const totals=mailTotals(edges);
+  for(const {tx,s,t} of elements.badge){
+    const count=String(totals.get(mailPairKey(s,t))||0);
+    if(tx.textContent!==count)tx.textContent=count;
+  }
+}
 function buildElements(gsvg,gmap,gedges,gspawn,options){
   const LWMUL=options.widthMultiplier;
   [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node')].forEach(n=>n.remove());
@@ -59,12 +83,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   // kind 別 (to/cc/bcc) かつ方向別 (A→B / B→A) に分かれて来る gedges を
   // pair 単位 (向き非依存) で合計し、各 pair に 1 個だけバッジを出す。
   // /api/edge-messages も双方向集計なので、これで drawer の count と一致する。
-  const pairKey=(s,t)=>s<t?s+'|'+t:t+'|'+s;
-  const pairTotal=new Map();
-  for(const e of gedges){
-    const k=pairKey(e.source,e.target);
-    pairTotal.set(k,(pairTotal.get(k)||0)+(e.count||0));
-  }
+  const pairTotal=mailTotals(gedges);
   const mk=(e,cls,mid)=>{
     // hit-line: 透明・太め・先に append（z-order で可視 line の下に置く）
     const hit=svgEl('line',{class:'edge-hit'});
@@ -75,10 +94,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
     const attrs={class:cls};
     if(mid)attrs['marker-end']=`url(#${mid})`;   // 通信のみ矢印
     const ln=svgEl('line',attrs);
-    if(cls==='edge'){
-      const sw=LWMUL*Math.max(1,Math.min(6,1+Math.log2((e.count||1)+1)));
-      ln.setAttribute('stroke-width',sw.toFixed(2));
-    }
+    if(cls==='edge')ln.setAttribute('stroke-width',mailStroke(e.count,LWMUL));
     gsvg.appendChild(ln);
     gEls.edge.push({ln,hit,s:e.source,t:e.target,cls});
   };
@@ -87,7 +103,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   // 通信 edge の中点に件数バッジを 1 pair 1 個だけ出す（向き非依存）
   const badgeSeen=new Set();
   for(const e of gedges){
-    const k=pairKey(e.source,e.target);
+    const k=mailPairKey(e.source,e.target);
     if(badgeSeen.has(k))continue;
     badgeSeen.add(k);
     const total=pairTotal.get(k);
@@ -212,7 +228,7 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64}={}){
   return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,buildElements,step,paint,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,buildElements,paintMailCounts,step,paint,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

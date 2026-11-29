@@ -1,5 +1,7 @@
 """The phone replays new deliveries and presents the cockpit's graph effects."""
 import json
+import os
+import time
 from pathlib import Path
 import subprocess
 
@@ -53,21 +55,15 @@ console.log(JSON.stringify(samples.map(([s,active])=>keys(d.observe(s,active))))
 """) == [[], [], [], [], [], [], [], ['new']]
 
 
-@pytest.mark.parametrize('reduced', [False, True], ids=['effects', 'reduced-motion'])
-def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduced):
-    import os
-    import time
+def prepare_effects(phone, count, reduced=False):
     if not os.environ.get('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT'):
         pytest.skip('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT must point to the cockpit bridge')
     client, js, wait, state = phone
-    graph(js, wait, state, 2)
+    graph(js, wait, state, count)
     client.call('Emulation.setEmulatedMedia', features=[
         {'name': 'prefers-reduced-motion', 'value': 'reduce' if reduced else 'no-preference'},
     ])
-    wait("matchMedia('(prefers-reduced-motion:reduce)').matches===" + json.dumps(reduced))
-    stamp = time.time()
-    event = dict(key='a'*32, source='Agent0', target='Agent1', kind='to',
-                 event_at=int(stamp), count=1)
+    wait("testNetwork.comets.effects&&matchMedia('(prefers-reduced-motion:reduce)').matches===" + json.dumps(reduced))
     state['graph_subject'] = dict(subject='Check <b>literal</b> output', importance='high')
     js("""window.flights=[];window.ripples=[];
       const nextFrame=requestAnimationFrame.bind(window);
@@ -76,23 +72,37 @@ def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduce
         if(callback.name==='animateRipple'){ripples.push(callback);return 0;}
         return nextFrame(callback);
       };
-      window.advance=(queue,stamp)=>queue.splice(0).forEach(callback=>callback(stamp));
-      window.baseline=structuredClone(testNetwork.snapshot);
+      window.advance=(queue,stamp)=>queue.splice(0).forEach(callback=>callback(stamp));""")
+    return client, js, wait, state
+
+
+def deliver(js, *recipients):
+    stamp = time.time()
+    events = [dict(key=f'{i:032x}', source='Agent0', target=recipient, kind='to',
+                   event_at=int(stamp), count=1) for i,recipient in enumerate(recipients,1)]
+    js("""window.baseline=structuredClone(testNetwork.snapshot);
       baseline.sources.mail.observed_at="""+str(stamp)+""";
       testNetwork.update(baseline);
       window.delivery=structuredClone(baseline);
-      delivery.timeline.mail=["""+json.dumps(event)+"""];
+      delivery.timeline.mail="""+json.dumps(events)+""";
       delivery.sources.mail.observed_at+=1;
-      delivery.graph.edges=[{source:'Agent0',target:'Agent1',kind:'to',count:1}];
+      delivery.graph.edges=delivery.timeline.mail.map(({source,target,kind})=>({source,target,kind,count:1}));
       testNetwork.update(delivery);""")
+    return events
+
+
+@pytest.mark.parametrize('reduced', [False, True], ids=['effects', 'reduced-motion'])
+def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduced):
+    client, js, wait, state = prepare_effects(phone, 2, reduced)
+    event, = deliver(js, 'Agent1')
     assert js("innerWidth===390")
     if not reduced:
         wait("flights.length===1&&testNetwork.raf===0")
         assert js("document.querySelector('.orrery-comet-flight.important linearGradient')!==null")
         js("advance(flights,10000);advance(flights,10850)")
         at = js("""(() => {
-          const hit=document.querySelector('.mail-comet').getBoundingClientRect();
-          return {x:hit.x+hit.width/2,y:hit.y+hit.height/2};
+          const flight=document.querySelector('.orrery-comet-flight').getScreenCTM();
+          return {x:flight.e,y:flight.f};
         })()""")
         direction = -1 if at['x']>195 else 1
         second = dict(x=at['x']+direction*55,y=at['y'],id=2)
@@ -104,11 +114,6 @@ def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduce
         assert js('testNetwork.view.k')>initial_zoom
         assert js("!document.querySelector('#pair-sheet').open")
         js("advance(flights,10850)")
-        assert js("""(()=>{
-          const flight=document.querySelector('.orrery-comet-flight').getScreenCTM();
-          const hit=document.querySelector('.mail-comet').getBoundingClientRect();
-          return Math.hypot(flight.e-hit.x-hit.width/2,flight.f-hit.y-hit.height/2)<1;
-        })()""")
         js("advance(flights,11700);advance(ripples,11700)")
         assert js("""(()=>{
           const ring=document.querySelector('.orrery-comet-ripple');
@@ -123,22 +128,44 @@ def test_phone_graph_animates_at_mobile_width_without_loading_body(phone, reduce
         assert js("getComputedStyle(document.querySelector('.orrery-arrival-subject')).animationName") == 'none'
     assert js("""(()=>{
       const label=document.querySelector('.mail-arrival');
-      const box=label.getBoundingClientRect(),graph=document.querySelector('#net').getBoundingClientRect();
-      return box.left>=graph.left&&box.right<=graph.right&&!label.querySelector('b');
+      return label.tagName==='DIV'&&getComputedStyle(label).pointerEvents==='none'&&
+        document.documentElement.scrollWidth<=innerWidth&&!label.querySelector('b');
     })()""")
     assert js("document.querySelector('.mail-arrival').textContent") == state['graph_subject']['subject']
     assert [url for url in state['get_calls'] if url.startswith('/view/message?')] == [
         '/view/message?window=day&event=' + event['key'] + '&mode=subject']
-    state['mail'] = event
-    point = js("""(() => {
-      const box=document.querySelector('.mail-arrival').getBoundingClientRect();
-      return {x:box.x+box.width/2,y:box.y+box.height/2};
-    })()""")
-    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
-    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point,id=1)])
-    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
-    wait("document.querySelector('#pair-sheet').open")
-    assert js("document.querySelector('#pair-title').textContent") == 'Agent0 ↔ Agent1'
+
+
+def test_seventh_pair_in_the_same_poll_starts_after_a_slot_frees(phone):
+    _, js, wait, state = prepare_effects(phone, 8)
+    deliver(js, *(f'Agent{i}' for i in range(7,0,-1)))
+    wait("flights.length===6&&testNetwork.comets.queue.length===1")
+    assert len([url for url in state['get_calls'] if 'mode=subject' in url])==6
+    js("advance(flights,10000);advance(flights,11700)")
+    wait("flights.length===1&&testNetwork.comets.queue.length===0")
+    js("advance(flights,11800);advance(flights,13500)")
+    assert js("testNetwork.comets.captions.has('Agent7')")
+    assert len([url for url in state['get_calls'] if 'mode=subject' in url])==7
+
+
+def test_reader_shell_boots_with_shared_assets_pending_and_then_missing(phone):
+    import threading
+    client, js, wait, state = phone
+    gate=threading.Event()
+    state['graph_asset_gate']=gate
+    state['get_calls'].clear()
+    try:
+        client.call('Page.reload',ignoreCache=True)
+        wait("""document.readyState!=='loading'&&Boolean(window.OrreryMobileTerminal)&&
+          document.querySelectorAll('#gsvg>.node').length===1&&
+          document.querySelector('script[src="/mail_graph_effects.js"]')!==null&&
+          document.querySelector('link[href="/mail_graph_effects.css"]')!==null""")
+        assert not state.get('graph_asset_completed')
+        assert not js("Boolean(window.OrreryMailGraphEffects)")
+    finally:
+        gate.set()
+    wait("document.querySelectorAll('#gsvg>.node').length===1")
+    assert not js("Boolean(document.querySelector('.orrery-comet-flight'))")
 
 
 def test_graph_assets_and_subject_are_served_through_the_existing_owner_gate():
@@ -200,7 +227,8 @@ def test_graph_assets_and_subject_are_served_through_the_existing_owner_gate():
             assert get(path + '?path=other')[0] == 404
         assert get('/mail_comets.js') == (200, (ROOT/'dashboard/mobile/mail_comets.js').read_bytes())
         page = get('/')[1]
-        assert page.index(b'/mail_graph_effects.js') < page.index(b'/mail_comets.js')
+        assert b'/mail_comets.js' in page
+        assert b'/mail_graph_effects.js' not in page and b'/mail_graph_effects.css' not in page
         query = '/view/message?window=day&mode=subject&event='
         assert get(query+upstream.event['key'], False)[0] == 403
         assert get(query+'f'*32)[0] == 410
