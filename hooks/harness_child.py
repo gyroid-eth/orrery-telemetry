@@ -18,7 +18,7 @@ import types
 import uuid
 
 if __package__:
-    from . import child_resume, child_tools, llm_secret_reader, native_connections, native_server_models
+    from . import child_resume, child_tools, llm_secret_reader, native_connections, native_server_models, opencode_go_models
 else:
     # Isolated Python excludes the script directory from sys.path. Load only
     # product siblings through a private package, independent of cwd/PYTHONPATH.
@@ -30,6 +30,7 @@ else:
     llm_secret_reader = importlib.import_module(package.__name__ + '.llm_secret_reader')
     native_connections = importlib.import_module(package.__name__ + '.native_connections')
     native_server_models = importlib.import_module(package.__name__ + '.native_server_models')
+    opencode_go_models = importlib.import_module(package.__name__ + '.opencode_go_models')
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESSES = {'dsh', 'hermes'}
@@ -132,11 +133,16 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
     else:
         if url_index is not None or server_url is not None or url_key is not None:
             raise ValueError('unexpected_url_selection')
-        models = backend_spec.get('models', [backend_spec.get('model')])
-        if not isinstance(models,list) or not models or not all(isinstance(v,str) and v for v in models):
-            raise ValueError('invalid_model_catalog')
-        if model not in models:
-            raise ValueError('model_mismatch')
+        if backend_spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
+            native_server_models.model_id(model)
+            if effort is not None:
+                raise ValueError('invalid_effort')
+        else:
+            models = backend_spec.get('models', [backend_spec.get('model')])
+            if not isinstance(models,list) or not models or not all(isinstance(v,str) and v for v in models):
+                raise ValueError('invalid_model_catalog')
+            if model not in models:
+                raise ValueError('model_mismatch')
     runner = data['harnesses'][harness]
     if not Path(runner['python']).is_absolute() or not Path(runner['config_file']).is_absolute():
         raise ValueError('runtime_not_prepared')
@@ -187,6 +193,7 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
     if reason:
         raise ValueError(reason)
     return {**runner, 'connection_kind': kind, **route,
+            'workspace_restricted': 'allowed_workspaces' in backend_spec,
             'credential_ref': backend_spec.get('credential_ref')}
 
 
@@ -271,6 +278,10 @@ def personal_skill_home(program):
 
 def generate_plan(document, runner, *, tools=None):
     """One generator path for initial launch and exact-ID resume."""
+    if runner.get('workspace_restricted'):
+        native_connections.require_workspace(native_connections.read_manifest(document['manifest_file']),
+                                             document['backend_id'], document['cwd'])
+        document['workspace_restricted'] = True
     state_dir = Path(document['state_dir'])
     tools = document['tools'] if tools is None else tools
     # Re-evaluate against authenticated Mail, never the previous merged output.
@@ -421,6 +432,8 @@ def prepare(args):
             raise ValueError('url_selection_required')
         selection_args += (args.url_index, None, args.url_key)
     runner = selection(*selection_args)
+    if runner.get('workspace_restricted'):
+        native_connections.require_workspace(native_connections.read_manifest(args.manifest), args.backend, args.cwd)
     if sys.platform == 'linux':
         ref = runner.get('credential_ref')
         if ref is not None and llm_secret_reader.ref_is_locked(ref):
@@ -472,7 +485,18 @@ def validate_plan(plan, cwd):
 
 
 def dynamic_prelaunch(source):
-    """One selected-URL lookup, shared by legacy and protected fresh launch."""
+    """Verify a discovered model and record its runtime metadata before launching."""
+    if source.get('backend_id') == native_connections.GO_MODEL_SOURCE:
+        data = native_connections.read_manifest(source['manifest_file'])
+        _, spec = native_connections.resolve_connection(data, source['backend_id'])
+        if spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
+            native_connections.require_workspace(data, source['backend_id'], source['cwd'])
+            runner = selection(source['manifest_file'], source['program'], source['backend_id'],
+                               source['model'], source.get('effort'))
+            model = opencode_go_models.require_model(spec, source['model'], source['program'])
+            source['server_context'] = {'n_ctx': model['context']}
+            source['server_input_modalities'] = ['text', 'image'] if model['vision'] else ['text']
+            return runner
     if 'url_index' in source:
         manifest = native_connections.read_manifest(source['manifest_file'])
         _, spec = native_connections.resolve_connection(manifest, source['backend_id'])
@@ -496,6 +520,15 @@ def command(state_dir, name, *, tools=None):
     source = read(Path(state_dir) / 'input.json')
     if source['agent_name'] != name:
         raise ValueError('native_identity_mismatch')
+    manifest_file = source.get('manifest_file')
+    if source.get('workspace_restricted') or (manifest_file and Path(manifest_file).is_file()):
+        manifest = native_connections.read_manifest(manifest_file)
+        entries = manifest.get('backends') if isinstance(manifest, dict) else None
+        # A legacy launch may carry an empty manifest. Enforce the recorded
+        # restriction, or a connection the manifest declares.
+        if source.get('workspace_restricted') or (
+                isinstance(entries, dict) and source['backend_id'] in entries):
+            native_connections.require_workspace(manifest, source['backend_id'], source['cwd'])
     runner = dynamic_prelaunch(source)
     if runner is not None:
         generate_plan(source, runner, tools=tools)

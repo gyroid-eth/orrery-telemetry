@@ -102,17 +102,23 @@ def validate_input(document):
         manifest = CONNECTIONS['read_manifest'](absolute(document['manifest_file']))
         backend_id = document['backend_id']
         kind, metadata = CONNECTIONS['resolve_connection'](manifest, backend_id)
+        if 'cwd' in document:
+            CONNECTIONS['require_workspace'](manifest, backend_id, document['cwd'])
         if 'backend_kind' in document and document['backend_kind'] != kind:
             raise ValueError('connection_kind_changed')
         dynamic = SERVER_MODELS['dynamic'](metadata)
-        if dynamic:
+        go = metadata.get('model_source') == CONNECTIONS['GO_MODEL_SOURCE']
+        if go:
+            SERVER_MODELS['model_id'](document['model'])
+            selected_url = CONNECTIONS['GO_INFERENCE']['dsh']
+        elif dynamic:
             selected_url = SERVER_MODELS['selection'](metadata, document)['server_url']
         elif document['model'] not in model_ids(metadata):
             raise ValueError('model_mismatch')
         helper = document.get('helper_model', 'same')
         if helper is None:
             helper = 'same'
-        if helper != 'same' and (dynamic or helper not in model_ids(metadata)):
+        if helper != 'same' and (dynamic or go or helper not in model_ids(metadata)):
             raise ValueError('invalid_helper_model')
         template = read(absolute(manifest['harnesses']['dsh']['config_file']))
         owner = read(absolute(template['generation_receipt']))
@@ -147,7 +153,7 @@ def validate_input(document):
                 raise ValueError('invalid_runtime')
         backend_file = absolute(template['backend_file'])
         backend = read(backend_file)['backends'][backend_id]
-        if dynamic:
+        if dynamic or go:
             context, _ = SERVER_MODELS['context'](metadata, {'meta': document.get('server_context')})
             base = SERVER_MODELS['api_base'](selected_url)
             if context < 16:
@@ -181,7 +187,7 @@ def validate_input(document):
                 raise ValueError('credential_reader_unavailable')
             reader = runpy.run_path(str(reader_file))
             reader['validate_ref'](credential_ref)
-            reader['validate_environment']()
+            reader['validate_environment'](credential_ref)
             reader_command = reader['command'](root, document['manifest_file'], backend_id, sys.executable)
             credential_context = reader['context']()
         else:
@@ -192,7 +198,7 @@ def validate_input(document):
         return dict(root=root, template=template, backend=backend, backend_file=backend_file,
                     node=node, runtime=runtime, entry=entry, plugin=plugin,
                     credential_plugin=credential_plugin, helper=helper, mcp_rows=rows,
-                    credential_ref=credential_ref, reader_command=reader_command,
+                    credential_ref=credential_ref, reader_command=reader_command, opencode_go=go,
                     credential_context=credential_context)
     except (KeyError, TypeError, OSError, json.JSONDecodeError):
         raise ValueError('invalid_configuration') from None
@@ -335,9 +341,13 @@ def generate(document):
         guard_config['history_binding'] = document['history_binding']
     # In native patches, `name` is a match predicate, not a replacement.
     # Disable the bundled file/env source and insert our credentials service.
+    # Go's translated Messages routes reject DeepSeek-specific telemetry.
+    # Native Messages and thinking blocks still go through the pinned adapter.
     rows = [
         {'id': 'credentials', 'disabled': True},
         {'id': 'working-activity', 'disabled': True},
+        *({'id': plugin, 'config': {'enabled': False}}
+          for plugin in ('session-log-deepseek', 'plugin-package-inventory-deepseek') if facts['opencode_go']),
         {'id': 'llm-deepseek', 'inject': ['llm', 'credentials'], 'config': provider},
         {'id': 'agent-default-model', 'config': route},
         {'id': 'dsh-tui', 'config': tui},

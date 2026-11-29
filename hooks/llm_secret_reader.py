@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 SECRET_TOOL = '/usr/bin/secret-tool'
+SECURITY_TOOL = '/usr/bin/security'
 BUSCTL = '/usr/bin/busctl'
 CONTEXT_KEYS = ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')
 CONNECTIONS = runpy.run_path(str(Path(__file__).with_name('native_connections.py')))
@@ -24,6 +25,12 @@ LOCKED_MESSAGE = (
 
 
 def validate_ref(ref):
+    if isinstance(ref, dict) and ref.get('store') == 'keychain':
+        if (set(ref) != {'store', 'service', 'account'} or not all(
+                isinstance(ref[k], str) and 0 < len(ref[k]) <= 256 and not ref[k].startswith('-')
+                and not any(ord(c) < 32 or ord(c) == 127 for c in ref[k]) for k in ('service', 'account'))):
+            raise ValueError('invalid_credential_ref')
+        return ref
     if (not isinstance(ref, dict) or set(ref) != {'store', 'attributes'}
             or ref.get('store') != 'secret-service'):
         raise ValueError('invalid_credential_ref')
@@ -39,11 +46,13 @@ def validate_ref(ref):
     return ref
 
 
-def validate_environment():
+def validate_environment(ref=None):
     # Admission checks only executable references, never D-Bus or stored keys.
-    if sys.platform != 'linux':
+    keychain = ref is not None and ref['store'] == 'keychain'
+    platform, executable = ('darwin', SECURITY_TOOL) if keychain else ('linux', SECRET_TOOL)
+    if sys.platform != platform:
         raise ValueError('unsupported_credential_store')
-    if not Path(SECRET_TOOL).is_file() or not os.access(SECRET_TOOL, os.X_OK):
+    if not Path(executable).is_file() or not os.access(executable, os.X_OK):
         raise ValueError('credential_reader_unavailable')
 
 
@@ -62,7 +71,7 @@ def context(environ=None):
 
 def ref_is_locked(ref, *, runner=None):
     """Search configured item attributes without reading or unlocking a key."""
-    if sys.platform != 'linux':
+    if sys.platform != 'linux' or validate_ref(ref)['store'] != 'secret-service':
         return False
     attributes = validate_ref(ref)['attributes']
     env = {'PATH': '/usr/bin:/bin', 'HOME': os.path.expanduser('~'),
@@ -88,10 +97,14 @@ def ref_is_locked(ref, *, runner=None):
 
 def read_ref(ref, *, runner=None):
     validate_ref(ref)
-    validate_environment()
-    argv = [SECRET_TOOL, 'lookup']
-    for key, value in sorted(ref['attributes'].items()):
-        argv.extend([key, value])
+    if ref['store'] == 'keychain':
+        validate_environment(ref)
+        argv = [SECURITY_TOOL, 'find-generic-password', '-s', ref['service'], '-a', ref['account'], '-w']
+    else:
+        validate_environment()
+        argv = [SECRET_TOOL, 'lookup']
+        for key, value in sorted(ref['attributes'].items()):
+            argv.extend([key, value])
     env = {'PATH': '/usr/bin:/bin', 'HOME': os.path.expanduser('~'),
            'LANG': 'C.UTF-8', **context()}
     try:

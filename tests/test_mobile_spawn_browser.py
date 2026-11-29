@@ -23,6 +23,29 @@ def open_local_editor(phone, source=local_catalog):
 NO_CAUSE = 'No cause was recorded. See dashboard/logs/spawn.log on the computer.\n'
 
 
+def test_open_code_go_icon_and_provider_order(phone):
+    _, js, wait, state = phone
+    models = [
+        ('deepseek', 'DeepSeek', 'dsh'), ('opencode-go', 'OpenCode Go', 'hermes'),
+        ('gemini', 'Gemini', 'antigravity'), ('codex', 'Codex', 'codex-cli'),
+        ('claude', 'Claude', 'claude-code'),
+    ]
+    source = local_catalog()
+    source['providers'].extend([
+        {'id': provider, 'label': label, 'models': [{'id': provider+'-fixture'}],
+         'harnesses': [{'id': harness, 'available': True}]}
+        for provider, label, harness in models
+    ])
+    state['spawn_catalog'] = MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True)
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("document.querySelector('#spawn-model-chip').click()")
+    wait("document.querySelector('#spawn-provider-tabs [aria-label=\"OpenCode Go\"] img')?.naturalWidth>0")
+    assert js("[...document.querySelectorAll('#spawn-provider-tabs button')].map(tab=>tab.getAttribute('aria-label'))") == [
+        'Claude','Codex','Gemini','OpenCode Go','DeepSeek','Local',
+    ]
+
+
 @pytest.mark.parametrize('reason, message', [
     ('unsupported_tools', NO_CAUSE + 'Turn off optional tools or choose another harness.'),
     ('model_unavailable', NO_CAUSE + 'Choose another model or harness.'),

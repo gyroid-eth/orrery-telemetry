@@ -139,12 +139,16 @@ class _NoRedirect(HTTPRedirectHandler):
         raise ValueError('model_discovery_failed')
 
 
-def fetch_models(base, key):
-    """One bounded GET to a configured authority; no redirect or env proxy."""
-    if not isinstance(key, str) or not key or any(ord(c) < 32 or ord(c) == 127 for c in key):
+def model_payload(endpoint, key=None, *, user_agent=None):
+    """Read a bounded model inventory without redirects or environment proxies."""
+    if key is not None and (not isinstance(key, str) or not key or any(ord(c) < 32 or ord(c) == 127 for c in key)):
         raise ValueError('credential_unavailable')
-    request = Request(api_base(base) + '/models', headers={
-        'Authorization': 'Bearer ' + key, 'Accept': 'application/json'})
+    headers = {'Accept': 'application/json'}
+    if user_agent:
+        headers['User-Agent'] = user_agent
+    if key is not None:
+        headers['Authorization'] = 'Bearer ' + key
+    request = Request(endpoint, headers=headers)
     started = time.monotonic()
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=HTTP_TIMEOUT) as response:
@@ -158,11 +162,16 @@ def fetch_models(base, key):
                     break
                 chunks.append(chunk)
             raw = b''.join(chunks)
-        payload = json.loads(raw)
+            return json.loads(raw)
     except Exception:
         # Never publish response bodies, URL errors, auth output or a key.
         raise ValueError('model_discovery_failed') from None
-    return parse_models(payload)
+
+
+def fetch_models(base, key):
+    if key is None:
+        raise ValueError('credential_unavailable')
+    return parse_models(model_payload(api_base(base) + '/models', key))
 
 
 def require_model(base, identity, key):

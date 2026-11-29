@@ -1,6 +1,13 @@
 import copy
 import pytest
-from dashboard.mobile_projection import SnapshotStore, project_agents, project_mail
+from dashboard.mobile_projection import SnapshotStore, project_agents, project_graph, project_mail
+
+
+def test_phone_projects_open_code_go_provider_for_graph_and_list():
+    agents = [dict(name='ProbeCurie', provider='opencode-go', program='dsh', model='deepseek-v4.1-flash'),
+              dict(name='ProbeNewton', provider='opencode-go', program='hermes', model='gpt-6-luna')]
+    for rows in (project_agents({'agents': agents}), project_graph({'nodes': agents, 'spawn': []})['nodes']):
+        assert [row['provider'] for row in rows] == ['opencode-go', 'opencode-go']
 
 
 @pytest.mark.parametrize('role', [None, 42, {}, '', '  ', 'Review\nprivate', 'Review\x00private'])

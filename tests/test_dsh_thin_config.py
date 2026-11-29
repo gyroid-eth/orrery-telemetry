@@ -78,6 +78,35 @@ class ThinTests(unittest.TestCase):
     def rows(self, plan):
         return thin.read(Path(plan['config_dir']) / 'native.patch.json')
 
+    def test_go_profile_disables_the_deepseek_telemetry_extensions(self):
+        from hooks.native_connections import git_workspace_pin
+
+        self.assertNotIn('session-log-deepseek', [row.get('id') for row in self.rows(thin.generate(self.doc))])
+        workspace = (self.root / 'public').resolve()
+        workspace.mkdir()
+        subprocess.run(['git', 'init', '-q', str(workspace)], check=True)
+        manifest = thin.read(self.manifest)
+        manifest['backends']['opencode-go'] = {
+            'kind': 'deepseek', 'model_source': 'opencode-go',
+            'allowed_workspaces': [str(workspace)],
+            'workspace_git_pins': {str(workspace): git_workspace_pin(workspace)},
+            'credential_ref': {'store': 'keychain', 'service': 'fixture-go', 'account': 'fixture'},
+        }
+        thin.save(self.manifest, manifest)
+        backends = Path(thin.read(self.template)['backend_file'])
+        thin.save(backends, {'backends': {'opencode-go': {}}})
+        hooks = self.product / 'hooks'
+        hooks.mkdir()
+        (hooks / 'llm_secret_reader.py').write_text(
+            'def validate_ref(ref): pass\ndef validate_environment(ref): pass\n'
+            'def command(*args): return ["/fixture/reader"]\ndef context(): return {}\n')
+        plan = thin.generate({**self.doc, 'backend_id': 'opencode-go', 'cwd': str(workspace),
+                              'model': 'deepseek-v4.1-flash'})
+        rows = {row['id']: row for row in self.rows(plan) if 'id' in row}
+        self.assertIs(rows['session-log-deepseek']['config']['enabled'], False)
+        self.assertIs(rows['plugin-package-inventory-deepseek']['config']['enabled'], False)
+        self.assertEqual(rows['llm-deepseek']['config']['baseURL'], 'https://opencode.ai/inference/go/anthropic')
+
     def test_product_delegate_is_linked_into_native_skills(self):
         source = self.product / 'skills/delegate'
         source.mkdir(parents=True)

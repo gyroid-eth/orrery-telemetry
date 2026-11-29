@@ -135,6 +135,28 @@ def test_read_only_relay_denies_spawn_before_upstream():
         assert request(port,'POST','/view/spawn',{})[0] == 405
 
 
+def test_mobile_preserves_workspace_restriction_and_uses_fixed_rejection_reason():
+    provider = {'id':'opencode-go', 'label':'OpenCode Go', 'workspace_restricted':True, 'relayed':True,
+                'allowed_workspaces':['/fixture/private-allowlist'],
+                'models':[{'id':'fixture-model'}], 'harnesses':[{'id':'hermes','available':True}]}
+    launches = []
+    def launch(body):
+        launches.append(body)
+        return {'ok':False, 'error_code':'connection_workspace_not_allowed',
+                'error':'/fixture/private-upstream-detail'}
+    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]}, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=True)
+    assert catalog['models'][0]['workspace_restricted'] is True
+    assert catalog['models'][0]['relayed'] is True
+    assert 'private-allowlist' not in json.dumps(catalog)
+    value = dict(payload(catalog), harness='hermes', effort=None, computer=False, browser=False)
+    assert store.launch('a'*32, value) == {
+        'state':'failed', 'failure_reason':'workspace_not_allowed',
+        'failure_stage':'launcher',
+        'failure_text':'The launcher stopped. Details are in dashboard/logs/spawn.log on the computer.'}
+    assert launches[0]['tools'] == {'screen_off':True, 'browser_off':True}
+
+
 def test_standalone_antigravity_lists_and_launches_fixed_effort_models():
     model = 'gemini-pro-orchestrator-argon'
     provider = {'id':'gemini','efforts':['low','high'],'model_efforts':{model:[]},

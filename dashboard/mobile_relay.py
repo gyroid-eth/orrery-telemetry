@@ -293,7 +293,8 @@ def static_assets(root=HERE):
     for font in ('fraunces-normal','fraunces-italic','ibm-plex-mono-400','ibm-plex-mono-500','ibm-plex-mono-600',
                  'ibm-plex-sans','ibm-plex-sans-jp-400'):
         fixed['/fonts/'+font+'.woff2']=(root/'mobile/fonts'/(font+'.woff2'),'font/woff2')
-    for logo in ('orbit.svg','orbit-light.svg','anthropic.svg','openai.svg','google.svg',*LOCAL_MAKER_ASSETS):
+    for logo in ('orbit.svg','orbit-light.svg','anthropic.svg','openai.svg','google.svg',
+                 'opencode-go-dark.svg','opencode-go-light.svg',*LOCAL_MAKER_ASSETS):
         fixed['/assets/'+logo]=(root/'assets'/logo,'image/svg+xml')
     # Byte-identical canonical icon, bundled for the manual mobile reader even
     # when ordinary dashboard DeepSeek presentation is not opted in.

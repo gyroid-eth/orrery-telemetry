@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":64}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":65}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -101,7 +101,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–64, and fresh generations 34–50, 52, 53 and 55–64. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–65, and fresh generations 34–50, 52, 53 and 55–65. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -225,6 +225,10 @@ dsh opt-inが有効な時だけ `providers` に `provider: "dsh"` を加える�
 [取得・実確認の手順](dsh-stage-a.md)も参照。
 
 ## GET `/api/spawn-names`
+
+API 65 reports `workspace_restricted: true` for connections with working-directory restrictions. `POST /api/spawn` returns `connection_workspace_not_allowed` outside the permitted folders. When OpenCode Go is configured, `GET /api/quotas` reports its `rolling`, `weekly`, and `monthly` buckets under `opencode-go`.
+
+Same-origin `GET /api/spawn-workspace?provider=…&dir=…` returns only `{"allowed":true}` or `{"allowed":false}` for the selected folder. Connections marked `relayed: true` default Computer use and Browser to Off.
 
 API 49 adds per-harness `browser_modes` to `GET /api/spawn-names`. Set `tools.browser_mode` to `off`, `temporary`, or `personal` when launching. This selection is exclusive with legacy browser options.
 

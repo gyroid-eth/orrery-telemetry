@@ -200,12 +200,13 @@ def test_adapter_cache_unknown_after_failure_and_disabled_no_process(monkeypatch
 def test_same_http_usage_consumer_off_matches_master_then_on(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'HERE', str(tmp_path))
     monkeypatch.setattr(server, 'GLOBAL_MODE', False)
+    monkeypatch.delenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', raising=False)
     service = build_default_service(dsh_enabled=server._dsh_enabled)
     service._clock = lambda: 1000
     for provider in service.providers[:3]:
         snap = QuotaSnapshot(provider.provider_name, provider.source_name, 1000, 'unavailable', reason='fixture')
         monkeypatch.setattr(provider, 'read', lambda snap=snap: snap)
-    dsh = service.providers[-1]
+    dsh = next(provider for provider in service.providers if provider.provider_name == 'dsh')
     calls = []
     def read(args, **kwargs):
         calls.append(args)

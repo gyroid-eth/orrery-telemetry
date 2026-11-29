@@ -12,12 +12,12 @@ import {once} from 'node:events';
 import {providerClass, secretServiceLookup} from '../integrations/dsh/keychain_credentials.mjs';
 
 // Exercise the production function verbatim on any CI host, without a store.
-function linuxReaderProbe(execFile) {
+function linuxReaderProbe(execFile, platform = 'linux') {
   const raw = fs.readFileSync(new URL('../integrations/dsh/keychain_credentials.mjs', import.meta.url), 'utf8');
   const start = raw.indexOf('export function secretServiceLookup(');
   const end = raw.indexOf('export function keychainLookup(', start);
   assert.ok(start >= 0 && end > start);
-  const sandbox = {path, execFile, process: {platform: 'linux', env: {
+  const sandbox = {path, execFile, process: {platform, env: {
     HOME: '/synthetic/home', PATH: '/synthetic/bin', LANG: 'C.UTF-8',
     DBUS_SESSION_BUS_ADDRESS: 'unix:path=/synthetic/bus', XDG_RUNTIME_DIR: '/synthetic/runtime',
     DEEPSEEK_API_KEY: 'synthetic-env-canary', NODE_OPTIONS: '--import forbidden',
@@ -78,6 +78,16 @@ test('secret service reader rejects malformed commands and IDs without execFile'
     const failed = linuxReaderProbe((_file, _args, _options, callback) => callback(error, output));
     await assert.rejects(failed({reader_command: valid}), /^Error: DSH_CREDENTIAL_UNAVAILABLE$/);
   }
+});
+
+test('the managed dsh reader accepts the validated Keychain subprocess on macOS', async () => {
+  const command = readerCommand('opencode-go');
+  const lookup = linuxReaderProbe((file, args, _options, callback) => {
+    assert.equal(file, command[0]);
+    assert.deepEqual(args, command.slice(1));
+    callback(null, 'fixture-key\n');
+  }, 'darwin');
+  assert.equal(await lookup({reader_command: command}), 'fixture-key');
 });
 
 test('secret service reader leaves undeclared connection rejection to the real Python reader', async t => {

@@ -78,6 +78,7 @@ html[data-color-theme=light] .mobile #mobile-new-agent{
 .usage-compact { display:inline-flex;align-items:center;gap:4px;white-space:nowrap; }
 .usage-logo { width:15px;height:15px;object-fit:contain; }
 html[data-color-theme=light] .usage-logo { filter:brightness(.32); }
+html[data-color-theme=light] img.opencode-brand { content:url("/assets/opencode-go-light.svg"); filter:none; }
 .usage-compact b,.usage-window b,.usage-balance b {
   color:var(--usage-value,var(--ink));font-weight:600;font-variant-numeric:tabular-nums;
 }

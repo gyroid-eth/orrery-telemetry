@@ -13,6 +13,7 @@
     codex: ['Codex', 'openai'],
     antigravity: ['Antigravity', 'google'],
     dsh: ['DeepSeek', 'deepseek'],
+    'opencode-go': ['OpenCode Go', 'opencode-go-dark'],
   };
   const clock = new Intl.DateTimeFormat([], {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
   const date = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric'});
@@ -30,6 +31,7 @@
   function logo(asset) {
     const image = element('img', 'usage-logo');
     image.src = '/assets/' + asset + '.svg';
+    if (asset === 'opencode-go-dark') image.classList.add('opencode-brand');
     image.alt = '';
     return image;
   }
@@ -74,11 +76,11 @@
     if (percent !== null) node.dataset.usageTier = percent <= 20 ? 'low' : percent <= 50 ? 'warn' : 'good';
   }
 
-  function renderWindow(window, now, providerReading) {
+  function renderWindow(window, now, providerReading, provider) {
     const row = element('div', 'usage-window');
     const {remaining_percent: percent, window_seconds: seconds, observed_at: observed} = window;
     applyState(row, window, percent);
-    const label = seconds ? duration(seconds) + ' window' : 'Limit';
+    const label = seconds ? duration(seconds) + ' window' : provider === 'opencode-go' ? 'Monthly' : 'Limit';
     row.append(element('span', '', label),
       element('b', '', window.state === 'unavailable' ? 'Unavailable' : Math.round(percent) + '%'));
     if (window.state === 'unavailable') return row;
@@ -111,7 +113,7 @@
       section.append(balance);
     } else if (windows.some(window => window.state !== 'unavailable')) {
       const grid = element('div', 'usage-windows');
-      grid.append(...windows.map(window => renderWindow(window, now, mainReading)));
+      grid.append(...windows.map(window => renderWindow(window, now, mainReading, entry.provider)));
       section.append(grid);
     }
     return section;

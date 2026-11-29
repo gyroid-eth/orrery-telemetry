@@ -81,7 +81,7 @@ def project_agent(row):
     locality = 'local' if row.get('locality') == 'local' or provider in {'strata', 'local'} else None
     if locality:
         provider = 'local'
-    if provider not in {'anthropic', 'openai', 'deepseek', 'google', 'local'}:
+    if provider not in {'anthropic', 'openai', 'deepseek', 'google', 'local', 'opencode-go'}:
         program = aliases.get(str(row.get('program') or '').lower(), '')
         provider = program if program in {'anthropic','openai','google'} else ''
     model = row.get('model_raw') or row.get('model') or ''

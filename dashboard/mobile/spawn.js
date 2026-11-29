@@ -78,13 +78,15 @@
   }
 
   const receiptKey = 'orrery-mobile-launch-receipt';
-  const providerIcons = new Map([['claude', 'anthropic'], ['codex', 'openai'], ['gemini', 'google'], ['deepseek', 'deepseek']]);
-  const providerOrder = [...providerIcons.keys(), 'local'];
+  const providerIcons = new Map([['claude', 'anthropic'], ['codex', 'openai'], ['gemini', 'google'],
+    ['opencode-go', 'opencode-go-dark'], ['deepseek', 'deepseek']]);
+  const providerOrder = [...providerIcons.keys()];
   const failureReasons = new Map([
     ['unsupported_tools', 'Turn off optional tools or choose another harness.'],
     ['browser_setup', 'Turn off Browser or set up Chrome on your computer.'],
     ['model_unavailable', 'Choose another model or harness.'],
     ['launch_directory', 'Choose another launch folder.'],
+    ['workspace_not_allowed', 'This connection cannot launch in that folder. Choose an allowed workspace.'],
     ['check_graph', 'Check the graph before trying again.'],
   ]);
   const failureStages = new Map([
@@ -198,7 +200,8 @@
       modelGroups.get(key).indices.push(index);
     }
     const order = [...providerOrder.filter(key => modelGroups.has(key)),
-      ...[...modelGroups.keys()].filter(key => !providerOrder.includes(key))];
+      ...[...modelGroups.keys()].filter(key => key !== 'local' && !providerOrder.includes(key))];
+    if (modelGroups.has('local')) order.push('local');
     const current = providerFor(selectedModel());
     const fragment = document.createDocumentFragment();
     for (const key of order) {
@@ -214,6 +217,7 @@
         const img = document.createElement('img');
         img.alt = '';
         img.src = '/assets/' + providerIcons.get(key) + '.svg';
+        if (key === 'opencode-go') img.classList.add('opencode-brand');
         tab.append(img);
       } else if (key === 'local') {
         tab.append(spawnIcon('launch-local'));
@@ -264,16 +268,18 @@
         reset = true;
       }
       if (reset) {
-        computer.setAttribute('aria-checked', String(!tools.hidden && next.key !== 'dsh'));
+        computer.setAttribute('aria-checked', String(!tools.hidden && next.key !== 'dsh' && !selectedModel()?.relayed));
         toggleMotion[0]?.sync(false);
       }
       return;
     }
     if (reset) {
-      computerMode = next.key === 'dsh' || next.key === 'antigravity' || next.computer_use_transport === 'orrery-screen' ? 'off' : 'control';
+      const defaultOff = selectedModel()?.relayed || next.key === 'dsh' || next.key === 'antigravity'
+        || next.computer_use_transport === 'orrery-screen';
+      computerMode = defaultOff ? 'off' : 'control';
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
     }
-    if (!modes.includes(computerMode)) computerMode = modes[0] || 'off';
+    if (computerMode !== 'off' && !modes.includes(computerMode)) computerMode = modes[0] || 'off';
     computer.dataset.computerMode = computerMode;
     for (const attr of ['role', 'aria-checked', 'aria-describedby']) computer.removeAttribute(attr);
     computer.setAttribute('aria-controls', computerMenu.id);
@@ -304,7 +310,8 @@
       const status = next.personal_browser_status;
       const unavailable = status?.unavailable === true;
       if (!browserChosen) {
-        browserMode = (status?.reason || unavailable) ? (modes.includes('temporary') ? 'temporary' : 'off')
+        browserMode = selectedModel()?.relayed ? 'off'
+          : (status?.reason || unavailable) ? (modes.includes('temporary') ? 'temporary' : 'off')
           : modes.includes('personal') ? 'personal' : 'off';
       }
       if (!modes.includes(browserMode)) browserMode = 'off';
@@ -344,7 +351,7 @@
     }
     const available = Boolean(browserAvailable(next));
     if (reset || browserTool.hidden === available) {
-      browser.setAttribute('aria-checked', String(available && next.key !== 'dsh'));
+      browser.setAttribute('aria-checked', String(available && next.key !== 'dsh' && !selectedModel()?.relayed));
       toggleMotion[1]?.sync(false);
     }
     browserTool.hidden = !available;
@@ -370,7 +377,7 @@
     modelChip.setAttribute('aria-label', 'Model settings: ' + modelChip.title);
     if (!editor.hidden) {
       const message = next?.launch_blocked ? 'Antigravity needs a parent agent and declared resources. Set these in the Telemetry dashboard.'
-        : personalBrowserNotice(next);
+        : [item?.workspace_restricted ? 'This connection requires an allowed workspace.' : '', personalBrowserNotice(next)].filter(Boolean).join(' ');
       for (const destination of [notice, modelNotice]) {
         if (destination.textContent !== message) destination.textContent = message;
         destination.hidden = !message;
@@ -385,7 +392,7 @@
     const next = chosenRoute();
     if (!next) return;
     const provider = selectedModel().provider;
-    const key = provider + '/' + next.key;
+    const key = provider + '/' + next.key + (selectedModel()?.relayed ? '/relayed' : '');
     tools.hidden = !catalog.configurable ||
       (next.key === 'antigravity' && !computerModes(next)?.length && !browserModes(next)?.length);
     const changed = route !== key;

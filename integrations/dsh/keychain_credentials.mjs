@@ -9,7 +9,7 @@ export const name = 'orrery-keychain-credentials';
 export function secretServiceLookup(config) {
   const argv = config.reader_command;
   // Check command/ID shape here; the Python reader owns declaration/kind/ref checks.
-  if (process.platform !== 'linux' || !Array.isArray(argv) || argv.length !== 8 ||
+  if (!['linux', 'darwin'].includes(process.platform) || !Array.isArray(argv) || argv.length !== 8 ||
       !argv.every(value => typeof value === 'string') ||
       !path.isAbsolute(argv[0]) || argv[1] !== '-I' || argv[2] !== '-B' ||
       !path.isAbsolute(argv[3]) || path.basename(argv[3]) !== 'llm_secret_reader.py' ||

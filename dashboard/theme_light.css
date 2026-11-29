@@ -69,6 +69,8 @@ html[data-color-theme="light"] .idrow .prov-logo,
 html[data-color-theme="light"] .idrow .prov-logo.on,
 html[data-color-theme="light"] .up-logo,
 html[data-color-theme="light"] .node .provider-logo{filter:brightness(0)}
+html[data-color-theme="light"] .node .provider-logo[data-provider="opencode-go"]{filter:none}
+html[data-color-theme="light"] .node .provider-badge:has(.provider-logo[data-provider="opencode-go"]) .provider-seat{fill:var(--ink)}
 html[data-color-theme="light"] .win,
 html[data-color-theme="light"] .netinfo,
 html[data-color-theme="light"] .sel-toggle,

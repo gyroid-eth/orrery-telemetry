@@ -24,7 +24,8 @@ class LaunchdImportTests(unittest.TestCase):
         hooks = self.product / 'hooks'
         hooks.mkdir()
         for file in ('harness_child.py', 'child_resume.py', 'child_tools.py',
-                     'llm_secret_reader.py', 'native_connections.py', 'native_server_models.py'):
+                     'llm_secret_reader.py', 'native_connections.py', 'native_server_models.py',
+                     'opencode_go_models.py'):
             shutil.copyfile(ROOT / 'hooks' / file, hooks / file)
         self.manifest = self.home / 'manifest.json'
         self.manifest.write_text(json.dumps({'enabled': True,

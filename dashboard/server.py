@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 64
+API_GENERATION = 65
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10757,6 +10757,25 @@ def _spawn_unavailable_error() -> dict | None:
     return None
 
 
+def _spawn_workspace_allowed(provider, directory):
+    if (not isinstance(provider, str) or not provider or len(provider) > 64
+            or not isinstance(directory, str) or not directory or len(directory) > 4096):
+        return False
+    try:
+        connections = _standard_catalog_module().CONNECTIONS
+        manifest = connections['read_manifest'](os.environ['AGENTSTACK_MANAGED_SPAWN_CONFIG'])
+        _, spec = connections['resolve_connection'](manifest, provider)
+        if manifest.get('enabled') is not True or 'allowed_workspaces' not in spec:
+            return False
+        folder = Path(directory).expanduser()
+        if not folder.is_absolute():
+            return False
+        connections['require_workspace'](manifest, provider, folder)
+        return True
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
 def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     """Validate the provider-independent NEW AGENT fields of a payload."""
     if FRESH_MODE:
@@ -10943,12 +10962,20 @@ def do_spawn(payload: dict) -> dict:
             return {"ok": False, "error": f"{field} must be a string"}
     # Metadata is resolved here; launcher arguments only come from our spec.
     payload = dict(payload) if FRESH_MODE else {k: v for k, v in payload.items() if k not in ("harness", "helper_model")}
+    if (not FRESH_MODE and "base" not in payload and "tools" not in payload
+            and any(row.get('id') == provider and row.get('relayed') for row in connection_rows)):
+        payload["base"] = "mail-only"
     unavailable = _spawn_unavailable_error()
     if unavailable:
         return unavailable
     _request, error = _spawn_request(payload)
     if error:
         return error
+    if is_native and any(row.get('id') == provider and row.get('workspace_restricted') for row in connection_rows):
+        directory = _request.get('work_dir') or _request['dir']
+        if not _spawn_workspace_allowed(provider, directory):
+            return {'ok': False, 'error_code': 'connection_workspace_not_allowed',
+                    'error': 'This connection is available only in its configured workspaces. Choose an allowed folder.'}
     claude_catalog = _claude_catalog() if provider == "claude" else None
     if claude_catalog and claude_catalog.error:
         return {"ok": False, "error": claude_catalog.error}
@@ -10963,7 +10990,9 @@ def do_spawn(payload: dict) -> dict:
     default_model = (
         _claude_spawn_default_model()
         if provider == "claude"
-        else ""  # Codex resolves its default from the current local catalog.
+        else next((row['default_model'] for row in connection_rows
+                   if row.get('id') == provider and row.get('model_source') == 'opencode-go'), '')
+        # Codex resolves its default from the current local catalog.
     )
     model = (payload.get("model") or default_model).strip()
     effort = (payload.get("effort") or "").strip().lower()
@@ -11034,15 +11063,17 @@ def do_spawn(payload: dict) -> dict:
         selections = []
         dynamic = next((row for row in connection_rows if row.get('id') == provider
                         and row.get('dynamic_models') is True), None)
+        dynamic_go = dynamic and dynamic.get('model_source') == 'opencode-go'
         if dynamic:
             if effort or helper_model not in (None, 'same'):
                 return {'ok': False, 'error': 'dynamic model effort is unreported; helper must be same'}
             try:
-                if not isinstance(payload.get('url_key'), str) or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key']):
+                if not dynamic_go and (not isinstance(payload.get('url_key'), str)
+                        or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key'])):
                     raise ValueError('url_selection_required')
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
                     mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
-                    model=model, url_index=payload.get('url_index'), url_key=payload['url_key'])
+                    model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'))
                 selections.append({'id': harness, 'available': True})
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 hint = _spawn_harness_setup_hint(harness, str(exc))
@@ -11074,7 +11105,8 @@ def do_spawn(payload: dict) -> dict:
         spec = SpawnLaunchSpec(
             provider=provider, program=harness, model=model, script=SPAWN_SCRIPT,
             provider_args=("--harness", harness, "--backend", provider)
-                + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key']) if dynamic else ()) + helper_args
+                + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key'])
+                   if dynamic and not dynamic_go else ()) + helper_args
                 + (('--web-search', web_search) if web_search else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
         )
@@ -12597,6 +12629,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/spawn-names" and not _same_origin_request(self):
             self._send(403, b'{"error":"cross_origin_spawn_names_request"}',
                        "application/json; charset=utf-8")
+            return
+        if path == "/api/spawn-workspace":
+            query = parse_qs(urlparse(self.path).query)
+            if not _same_origin_request(self):
+                status, payload = 403, {'error': 'cross_origin_spawn_workspace_request'}
+            elif set(query) != {'provider', 'dir'} or any(len(values) != 1 for values in query.values()):
+                status, payload = 400, {'error': 'invalid_spawn_workspace_request'}
+            else:
+                status, payload = 200, {'allowed': _spawn_workspace_allowed(query['provider'][0], query['dir'][0])}
+            self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
         if (FRESH_MODE or GLOBAL_MODE) and _HISTORY_BINDING_PATH.fullmatch(path):
             # A legacy-only route (API 36): fresh and global answer it as

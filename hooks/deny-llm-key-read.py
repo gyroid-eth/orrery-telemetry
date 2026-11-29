@@ -176,7 +176,14 @@ def read_definitions(paths):
                 raise ValueError('invalid adapter')
             keychain = adapter.get('keychain')
             credential_ref = adapter.get('credential_ref')
-            if credential_ref is not None:
+            if isinstance(credential_ref, dict) and credential_ref.get('store') == 'keychain':
+                if set(credential_ref) != {'store', 'service', 'account'} or not all(
+                        isinstance(value, str) and 0 < len(value) <= 256 and not value.startswith('-')
+                        and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                        for value in (credential_ref['service'], credential_ref['account'])):
+                    raise ValueError('invalid credential reference')
+                refs.append(('keychain', {'s': credential_ref['service'], 'a': credential_ref['account']}))
+            elif credential_ref is not None:
                 if (not isinstance(credential_ref, dict) or credential_ref.get('store') != 'secret-service'
                         or not isinstance(credential_ref.get('attributes'), dict)
                         or not credential_ref['attributes']
