@@ -13,9 +13,14 @@ from pathlib import Path
 import sqlite3
 import sys
 import threading
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import pytest
 from dashboard import server
+from test_dashboard_claude_history_binding import binding as claude_receipt  # noqa: F401
+from test_dsh_history_binding import binding as dsh_receipt  # noqa: F401
+from test_hermes_history_binding import binding as hermes_receipt  # noqa: F401
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integrations/chatgpt_mcp/src"))
 from orrery_chatgpt_mcp.model import Dashboard, SUPPORTED_APIS, ToolError, invoke, snapshot
@@ -68,7 +73,7 @@ def isolated_roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_tmux_row_state", lambda name, s, m, tree:
                         ("codex-cli", "finished" if name == "Finished" else "agent", name != "Finished", None))
     monkeypatch.setattr(server, "_agent_runtime", lambda *a, **k: {})
-    monkeypatch.setattr(server, "_history_binding_fields", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_native_context_runtime", lambda *a, **k: {})
     monkeypatch.setattr(server, "_resume_capability_for_row", lambda *a, **k: "unavailable")
     monkeypatch.setattr(server.harness_runtime, "metadata", lambda *a, **k: {})
     server._RETIRED_AT_CACHE.clear()
@@ -178,18 +183,7 @@ def test_instance_roster_and_chatgpt_reads_from_real_dashboard(instance_roster):
 
 def test_instance_pane_observation_requires_a_matching_launch(instance_roster, monkeypatch):
     sessions = server.tmux_state()
-    marker = "ab" * 16
-    sessions["ScopedLive"]["codex_launch_id"] = marker
-    launch_dir = Path(server.CODEX_LAUNCH_DIR)
-    launch_dir.mkdir()
-    launch = launch_dir / "1.json"
-    launch.write_text(json.dumps({"schema_version": 1, "provider": "codex", "program": "codex-cli",
-                                  "agent_id": 1, "agent_name": "ScopedLive", "project_key": PROJECT,
-                                  "launch_id": marker, "binding_conflicted": False}))
-    launch.chmod(0o600)
-    key = "AGENTSTACK_CODEX_LAUNCH_ID"
-    monkeypatch.setattr(server, "_tmux", lambda args: f"{key}={marker}\n"
-                        if args == ["show-environment", "-t", "=ScopedLive", key] else "")
+    _codex_launch("ScopedLive", 1, sessions["ScopedLive"], monkeypatch)
 
     def agent():
         return next(row for row in server.build_agents() if row["name"] == "ScopedLive")
@@ -200,9 +194,92 @@ def test_instance_pane_observation_requires_a_matching_launch(instance_roster, m
     assert row["mail_agent_id"] == 1 and row["observation"]["state"] == "unknown"
 
 
+def _codex_launch(name, agent_id, session, monkeypatch):
+    marker = "ab" * 16
+    session["codex_launch_id"] = marker
+    launch_dir = Path(server.CODEX_LAUNCH_DIR)
+    launch_dir.mkdir()
+    launch = launch_dir / f"{agent_id}.json"
+    launch.write_text(json.dumps({"schema_version": 1, "provider": "codex", "program": "codex-cli",
+                                  "agent_id": agent_id, "agent_name": name, "project_key": PROJECT,
+                                  "launch_id": marker, "binding_conflicted": False}))
+    launch.chmod(0o600)
+    key = "AGENTSTACK_CODEX_LAUNCH_ID"
+    monkeypatch.setattr(server, "_tmux", lambda args: f"{key}={marker}\n"
+                        if args == ["show-environment", "-t", "=" + name, key] else "")
+
+
+def _get_json(dashboard, route):
+    with urlopen(f"http://{dashboard.host}:{dashboard.port}{route}", timeout=3) as response:
+        return json.load(response)
+
+
+@pytest.mark.parametrize("program,receipt_fixture", [
+    ("claude-code", "claude_receipt"), ("codex-cli", None), ("antigravity", None),
+    ("dsh", "dsh_receipt"), ("hermes", "hermes_receipt"),
+])
+def test_instance_live_roster_and_history_binding_agree_for_each_harness(
+        instance_roster, monkeypatch, tmp_path, request, program, receipt_fixture):
+    project_key, resume_registration = server._project_key, server._resume_registration
+    session = {**server.tmux_state()["ScopedLive"], "tmux_pid": 42}
+    identity = {"agent_name": "ScopedLive", "agent_id": 1, "project_key": PROJECT}
+    if receipt_fixture:
+        receipt = request.getfixturevalue(receipt_fixture)
+        identity = receipt.get("registration") or receipt.get("launch") or receipt["record"]
+    elif program == "codex-cli":
+        _codex_launch("ScopedLive", 1, session, monkeypatch)
+    else:
+        runtime = Path(server.RUNTIME_DIR)
+        home, workspace = tmp_path / "agy-home", tmp_path / "workspace"
+        sid = "12345678-1234-4321-8421-123456789abc"
+        launch = server.agy_history.prepare(runtime, home, "ScopedLive", 1, PROJECT, workspace, "ScopedLive|$1|1|42")
+        path = home / ".gemini/antigravity-cli/brain" / sid / ".system_generated/logs/transcript.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("{}\n")
+        server.agy_history.record(runtime, "ScopedLive", launch, {
+            "conversationId": sid, "transcriptPath": str(path), "workspacePaths": [str(workspace)],
+        })
+
+    name, agent_id, project = (identity[key] for key in ("agent_name", "agent_id", "project_key"))
+    with sqlite3.connect(instance_roster) as db:
+        db.execute("UPDATE projects SET human_key=?", (project,))
+        db.execute("DELETE FROM agents WHERE id<>1")
+        db.execute("UPDATE agents SET id=?, name=?, program=?", (agent_id, name, program))
+    scope_path = tmp_path / "connections/local.json"
+    scope_path.write_text(json.dumps({"scope_mode": "instance", "canonical_project_key": project,
+                                     "expected_server_instance_id": INSTANCE}))
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._read_instance_scope(tmp_path))
+    monkeypatch.setattr(server, "DB_PATH", str(instance_roster))
+    monkeypatch.setattr(server, "_project_key", project_key)
+    monkeypatch.setattr(server, "_resume_registration", resume_registration)
+    monkeypatch.setattr(server, "tmux_state", lambda: {name: session})
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: (program, "agent", True, None))
+    monkeypatch.setattr(server, "_card_screen_launches", lambda: {})
+    history_path = f"/api/agents/{name}/history-binding"
+
+    with real_dashboard() as dashboard:
+        row, = _get_json(dashboard, "/api/agents?scope=live")["agents"]
+        history = _get_json(dashboard, history_path)["agent"]
+        assert row["running"] is True and row["category"] == "agent"
+        assert row["mail_agent_id"] == agent_id and row["observation"]["state"] == "observed"
+        assert history == {key: row.get(key) for key in server.HISTORY_BINDING_FIELDS}
+        assert history["history_binding"] == ("unconfirmed" if program == "codex-cli" else "bound")
+        ref = {"mail_instance_id": INSTANCE, "mail_agent_id": agent_id}
+        assert invoke("orrery_get_agent", ref, dashboard, "legacy")["agent"]["running"] is True
+
+        if program == "codex-cli":
+            session["codex_launch_id"] = "cd" * 16
+        else:
+            session["created"] = max(session["created"], server._iso_to_epoch(history["history_receipt_ts"])) + 1
+        server.invalidate_display_reuse()
+        assert _get_json(dashboard, "/api/agents?scope=live")["agents"] == []
+        with pytest.raises(HTTPError) as denied:
+            _get_json(dashboard, history_path)
+        assert denied.value.code == 404
+        assert invoke("orrery_get_agent", ref, dashboard, "legacy")["agent"]["running"] is None
+
+
 def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_roster, monkeypatch, tmp_path):
-    from urllib.error import HTTPError
-    from urllib.request import urlopen
     from dashboard import graph_data
 
     monkeypatch.setitem(sys.modules, "graph_data", graph_data)
@@ -213,8 +290,7 @@ def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_ros
     monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
     with real_dashboard() as dashboard:
         def get(route):
-            with urlopen(f"http://{dashboard.host}:{dashboard.port}{route}", timeout=3) as response:
-                return json.load(response)
+            return _get_json(dashboard, route)
 
         graph_route = "/api/graph?all=1"
         graph = get(graph_route)
@@ -238,10 +314,32 @@ def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_ros
             server._raw_graph()
 
 
-def test_instance_http_and_mail_calls_refuse_mismatched_scope(instance_roster, monkeypatch):
-    from urllib.error import HTTPError
-    from urllib.request import urlopen
+@pytest.mark.parametrize("spawn_only", [False, True])
+def test_graph_rejects_a_mail_scope_change_between_verification_and_read(instance_roster, monkeypatch, spawn_only):
+    from dashboard import graph_data
 
+    monkeypatch.setitem(sys.modules, "graph_data", graph_data)
+    monkeypatch.setattr(graph_data, "build_graph", lambda **_: pytest.fail("must not query unverified Mail"))
+    verify = server._roster_scope
+
+    def switch_after_verifying():
+        payload = verify()
+        with sqlite3.connect(instance_roster) as db:
+            db.execute("UPDATE mail_instances SET instance_id = 'another-instance'")
+        return payload
+
+    monkeypatch.setattr(server, "_roster_scope", switch_after_verifying)
+    with real_dashboard() as dashboard:
+        with pytest.raises(HTTPError) as denied:
+            _get_json(dashboard, f"/api/graph?spawn_only={int(spawn_only)}")
+        assert denied.value.code == 503
+        assert json.load(denied.value) == {"error": "mail_instance_scope_unavailable"}
+    key = ("graph", 4.0, False, spawn_only)
+    retry = object()
+    assert server._GRAPH_REUSE.get(key, lambda: retry) is retry
+
+
+def test_instance_http_and_mail_calls_refuse_mismatched_scope(instance_roster, monkeypatch):
     with real_dashboard() as dashboard:
         dashboard.read("/api/agents")  # Prime the roster cache before the DB changes.
         with sqlite3.connect(instance_roster) as db:

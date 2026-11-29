@@ -404,7 +404,7 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
 
 ### 単一スコープの読み取り（legacy、API 62）
 
-`/api/agents` は全体と `scope=live` の両方に `scope_mode` を返します。`instance` では top-level と各行に `mail_instance_id`、各行に `mail_agent_id` と `observation` を返します。登録を確認できない tmux 行は `mail_agent_id: null`、`observation.state: "unknown"` です。読み取り側は `/api/version` と roster の Mail ID が完全一致することを照合し、正の数値 ID が一意に一致する登録だけを ID で取得します。`days` の期間指定は引き続き使えます。
+`/api/agents` は全体と `scope=live` の両方に `scope_mode` を返します。`instance` では top-level と各行に `mail_instance_id`、各行に `mail_agent_id` と `observation` を返します。全体の応答では、未登録の tmux 行も `mail_agent_id: null` で確認できます。同名 pane があっても登録 ID を返し、pane と登録の結び付きを確かめられるまで観測は `unknown` です。`scope=live` と個別の `history-binding` は同じ起動証跡で照合します。読み取り側は `/api/version` と roster の Mail ID が完全一致することを照合し、正の数値 ID が一意に一致する登録だけを ID で取得します。`days` の期間指定は引き続き使えます。
 
 ### 所属projectの読み取りメタデータ（legacy の project モード、API 37）
 
