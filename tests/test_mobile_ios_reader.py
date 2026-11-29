@@ -19,7 +19,7 @@ VIEWPORT = """(standalone) => {
     Object.defineProperty(window, 'innerHeight', {get: () => sizes.innerHeight});
     window.setReaderViewport = (values, event) => {
         Object.assign(sizes, values);
-        viewport.dispatchEvent(new Event(event));
+        if (event) viewport.dispatchEvent(new Event(event));
     };
 }"""
 
@@ -65,7 +65,8 @@ def sample_viewport(page, sizes, event='resize'):
     (OPEN, 'resize'),
     ({**OPEN, 'innerHeight': 560}, 'resize'),
     ({**OPEN, 'offsetTop': 110}, 'scroll'),
-], ids=['home-inset', 'inner-height-shrinks', 'offset-top-lags'])
+    ({**OPEN, 'pageTop': 110}, 'scroll'),
+], ids=['home-inset', 'inner-height-shrinks', 'offset-top-lags', 'page-top-lags'])
 def test_ios_reader_dock_reaches_keyboard_edge(webkit, sizes, event):
     with serve_reader() as (origin, _):
         page = open_reader(webkit, origin)
@@ -73,11 +74,33 @@ def test_ios_reader_dock_reaches_keyboard_edge(webkit, sizes, event):
             page.locator('#terminal-text').focus()
             sample_viewport(page, sizes, event)
             dock = page.locator('.reader-input-bar').bounding_box()
-            viewport_bottom = sizes['pageTop'] + sizes['height']
+            viewport_bottom = OPEN['pageTop'] + OPEN['height']
             assert dock['y'] + dock['height'] == pytest.approx(viewport_bottom, abs=1)
             assert page.locator('.conversation-list').evaluate(
                 'node => node.getBoundingClientRect().bottom'
             ) <= viewport_bottom + 1
+        finally:
+            page.context.close()
+
+
+@pytest.mark.parametrize('lagging', ['pageTop', 'offsetTop'])
+def test_ios_reader_realigns_when_viewport_settles_without_an_event(webkit, lagging):
+    with serve_reader() as (origin, _):
+        page = open_reader(webkit, origin)
+        try:
+            page.locator('#terminal-text').focus()
+            sample_viewport(page, OPEN)
+            newer_top = 110
+            reported = {**OPEN, 'pageTop': newer_top, 'offsetTop': newer_top, lagging: OPEN[lagging]}
+            sample_viewport(page, reported, 'scroll')
+            viewport_bottom = newer_top + reported['height']
+            dock = page.locator('.reader-input-bar')
+            room = dock.bounding_box()
+            assert room['y'] + room['height'] == pytest.approx(OPEN['pageTop'] + OPEN['height'], abs=1)
+
+            sample_viewport(page, {lagging: newer_top}, None)
+            room = dock.bounding_box()
+            assert room['y'] + room['height'] == pytest.approx(viewport_bottom, abs=1)
         finally:
             page.context.close()
 

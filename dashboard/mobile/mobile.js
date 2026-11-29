@@ -732,6 +732,7 @@ const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
+let readerViewportFrame=0,readerBounds=null;
 const conversation=()=>window.OrreryMobileConversation;
 const readerMotion=window.OrreryReaderSendMotion;
 const sendFeedback=readerMotion?.createSendFeedback();
@@ -1375,28 +1376,48 @@ async function status(){
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
  finally{if(g===generation)operationController=null;}
 }
+function standaloneReaderBounds(){
+ const v=standaloneViewport,layoutTop=window.scrollY+(v.offsetTop||0);
+ const pageTop=Number.isFinite(v.pageTop)?v.pageTop:layoutTop;
+ // The two origins can update separately. The higher rectangle edge keeps
+ // the dock above the keyboard while one reading is stale.
+ return {height:v.height||innerHeight,scale:v.scale||1,top:Math.max(0,Math.min(pageTop,layoutTop)),
+  disagrees:Math.abs(pageTop-layoutTop)>1};
+}
+function checkReaderViewport(){
+ if(readerViewportFrame)return;
+ readerViewportFrame=requestAnimationFrame(()=>{
+  readerViewportFrame=0;
+  if(!sheet.open||!history)return;
+  const next=standaloneReaderBounds();
+  if(next.top!==readerBounds.top||next.height!==readerBounds.height||next.scale!==readerBounds.scale)resizeSheet();
+  else if(next.disagrees)checkReaderViewport();
+ });
+}
 function resizeSheet(){
- if(!sheet.open)return;const v=window.visualViewport,h=v?.height||innerHeight,offset=v?.offsetTop||0;
+ if(!sheet.open)return;
+ const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
+ const h=bounds?.height||v?.height||innerHeight;
  sheet.style.height=(history?h:Math.min(746,h-(h<610?8:86)))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
- if(history&&standaloneViewport){
-  // Anchor to one visual viewport rectangle. iOS can report innerHeight or
-  // the layout-relative offset on a different update from the visual viewport.
+ if(bounds){
   const root=document.documentElement;
   if(root.clientWidth!==readerWidth){readerWidth=root.clientWidth;readerRestHeight=0;}
-  const unzoomedHeight=h*(v.scale||1);
+  const unzoomedHeight=h*bounds.scale;
   readerRestHeight=Math.max(readerRestHeight,root.clientHeight,unzoomedHeight);
-  const top=Number.isFinite(v.pageTop)?v.pageTop:window.scrollY+offset;
-  sheet.style.top=Math.max(0,top)+'px';
+  sheet.style.top=bounds.top+'px';
   sheet.style.removeProperty('bottom');
   sheet.setAttribute('data-reader-viewport','');
   sheet.toggleAttribute('data-reader-keyboard',unzoomedHeight+2<readerRestHeight);
+  readerBounds=bounds;
+  // Values may settle between frames without another viewport event.
+  checkReaderViewport();
  }else{
   if(standaloneViewport){
    sheet.style.removeProperty('top');
    sheet.removeAttribute('data-reader-viewport');
    sheet.removeAttribute('data-reader-keyboard');
   }
-  sheet.style.bottom=Math.max(0,innerHeight-h-offset)+'px';
+  sheet.style.bottom=Math.max(0,innerHeight-h-(v?.offsetTop||0))+'px';
  }
  sheet.classList.toggle('terminal-keyboard',h<610);
  refreshOutput();
