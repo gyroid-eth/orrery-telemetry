@@ -728,10 +728,14 @@ poll();
 (()=>{'use strict';
 const pane=window.OrreryMobilePane;
 if(window.location?.pathname==='/reader-pane'&&!pane)return;
+const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visualViewport;
+const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
+let readerWidth=0,readerRestHeight=0;
+let readerViewportFrame=0,readerViewportFramesLeft=0,readerBounds=null;
 const conversation=()=>window.OrreryMobileConversation;
 const readerMotion=window.OrreryReaderSendMotion;
 const sendFeedback=readerMotion?.createSendFeedback();
@@ -875,7 +879,7 @@ async function open(n,identity=null,initialTab=null,onClose=null){
  // Keep the entry route while navigating to another agent within this sheet.
  if(opening){previousFocus=document.activeElement;afterClose=onClose;}
  clear();name=n;selector=ref(identity);window.scrollTo({top:0,behavior:'instant'});
- if(opening)sheet.showModal();
+ if(opening){readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;sheet.showModal();}
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(window.location?.hash==='#notify='+n)window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
@@ -1375,13 +1379,60 @@ async function status(){
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
  finally{if(g===generation)operationController=null;}
 }
+function standaloneReaderBounds(){
+ const v=standaloneViewport,layoutTop=window.scrollY+(v.offsetTop||0);
+ const reportedTop=v.pageTop,pageTop=Number.isFinite(reportedTop)?reportedTop:layoutTop;
+ // The two origins can update separately. The higher rectangle edge keeps
+ // the dock above the keyboard while one reading is stale.
+ return {height:v.height||innerHeight,scale:v.scale||1,top:Math.max(0,Math.min(pageTop,layoutTop)),
+  disagrees:Math.abs(pageTop-layoutTop)>1};
+}
+function checkReaderViewport(){
+ if(readerViewportFrame||readerViewportFramesLeft===0)return;
+ readerViewportFrame=requestAnimationFrame(()=>{
+  readerViewportFrame=0;
+  if(!sheet.open||!history)return;
+  readerViewportFramesLeft--;
+  const next=standaloneReaderBounds();
+  if(next.top!==readerBounds.top||next.height!==readerBounds.height||next.scale!==readerBounds.scale)resizeSheet();
+  else if(next.disagrees)checkReaderViewport();
+ });
+}
 function resizeSheet(){
- if(!sheet.open)return;const v=window.visualViewport,h=v?.height||innerHeight,offset=v?.offsetTop||0;
+ if(!sheet.open)return;
+ const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
+ const h=bounds?.height||v?.height||innerHeight;
  sheet.style.height=(history?h:Math.min(746,h-(h<610?8:86)))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
- sheet.style.bottom=Math.max(0,innerHeight-h-offset)+'px';sheet.classList.toggle('terminal-keyboard',h<610);
+ if(bounds){
+  const root=document.documentElement;
+  if(root.clientWidth!==readerWidth){readerWidth=root.clientWidth;readerRestHeight=0;}
+  const unzoomedHeight=h*bounds.scale;
+  readerRestHeight=Math.max(readerRestHeight,root.clientHeight,unzoomedHeight);
+  sheet.style.top=bounds.top+'px';
+  sheet.style.removeProperty('bottom');
+  sheet.setAttribute('data-reader-viewport','');
+  sheet.toggleAttribute('data-reader-keyboard',unzoomedHeight+2<readerRestHeight);
+  readerBounds=bounds;
+  // Values may settle between frames without another viewport event.
+  checkReaderViewport();
+ }else{
+  if(standaloneViewport){
+   sheet.style.removeProperty('top');
+   sheet.removeAttribute('data-reader-viewport');
+   sheet.removeAttribute('data-reader-keyboard');
+  }
+  sheet.style.bottom=Math.max(0,innerHeight-h-(v?.offsetTop||0))+'px';
+ }
+ sheet.classList.toggle('terminal-keyboard',h<610);
  refreshOutput();
 }
-window.visualViewport?.addEventListener('resize',resizeSheet);window.visualViewport?.addEventListener('scroll',resizeSheet);window.addEventListener('resize',resizeSheet);
+function resizeSheetFromViewport(){
+ if(standaloneViewport)readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;
+ resizeSheet();
+}
+window.visualViewport?.addEventListener('resize',resizeSheetFromViewport);
+window.visualViewport?.addEventListener('scroll',resizeSheetFromViewport);
+window.addEventListener('resize',resizeSheetFromViewport);
 function dismissLayer(){
  if(sessionControls?.close())return true;
  if(conversation()?.dismissPreview?.())return true;
