@@ -265,16 +265,18 @@
         reset = true;
       }
       if (reset) {
-        computer.setAttribute('aria-checked', String(!tools.hidden && next.key !== 'dsh'));
+        computer.setAttribute('aria-checked', String(!tools.hidden && next.key !== 'dsh' && !selectedModel()?.relayed));
         toggleMotion[0]?.sync(false);
       }
       return;
     }
     if (reset) {
-      computerMode = next.key === 'dsh' || next.key === 'antigravity' || next.computer_use_transport === 'orrery-screen' ? 'off' : 'control';
+      const defaultOff = selectedModel()?.relayed || next.key === 'dsh' || next.key === 'antigravity'
+        || next.computer_use_transport === 'orrery-screen';
+      computerMode = defaultOff ? 'off' : 'control';
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
     }
-    if (!modes.includes(computerMode)) computerMode = modes[0] || 'off';
+    if (computerMode !== 'off' && !modes.includes(computerMode)) computerMode = modes[0] || 'off';
     computer.dataset.computerMode = computerMode;
     for (const attr of ['role', 'aria-checked', 'aria-describedby']) computer.removeAttribute(attr);
     computer.setAttribute('aria-controls', computerMenu.id);
@@ -305,7 +307,8 @@
       const status = next.personal_browser_status;
       const unavailable = status?.unavailable === true;
       if (!browserChosen) {
-        browserMode = (status?.reason || unavailable) ? (modes.includes('temporary') ? 'temporary' : 'off')
+        browserMode = selectedModel()?.relayed ? 'off'
+          : (status?.reason || unavailable) ? (modes.includes('temporary') ? 'temporary' : 'off')
           : modes.includes('personal') ? 'personal' : 'off';
       }
       if (!modes.includes(browserMode)) browserMode = 'off';
@@ -345,7 +348,7 @@
     }
     const available = Boolean(browserAvailable(next));
     if (reset || browserTool.hidden === available) {
-      browser.setAttribute('aria-checked', String(available && next.key !== 'dsh'));
+      browser.setAttribute('aria-checked', String(available && next.key !== 'dsh' && !selectedModel()?.relayed));
       toggleMotion[1]?.sync(false);
     }
     browserTool.hidden = !available;
@@ -386,7 +389,7 @@
     const next = chosenRoute();
     if (!next) return;
     const provider = selectedModel().provider;
-    const key = provider + '/' + next.key;
+    const key = provider + '/' + next.key + (selectedModel()?.relayed ? '/relayed' : '');
     tools.hidden = !catalog.configurable ||
       (next.key === 'antigravity' && !computerModes(next)?.length && !browserModes(next)?.length);
     const changed = route !== key;

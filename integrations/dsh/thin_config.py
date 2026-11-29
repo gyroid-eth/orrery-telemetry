@@ -198,7 +198,7 @@ def validate_input(document):
         return dict(root=root, template=template, backend=backend, backend_file=backend_file,
                     node=node, runtime=runtime, entry=entry, plugin=plugin,
                     credential_plugin=credential_plugin, helper=helper, mcp_rows=rows,
-                    credential_ref=credential_ref, reader_command=reader_command,
+                    credential_ref=credential_ref, reader_command=reader_command, opencode_go=go,
                     credential_context=credential_context)
     except (KeyError, TypeError, OSError, json.JSONDecodeError):
         raise ValueError('invalid_configuration') from None
@@ -341,9 +341,13 @@ def generate(document):
         guard_config['history_binding'] = document['history_binding']
     # In native patches, `name` is a match predicate, not a replacement.
     # Disable the bundled file/env source and insert our credentials service.
+    # Go's translated Messages routes reject DeepSeek-specific telemetry.
+    # Native Messages and thinking blocks still go through the pinned adapter.
     rows = [
         {'id': 'credentials', 'disabled': True},
         {'id': 'working-activity', 'disabled': True},
+        *({'id': plugin, 'config': {'enabled': False}}
+          for plugin in ('session-log-deepseek', 'plugin-package-inventory-deepseek') if facts['opencode_go']),
         {'id': 'llm-deepseek', 'inject': ['llm', 'credentials'], 'config': provider},
         {'id': 'agent-default-model', 'config': route},
         {'id': 'dsh-tui', 'config': tui},

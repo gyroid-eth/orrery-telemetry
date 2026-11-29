@@ -110,6 +110,10 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
         dict(provider='dsh', status='ok', observed_at=now - 25,
              token=private, balance=dict(currency='USD', is_available=True,
                                          total_balance='8.40', account=private)),
+        dict(provider='opencode-go', status='ok', observed_at=now - 25, buckets=[
+            window('rolling', 18000, 70), window('weekly', 604800, 50),
+            window('monthly', None, 25),
+        ]),
         dict(provider=private, status='ok'),
     ]}
 
@@ -141,7 +145,7 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
             assert private.encode() not in body
             payload = json.loads(body)
             assert payload['fresh_seconds'] == 300
-            claude, codex, antigravity, dsh = payload['providers']
+            claude, codex, antigravity, dsh, go = payload['providers']
             assert claude['windows'] == [
                 dict(window_seconds=18000, status='available', observed_at=now - 20,
                      resets_at=now + 300, remaining_percent=64),
@@ -154,10 +158,15 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
             assert antigravity == dict(provider='antigravity', windows=[], status='unavailable')
             assert dsh == dict(provider='dsh', status='available', windows=[],
                                balance_usd='8.40', balance_available=True, observed_at=now - 25)
+            assert go['provider'] == 'opencode-go' and go['status'] == 'available'
+            assert [(w['window_seconds'], w['remaining_percent']) for w in go['windows']] == [
+                (18000, 70), (604800, 50), (None, 25),
+            ]
             assert calls == [('/api/quotas', None)]
 
             upstream['providers'][3]['balance'].update(total_balance='-0.021', is_available=False)
-            balance = json.loads(request(port, '/view/quotas')[2])['providers'][-1]
+            balance = next(provider for provider in json.loads(request(port, '/view/quotas')[2])['providers']
+                           if provider['provider'] == 'dsh')
             assert balance['balance_usd'] == '-0.03' and balance['balance_available'] is False
 
             upstream.clear()

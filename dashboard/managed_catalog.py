@@ -66,6 +66,8 @@ def catalog_providers(backends, availability, *, mode, enabled):
             provider['effort_default'] = first['default_effort']
         if 'allowed_workspaces' in spec:
             provider['workspace_restricted'] = True
+        if spec.get('relayed') is True:
+            provider['relayed'] = True
         providers.append(provider)
     return providers
 
@@ -166,6 +168,7 @@ def standard_catalog(config_file, *, mode):
                 'models': [], 'default_model': CONNECTIONS['GO_DEFAULT_MODEL'] if source == GO_MODEL_SOURCE else None,
                 'model_error': 'discovery_required',
                 'efforts': [], 'context': None, 'context_source': 'unreported',
+                **({'relayed': True} if source == GO_MODEL_SOURCE or spec.get('relayed') is True else {}),
                 **({'workspace_restricted': True} if 'allowed_workspaces' in spec else {})})
     return result
 

@@ -136,17 +136,22 @@ def test_read_only_relay_denies_spawn_before_upstream():
 
 
 def test_mobile_preserves_workspace_restriction_and_uses_fixed_rejection_reason():
-    provider = {'id':'opencode-go', 'label':'OpenCode Go', 'workspace_restricted':True,
+    provider = {'id':'opencode-go', 'label':'OpenCode Go', 'workspace_restricted':True, 'relayed':True,
                 'allowed_workspaces':['/fixture/private-allowlist'],
                 'models':[{'id':'fixture-model'}], 'harnesses':[{'id':'hermes','available':True}]}
-    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]},
-                        lambda _: {'ok':False, 'error_code':'connection_workspace_not_allowed',
-                                   'error':'/fixture/private-upstream-detail'}, lambda _: {})
-    catalog = store.catalog('a'*32, configurable=False)
+    launches = []
+    def launch(body):
+        launches.append(body)
+        return {'ok':False, 'error_code':'connection_workspace_not_allowed',
+                'error':'/fixture/private-upstream-detail'}
+    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]}, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=True)
     assert catalog['models'][0]['workspace_restricted'] is True
+    assert catalog['models'][0]['relayed'] is True
     assert 'private-allowlist' not in json.dumps(catalog)
-    value = dict(payload(catalog, configurable=False), harness='hermes', effort=None)
+    value = dict(payload(catalog), harness='hermes', effort=None, computer=False, browser=False)
     assert store.launch('a'*32, value) == {'state':'failed','failure_reason':'workspace_not_allowed'}
+    assert launches[0]['tools'] == {'screen_off':True, 'browser_off':True}
 
 
 def test_standalone_antigravity_lists_and_launches_fixed_effort_models():

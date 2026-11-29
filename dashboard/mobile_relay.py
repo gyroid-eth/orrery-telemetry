@@ -298,6 +298,8 @@ def static_assets(root=HERE):
     # Byte-identical canonical icon, bundled for the manual mobile reader even
     # when ordinary dashboard DeepSeek presentation is not opted in.
     fixed['/assets/deepseek.svg']=(root/'mobile/assets/deepseek.svg','image/svg+xml')
+    for logo in ('opencode-go-dark.svg', 'opencode-go-light.svg'):
+        fixed['/assets/'+logo]=(root/'mobile/assets'/logo,'image/svg+xml')
     # Names come from a fixed product-owned directory, never operator overlays.
     # The allowlist is fixed at server construction; traversal/query is rejected.
     for p in (root/'portraits_64').glob('*.png'):

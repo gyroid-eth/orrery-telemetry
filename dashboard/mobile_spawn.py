@@ -145,6 +145,7 @@ def _catalog_choices(value):
             models.append({'provider': provider_id, 'provider_label': label,
                            **({'locality': 'local'} if locality == 'local' else {}),
                            **({'workspace_restricted': True} if provider.get('workspace_restricted') is True else {}),
+                           **({'relayed': True} if provider.get('relayed') is True else {}),
                            'model': model['id'], 'default': model.get('default') is True,
                            'harnesses': routes, 'url_index': index, 'url_key': url_key})
     native_browser = value.get('native_browser_dirs')
@@ -186,6 +187,8 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
         tools['screen'] = {'access': 'read' if computer == 'view' else 'operate'}
         if managed_screen:
             tools['screen']['server'] = 'orrery-screen'
+    elif model.get('relayed') and not computer:
+        tools['screen_off'] = True
     if browser_mode is not None:
         tools['browser_mode'] = browser_mode
     elif browser:
@@ -304,7 +307,7 @@ class MobileSpawn:
             'configurable':configurable,
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
-                                  'url_index','workspace_restricted'}} for model in models],
+                                  'url_index','workspace_restricted','relayed'}} for model in models],
             'directories':directories,
         }
 

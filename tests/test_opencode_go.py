@@ -1,10 +1,15 @@
 import io
 import json
+from http.server import ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import pytest
 
-from dashboard import managed_catalog
+from dashboard import managed_catalog, server
 from dashboard.quotas.opencode_go import OpenCodeGoUsageProvider
 from dashboard.quotas.opencode_go_worker import ENDPOINT, fetch_usage
 from hooks import harness_child, opencode_go_models
@@ -33,7 +38,8 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
     monkeypatch.setattr(managed_catalog, 'dynamic_selection', lambda *args, **kwargs: {})
     monkeypatch.setattr(models_api, 'read_models', lambda *args, **kwargs: models_api.parse_models(MODEL_LIST))
     rows = managed_catalog.standard_catalog(manifest, mode='legacy')
-    assert rows[0]['dynamic_models'] and rows[0]['workspace_restricted'] and rows[0]['locality'] == 'cloud'
+    assert rows[0]['dynamic_models'] and rows[0]['workspace_restricted'] and rows[0]['relayed']
+    assert rows[0]['locality'] == 'cloud'
     assert not rows[0]['models']
     result, = managed_catalog.discover_catalog(rows, manifest, mode='legacy')
     default, new, embedding, free = result['models']
@@ -47,6 +53,34 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
     assert {row['reason'] for row in free['harnesses']} == {'opencode_app_required'}
     assert all(not row['available'] for row in free['harnesses'])
     assert all('url_index' not in model for model in result['models'])
+
+
+def test_workspace_preview_checks_selected_folder_and_does_not_disclose_roots(tmp_path, monkeypatch):
+    allowed = tmp_path.resolve() / 'public'
+    allowed.mkdir()
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({'enabled': True, 'backends': {
+        'preview': {'kind': 'strata', 'allowed_workspaces': [str(allowed)]},
+    }}))
+    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(manifest))
+    http = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+    worker = Thread(target=http.serve_forever, daemon=True)
+    worker.start()
+    try:
+        def fetch(directory, **headers):
+            query = urlencode({'provider': 'preview', 'dir': directory})
+            request = Request(f'http://127.0.0.1:{http.server_port}/api/spawn-workspace?{query}', headers=headers)
+            with urlopen(request, timeout=3) as response:
+                return json.load(response)
+        assert fetch(allowed) == {'allowed': True}
+        assert fetch(tmp_path) == {'allowed': False}
+        with pytest.raises(HTTPError) as error:
+            fetch(allowed, Origin='https://foreign.example')
+        assert error.value.code == 403
+    finally:
+        http.shutdown()
+        http.server_close()
+        worker.join(timeout=2)
 
 
 def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, tmp_path):
