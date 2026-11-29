@@ -167,6 +167,9 @@ TRUST = (
     "  decision will be saved.\n\n"
     "› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit\n"
 )
+# Native macOS capture from upstream human-wait-captures.json (Codex 0.167.2);
+# the same option and footer are reported on 0.171.
+TRUST_BACK = (pathlib.Path(__file__).with_name("fixtures") / "codex-0.167-trust-frame.txt").read_text(encoding="utf-8")
 LEGACY_TRUST = ("> You are in /home/example\n"
                 "  Do you trust the contents of this directory? Working with untrusted contents\n"
                 "› 1. Yes, continue\n  2. No, quit\n  Press enter to continue\n")
@@ -219,8 +222,9 @@ def _watch(tmp_path, screens: list[str], statuses: list[str] | None = None, aliv
     return result, keys, notes
 
 
-def test_the_real_trust_screen_is_answered_and_the_rollout_confirms_the_start(tmp_path):
-    result, keys, notes = _watch(tmp_path, [PROVISIONAL, TRUST, STARTED],
+@pytest.mark.parametrize("trust", [TRUST, TRUST_BACK], ids=["quit", "back"])
+def test_the_real_trust_screen_is_answered_and_the_rollout_confirms_the_start(tmp_path, trust):
+    result, keys, notes = _watch(tmp_path, [PROVISIONAL, trust, STARTED],
                                  ["unknown", "unknown", "unknown", "started"])
     assert "STATUS=0 VERIFIED=true" in result.stdout, result.stderr
     assert keys == ["send-keys -t Child C-m"]
@@ -354,13 +358,34 @@ def test_a_real_trust_screen_below_a_task_that_quotes_one_is_answered(tmp_path):
     assert keys == ["send-keys -t Child C-m"]
 
 
-def test_the_trust_detector_accepts_the_captured_wsl_frame():
-    frame = pathlib.Path(__file__).with_name("fixtures") / "codex-0.158-trust-frame.txt"
+@pytest.mark.parametrize("filename", ["codex-0.158-trust-frame.txt", "codex-0.167-trust-frame.txt"])
+def test_the_trust_detector_accepts_the_captured_frame(filename):
+    frame = pathlib.Path(__file__).with_name("fixtures") / filename
     body = (_extract("pane_nonblank_tail") + _extract("pane_normalize_nbsp") + _extract("codex_trust_screen_up")
             + '\ncodex_trust_screen_up "$(cat "$FRAME")"\n')
     result = subprocess.run(["/bin/bash", "-c", body], env=dict(os.environ, FRAME=str(frame)),
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("screen", [
+    TRUST_BACK.replace("esc back", "esc quit"),
+    TRUST.replace("esc quit", "esc back"),
+    TRUST_BACK.replace("1. Trust and continue", "1. Open restricted"),
+    TRUST_BACK.replace("› 1.", "  1."),
+    TRUST_BACK + PROVISIONAL,
+], ids=["mismatched-quit", "mismatched-back", "restricted", "no-cursor", "composer"])
+def test_unverified_back_layouts_get_no_keys(tmp_path, screen):
+    result, keys, _ = _watch(tmp_path, [screen])
+    assert keys == []
+    assert "STATUS=3" in result.stdout
+
+
+def test_back_selected_is_not_confirmed(tmp_path):
+    selected_back = TRUST_BACK.replace("› 1.", "  1.").replace("  2.", "› 2.")
+    result, keys, _ = _watch(tmp_path, [selected_back, STARTED])
+    assert "STATUS=3" in result.stdout
+    assert keys == ["send-keys -t Child Up"]
 
 
 def test_the_launcher_never_pastes_or_submits_a_cold_codex_task():
