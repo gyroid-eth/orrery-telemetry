@@ -72,7 +72,8 @@ function readerProfile(name,recordedModel=''){
  const a=rows[0],profile={name:a.name,model:a.model||'',provider:a.provider||'',locality:a.locality};
  if(recordedModel){
   profile.model=recordedModel;
-  if(profile.locality!=='local'&&profile.provider!=='local')profile.provider=/^deepseek[- /]/i.test(recordedModel)?'deepseek':'';
+  if(profile.locality!=='local'&&profile.provider!=='local'&&profile.provider!=='opencode-go')
+    profile.provider=/^deepseek[- /]/i.test(recordedModel)?'deepseek':'';
  }
  return profile;
 }

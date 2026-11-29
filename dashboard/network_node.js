@@ -48,6 +48,7 @@ const _PROVIDER_ASPECT = {
   anthropic: 1,         // 24x24 正方形（Claude logo）
   openai:    256/260,   // ~0.98 (ほぼ正方形)
   google:    1,         // 24x24 正方形（Gemini logo）
+  'opencode-go': 4/5,
   ...Object.fromEntries(Object.entries(window.OrreryLocalModelMakers).map(
     ([maker,{aspect}])=>[maker,aspect])),
 };
@@ -94,7 +95,7 @@ function providerBadge(provider,x,y,size=14){
   if(!ar)return badge;
   const h=size*.58,w=h*ar;
   badge.appendChild(svgEl('image',{class:'provider-logo','data-provider':maker,
-    href:assetURL(maker),
+    href:assetURL(maker==='opencode-go'?'opencode-go-dark':maker),
     x:(-w/2).toFixed(2), y:(-h/2).toFixed(2),
     width:w.toFixed(2), height:h.toFixed(2),
     preserveAspectRatio:'xMidYMid meet'}));

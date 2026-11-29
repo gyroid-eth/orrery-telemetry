@@ -78,8 +78,9 @@
   }
 
   const receiptKey = 'orrery-mobile-launch-receipt';
-  const providerIcons = new Map([['claude', 'anthropic'], ['codex', 'openai'], ['gemini', 'google'], ['deepseek', 'deepseek']]);
-  const providerOrder = [...providerIcons.keys(), 'local'];
+  const providerIcons = new Map([['claude', 'anthropic'], ['codex', 'openai'], ['gemini', 'google'],
+    ['opencode-go', 'opencode-go-dark'], ['deepseek', 'deepseek']]);
+  const providerOrder = [...providerIcons.keys()];
   const failureReasons = new Map([
     ['unsupported_tools', 'Turn off optional tools or choose another harness.'],
     ['browser_setup', 'Turn off Browser or set up Chrome on your computer.'],
@@ -199,7 +200,8 @@
       modelGroups.get(key).indices.push(index);
     }
     const order = [...providerOrder.filter(key => modelGroups.has(key)),
-      ...[...modelGroups.keys()].filter(key => !providerOrder.includes(key))];
+      ...[...modelGroups.keys()].filter(key => key !== 'local' && !providerOrder.includes(key))];
+    if (modelGroups.has('local')) order.push('local');
     const current = providerFor(selectedModel());
     const fragment = document.createDocumentFragment();
     for (const key of order) {
@@ -215,6 +217,7 @@
         const img = document.createElement('img');
         img.alt = '';
         img.src = '/assets/' + providerIcons.get(key) + '.svg';
+        if (key === 'opencode-go') img.classList.add('opencode-brand');
         tab.append(img);
       } else if (key === 'local') {
         tab.append(spawnIcon('launch-local'));

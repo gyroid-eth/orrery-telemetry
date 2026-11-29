@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_FLOOR
 import re
 
 
-PROVIDERS = ('claude', 'codex', 'antigravity', 'dsh', 'opencode-go')
+PROVIDERS = ('claude', 'codex', 'antigravity', 'opencode-go', 'dsh')
 FRESH_SECONDS = 300
 _MAX_EPOCH = 253402300799  # Last second of 9999, within JavaScript Date range.
 _USD = re.compile(r'-?[0-9]{1,12}(?:\.[0-9]{1,12})?')

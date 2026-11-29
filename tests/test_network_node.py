@@ -19,3 +19,26 @@ def test_shared_network_medallion_keeps_legacy_shape():
     global_js=(ROOT/'dashboard/global_ui.js').read_text()
     assert 'window.OrreryNetworkNode.render(name,g,' in html
     assert 'window.OrreryNetworkNode.render(a.name,' in global_js
+
+
+def test_open_code_badge_uses_the_provider_for_both_native_harnesses():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is unavailable')
+    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
+const api=window.OrreryNetworkNode;
+const rows=[
+  {name:'ProbeCurie',provider:'opencode-go',harness:'dsh',model:'deepseek-v4.1-flash'},
+  {name:'ProbeNewton',provider:'opencode-go',harness:'hermes',model:'gpt-6-luna'},
+];
+process.stdout.write(JSON.stringify(rows.map(row=>{
+  const provider = api.providerKeyFor(row);
+  const logo = api.providerBadge(provider, 0, 0).children.find(el => el.tag === 'image');
+  return [provider, logo.attrs.href, logo.attrs['data-provider']];
+})));
+"""
+    result = subprocess.run([node, '-e', script], capture_output=True, text=True, check=True, timeout=10)
+    assert json.loads(result.stdout) == [
+        ['opencode-go', '/assets/opencode-go-dark.svg?v=0', 'opencode-go'],
+        ['opencode-go', '/assets/opencode-go-dark.svg?v=0', 'opencode-go'],
+    ]

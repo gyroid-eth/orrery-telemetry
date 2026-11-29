@@ -145,7 +145,7 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
             assert private.encode() not in body
             payload = json.loads(body)
             assert payload['fresh_seconds'] == 300
-            claude, codex, antigravity, dsh, go = payload['providers']
+            claude, codex, antigravity, go, dsh = payload['providers']
             assert claude['windows'] == [
                 dict(window_seconds=18000, status='available', observed_at=now - 20,
                      resets_at=now + 300, remaining_percent=64),
