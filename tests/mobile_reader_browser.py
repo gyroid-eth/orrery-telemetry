@@ -190,7 +190,9 @@ def serve_reader(session=None):
                         browser_use=dict(value='off', action='restart', options=['off', 'temporary'],
                                          reason='', observation='', unavailable={'personal':'My Chrome is unavailable'}),
                     )
-                    return self.send(dict(response, controls=controls, can_exit=True, ticket='a'*32, managed_launch=False))
+                    features = {'permission_batch':True} if state.get('permission_batch') else {}
+                    return self.send(dict(response, controls=controls, can_exit=True, ticket='a'*32,
+                                          managed_launch=False, **features))
                 state['gate'].wait(5)
                 if action == 'exit':
                     return self.send(dict(response, ok=False, error='The session no longer exists'))

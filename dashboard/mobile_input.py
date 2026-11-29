@@ -39,7 +39,8 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'session':{'epoch','action'}}
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},
-                 'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'}}
+                 'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
+                 'permissions':{'ticket','value'}}
 
 def request_fields(operation,payload,*,fresh=None):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
@@ -59,6 +60,11 @@ def request_fields(operation,payload,*,fresh=None):
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
+        if action=='permissions':
+            value=payload.get('value')
+            if (not isinstance(value,dict) or set(value)!={'computer_use','browser_mode'}
+                    or value['computer_use'] not in ('off','view','control')
+                    or value['browser_mode'] not in ('off','temporary','personal')):return False
     if operation=='targets' and ('mail_instance_id' in payload or 'mail_agent_id' in payload):
         if fresh is False:return False
         fields|={'mail_instance_id','mail_agent_id'}
@@ -148,7 +154,9 @@ def _session_response(value, action):
                 and isinstance(value['error'], str) and type(value.get('stopped', False)) is bool):
             return value
     elif value.get('ok') is True:
-        if action == 'view' and set(value) == base | {'ticket', 'controls', 'can_exit', 'managed_launch'}:
+        view_fields = base | {'ticket', 'controls', 'can_exit', 'managed_launch'}
+        if (action == 'view' and view_fields <= set(value) <= view_fields | {'permission_batch'}
+                and ('permission_batch' not in value or value['permission_batch'] is True)):
             controls = value['controls']
             if (type(value['can_exit']) is bool and type(value['managed_launch']) is bool
                     and (value['ticket'] is None or _matches(EPOCH, value['ticket']))
@@ -172,7 +180,7 @@ def _session_response(value, action):
                     return value
         if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
             return value
-        if (action in {'computer_use', 'browser_mode'} and set(value) == base | {'result', 'warning'}
+        if (action in {'computer_use', 'browser_mode', 'permissions'} and set(value) == base | {'result', 'warning'}
                 and value['result'] in ('restarted', 'resumed')
                 and isinstance(value['warning'], str)):
             return value
@@ -282,6 +290,7 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
             if operation=='capability':headers['X-ORRERY-Mobile-Session-Controls']='1'
+            if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
             connection.request('POST','/_mobile/terminal/'+operation,body=data,headers={

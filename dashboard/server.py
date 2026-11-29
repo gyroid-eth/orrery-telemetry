@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 62
+API_GENERATION = 63
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2887,6 +2887,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         controls = agent_card.permission_controls(row, browser_options, browser_unavailable=permission_browser_unavailable)
         if controls is not None:
             row["permission_controls"] = controls
+            if all(control["can_change"] for control in controls.values()):
+                row["permission_batch"] = True
             if not any(control["can_change"] for control in controls.values()):
                 reasons = dict.fromkeys(control["change_reason"] for control in controls.values() if control["change_reason"])
                 row.update(permission_resume_supported=False,
@@ -8823,18 +8825,19 @@ def _standalone_permission_block(registration, name):
 
 
 def _valid_permission_request(permission):
-    """Validate one change independently of the harness that owns the session."""
+    """Validate the requested changes independently of the session's harness."""
     if not isinstance(permission, dict):
         return False
     if "adopt" in permission and permission["adopt"] is not True:
         return False
-    if len(permission) != (3 if "adopt" in permission else 2):
+    fields = set(permission) - {"history_session_id", "adopt"}
+    if fields not in ({"computer_use"}, {"browser_mode"}, {"browser_use"}, {"computer_use", "browser_mode"}):
         return False
     sid = permission.get("history_session_id")
     return (isinstance(sid, str) and _PERMISSION_HISTORY_ID.fullmatch(sid) is not None
-            and (permission.get("computer_use") in ("off", "view", "control")
-                 or permission.get("browser_mode") in ("off", "temporary", "personal")
-                 or type(permission.get("browser_use")) is bool))
+            and ("computer_use" not in fields or permission["computer_use"] in ("off", "view", "control"))
+            and ("browser_mode" not in fields or permission["browser_mode"] in ("off", "temporary", "personal"))
+            and ("browser_use" not in fields or type(permission["browser_use"]) is bool))
 
 
 def _standalone_permission_state(registration, provider, sid, cwd, *, live=None, **profile):
@@ -9022,7 +9025,7 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
         if requested:
             return {"ok": False, "error": "permission cannot be combined with base or tools"}
         if not _valid_permission_request(permission):
-            return {"ok": False, "error": "permission requires a history_session_id and one valid computer_use, browser_mode or browser_use value"}
+            return {"ok": False, "error": "permission requires a history_session_id and valid permission settings"}
         requested = True
     audit = {"tools_change": "not_started"}
 
@@ -9224,7 +9227,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         profile = "orrery-only" if spec["base"] == "mail-only" else "inherit"
     else:
         keep_personal_device = (saved and spec["tools"].get("browser_mode") == "personal"
-                                and (permission is not None and "computer_use" in permission
+                                and (permission is not None and not {"browser_mode", "browser_use"} & permission.keys()
                                      or permission is None and tools is _TOOLS_UNSET))
         saved_device = saved["chrome_device"] if keep_personal_device else ""
         chrome, device = selection.merge_chrome(spec, False, saved_device)
