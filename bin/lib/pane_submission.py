@@ -522,7 +522,8 @@ def _claude_compacting(above, footer):
 def frame(metadata, lines, pane):
     fields = metadata.split('\t')
     size = None
-    if len(fields) == 12:
+    # Legacy captures can omit the MCP preparation field before the viewport size.
+    if len(fields) in (11, 12):
         width, height = fields[-2:]
         del fields[-2:]
         size = (0, 0)

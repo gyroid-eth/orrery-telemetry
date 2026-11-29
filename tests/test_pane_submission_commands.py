@@ -103,7 +103,8 @@ def test_watcher_samples_the_last_frame_only_when_draft_confirmation_fails(monke
 
 
 @pytest.mark.parametrize('layout', ['feature-box', 'no-feedback', 'room-for-full'])
-def test_claude_pastes_only_the_notice_that_fits_the_viewport(monkeypatch, tmp_path, layout):
+@pytest.mark.parametrize('legacy_metadata', [False, True])
+def test_claude_pastes_only_the_notice_that_fits_the_viewport(monkeypatch, tmp_path, layout, legacy_metadata):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     lock = tmp_path / 'pane.lock'
@@ -128,7 +129,8 @@ def test_claude_pastes_only_the_notice_that_fits_the_viewport(monkeypatch, tmp_p
     actions = []
 
     def metadata(cursor):
-        return f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t35\t1\tclaude\t0\t99\t{height}'
+        preparing = '' if legacy_metadata else '\t0'
+        return f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t35\t1\tclaude{preparing}\t99\t{height}'
 
     # The captured viewport contains a prefix and no lower rule. A matching
     # prefix cannot prove the rest of the input or its ownership.
