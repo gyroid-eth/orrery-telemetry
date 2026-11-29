@@ -234,6 +234,16 @@ def test_config_file_without_review_reads_but_neither_shows_history_nor_sends(en
     assert config.history_enabled is False and config.input_enabled is False
 
 
+def test_custom_settings_file_keeps_session_controls_outside_the_managed_policy(env, monkeypatch, tmp_path):
+    path = tmp_path / 'custom.json'
+    ms.save({**ms.load(), 'access': True, 'owner_login': OWNER, 'public_origin': ORIGIN,
+             'policy_reviewed_at': '2026-11-05T01:02:03Z'}, path)
+    seen = {}
+    monkeypatch.setattr(relay, 'serve', lambda config, **options: seen.update(options) or 0)
+    assert relay.main(['--config', str(path)]) == 0
+    assert seen['can_send']() is True and seen['session_controls'] is False
+
+
 def test_config_file_with_access_off_starts_nothing(env, monkeypatch, capsys):
     monkeypatch.setattr(relay, 'serve', lambda config: pytest.fail('must not listen'))
     assert relay.main(['--config', str(ms.settings_path())]) == 0

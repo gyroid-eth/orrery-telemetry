@@ -180,10 +180,11 @@ def _session_response(value, action):
 
 
 class InputClient:
-    def __init__(self,port,owner):
+    def __init__(self,port,owner,*,managed_send=False):
         if type(port) is not int or not 1<=port<=65535: raise ValueError('input_port')
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
         self.fresh=False
+        self.managed_send=managed_send
 
     def call(self,operation,payload=None):
         payload={} if payload is None else payload
@@ -281,6 +282,7 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
             if operation=='capability':headers['X-ORRERY-Mobile-Session-Controls']='1'
+            if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
             connection.request('POST','/_mobile/terminal/'+operation,body=data,headers={
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',

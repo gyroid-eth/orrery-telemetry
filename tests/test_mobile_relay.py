@@ -912,3 +912,29 @@ def test_disabling_send_keeps_the_pending_result_connected():
             finish.set()
             worker.join(4)
     assert replies == [(200, dict(ok=False, error='Resume skipped', stopped=True))]
+
+
+@pytest.mark.parametrize('managed', [False, True])
+def test_session_client_marks_only_managed_send_requests(managed):
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    headers = []
+    class Cockpit(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            headers.append(self.headers.get('X-ORRERY-Mobile-Managed-Send'))
+            value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            body = json.dumps(dict(contract=CONTRACT, epoch=value['epoch'], ok=True, result='exited', stopped=True)).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Cockpit)) as port:
+        client = InputClient(port, 'owner@example.test', managed_send=managed)
+        result = client.call('session', dict(epoch='a'*32, action='exit', ticket='b'*32))
+    assert result['stopped'] is True
+    assert headers == ['1' if managed else None]

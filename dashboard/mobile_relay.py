@@ -379,7 +379,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.command=='HEAD':self._send(200,b'');return
             if not self.server.mobile_can_send():
                 self._send(200,{'contract':mobile_input.CONTRACT,'enabled':False});return
-            try:self._send(200,self.server.mobile_input.call('capability'))
+            try:
+                capability=self.server.mobile_input.call('capability')
+                if not self.server.mobile_session_controls:
+                    capability={key:value for key,value in capability.items() if key!='session_controls'}
+                self._send(200,capability)
             except Exception:self._send(503,{'error':'input_unavailable','enabled':False})
             return
         if self.path=='/view/history':
@@ -532,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
             self._push_post();return
         operation=self.path.removeprefix('/view/terminal/')
         if (not self.server.mobile_can_send() or not self.path.startswith('/view/terminal/')
-                or operation not in mobile_input.OPERATIONS):
+                or operation not in mobile_input.OPERATIONS
+                or operation=='session' and not self.server.mobile_session_controls):
             self._no_method();return
         self.close_connection=True
         if not self._admitted(write=True):
@@ -633,12 +638,13 @@ class ReaderServer(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None, can_send=None):
+def make_server(config:Config, *, store=None, mail_store=None, input_client=None, history_client=None, demo_client=None, push_service=None, root=HERE, test_port=None, can_send=None, session_controls=True):
     # Tests can request an ephemeral loopback port; CLI has no bind-host option.
     server=ReaderServer(('127.0.0.1',config.listen_port if test_port is None else test_port),Handler)
     server.daemon_threads=True
     server.mobile_config=config
     server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
+    server.mobile_session_controls=session_controls
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
     server.mobile_store=store if store is not None else SnapshotStore(upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
@@ -646,7 +652,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_demo=demo_client if demo_client is not None else DemoClient(config.cockpit_port)
     server.mobile_assets=static_assets(Path(root))
     server.mobile_input=(input_client if input_client is not None else
-                         mobile_input.InputClient(config.cockpit_port,config.owner_login) if config.input_enabled else None)
+                         mobile_input.InputClient(config.cockpit_port,config.owner_login,managed_send=can_send is not None)
+                         if config.input_enabled else None)
     server.mobile_spawn=mobile_spawn.MobileSpawn(Upstream(config.cockpit_port).spawn_catalog,
                                                 upstream.spawn_agent,upstream.spawn_status)
     server.mobile_history=(history_client if history_client is not None else
@@ -734,11 +741,12 @@ def run_from_settings(path,parser):
             return False
         return (current['access'] and current['send'] and current['policy_reviewed_at'] is not None
                 and current['owner_login'] == config.owner_login and current['public_origin'] == config.public_origin)
-    return serve(config, can_send=can_send)
+    return serve(config, can_send=can_send,
+                 session_controls=path.resolve()==mobile_settings.settings_path().resolve())
 
 
-def serve(config, *, can_send=None):
-    server=make_server(config, can_send=can_send)
+def serve(config, *, can_send=None, session_controls=True):
+    server=make_server(config, can_send=can_send, session_controls=session_controls)
     print(f'Mobile reader listening on 127.0.0.1:{config.listen_port}; {history_note(config)} Serve and device policy are operator-managed.',flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
