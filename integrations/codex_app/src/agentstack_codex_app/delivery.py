@@ -23,6 +23,12 @@ class DeliveryScope:
     mail_instance_id: str
 
 
+class DeliveryScopeError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True, slots=True)
 class DeliveryStatus:
     pending_count: int
@@ -356,7 +362,9 @@ class DeliveryManager:
         project_key: str,
         agent_name: str,
         message_id: int,
-    ) -> bool:
+        *,
+        with_status: bool = False,
+    ) -> bool | DeliveryStatus:
         """Explicitly reset one failed or terminal delivery for operator replay."""
 
         project_key = self._project(project_key)
@@ -396,31 +404,37 @@ class DeliveryManager:
                     now,
                 ),
             )
+            if with_status:
+                return self._status(connection, project_key, agent_name)
         return True
 
     def status(self, project_key: str, agent_name: str) -> DeliveryStatus:
         project_key = self._project(project_key)
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT status, COUNT(*) AS count
-                FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ?
-                GROUP BY status
-                """,
-                (project_key, agent_name),
-            ).fetchall()
-            error = connection.execute(
-                """
-                SELECT last_error
-                FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ?
-                  AND last_error IS NOT NULL
-                ORDER BY updated_at DESC
-                LIMIT 1
-                """,
-                (project_key, agent_name),
-            ).fetchone()
+            return self._status(connection, project_key, agent_name)
+
+    @staticmethod
+    def _status(connection: sqlite3.Connection, project_key: str, agent_name: str) -> DeliveryStatus:
+        rows = connection.execute(
+            """
+            SELECT status, COUNT(*) AS count
+            FROM codex_app_delivery_state
+            WHERE project_key = ? AND agent_name = ?
+            GROUP BY status
+            """,
+            (project_key, agent_name),
+        ).fetchall()
+        error = connection.execute(
+            """
+            SELECT last_error
+            FROM codex_app_delivery_state
+            WHERE project_key = ? AND agent_name = ?
+              AND last_error IS NOT NULL
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (project_key, agent_name),
+        ).fetchone()
         counts = {str(row["status"]): int(row["count"]) for row in rows}
         return DeliveryStatus(
             pending_count=sum(
@@ -468,13 +482,14 @@ class DeliveryManager:
 
     def _check_mail_instance(self) -> None:
         if self.mail_instance is None or self.mail_instance() != self.scope.mail_instance_id:
-            raise ValueError("Delivery Mail instance does not match the active connection")
+            raise DeliveryScopeError("mail_instance_mismatch", "Delivery Mail instance does not match the active connection")
 
     def _check_database_instance(self, connection: sqlite3.Connection) -> None:
         row = connection.execute("SELECT value FROM codex_app_delivery_metadata WHERE key = ?",
                                  ("expected_mail_instance_id",)).fetchone()
         if row is None or row[0] != self.scope.mail_instance_id:
-            raise ValueError("Delivery ledger belongs to another or unverified Mail instance")
+            raise DeliveryScopeError("delivery_ledger_instance_mismatch",
+                                     "Delivery ledger belongs to another or unverified Mail instance")
 
     @contextmanager
     def _connect(self, *, check_scope: bool = True) -> Iterator[sqlite3.Connection]:

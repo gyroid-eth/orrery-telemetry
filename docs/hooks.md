@@ -54,7 +54,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 
 ### `check-file-reservation.sh`
 
-単一スコープの切替が完了すると、通常ランタイムの編集フックは `protected-roots.json` を編集直前に読みます。有効な台帳が空なら予約は不要です。保護フォルダ内では `agentstack-protected-roots status --json --check-path <file>` が返す物理絶対パスを取得・確認・更新・解放に使います。台帳の欠落、破損、移行中は `PROTECTED_ROOTS_STATE_INVALID` で編集を拒否します。成功後は事前に照合した予約 ID で解放するため、編集中の台帳変更は解放に影響しません。切替前は従来の保護フォルダ設定が有効です。
+単一スコープの切替が完了すると、通常ランタイムの編集フックは `protected-roots.json` を編集直前に読みます。有効な台帳が空なら予約は不要です。保護フォルダ内では `agentstack-protected-roots status --json --check-path <file>` が返す物理絶対パスを取得・確認・更新・解放に使います。台帳の欠落、破損、移行中は `PROTECTED_ROOTS_STATE_INVALID` で編集を拒否します。成功後の解放フックがあるツールは、編集中に台帳が変わっても事前に確認した予約 ID を解放します。Codex CLI の `apply_patch` は引き続き手動で解放します。切替前は従来の保護フォルダ設定が有効です。
 
 - **発火:** `Edit` / `Write` の直前。managed 起動では、計算済み `AGENTSTACK_PROTECTED_ROOTS`（設定順の意図的な `AGENTSTACK_EXTRA_PROTECTED_ROOTS`、次に実際の起動 workspace）内だけ enforcement します。保護するかどうかは root との一致で決めますが、managed 起動の予約識別子は root に依存しない物理絶対 path とし、同じ file を別の起動 folder から編集しても衝突を検知します。managed hook は file/root の canonical path を比較します。legacy/direct session は、root 未設定時の project root fallback を含む従来の root/path 解決を維持します。新しい managed 起動は path 形式の namespace を追加保護 root と見なしません。旧 session の restart 前に[保護設定の移行](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#reservation-の保護範囲と移行)を確認してください。
 - **project key:** `AGENTSTACK_PROJECT_KEY` → `PROJECT_KEY` → `${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh` の `AGENTSTACK_PROJECT_KEY` → hook input の cwd の順で解決します。installed `env.sh` は shell として source せず、対象の `export AGENTSTACK_PROJECT_KEY=...` だけを literal として読みます。この共通 resolver は registration guard、session reminder、child cleanup、`agentstack-await-reply` も使うため、launcher を経由しない editor session でも install 時と同じ project を参照します。

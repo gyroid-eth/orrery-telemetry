@@ -98,16 +98,6 @@ def run_shared_guard(guard: Path, document: dict, cwd: str, timeout: float):
 
 def main() -> int:
     try:
-        post = sys.argv[1:] == ['--post']
-        if post:
-            install = Path(os.environ.get('AGENTSTACK_HOME') or Path.home() / '.agentstack')
-            descriptor = install / 'connections/local.json'
-            if not os.path.lexists(descriptor):
-                return 0
-            import runpy
-            scope = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/instance_scope.py'))
-            if scope['read_scope'](install) is None:
-                return 0
         raw = sys.stdin.read(1048577)
         if len(raw) > 1048576:
             raise ValueError('hook input exceeds 1 MiB')
@@ -121,7 +111,7 @@ def main() -> int:
         cwd = payload.get('cwd')
         if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
             raise ValueError('absolute, existing payload cwd required')
-        guard = Path(__file__).with_name('release-file-reservation.sh' if post else 'check-file-reservation.sh')
+        guard = Path(__file__).with_name('check-file-reservation.sh')
         if not guard.is_file():
             raise ValueError('shared reservation guard unavailable')
         deadline = time.monotonic() + 25
@@ -137,8 +127,7 @@ def main() -> int:
                 candidate = candidate.parent.resolve() / candidate.name
             else:
                 candidate = candidate.resolve()
-            document = dict(payload, tool_name=operation, tool_input={'file_path': str(candidate)},
-                            reservation_target=path)
+            document = dict(payload, tool_name=operation, tool_input={'file_path': str(candidate)})
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError('reservation checks exceeded their time budget')

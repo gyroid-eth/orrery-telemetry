@@ -22,7 +22,7 @@ def test_plugin_hooks_wire_every_p1_telemetry_event():
         "SubagentStop",
     }
     for event, groups in hooks.items():
-        assert len(groups) == (2 if event in {"PreToolUse", "PostToolUse"} else 1)
+        assert len(groups) == (2 if event == "PreToolUse" else 1)
         handler = groups[0]["hooks"][0]
         assert handler["type"] == "command"
         assert handler["async"] is False
@@ -35,10 +35,6 @@ def test_plugin_hooks_wire_every_p1_telemetry_event():
             assert handler["timeout"] == 30
         else:
             assert handler["command"] == '"$PLUGIN_ROOT/scripts/run-hook.sh"'
-    release = hooks["PostToolUse"][1]
-    assert release["matcher"] == "^apply_patch$"
-    assert release["hooks"] == [{"type": "command", "async": False, "timeoutSec": 30, "timeout": 30,
-                                "command": '"$PLUGIN_ROOT/scripts/run-reservation-guard.sh" --post'}]
 
 
 def test_plugin_shell_hook_is_synchronous_and_uses_the_core_key_guard():

@@ -22,9 +22,10 @@ def write_state(path, data):
 
 
 @pytest.fixture
-def protection(mail, tmp_path):
+def protection(mail, tmp_path, request):
     # Only the fixture DB is switched. The outer Mail fixture is shared by
     # this test module on each worker, so undo the marker after every case.
+    instance = getattr(request, "param", True)
     project = tmp_path.resolve() / "project"
     project.mkdir()
     call(mail, "ensure_project", human_key=str(project))
@@ -33,13 +34,17 @@ def protection(mail, tmp_path):
     with closing(sqlite3.connect(mail["db"])) as conn, conn:
         baseline = conn.execute("SELECT id FROM projects WHERE human_key = ?", (str(project),)).fetchone()[0]
         assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1
-        conn.execute("CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute("INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance')")
+        if instance:
+            conn.execute("CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance')")
     install = tmp_path / "install"
     descriptor = install / "connections/local.json"
     descriptor.parent.mkdir(parents=True)
-    write_state(descriptor, {"scope_mode": "instance", "canonical_project_key": str(project),
-                             "expected_server_instance_id": call(mail, "health_check")["server_instance_id"]})
+    scope = {"scope_mode": "project"}
+    if instance:
+        scope = {"scope_mode": "instance", "canonical_project_key": str(project),
+                 "expected_server_instance_id": call(mail, "health_check")["server_instance_id"]}
+    write_state(descriptor, scope)
     ledger = install / "protected-roots.json"
     env = clean_env()
     env.update(HOME=str(install.parent), AGENTSTACK_HOME=str(install),
@@ -53,7 +58,8 @@ def protection(mail, tmp_path):
         yield mail, project, ledger, descriptor, env
     finally:
         with closing(sqlite3.connect(mail["db"])) as conn, conn:
-            conn.execute("DROP TABLE namespace_metadata")
+            if instance:
+                conn.execute("DROP TABLE namespace_metadata")
             for table in ("file_reservations", "agents"):
                 conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (baseline,))
             conn.execute("DELETE FROM projects WHERE id = ?", (baseline,))
@@ -67,12 +73,12 @@ def edit_case(kind, project):
         return pre, post, {**base, "tool_name": "Write", "tool_input": {"file_path": "note.txt"}}
     pre = [sys.executable, str(ROOT / "hooks/check-codex-file-reservation.py")]
     patch = "*** Begin Patch\n*** Add File: note.txt\n+text\n*** End Patch"
-    return pre, [*pre, "--post"], {**base, "tool_name": "apply_patch", "tool_input": {"command": patch}}
+    return pre, None, {**base, "tool_name": "apply_patch", "tool_input": {"command": patch}}
 
 
 @pytest.mark.parametrize("kind", ["claude", "codex"])
 def test_file_scope_states_and_checked_post_lease(protection, kind):
-    mail, project, ledger, descriptor, env = protection
+    mail, project, ledger, _, env = protection
     pre, post, event = edit_case(kind, project)
     for data in (None, {"schema_version": 1, "state": "migrating", "roots": []},
                  {"schema_version": 20, "state": "active", "roots": []}):
@@ -91,6 +97,8 @@ def test_file_scope_states_and_checked_post_lease(protection, kind):
     granted = call(mail, "file_reservation_paths", agent_name="EditorAlpha", paths=paths)["granted"]
     allowed = run_hook(pre, event, env, project)
     assert allowed.returncode == 0, allowed.stderr
+    if post is None:
+        return  # The already-approved Codex plugin only invokes PreToolUse.
     ledger.write_text("broken after the edit was admitted")
     assert run_hook(post, {**event, "error": "write failed"}, env, project).returncode == 0
     with closing(sqlite3.connect(mail["db"])) as conn:
@@ -100,7 +108,43 @@ def test_file_scope_states_and_checked_post_lease(protection, kind):
         active = conn.execute("SELECT id FROM file_reservations WHERE released_ts IS NULL").fetchall()
     assert active == [(granted[1]["id"],)]
 
-    write_state(descriptor, {"scope_mode": "project"})
-    legacy = run_hook(pre, event, env, project)
-    assert "PROTECTED_ROOTS_STATE_INVALID" not in legacy.stderr
-    assert legacy.returncode == 2, legacy.stderr
+
+@pytest.mark.parametrize("protection", [False], indirect=True)
+def test_project_protection_ignores_a_broken_ledger_with_real_mail(protection):
+    mail, project, ledger, _, env = protection
+    ledger.write_text("invalid ledger")
+    ledger.chmod(0o600)
+    pre, _, event = edit_case("claude", project)
+    call(mail, "file_reservation_paths", agent_name="EditorAlpha", project_key=str(project), paths=["note.txt"])
+    allowed = run_hook(pre, event, env, project)
+    assert allowed.returncode == 0, allowed.stderr
+    missing = run_hook(pre, {**event, "tool_input": {"file_path": "missing.txt"}}, env, project)
+    assert missing.returncode == 2 and "has no reservation" in missing.stderr
+    assert "PROTECTED_ROOTS_STATE_INVALID" not in missing.stderr
+
+
+def test_unmanaged_antigravity_checks_ledger_before_registration_or_mail(protection):
+    _, project, ledger, _, env = protection
+    env.pop("AGENT_NAME")
+    env["AGENTSTACK_UNMANAGED_POLICY"] = "block"
+    hook = [sys.executable, str(ROOT / "hooks/gemini_interactive.py"), "user-guard"]
+    event = {"conversationId": "unmanaged-fixture", "stepIdx": 1, "cwd": str(project),
+             "toolCall": {"name": "write_file", "args": {"Path": "note.txt"}}}
+
+    def decision(payload, environment=env):
+        result = run_hook(hook, payload, environment, project)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["decision"]
+
+    active = {"schema_version": 1, "state": "active", "roots": []}
+    write_state(ledger, active)
+    assert decision(event) == "allow"
+    other = project / "protected"
+    other.mkdir()
+    write_state(ledger, {**active, "roots": [{"path": str(other), "shared_id": None}]})
+    assert decision(event) == "allow"
+    outage = {**env, "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp"}
+    assert decision(event, outage) == "allow"
+    protected = {**event, "toolCall": {"name": "write_file", "args": {"Path": "protected/note.txt"}}}
+    assert decision(protected) == "deny"
+    assert decision(protected, outage) == "deny"

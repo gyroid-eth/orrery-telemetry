@@ -2571,9 +2571,18 @@ async def _list_project_agents(project: Project, limit: int = 10) -> list[str]:
 
 async def _get_project_by_identifier(identifier: str | None) -> Project:
     """Get project by identifier with helpful error messages and suggestions."""
+    project, _ = await _resolve_project(identifier)
+    return project
+
+
+async def _resolve_project(identifier: str | None) -> tuple[Project, InstanceScope | None]:
     scope = await _current_instance_scope()
     if scope is not None:
-        return _select_instance_project(scope, identifier)
+        return _select_instance_project(scope, identifier), scope
+    return await _get_legacy_project_by_identifier(identifier), None
+
+
+async def _get_legacy_project_by_identifier(identifier: str | None) -> Project:
     if identifier is None:
         raise _migration_required("project_key")
 
@@ -9925,9 +9934,9 @@ def build_mcp_server() -> FastMCP:
                 f"Very short TTLs may cause unexpected expiry during processing."
             )
 
-        project = await _get_project_by_identifier(project_key)
+        project, scope = await _resolve_project(project_key)
         settings = get_settings()
-        instance = await _current_instance_scope() is not None
+        instance = scope is not None
         if settings.tools_log_enabled:
             try:
                 import importlib as _imp
@@ -10151,11 +10160,11 @@ def build_mcp_server() -> FastMCP:
             except Exception:
                 pass
         try:
-            project = await _get_project_by_identifier(project_key)
+            project, scope = await _resolve_project(project_key)
             agent = await _get_agent(project, agent_name)
             if project.id is None or agent.id is None:
                 raise ValueError("Project and agent must have ids before releasing file_reservations.")
-            instance = bool(paths) and await _current_instance_scope() is not None
+            instance = scope is not None
             await ensure_schema()
             now = _aware_utc()
             reservations: list[FileReservation] = []
@@ -10483,11 +10492,11 @@ def build_mcp_server() -> FastMCP:
                 Console().print(Panel.fit("\n".join(meta), title="tool: renew_file_reservations", border_style="green"))
             except Exception:
                 pass
-        project = await _get_project_by_identifier(project_key)
+        project, scope = await _resolve_project(project_key)
         agent = await _get_agent(project, agent_name)
         if project.id is None or agent.id is None:
             raise ValueError("Project and agent must have ids before renewing file_reservations.")
-        instance = await _current_instance_scope() is not None
+        instance = scope is not None
         await ensure_schema()
         bump = max(60, int(extend_seconds))
         updated: list[dict[str, Any]] = []

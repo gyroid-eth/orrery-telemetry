@@ -48,7 +48,7 @@ The installer distributes the endpoint and transport credential selector in the 
 
 ### `check-file-reservation.sh`
 
-Once the installation switches to instance scope, the regular runtime reads `protected-roots.json` immediately before an edit. A valid empty ledger requires no reservations. Inside a protected folder, use the physical absolute path reported by `agentstack-protected-roots status --json --check-path <file>` to acquire, verify, renew, and release the lease. A missing, invalid, or migrating ledger blocks the edit with `PROTECTED_ROOTS_STATE_INVALID`. After a successful edit, the hook releases the lease IDs checked before the edit, even if the ledger changed. The existing protected-folder settings apply before cutover.
+Once the installation switches to instance scope, the regular runtime reads `protected-roots.json` immediately before an edit. A valid empty ledger requires no reservations. Inside a protected folder, use the physical absolute path reported by `agentstack-protected-roots status --json --check-path <file>` to acquire, verify, renew, and release the lease. A missing, invalid, or migrating ledger blocks the edit with `PROTECTED_ROOTS_STATE_INVALID`. Tools with a release hook release the lease IDs checked before the edit, even if the ledger changed. Codex CLI `apply_patch` continues to use manual release. The existing protected-folder settings apply before cutover.
 
 In instance scope, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. Antigravity reads the managed instructions for both new and resumed sessions from `~/.gemini/config/AGENTS.md`.
 

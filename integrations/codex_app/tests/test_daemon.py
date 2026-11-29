@@ -16,7 +16,7 @@ from agentstack_codex_app.daemon import (
     BridgeDaemon,
     cleanup_orphan_bindings,
 )
-from agentstack_codex_app.delivery import DeliveryManager
+from agentstack_codex_app.delivery import DeliveryManager, DeliveryScope
 from agentstack_codex_app.hook_entry import forward_event
 from agentstack_codex_app.identity_store import (
     IdentityStore,
@@ -747,6 +747,64 @@ def test_bridge_worker_ticks_cold_wake_coordinator():
             for tick in wake.ticks
             if tick
         )
+
+
+def test_instance_wake_recovers_after_mail_returns_and_pauses_on_another_id(capsys):
+    with tempfile.TemporaryDirectory(prefix="cas-scope-", dir=SHORT_TMP_DIR) as directory:
+        root = Path(directory)
+        project = "/workspace/example"
+        config = replace(_config(root), signals_dir=root / "signals", project_slug="fixture",
+                         registration_retry_seconds=0.05, wake_poll_seconds=0.05, wake_coalesce_seconds=3600,
+                         delivery_scope=DeliveryScope(project, frozenset({project}), "original-mail"))
+        mail = FakeAgentMail()
+        instance_id = None
+
+        def active_instance_id():
+            if instance_id is None:
+                raise AgentMailError("fixture unavailable")
+            return instance_id
+
+        mail.active_instance_id = active_instance_id
+        daemon = BridgeDaemon(config, mail)
+        thread = threading.Thread(target=daemon.serve_forever)
+        thread.start()
+
+        def wait_for(predicate):
+            deadline = time.monotonic() + 4
+            while not predicate() and time.monotonic() < deadline:
+                time.sleep(0.025)
+            assert predicate()
+
+        try:
+            wait_for(config.socket_path.exists)
+            wait_for(lambda: daemon._wake_issue == "mail_unavailable_or_unverified")
+            assert forward_event(_event(), config.socket_path, timeout=1)
+            wait_for(config.snapshot_path.exists)
+            assert daemon.wake_coordinator is None
+            signal_dir = config.signals_dir / "projects/fixture/agents/Calm-Noether"
+            signal_dir.mkdir(parents=True)
+            (signal_dir / "7.signal").write_text(json.dumps({
+                "project": "fixture", "agent": "Calm-Noether",
+                "message": {"id": 7, "from": "TestSender", "subject": "Fixture"},
+            }))
+            instance_id = "original-mail"
+            wait_for(lambda: daemon.wake_coordinator is not None and daemon._wake_issue is None)
+            wait_for(lambda: daemon.wake_coordinator.delivery.status(project, "Calm-Noether").pending_count == 1)
+            instance_id = "other-mail"
+            (signal_dir / "8.signal").write_text(json.dumps({
+                "project": "fixture", "agent": "Calm-Noether",
+                "message": {"id": 8, "from": "TestSender", "subject": "Fixture"},
+            }))
+            wait_for(lambda: daemon._wake_issue == "mail_instance_mismatch")
+            assert forward_event(_event("PostToolUse"), config.socket_path, timeout=1)
+            assert config.socket_path.exists()
+        finally:
+            daemon.stop()
+            thread.join(timeout=4)
+        assert not thread.is_alive()
+        assert "cold_wake_paused" in capsys.readouterr().err
+        instance_id = "original-mail"
+        assert [row["message_id"] for row in daemon.wake_coordinator.delivery.rows()] == [7]
 
 
 def test_post_tool_use_coalesces_pending_agent_mail_signals(tmp_path):
