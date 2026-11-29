@@ -810,6 +810,11 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-preview-status{flex:none;margin:0;font:10px/1.6 var(--mono);color:var(--ink-dim)}
 .mobile .conversation-preview-status:empty{display:none}
 .conversation-preview-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.conversation-preview-body.has-document-quote{padding-inline-end:52px}
+.mobile .document-quote-button{position:fixed;z-index:9;display:grid;place-items:center;width:40px;height:40px;
+  padding:0;border:1px solid var(--amber);border-radius:8px;background:var(--amber);color:#1b1308}
+.mobile .document-quote-button[hidden]{display:none}
+.document-quote-button svg{width:18px;height:18px}
 .mobile .conversation-preview-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.6 var(--mono);color:var(--ink)}
 .mobile .conversation-preview-source{display:block;width:100%;height:100%;resize:none;padding:8px;border:1px solid var(--hair);border-radius:6px;background:var(--panel);font-size:16px}
 .mobile .conversation-preview-source:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
@@ -1063,6 +1068,8 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .mobile .reader-input-bar .reader-reference-card{position:relative;margin:4px 5px 8px;padding:10px 42px 10px 11px;border:1px solid var(--hair);border-left:2px solid var(--amber);border-radius:10px;background:var(--panel-2)}
 .reader-reference-label{margin-bottom:5px;font:10px/1.5 var(--mono);color:var(--ink-dim);overflow-wrap:anywhere}
 .reader-reference-quote{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;margin:0;font:12px/1.6 var(--mono);color:var(--ink);overflow-wrap:anywhere;white-space:normal}
+.mobile .reader-reference-edit{display:block;width:100%;resize:vertical;max-height:25vh;padding:6px;
+  border:1px solid var(--hair);border-radius:5px;background:transparent;color:var(--ink);font:16px/1.4 var(--mono)}
 .mobile .reader-input-bar .reader-reference-remove{position:absolute;right:0;top:0;width:44px;height:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink-dim);font:20px var(--mono)}
 .mobile .reader-input-bar.reader-review.has-reference .terminal-exact{max-height:min(40dvh,340px)}
 .mobile .terminal-input-error{margin:5px 9px;font:11px/1.6 var(--mono);color:var(--alert)}

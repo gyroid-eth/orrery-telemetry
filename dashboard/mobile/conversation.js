@@ -489,7 +489,7 @@ let capability=null,gen=0,timer=0,name='',root=null,list=null,status=null,olderB
 const WAIT=20000;
 /* Poll and Show older each own a controller, so neither aborts the other. */
 const controllers={poll:null,older:null,preview:null};
-let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null;
+let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null,documentQuoting=null;
 let events=[],seen=new Set(),older=null,pending=[],failures=0,olderLoad=null,following=true,savedTop=0;
 const pendingRows=new WeakMap(),matchedSends=new Set();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
@@ -1019,6 +1019,7 @@ function stopPreviewMedia(host){
 }
 function closePreview(restoreFocus=false){
  controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
+ documentQuoting?.abort();documentQuoting=null;
  previewRequest=null;previewRetry=false;
  if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();}
  panel=null;
@@ -1113,13 +1114,16 @@ function showDocumentImages(doc,reference,signal){
  return observer;
 }
 
-function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wiki}={}){
+function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wiki,documentPath,status}={}){
  const source=make('textarea','conversation-preview-text conversation-preview-source');
  source.setAttribute('aria-label','Markdown source');
  source.autocapitalize='off';source.spellcheck=false;source.value=text;
  // A textarea normalizes line endings. Keep the original bytes for an unchanged download.
  const original=source.value,read=()=>source.value===original?text:source.value;
  const documentView=window.OrreryConversationDocument;
+ const heldRoot=root,version=recordVersion,agent=name;
+ const current=()=>root===heldRoot&&recordConfirmed&&recordVersion===version&&name===agent;
+ const canQuote=()=>current()&&window.OrreryMobileTerminal?.canReference?.();
  let mediaObserver=null;
  function draw(value){
   if(!REF.test(reference??'')){
@@ -1135,9 +1139,16 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
    (id,links,signal)=>documentRequest(id,{links},signal),open,controller.signal);
   return doc;
  }
- function show(doc){
-  if(!REF.test(reference??''))return;
-  mediaObserver ||= showDocumentImages(doc,reference,documentReading.signal);
+ function show(doc,value=text){
+  if(REF.test(reference??''))mediaObserver ||= showDocumentImages(doc,reference,documentReading.signal);
+  if(value===text&&typeof documentPath==='string'&&window.OrreryMobileTerminal?.inputAvailable?.()&&documentView){
+   documentQuoting?.abort();documentQuoting=new AbortController();
+   documentView.quoteSelection({doc,view,host:panel,path:documentPath,signal:documentQuoting.signal,canReply:canQuote,
+    reply:(value,clearSelection)=>window.OrreryMobileTerminal.reference({...value,agent,kind:'document',isCurrent:current,
+     onError:reason=>{status.textContent=reason;}},()=>{
+     clearSelection();closePreview();
+    })});
+  }
  }
  let rendered=text,doc=draw(text);
  view.append(doc);
@@ -1160,13 +1171,14 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
  toggle.onclick=()=>{
   const editing=!source.isConnected;
   const value=read();
+  if(editing){documentQuoting?.abort();documentQuoting=null;}
   if(editing&&REF.test(reference??'')){
    documentReading?.abort();documentReading=null;
    stopPreviewMedia(doc);mediaObserver=null;doc=null;
   }
   if(!editing&&(!doc||rendered!==value)){rendered=value;doc=draw(value);}
   view.replaceChildren(editing?source:doc);
-  if(!editing)show(doc);
+  if(!editing)show(doc,value);
   view.scrollTop=0;
   label(editing);
   if(editing)source.focus({preventScroll:true});
@@ -1221,12 +1233,12 @@ async function openPreview(x,options={}){
   let read=()=>text;
   if(/\.(?:md|markdown)$/i.test(label)&&markdown()){
    const follow=(link,source,layout)=>{
-    const previous={ref:x,data:{...v,text:source},...layout};
+    const previous={ref:x,data:{...v,text:source,document_path:source===v.text?v.document_path:undefined},...layout};
     const next={trail:[...trail,previous].slice(-32),heading:link.heading,wiki:link.wiki,focus};
     if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target,wiki:link.wiki}},next);
     else openPreview(x,{...next,saved:{data:previous.data,...layout}});
    };
-   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading,wiki});
+   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading,wiki,documentPath:v.document_path,status:state});
   }else view.append(make('pre','conversation-preview-text',text));
   saveButton(head,close,label,()=>new Blob([read()],{type:'text/plain;charset=utf-8'}));
  }else if(v?.ok===true&&pngSource(v)){
