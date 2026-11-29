@@ -1,11 +1,4 @@
-"""/api/agents is reused for a few seconds and dropped by any state change.
-
-A cockpit and a phone relay together asked for a fresh roster every couple of
-seconds, and each answer cost about half a second of CPU. The answer of one
-computation is now reused for AGENTS_REUSE_SECONDS, counted from when that
-computation started; every POST (spawn, kill, exit, annotate, reactivate, ...)
-drops it at once, so an operation's result shows on the next read.
-"""
+"""Reuse a roster during refresh, unless an operation invalidated it."""
 from __future__ import annotations
 
 import json
@@ -23,7 +16,7 @@ from dashboard import server
 @pytest.fixture
 def clock(monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(server, "_AGENTS_REUSE", server._TimedReuse(4.0, lambda: now[0]))
+    monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(4.0, lambda: now[0]))
     return now
 
 
@@ -36,7 +29,6 @@ def roster(monkeypatch, clock):
         return [{"name": "Worker", "category": "agent", "running": True, "n": len(calls)}]
 
     monkeypatch.setattr(server, "build_agents", fake_build_agents)
-    server._HTTP_SINGLE_FLIGHT.clear()
     return calls
 
 
@@ -74,10 +66,29 @@ def test_both_scopes_share_one_computation_within_the_window(roster, clock, http
     assert live["agents"] == full["agents"] and live["ts"] == full["ts"]
 
 
-def test_an_answer_older_than_the_window_is_recomputed(roster, clock, http):
+def test_expired_answer_is_served_during_one_refresh(roster, clock, http, monkeypatch):
     get, _ = http
-    get("/api/agents")
+    first = get("/api/agents")
+    started, unblock = threading.Event(), threading.Event()
+    build = server.build_agents
+
+    def refresh(days):
+        started.set()
+        assert unblock.wait(5)
+        return build(days)
+
+    monkeypatch.setattr(server, "build_agents", refresh)
     clock[0] += 4.0
+    try:
+        assert get("/api/agents") == first
+        assert started.wait(5)
+        rebuild = server._AGENTS_REUSE._pending[("agents", server.HISTORY_DAYS_DEFAULT)][1]
+        for _ in range(3):
+            assert get("/api/agents?scope=live")["agents"] == first["agents"]
+        assert len(roster) == 1
+    finally:
+        unblock.set()
+    rebuild.result(timeout=5)
     assert get("/api/agents")["agents"][0]["n"] == 2
     assert len(roster) == 2
 
@@ -108,12 +119,62 @@ def test_a_post_unrelated_to_state_still_leaves_nothing_stale(roster, clock, htt
     assert len(roster) == 2
 
 
-def test_a_computation_overlapping_a_state_change_is_not_kept(roster, clock):
+def test_a_computation_overlapping_a_state_change_is_not_kept(roster, clock, monkeypatch):
     reuse = server._AGENTS_REUSE
-    mark = reuse.begin()
-    server.invalidate_display_reuse()  # the operation finished while it was computing
-    reuse.put("k", "stale", mark)
-    assert reuse.get("k") is None
+    key = ("agents", 30)
+    assert reuse.get(key, lambda: "first") == "first"
+    clock[0] += 4.0
+    entered, release, waiting = [threading.Event() for _ in range(3)]
+    original_wait = server.wait
+
+    def observe_wait(*args, **kwargs):
+        waiting.set()
+        return original_wait(*args, **kwargs)
+
+    def stale_build():
+        entered.set()
+        assert release.wait(5)
+        return "old operation"
+
+    monkeypatch.setattr(server, "wait", observe_wait)
+    assert reuse.get(key, stale_build) == "first"
+    assert entered.wait(5)
+    server.invalidate_display_reuse()
+    answers = []
+    request = threading.Thread(target=lambda: answers.append(reuse.get(key, lambda: "fresh")))
+    request.start()
+    try:
+        assert waiting.wait(5)
+    finally:
+        release.set()
+        request.join(timeout=5)
+    assert answers == ["fresh"]
+    assert reuse.get(key, pytest.fail) == "fresh"
+
+
+def test_failed_refresh_keeps_the_last_success_and_recovers(clock):
+    reuse = server._AGENTS_REUSE
+    key = ("agents", 30)
+    assert reuse.get(key, lambda: "first") == "first"
+    clock[0] += 4.0
+    entered, release = [threading.Event() for _ in range(2)]
+
+    def fail():
+        entered.set()
+        assert release.wait(5)
+        raise RuntimeError("fixture")
+
+    try:
+        assert reuse.get(key, fail) == "first"
+        assert entered.wait(5)
+        rebuild = reuse._pending[key][1]
+    finally:
+        release.set()
+    with pytest.raises(RuntimeError, match="fixture"):
+        rebuild.result(timeout=5)
+    # Once the last observation is too old, a request waits for a fresh result.
+    clock[0] += reuse.STALE_LIMIT
+    assert reuse.get(key, lambda: "recovered") == "recovered"
 
 
 def test_stopped_row_bindings_are_reused_until_invalidated(monkeypatch):

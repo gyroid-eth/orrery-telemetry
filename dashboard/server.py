@@ -46,7 +46,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 import urllib.parse
 import urllib.request
-from collections import deque
+from collections import defaultdict, deque, OrderedDict
+from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
@@ -1250,99 +1251,92 @@ def _batched_registrations() -> _RegistrationIndex | None:
     return index if index is not None and index.load() else None
 
 
-class _SingleFlightBusy(Exception):
-    """A display request waited past _SingleFlight.WAIT_LIMIT; answer 503."""
+class _DisplayBusy(Exception):
+    """A cold display request waited too long for a shared answer."""
 
 
-class _SingleFlight:
-    """At most one computation per display query at a time.
-
-    Overlapping graph/agents polls (several cockpit tabs, DECK and NETWORK)
-    contended on the GIL and SQLite's mutex until one request took over 10 s,
-    past the cockpit's 6 s timeout, which re-fired it (AUDIT 2026-10-01).
-
-    Freshness is kept: a request never receives a computation that started
-    before it arrived. One that arrives while the query is being computed
-    waits for the next computation, which starts as soon as the running one
-    ends and serves every request that arrived in the meantime. Results are
-    dropped once delivered; nothing is reused over time.
-
-    A request waits at most WAIT_LIMIT seconds, then is answered busy. When a
-    shared computation fails, its waiters queue for the next single one rather
-    than each computing on its own, so a query that keeps failing still runs
-    once at a time (#161 review P3).
-    """
+class _DisplayReuse:
+    """Keep the last successful display result while one refresh runs per query."""
 
     WAIT_LIMIT = 30.0
+    STALE_LIMIT = 30.0
+    MAX_ENTRIES = 64
 
-    def __init__(self) -> None:
-        self._cond = threading.Condition()
-        self._states: dict[tuple, dict] = {}
+    def __init__(self, seconds: float, clock=time.monotonic) -> None:
+        self._seconds, self._clock = seconds, clock
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._entries = OrderedDict()
+        self._pending = {}
 
-    def clear(self) -> None:
-        with self._cond:
-            self._states.clear()
+    def invalidate(self):
+        with self._lock:
+            self._generation += 1
+            self._entries.clear()
 
-    def get(self, key: tuple, compute) -> bytes:
+    def get(self, key, compute):
         deadline = time.monotonic() + self.WAIT_LIMIT
-        with self._cond:
-            state = self._states.setdefault(
-                key, {"running": False, "started": 0, "results": {}, "wanted": {}})
-            # The first computation that starts after this request arrived.
-            target = self._claim(state)
-            while True:
-                if target in state["results"]:
-                    if state["results"][target] is not None:
-                        return self._release(key, state, target)
-                    # That computation failed; wait for the next one. Claim it
-                    # before dropping this claim, so the state stays registered
-                    # and a new request joins it instead of starting another.
-                    failed, target = target, self._claim(state)
-                    self._release(key, state, failed)
+        while True:
+            with self._lock:
+                now = self._clock()
+                entry = self._entries.get(key)
+                if entry is not None:
+                    self._entries.move_to_end(key)
+                    finished, answer = entry
+                    if now - finished < self._seconds:
+                        return answer
+                    if now - finished >= self.STALE_LIMIT:
+                        entry = None
+                pending = self._pending.get(key)
+                leader = pending is None
+                if leader:
+                    pending = self._pending[key] = (self._generation, Future())
+                generation, future = pending
+
+            if entry is not None:
+                if leader:
+                    worker = threading.Thread(target=self._refresh, name="dashboard-display",
+                                              args=(key, compute, generation, future),
+                                              kwargs={"background": True}, daemon=True)
+                    try:
+                        worker.start()
+                    except RuntimeError as error:
+                        with self._lock:
+                            del self._pending[key]
+                            future.set_exception(error)
+                        logging.exception("Unable to start dashboard %s refresh", key[0])
+                return answer
+
+            if leader:
+                self._refresh(key, compute, generation, future)
+            if not wait((future,), timeout=max(0, deadline - time.monotonic())).done:
+                raise _DisplayBusy()
+            with self._lock:
+                if generation != self._generation:
+                    # A POST invalidated this result while it was being built.
+                    if time.monotonic() >= deadline:
+                        raise _DisplayBusy()
                     continue
-                if not state["running"]:
-                    state["running"] = True
-                    state["started"] += 1
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._release(key, state, target)
-                    raise _SingleFlightBusy()
-                self._cond.wait(remaining)
+            return future.result()
+
+    def _refresh(self, key, compute, generation, future, *, background=False):
         try:
-            body = compute()
-        except BaseException:
-            body = None
-            raise
-        finally:
-            with self._cond:
-                state["running"] = False
-                state["results"][target] = body
-                self._cond.notify_all()
-                self._release(key, state, target)
-        return body
-
-    @staticmethod
-    def _claim(state: dict) -> int:
-        """Claim the next computation to start (lock held)."""
-        target = state["started"] + 1
-        state["wanted"][target] = state["wanted"].get(target, 0) + 1
-        return target
-
-    def _release(self, key: tuple, state: dict, target: int):
-        """Drop one claim on a computation (lock held); return its result."""
-        body = state["results"].get(target)
-        state["wanted"][target] -= 1
-        if not state["wanted"][target]:
-            del state["wanted"][target]
-            state["results"].pop(target, None)
-            if (not state["running"] and not state["wanted"]
-                    and self._states.get(key) is state):
-                del self._states[key]
-        return body
-
-
-_HTTP_SINGLE_FLIGHT = _SingleFlight()
+            result = compute()
+        except BaseException as error:
+            with self._lock:
+                del self._pending[key]
+                future.set_exception(error)
+            if background:
+                logging.exception("Dashboard %s refresh failed", key[0])
+        else:
+            with self._lock:
+                if generation == self._generation:
+                    self._entries[key] = (self._clock(), result)
+                    self._entries.move_to_end(key)
+                    if len(self._entries) > self.MAX_ENTRIES:
+                        self._entries.popitem(last=False)
+                del self._pending[key]
+                future.set_result(result)
 
 
 def _is_live_roster_row(row: dict) -> bool:
@@ -1397,15 +1391,15 @@ class _AgentsAnswer:
         }
 
 
-# How long one /api/agents computation is reused, from the moment it started.
-# A display poll never sees an answer older than this, and any state-changing
-# POST drops it at once, so an operation's result shows on the next read.
+# Time between successful refreshes under continuous display polling. An expired
+# result is available during refresh. A POST invalidates it immediately.
 AGENTS_REUSE_SECONDS = 4.0
 # Conversation bindings of rows that are not running change only through an
 # operation (resume, spawn) or a provider writing a record; a poll can wait.
 # Known limit: a resume followed by an exit that happens outside this server's
 # POST routes does not drop the memo, so for at most this many seconds plus
-# AGENTS_REUSE_SECONDS a stopped row can still show its previous binding.
+# a display refresh and its reuse window, a stopped row can still show its
+# previous binding.
 _STOPPED_BINDING_REUSE_SECONDS = 30.0
 
 
@@ -1448,9 +1442,9 @@ class _TimedReuse:
             self._entries.clear()
 
 
-_AGENTS_REUSE = _TimedReuse(AGENTS_REUSE_SECONDS)
+_AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 # /api/graph is reused the same way, for the same time.
-_GRAPH_REUSE = _TimedReuse(AGENTS_REUSE_SECONDS)
+_GRAPH_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
 
 
@@ -1466,22 +1460,6 @@ def invalidate_display_reuse() -> None:
         if module is not None and hasattr(module, "forget_parents"):
             module.forget_parents()
     _STOPPED_BINDING_REUSE.invalidate()
-
-
-def _agents_answer(history_days: float | None, single_flight) -> "_AgentsAnswer | None":
-    """The reusable /api/agents answer, or one computed through single flight."""
-    key = ("agents", history_days)
-    answer = _AGENTS_REUSE.get(key)
-    if answer is not None:
-        return answer
-
-    def compute():
-        mark = _AGENTS_REUSE.begin()
-        fresh = _AgentsAnswer(history_days)
-        _AGENTS_REUSE.put(key, fresh, mark)
-        return fresh
-
-    return single_flight(key, compute)
 
 
 def _with_registration_batch(function):
@@ -2501,9 +2479,20 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
     only to ORRERY Mail (gone / retired) appear when their last activity falls
     within `history_days` (None = every agent ever registered)."""
+    started = phase_start = time.perf_counter()
+    timings = defaultdict(float)
+
+    def record_timing(label):
+        nonlocal phase_start
+        now = time.perf_counter()
+        timings[label] += now - phase_start
+        phase_start = now
+
     sessions = tmux_state()
+    record_timing("tmux")
     mail_agents, mail_instr = agentmail_state()
     registrations = _batched_registrations()
+    record_timing("mail")
     # One `ps` snapshot per refresh (4.5s TTL) shared by every registered
     # agent, Codex and Claude alike.
     process_tree = _process_tree_snapshot() if sessions else None
@@ -2513,6 +2502,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
+    record_timing("inputs")
     rows = []
     runtime_by_name = {}
     for name, s in sessions.items():
@@ -2529,6 +2519,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
             s["activity"],
             m["last_active"] if m else 0,
         )
+        record_timing("rows")
         # 稼働中はペイン直読みの runtime（HP・状態・経過時間・窓）を一括取得。
         # 4.5s TTL キャッシュ済みなので graph_payload との重複呼び出しは無料。
         rt = (
@@ -2537,6 +2528,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
              else _agent_runtime(name, s.get("created"), s.get("session_id")))
             if running else {}
         )
+        record_timing("pane_runtime")
         runtime_by_name[name] = rt
         reader_fields = {}
         phase = rt.get("_reader_compaction")
@@ -2597,6 +2589,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 **reader_fields,
             }
         )
+        record_timing("rows")
     # 2nd pass: tmux 不在の ORRERY Mail 登録 (retired / gone) も rows に含める。
     # これが無いと kill 直後の retired agent が deck の showAll でも見えず、
     # 検索・resume の起点が失われる (2026-05-20 ユーザー報告)。
@@ -2662,6 +2655,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         finally:
             if con is not None:
                 con.close()
+    record_timing("mail_history")
 
     action_launches = {
         row["name"]: fields for row in rows
@@ -2689,6 +2683,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
     permission_browser_modes = None
     permission_browser_unavailable = {}
+    record_timing("inputs")
     for row in rows:
         name = row["name"]
         row['annot'] = annotations.get(name)
@@ -2702,6 +2697,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         )
         if row.get("program") in {"claude", "claude-code"} and claude_history_index is None:
             claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
+        record_timing("cards")
         live_tmux = row["running"] and row["surface"] == "tmux"
         binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
                                           session_state=sessions.get(name), reuse_stopped=True,
@@ -2713,6 +2709,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 row["last_active_rel"] = _rel(transcript_at, int(observed_now))
         binding.pop("_transcript_activity", None)
         row.update(binding)
+        record_timing("transcripts")
         registration = None
         if registrations is not None and project_key and row.get("project_key") == project_key:
             registered = registrations.by_project.get((project_key, name))
@@ -2759,6 +2756,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         row["observed_active"] = _observe_activity(
             row["name"], signature, observed_now,
         )
+        record_timing("cards")
     _prune_observed({row["name"] for row in rows})
 
     order = {
@@ -2778,6 +2776,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
             -r["last_active"],
         )
     )
+    record_timing("rows")
+    elapsed = phase_start - started
+    if elapsed > 2:
+        top = sorted(timings.items(), key=lambda item: item[1], reverse=True)[:4]
+        logging.warning("Slow /api/agents refresh total_ms=%.0f %s", elapsed * 1000,
+                        " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top))
     return rows
 
 
@@ -12187,11 +12191,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _single_flight(self, key: tuple, compute) -> bytes | None:
-        """A shared display body, or None after answering 503 busy."""
+    def _display_answer(self, reuse, key, compute):
+        """Get a display result, or send 503 if a cold follower waits too long."""
         try:
-            return _HTTP_SINGLE_FLIGHT.get(key, compute)
-        except _SingleFlightBusy:
+            return reuse.get(key, compute)
+        except _DisplayBusy:
             body = b'{"error":"busy","retry":true}'
             self.send_response(503)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -12339,7 +12343,8 @@ class Handler(BaseHTTPRequestHandler):
             scope = (q.get("scope") or [""])[0]
             # Every scope shares the one roster computation for this window;
             # only the answer written from it differs.
-            answer = _agents_answer(history_days, self._single_flight)
+            answer = self._display_answer(_AGENTS_REUSE, ("agents", history_days),
+                                          lambda: _AgentsAnswer(history_days))
             if answer is not None:
                 self._send(200, answer.body(scope), "application/json; charset=utf-8")
         elif _HISTORY_BINDING_PATH.fullmatch(path):
@@ -12390,13 +12395,10 @@ class Handler(BaseHTTPRequestHandler):
             key = ("graph", days, show_all, spawn_only)
 
             def compute_graph():
-                mark = _GRAPH_REUSE.begin()
-                made = json.dumps(_graph_response(days, show_all, spawn_only),
+                return json.dumps(_graph_response(days, show_all, spawn_only),
                                   ensure_ascii=False).encode()
-                _GRAPH_REUSE.put(key, made, mark)
-                return made
 
-            body = _GRAPH_REUSE.get(key) or self._single_flight(key, compute_graph)
+            body = self._display_answer(_GRAPH_REUSE, key, compute_graph)
             if body is not None:
                 self._send(
                     200,

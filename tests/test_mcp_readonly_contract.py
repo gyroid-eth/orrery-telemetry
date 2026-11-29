@@ -70,7 +70,6 @@ def isolated_roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_resume_capability_for_row", lambda *a, **k: "unavailable")
     monkeypatch.setattr(server.harness_runtime, "metadata", lambda *a, **k: {})
     server._RETIRED_AT_CACHE.clear()
-    server._HTTP_SINGLE_FLIGHT.clear()
     server.invalidate_display_reuse()
     return database
 

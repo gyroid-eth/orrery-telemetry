@@ -167,7 +167,7 @@ def assert_conversation_only_roster(monkeypatch, launch, project):
         roster.setattr(server, "_provider_stall_view", lambda *_args: None)
         roster.setattr(server, "_codex_app_runtimes", lambda: {})
         roster.setattr(server, "_card_session_env", lambda _name, _session, key, value: environment.get(key) == value)
-        roster.setattr(server, "_AGENTS_REUSE", server._TimedReuse(0))
+        roster.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(0))
         with dashboard_http_fixture(server) as httpd:
             httpd.timeout = 5
             request = threading.Thread(target=httpd.handle_request)
