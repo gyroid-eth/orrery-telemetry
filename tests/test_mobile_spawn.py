@@ -150,7 +150,10 @@ def test_mobile_preserves_workspace_restriction_and_uses_fixed_rejection_reason(
     assert catalog['models'][0]['relayed'] is True
     assert 'private-allowlist' not in json.dumps(catalog)
     value = dict(payload(catalog), harness='hermes', effort=None, computer=False, browser=False)
-    assert store.launch('a'*32, value) == {'state':'failed','failure_reason':'workspace_not_allowed'}
+    assert store.launch('a'*32, value) == {
+        'state':'failed', 'failure_reason':'workspace_not_allowed',
+        'failure_stage':'launcher',
+        'failure_text':'The launcher stopped. Details are in dashboard/logs/spawn.log on the computer.'}
     assert launches[0]['tools'] == {'screen_off':True, 'browser_off':True}
 
 
