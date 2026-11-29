@@ -570,8 +570,9 @@ def test_watcher_waits_at_each_claude_compaction_boundary(monkeypatch, tmp_path,
         assert effects == ['send-keys']
 
 
-@pytest.mark.parametrize('changed', [None, 'new-capsule', 'typed-marker', 'compacting'])
-def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path, changed):
+@pytest.mark.parametrize('layout', ['standalone', 'beside-effort'])
+@pytest.mark.parametrize('changed', [None, 'new-capsule', 'typed-marker', 'foreign-footer', 'compacting'])
+def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path, changed, layout):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     path = tmp_path / 'pane.lock'
@@ -581,6 +582,13 @@ def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path,
         monotonic=lambda: next(now) * .05, sleep=lambda _: None))
     notice = 'ORRERY Mail notification: message from Fixture [normal]: ' + 'long text ' * 160
     rule = '─' * 104
+    transcript = []
+    paste_hint = '  paste again to expand'
+    if layout == 'beside-effort':
+        captured = (Path(__file__).with_name('fixtures') / 'claude-2.1.332-feedback-paste-frame.txt')
+        rows = captured.read_text(encoding='utf-8').splitlines()
+        prompt = next(i for i, line in enumerate(rows) if line.startswith('❯'))
+        transcript, rule, paste_hint = rows[:prompt-1], rows[prompt-1], rows[prompt+2]
     draft = ''
     native = True
     consume = False
@@ -590,9 +598,13 @@ def test_claude_retry_needs_the_same_native_paste_capsule(monkeypatch, tmp_path,
         nonlocal draft
         action = args[0]
         if action == 'display-message':
-            above = ['✳ Compacting conversation… (3s)', '  ⎿  Tip: Try this'] if draft and changed == 'compacting' else []
+            above = transcript
+            if draft and changed == 'compacting':
+                above = ['✳ Compacting conversation… (3s)', '  ⎿  Tip: Try this']
             meta = f'/tmp/fixture.sock\t100\t%1\t200\t{len(above)+1}\t0\t{len(draft)+2}\t1\tclaude'
-            footer = 'paste again to expand' if draft and native else ''
+            footer = paste_hint if draft and native else ''
+            if consume and changed == 'foreign-footer':
+                footer = '  paste again to expand                   unrelated text'
             screen = '\n'.join([meta, *above, rule, '❯\xa0' + draft, rule, footer, ''])
             return subprocess.CompletedProcess(args, 0, screen, '')
         actions.append(action)

@@ -1,0 +1,18 @@
+⏺ SendFeedback(Isolated input fixture)
+
+⏺ Synthetic fixture response completed.
+
+✻ Cogitated for 0s · done 9:27
+
+╭─────────────────────────────────────────────────────────╮
+│ ✻ Bug report drafted: Isolated input fixture            │
+│ │ Synthetic fixture details. No personal or production  │
+│ │ data.                                                 │
+│ clear text to review, send, or dismiss                  │
+╰─────────────────────────────────────────────────────────╯
+
+
+────────────────────────────────────────────────────────────
+❯ [Pasted text #1]
+────────────────────────────────────────────────────────────
+  paste again to expand                   ● high · /effort

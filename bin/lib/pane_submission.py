@@ -57,7 +57,7 @@ CLAUDE_COMPACTING = re.compile(r'[✢✳✶✻✽·] +Compacting conversation…
                                r'(?: \([0-9]+[hms](?: [0-9]+[ms])*\))?')
 CLAUDE_COMPACT_TIP = re.compile(r'\s+⎿\s+Tip:')
 CLAUDE_EFFORT = re.compile(r'\s+● \S+ · /effort')
-CLAUDE_EXPAND_PASTE = 'paste again to expand'
+CLAUDE_EXPAND_PASTE = re.compile(r'paste again to expand(?:[ \t]{2,}● \S+ · /effort)?')
 CLAUDE_SUGGESTION = re.compile(r'^[  ]*\x1b\[(?:[0-9]+;)*2(?:;[0-9]+)*m[^\x1b]+(?:\x1b\[(?:0|22)?m[  ]*)?$')
 CLAUDE_ARGUMENT_HINT = re.compile(r'\x1b\[(?:38;5;246|(?:0;)?2)m[^\x1b]+'
                                   r'(?:\x1b\[(?:0|22|39)?m)?[ \t]*$')
@@ -499,7 +499,7 @@ def _hermes_scrolled_draft(lines, plain, cursor, column):
 def _claude_compacting(above, footer):
     # A collapsed paste can replace the interrupt hint while compaction
     # continues above the composer.
-    if not any(row == CLAUDE_EXPAND_PASTE or 'esc to interrupt' in row.split(' · ') for row in footer):
+    if not any(CLAUDE_EXPAND_PASTE.fullmatch(row) or 'esc to interrupt' in row.split(' · ') for row in footer):
         return False
     rows = [row for row in above if row.strip() and not CLAUDE_EFFORT.fullmatch(row)]
     for index in range(len(rows) - 1, -1, -1):
@@ -692,7 +692,7 @@ def _frame(fields, lines, pane):
                       and _claude_compacting(plain[:start-1], tail[1:]))
         claude_paste = (draft if editor == 'claude' and framed and cursor == start
                         and column == _row_width(line) and COLLAPSED.fullmatch(draft)
-                        and CLAUDE_EXPAND_PASTE in tail[1:] else None)
+                        and any(CLAUDE_EXPAND_PASTE.fullmatch(row) for row in tail[1:]) else None)
         sized_paste = None
         dsh_paste = None
         if editor == 'codex' and CODEX_PASTE_STYLE.search(lines[start]):
