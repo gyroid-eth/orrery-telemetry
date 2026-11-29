@@ -1180,6 +1180,7 @@ def test_doctor_requeue_verifies_instance_and_unique_snapshot(tmp_path, monkeypa
         env_file = install / "env.sh"
         env_file.write_text("".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in {
             "AGENTSTACK_HOME": core, "AGENTSTACK_PYTHON": sys.executable,
+            "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.codex-app-requeue",
             "AGENTSTACK_PROJECT_KEY": canonical, "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{server.server_port}/mcp",
             "AGENTSTACK_CODEX_APP_RUNTIME_DIR": runtime, "AGENTSTACK_CODEX_APP_DELIVERY_DB": run_db,
             "AGENTSTACK_CODEX_APP_SNAPSHOT": snapshot_path,
