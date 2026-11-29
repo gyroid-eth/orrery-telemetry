@@ -95,6 +95,63 @@ def test_inventory_still_reads_through_the_kept_consumer(endpoint):
     assert len(endpoint["built"]) == 1
 
 
+def test_roster_reuses_target_checks_for_screens_and_local_parents(endpoint, monkeypatch):
+    tmux = endpoint["tmux"]
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    tmux("new-session", "-d", "-s", "Gamma", "sleep 600")
+    tmux("set-environment", "-g", "PARENT_AGENT", "FixtureGlobal")
+    tmux("set-environment", "-t", "=Beta", "PARENT_AGENT", "FixtureParent")
+    sessions = server.tmux_state()
+    consumer = endpoint["built"][-1]
+    original = consumer.transport.run
+    calls = []
+    capture_options = set()
+
+    def run(argv, **kwargs):
+        calls.append(argv[3])
+        if argv[3] == "capture-pane":
+            capture_options.add(tuple(argv[argv.index("-t") + 2:]))
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    monkeypatch.setattr(server, "_rt_cache", {})
+    monkeypatch.setattr(server, "_NATIVE_CONTEXT_CACHE", {})
+    programs = {"Alpha": "claude-code", "Beta": "dsh", "Gamma": "hermes"}
+    classifications = {name: (program, "agent", True, None) for name, program in programs.items()}
+    screens, variables = server._roster_tmux_observations(sessions, classifications)
+    assert set(screens) == set(programs) and all(screen is not None for screen in screens.values())
+    assert variables == {"Alpha": {"PARENT_AGENT": ""}, "Beta": {"PARENT_AGENT": "PARENT_AGENT=FixtureParent"},
+                         "Gamma": {"PARENT_AGENT": ""}}
+    assert calls.count("list-panes") == 2
+    assert calls.count("capture-pane") == calls.count("show-environment") == 3
+    assert capture_options == {("-J", "-S", "-45"), ("-J", "-e"), ("-J",)}
+    assert not endpoint["admitted"]
+
+
+@pytest.mark.parametrize("change", ["second-pane", "ownership"])
+def test_roster_discards_observations_when_target_changes(endpoint, monkeypatch, change):
+    sessions = server.tmux_state()
+    consumer = endpoint["built"][-1]
+    original = consumer.transport.run
+    ownership = []
+    consumer.proof_reader = lambda *_args, **_kw: ownership
+
+    def run(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if argv[3] == "capture-pane":
+            if change == "second-pane":
+                endpoint["tmux"]("split-window", "-t", "=Alpha:", "sleep 600")
+            else:
+                ownership.append(object())
+        return result
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    captures = {"Alpha": ("-J", "-S", "-45")}
+    assert consumer.dashboard_observations(sessions, captures, {}) == ({"Alpha": None}, {})
+    # An existing multi-pane session or a mixed placement uses normal admission.
+    assert consumer.dashboard_observations(sessions, captures, {}) == ({}, {})
+
+
 def test_a_restarted_server_is_a_new_socket_and_a_new_consumer(endpoint):
     tmux = endpoint["tmux"]
     assert server._tmux(["display-message", "-p", "-t", "=Alpha", "#{session_name}"]).strip() == "Alpha"

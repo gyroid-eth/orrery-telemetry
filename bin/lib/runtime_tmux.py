@@ -307,10 +307,12 @@ def legacy_transport(*, run=None, binary=None, environ=None):
     return transport
 
 
-def panes(transport, *, session=None, pane=None, window=None, deadline=None):
-    if sum(value is not None for value in (session,pane,window)) != 1:
+def panes(transport, *, session=None, pane=None, window=None, all_panes=False, deadline=None):
+    if sum(value is not None for value in (session,pane,window)) + bool(all_panes) != 1:
         raise TargetError('TMUX_TARGET_INPUT_INVALID')
-    if session is not None:
+    if all_panes:
+        args = ['list-panes', '-a']
+    elif session is not None:
         if not isinstance(session, str) or not session or any(c in session for c in '\r\n\0:'):
             raise TargetError('TMUX_TARGET_INPUT_INVALID')
         args = ['list-panes', '-s', '-t', session if re.fullmatch(r'\$[0-9]+',session) else '=' + session]

@@ -2131,6 +2131,9 @@ def _card_local_tmux_value(name, key, candidate, generation, refresh_bucket):
 def _card_session_env(name, session, key, candidate):
     if not candidate or not _valid(name):
         return ""
+    observed = session.get("_display_environment", {})
+    if key in observed:
+        return candidate if observed[key] == f"{key}={candidate}" else ""
     generation = (session.get("server_pid"), session.get("session_id"), session.get("created"))
     return _card_local_tmux_value(name, key, candidate, generation, int(time.monotonic() // 10))
 
@@ -2502,12 +2505,16 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
+    classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree)
+                       for name, session in sessions.items()}
     record_timing("inputs")
+    screens, environment = _roster_tmux_observations(sessions, classifications)
+    record_timing("pane_runtime")
     rows = []
     runtime_by_name = {}
     for name, s in sessions.items():
         m = mail_agents.get(name)
-        program, cat, running, watcher_health = _tmux_row_state(name, s, m, process_tree)
+        program, cat, running, watcher_health = classifications[name]
         title = s["title"].strip()
         # ペインタイトルがコマンド名そのものや空ならライブ表示としては無意味
         live = ""
@@ -2522,12 +2529,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         record_timing("rows")
         # 稼働中はペイン直読みの runtime（HP・状態・経過時間・窓）を一括取得。
         # 4.5s TTL キャッシュ済みなので graph_payload との重複呼び出しは無料。
-        rt = (
-            (_native_context_runtime(name, s.get("created"), s.get("session_id"), program)
-             if program in harness_runtime.HARNESSES
-             else _agent_runtime(name, s.get("created"), s.get("session_id")))
-            if running else {}
-        )
+        rt = _roster_runtime(name, s, program, screens) if running else {}
         record_timing("pane_runtime")
         runtime_by_name[name] = rt
         reader_fields = {}
@@ -2716,7 +2718,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
             if registered is not None and registered["program"] == row.get("program"):
                 registration = {"agent_id": registered["id"], "project_key": project_key,
                                 "program": registered["program"], "model": registered["model"]}
-        row.update(_agent_card_fields(row, sessions.get(name, {}), runtime_by_name.get(name, {}),
+        session = sessions.get(name, {})
+        if name in environment:
+            session = {**session, "_display_environment": environment[name]}
+        row.update(_agent_card_fields(row, session, runtime_by_name.get(name, {}),
                                       registration, codex_catalog, screen_launch=screen_launches.get(name),
                                       process_tree=process_tree))
         row.setdefault("permission_resume_supported", False)
@@ -8445,9 +8450,62 @@ def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
 
 
 _NATIVE_CONTEXT_CACHE = {}
+_READ_RUNTIME_PANE = object()
 
 
-def _native_context_runtime(session, created, session_id, program):
+def _runtime_capture_suffix(program):
+    # Native activity is based on the viewport. dsh needs the styles that
+    # identify a clipped approval panel.
+    if program in harness_runtime.HARNESSES:
+        return ('-e',) if program == 'dsh' else ()
+    return ('-S', '-45')
+
+
+def _roster_tmux_observations(sessions, classifications):
+    captures, variables = {}, {}
+    now = time.monotonic()
+    with _rt_lock:
+        for name, (program, _, running, _) in classifications.items():
+            session = sessions[name]
+            if not _valid(name) or not (session.get("server_pid") and session.get("pane_pid")):
+                continue
+            if agent_card.HARNESS_KIND.get(program) and agent_card.parent_name(session.get("parent_agent"), name):
+                variables[name] = ("PARENT_AGENT",)
+            if not running:
+                continue
+            generation = _runtime_generation(session.get("created"), session.get("session_id"))
+            cache = _rt_cache
+            if program in harness_runtime.HARNESSES:
+                cache, generation = _NATIVE_CONTEXT_CACHE, (program, generation)
+            hit = cache.get(name)
+            if not hit or hit[1] != generation or now - hit[0] >= _RT_TTL:
+                captures[name] = ('-J', *_runtime_capture_suffix(program))
+    if captures or variables:
+        try:
+            batch = getattr(_legacy_tmux_consumer(), "dashboard_observations", None)
+            if batch is not None:
+                return batch(sessions, captures, variables)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            # Missing or unproven batch observations use normal target admission.
+            pass
+    return {}, {}
+
+
+def _roster_runtime(name, session, program, screens):
+    args = (name, session.get("created"), session.get("session_id"))
+    captured = {"screen": screens[name]} if name in screens else {}
+    if program in harness_runtime.HARNESSES:
+        return _native_context_runtime(*args, program, **captured)
+    return _agent_runtime(*args, **captured)
+
+
+def _runtime_screen(target, program=None):
+    result = _tmux_run(['capture-pane', '-p', '-J', '-t', target, *_runtime_capture_suffix(program)],
+                       capture_output=True, text=True, timeout=3)
+    return result.stdout if result.returncode == 0 else None
+
+
+def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
     """Native context/activity from one capture; missing evidence stays unknown."""
     generation = (program, _runtime_generation(created, session_id))
     now = time.monotonic()
@@ -8459,20 +8517,18 @@ def _native_context_runtime(session, created, session_id, program):
     evidence = None
     if _valid(session):
         try:
-            # Use only the viewport. Scrollback can contain a dismissed modal.
-            args = ['capture-pane', '-p', '-J', '-t', f'={session}:']
-            if program == 'dsh':
-                args.append('-e')  # Preserve the UI styles that identify clipped panels.
-            capture = _tmux_run(args, capture_output=True, text=True, timeout=3)
-            if capture.returncode == 0:
-                result = harness_context.parse_context(capture.stdout, program)
-                result['act_state'] = harness_activity.parse_activity(capture.stdout, program)
-                evidence = human_wait.observe(capture.stdout, program, result['act_state'])
-                phase = reader_compaction(capture.stdout, (program,))
+            # A pane target needs the colon after an exact session selector.
+            if screen is _READ_RUNTIME_PANE:
+                screen = _runtime_screen(f'={session}:', program)
+            if screen is not None:
+                result = harness_context.parse_context(screen, program)
+                result['act_state'] = harness_activity.parse_activity(screen, program)
+                evidence = human_wait.observe(screen, program, result['act_state'])
+                phase = reader_compaction(screen, (program,))
                 if phase:
                     result["_reader_compaction"] = phase
                 if program == 'dsh':
-                    result['dsh_card_effort'] = harness_context.dsh_effort(capture.stdout)
+                    result['dsh_card_effort'] = harness_context.dsh_effort(screen)
         except (OSError, subprocess.SubprocessError):
             pass
     with _rt_lock:
@@ -8487,6 +8543,7 @@ def _agent_runtime(
     session: str,
     session_created: int | None,
     session_id: str | None = None,
+    *, screen=_READ_RUNTIME_PANE,
 ) -> dict:
     """running session の runtime。属性だけを generation 内で保持する。"""
     now = time.monotonic()
@@ -8504,14 +8561,15 @@ def _agent_runtime(
     observed = {}
     if _valid(session):
         try:
-            r = _tmux_run(['capture-pane', '-p', '-J', '-t', session, '-S', '-45'], capture_output=True, text=True, timeout=3)
-            if r.returncode == 0:
-                current = _runtime_activity(r.stdout, unknown=None)
-                out = _parse_runtime(r.stdout, current_activity=current)
-                observed = {program: human_wait.observe(r.stdout, program, current[0])
+            if screen is _READ_RUNTIME_PANE:
+                screen = _runtime_screen(session)
+            if screen is not None:
+                current = _runtime_activity(screen, unknown=None)
+                out = _parse_runtime(screen, current_activity=current)
+                observed = {program: human_wait.observe(screen, program, current[0])
                             for program in ("codex", "claude", "agy")}
                 with _rt_lock:
-                    _provider_captures[session] = (generation, now, provider_stalls.observe(r.stdout))
+                    _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
             else:
                 with _rt_lock:
                     _provider_captures[session] = (generation, now, {"state": "unknown"})
