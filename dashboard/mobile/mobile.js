@@ -735,10 +735,16 @@ let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
 const referenceError=()=>replyReference&&!referenceCurrent(replyReference)?'Target or conversation changed. Remove this reference and select again.':'';
+const documentDraft=()=>replyReference?.value.kind==='document';
 function addReference(value,beforeFocus){
  if(phase!=='editing'||!previewOK||!target||value.agent!==name||!value.isCurrent())return false;
+ const documents=window.OrreryConversationDocument;
+ const reply=documentDraft()?(documents.draftReply(text)??text):text;
+ const quote=value.kind==='document'?documents.quoteDraft(value,reply):null;
+ if(value.kind==='document'&&!quote){message='Shorten the input to make room for the quote.';render();return false;}
  beforeFocus?.();
- replyReference={value,target:referenceTarget()};
+ text=quote?.draft??reply;
+ replyReference={value,target:referenceTarget(),shortened:quote?.shortened};
  render({restoreFocus:false});window.OrreryReaderReplyMotion?.confirmReference?.(sheet.querySelector('.reader-reference-card'));
  const field=q('#terminal-text');
  field?.focus({preventScroll:true});field?.setSelectionRange(field.value.length,field.value.length);
@@ -1098,7 +1104,7 @@ function validText(value){return typeof value==='string'&&value.trim()&&!inputEr
 function clearAttachments(){for(const attachment of attachments)if(attachment.url)URL.revokeObjectURL(attachment.url);attachments=[];}
 const draftText=()=>[text.replace(/[\r\n]+$/u,''),...attachments.map(attachment=>attachment.marker)].filter(Boolean).join(' ');
 const inputText=(draft=draftText())=>{
- if(!replyReference)return draft;
+ if(!replyReference||documentDraft())return draft;
  const r=replyReference.value;
  const heading=r.agent+' · '+r.role+(r.ts?' · '+r.ts:'');
  return 'Reference: '+heading+' | Recorded message: '+r.eventId+' | Quote: '+JSON.stringify(r.text)+' | Reply: '+draft;
@@ -1396,6 +1402,10 @@ function readerBar(){
  sheet.append(bar);queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
 function fitInput(field,animate=false){
+ if(documentDraft()){
+  const room=Math.max(120,Math.min(240,(window.visualViewport?.height||innerHeight)*.42));
+  field.style.height='44px';field.style.height=Math.min(room,Math.max(44,field.scrollHeight))+'px';return;
+ }
  if(readerMotion){readerMotion.fit(field,animate);return;}
  field.style.height='44px';field.style.height=Math.min(120,Math.max(44,field.scrollHeight))+'px';
 }
@@ -1482,10 +1492,17 @@ function readerInputBar(){
  if(replyReference&&phase!=='review'){
   const r=replyReference.value,card=make('section','reader-reference-card');card.setAttribute('aria-label','Reply reference');
   const at=new Date(r.ts),clock=Number.isFinite(at.getTime())?at.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'';
-  const label=make('div','reader-reference-label',r.agent+' · Selected text'+(clock?' · '+clock:''));
-  const quote=make('blockquote','reader-reference-quote',r.text);quote.title=r.text;
-  const remove=action('×','reader-reference-remove',()=>{replyReference=null;render();q('#terminal-text')?.focus({preventScroll:true});});remove.setAttribute('aria-label','Remove reference');remove.disabled=busy();
-  card.append(label,quote,remove);panel.append(card);
+  const detail=documentDraft()?(replyReference.shortened?'Document quote shortened':'Document quote'):'Selected text';
+  const label=make('div','reader-reference-label',r.agent+' · '+detail+(clock?' · '+clock:''));
+  const remove=action('×','reader-reference-remove',()=>{
+   if(documentDraft())text=window.OrreryConversationDocument.draftReply(text)??text;
+   replyReference=null;render();q('#terminal-text')?.focus({preventScroll:true});
+  });remove.setAttribute('aria-label','Remove reference');remove.disabled=busy();
+  card.append(label);
+  if(!documentDraft()){
+   const quote=make('blockquote','reader-reference-quote',r.text);quote.title=r.text;card.append(quote);
+  }
+  card.append(remove);panel.append(card);
  }
  if(phase==='review'){
   panel.append(make('h3','',prepared.question?'Answer this question?':prepared.target.name+' — send this input?'),
@@ -1507,7 +1524,11 @@ function readerInputBar(){
   field.oninput=()=>{
    if(!['editing','accepted','refused'].includes(phase))return;
    if(['accepted','refused'].includes(phase)){cancelIntent();sendFeedback?.reset();phase='editing';panel.querySelector('.reader-receipt')?.remove();}
-   text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';count.hidden=!inputText();review.disabled=!previewOK||!!attachmentController||!inputValid();refreshReference();fitInput(field,!!inputObserver);layoutInputBar(panel);
+   text=field.value;
+   if(documentDraft()&&!text.trim()){
+    replyReference=null;panel.classList.remove('has-reference');panel.querySelector('.reader-reference-card')?.remove();
+   }
+   count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';count.hidden=!inputText();review.disabled=!previewOK||!!attachmentController||!inputValid();refreshReference();fitInput(field,!!inputObserver);layoutInputBar(panel);
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
   renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,review);panel.append(label,row,count,error);

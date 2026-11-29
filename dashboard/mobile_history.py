@@ -607,6 +607,10 @@ class HistoryClient:
         preview = project_preview(raw, text_limit=MAX_DOCUMENT_TEXT if scoped else MAX_PREVIEW_TEXT)
         if scoped:
             preview['document'] = self._issue_ref(name, token, kind='document')
+        path = raw.get('document_path')
+        if (documents and preview['kind'] == 'text' and isinstance(path, str) and path.startswith('/')
+                and len(path) <= 4096 and not re.search(r'[\x00-\x1f\x7f]', path)):
+            preview['document_path'] = path
         return preview
 
     def _document_request(self, token, request):

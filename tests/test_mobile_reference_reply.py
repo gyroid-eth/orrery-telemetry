@@ -14,6 +14,46 @@ MESSAGE='Keep search and Focus above the graph. '+PASSAGE
 STAMP='2026-11-13T04:10:00Z'
 
 
+@pytest.mark.parametrize('provider',['claude','codex','dsh','hermes','antigravity'])
+def test_document_selection_fills_the_normal_mobile_input_and_uses_its_transport(phone,provider):
+    client,js,wait,state=phone
+    path='/workspace/docs/rollout.md'
+    state['provider']=provider
+    state['file_preview']=dict(ok=True,kind='text',label='rollout.md',document_path=path,
+                               text='# Rollout\n\n## Before switching\n\n'+PASSAGE)
+    state['events']=[dict(id='file',kind='text',role='assistant',text='Rollout notes',ts=STAMP,
+                          files=[dict(ref='a'*32,label='rollout.md',kind='file')])]
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("OrreryMobileTerminal.canReference()&&Boolean(document.querySelector('button[aria-label=\"Preview rollout.md\"]'))")
+    draft(js,'Please verify.')
+    js("document.querySelector('button[aria-label=\"Preview rollout.md\"]').click()")
+    wait("Boolean(document.querySelector('.conversation-preview-markdown p'))")
+    js("""(()=>{const paragraph=document.querySelector('.conversation-preview-markdown p'),range=document.createRange();
+      range.selectNodeContents(paragraph);getSelection().removeAllRanges();getSelection().addRange(range);})()""")
+    wait("Boolean(document.querySelector('.document-quote-button:not([hidden])'))")
+    assert js("document.querySelector('.document-quote-button').textContent")==''
+    assert js("""(()=>{const button=document.querySelector('.document-quote-button').getBoundingClientRect(),range=getSelection().getRangeAt(0);
+      return [...range.getClientRects()].every(r=>button.left>=r.right||button.top>=r.bottom||button.bottom<=r.top);})()""")
+    if provider=='codex':capture(client,'document-phone-selection')
+    point=js("""(()=>{const r=document.querySelector('.document-quote-button').getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};})()""")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(point,id=1)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+    wait("document.activeElement===document.querySelector('#terminal-text')&&!document.querySelector('.conversation-preview')")
+    assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
+    expected=f'Reference: SampleAgent · document | File: "{path}" | Heading: "Before switching" | Quote: {json.dumps(PASSAGE)} | Reply: Please verify.'
+    assert js("document.querySelector('#terminal-text').value")==expected
+    if provider=='codex':capture(client,'document-phone-draft')
+    edited=expected.replace('role beneath','role below')
+    draft(js,edited)
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')?.textContent.includes('role below')")
+    assert [body['text'] for op,body in state['calls'] if op=='prepare']==[edited]
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("Boolean(document.querySelector('.reader-receipt.accepted'))")
+    assert sum(op=='commit' for op,_ in state['calls'])==1
+
+
 def setup(phone,text=MESSAGE):
     client,js,wait,state=phone
     state['events']=[dict(id='reference',kind='text',role='assistant',text=text,ts=STAMP),

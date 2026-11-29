@@ -139,7 +139,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             else:
                 assert request in (dict(document=doc, target=note),
                                    dict(document=doc, target=relative, wiki=False))
-                result = text(child_text, document=child)
+                result = text(child_text, document=child, document_path='/fixture/vault/Guide one.md')
             self.send(200, 'application/json', history.encode(result))
 
         def do_GET(self):
@@ -148,7 +148,8 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             calls.append((self.command, parts.path, query))
             if parts.path == '/telemetry/conversation/preview':
                 assert query == {'ref': [COCKPIT_REF], 'mobile': ['1']}
-                self.send(200, 'application/json', history.encode(text('# Root', document=doc)))
+                self.send(200, 'application/json', history.encode(text('# Root', document=doc,
+                                                                     document_path='/fixture/vault/root.md')))
                 return
             assert parts.path == '/telemetry/conversation/markdown-media'
             assert query == {'media': [binary]}
@@ -184,7 +185,9 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
         with serving(reader(client=client)) as port:
             status, body = get(port, '/view/conversation/preview?name=Vega&ref=' + ref)
             assert status == 200 and doc.encode() not in body
-            document = json.loads(body)['document']
+            initial = json.loads(body)
+            assert initial['document_path'] == '/fixture/vault/root.md'
+            document = initial['document']
             path = '/view/conversation/document'
             payload = dict(name='Vega', document=document, links=[{'target': relative}, note, 'missing'])
             assert request(port, 'POST', path, payload, **{'Tailscale-User-Login':'other@example.test'})[0] == 403
@@ -206,6 +209,7 @@ def test_phone_document_tokens_and_native_range_are_pinned_to_the_owner():
             assert status == 200 and child.encode() not in body
             assert json.loads(body)['text'] == child_text
             assert json.loads(body)['truncated'] is False
+            assert json.loads(body)['document_path'] == '/fixture/vault/Guide one.md'
             status, _, body = request(port, 'POST', path, dict(request_body,target=target,wiki=True,media='pdf'))
             assert status == 200 and binary.encode() not in body
             assert [call[0] for call in calls] == ['GET'] + ['POST'] * 7
