@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from .antigravity import AntigravityQuotaProvider
 from .claude import ClaudeQuotaProvider
 from .claude_account import ClaudeAccountQuotaProvider
 from .claude_route import ClaudeQuotaRoute
@@ -17,7 +16,6 @@ def build_default_service(*, dsh_enabled=None) -> QuotaService:
         [
             ClaudeQuotaRoute(),
             CodexQuotaProvider(),
-            AntigravityQuotaProvider(),
             *([DeepSeekBalanceProvider(dsh_enabled)] if dsh_enabled is not None else []),
             OpenCodeGoUsageProvider(),
         ],
@@ -27,7 +25,6 @@ def build_default_service(*, dsh_enabled=None) -> QuotaService:
 
 
 __all__ = [
-    "AntigravityQuotaProvider",
     "ClaudeAccountQuotaProvider",
     "ClaudeQuotaProvider",
     "ClaudeQuotaRoute",

@@ -11,7 +11,6 @@
   const providers = {
     claude: ['Claude', 'anthropic'],
     codex: ['Codex', 'openai'],
-    antigravity: ['Antigravity', 'google'],
     dsh: ['DeepSeek', 'deepseek'],
     'opencode-go': ['OpenCode Go', 'opencode-go-dark'],
   };
