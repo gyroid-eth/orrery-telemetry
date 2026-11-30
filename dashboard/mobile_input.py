@@ -37,7 +37,8 @@ QUESTION_TOKEN=re.compile(r'[A-Za-z0-9_-]{32}\Z')
 OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'epoch','choice','revision','text'},
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
-            'session':{'epoch','action'}}
+            'keys':{'epoch','choice','revision','key'},'session':{'epoch','action'}}
+KEYS={'up','down','left','right','enter','esc','tab'}
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'}}
@@ -77,6 +78,7 @@ def request_fields(operation,payload,*,fresh=None):
         if payload.get(operation) is None or not isinstance(payload['label'],str) or not 1<=len(payload['label'])<=256:
             return False
         fields.add('label')
+    if operation=='keys' and payload.get('key') not in KEYS:return False
     if operation=='prepare' and 'question' in payload:
         question=payload['question']
         if (not isinstance(question,dict) or set(question)!={'token','choice'}
@@ -269,6 +271,14 @@ class InputClient:
                         or any(ord(c)<32 or ord(c)==127 for c in path)
                         or not re.search(r'/\.orrery-input-'+directory+r'/[a-f0-9]{32}'+suffix+r'\Z',path)):
                     raise InputUnavailable('input_response_invalid')
+            return value
+        if operation=='keys':
+            if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
+            value['target']=_public_target(value['target'],fresh=fresh)
+            if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
+                    or value['target']['choice']!=payload['choice']
+                    or value['target']['revision']!=payload['revision']):
+                raise InputUnavailable('input_response_invalid')
             return value
         expected={'contract','epoch','target','state','intent'}
         if operation=='prepare':expected|={'confirmation','expires_in','text'}
