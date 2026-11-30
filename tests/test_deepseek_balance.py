@@ -203,17 +203,19 @@ def test_same_http_usage_consumer_off_matches_master_then_on(tmp_path, monkeypat
     monkeypatch.delenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', raising=False)
     service = build_default_service(dsh_enabled=server._dsh_enabled)
     service._clock = lambda: 1000
-    for provider in service.providers[:3]:
+    dsh = next(provider for provider in service.providers if provider.provider_name == 'dsh')
+    # The providers listed before DeepSeek are the ones master already served.
+    core = service.providers[:service.providers.index(dsh)]
+    for provider in core:
         snap = QuotaSnapshot(provider.provider_name, provider.source_name, 1000, 'unavailable', reason='fixture')
         monkeypatch.setattr(provider, 'read', lambda snap=snap: snap)
-    dsh = next(provider for provider in service.providers if provider.provider_name == 'dsh')
     calls = []
     def read(args, **kwargs):
         calls.append(args)
         return SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'observed_at': 1000, 'balance': PAYLOAD}))
     dsh.runner = read
     monkeypatch.setattr(server, 'QUOTA_SERVICE', service)
-    master = QuotaService(service.providers[:3], clock=lambda: 1000).read_all()
+    master = QuotaService(core, clock=lambda: 1000).read_all()
     http = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
@@ -224,8 +226,8 @@ def test_same_http_usage_consumer_off_matches_master_then_on(tmp_path, monkeypat
         assert get() == master and calls == []
         (tmp_path / 'dsh-provider.json').write_text('{"enabled":true}')
         enabled = get()
-        assert enabled['providers'][:3] == master['providers']
-        assert enabled['providers'][3]['balance'] == USD_USAGE
+        assert enabled['providers'][:len(core)] == master['providers']
+        assert enabled['providers'][len(core)]['balance'] == USD_USAGE
         assert len(calls) == 1
         (tmp_path / 'dsh-provider.json').write_text('{"enabled":false}')
         assert get() == master and len(calls) == 1

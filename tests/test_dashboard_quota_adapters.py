@@ -12,9 +12,9 @@ import time
 import pytest
 
 from dashboard import claude_quota_observe
+from dashboard.quotas import build_default_service
 from dashboard.quotas import claude as claude_quota
 from dashboard.quotas import codex as codex_quota
-from dashboard.quotas.antigravity import REASON, AntigravityQuotaProvider
 from dashboard.quotas.base import QuotaBucket, QuotaSnapshot
 from dashboard.quotas.codex import CodexQuotaProvider, _read_response
 from dashboard.quotas.service import QuotaService
@@ -39,41 +39,27 @@ def _ok(provider: str) -> QuotaSnapshot:
     )
 
 
-def test_antigravity_never_starts_agy_even_with_the_old_marker(tmp_path, monkeypatch):
-    marker = tmp_path / "antigravity-quota.enabled"
-    marker.touch()
-    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setenv("AGENTSTACK_ANTIGRAVITY_QUOTA_ENABLED", "1")
-    monkeypatch.setenv("AGENTSTACK_ANTIGRAVITY_QUOTA_OPT_IN_FILE", str(marker))
-    calls: list[object] = []
+def test_a_temporary_read_failure_is_shown_but_a_provider_with_no_reader_is_not():
+    """A provider that cannot be read *right now* keeps a row with its reason.
 
-    def forbidden(*args, **kwargs):
-        calls.append((args, kwargs))
-        raise AssertionError("Antigravity quota must not start agy")
+    A provider with no way to read usage at all is not registered, so it has
+    no row to show.
+    """
 
-    monkeypatch.setattr(subprocess, "run", forbidden)
-    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    class FailingProvider:
+        provider_name = "codex"
+        source_name = "fixture"
+        ttl_seconds = 60
 
-    snapshot = AntigravityQuotaProvider().read()
+        def read(self):
+            raise RuntimeError("sign in required")
 
-    assert calls == []
-    assert snapshot.status == "unavailable"
-    assert snapshot.reason == REASON
-    assert snapshot.buckets == ()
-    assert snapshot.source == "not-collected"
+    payload = QuotaService([FailingProvider()], clock=lambda: 1000.0).read_all()
 
-
-def test_antigravity_row_keeps_reason_and_no_value_in_the_service():
-    service = QuotaService([AntigravityQuotaProvider()], clock=lambda: 1000.0)
-
-    payload = service.read_all()
-    row = payload["providers"][0]
-
-    assert row["provider"] == "antigravity"
-    assert row["status"] == "unavailable"
-    assert row["reason"] == REASON
-    assert row["buckets"] == []
-    assert row["last_observed_at"] is None
+    assert [(row["provider"], row["status"], row["reason"]) for row in payload["providers"]] == [
+        ("codex", "unavailable", "provider_read_failed"),
+    ]
+    assert "antigravity" not in {provider.provider_name for provider in build_default_service().providers}
 
 
 def test_codex_adapter_accepts_injected_transport_without_spawning_process():
