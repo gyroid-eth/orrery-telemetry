@@ -2,6 +2,8 @@
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md)。
 
+Gemini の子への委任は、消費者のプランではサポートされません。[注意](antigravity.md#gemini-consumer-terms)を先に読んでください。
+
 <a id="一言でいうと"></a><a id="違い"></a><a id="見分け方"></a><a id="なぜ黙って入れ替わるのか"></a>
 <a id="codex-child-と-mcp-承認"></a><a id="worktree-の-codex-child-と-hook-の信頼"></a><a id="codex-child-の-mcp-を最小化する"></a><a id="途中で必要な-mcp-が増えたとき"></a>
 <a id="claude-child-とブラウザ操作claude-in-chrome"></a><a id="claude-child-がタスクを受け取る仕組み"></a><a id="子に渡す道具を選ぶ--base----tools"></a><a id="dshhermes-の既定ブラウザ"></a>
