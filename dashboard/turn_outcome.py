@@ -141,8 +141,14 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     except (OSError, ValueError):
         return None
     finally:
-        process.kill()
-        process.wait(timeout=2)
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            pass
     data = b"".join(chunks)
     if trimmed and b"\n" in data:
         data = data.split(b"\n", 1)[1]
