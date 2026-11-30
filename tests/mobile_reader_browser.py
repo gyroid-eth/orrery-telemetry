@@ -1,5 +1,6 @@
 """Real phone page with finite, synthetic APIs only."""
 from contextlib import contextmanager
+import base64
 import json
 import os
 import re
@@ -223,6 +224,11 @@ def serve_reader(session=None):
                 if state.get('workspace'):
                     targets = [target for target in targets if target['name'] == payload.get('name')]
                 return self.send(dict(contract, targets=targets))
+            if operation == 'keys':
+                gate = state.get('key_gate')
+                if gate:
+                    gate.wait(5)
+                return self.send(dict(contract, target=selected, state='accepted', key=payload['key']))
             if operation == 'preview':
                 if state.get('preview_failures',0):
                     state['preview_failures'] -= 1
@@ -319,3 +325,52 @@ def cdp_reader(cdp, origin, size, state):
 
 
 AREA = """(()=>{const r=document.querySelector('.conversation-list').getBoundingClientRect(),w=innerWidth,h=innerHeight;let area=Math.max(0,Math.min(w,r.right)-Math.max(0,r.left))*Math.max(0,Math.min(h,r.bottom)-Math.max(0,r.top));for(const el of document.querySelectorAll('.reader-bar,.reader-input-bar')){const o=el.getBoundingClientRect();area-=Math.max(0,Math.min(r.right,o.right)-Math.max(r.left,o.left))*Math.max(0,Math.min(r.bottom,o.bottom)-Math.max(r.top,o.top));}return 100*area/(w*h);})()"""
+
+
+def test_terminal_key_row_sends_one_key_and_refreshes(phone):
+    client, js, wait, state = phone
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelectorAll('.terminal-key').length===7")
+    shot = os.environ.get('ORRERY_SHOT_DIR')
+    if shot:
+        Path(shot).mkdir(parents=True, exist_ok=True)
+        js("document.querySelector('.terminal-keys').style.display='none'")
+        before = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / 'terminal-keys-before.png').write_bytes(base64.b64decode(before['data']))
+        js("document.querySelector('.terminal-keys').style.display=''")
+        after = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / 'terminal-keys-after.png').write_bytes(base64.b64decode(after['data']))
+    assert js("[...document.querySelectorAll('.terminal-key')].map(b=>b.dataset.key)") == [
+        'up', 'down', 'left', 'right', 'enter', 'esc', 'tab']
+    assert js("[...document.querySelectorAll('.terminal-key')].map(b=>b.title)") == [
+        'Move up', 'Move down', 'Move left', 'Move right', 'Enter', 'Escape', 'Tab']
+    before = js("document.querySelector('.terminal-keys').getBoundingClientRect().bottom")
+    field = js("document.querySelector('#terminal-text').getBoundingClientRect().top")
+    assert before <= field
+    calls = len([c for c in state['calls'] if c[0] == 'preview'])
+    js("document.querySelector('.terminal-key[data-key=enter]').click()")
+    wait("document.querySelector('.terminal-key[data-key=enter]').disabled===false")
+    sent = [c for c in state['calls'] if c[0] == 'keys']
+    assert len(sent) == 1 and sent[0][1]['key'] == 'enter'
+    assert sent[0][1]['choice'] == 'fixture-choice' and sent[0][1]['revision'] == 'fixture-revision'
+    wait("document.querySelectorAll('.terminal-key[disabled]').length===0", timeout=12)
+    assert any(c[0] == 'preview' for c in state['calls'][len(state['calls']) - 3:])
+
+
+def test_closing_while_a_key_is_in_flight_clears_the_busy_state(phone):
+    client, js, wait, state = phone
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelectorAll('.terminal-key').length===7")
+    gate = threading.Event()
+    state['key_gate'] = gate
+    js("document.querySelector('.terminal-key[data-key=enter]').click()")
+    wait("document.querySelector('.terminal-key[data-key=enter]').disabled===true")
+    js("document.querySelector('[aria-label=\"Close Conversation\"]').click()")
+    wait("document.querySelector('#terminal-sheet').open===false")
+    state['key_gate'] = None
+    gate.set()
+    time.sleep(.2)
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelectorAll('.terminal-key').length===7")
+    wait("document.querySelectorAll('.terminal-key[disabled]').length===0", timeout=12)

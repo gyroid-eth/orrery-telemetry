@@ -785,6 +785,7 @@ const ref=value=>value&&/^[a-f0-9]{32}$/.test(value.mail_instance_id)&&Number.is
 const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
+let keyBusy='',keyOperation=0;
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
@@ -873,8 +874,8 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000).catch(()=>{});
 }
-function stop(){clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function stop(){keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1073,6 +1074,7 @@ function refreshOutput(){
    pre._scrollView={...view,width,height,clamped};
   }
  }
+ refreshKeys();
 }
 function schedulePoll(reconnect=false){
  clearTimeout(pollTimer);
@@ -1798,6 +1800,33 @@ function attachmentPicker(panel,row,available){
  });
  add.setAttribute('aria-expanded','false');panel.refreshAttachmentPicker();panel.append(sources);row.append(add);
 }
+const KEY_BUTTONS=[['up','↑','Move up'],['down','↓','Move down'],['left','←','Move left'],['right','→','Move right'],
+ ['enter','↵','Enter'],['esc','⎋','Escape'],['tab','⇥','Tab']];
+const keysUsable=()=>previewOK&&!!target&&!!preview?.target?.revision&&!!choice&&!busy()&&!keyBusy&&['editing','accepted','refused'].includes(phase);
+function refreshKeys(){for(const button of sheet.querySelectorAll('.terminal-key'))button.disabled=!keysUsable();}
+function terminalKeys(){
+ if(!enabled)return null;
+ const row=make('div','terminal-keys');row.setAttribute('role','group');row.setAttribute('aria-label','Terminal keys');
+ const usable=keysUsable();
+ for(const [key,glyph,label] of KEY_BUTTONS){
+  const button=make('button','terminal-key',glyph);button.type='button';button.dataset.key=key;
+  button.title=label;button.setAttribute('aria-label',label);button.disabled=!usable;
+  button.onclick=()=>sendKey(key);row.append(button);
+ }
+ return row;
+}
+async function sendKey(key){
+ if(!enabled||!previewOK||!target||!choice||busy()||keyBusy)return;
+ const controller=new AbortController(),g=generation,revision=preview.target.revision,chosen=target.choice,operation=++keyOperation;
+ keyBusy=key;render();
+ try{
+  const value=await request('keys',{epoch:capability.epoch,choice:chosen,revision,key},controller,7000);
+  if(g!==generation||!sheet.open||document.hidden)return;
+  if(value.target?.choice!==chosen||value.target?.revision!==revision||!sameTarget(value.target)||value.key!==key)throw Error('unavailable');
+  message=value.state==='accepted'?'':value.state==='unknown'?'Key result unknown. Check the terminal.':'Key was not sent.';
+ }catch(_){if(g===generation)message='Key was not sent.';}
+ finally{if(keyOperation===operation)keyBusy='';if(g===generation){render();previewController?.abort();previewController=null;clearTimeout(pollTimer);poll(true);}}
+}
 function readerInputBar(){
  const panel=make('div','reader-composer reader-input-bar'+(phase==='review'?' reader-review':''));panel.setAttribute('role','region');panel.setAttribute('aria-label',phase==='review'?'Review input':'Write input');
  let receiptBox=null;
@@ -1818,6 +1847,7 @@ function readerInputBar(){
  };
  panel.refreshDestination();
  panel.append(destination);
+ const keys=tab==='terminal'?terminalKeys():null;if(keys)panel.append(keys);
  const questionHost=make('section','reader-question');questionHost.hidden=true;questionHost.setAttribute('aria-label','Question');panel.append(questionHost);
  if(replyReference&&phase!=='review'){
   const r=replyReference.value,card=make('section','reader-reference-card');card.setAttribute('aria-label','Reply reference');
@@ -1963,6 +1993,7 @@ function render({restoreFocus=true}={}){
  }
  const questionHost=make('section','reader-question');questionHost.hidden=true;questionHost.setAttribute('aria-label','Question');scroll.append(questionHost);
  if(['editing','preparing'].includes(phase)){
+  const keys=terminalKeys();if(keys)scroll.append(keys);
   const label=make('label','terminal-compose-label','Your input');label.htmlFor='terminal-text';const field=make('textarea','terminal-text');field.id='terminal-text';field.rows=2;field.value=text;field.placeholder='Write one line…';field.autocomplete='off';field.spellcheck=false;field.disabled=phase==='preparing';
   const count=make('span','',new TextEncoder().encode(inputText()).length+' / 4096 bytes'),meta=make('div','terminal-input-meta');meta.append(make('span','','One line + Enter'),count);
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');

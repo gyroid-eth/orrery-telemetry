@@ -1115,6 +1115,12 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .mobile .reader-input-bar{inset:auto max(12px,env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));padding:6px;border:1px solid var(--hair);border-radius:22px;background:var(--panel);max-height:calc(100% - 64px - env(safe-area-inset-top));box-shadow:0 6px 24px color-mix(in srgb,var(--shade) 18%,transparent)}
 .mobile .reader-fullscreen[data-reader-viewport]>.reader-input-bar{bottom:var(--reader-dock-bottom)}
 .mobile .reader-input-target{display:block;min-height:30px;max-width:100%;margin:0 3px 3px;padding:4px 9px;border:1px solid var(--hair);border-radius:16px;background:var(--bg);color:var(--ink-dim);text-align:left;font:10px/1.5 var(--mono);overflow-wrap:anywhere}
+.terminal-keys{display:flex;align-items:center;gap:4px;margin:0 3px 7px;flex-wrap:nowrap;min-width:0}
+.terminal-key{flex:1 1 0;min-width:0;min-height:42px;padding:0;border:1px solid var(--hair);border-radius:12px;
+ background:var(--panel-2);color:var(--ink);font:18px/1 var(--mono);touch-action:manipulation}
+.terminal-key:disabled{opacity:.45}
+.terminal-key:not(:disabled):active{background:color-mix(in srgb,var(--amber) 18%,var(--panel-2))}
+.mobile .reader-input-bar .terminal-keys{margin:2px 3px 6px}
 .reader-input-row{display:flex;align-items:center;gap:5px}
 .mobile .reader-image-add,.mobile .reader-image-remove{flex:none;min-width:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink-dim);font-size:24px}
 .mobile .reader-image-add[hidden]{display:none}
