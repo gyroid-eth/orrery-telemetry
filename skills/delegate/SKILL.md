@@ -372,7 +372,7 @@ Use `-D` only when intentionally discarding the branch.
 
 After registering the child, add role metadata to the dashboard. This is best-effort; spawning can continue if the dashboard is down.
 
-When you give the child new work — a follow-up task, a fix, or a review — rewrite its `role` (and `emoji` when useful) in the same turn so the roster shows the current assignment. Give a child that has finished and is waiting a role that makes the wait visible.
+When you give the child new work — a follow-up task, a fix, or a review — rewrite its `role` (and `emoji` when useful) in the same turn so the roster shows the current assignment. Give a child that has finished and is waiting a role that makes the wait visible, such as `waiting`.
 
 ```bash
 curl -s -f --max-time 2 -X POST "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/annotate" \
