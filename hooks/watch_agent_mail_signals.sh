@@ -454,7 +454,7 @@ try:
         entry["terminal"] = True
     if result == "success" or entry.get("terminal") or not reason:
         entry.pop("editor_blocked_since_epoch", None)
-    elif reason in {"editor_not_empty", "editor_waiting", "draft_not_confirmed", "enter_not_confirmed", "enter_failed", "prior_delivery_unconfirmed"}:
+    elif reason in {"editor_not_empty", "editor_waiting", "draft_not_confirmed", "enter_not_confirmed", "enter_failed", "prior_delivery_unconfirmed", "notice_will_not_fit"}:
         entry.setdefault("editor_blocked_since_epoch", now)
     if result == "success" or entry.get("terminal"):
         entry.pop("editor_handoff_epoch", None)
@@ -1006,7 +1006,7 @@ deliver_worker() {
                         paste_stage="${diagnostic#submission:paste:}" ;;
                     submission:submit:C-m:attempted|submission:submit:C-m:sent|submission:submit:C-m:failed|submission:submit:Tab:attempted|submission:submit:Tab:sent|submission:submit:Tab:failed)
                         submit_stage="${diagnostic#submission:submit:}" ;;
-                    submission:confirm:checking|submission:confirm:empty_stable|submission:confirm:empty_unconfirmed|submission:confirm:occupied|submission:confirm:unavailable|submission:confirm:accepted)
+                    submission:confirm:checking|submission:confirm:empty_stable|submission:confirm:empty_unconfirmed|submission:confirm:occupied|submission:confirm:unavailable|submission:confirm:accepted|submission:confirm:read)
                         confirm_stage="${diagnostic#submission:confirm:}" ;;
                     *) [[ -n "$submit_reason" ]] || submit_reason="$diagnostic" ;;
                 esac

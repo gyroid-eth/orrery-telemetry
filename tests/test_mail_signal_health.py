@@ -565,3 +565,105 @@ def test_repeated_unconfirmed_drafts_are_reported_and_told_once(tmp_path, monkey
     assert list(server.mail_signals.stalled_attempts(
         server.mail_signals.inventory([str(agents)]),
         server.mail_signals.read_notification_state(state_path), now + 1)) == []
+
+
+def _stalled_fixture(tmp_path, monkeypatch, entries, *, read='unread'):
+    now = int(time.time())
+    agents = tmp_path / 'agents'
+    session = dict(server_pid='100', pane_pid=200, created=1, session_id='$1')
+    state = {}
+    for key, (msg, since, reason) in entries.items():
+        folder = agents / 'FixtureChild'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{msg}.signal').write_text('{}')
+        state[key] = {
+            'agent': 'FixtureChild', 'msg_key': str(msg), 'last_result': 'submit_failed',
+            'last_attempt_epoch': now - 5, 'editor_blocked_since_epoch': now - since,
+            'wait_count': 3, 'wait_reason': reason,
+        }
+    state_path = tmp_path / 'notify-state.json'
+    state_path.write_text(json.dumps(state))
+    monkeypatch.setattr(server, 'NOTIFY_STATE_FILE', str(state_path))
+    monkeypatch.setattr(server, '_signal_agent_dirs', lambda: [str(agents)])
+    monkeypatch.setattr(server, '_MAIL_HEALTH_CACHE', {'ts': 0., 'data': None})
+    monkeypatch.setattr(server, '_launchctl_job_running', lambda _: False)
+    monkeypatch.setattr(server, '_systemd_user_unit_running', lambda _: False)
+    monkeypatch.setattr(server, '_pidfile_process_running', lambda *_: (True, 100))
+    monkeypatch.setattr(server.mail_signals, 'session_names', lambda: {'FixtureChild'})
+    monkeypatch.setattr(server, 'tmux_state', lambda: {'FixtureChild': session})
+    monkeypatch.setattr(server, '_stall_parent', lambda *_: 'FixtureParent')
+    monkeypatch.setattr(server, '_resume_registration', lambda *_:
+                        dict(agent_id=37, project_key='fixture', program='claude-code'))
+    monkeypatch.setattr(server, '_mail_read', lambda signal: read)
+    alerts = []
+    monkeypatch.setattr(server, '_child_observation_mail', lambda row, subject, body, **kw:
+                        alerts.append((subject, body)) or 'sent')
+    return now, state_path, alerts
+
+
+def test_a_read_notification_does_not_produce_a_stalled_notice(tmp_path, monkeypatch):
+    _now, _state, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'prior_delivery_unconfirmed')},
+        read='read')
+    server._scan_stuck_mail_drafts()
+    assert alerts == []
+    assert server.mail_watcher_health()['stalled_recipients'] == []
+
+
+def test_two_unconfirmed_notifications_for_one_recipient_notify_once(tmp_path, monkeypatch):
+    now, state_path, alerts = _stalled_fixture(tmp_path, monkeypatch, {
+        'FixtureChild:7': (7, 90, 'prior_delivery_unconfirmed'),
+        'FixtureChild:8': (8, 30, 'prior_delivery_unconfirmed'),
+    })
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    subject, body = alerts[0]
+    assert subject.startswith('FixtureChild') and '届いたか確かめられません' in subject
+    assert '入力欄に残' not in subject and '未送信' not in subject
+    assert '入力欄は空です' in body
+    state = server.mail_signals.read_notification_state(state_path)
+    assert state['FixtureChild:7']['stalled_alert_since'] == now - 90
+    assert state['FixtureChild:8']['stalled_alert_since'] == now - 90
+    # Resolving one of the two must not restart the episode for the other.
+    state['FixtureChild:7'].update(last_result='success', wait_count=0)
+    state_path.write_text(json.dumps(state))
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    # A new failure after everything cleared is a new episode.
+    state['FixtureChild:8'].update(last_result='success', wait_count=0)
+    (agents := state_path.parent / 'agents' / 'FixtureChild')
+    (agents / '9.signal').write_text('{}')
+    state['FixtureChild:9'] = {
+        'agent': 'FixtureChild', 'msg_key': '9', 'last_result': 'submit_failed',
+        'last_attempt_epoch': now, 'editor_blocked_since_epoch': now,
+        'wait_count': 3, 'wait_reason': 'prior_delivery_unconfirmed',
+    }
+    state_path.write_text(json.dumps(state))
+    now_later = now + 1
+    monkeypatch.setattr(server.time, 'time', lambda: now_later)
+    server._MAIL_HEALTH_CACHE.update(ts=0., data=None)
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 2
+
+
+def test_a_visible_draft_keeps_the_draft_wording(tmp_path, monkeypatch):
+    _now, _state, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'draft_not_confirmed')})
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    subject, body = alerts[0]
+    assert '未送信' in subject and '入力欄は空です' not in body
+    assert '入力欄に残ったまま' in body
+
+
+def test_a_notice_that_does_not_fit_is_reported_once_with_fit_wording(tmp_path, monkeypatch):
+    _now, _state, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'notice_will_not_fit')})
+    server._scan_stuck_mail_drafts()
+    server._scan_stuck_mail_drafts()
+    assert len(alerts) == 1
+    subject, body = alerts[0]
+    assert '収まらず' in subject and '未送信' not in subject
+    assert 'notice_will_not_fit' in body and '入力欄に収まらず' in body
+    assert '入力欄は空です' not in body

@@ -590,3 +590,37 @@ def test_has_session_changing_inventory_cannot_prove_absence(consumer):
     c.transport.run=changing
     with pytest.raises(API['TargetError'],match='^TMUX_TARGET_CHANGED$'):
         c.command(['has-session','-t','=Missing'])
+
+
+def test_signal_message_id_reads_metadata_or_the_per_message_name(tmp_path):
+    cli = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    with_metadata = tmp_path / '41.signal'
+    with_metadata.write_text(json.dumps({'message': {'id': 41}}))
+    assert cli['_signal_message_id'](with_metadata) == 41
+    named = tmp_path / '42.signal'
+    named.write_text('{}')
+    assert cli['_signal_message_id'](named) == 42
+    assert cli['_signal_message_id'](tmp_path / 'legacy.signal') is None
+
+
+def test_unread_retry_rearms_one_fresh_paste(tmp_path, monkeypatch):
+    cli = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    monkeypatch.setenv('AGENTSTACK_RUNTIME_DIR', str(tmp_path))
+    signal = tmp_path / '41.signal'
+    signal.write_text('{}')
+    stat = signal.lstat()
+    identity = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}'
+    state = tmp_path / 'notify-state.json'
+    state.write_text(json.dumps({'Alpha:41': {
+        'last_result': 'submit_failed', 'wait_reason': 'draft_not_confirmed',
+        'last_attempt_epoch': 1, 'editor_handoff_epoch': 1,
+    }}))
+    handoff = cli['_NotificationHandoff'](signal, identity, 'Alpha:41')
+    assert handoff.claim(resuming=False) is False
+    assert handoff.rearm() is True
+    assert handoff.claim(resuming=False) is True
+    entry = json.loads(state.read_text())['Alpha:41']
+    assert 'editor_rearmed' not in entry
+    assert handoff.mark_enter_attempted() is True
+    # Once this process sent Enter, a later retry must not paste again.
+    assert handoff.rearm() is False

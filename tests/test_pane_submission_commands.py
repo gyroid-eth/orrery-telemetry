@@ -1363,3 +1363,243 @@ def test_watcher_submits_a_fresh_notice_whose_caret_row_is_clipped(monkeypatch, 
     assert submit(tmux, lambda: True, '%1', notice, on_wait=reasons.append) == 'accepted'
     assert not reasons
     assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
+
+
+NOTICE_FOR_RECEIPT = ('ORRERY Mail notification: message from FixtureSender [normal]: '
+                      'A short receipt fixture. Body (complete; no inbox fetch needed): Do the thing.')
+
+
+def _receipt_screen(submission, notice):
+    status = ' ☤ fixture · 2%'
+    border = '─' * 100
+    idle = [status, border, '❯ ', border]
+    pending = [status, border, '❯ ' + notice, border]
+    return idle, pending
+
+
+def test_watcher_stops_without_touching_the_pane_when_the_mail_was_read(monkeypatch):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    calls, waits = [], []
+    result = submit(lambda *args, **kwargs: calls.append(args),
+                    lambda: True, '%1', NOTICE_FOR_RECEIPT,
+                    on_wait=waits.append, message_read=lambda: 'read')
+    assert result == 'accepted' and calls == [] and waits == []
+
+
+@pytest.mark.parametrize('read', ['unread', None])
+def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypatch, tmp_path, read):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    idle, pending = _receipt_screen(submission, NOTICE_FOR_RECEIPT)
+    screen = idle
+    effects, waits = [], []
+
+    class Handoff:
+        def __init__(self):
+            self.rearmed = False
+            self.claims = []
+
+        def enter_attempted(self):
+            return False
+
+        def rearm(self):
+            self.rearmed = True
+            return True
+
+        def claim(self, *, resuming):
+            self.claims.append(resuming)
+            return not resuming
+
+        def mark_enter_attempted(self):
+            return True
+
+    handoff = Handoff()
+
+    def command(*args, input=None):
+        nonlocal screen
+        if args[0] == 'display-message':
+            row = 2
+            column = 2 if screen is idle else 2 + len(NOTICE_FOR_RECEIPT)
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t{row}\t0\t{column}\t1\thermes'
+            return subprocess.CompletedProcess(args, 0, '\n'.join([metadata, *screen, '']), '')
+        effects.append(args[0])
+        if args[0] == 'load-buffer':
+            assert input == NOTICE_FOR_RECEIPT
+        elif args[0] == 'paste-buffer':
+            screen = pending
+        elif args[0] == 'send-keys':
+            assert args[-1] == 'C-m'
+            screen = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(command, lambda: True, '%1', NOTICE_FOR_RECEIPT,
+                    retry_pending=True, message_read=lambda: read,
+                    claim_handoff=handoff.claim, enter_handoff=handoff,
+                    on_wait=waits.append)
+    if read == 'unread':
+        assert result == 'accepted' and handoff.rearmed
+        assert handoff.claims == [False]
+        assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
+    else:
+        assert result == 'unknown' and not handoff.rearmed
+        assert waits == ['prior_delivery_unconfirmed'] and effects == []
+
+
+def test_hermes_reads_a_short_notice_whose_caret_row_is_clipped_at_64_columns():
+    """The WSL 64-column shape: the whole notice is drawn, only the caret row is not."""
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    width = 64
+    notice = ('ORRERY Mail notification: message from ProOpus [high]: 試験通知. '
+              'Body (complete; no inbox fetch needed): 日本語の試験通知です')
+    rows = _wrapped_hermes_rows(notice, width)
+    # The trailing cursor space wraps onto a row the two-row composer cannot
+    # draw; the two rows above it still contain every character of the notice.
+    visible = [row.rstrip() for row in rows if row.strip()]
+    assert len(visible) == 2 and ''.join(visible)[2:] == notice
+    screen = [' ☤ fixture · 2%', '─' * width, *visible, '─' * width]
+    metadata = f'/tmp/fixture.sock\t100\t%1\t200\t0\t0\t0\t1\thermes'
+    view = submission['frame'](metadata, screen, '%1')
+    assert view is not None and view.hermes and view.bottom_clipped
+    assert submission['ready'](view, notice)
+    assert not submission['ready'](view, notice + ' 違う')
+
+
+def test_watcher_submits_a_short_notice_at_64_columns(monkeypatch, tmp_path):
+    """The live WSL acceptance shape: 64 columns, short notice, clipped caret."""
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    width = 64
+    notice = ('ORRERY Mail notification: message from ProOpus [high]: 試験通知. '
+              'Body (complete; no inbox fetch needed): 日本語の試験通知です')
+    visible = [row.rstrip() for row in _wrapped_hermes_rows(notice, width) if row.strip()]
+    status = ' ☤ fixture · 2%'
+    border = '─' * width
+    idle = [status, border, '❯ ', border]
+    pending = [status, border, *visible, border]
+    screen = idle
+    effects, reasons = [], []
+
+    def tmux(*args, input=None):
+        nonlocal screen
+        operation = args[0]
+        if operation == 'display-message':
+            row, column = (2, 2) if screen is idle else (0, 0)
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t{row}\t0\t{column}\t1\thermes'
+            return subprocess.CompletedProcess(args, 0, '\n'.join([metadata, *screen, '']), '')
+        effects.append(operation)
+        if operation == 'load-buffer':
+            assert input == notice
+        elif operation == 'paste-buffer':
+            screen = pending
+        elif operation == 'send-keys':
+            assert args[-1] == 'C-m'
+            screen = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    assert submit(tmux, lambda: True, '%1', notice, on_wait=reasons.append) == 'accepted'
+    assert not reasons
+    assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
+
+
+CLAUDE_LONG_NOTICE = (
+    'ORRERY Mail notification: message from FixtureSender [high]: '
+    + '長い日本語の件名です。' * 5
+    + '. Body (complete; no inbox fetch needed): ' + '本文です。' * 100)
+
+
+def _claude_size_frame(width, height, available, text=''):
+    start = height - available - 1
+    rows = [''] * height
+    rows[start - 1] = '─' * width
+    rows[start] = '❯ ' + text
+    rows[start + 1] = '─' * width
+    metadata = (f'/tmp/fixture.sock\t100\t%1\t200\t{start}\t0\t{2 + len(text)}'
+                f'\t1\tclaude\t{width}\t{height}')
+    return metadata, rows
+
+
+class _FitHandoff:
+    def __init__(self):
+        self.entered = False
+
+    def claim(self, *, resuming):
+        return True
+
+    def enter_attempted(self):
+        return self.entered
+
+    def mark_enter_attempted(self):
+        self.entered = True
+        return True
+
+    def rearm(self):
+        return True
+
+
+@pytest.mark.parametrize('width,available,fits,capped', [
+    (55, 3, True, True),
+    (39, 2, False, False),
+    (120, 20, True, False),
+])
+def test_claude_notice_falls_back_to_a_short_form_in_a_narrow_editor(
+        monkeypatch, tmp_path, width, available, fits, capped):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    height = 30
+    idle_meta, idle = _claude_size_frame(width, height, available)
+    state = {'screen': idle, 'text': ''}
+    pasted, effects, waits = [], [], []
+    handoff = _FitHandoff()
+
+    def command(*args, input=None):
+        if args[0] == 'display-message':
+            if state['screen'] is idle:
+                metadata = idle_meta
+            else:
+                metadata, _ = _claude_size_frame(
+                    width, height, available, state['text'])
+            return subprocess.CompletedProcess(
+                args, 0, '\n'.join([metadata, *state['screen'], '']), '')
+        effects.append(args[0])
+        if args[0] == 'load-buffer':
+            pasted.append(input)
+        elif args[0] == 'paste-buffer':
+            state['text'] = pasted[-1]
+            _, state['screen'] = _claude_size_frame(
+                width, height, available, state['text'])
+        elif args[0] == 'send-keys':
+            assert args[-1] == 'C-m'
+            state['screen'] = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(command, lambda: True, '%1', CLAUDE_LONG_NOTICE,
+                    on_wait=waits.append, claim_handoff=handoff.claim,
+                    enter_handoff=handoff)
+    if not fits:
+        assert result == 'refused' and waits == ['notice_will_not_fit'] and effects == []
+        return
+    assert result == 'accepted'
+    assert pasted
+    if capped:
+        assert pasted[0] != CLAUDE_LONG_NOTICE
+        assert len(pasted[0]) < len(CLAUDE_LONG_NOTICE)
+        assert 'FixtureSender' in pasted[0]
+        assert 'fetch_inbox' in pasted[0] or 'Body preview:' in pasted[0]
+    else:
+        assert pasted[0] == CLAUDE_LONG_NOTICE

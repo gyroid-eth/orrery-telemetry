@@ -182,13 +182,17 @@ def stuck_drafts(signals, state, now):
 
 STALLED_WAIT_COUNT = 3
 STALLED_OBSERVATION_TTL = _positive_env("AGENTSTACK_MAIL_STALL_TTL", 600)
+# These reasons mean the watcher actually read a draft in the editor.
+DRAFT_REASONS = frozenset({'draft_not_confirmed', 'editor_not_empty'})
 
 
-def stalled_attempts(signals, state, now):
-    """Recipients whose same notification failed repeatedly and is still pending.
+def stalled_attempts(signals, state, now, *, read_receipt=None):
+    """Repeated failures for a notification whose signal still exists.
 
-    Ownership is not required: a draft we could not verify still leaves the
-    recipient unable to receive mail, and that must be visible.
+    ``read_receipt(signal)`` may return ``read``; those rows are already
+    consumed and must not produce a stale notice.  Ownership is not required:
+    a draft we could not verify still leaves the recipient unable to receive
+    mail.
     """
     by_signal = {(signal.agent, signal.message_key): signal for signal in signals}
     for key, entry in state.items():
@@ -204,28 +208,54 @@ def stalled_attempts(signals, state, now):
                 or not isinstance(since, int) or not 0 < since <= attempted):
             continue
         signal = by_signal.get((agent, message))
-        if signal is not None:
-            yield key, signal, entry
+        if signal is None:
+            continue
+        if read_receipt is not None and read_receipt(signal) == 'read':
+            continue
+        yield key, signal, entry
 
 
-def update_stalled_alert(path, key, signal, since, now):
-    """Claim one repeated-failure alert for this blocked episode."""
+def draft_evidence(entry):
+    """True only when a draft was read, not merely an unconfirmed delivery."""
+    return entry.get('wait_reason') in DRAFT_REASONS or bool(entry.get('owned_draft'))
+
+
+def stalled_kind(entry):
+    """The strongest truthful description of this blocked delivery."""
+    if draft_evidence(entry):
+        return 'draft'
+    if entry.get('wait_reason') == 'notice_will_not_fit':
+        return 'fit'
+    return 'unconfirmed'
+
+
+def update_stalled_alert(path, agent, since, now):
+    """Claim one repeated-failure alert for this recipient's episode."""
     import fcntl
 
     path = Path(path)
     with path.with_suffix(path.suffix + '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_notification_state(path)
-        entry = state.get(key)
-        if not isinstance(entry, dict) or entry.get('stalled_alert_since') == since:
+        active = {}
+        for key, entry in state.items():
+            if (not isinstance(entry, dict) or entry.get('agent') != agent
+                    or entry.get('last_result') == 'success' or entry.get('terminal')):
+                continue
+            attempt = entry.get('editor_blocked_since_epoch')
+            if isinstance(attempt, int) and attempt > 0:
+                active[key] = entry
+        if not active:
             return False
-        if (entry.get('agent'), entry.get('msg_key')) != (signal.agent, signal.message_key):
+        # Keep one episode until every notification for this recipient clears:
+        # resolving one of two messages must not produce a second notice.
+        if any(isinstance(entry.get('stalled_alert_since'), int) for entry in active.values()):
             return False
-        if entry.get('editor_blocked_since_epoch') != since:
+        episode = min(entry['editor_blocked_since_epoch'] for entry in active.values())
+        if episode != since:
             return False
-        if entry.get('last_result') == 'success' or entry.get('terminal'):
-            return False
-        entry['stalled_alert_since'] = since
+        for entry in active.values():
+            entry['stalled_alert_since'] = episode
         tmp = path.with_suffix(path.suffix + '.tmp')
         tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
@@ -264,7 +294,8 @@ def update_draft_alert(path, key, signal, episode, now, *, retry_at=None):
 
 
 def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
-           notification_state: dict | None = None, signals: list[Signal] | None = None) -> dict:
+           notification_state: dict | None = None, signals: list[Signal] | None = None,
+           read_receipt=None) -> dict:
     if signals is None:
         signals = inventory(agent_dirs)
     sessions = session_names() if signals else set()
@@ -276,7 +307,8 @@ def counts(agent_dirs: list[str], runtime_dir: str, now: float, *,
             'signal_sessions_known': sessions is not None,
             'blocked_recipients': _blocked_recipients(present, state, now),
             'stalled_recipients': sorted({signal.agent for _, signal, _
-                                          in stalled_attempts(present, state, now)})}
+                                          in stalled_attempts(present, state, now,
+                                                              read_receipt=read_receipt)})}
 
 
 @contextmanager

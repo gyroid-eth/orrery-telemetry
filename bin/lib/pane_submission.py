@@ -1038,9 +1038,29 @@ def _claude_notice_variants(text):
         return (text,) if text.endswith(NOTICE_FETCH) else ()
     # Fixed cuts let a retry reconstruct the exact transmitted text after a
     # resize. The pane receipt binds that text to the full original notice.
-    previews = (head + NOTICE_PREVIEW + body[:cut].rstrip() + NOTICE_PREVIEW_END
-                for cut in (480, 240, 120, 60, 24) if cut < len(body))
-    return (text, *previews, head + NOTICE_FETCH)
+    previews = [head + NOTICE_PREVIEW + body[:cut].rstrip() + NOTICE_PREVIEW_END
+                for cut in (480, 240, 120, 60, 24) if cut < len(body)]
+    # The fetch hint is the shortest useful shape. A long Japanese subject can
+    # still overflow a narrow composer, so offer deterministic truncations of
+    # that subject as well; the first that fits is transmitted and recorded.
+    rest = head.removeprefix(NOTICE_PREFIX)
+    sender_part, separator, subject = rest.partition(']: ')
+    if separator:
+        prefix = f'{NOTICE_PREFIX}{sender_part}]'
+    else:
+        sender_part, separator, subject = rest.partition(': ')
+        prefix = f'{NOTICE_PREFIX}{sender_part}'
+    fetch = [head + NOTICE_FETCH]
+    if separator:
+        fetch.extend(f'{prefix}: {subject[:cut].rstrip()}…{NOTICE_FETCH}'
+                     for cut in (80, 60, 40, 30, 20, 12, 8, 4) if cut < len(subject))
+        fetch.append(prefix + NOTICE_FETCH)
+        sender = rest.split(' [', 1)[0].split(': ', 1)[0].strip()
+        if sender:
+            # Last resort: keep the sender and the inbox hint, drop the
+            # importance tag and subject so a 55-column editor still fits.
+            fetch.append(f'{NOTICE_PREFIX}{sender}{NOTICE_FETCH}')
+    return tuple(dict.fromkeys([text, *previews, *fetch]))
 
 
 def _claude_notice_fits(view, text):
@@ -1126,6 +1146,19 @@ def same_notice(view, text, *, allow_clipped=False):
             # The generic inbox hint is shared by many unrelated notifications.
             content_end=len(NOTICE_TRAILER.sub('',text.rstrip()))
             return bool(remaining and visible_cells(text[len(remaining):content_end])>=24)
+        # The whole notice can be visible when only the empty caret row was
+        # clipped below the composer. A narrow pane hits this far more often
+        # because the trailing cursor space wraps a short draft onto a row
+        # that the height estimate did not allocate.
+        whole=text.rstrip()
+        for line in view.draft.splitlines():
+            line=line.strip()
+            if not whole.startswith(line):
+                break
+            whole=whole[len(line):].lstrip()
+        else:
+            if not whole:
+                return True
         remaining=text.rstrip()
         for line in reversed(view.draft.splitlines()):
             line=line.strip()
@@ -1168,7 +1201,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None):
+           enter_handoff=None,message_read=None):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1190,6 +1223,16 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
     def trace(stage, result):
         if on_trace is not None:
             on_trace(stage, result)
+
+    # A read receipt ends the delivery even when an earlier attempt could not
+    # confirm the editor: the recipient already consumed this Mail.
+    try:
+        delivery = message_read() if message_read is not None else None
+    except (OSError, ValueError):
+        delivery = None
+    if delivery == 'read':
+        trace('confirm', 'read')
+        return 'accepted'
 
     def capture_input():
         if on_draft_failure is None:
@@ -1290,7 +1333,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('unknown', 'prior_delivery_unconfirmed' if before.empty else 'enter_not_confirmed',
                          owned=before if same_draft(before) else None)
         if retry_pending and before.empty:
-            return defer('unknown', 'prior_delivery_unconfirmed')
+            if delivery != 'unread':
+                return defer('unknown', 'prior_delivery_unconfirmed')
+            # The Mail is still unread and no draft is visible: a fresh paste
+            # cannot deliver it twice. Clear the handoff's old failure marker
+            # so the claim below accepts this one new attempt.
+            if enter_handoff is not None and hasattr(enter_handoff, 'rearm'):
+                if not enter_handoff.rearm():
+                    return defer('unknown', 'prior_delivery_unconfirmed')
 
         if not resuming and sized_notice:
             text = next((candidate for candidate in variants if _claude_notice_fits(before, candidate)), None)

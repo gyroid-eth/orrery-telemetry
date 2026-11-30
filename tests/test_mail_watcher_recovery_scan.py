@@ -503,3 +503,66 @@ def test_real_fswatch_a_new_recipient_folder_is_delivered_within_seconds():
         latency = delivered[0]["at"] - written
         print(f"real fswatch: delivered {latency:.2f}s after the write")
         assert latency < FAST_ENOUGH, delivered
+
+
+def test_a_read_receipt_marks_success_and_removes_the_signal(tmp_path):
+    (tmp_path / '777.signal').write_text('{}')
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_DIR="$1"
+STATE_FILE="$1/state.json"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { echo "release:$*"; }
+log() { printf '%s\n' "$*"; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input) printf '%s\n' submission:confirm:read >&2 ;;
+    esac
+}
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 1 "" 0 lease "12:34:56:78"
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=12)
+    assert "stage=confirm result=read reason=success" in result.stdout
+    assert not (tmp_path / '777.signal').exists()
+    row = json.loads((tmp_path / "state.json").read_text())["ProbeAgent:777"]
+    assert row["last_result"] == "success"
+
+
+def test_a_notice_that_does_not_fit_opens_a_blocked_episode(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { printf '%s\n' "$*"; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input) printf '%s\n' notice_will_not_fit >&2; return 3 ;;
+    esac
+}
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lease "12:34:56:78"
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=12)
+    assert "reason=notice_will_not_fit" in result.stdout
+    row = json.loads((tmp_path / "state.json").read_text())["ProbeAgent:777"]
+    assert row["wait_reason"] == "notice_will_not_fit"
+    assert 0 < row["editor_blocked_since_epoch"] <= row["last_attempt_epoch"]

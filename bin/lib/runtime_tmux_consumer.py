@@ -10,6 +10,25 @@ import tempfile
 import time
 
 
+def _signal_message_id(path):
+    """Read the message id from our own signal, never from an inbox."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+        value = (data.get('message') or {}).get('id')
+        if str(value).isdigit():
+            return int(value)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        stem = Path(path).stem
+        if stem.isdigit():
+            return int(stem)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 class _NotificationHandoff:
     """Persist the watcher handoff before sending bytes to the editor."""
 
@@ -93,12 +112,24 @@ class _NotificationHandoff:
             old_failure = (entry.get('last_result') == 'submit_failed'
                            and entry.get('wait_reason') in {
                                'draft_not_confirmed', 'enter_not_confirmed', 'enter_failed', 'paste_failed',
-                           })
+                           }
+                           and not entry.get('editor_rearmed'))
             if resuming and not old_failure:
                 return False
             entry['editor_handoff_epoch'] = int(time.time())
+            entry.pop('editor_rearmed', None)
             self._save(state)
             return resuming or not old_failure
+
+    def rearm(self):
+        """Allow one fresh paste when the Mail is unread and the editor is empty."""
+        with self._entry() as (state, entry):
+            if not self._active(entry) or entry.get('editor_submit_attempted'):
+                return False
+            entry.pop('editor_handoff_epoch', None)
+            entry['editor_rearmed'] = True
+            self._save(state)
+            return True
 
     def enter_attempted(self):
         with self._entry() as (_, entry):
@@ -143,8 +174,15 @@ def main(argv):
 
             diagnostics = {'on_owned_draft': pending_draft, 'on_trace': trace,
                            'on_draft_failure': notice.record_draft_failure} if notice else {}
+            message_read = None
+            if notice is not None:
+                message_id = _signal_message_id(argv[4])
+                if message_id is not None:
+                    receipts = runpy.run_path(str(Path(__file__).with_name('mail_read_state.py')))
+                    agent = argv[6].rsplit(':', 1)[0]
+                    message_read = lambda: receipts['read_state'](agent, message_id)
             result = consumer.submit_text(argv[1], text, on_wait=lambda reason: print(reason, file=sys.stderr),
-                                          notice=notice, **diagnostics,
+                                          notice=notice, message_read=message_read, **diagnostics,
                                           **({'retry_pending': True} if retry_pending else {}),
                                           **({'prepare_mcp': True} if prepare_mcp else {}))
             return {'accepted':0,'refused':3,'unknown':4}[result]
