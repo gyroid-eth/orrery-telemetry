@@ -466,6 +466,26 @@ def test_harness_and_effort_cross_the_projection_only_as_known_values():
         assert 'effort' not in project_agent(dict(row,effort=invalid))
 
 
+@pytest.mark.parametrize('harness,model,effort,count,index', [
+    ('claude', 'claude-opus-4-5-20251101', 'xhigh', 5, 3),
+    ('claude', 'claude-sonnet-4-6-20260101', 'high', 4, 2),
+    ('codex', 'gpt-6-sol', 'xhigh', 6, 3),
+    ('antigravity', 'gemini-3-pro', 'high', 5, 2),
+    ('dsh', 'deepseek-v4', 'high', 5, 2),
+    ('hermes', 'hermes-4-70b', 'high', 5, 2),
+])
+def test_scrubber_stops_come_from_the_model_ladder(harness, model, effort, count, index):
+    """The thumb sits on the same ladder the header's pips are drawn from."""
+    from dashboard.mobile_projection import project_agent
+    projected = project_agent(dict(name='Alpha', harness_kind=harness, model=model, model_raw=model,
+                                   effort=effort, running=True))
+    assert projected['effort_count'] == count
+    assert projected['effort_index'] == index
+    # The same ladder, mapped to five pips, is what the header shows.
+    pips = 1 + int(index * 4 / (count - 1) + .5)
+    assert projected['effort_step'] == pips
+
+
 def test_browser_mode_crosses_the_projection_with_the_desktop_words():
     from dashboard.mobile_projection import project_agent
     # The permission control's mode is what the desktop card prints.
@@ -494,20 +514,22 @@ def test_model_display_and_effort_step_cross_as_bounded_values():
     assert projected['model']=='claude-opus-4-5-20251101'
     assert projected['model_display']=='Opus 4.5'
     assert projected['effort_step']==4
-    # The five-step scale pins both ends, as the spawn sheet draws them.
-    assert project_agent(dict(row,effort='minimal'))['effort_step']==1
+    # A Claude model has five detents; the pips are those five, in order.
     assert project_agent(dict(row,effort='low'))['effort_step']==1
     assert project_agent(dict(row,effort='medium'))['effort_step']==2
     assert project_agent(dict(row,effort='high'))['effort_step']==3
     assert project_agent(dict(row,effort='max'))['effort_step']==5
-    assert project_agent(dict(row,effort='ultra'))['effort_step']==5
+    # minimal and ultra are not Claude levels: the value crosses, the pips do not.
+    for absent in ('minimal','ultra'):
+        projected=project_agent(dict(row,effort=absent))
+        assert projected['effort']==absent and 'effort_step' not in projected, absent
     # `none` and `default` are recorded values, not missing ones: they cross as
     # efforts that light no step, and never as "not recorded". They also sit on
     # no detent, so the scrubber has no stop for them.
     for recorded in ('none','default'):
         projected=project_agent(dict(row,effort=recorded))
         assert (projected['effort'],projected['effort_step'])==(recorded,0)
-        assert 'effort_index' not in projected and projected['effort_count']==7
+        assert 'effort_index' not in projected and projected['effort_count']==5
     # Codex carries six steps, and its pips follow the desktop formula
     # 1+round(index*4/(n-1)) over that model's list, not a flat five.
     codex=dict(row,harness_kind='codex',model='gpt-5.6-sol')
@@ -518,10 +540,9 @@ def test_model_display_and_effort_step_cross_as_bounded_values():
     assert project_agent(dict(codex,effort='max'))['effort_step']==4
     assert project_agent(dict(codex,effort='ultra'))['effort_step']==5
     # The scrubber's stop and count, per ladder: Claude carries seven, Codex six.
-    assert project_agent(dict(row,effort='xhigh'))['effort_index']==4
-    assert project_agent(dict(row,effort='xhigh'))['effort_count']==7
-    assert project_agent(dict(row,effort='minimal'))['effort_index']==0
-    assert project_agent(dict(row,effort='ultra'))['effort_index']==6
+    assert project_agent(dict(row,effort='xhigh'))['effort_index']==3
+    assert project_agent(dict(row,effort='xhigh'))['effort_count']==5
+    assert 'effort_index' not in project_agent(dict(row,effort='minimal'))
     assert project_agent(dict(codex,effort='xhigh'))['effort_index']==3
     assert project_agent(dict(codex,effort='ultra'))['effort_count']==6
     assert project_agent(dict(codex,effort='ultra'))['effort_index']==5

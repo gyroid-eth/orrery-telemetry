@@ -47,7 +47,7 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     _, js, wait, state = phone
     agent = state['snapshot']['agents'][0]
     agent.update(model='claude-opus-4-5-20251101', model_display='Opus 4.5', harness='claude',
-                 effort='xhigh', effort_step=4, effort_index=4, effort_count=7, ctx_used=38)
+                 effort='xhigh', effort_step=4, effort_index=3, effort_count=5, ctx_used=38)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait(SUMMARY + ".length===3")
     assert js(SUMMARY) == [['reader-model', 'Opus 4.5'], ['reader-harness', 'Claude Code'],
@@ -84,16 +84,16 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     assert js("document.activeElement===document.querySelector('.reader-detail')")
     assert js("document.querySelector('.reader-detail-close').getBoundingClientRect().width>0")
     assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'xhigh'
-    # A scrubber with one stop per level: seven for Claude, four ticks between
+    # A scrubber with one stop per level: five for Claude, four ticks between
     # them, the thumb on xhigh — and no numbers anywhere in the row.
     assert js("document.querySelectorAll('.reader-scrubber').length") == 1
     assert js("document.querySelector('.reader-scrubber').getAttribute('role')") == 'slider'
     assert js("document.querySelector('.reader-scrubber').getAttribute('aria-disabled')") == 'true'
     assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemin')") == '1'
-    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '7'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '5'
     assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuetext')") == 'xhigh'
-    assert js("document.querySelectorAll('.reader-scrubber-ticks i').length") == 6
-    assert js("Math.round(parseFloat(document.querySelector('.reader-scrubber-fill').style.width))") == 67
+    assert js("document.querySelectorAll('.reader-scrubber-ticks i').length") == 4
+    assert js("Math.round(parseFloat(document.querySelector('.reader-scrubber-fill').style.width))") == 75
     assert js("getComputedStyle(document.querySelector('.reader-scrubber')).pointerEvents") == 'none'
     assert js("document.querySelector('.reader-scrubber').querySelectorAll('button,[tabindex]').length") == 0
     assert not js("[...document.querySelectorAll('.reader-detail-row')][3].innerText.match(/\\d/)")

@@ -954,7 +954,7 @@ html[data-demo="on"] .reader-bar::after{
 .reader-scrubber-ticks{position:absolute;inset:0}
 .reader-scrubber-ticks i{position:absolute;top:50%;width:1px;height:6px;border-radius:999px;
   translate:-50% -50%;background:color-mix(in srgb,var(--ink) 22%,transparent)}
-.reader-scrubber-thumb{position:absolute;top:50%;left:var(--scrubber-pos,0%);width:4px;height:22px;
+.reader-scrubber-thumb{position:absolute;top:50%;left:clamp(2px,var(--scrubber-pos,0%),calc(100% - 2px));width:4px;height:22px;
   border-radius:999px;background:var(--ink);opacity:.9;translate:-2px -50%;
   transition:left 150ms cubic-bezier(.23,1,.32,1);
   animation:reader-scrubber-pop 250ms cubic-bezier(.2,1.35,.3,1)}

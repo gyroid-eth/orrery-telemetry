@@ -29,49 +29,60 @@ HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
                    'antigravity': 'antigravity', 'dsh': 'dsh', 'hermes': 'hermes'}
 # Same bound the card applies to a recorded per-turn effort.
 EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
-# One row of the five-step scale the spawn sheet also draws. Two values at each
-# end collapse: minimal and low sit on 1, max and ultra on 5. `none` and
-# `default` are recorded values, not missing ones, so they light nothing.
-EFFORT_STEPS = {'none': 0, 'default': 0, 'minimal': 1, 'low': 1, 'medium': 2,
-                'high': 3, 'xhigh': 4, 'max': 5, 'ultra': 5}
-# Codex models carry six steps (or fewer), and the desktop draws their pips as
-# 1+round(index*4/(n-1)) over the model's own list, so the phone does the same.
+# The five pips the header draws are a squash of the model's own ladder:
+# 1+round(index*4/(n-1)), the same rule the desktop's spawn pips use.
+def pips(index, count):
+    if count <= 0:
+        return None
+    return 5 if count == 1 else 1 + int(index * 4 / (count - 1) + .5)
+
+
+# Codex models carry six steps (or fewer) from the catalog; every other harness
+# uses the levels the desktop offers it (Claude's come from claude_models).
 CODEX_STANDARD = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
-# The detents the desktop offers on a Claude model; the phone's scrubber draws
-# one stop per level so the thumb can sit on the recorded one.
-CLAUDE_LADDER = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 try:
     from dashboard.codex_models import BUNDLED_EFFORTS as _CODEX_POLICY
 except Exception:  # pragma: no cover - the catalog is optional at import time
     _CODEX_POLICY = {}
+try:
+    from dashboard import claude_models as _CLAUDE_MODELS
+except Exception:  # pragma: no cover
+    _CLAUDE_MODELS = None
+
+
+def effort_levels(harness, model):
+    """The detents this harness and model actually offer, low to high."""
+    if harness == 'codex':
+        policy = _CODEX_POLICY.get(model or '')
+        return tuple(policy.supported) if policy else CODEX_STANDARD
+    if harness == 'claude' and _CLAUDE_MODELS is not None:
+        levels, _default = _CLAUDE_MODELS.effort_policy(model or '')
+        return tuple(levels) or tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
+    if _CLAUDE_MODELS is not None:
+        # Antigravity, dsh and Hermes show the same low..max footer.
+        return tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
+    return ('low', 'medium', 'high', 'xhigh', 'max')
 
 
 def effort_scale(harness, model, effort):
-    """The stop the effort sits on, and how many stops the model has."""
-    if harness == 'codex':
-        policy = _CODEX_POLICY.get(model or '')
-        ladder = tuple(policy.supported) if policy else CODEX_STANDARD
-    else:
-        ladder = CLAUDE_LADDER
+    """The stop the recorded effort sits on, and how many stops there are."""
+    ladder = effort_levels(harness, model)
     if effort in ('none', 'default'):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
     if effort not in ladder:
-        return None, None
+        return None, len(ladder)
     return ladder.index(effort), len(ladder)
 
 
 def effort_step(harness, model, effort):
-    """The pips the desktop would light for this recorded effort, 0 to 5."""
+    """The pips the header lights for this effort, 0 to 5."""
     if effort in ('none', 'default'):
         return 0
-    if harness == 'codex':
-        policy = _CODEX_POLICY.get(model or '')
-        ladder = tuple(policy.supported) if policy else CODEX_STANDARD
-        if effort not in ladder:
-            return None
-        return 5 if len(ladder) == 1 else 1 + int(ladder.index(effort) * 4 / (len(ladder) - 1) + .5)
-    return EFFORT_STEPS.get(effort)
+    index, count = effort_scale(harness, model, effort)
+    return None if index is None else pips(index, count)
+
+
 # The words the desktop's agent card uses for Browser use, in its order.
 BROWSER_MODES = ('off', 'temporary', 'personal')
 # The model name the desktop card shows; a display label, never a path.
