@@ -1547,13 +1547,13 @@ class _FitHandoff:
         return True
 
 
-@pytest.mark.parametrize('width,available,fits,capped', [
-    (55, 3, True, True),
-    (39, 2, False, False),
-    (120, 20, True, False),
+@pytest.mark.parametrize('width,height,available,fits,capped', [
+    (55, 30, 3, True, True),
+    (39, 6, 1, False, False),
+    (120, 30, 20, True, False),
 ])
 def test_claude_notice_falls_back_to_a_short_form_in_a_narrow_editor(
-        monkeypatch, tmp_path, width, available, fits, capped):
+        monkeypatch, tmp_path, width, height, available, fits, capped):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     monkeypatch.setitem(submit.__globals__, 'try_lock',
@@ -1561,7 +1561,6 @@ def test_claude_notice_falls_back_to_a_short_form_in_a_narrow_editor(
     ticks = itertools.count()
     monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
         monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
-    height = 30
     idle_meta, idle = _claude_size_frame(width, height, available)
     state = {'screen': idle, 'text': ''}
     pasted, effects, waits = [], [], []
@@ -1603,3 +1602,64 @@ def test_claude_notice_falls_back_to_a_short_form_in_a_narrow_editor(
         assert 'fetch_inbox' in pasted[0] or 'Body preview:' in pasted[0]
     else:
         assert pasted[0] == CLAUDE_LONG_NOTICE
+
+
+CLAUDE_400 = (
+    'ORRERY Mail notification: message from StarryGalileo [high]: '
+    'YASAKANI の主力の進捗と次の確認事項について. '
+    'Body (complete; no inbox fetch needed): '
+    '***** の依頼で、YASAKANI の主力（' + '本文の続きです。' * 60)
+
+
+def _submit_claude_at(monkeypatch, tmp_path, width, height, available, notice):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    idle_meta, idle = _claude_size_frame(width, height, available)
+    state = {'screen': idle, 'text': ''}
+    pasted, waits = [], []
+    handoff = _FitHandoff()
+
+    def command(*args, input=None):
+        if args[0] == 'display-message':
+            metadata = idle_meta if state['screen'] is idle else _claude_size_frame(
+                width, height, available, state['text'])[0]
+            return subprocess.CompletedProcess(
+                args, 0, '\n'.join([metadata, *state['screen'], '']), '')
+        if args[0] == 'load-buffer':
+            pasted.append(input)
+        elif args[0] == 'paste-buffer':
+            state['text'] = pasted[-1]
+            _, state['screen'] = _claude_size_frame(width, height, available, state['text'])
+        elif args[0] == 'send-keys':
+            state['screen'] = idle
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(command, lambda: True, '%1', notice, on_wait=waits.append,
+                    claim_handoff=handoff.claim, enter_handoff=handoff)
+    return result, pasted, waits
+
+
+def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    # The empty 85x32 composer leaves only four rows below the prompt; the
+    # composer can grow to six, so a 400-character Japanese Mail must keep a
+    # long body preview instead of the 24-character fragment.
+    assert submission['_claude_notice_rows'](32, 28) == 6
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, CLAUDE_400)
+    assert result == 'accepted' and not waits and pasted
+    if pasted[0] != CLAUDE_400:
+        assert 'Body preview: ' in pasted[0]
+        body = pasted[0].split('Body preview: ', 1)[1].rsplit(' ... Fetch', 1)[0]
+        assert len(body) >= 120
+    # A short Mail is still delivered complete.
+    short = ('ORRERY Mail notification: message from StarryGalileo [high]: '
+             '短い確認. Body (complete; no inbox fetch needed): 問題ありません。')
+    result, pasted, waits = _submit_claude_at(
+        monkeypatch, tmp_path, 85, 32, 3, short)
+    assert result == 'accepted' and not waits and pasted == [short]
