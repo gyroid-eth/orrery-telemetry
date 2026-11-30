@@ -373,3 +373,10 @@ and stop; do not change settings or invent another messaging path.
 """
     for path in ("codex/AGENTS.md", "claude/CLAUDE.md"):
         assert _read(path).count(expected) == 1, path
+
+
+def test_delegate_skill_refreshes_the_dashboard_role_with_new_work():
+    skill = _read("skills/delegate/SKILL.md")
+    assert "rewrite its `role` (and `emoji` when useful) in the same turn" in skill
+    assert "Give a child that has finished and is waiting a role that makes the wait visible, such as `waiting`." in skill
+    assert '"role":"review-auth"' in skill
