@@ -171,7 +171,7 @@ while True:
     signal(agent, 100)
     assert "Signal:" not in run().stdout
     assert [json.loads(line) for line in received.read_text().splitlines()] == [
-        "ORRERY Mail notification: message from FixtureSender [normal]: fixture. "
+        "ORRERY Mail notification: message #100 from FixtureSender [normal]: fixture. "
         "Please call fetch_inbox to read it."
     ]
 

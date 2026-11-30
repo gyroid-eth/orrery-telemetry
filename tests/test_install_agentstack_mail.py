@@ -1169,7 +1169,7 @@ esac
         calls = tmux_log.read_text(encoding="utf-8")
         assert "list-sessions -F #{session_name}" in calls
         assert "capture-pane -t %1" in calls  # admitted pane ID from the fixture
-        assert "message from ProOpus [high]: per-message verification" in calls
+        assert "message #42 from ProOpus [high]: per-message verification" in calls
         assert [line.split()[0] for line in calls.splitlines()
                 if line.startswith(('load-buffer ', 'paste-buffer ', 'send-keys '))] == [
             'load-buffer', 'paste-buffer', 'send-keys',

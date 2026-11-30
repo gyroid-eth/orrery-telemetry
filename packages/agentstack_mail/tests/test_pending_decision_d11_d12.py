@@ -1374,10 +1374,11 @@ def _assert_injection_commands(commands: list[str], *, expected_count: int) -> N
     submitted = [command for command in commands if command.startswith("submitted ")]
     assert len(attempts) == len(submitted) == expected_count
     assert all(command.startswith("tmux submit-input %1 ") for command in attempts)
-    assert submitted == [
-        "submitted %1 ORRERY Mail notification: message from GreenCastle [high]: "
-        "D12 completion delivery. Please call fetch_inbox to read it."
-    ] * expected_count
+    pattern = re.compile(
+        r"submitted %1 ORRERY Mail notification: message #[1-9][0-9]* from GreenCastle \[high\]: "
+        r"D12 completion delivery\. Please call fetch_inbox to read it\."
+    )
+    assert all(pattern.fullmatch(command) for command in submitted)
 
 
 def test_d12_selected_parity_watcher_crash_windows_are_durable_and_hermetic(

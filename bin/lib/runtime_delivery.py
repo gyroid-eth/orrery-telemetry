@@ -122,7 +122,10 @@ def format_notification(message):
     sender_row=message.get('sender')
     sender = sender_row.get('name') if isinstance(sender_row,dict) else None
     sender = sender or message.get('from') or message.get('sender_name') or message.get('sender_id')
-    text = f"ORRERY Mail notification: message from {line(sender)} [{line(message.get('importance', 'normal'))}]: {line(message.get('subject'))}."
+    ident = message.get('id')
+    number = int(ident) if isinstance(ident, (int, str)) and not isinstance(ident, bool) and str(ident).isdigit() else 0
+    tag = f" #{number}" if number > 0 else ""
+    text = f"ORRERY Mail notification: message{tag} from {line(sender)} [{line(message.get('importance', 'normal'))}]: {line(message.get('subject'))}."
     body = message.get('body_md')
     if isinstance(body, str) and len(body) <= 2000:
         return text + ' Body (complete; no inbox fetch needed): ' + line(body.replace('\r', ' ').replace('\n', ' ⏎ '))

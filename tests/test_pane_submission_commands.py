@@ -1519,12 +1519,47 @@ CLAUDE_LONG_NOTICE = (
 
 
 def _claude_size_frame(width, height, available, text=''):
-    start = height - available - 1
+    """A Claude composer that wraps its draft and moves the prompt upward.
+
+    ``available`` places the empty prompt (the old estimate).  Once text is
+    present the wrapped rows grow upward and the prompt moves with them, as
+    the real composer does; a one-line screen would not exercise either.
+    """
+    from unicodedata import east_asian_width
+
+    def cells(value):
+        return sum(2 if east_asian_width(char) in ('F', 'W') else 1 for char in value)
+
+    def wrap(value):
+        lines, current, used = [], [], 0
+        for char in value:
+            width_cells = 2 if east_asian_width(char) in ('F', 'W') else 1
+            if used + width_cells > width:
+                lines.append(''.join(current))
+                current, used = [], 0
+            current.append(char)
+            used += width_cells
+        lines.append(''.join(current))
+        return lines
+
     rows = [''] * height
-    rows[start - 1] = '─' * width
-    rows[start] = '❯ ' + text
-    rows[start + 1] = '─' * width
-    metadata = (f'/tmp/fixture.sock\t100\t%1\t200\t{start}\t0\t{2 + len(text)}'
+    if not text:
+        start = height - available - 1
+        rows[start - 1] = '─' * width
+        rows[start] = '❯ '
+        rows[start + 1] = '─' * width
+        cursor, column = start, 2
+    else:
+        body = wrap('❯ ' + text)
+        start = max(1, height - 1 - len(body))
+        rows[start - 1] = '─' * width
+        for index, line in enumerate(body):
+            if start + index < height - 1:
+                rows[start + index] = line
+        rows[height - 1] = '─' * width
+        cursor = min(start + len(body) - 1, height - 2)
+        column = cells(rows[cursor])
+    metadata = (f'/tmp/fixture.sock\t100\t%1\t200\t{cursor}\t0\t{column}'
                 f'\t1\tclaude\t{width}\t{height}')
     return metadata, rows
 
@@ -1605,7 +1640,7 @@ def test_claude_notice_falls_back_to_a_short_form_in_a_narrow_editor(
 
 
 CLAUDE_400 = (
-    'ORRERY Mail notification: message from StarryGalileo [high]: '
+    'ORRERY Mail notification: message #44060 from StarryGalileo [high]: '
     'YASAKANI の主力の進捗と次の確認事項について. '
     'Body (complete; no inbox fetch needed): '
     '***** の依頼で、YASAKANI の主力（' + '本文の続きです。' * 60)
@@ -1657,9 +1692,59 @@ def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypat
         assert 'Body preview: ' in pasted[0]
         body = pasted[0].split('Body preview: ', 1)[1].rsplit(' ... Fetch', 1)[0]
         assert len(body) >= 120
+    # The same text is wrapped over several rows and the prompt moves up; a
+    # one-line, fixed-prompt screen would not exercise the height estimate.
+    _, pasted_screen = _claude_size_frame(85, 32, 3, pasted[0])
+    prompt_row = next(i for i, row in enumerate(pasted_screen) if row.startswith('❯'))
+    assert prompt_row < 28
+    assert sum(1 for row in pasted_screen if row.strip() and '─' not in row) > 1
     # A short Mail is still delivered complete.
-    short = ('ORRERY Mail notification: message from StarryGalileo [high]: '
+    short = ('ORRERY Mail notification: message #44061 from StarryGalileo [high]: '
              '短い確認. Body (complete; no inbox fetch needed): 問題ありません。')
     result, pasted, waits = _submit_claude_at(
         monkeypatch, tmp_path, 85, 32, 3, short)
     assert result == 'accepted' and not waits and pasted == [short]
+
+
+@pytest.mark.parametrize('editor', ['claude', 'codex', 'dsh', 'hermes', 'agy'])
+@pytest.mark.parametrize('header', [
+    'ORRERY Mail notification: message #44060 from Sender [high]: ',
+    'ORRERY Mail notification: message from Sender [high]: ',
+])
+def test_notice_header_with_or_without_a_message_id_is_read_by_every_editor(editor, header):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    notice = header + 'Subject. Body (complete; no inbox fetch needed): Body.'
+    view = submission['Frame'](Path('/tmp/fixture.sock'), 100, '%1', 200, notice, False,
+                               editor=editor, bracketed=True)
+    assert submission['same_notice'](view, notice)
+    expected = ('ORRERY Mail notification: message #44060 from ' if '#44060' in header
+                else 'ORRERY Mail notification: message from ')
+    assert submission['notice_prefix'](notice) == expected
+
+
+def test_claude_short_forms_keep_the_message_id_and_old_receipts_still_work():
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    notice = ('ORRERY Mail notification: message #44060 from Sender [high]: '
+              + '長い件名です。' * 20
+              + '. Body (complete; no inbox fetch needed): ' + '本文です。' * 100)
+    variants = submission['_claude_notice_variants'](notice)
+    assert variants[0] == notice
+    assert all(variant.startswith('ORRERY Mail notification: message #44060 from ')
+               for variant in variants)
+    assert any(variant.startswith('ORRERY Mail notification: message #44060 from Sender. ')
+               for variant in variants)
+
+    def body_cut(variant):
+        if 'Body preview: ' not in variant:
+            return None
+        return len(variant.split('Body preview: ', 1)[1].rsplit(' ... Fetch', 1)[0])
+
+    assert 24 not in {body_cut(variant) for variant in variants}
+    resumed = submission['_claude_notice_variants'](notice, resuming=True)
+    assert 24 in {body_cut(variant) for variant in resumed}
+    old = notice.replace('message #44060 from', 'message from')
+    assert all(variant.startswith('ORRERY Mail notification: message from ')
+               for variant in submission['_claude_notice_variants'](old))
+    assert submission['_notice_paste_digest'](
+        submission['Frame'](Path('/tmp/fixture.sock'), 100, '%1', 200, '', False,
+                            editor='claude'), notice)

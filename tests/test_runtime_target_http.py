@@ -213,7 +213,7 @@ def test_real_legacy_watcher_keeps_global_signal_and_delivers_healthy_legacy(tar
     beta=subprocess.check_output([*target['command'],'capture-pane','-p','-t',target['pane']],env=target['env'],text=True)
     assert 'ORRERY Mail notification' not in beta
     [delivered]=[json.loads(line) for line in received.read_text().splitlines()]
-    assert delivered.startswith('ORRERY Mail notification: message from FixtureSender')
+    assert delivered.startswith('ORRERY Mail notification: message #2 from FixtureSender')
     assert 'fixture' in delivered
 
 
