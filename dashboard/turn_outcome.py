@@ -126,9 +126,10 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     chunks, total, trimmed = deque(), 0, False
     try:
         while True:
-            ready, _, _ = select.select([process.stdout], [], [], _ZSTD_TIMEOUT)
-            if not ready:
-                return None
+            if os.name != "nt":
+                ready, _, _ = select.select([process.stdout], [], [], _ZSTD_TIMEOUT)
+                if not ready:
+                    return None
             chunk = process.stdout.read(65536)
             if not chunk:
                 break
