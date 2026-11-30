@@ -60,7 +60,7 @@ def test_orchestrator_command_omits_the_effort_option(managed, monkeypatch, tmp_
 def test_wsl_antigravity_uses_the_same_managed_screen_gate(tmp_path, monkeypatch, access, mode):
     monkeypatch.setattr(agy.child_tools, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
-    monkeypatch.setattr(screen_state, "_python", lambda _: sys.executable)
+    monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("WSL_DISTRO_NAME", "FixtureWSL")
     monkeypatch.setenv("WSL_INTEROP", "/run/WSL/fixture")
@@ -771,7 +771,7 @@ def test_standalone_resume_rotates_the_screen_binding_and_keeps_a_lower_operator
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(agy.child_tools, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
-    monkeypatch.setattr(screen_state, "_python", lambda _: sys.executable)
+    monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)
     monkeypatch.setenv("AGENTSTACK_PORT", "+53162")
     monkeypatch.setenv("TMUX_PANE", "%4")
@@ -844,7 +844,7 @@ def test_delegated_resume_preserves_the_workspace_mcp_and_adds_no_screen_grants(
     else:
         plan.update(tools=["screen:operate"], screen_generation=generation)
     child_resume._atomic_json(state_path, state)
-    monkeypatch.setattr(screen_state, "_python", lambda _: sys.executable)
+    monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     launch_mode = "view" if policy == "legacy" else "control"
     screen, _ = screen_state.launch_definition(runtime, PROJECT, NAME, generation, launch_mode,
                                                origin="http://127.0.0.1:53162")
@@ -906,7 +906,7 @@ def test_tool_refusal_rule_preserves_project_owned_file(tmp_path):
 @pytest.mark.parametrize(("resume_from", "expected"), [("", "view"), ("e" * 32, "off")])
 def test_resume_accepts_legacy_relay_record_and_fails_closed_on_generation_mismatch(
         tmp_path, monkeypatch, resume_from, expected):
-    monkeypatch.setattr(screen_state, "_python", lambda _: sys.executable)
+    monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     store = screen_state.Store(tmp_path)
     store.launch(PROJECT, screen_state.launch_runtime(tmp_path), NAME, "a" * 32, "view")
     _, mode = screen_state.launch_definition(
@@ -1049,7 +1049,7 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
     child_resume._atomic_json(state_path, state)
     monkeypatch.setattr(Path, "home", lambda: runtime.parent)
     monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
-    monkeypatch.setattr(screen_state, "_python", lambda _: sys.executable)
+    monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     monkeypatch.setattr(agy.child_tools.shutil, "which", lambda _: "/fixture/npx")
     monkeypatch.chdir(cwd)
     monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)

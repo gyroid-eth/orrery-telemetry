@@ -4781,10 +4781,12 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 "state it would resume with all of the user's MCP servers")
         if child_state is not None:
             tools = _child_tools_module()
+            # Action path: this creates a launch binding and must not reuse the
+            # display cache even when a forecast warmed it.
             screen = tools.screen_definition(
                 tools_spec or tools.normalize(), RUNTIME_DIR, registration["project_key"],
                 session, secrets.token_hex(16), origin=f"http://127.0.0.1:{PORT}",
-                mail_env=MAIL_ENV_PATH,
+                mail_env=MAIL_ENV_PATH, allow_cached=False,
             )
             servers = dict((tools_plan or {}).get("servers", {}))
             if screen is not None:
@@ -5543,10 +5545,13 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
             screen_target = dict(project=registration["project_key"], runtime=screen_state.launch_runtime(RUNTIME_DIR),
                                  agent=session, generation=secrets.token_hex(16))
             try:
+                # Action path: this launches a conversation and may create a
+                # binding, so the relay interpreter is checked now.
                 screen = screen_state.definition(
                     RUNTIME_DIR, screen_target["project"], session, screen_target["generation"],
                     screen_mode,
                     origin=f"http://127.0.0.1:{PORT}", mail_env=MAIL_ENV_PATH,
+                    allow_cached=False,
                 )
             except screen_state.ScreenStateError as exc:
                 raise _ResumeCapabilityError("config_unrestorable", str(exc)) from exc
@@ -6081,7 +6086,7 @@ def _gemini_interactive_module(path):
         "child_resume": _child_resume_module(), "child_tools": _child_tools_module()})
 
 
-def _gemini_resume_material(session, *, live=None):
+def _gemini_resume_material(session, *, live=None, allow_cached_screen=False):
     module = _child_resume_module()
     runtime = Path(RUNTIME_DIR)
     helper = Path(HOOKS_DIR) / "gemini_interactive.py"
@@ -6115,7 +6120,9 @@ def _gemini_resume_material(session, *, live=None):
     if interactive["uses_launch_config"](state["gemini_launch"]):
         try:
             if changed:
-                interactive["validate_permission_selection"](runtime, state, changed["selection"])
+                interactive["validate_permission_selection"](
+                    runtime, state, changed["selection"],
+                    allow_cached=allow_cached_screen)
             else:
                 interactive["validate_launch_config"](state["gemini_launch"])
         except ValueError as exc:
@@ -6279,7 +6286,9 @@ def _resume_capability(
 
     if normalized_program.startswith("antigravity"):
         try:
-            _gemini_resume_material(session)
+            # Display forecast: it may reuse the interpreter probe. The actual
+            # resume below calls _gemini_resume_material without this flag.
+            _gemini_resume_material(session, allow_cached_screen=True)
         except _ResumeCapabilityError as exc:
             return exc.code
         return "ready"
@@ -9412,7 +9421,10 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 keep_browser_off = not permission["browser_use"]
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
-        agy["validate_permission_selection"](runtime, state, spec)
+        # A check_only request is the display forecast; the same call without
+        # check_only is the permission change and stays fresh.
+        agy["validate_permission_selection"](runtime, state, spec,
+                                             allow_cached=bool(check_only))
         plan = state["gemini_launch"]
         candidate = {"version": 1, "agent_id": state["agent_id"], "workspace": plan["cwd"],
                      "workspace_file_id": plan["workspace_file_id"], "history_session_id": sid,
@@ -9421,7 +9433,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     elif provider in harness_runtime.HARNESSES:
         selection.native_plan(spec, cwd=cwd, claude_json=claude_json, codex_config=config)
         if check_only:
-            selection.check_screen_relay(spec)
+            # Display forecast only; no launch or binding is created.
+            selection.check_screen_relay(spec, allow_cached=True)
         candidate = {"version": 1, "agent_id": state["agent_id"], "state_dir": state["harness_state_dir"],
                      "history_session_id": sid, "selection": spec}
         profile = None
@@ -9448,7 +9461,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         return {"ok": False, "error": "The session launch changed. Choose permissions again"}
     if check_only:
         if provider in {"claude", "codex"}:
-            selection.check_screen_relay(spec)
+            # Display forecast only; the action path below is not taken.
+            selection.check_screen_relay(spec, allow_cached=True)
         if provider == "codex":
             install_home = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
             if not shutil.which("codex") or not os.path.isfile(os.path.join(install_home, "bin", "agentstack-codex-bootstrap")):

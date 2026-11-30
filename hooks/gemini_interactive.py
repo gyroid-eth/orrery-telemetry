@@ -322,7 +322,7 @@ def _workspace_mcp_snapshot(runtime, state, cwd):
     raise ValueError(changed)
 
 
-def validate_permission_selection(runtime, state, spec):
+def validate_permission_selection(runtime, state, spec, *, allow_cached=False):
     plan = state["gemini_launch"]
     cwd = validate_plan(plan)
     private_config = uses_launch_config(plan)
@@ -332,7 +332,7 @@ def validate_permission_selection(runtime, state, spec):
         child_tools._browser_mcp(mode)
     if not private_config:
         _workspace_mcp_snapshot(runtime, state, cwd)
-    child_tools.check_screen_relay(spec)
+    child_tools.check_screen_relay(spec, allow_cached=allow_cached)
 
 
 def _eager_tools(definition, names):
