@@ -1430,16 +1430,14 @@ def boot_time() -> float | None:
         return None
 
 
-def child_session_live(
-    runtime_dir: Path, name: str, *, boot: float | None,
-    tmux_run: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-) -> bool | None:
-    """Check the current tmux server and live leases. None means unknown.
+def tmux_session_names(
+    *, tmux_run: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> set[str] | None:
+    """Every live tmux session name, or None when that cannot be measured.
 
-    Absence is read from the session list, not from has-session: the tmux
-    consumer refuses a has-session on a missing target (TMUX_TARGET_UNAVAILABLE)
-    instead of returning tmux's "can't find session", which read as "cannot
-    tell" and left every child a reboot stopped unresumable.
+    One listing can answer a whole recovery pass.  Recovery used to list the
+    sessions once per child state, which turned 1,180 retained children into a
+    burst of 1,180 tmux processes every 30 seconds on the dashboard host.
     """
     if tmux_run is None:
         def tmux_run(args, **kwargs):
@@ -1447,28 +1445,53 @@ def child_session_live(
 
     try:
         listed = tmux_run(['list-sessions', '-F', '#{session_name}'],
-                           capture_output=True, text=True, timeout=2)
+                          capture_output=True, text=True, timeout=2)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return None
     if listed.returncode == 0:
-        if name not in (listed.stdout or "").splitlines():
-            return live_lease(runtime_dir, name, boot=boot)
-        # Listed: a session of that name exists, and only admission can say
-        # whether it is this child's. Any refusal stays "cannot tell".
-        try:
-            done = tmux_run(['has-session', '-t', f'={name}'], capture_output=True, text=True, timeout=2)
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            return None
-        return True if done.returncode == 0 else None
+        return set((listed.stdout or "").splitlines())
     reason = (listed.stderr or "").lower()
     # Only these mean "no such session". Any other failure, such as a server
     # socket this user cannot open ("error connecting … (permission denied)"),
-    # says nothing about the session and must not be read as "gone".
+    # says nothing about the sessions and must not be read as "gone".
     gone = (reason.strip() == "no sessions" or "can't find session" in reason or "no server running" in reason
             or ("error connecting" in reason and "no such file or directory" in reason))
-    if not gone:
+    return set() if gone else None
+
+
+def child_session_live(
+    runtime_dir: Path, name: str, *, boot: float | None,
+    tmux_run: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    sessions: set[str] | None = None,
+) -> bool | None:
+    """Check the current tmux server and live leases. None means unknown.
+
+    Absence is read from the session list, not from has-session: the tmux
+    consumer refuses a has-session on a missing target (TMUX_TARGET_UNAVAILABLE)
+    instead of returning tmux's "can't find session", which read as "cannot
+    tell" and left every child a reboot stopped unresumable.
+
+    `sessions` lets one recovery pass share a single `list-sessions`.  A
+    caller that already knows the listing must pass it; omitting it keeps the
+    single-child behaviour.
+    """
+    if tmux_run is None:
+        def tmux_run(args, **kwargs):
+            return subprocess.run(["tmux", *args], **kwargs)
+
+    if sessions is None:
+        sessions = tmux_session_names(tmux_run=tmux_run)
+        if sessions is None:
+            return None
+    if name not in sessions:
+        return live_lease(runtime_dir, name, boot=boot)
+    # Listed: a session of that name exists, and only admission can say
+    # whether it is this child's. Any refusal stays "cannot tell".
+    try:
+        done = tmux_run(['has-session', '-t', f'={name}'], capture_output=True, text=True, timeout=2)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
         return None
-    return live_lease(runtime_dir, name, boot=boot)
+    return True if done.returncode == 0 else None
 
 
 def child_process_live(agent_name: str) -> bool | None:
@@ -1543,6 +1566,7 @@ def recover_after_reboot(
     retention_days: int,
     boot: float | None = None,
     now: datetime | None = None,
+    is_live_now: Callable[[str], bool | None] | None = None,
 ) -> list[tuple[str, str]]:
     """Recover children whose state predates the last boot."""
     if retention_days <= 0:
@@ -1551,7 +1575,8 @@ def recover_after_reboot(
     if boot is None:
         return []
     return _recover_stopped_children(runtime_dir, is_live=is_live, retention_days=retention_days,
-                                     boot=boot, written_before=boot, now=_utc_now(now))
+                                     boot=boot, written_before=boot, now=_utc_now(now),
+                                     is_live_now=is_live_now)
 
 
 def recover_stopped_children(
@@ -1561,6 +1586,7 @@ def recover_stopped_children(
     retention_days: int,
     boot: float | None,
     now: datetime | None = None,
+    is_live_now: Callable[[str], bool | None] | None = None,
 ) -> list[tuple[str, str]]:
     """Recover children stopped before boot or past the startup grace period."""
     if retention_days <= 0:
@@ -1570,7 +1596,8 @@ def recover_stopped_children(
     if boot is not None:
         written_before = max(boot, written_before)
     return _recover_stopped_children(runtime_dir, is_live=is_live, retention_days=retention_days,
-                                     boot=boot, written_before=written_before, now=current)
+                                     boot=boot, written_before=written_before, now=current,
+                                     is_live_now=is_live_now)
 
 
 def _recover_stopped_children(
@@ -1581,8 +1608,10 @@ def _recover_stopped_children(
     boot: float | None,
     written_before: float,
     now: datetime,
+    is_live_now: Callable[[str], bool | None] | None = None,
 ) -> list[tuple[str, str]]:
     """Repair stale state only when the evidence confirms the child has stopped."""
+    fresh_live = is_live if is_live_now is None else is_live_now
     recovered: list[tuple[str, str]] = []
     try:
         candidates = tuple((runtime_dir / "child-agents").glob("*.json"))
@@ -1629,7 +1658,9 @@ def _recover_stopped_children(
                     outcome = "resume_cleared"
                 # A session may have started while this waited for the child's
                 # lock: look again (tmux and leases) before taking the lease lock.
-                if is_live(name) is not False:
+                # The pass-wide snapshot is only a pre-filter; this check must
+                # read the live state again or a resumed child is retired.
+                if fresh_live(name) is not False:
                     continue
                 # A different tmux server can still host this child without a lease.
                 if not before_boot and child_process_live(name) is not False:

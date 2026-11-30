@@ -109,6 +109,105 @@ def test_a_resume_cut_off_by_a_reboot_is_cleared(resume):
     assert server.do_resume(NAME)["ok"]
 
 
+def test_recovery_prefilter_lists_tmux_once_per_pass_for_repeated_states(resume, monkeypatch):
+    """States that are retried every 30 seconds cost one tmux listing per pass.
+
+    These states pass the shape check but have no usable credential, so they
+    are examined and skipped on every pass without reaching the write lock.
+    The pre-filter must not list tmux once per state; the fresh check before a
+    write is covered by test_recovery_rechecks_live_state_before_writing.
+    """
+    runtime, registration, _, _ = resume
+    state_dir = runtime / "child-agents"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_dir.chmod(0o700)
+    now = time.time()
+    names = [f"Bulk{i}" for i in range(1, 7)]
+    for index, name in enumerate(names, start=1):
+        state = {
+            **{key: registration[key] for key in ("project_key", "program")},
+            "schema_version": child_resume.SCHEMA_VERSION,
+            "launch_origin": "child",
+            "provider": "claude",
+            "agent_id": 100 + index,
+            "agent_name": name,
+            "registration_token": TOKEN,
+        }
+        path = state_dir / f"{name}.json"
+        private(path, json.dumps(state))
+        os.utime(path, (now - 7200, now - 7200))
+
+    tmux_calls = []
+
+    def tmux(args, **_kwargs):
+        tmux_calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "no server running on /tmp/none")
+
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(child_resume, "boot_time", lambda: now - 86400)
+    monkeypatch.setattr(child_resume, "child_process_live", lambda _name: False)
+    monkeypatch.setattr(server, "_tmux_run", tmux)
+
+    for _ in range(3):
+        server._recover_stopped_children()
+
+    listings = [args for args in tmux_calls if args[:2] == ["list-sessions", "-F"]]
+    assert len(listings) == 3  # one pre-filter per pass, not one per state
+    for name in names:
+        assert "retired_at" not in json.loads((state_dir / f"{name}.json").read_text())
+
+
+def test_recovery_rechecks_live_state_before_writing(resume, monkeypatch):
+    runtime, registration, _, _ = resume
+    registration["retired_at"] = None
+    path = _active_child(runtime, registration)
+    boot = time.time() - 3600
+    checks = []
+
+    def prefilter(_name):
+        checks.append("prefilter")
+        return False
+
+    def fresh(_name):
+        checks.append("fresh")
+        return True  # a session appeared while the pass was running
+
+    monkeypatch.setattr(child_resume, "child_process_live", lambda _name: False)
+    assert child_resume.recover_stopped_children(
+        runtime, is_live=prefilter, is_live_now=fresh,
+        retention_days=30, boot=boot,
+    ) == []
+    assert checks == ["prefilter", "fresh"]
+    assert _state(runtime)["retired_at"] is None
+
+
+def test_purge_rechecks_process_after_tmux_before_deleting(resume, monkeypatch):
+    runtime, registration, _, _ = resume
+    _active_child(runtime, registration)
+    child_resume.mark_retired(
+        runtime, NAME, retention_days=30,
+        now=datetime.now(timezone.utc) - timedelta(days=31),
+    )
+    monkeypatch.setattr(child_resume, "child_session_live", lambda *_a, **_k: False)
+    monkeypatch.setattr(child_resume, "child_process_live", lambda _name: True)
+    assert child_resume.purge_expired(runtime, now=datetime.now(timezone.utc)) == []
+    assert (runtime / "child-agents" / f"{NAME}.json").exists()
+    assert (runtime / f"agent_token_{NAME}").exists()
+
+
+def test_child_session_live_skips_listing_when_a_pass_shared_one(monkeypatch, tmp_path):
+    calls = []
+
+    def tmux(args, **_kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "SomeoneElse", "")
+
+    assert child_resume.child_session_live(
+        tmp_path, "GoneChild", boot=None, tmux_run=tmux, sessions={"SomeoneElse"},
+    ) is False
+    assert calls == []
+
+
 def test_dashboard_recovers_a_child_that_exits_between_maintenance_passes(resume, monkeypatch):
     runtime, registration, launches, calls = resume
     registration["retired_at"] = None  # its Mail row stayed active
@@ -116,6 +215,9 @@ def test_dashboard_recovers_a_child_that_exits_between_maintenance_passes(resume
     monkeypatch.setattr(server._child_resume_module(), "boot_time", lambda: boot)
     monkeypatch.setattr(server._child_resume_module(), "child_process_live", lambda name: False)
     monkeypatch.setattr(server, "_child_session_live", lambda name, boot: False)
+    monkeypatch.setattr(server, "_tmux_run",
+                        lambda args, **_kwargs: subprocess.CompletedProcess(
+                            args, 1, "", "no server running on /tmp/none"))
     monkeypatch.setattr(server, "_has_session", lambda name: False)
     monkeypatch.setattr(server, "_cached_claude_transcript_path",
                         lambda name: (True, server._transcript_path(name), None))
