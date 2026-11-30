@@ -13430,9 +13430,23 @@ def _recover_stopped_children() -> None:
     except ValueError:
         return
     boot = module.boot_time()
+    # The listing is only a pre-filter. The check before a write must read the
+    # live state again, so pass a fresh probe separately; a child resumed while
+    # this pass runs must not be retired from the pass-start snapshot.
+    sessions = module.tmux_session_names(tmux_run=_tmux_run)
+
+    def is_live_snapshot(name: str) -> bool | None:
+        if sessions is None:
+            return None
+        return module.child_session_live(
+            pathlib.Path(RUNTIME_DIR), name, boot=boot, tmux_run=_tmux_run,
+            sessions=sessions,
+        )
+
     recovered = module.recover_stopped_children(
         pathlib.Path(RUNTIME_DIR), retention_days=retention, boot=boot,
-        is_live=lambda name: _child_session_live(name, boot),
+        is_live=is_live_snapshot,
+        is_live_now=lambda name: _child_session_live(name, boot),
     )
     for name, outcome in recovered:
         logging.info("recovered local resume state for stopped child %s (%s)", name, outcome)
