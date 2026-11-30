@@ -182,16 +182,21 @@ def screen_mode(spec: dict) -> str | None:
     return "off" if SCREEN_SERVER in tools.get("mcp", ()) else None
 
 
-def check_screen_relay(spec):
-    """Validate the interpreter for a managed relay without creating a binding."""
+def check_screen_relay(spec, *, allow_cached=False):
+    """Validate the interpreter for a managed relay without creating a binding.
+
+    The default checks on every call.  Only a read-only display path passes
+    ``allow_cached=True``; a launch or permission change must stay fresh.
+    """
     if screen_mode(spec) is not None:
         try:
-            _screen_state()["_python"](os.environ.get("AGENTSTACK_MAIL_ENV"))
+            _screen_state()["_python"](os.environ.get("AGENTSTACK_MAIL_ENV"),
+                                       allow_cached=allow_cached)
         except (OSError, ValueError) as exc:
             raise ToolsError("The Computer use relay Python is unavailable") from exc
 
 
-def screen_definition(spec, runtime, project, child, generation, **options):
+def screen_definition(spec, runtime, project, child, generation, *, allow_cached=False, **options):
     mode = screen_mode(spec)
     if not generation:
         if mode is not None:
@@ -199,7 +204,8 @@ def screen_definition(spec, runtime, project, child, generation, **options):
         return None
     state = _screen_state()
     try:
-        return state["definition"](runtime, project, child, generation, mode, **options)
+        return state["definition"](runtime, project, child, generation, mode,
+                                   allow_cached=allow_cached, **options)
     except (OSError, ValueError) as exc:
         raise ToolsError(str(exc)) from exc
 
