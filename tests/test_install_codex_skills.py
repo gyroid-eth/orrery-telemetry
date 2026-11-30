@@ -35,7 +35,8 @@ def _install(home, *, codex_home=None, tier="tier1", dry_run=False):
     shutil.copytree(ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
     functions = "\n".join(_function(name) for name in (
         "plan", "run", "symlink_points_to", "install_skill_links_for",
-        "install_claude_skill_links", "install_codex_skill_links", "write_manifest",
+        "install_claude_skill_links", "install_codex_skill_links",
+        "install_gemini_skill_links", "write_manifest",
     ))
     # The manifest has unrelated service metadata. Initialize its variables to
     # empty values, then provide only the isolated paths and required JSON.
@@ -57,10 +58,11 @@ def _install(home, *, codex_home=None, tier="tier1", dry_run=False):
         *[f"{key}={shlex.quote(value)}" for key, value in values.items()],
         # Use the actual installer declarations, including CODEX_HOME fallback.
         *[re.search(rf'^{key}=.*$', INSTALLER, re.M).group(0)
-          for key in ("CLAUDE_SKILLS_DIR", "CODEX_SKILLS_DIR")],
+          for key in ("CLAUDE_SKILLS_DIR", "CODEX_SKILLS_DIR", "GEMINI_SKILLS_DIR")],
         'warn() { printf "warning: %s\\n" "$*" >&2; }',
         'say() { printf "%s\\n" "$*"; }',
         functions, "install_claude_skill_links", "install_codex_skill_links",
+        "install_gemini_skill_links",
         'write_manifest "" ""',
     ])
     env = {key: value for key, value in os.environ.items()
@@ -98,7 +100,7 @@ def test_install_reinstall_and_uninstall_codex_links(tmp_path, codex_home_name):
     expected = [{"path": str(skills_dir / name),
                  "target": str(install_dir / "skills" / name)}
                 for name in ("delegate", "log")]
-    assert manifest["skill_links"][-2:] == expected
+    assert manifest["skill_links"][-4:-2] == expected
     for record in expected:
         link = pathlib.Path(record["path"])
         assert link.is_symlink() and str(link.resolve()) == record["target"]
@@ -158,12 +160,61 @@ def test_uninstall_keeps_modified_owned_codex_link(tmp_path, kind):
         assert link.is_dir()
 
 
+def test_install_reinstall_and_uninstall_antigravity_links(tmp_path):
+    home = tmp_path / "home"
+    skills_dir = home / ".gemini/config/skills"
+    result, install_dir = _install(home)
+    manifest = _manifest(install_dir)
+    expected = [{"path": str(skills_dir / name),
+                 "target": str(install_dir / "skills" / name)}
+                for name in ("delegate", "log")]
+    assert manifest["skill_links"][-2:] == expected
+    for record in expected:
+        link = pathlib.Path(record["path"])
+        assert link.is_symlink() and str(link.resolve()) == record["target"]
+        assert record["path"] in manifest["owned_files"]
+    result, _ = _install(home)
+    assert "reuse Antigravity skill link" in result.stdout
+    assert _manifest(install_dir)["skill_links"] == manifest["skill_links"]
+    _uninstall(home, install_dir)
+    assert all(not pathlib.Path(record["path"]).is_symlink() for record in expected)
+
+
+@pytest.mark.parametrize("kind", ["directory", "file", "symlink", "dangling-symlink"])
+def test_user_antigravity_skill_is_preserved_and_not_owned(tmp_path, kind):
+    home = tmp_path / "home"
+    user_skill = home / ".gemini/config/skills/log"
+    user_skill.parent.mkdir(parents=True)
+    if kind == "directory":
+        user_skill.mkdir()
+        (user_skill / "SKILL.md").write_text("user skill")
+    elif kind == "file":
+        user_skill.write_text("user skill")
+    else:
+        target = home / "user-skills"
+        if kind == "symlink":
+            target.mkdir()
+        user_skill.symlink_to(target)
+    result, install_dir = _install(home)
+    assert "Antigravity skill 'log' already exists; leaving it untouched" in result.stderr
+    assert (home / ".gemini/config/skills/delegate").is_symlink()
+    manifest = _manifest(install_dir)
+    assert str(user_skill) not in manifest["owned_files"]
+    assert all(record["path"] != str(user_skill) for record in manifest["skill_links"])
+    _uninstall(home, install_dir)
+    if "symlink" in kind:
+        assert user_skill.is_symlink() and os.readlink(user_skill) == str(home / "user-skills")
+    else:
+        assert (user_skill / "SKILL.md" if kind == "directory" else user_skill).read_text() == "user skill"
+
+
 @pytest.mark.parametrize("tier,dry_run", [("tier0", False), ("tier1", True)])
 def test_dashboard_only_and_dry_run_do_not_create_skill_links(tmp_path, tier, dry_run):
     home = tmp_path / "home"
     _install(home, tier=tier, dry_run=dry_run)
     assert not (home / ".codex/skills").exists()
     assert not (home / ".claude/skills").exists()
+    assert not (home / ".gemini/config/skills").exists()
 
 
 def test_default_skill_links_match_manifest_sample(tmp_path):

@@ -417,6 +417,14 @@
     {
       "path": "/home/alice/.codex/skills/log",
       "target": "/home/alice/.agentstack/skills/log"
+    },
+    {
+      "path": "/home/alice/.gemini/config/skills/delegate",
+      "target": "/home/alice/.agentstack/skills/delegate"
+    },
+    {
+      "path": "/home/alice/.gemini/config/skills/log",
+      "target": "/home/alice/.agentstack/skills/log"
     }
   ],
   "tier": "tier1",

@@ -21,6 +21,16 @@ Sources: [Antigravity FAQ](https://antigravity.google/docs/faq) ·
 [read-only `/usage` answer (2026-11-23)](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283) ·
 [delegation from another agent answer (2026-11-23)](https://discuss.ai.google.dev/t/clarifying-headless-agy-cli-usage-with-gemini-subs-not-api/203835)
 
+<a id="bundled-skills"></a>
+## Bundled skills
+
+The installer symlinks the bundled `delegate` and `log` skills from
+`~/.agentstack/skills` into `~/.gemini/config/skills/<name>`. Set
+`AGENTSTACK_GEMINI_SKILLS_DIR` to use a different destination. An existing skill
+with the same name is left untouched, and uninstall removes only the links the
+installer created. Antigravity reads `name` and `description` from `SKILL.md`
+and also lists the skill as a slash command.
+
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>

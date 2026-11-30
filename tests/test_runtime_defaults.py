@@ -918,10 +918,10 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
     ) in manifest["owned_files"]
     expected_skill_links = [
         {
-            "path": str(home / host / "skills" / name),
+            "path": str(home / prefix / name),
             "target": str(install_dir / "skills" / name),
         }
-        for host in (".claude", ".codex")
+        for prefix in (".claude/skills", ".codex/skills", ".gemini/config/skills")
         for name in ("delegate", "log")
     ]
     assert manifest["skill_links"] == expected_skill_links

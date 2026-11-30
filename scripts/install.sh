@@ -927,6 +927,7 @@ CLAUDE_SETTINGS="${AGENTSTACK_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 CLAUDE_JSON="${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 CODEX_SKILLS_DIR="${CODEX_HOME:-$HOME/.codex}/skills"
+GEMINI_SKILLS_DIR="${AGENTSTACK_GEMINI_SKILLS_DIR:-$HOME/.gemini/config/skills}"
 SAFE_MERGE_RESULT_FILE="$RUNTIME_DIR/settings-merge-result.json"
 MCP_MERGE_RESULT_FILE="$RUNTIME_DIR/claude-mcp-merge-result.json"
 MAIL_DB="${AGENTSTACK_MAIL_DB:-}"
@@ -3026,6 +3027,10 @@ install_claude_skill_links() {
 
 install_codex_skill_links() {
   install_skill_links_for "Codex" "$CODEX_SKILLS_DIR"
+}
+
+install_gemini_skill_links() {
+  install_skill_links_for "Antigravity" "$GEMINI_SKILLS_DIR"
 }
 
 render_installed_templates() {
@@ -5458,7 +5463,7 @@ write_manifest() {
     "${AGENT_MAIL_WATCHER_KIND:-}" "${AGENT_MAIL_WATCHER_PATH:-}" \
     "$MAIL_WATCHER_LABEL" "$NATIVE_MAIL_DEPLOYMENT_IDENTIFIED" \
     "$NATIVE_MAIL_ENROLL_AVAILABLE" "$NATIVE_MAIL_AUTOSTART_MANAGED_BY_INSTALL" \
-    "$CLAUDE_SKILLS_DIR" "$CODEX_SKILLS_DIR" \
+    "$CLAUDE_SKILLS_DIR" "$CODEX_SKILLS_DIR" "$GEMINI_SKILLS_DIR" \
     "$SCRIPT_DIR/lib/install_examples.py" "$REPO_ROOT" "$MANIFEST" <<PY
 import importlib.util
 import json
@@ -5486,7 +5491,7 @@ mail_autostart_managed = sys.argv[16] == "true"
 install_dir = pathlib.Path("$INSTALL_DIR")
 # Skill discovery paths are data, not Python source. In particular CODEX_HOME
 # may contain quotes or literal backslashes that Python would otherwise parse.
-skill_dirs = tuple(pathlib.Path(raw) for raw in sys.argv[17:19])
+skill_dirs = tuple(pathlib.Path(raw) for raw in sys.argv[17:20])
 owned_files = []
 for rel in ("hooks", "skills", "dashboard", "bin", "codex", "claude", "integrations"):
     base = install_dir / rel
@@ -5722,12 +5727,12 @@ manifest["env"].update({
 # Publish inactive examples only now, after service/settings processing. The
 # helper commits ownership with this manifest or cleans up this run's new,
 # unchanged examples on a normal failure; existing examples are retained.
-example_spec = importlib.util.spec_from_file_location("install_examples", sys.argv[19])
+example_spec = importlib.util.spec_from_file_location("install_examples", sys.argv[20])
 example_module = importlib.util.module_from_spec(example_spec)
 example_spec.loader.exec_module(example_module)
 if os.environ.get('AGENTSTACK_INSTALL_FRESH_ENV'):
     manifest['env'].update(json.loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
-example_module.write_manifest(manifest, sys.argv[21], repo=sys.argv[20], python=sys.executable)
+example_module.write_manifest(manifest, sys.argv[22], repo=sys.argv[21], python=sys.executable)
 PY
 }
 
@@ -5852,6 +5857,7 @@ PY
   install_managed_harnesses
   install_claude_skill_links
   install_codex_skill_links
+  install_gemini_skill_links
   render_installed_templates
   ensure_native_agentstack_mail
   say "ORRERY Mail requested-name handling: honored (passthrough)"

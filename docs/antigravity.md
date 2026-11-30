@@ -20,6 +20,16 @@ Google は 2026-12-02 に変更を予告しています。設定を変える前�
 [読み取り専用 `/usage` の回答（2026-11-23）](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283) ·
 [別 agent からの委任の回答（2026-11-23）](https://discuss.ai.google.dev/t/clarifying-headless-agy-cli-usage-with-gemini-subs-not-api/203835)
 
+<a id="bundled-skills"></a>
+## 同梱する skill
+
+installer は同梱の `delegate` と `log` を `~/.agentstack/skills` から
+`~/.gemini/config/skills/<name>` へ symlink します。置き場所は
+`AGENTSTACK_GEMINI_SKILLS_DIR` で変更できます。既に同名の skill があれば
+触らず、uninstall は installer が作った link だけを外します。
+Antigravity は `SKILL.md` の `name` と `description` を読み、skill を slash
+command としても表示します。
+
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
 <a id="prerequisites"></a><a id="gemini-を使うための設定"></a><a id="usage-left-に利用枠を表示"></a><a id="top-level-launcher"></a>
