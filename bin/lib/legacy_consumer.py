@@ -100,7 +100,7 @@ class LegacyConsumer:
         return screens, environment
 
     def submit_text(self,pane,text,*,on_wait=None,notice=None,prepare_mcp=False,on_owned_draft=None,on_trace=None,
-                    on_draft_failure=None,retry_pending=False):
+                    on_draft_failure=None,retry_pending=False,message_read=None):
         if not re.fullmatch(r'%[0-9]+',pane):
             return 'refused'
         self.admission(pane,'input')
@@ -121,7 +121,8 @@ class LegacyConsumer:
             **({'on_trace': on_trace} if on_trace is not None else {}),
             **({'on_draft_failure': on_draft_failure} if on_draft_failure is not None else {}),
             **({'retry_pending': True} if retry_pending else {}),
-            **({'prepare_mcp': True} if prepare_mcp else {}))
+            **({'prepare_mcp': True} if prepare_mcp else {}),
+            **({'message_read': message_read} if message_read is not None else {}))
 
     def admitted_argv(self,args,*,_creation=None):
         args=list(args)

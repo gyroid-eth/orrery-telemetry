@@ -58,6 +58,9 @@ _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'b
 _SCOPE_API = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/instance_scope.py")
 )
+_MAIL_READ_STATE = _runtime_runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "bin/lib/mail_read_state.py")
+)
 _read_instance_scope = _SCOPE_API["read_scope"]
 FRESH_MODE = os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh'
 if os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT') is not None and not FRESH_MODE:
@@ -8335,6 +8338,17 @@ def _notify_stuck_mail_operator(name: str) -> str:
     return "desktop" if result.returncode == 0 else "desktop_unavailable"
 
 
+def _mail_read(signal):
+    """The recipient's read receipt, or None when it cannot be read."""
+    key = signal.message_key
+    if not isinstance(key, str) or not key.isdigit():
+        return None
+    try:
+        return _MAIL_READ_STATE["read_state"](signal.agent, int(key), database=DB_PATH)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _live_stuck_mail_drafts(signals, state, now):
     drafts = list(mail_signals.stuck_drafts(signals, state, now))
     sessions = tmux_state() if drafts else {}
@@ -8376,6 +8390,8 @@ def _scan_stuck_mail_drafts():
         return
     signals = mail_signals.inventory(_signal_agent_dirs())
     for key, signal, episode, session in _live_stuck_mail_drafts(signals, state, now):
+        if _mail_read(signal) == "read":
+            continue
         if episode.get("alert_claimed") or now < episode.get("alert_retry_at", 0):
             continue
         name = signal.agent
@@ -8391,7 +8407,9 @@ def _scan_stuck_mail_drafts():
             mail_signals.update_draft_alert(
                 NOTIFY_STATE_FILE, key, signal, claimed, now, retry_at=int(time.time()) + 60)
     sessions = tmux_state()
-    for key, signal, entry in mail_signals.stalled_attempts(signals, state, now):
+    recipients = {}
+    for key, signal, entry in mail_signals.stalled_attempts(
+            signals, state, now, read_receipt=_mail_read):
         if entry.get("owned_draft"):
             # The ownership path above reports the same episode.
             continue
@@ -8399,17 +8417,36 @@ def _scan_stuck_mail_drafts():
         if (not _valid(signal.agent) or not session
                 or session.get("mail_disabled") == "1"):
             continue
-        since = entry["editor_blocked_since_epoch"]
-        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, key, signal, since, now):
+        recipients.setdefault(signal.agent, []).append((signal, entry))
+    for agent, items in recipients.items():
+        episode = min(entry["editor_blocked_since_epoch"] for _, entry in items)
+        # One notice per recipient for the whole unresolved episode, even when
+        # several of its notifications failed independently.
+        if not mail_signals.update_stalled_alert(NOTIFY_STATE_FILE, agent, episode, now):
             continue
+        order = {'draft': 0, 'fit': 1, 'unconfirmed': 2}
+        ranked = sorted(items, key=lambda item: order[mail_signals.stalled_kind(item[1])])
+        signal, entry = ranked[0]
+        kind = mail_signals.stalled_kind(entry)
         reason = entry.get("wait_reason") or "unknown"
-        attempts = entry.get("wait_count")
-        _send_stuck_mail_notice(
-            signal.agent, signal,
-            subject=f"{signal.agent} に通知が届いていない",
-            body=f"Mail の通知が宛先の端末入力欄に残り、送信を確認できません。"
-                 f"理由: {reason}、{attempts} 回。"
-                 "Dashboard または Cockpit で宛先を確認できます。")
+        attempts = max(int(item.get("wait_count") or 0) for _, item in items)
+        if kind == 'draft':
+            subject = f"{agent} の端末入力欄に未送信の Mail 通知が残っています"
+            body = ("Mail の通知が端末入力欄に残ったままで、送信を確認できません。"
+                    f"理由: {reason}、{attempts} 回。"
+                    "Dashboard または Cockpit で宛先を確認できます。")
+        elif kind == 'fit':
+            subject = f"{agent} の Mail 通知が入力欄に収まらず届いていません"
+            body = ("Mail の通知が端末の入力欄に収まらず、送信できません。"
+                    f"理由: {reason}、{attempts} 回。"
+                    "入力欄を広げるか、通知を短くしてください。"
+                    "Dashboard または Cockpit で宛先を確認できます。")
+        else:
+            subject = f"{agent} の Mail 通知が届いたか確かめられません"
+            body = ("Mail の通知を端末へ送りましたが、届いたか確認できません。"
+                    f"理由: {reason}、{attempts} 回。入力欄は空です。"
+                    "Dashboard または Cockpit で宛先を確認できます。")
+        _send_stuck_mail_notice(agent, signal, subject=subject, body=body)
 
 
 def _start_provider_stall_monitor():
@@ -12281,7 +12318,8 @@ def mail_watcher_health() -> dict:
 
     agent_dirs = _signal_agent_dirs()
     signals = mail_signals.inventory(agent_dirs)
-    result.update(mail_signals.counts(agent_dirs, RUNTIME_DIR, now, notification_state=state, signals=signals))
+    result.update(mail_signals.counts(agent_dirs, RUNTIME_DIR, now, notification_state=state,
+                                      signals=signals, read_receipt=_mail_read))
     result["stuck_recipients"] = sorted({signal.agent for _, signal, _, _
                                          in _live_stuck_mail_drafts(signals, state, now)})
 
