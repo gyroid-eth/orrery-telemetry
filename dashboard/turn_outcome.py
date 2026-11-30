@@ -117,6 +117,10 @@ def _tail_rows(path, limit=TAIL_BYTES):
 
 def _zstd_rows(path, limit=TAIL_BYTES):
     """Keep only the decompressed tail; never hold a whole large session."""
+    opened = _regular(path)
+    if opened is None:
+        return None
+    os.close(opened[0])
     try:
         process = subprocess.Popen(
             ["zstd", "-dc", "--", str(path)],
@@ -245,6 +249,10 @@ def _dsh(rows):
 def _hermes(path, session_id):
     if not isinstance(session_id, str) or not session_id:
         return None
+    opened = _regular(path)
+    if opened is None:
+        return None
+    os.close(opened[0])
     try:
         connection = sqlite3.connect(Path(path).as_uri() + "?mode=ro",
                                      uri=True, timeout=0.1)
