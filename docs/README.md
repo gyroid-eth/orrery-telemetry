@@ -13,6 +13,7 @@
 - [Embedded interaction notifications](embedded-tour-events.md)
 - [Native context and helper models](native-capabilities.md)
 - [Native catalog and effort capabilities](managed-catalog.md)
+- [OpenCode Go の接続と利用枠](managed-catalog.md#現在の組合せ)
 
 ## 移行と受け入れ計画
 

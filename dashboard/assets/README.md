@@ -25,6 +25,13 @@ Qwenと同じalpha filterでbone `#ece2cc` にし、lightでは既存の黒logo 
 専用の再配布・再着色の許可は、確認した公式資料では見つからなかった。
 この制限を承知の上で、運営者が2026-11-08にbone色の公式ロゴを使うと決めた記録であり、権利者からの許諾を主張しない。
 
+## OpenCode Go (`mobile/assets/opencode-go-dark.svg` / `-light.svg`)
+
+OpenCode のロゴは [公式ブランド資料](https://opencode.ai/brand) の
+`opencode-logo-dark.svg` / `opencode-logo-light.svg` を無改変で同梱している。
+スマホの usage に表示し、light theme では light 版に切り替える。
+OpenCode の商標で、provider を識別するためだけに使う。
+
 ## Thinking Machines Lab (`thinking-machines.svg`)
 
 - Inkling 2 Mini の作者は Thinking Machines Lab です。[公式モデルカード](https://thinkingmachines.ai/model-card/inkling-2-mini/) · [配布元とモデルカード](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
