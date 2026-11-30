@@ -47,6 +47,27 @@ Caveats learned by measurement:
   run that is interrupted or times out otherwise leaves the daemon behind;
   `ps -eo pid,command | grep pytest-of-` after a run should print nothing.
 
+## Browser tests (CDP)
+
+A few page tests need a running Chrome DevTools Protocol browser. They never
+launch one themselves. Start the repository's throwaway browser instead of
+your own Chrome:
+
+```bash
+export "$(scripts/test-browser.sh start)"
+PYTHONPATH=. .venv/bin/python -m pytest -q -n 1 \
+  tests/test_dashboard_help_map.py tests/test_dashboard_tour_cue.py
+scripts/test-browser.sh stop
+```
+
+`start` prints `ORRERY_TEST_CDP_URL=http://127.0.0.1:<port>` and selects a free
+loopback port, a temporary profile under `$TMPDIR`, and Chrome for Testing,
+Chromium, or Google Chrome. `url` prints the same assignment and reuses a live
+browser. It always passes `--use-mock-keychain --password-store=basic`, so
+macOS does not ask for the Chrome Safe Storage keychain password. It never
+reads or writes your normal Chrome profile, and `stop` removes the temporary
+profile. Set `ORRERY_TEST_BROWSER_BIN` to choose a specific browser executable.
+
 ## Regression priority: a truly fresh install first
 
 The first environment this project protects is a machine with no existing
