@@ -50,7 +50,8 @@ parent: a parent nudge or any other Mail activity can clear the marker. The dsh
 `.jsonl.zstd` reader needs the `zstd` command and gives up after an 8-second
 total deadline, leaving the outcome unknown. Hermes treats `error`,
 `agent_error`, and `content_filter` as API failures; a trailing user or tool row
-is interrupted and is not marked.
+is interrupted and is not marked. Codex `turn_aborted.reason ==
+budget_limited` is unknown, not stalled.
 
 Supported formats are dsh-tui 0.16.1's English/Chinese approval and question
 panels (including folded questions), its interrupt footer, and Hermes

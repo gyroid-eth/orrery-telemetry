@@ -73,6 +73,28 @@ def test_claude_normal_end_ignores_a_sidechain_error(tmp_path):
     assert turn_outcome.observe("claude", path, now=NOW)["state"] == "ok"
 
 
+def test_claude_tool_use_then_error_is_stalled(tmp_path):
+    path = _write(tmp_path / "tool-error.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 30)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "tool_use"},
+         "timestamp": _iso(NOW - 20)},
+        {"type": "system", "level": "error", "subtype": "api_error",
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW)["state"] == "stalled"
+
+
+def test_claude_unfinished_then_error_is_stalled(tmp_path):
+    path = _write(tmp_path / "none-error.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 30)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": None},
+         "timestamp": _iso(NOW - 20)},
+        {"type": "system", "level": "error", "subtype": "api_error",
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW)["state"] == "stalled"
+
+
 def test_claude_normal_and_new_unfinished_turn(tmp_path):
     normal = _write(tmp_path / "normal.jsonl", [
         {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
@@ -88,7 +110,7 @@ def test_claude_normal_and_new_unfinished_turn(tmp_path):
         {"type": "assistant", "message": {"id": "m2", "stop_reason": "tool_use"},
          "timestamp": _iso(NOW - 10)},
     ])
-    assert turn_outcome.observe("claude", unfinished, now=NOW)["state"] == "ok"
+    assert turn_outcome.observe("claude", unfinished, now=NOW) is None
 
 
 def test_codex_max_tokens_and_normal(tmp_path):
@@ -117,6 +139,31 @@ def test_codex_normal_terminal_ignores_a_later_error(tmp_path):
          "payload": {"type": "error", "message": "late tool error"}},
     ])
     assert turn_outcome.observe("codex", path, now=NOW)["state"] == "ok"
+
+
+def test_codex_complete_then_abort_is_ignored(tmp_path):
+    path = _write(tmp_path / "complete-then-abort.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_complete", "turn_id": "t1", "completed_at": NOW - 20}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted",
+                     "completed_at": NOW - 10,
+                     "error": {"message": "post-turn abort"}}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW)["state"] == "ok"
+
+
+def test_codex_budget_limited_is_unknown(tmp_path):
+    path = _write(tmp_path / "budget.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "turn_aborted", "turn_id": "t1",
+                     "reason": "budget_limited", "completed_at": NOW - 10}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW)["state"] == "unknown"
 
 
 def test_codex_api_error_and_unfinished(tmp_path):
@@ -220,6 +267,28 @@ def test_agy_output_limit_and_api_error(tmp_path):
         {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 10)},
     ])
     assert turn_outcome.observe("antigravity-cli", normal, now=NOW)["state"] == "ok"
+
+
+def test_agy_user_explicit_starts_a_new_turn(tmp_path):
+    path = _write(tmp_path / "user-explicit.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 40)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "USER_EXPLICIT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "API error (attempt 1): UNAVAILABLE (code 503)"},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW)["state"] == "stalled"
+
+
+def test_agy_tool_call_done_is_not_a_turn_end(tmp_path):
+    path = _write(tmp_path / "tool-done.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 20),
+         "tool_calls": [{"name": "run_command"}]},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "run_command failed"},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW)["state"] == "stalled"
 
 
 def test_agy_normal_terminal_ignores_a_later_error(tmp_path):

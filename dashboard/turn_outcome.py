@@ -193,17 +193,21 @@ def _claude(rows):
     if assistant is None:
         return (_result("stalled", "api_error", _epoch(error[1].get("timestamp")))
                 if error is not None else None)
-    # The last non-sidechain assistant is the turn's terminal.  A later system
-    # error can belong to another request or tool and must not override a
-    # normal end_turn.
-    row = assistant[1]
+    index, row = assistant
     at = _epoch(row.get("timestamp"))
     message = row.get("message") or {}
+    stop = message.get("stop_reason")
     if row.get("isApiErrorMessage") is True:
         return _result("stalled", "api_error", at)
-    if message.get("stop_reason") == "max_tokens":
+    if stop == "max_tokens":
         return _result("stalled", "max_tokens", at)
-    return _result("ok", "", at)
+    if stop in ("end_turn", "stop_sequence", "refusal"):
+        return _result("ok", "", at)
+    # tool_use and an unfinished response are not turn ends.  An error after
+    # them is the last evidence we have, so do not turn it into a normal wait.
+    if error is not None and error[0] > index:
+        return _result("stalled", "api_error", _epoch(error[1].get("timestamp")))
+    return None
 
 
 def _codex(rows):
@@ -213,19 +217,35 @@ def _codex(rows):
                   in ("task_started", "turn_started")), None)
     if start is None:
         return None
-    trailing_error = None
-    for row in reversed(rows[start + 1:]):
+    complete = abort = trailing_error = None
+    for row in rows[start + 1:]:
         if row.get("type") != "event_msg":
             continue
         payload = row.get("payload") or {}
         kind = payload.get("type")
-        at = _epoch(payload.get("completed_at") or row.get("timestamp"))
-        if kind in ("task_complete", "turn_complete", "turn_aborted"):
-            failure = payload.get("error")
-            return (_result("stalled", _failure_kind(failure), at) if failure
-                    else _result("ok", "", at))
-        if kind == "error" and trailing_error is None:
+        if kind in ("task_complete", "turn_complete"):
+            complete = row
+        elif kind == "turn_aborted":
+            abort = row
+        elif kind == "error" and trailing_error is None:
             trailing_error = row
+    if complete is not None:
+        payload = complete.get("payload") or {}
+        failure = payload.get("error")
+        at = _epoch(payload.get("completed_at") or complete.get("timestamp"))
+        return (_result("stalled", _failure_kind(failure), at) if failure
+                else _result("ok", "", at))
+    if abort is not None:
+        payload = abort.get("payload") or {}
+        reason = payload.get("reason")
+        if isinstance(reason, dict):
+            reason = reason.get("kind")
+        if isinstance(reason, str) and reason.lower() == "budget_limited":
+            return _result("unknown")
+        failure = payload.get("error")
+        at = _epoch(payload.get("completed_at") or abort.get("timestamp"))
+        return (_result("stalled", _failure_kind(failure), at) if failure
+                else _result("ok", "", at))
     if trailing_error is not None:
         return _result("stalled", "api_error", _epoch(trailing_error.get("timestamp")))
     return None
@@ -290,13 +310,14 @@ def _hermes(path, session_id):
 
 def _agy(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
-                  if rows[index].get("type") == "USER_INPUT"), None)
+                  if rows[index].get("type") in ("USER_INPUT", "USER_EXPLICIT")), None)
     if start is None:
         return None
-    normal, failure = None, None
+    normal = failure = None
     for row in rows[start + 1:]:
         kind, status = row.get("type"), row.get("status")
-        if kind == "PLANNER_RESPONSE" and status == "DONE":
+        if (kind == "PLANNER_RESPONSE" and status == "DONE"
+                and not row.get("tool_calls")):
             normal = row
         elif kind == "ERROR_MESSAGE" or (kind == "PLANNER_RESPONSE" and status == "ERROR"):
             failure = row
