@@ -14,7 +14,7 @@ import pytest
 from dashboard import claude_quota_observe
 from dashboard.quotas import claude as claude_quota
 from dashboard.quotas import codex as codex_quota
-from dashboard.quotas.antigravity import AntigravityQuotaProvider
+from dashboard.quotas.antigravity import REASON, AntigravityQuotaProvider
 from dashboard.quotas.base import QuotaBucket, QuotaSnapshot
 from dashboard.quotas.codex import CodexQuotaProvider, _read_response
 from dashboard.quotas.service import QuotaService
@@ -39,85 +39,41 @@ def _ok(provider: str) -> QuotaSnapshot:
     )
 
 
-def test_antigravity_opt_in_gate_never_invokes_cli():
+def test_antigravity_never_starts_agy_even_with_the_old_marker(tmp_path, monkeypatch):
+    marker = tmp_path / "antigravity-quota.enabled"
+    marker.touch()
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTSTACK_ANTIGRAVITY_QUOTA_ENABLED", "1")
+    monkeypatch.setenv("AGENTSTACK_ANTIGRAVITY_QUOTA_OPT_IN_FILE", str(marker))
     calls: list[object] = []
 
-    def runner(*args, **kwargs):
+    def forbidden(*args, **kwargs):
         calls.append((args, kwargs))
-        raise AssertionError("runner must not be called before explicit opt-in")
+        raise AssertionError("Antigravity quota must not start agy")
 
-    provider = AntigravityQuotaProvider(command="/fake/agy", enabled=False, runner=runner)
-    snapshot = provider.read()
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
 
+    snapshot = AntigravityQuotaProvider().read()
+
+    assert calls == []
     assert snapshot.status == "unavailable"
-    assert snapshot.reason == "telemetry_opt_in_required"
-    assert calls == []
+    assert snapshot.reason == REASON
+    assert snapshot.buckets == ()
+    assert snapshot.source == "not-collected"
 
 
-def test_antigravity_marker_enables_read_only_usage_poll(tmp_path):
-    calls: list[list[str]] = []
-    marker = tmp_path / "antigravity-quota.enabled"
+def test_antigravity_row_keeps_reason_and_no_value_in_the_service():
+    service = QuotaService([AntigravityQuotaProvider()], clock=lambda: 1000.0)
 
-    def runner(argv, **kwargs):
-        calls.append(list(argv))
-        if argv[-1] == "--version":
-            return subprocess.CompletedProcess(argv, 0, "Antigravity CLI 1.1.24\n", "")
-        payload = {
-            "response": {
-                "groups": [
-                    {
-                        "displayName": "Gemini Models",
-                        "buckets": [
-                            {
-                                "bucketId": "five-hour",
-                                "displayName": "5h",
-                                "remainingFraction": 0.5,
-                            }
-                        ],
-                    }
-                ]
-            }
-        }
-        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+    payload = service.read_all()
+    row = payload["providers"][0]
 
-    provider = AntigravityQuotaProvider(
-        command="/fake/agy",
-        opt_in_file=marker,
-        runner=runner,
-    )
-    assert provider.read().reason == "telemetry_opt_in_required"
-    assert calls == []
-
-    marker.touch()
-    snapshot = provider.read()
-    assert snapshot.status == "ok"
-    assert snapshot.buckets[0].remaining_percent == 50.0
-    assert calls == [
-        [provider.command, "--version"],
-        [provider.command, "-p", "/usage", "--output-format", "json"],
-    ]
-
-
-def test_antigravity_accepts_current_usage_command_envelope():
-    def runner(argv, **_):
-        if argv[-1] == '--version':
-            return subprocess.CompletedProcess(argv, 0, '1.5.15\n', '')
-        assert argv[1:] == ['-p', '/usage', '--output-format', 'json']
-        groups = [{'name': 'Gemini Models', 'buckets': [
-            {'id': 'gemini-weekly', 'name': 'Weekly Limit Remaining', 'window': 'weekly',
-             'remaining_fraction': 0.625, 'reset_time': '2030-01-01T00:00:00Z'},
-            {'id': 'gemini-five-hour', 'name': 'Five Hour Limit Remaining', 'window': '5h',
-             'remaining_fraction': 0.75, 'reset_time': '2030-01-01T05:00:00Z'},
-        ]}]
-        payload = {'status': 'SUCCESS', 'response': 'Human-readable quota report',
-                   'command': {'name': 'usage', 'data': {'groups': groups}}}
-        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), '')
-
-    snapshot = AntigravityQuotaProvider(command='/fixture/agy', enabled=True, runner=runner).read()
-    assert snapshot.status == 'ok'
-    assert [(bucket.label, bucket.remaining_percent) for bucket in snapshot.buckets] == [
-        ('Gemini Models · 7d', 62.5), ('Gemini Models · 5h', 75),
-    ]
+    assert row["provider"] == "antigravity"
+    assert row["status"] == "unavailable"
+    assert row["reason"] == REASON
+    assert row["buckets"] == []
+    assert row["last_observed_at"] is None
 
 
 def test_codex_adapter_accepts_injected_transport_without_spawning_process():
@@ -285,28 +241,6 @@ def test_concurrent_poll_does_not_wait_or_launch_duplicate_provider():
         release.set()
         worker.join(timeout=4)
     assert not worker.is_alive()
-
-
-@pytest.mark.parametrize("code,stdout,stderr", [
-    (1, "1.2.1", "failed"),
-    (0, "", "requires version 1.2.1"),
-    (0, "Gemini CLI 2.0.0", ""),
-    (0, "1.1.11-beta.1", ""),
-    (0, "1.1.23", ""),
-])
-def test_antigravity_version_gate_rejects_unproven_safe_support(code, stdout, stderr):
-    calls = []
-
-    def runner(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, code, stdout, stderr)
-
-    result = AntigravityQuotaProvider(command="fixture", enabled=True, runner=runner).read()
-    assert result.status == "unavailable"
-    assert len(calls) == 1
-    assert calls[0][0][-1] == "--version"
-    assert calls[0][1]["stdin"] == subprocess.DEVNULL
-    assert calls[0][1]["encoding"] == "utf-8"
 
 
 def test_codex_silent_real_subprocess_times_out_and_is_reaped(monkeypatch):
