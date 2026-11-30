@@ -203,6 +203,15 @@ def test_dsh_max_tokens_error_and_completed(tmp_path):
     assert turn_outcome.observe("dsh", completed, now=NOW)["state"] == "ok"
 
 
+def test_dsh_new_turn_after_end_is_not_stalled(tmp_path):
+    path = _write(tmp_path / "running.jsonl", [
+        {"type": "turn/end", "time": (NOW - 20) * 1000,
+         "data": {"turn": 1, "reason": {"kind": "max-tokens"}}},
+        {"type": "turn/start", "time": (NOW - 10) * 1000, "data": {"turn": 2}},
+    ])
+    assert turn_outcome.observe("dsh", path, now=NOW) is None
+
+
 def test_dsh_zstd_tail(tmp_path):
     source = tmp_path / "session.jsonl"
     _write(source, [
@@ -218,6 +227,61 @@ def test_dsh_zstd_tail(tmp_path):
     if result.returncode:
         pytest.skip("zstd is unavailable")
     assert turn_outcome.observe("dsh", str(target), now=NOW)["reason"] == "max_tokens"
+
+
+def test_dsh_long_turn_end_is_read_when_start_falls_out_of_tail(tmp_path):
+    rows = [{"type": "turn/start", "time": (NOW - 600) * 1000, "data": {"turn": 1}}]
+    rows += [{"type": "tool/output", "time": (NOW - 500) * 1000,
+              "data": {"text": "x" * 120}} for _ in range(6000)]
+    rows.append({"type": "turn/end", "time": (NOW - 10) * 1000,
+                 "data": {"turn": 1, "reason": {"kind": "max-tokens"}}})
+    path = _write(tmp_path / "long-turn.jsonl", rows)
+    assert path and (tmp_path / "long-turn.jsonl").stat().st_size > turn_outcome.TAIL_BYTES
+    assert turn_outcome.observe("dsh", path, now=NOW) == {
+        "state": "stalled", "reason": "max_tokens", "at": NOW - 10}
+
+
+def _padded(tmp_path, name, first, filler, last):
+    rows = [first] + [filler(index) for index in range(6000)] + [last]
+    path = _write(tmp_path / name, rows)
+    assert (tmp_path / name).stat().st_size > turn_outcome.TAIL_BYTES
+    return path
+
+
+def test_claude_terminal_is_read_when_prompt_falls_out_of_tail(tmp_path):
+    path = _padded(
+        tmp_path, "claude-long.jsonl",
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 600)},
+        lambda index: {"type": "progress", "timestamp": _iso(NOW - 500),
+                       "data": {"text": "x" * 120}},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens"},
+         "timestamp": _iso(NOW - 10)})
+    assert turn_outcome.observe("claude", path, now=NOW)["reason"] == "max_tokens"
+
+
+def test_codex_terminal_is_read_when_start_falls_out_of_tail(tmp_path):
+    path = _padded(
+        tmp_path, "codex-long.jsonl",
+        {"type": "event_msg", "timestamp": _iso(NOW - 600),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        lambda index: {"type": "event_msg", "timestamp": _iso(NOW - 500),
+                       "payload": {"type": "token_count", "text": "x" * 120}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "task_complete", "turn_id": "t1", "completed_at": NOW - 10,
+                     "error": {"message": "Incomplete response returned, reason: max_output_tokens"}}})
+    assert turn_outcome.observe("codex", path, now=NOW)["reason"] == "max_tokens"
+
+
+def test_agy_terminal_is_read_when_input_falls_out_of_tail(tmp_path):
+    path = _padded(
+        tmp_path, "agy-long.jsonl",
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 600)},
+        lambda index: {"type": "PLANNER_RESPONSE", "status": "DONE",
+                       "created_at": _iso(NOW - 500), "text": "x" * 120,
+                       "tool_calls": [{"name": "run_command"}]},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "Your previous response was cut off because it exceeded the output token limit"})
+    assert turn_outcome.observe("agy", path, now=NOW)["reason"] == "max_tokens"
 
 
 def _hermes_db(path, rows):

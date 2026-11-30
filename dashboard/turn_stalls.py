@@ -1,0 +1,93 @@
+"""Claim one parent Mail per stalled turn, durably and without repeats."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+from pathlib import Path
+import threading
+import time
+import uuid
+
+try:
+    from .provider_stalls import locked_events, save_events
+except ImportError:  # executable dashboard/server.py
+    from provider_stalls import locked_events, save_events
+
+RETENTION_SECONDS = 30 * 86400
+
+REASONS = {
+    "max_tokens": "出力の上限",
+    "api_error": "API のエラー",
+}
+
+
+def message(sample: dict) -> tuple[str, str]:
+    """The subject names the child and reason; the body carries time and reason."""
+    name = sample["name"]
+    label = REASONS.get(sample.get("reason_code"), "理由不明")
+    detail = sample.get("reason") or "the last turn did not finish"
+    when = datetime.fromtimestamp(
+        sample["stall_at"], timezone(timedelta(hours=9))).isoformat(timespec="seconds")
+    return (
+        f"{name} が{label}で停止",
+        "ORRERY Dashboard の自動通知です。\n\n"
+        f"子 `{name}` の最後の turn が{label}で終わり、そのまま止まっています。\n\n"
+        f"停止時刻: {when} (JST)\n"
+        f"理由: {label}（{detail}）\n\n"
+        "続けて作業させるには、子へ「続けて」と Mail を送ってください。",
+    )
+
+
+class Monitor:
+    """One durable claim per (child generation, stopped turn)."""
+
+    def __init__(self, path: Path, send):
+        self.path = Path(path)
+        self.send = send
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _key(sample: dict) -> str:
+        return json.dumps([sample["project_key"], sample["agent_id"], sample["generation"],
+                           int(sample["stall_at"]), sample.get("reason_code") or "unknown"])
+
+    def tick(self, samples, *, now=None) -> None:
+        now = time.time() if now is None else now
+        samples = list(samples)
+        # A quiet dashboard must not create the journal or take its lock.
+        if not samples and not self.path.exists():
+            return
+        with self._lock, locked_events(self.path) as (rows, saved):
+            changed = False
+            for sample in samples:
+                key = self._key(sample)
+                old = rows.get(key)
+                if old is not None:
+                    if now - old.get("last_seen", now) >= 3600:
+                        old["last_seen"] = now
+                        changed = True
+                    continue
+                row = dict(sample, event_id=str(uuid.uuid4()),
+                           notification_status="delivery_unknown", last_seen=now)
+                rows[key] = row
+                changed = True
+                # Commit the claim before a call whose result could be lost.
+                saved = save_events(self.path, rows, saved)
+                if not sample.get("parent"):
+                    row["notification_status"] = "no_parent"
+                    continue
+                try:
+                    status = self.send(sample)
+                    row["notification_status"] = status if status in {
+                        "sent", "failed", "parent_unverified", "delivery_unknown"
+                    } else "delivery_unknown"
+                except Exception:
+                    row["notification_status"] = "delivery_unknown"
+                    logging.warning("Stalled-turn delivery result is unknown for %s", sample["name"])
+            for key, row in list(rows.items()):
+                if now - row.get("last_seen", now) >= RETENTION_SECONDS:
+                    del rows[key]
+                    changed = True
+            if changed:
+                save_events(self.path, rows, saved)

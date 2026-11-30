@@ -181,8 +181,10 @@ def _claude_human(row):
 def _claude(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
                   if _claude_human(rows[index])), None)
+    # A long turn can push its human prompt out of the bounded tail.  A
+    # terminal assistant row after the tail start is still evidence.
     if start is None:
-        return None
+        start = -1
     assistant = error = None
     for index, row in enumerate(rows[start + 1:], start + 1):
         if row.get("type") == "assistant" and row.get("isSidechain") is not True:
@@ -215,8 +217,10 @@ def _codex(rows):
                   if rows[index].get("type") == "event_msg"
                   and (rows[index].get("payload") or {}).get("type")
                   in ("task_started", "turn_started")), None)
+    # A long turn can push its start out of the bounded tail; a terminal
+    # event after the tail start still identifies the last turn's outcome.
     if start is None:
-        return None
+        start = -1
     complete = abort = trailing_error = None
     for row in rows[start + 1:]:
         if row.get("type") != "event_msg":
@@ -254,20 +258,21 @@ def _codex(rows):
 def _dsh(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
                   if rows[index].get("type") == "turn/start"), None)
-    if start is None:
+    end = next((index for index in range(len(rows) - 1, -1, -1)
+                if rows[index].get("type") == "turn/end"), None)
+    # A long turn can push its start out of the bounded tail.  Its end is
+    # still the last terminal record unless a newer turn started after it.
+    if end is None or (start is not None and start > end):
         return None
-    for row in reversed(rows[start + 1:]):
-        if row.get("type") != "turn/end":
-            continue
-        reason = (row.get("data") or {}).get("reason") or {}
-        kind, at = reason.get("kind"), _epoch(row.get("time"))
-        if kind == "max-tokens":
-            return _result("stalled", "max_tokens", at)
-        if kind == "error":
-            return _result("stalled", _failure_kind(reason.get("error")), at)
-        if kind in ("completed", "blocked", "interrupted", "aborted"):
-            return _result("ok", "", at)
-        return None
+    row = rows[end]
+    reason = (row.get("data") or {}).get("reason") or {}
+    kind, at = reason.get("kind"), _epoch(row.get("time"))
+    if kind == "max-tokens":
+        return _result("stalled", "max_tokens", at)
+    if kind == "error":
+        return _result("stalled", _failure_kind(reason.get("error")), at)
+    if kind in ("completed", "blocked", "interrupted", "aborted"):
+        return _result("ok", "", at)
     return None
 
 
@@ -311,8 +316,9 @@ def _hermes(path, session_id):
 def _agy(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
                   if rows[index].get("type") in ("USER_INPUT", "USER_EXPLICIT")), None)
+    # A long turn can push its user input out of the bounded tail.
     if start is None:
-        return None
+        start = -1
     normal = failure = None
     for row in rows[start + 1:]:
         kind, status = row.get("type"), row.get("status")

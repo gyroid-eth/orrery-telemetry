@@ -80,13 +80,14 @@ if __name__ == '__main__':
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
     import codex_models
     import mail_signals
     import provider_stalls
+    import turn_stalls
     import human_wait
     import harness_runtime
     import harness_helpers
@@ -8237,6 +8238,9 @@ _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
 _provider_monitor = None
 _provider_thread = None
 _provider_stop = threading.Event()
+_turn_stall_monitor = None
+_turn_stall_thread = None
+_turn_stall_stop = threading.Event()
 
 
 def _provider_generation(session: dict) -> str:
@@ -8251,6 +8255,12 @@ def _provider_stall_view(name: str, session: dict):
     if _provider_monitor is None:
         return None
     return _provider_monitor.view(name, _provider_generation(session))
+
+
+def _provider_stall_state(name: str, session: dict):
+    if _provider_monitor is None:
+        return None
+    return _provider_monitor.state(name, _provider_generation(session))
 
 
 # PARENT_AGENT is set when a session is created and never changes during it, so
@@ -8324,7 +8334,8 @@ def _provider_stall_samples(human_samples=None):
     return samples
 
 
-def _child_observation_mail(row: dict, subject: str, body: str, *, human=False) -> str:
+def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
+                            stalled=False) -> str:
     """Revalidate lineage and use the child's canonical owner material."""
     name, parent = row["name"], row["parent"]
     if not _valid(name) or not _valid(parent) or parent == name:
@@ -8336,11 +8347,13 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False) 
     env = _tmux(["show-environment", "-t", "=" + name, "PARENT_AGENT"]).strip()
     if env != "PARENT_AGENT=" + parent:
         return "parent_unverified"
-    program = row["program"] if human else "codex"
-    registration = _resume_registration(name, {program}) if human else _codex_registration(name)
+    program = row["program"] if human or stalled else "codex"
+    registration = (_resume_registration(name, {program}) if human or stalled
+                    else _codex_registration(name))
     if not registration or registration["agent_id"] != row["agent_id"] or registration["project_key"] != row["project_key"]:
         return "parent_unverified"
-    if not _resume_registration(parent, None if human else {"codex", "codex-cli", "claude", "claude-code"}):
+    parents = None if human or stalled else {"codex", "codex-cli", "claude", "claude-code"}
+    if not _resume_registration(parent, parents):
         return "parent_unverified"
     try:
         module = _child_resume_module()
@@ -8366,6 +8379,44 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False) 
 def _provider_stall_send(row: dict, event: dict) -> str:
     return _child_observation_mail(row, f"{row['name']} が model の容量エラーで停止",
                                    provider_stalls.message(event))
+
+
+def _stalled_turn_send(row: dict) -> str:
+    return _child_observation_mail(row, *turn_stalls.message(row), stalled=True)
+
+
+def _stalled_turn_samples() -> list[dict]:
+    """Rows #680 already marked stalled, with their current owner material."""
+    sessions = tmux_state()
+    samples = []
+    for row in build_agents():
+        if row.get("act_state") != "stalled" or row.get("stall_at") is None:
+            continue
+        name, session = row.get("name"), sessions.get(row.get("name"))
+        if not _valid(name) or not session:
+            continue
+        program = row.get("program") or ""
+        registration = _resume_registration(name, {program} if program else None)
+        if not registration:
+            continue
+        # A Codex capacity stop already has its own single parent Mail.  Never
+        # announce the same stop twice, including while that claim is pending.
+        capacity = _provider_stall_state(name, session)
+        if capacity:
+            seen = capacity.get("since") or capacity.get("first_seen") or 0
+            if seen >= row["stall_at"] - 60:
+                continue
+        view = _provider_stall_view(name, session)
+        if view and (view.get("since") or 0) >= row["stall_at"] - 60:
+            continue
+        samples.append(dict(name=name, parent=row.get("parent_agent") or "",
+                            generation=_provider_generation(session), program=program,
+                            agent_id=registration["agent_id"],
+                            project_key=registration["project_key"],
+                            stall_at=row["stall_at"],
+                            reason_code=row.get("stall_reason_code") or "unknown",
+                            reason=row.get("stall_reason") or ""))
+    return samples
 
 
 def _human_wait_send(row, screen):
@@ -8528,6 +8579,7 @@ def _start_provider_stall_monitor():
     _provider_thread = threading.Thread(target=_provider_monitor.run,
         args=(observe, _provider_stop), name="provider-stalls", daemon=True)
     _provider_thread.start()
+    _start_turn_stall_monitor()
 
 
 @atexit.register
@@ -8535,6 +8587,33 @@ def _stop_provider_stall_monitor():
     _provider_stop.set()
     if _provider_thread and _provider_thread is not threading.current_thread():
         _provider_thread.join(timeout=4)
+
+
+def _start_turn_stall_monitor():
+    global _turn_stall_monitor, _turn_stall_thread
+    if FRESH_MODE or GLOBAL_MODE or os.name == "nt" or _turn_stall_monitor is not None:
+        return
+    _turn_stall_stop.clear()
+    _turn_stall_monitor = turn_stalls.Monitor(Path(RUNTIME_DIR) / "turn-stalls.json",
+                                              _stalled_turn_send)
+
+    def run():
+        while not _turn_stall_stop.is_set():
+            try:
+                _turn_stall_monitor.tick(_stalled_turn_samples())
+            except Exception:
+                logging.exception("Stalled-turn observation failed")
+            _turn_stall_stop.wait(20)
+
+    _turn_stall_thread = threading.Thread(target=run, name="stalled-turns", daemon=True)
+    _turn_stall_thread.start()
+
+
+@atexit.register
+def _stop_turn_stall_monitor():
+    _turn_stall_stop.set()
+    if _turn_stall_thread and _turn_stall_thread is not threading.current_thread():
+        _turn_stall_thread.join(timeout=4)
 
 
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
@@ -13793,6 +13872,7 @@ def main():
         pass
     finally:
         _stop_provider_stall_monitor()
+        _stop_turn_stall_monitor()
 
 
 if __name__ == "__main__":
