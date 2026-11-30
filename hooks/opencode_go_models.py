@@ -5,11 +5,14 @@ from . import llm_secret_reader, native_connections, native_server_models
 ENDPOINT = native_connections.GO_API_ROOT + '/v1/models'
 
 
+KEY_MISSING_REASONS = {'credential_unavailable', 'credential_item_missing'}
+
+
 def read_models(config, *, public_if_key_missing=False):
     try:
         key = llm_secret_reader.read_ref(config['credential_ref'])
     except ValueError as error:
-        if not public_if_key_missing or str(error) != 'credential_unavailable':
+        if not public_if_key_missing or str(error) not in KEY_MISSING_REASONS:
             raise
         key = None
     return parse_models(native_server_models.model_payload(

@@ -64,8 +64,9 @@ def main():
             key = reader['read_ref'](ref)
             if key:
                 result = fetch_usage(key)
-        except (ValueError, OSError, KeyError, TypeError):
-            pass
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            if isinstance(error, ValueError) and str(error) == 'credential_item_missing':
+                result = {'ok': False, 'reason': 'usage_key_missing'}
     print(json.dumps(result))
     return 0 if result['ok'] else 1
 

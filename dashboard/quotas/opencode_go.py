@@ -51,7 +51,8 @@ class OpenCodeGoUsageProvider:
             payload = json.loads(result.stdout)
             if result.returncode != 0 or payload.get('ok') is not True:
                 reason = payload.get('reason')
-                allowed = {'usage_key_unavailable', 'usage_unauthorized', 'usage_http_error',
+                allowed = {'usage_key_unavailable', 'usage_key_missing',
+                           'usage_unauthorized', 'usage_http_error',
                            'usage_unreachable', 'usage_invalid_response'}
                 return unknown(reason if reason in allowed else 'usage_read_failed')
             meters = payload['windows']

@@ -17,10 +17,20 @@ CONTEXT_KEYS = ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR')
 CONNECTIONS = runpy.run_path(str(Path(__file__).with_name('native_connections.py')))
 REASONS = {'invalid_credential_ref', 'credential_reference_conflict',
            'unsupported_credential_store', 'credential_reader_unavailable',
-           'credential_unavailable', 'credential_timeout'}
+           'credential_unavailable', 'credential_item_missing',
+           'credential_timeout'}
 LOCKED_MESSAGE = (
     'The ORRERY keyring is locked. In the Ubuntu terminal, '
     'run python3 ~/orrery-unlock-keyring.py.'
+)
+DEFAULT_COLLECTION_WARNING = (
+    'Warning: the Secret Service has no default collection (ReadAlias is "/"). '
+    'Existing keyring items can still be read. When saving a new item, pass the '
+    "collection's object path with --collection; otherwise it has no persistent "
+    'destination.'
+)
+_SEARCH_REPLY = re.compile(
+    r'aoao\s+(\d+)((?:\s+"?/[^"\s]+"?)*)\s+(\d+)((?:\s+"?/[^"\s]+"?)*)\s*'
 )
 
 
@@ -69,10 +79,14 @@ def context(environ=None):
     return {key: environ[key] for key in CONTEXT_KEYS if environ.get(key)}
 
 
-def ref_is_locked(ref, *, runner=None):
-    """Search configured item attributes without reading or unlocking a key."""
+def ref_state(ref, *, runner=None):
+    """Classify matching Secret Service items without reading their values.
+
+    Returns 'missing', 'locked', 'unlocked' or 'unknown'. A failed or
+    unparseable probe is 'unknown', never a guess about the item.
+    """
     if sys.platform != 'linux' or validate_ref(ref)['store'] != 'secret-service':
-        return False
+        return 'unknown'
     attributes = validate_ref(ref)['attributes']
     env = {'PATH': '/usr/bin:/bin', 'HOME': os.path.expanduser('~'),
            'LANG': 'C.UTF-8', **context()}
@@ -87,15 +101,66 @@ def ref_is_locked(ref, *, runner=None):
         result = (runner or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3)
     except (OSError, subprocess.TimeoutExpired):
+        return 'unknown'
+    if result.returncode != 0 or not isinstance(result.stdout, str):
+        return 'unknown'
+    match = _SEARCH_REPLY.fullmatch(result.stdout)
+    if match is None:
+        return 'unknown'
+    unlocked, locked = int(match.group(1)), int(match.group(3))
+    if unlocked == 0 and locked == 0:
+        return 'missing'
+    if unlocked > 0:
+        return 'unlocked'
+    if locked > 0:
+        return 'locked'
+    return 'unknown'
+
+
+def ref_is_locked(ref, *, runner=None):
+    """Search configured item attributes without reading or unlocking a key."""
+    return ref_state(ref, runner=runner) == 'locked'
+
+
+def default_collection_missing(*, runner=None):
+    """True only when the Secret Service confirms that ReadAlias is '/'.
+
+    ReadAlias is a method, not a property. A failed query is False: a warning
+    is emitted only on a confirmed fact.
+    """
+    if sys.platform != 'linux':
         return False
-    # busctl prints the two object-path arrays as a count followed by paths.
-    # A lock matters only when all matching items are locked.
-    return result.returncode == 0 and re.fullmatch(
-        r'aoao\s+0\s+[1-9]\d*(?:\s+"?/[^"\s]+"?)+\s*', result.stdout
-    ) is not None
+    env = {'PATH': '/usr/bin:/bin', 'HOME': os.path.expanduser('~'),
+           'LANG': 'C.UTF-8', **context()}
+    bus = (['--address=' + env['DBUS_SESSION_BUS_ADDRESS']]
+           if 'DBUS_SESSION_BUS_ADDRESS' in env else ['--user'])
+    argv = [BUSCTL, *bus, '--timeout=2s', 'call', 'org.freedesktop.secrets',
+            '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service',
+            'ReadAlias', 's', 'default']
+    try:
+        result = (runner or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return (result.returncode == 0 and isinstance(result.stdout, str)
+            and re.fullmatch(r'o\s+"/"\s*', result.stdout) is not None)
 
 
-def read_ref(ref, *, runner=None):
+def warn_default_collection(ref, *, item_state, runner=None, stream=None):
+    """Warn only when a missing item is saved without a default collection.
+
+    An existing item is still readable when ReadAlias is '/', so a healthy
+    configuration must not print this warning on every launch.
+    """
+    if item_state != 'missing' or validate_ref(ref)['store'] != 'secret-service':
+        return False
+    if not default_collection_missing(runner=runner):
+        return False
+    print(DEFAULT_COLLECTION_WARNING, file=stream or sys.stderr)
+    return True
+
+
+def read_ref(ref, *, runner=None, probe_runner=None):
     validate_ref(ref)
     if ref['store'] == 'keychain':
         validate_environment(ref)
@@ -114,6 +179,12 @@ def read_ref(ref, *, runner=None):
         raise ValueError('credential_timeout') from None
     except OSError:
         raise ValueError('credential_unavailable') from None
+    # Only a no-match probe turns a failed lookup into a named missing item.
+    # A locked item, an unreadable value and an unparseable probe keep the
+    # existing credential_unavailable result instead of asserting a cause.
+    if (ref['store'] == 'secret-service' and result.returncode
+            and ref_state(ref, runner=probe_runner) == 'missing'):
+        raise ValueError('credential_item_missing')
     try:
         if result.returncode or not 0 < len(result.stdout) <= 65536:
             raise ValueError('credential_unavailable')

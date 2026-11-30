@@ -95,6 +95,16 @@ def test_codex_browser_rejection_keeps_the_configuration_hint():
     _assert_private_absent(failure)
 
 
+def test_missing_keyring_item_gets_its_own_sentence():
+    failure = spawn_failure.describe({
+        "error": "spawn launcher exited with status 1",
+        "detail": "launcher noise " + PRIVATE[0] + "\nHarness prepare failed: credential_item_missing\n",
+    })
+    assert failure["code"] == "credential_item_missing" and failure["stage"] == "settings"
+    assert "keyring has no item" in failure["text"]
+    _assert_private_absent(failure)
+
+
 def test_public_rebuilds_text_and_drops_unknown_fields():
     record = spawn_failure.public({"code": "git_metadata", "stage": "launcher", "text": PRIVATE[0],
                                    "exit_status": 1, "cli": PRIVATE[2], "extra": PRIVATE[3]})

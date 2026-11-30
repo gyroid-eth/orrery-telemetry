@@ -44,8 +44,9 @@ class DeepSeekBalanceProvider:
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
             payload = json.loads(result.stdout)
             if result.returncode != 0 or payload.get('ok') is not True:
-                allowed = {'balance_key_unavailable', 'balance_unauthorized',
-                           'balance_http_error', 'balance_unreachable', 'balance_invalid_response'}
+                allowed = {'balance_key_unavailable', 'balance_key_missing',
+                           'balance_unauthorized', 'balance_http_error',
+                           'balance_unreachable', 'balance_invalid_response'}
                 reason = payload.get('reason')
                 return unknown(reason if reason in allowed else 'balance_read_failed')
             balance = AccountBalance.from_payload(payload.get('balance'))

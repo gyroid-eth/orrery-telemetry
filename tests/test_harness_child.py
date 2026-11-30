@@ -171,10 +171,29 @@ def test_prepare_stops_before_starting_with_a_locked_keyring(tmp_path, monkeypat
     ref = dict(store='secret-service', attributes={'service': 'synthetic-reference'})
     monkeypatch.setattr(child, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(child, 'selection', lambda *a: {'credential_ref': ref})
-    monkeypatch.setattr(child.llm_secret_reader, 'ref_is_locked', lambda candidate: candidate == ref)
+    monkeypatch.setattr(child.llm_secret_reader, 'ref_state', lambda candidate: 'locked' if candidate == ref else 'unknown')
+    monkeypatch.setattr(child.llm_secret_reader, 'warn_default_collection',
+                        lambda *a, **k: pytest.fail('warning for a locked item'))
     monkeypatch.setattr(child, 'generate_plan', lambda *a: pytest.fail('launch plan for locked credentials'))
     with pytest.raises(ValueError, match='^credential_keyring_locked$'):
         child.prepare(args)
+    assert not (Path(args.runtime_dir) / 'child-agents' / 'FixtureChild.harness').exists()
+
+
+@pytest.mark.parametrize('program', ['dsh','hermes'])
+def test_prepare_names_a_missing_keyring_item_before_starting(tmp_path, monkeypatch, program):
+    args = staged(tmp_path, program)
+    ref = dict(store='secret-service', attributes={'service': 'synthetic-reference'})
+    warnings = []
+    monkeypatch.setattr(child, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(child, 'selection', lambda *a: {'credential_ref': ref})
+    monkeypatch.setattr(child.llm_secret_reader, 'ref_state', lambda candidate: 'missing' if candidate == ref else 'unknown')
+    monkeypatch.setattr(child.llm_secret_reader, 'warn_default_collection',
+                        lambda candidate, *, item_state: warnings.append(item_state) or True)
+    monkeypatch.setattr(child, 'generate_plan', lambda *a: pytest.fail('launch plan for a missing item'))
+    with pytest.raises(ValueError, match='^credential_item_missing$'):
+        child.prepare(args)
+    assert warnings == ['missing']
     assert not (Path(args.runtime_dir) / 'child-agents' / 'FixtureChild.harness').exists()
 
 
