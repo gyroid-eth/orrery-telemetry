@@ -19,9 +19,12 @@ export function secretServiceLookup(config) {
   return new Promise((resolve, reject) => {
     const env = Object.fromEntries(['HOME', 'PATH', 'LANG', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']
       .filter(key => typeof process.env[key] === 'string').map(key => [key, process.env[key]]));
-    execFile(argv[0], argv.slice(1), {encoding: 'utf8', timeout: 8000, maxBuffer: 65536, env}, (error, stdout) => {
-      if (error || !stdout.trim()) reject(new Error('DSH_CREDENTIAL_UNAVAILABLE'));
-      else resolve(stdout.replace(/\r?\n$/, ''));
+    execFile(argv[0], argv.slice(1), {encoding: 'utf8', timeout: 8000, maxBuffer: 65536, env}, (error, stdout, stderr) => {
+      if (!error && stdout.trim()) { resolve(stdout.replace(/\r?\n$/, '')); return; }
+      // The reader prints only fixed reason words; keep any other output out
+      // of this error so a probe failure cannot expose an item value.
+      reject(new Error(typeof stderr === 'string' && /^credential_item_missing$/m.test(stderr)
+        ? 'DSH_CREDENTIAL_ITEM_MISSING' : 'DSH_CREDENTIAL_UNAVAILABLE'));
     });
   });
 }

@@ -37885,6 +37885,12 @@ const USAGE_REASON={
   credential_changed_unverified:'credentials changed · waiting for a fresh read',
   account_refresh_scheduled:'next account refresh scheduled',
   previous_observation:'previous observation',
+  balance_key_missing:'no key found',
+  balance_key_unavailable:'key unavailable',
+  balance_unauthorized:'authentication failed',
+  usage_key_missing:'no key found',
+  usage_key_unavailable:'key unavailable',
+  usage_unauthorized:'authentication failed',
 };
 // A `fallback_<reason>` says which source could not answer, so read the reason
 // behind the prefix rather than listing every combination — an unmapped code
@@ -38073,11 +38079,11 @@ function usageUSDAmount(value,places){
 function usageBalanceState(pv,places=2){
   const b=pv.balance;
   if(pv.status!=='ok'||!b||b.currency!=='USD'||typeof b.is_available!=='boolean')
-    return {text:'$?',availability:'',cls:'stale'};
+    return {text:'$?',availability:usageReason(pv.reason),cls:'stale'};
   if(b.total_balance!==null&&typeof b.total_balance!=='string')
-    return {text:'$?',availability:'',cls:'stale'};
+    return {text:'$?',availability:usageReason(pv.reason),cls:'stale'};
   const amount=b.total_balance===null?null:usageUSDAmount(b.total_balance,places);
-  if(b.total_balance!==null&&amount===null)return {text:'$?',availability:'',cls:'stale'};
+  if(b.total_balance!==null&&amount===null)return {text:'$?',availability:usageReason(pv.reason),cls:'stale'};
   return {text:b.total_balance===null?'No USD balance':`$${amount}`,
     availability:b.is_available?'Account available':'Account unavailable',cls:b.is_available?'':'low'};
 }

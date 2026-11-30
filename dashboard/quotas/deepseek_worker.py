@@ -74,6 +74,7 @@ def main():
     os.environ.update({'PATH': '/usr/bin:/bin', 'HOME': home, **context})
     endpoint = ENDPOINT
     selected_ref = False
+    credential_reason = ''
     if args.offline_endpoint:
         url = urllib.parse.urlsplit(args.offline_endpoint)
         if dummy != DUMMY_KEY or url.scheme != 'http' or url.hostname != '127.0.0.1' or url.path != '/user/balance' or url.username or url.password:
@@ -90,12 +91,16 @@ def main():
                 key = reader['read_ref'](backend['credential_ref'])
             else:
                 key = keychain_key()
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             key = None
+            if isinstance(error, ValueError):
+                credential_reason = str(error)
     else:
         key = keychain_key()
     if not key:
-        print(json.dumps({'ok': False, 'reason': 'balance_key_unavailable'}))
+        reason = ('balance_key_missing' if credential_reason == 'credential_item_missing'
+                  else 'balance_key_unavailable')
+        print(json.dumps({'ok': False, 'reason': reason}))
         return 1
     if selected_ref:
         result = fetch_balance(key, endpoint)

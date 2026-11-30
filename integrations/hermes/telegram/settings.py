@@ -58,7 +58,9 @@ def read_token(ref, *, on_failure=None):
             value = reader()['read_ref'](ref)
         except ValueError as exc:
             reason = {'unsupported_credential_store': 'unsupported-store',
-                      'credential_timeout': 'secret-service-timeout'}.get(str(exc), 'secret-service-unavailable')
+                      'credential_timeout': 'secret-service-timeout',
+                      'credential_item_missing': 'secret-service-item-missing'}.get(
+                          str(exc), 'secret-service-unavailable')
             return unavailable(reason)
         except subprocess.TimeoutExpired:
             return unavailable('secret-service-timeout')
