@@ -334,6 +334,8 @@
     animation:askbadge 1s ease-in-out infinite}
   .bay .stind.ask .led-sq{animation:askbadge .6s steps(1) infinite}
   @keyframes askbadge{0%,100%{opacity:.55}50%{opacity:1}}
+  .bay .stind.stalled{color:var(--amber);font-weight:700;letter-spacing:2px}
+  .bay .stind.stalled .led-sq{animation:askbadge 1.6s ease-in-out infinite}
   .bay .stind.question{color:var(--cyan);font-weight:700;letter-spacing:2px;
     animation:qblink .9s steps(1) infinite}
   .bay .stind.question .led-sq{animation:qblink .9s steps(1) infinite}
@@ -34522,7 +34524,11 @@ function bay(a,i){
     const stop=a.provider_stall;
     chips.push(`<span class="chip imp" title="${esc(stop.error||'')} · ${esc(stop.notification_status||'')}">MODEL CAPACITY${stop.notification_status==='delivery_unknown'?' · MAIL UNCONFIRMED':''}</span>`);
   }
-  if(a.running&&a.act_state){
+  if(a.act_state==='stalled'){
+    stind=`<div class="stind stalled" title="${esc(a.stall_reason||'the last turn did not finish')}">`+
+      `<span class="led-sq"></span>`+
+      `<span class="t">STALLED</span></div>`;
+  }else if(a.running&&a.act_state){
     if(a.act_state==='work'){
       stind=`<div class="stind work" title="Reported or observed work state${a.work_disp?' · '+esc(a.work_disp):''}">`+
         `<span class="led-sq"></span>`+
@@ -34571,7 +34577,7 @@ function bay(a,i){
     ? `<img class="pimg" src="${portURL(pkey,true)}" alt="" loading="lazy" `+
       `onerror="portraitFallback(this)">`
     : `<div class="pna">${esc(a.name.slice(0,2).toUpperCase())}</div>`;
-  const stCls=a.running&&a.act_state?' st-'+a.act_state:'';
+  const stCls=a.act_state?' st-'+a.act_state:'';
   // kill button: finished/gone かつ tmux client が attached していない場合のみ。
   // attached=True は「人間が画面で見ている」サイン。running 判定が /compact 中などに
   // false negative になっても、attached が出ているうちは絶対に kill ボタンを出さない。
@@ -34847,6 +34853,7 @@ async function netTick(){
         state:n.state||'',sig:+n.sig||0,deliv:+n.deliv||0,
         ctxUsed:(typeof n.ctx_used==='number'?n.ctx_used:null),
         actState:n.act_state||'',ctxWindow:n.ctx_window||'',
+        stallReason:n.stall_reason||'',
         provider_stall:n.provider_stall||null,
         workDisp:n.work_disp||'',workSecs:(+n.work_secs||0),
         lastDisp:n.last_disp||'',annot:n.annot||null,
@@ -35130,7 +35137,7 @@ function tipShow(name,ev){
   const delivRow=dv>0
     ? `<div class="gt-row"><b>out</b><span>¶ ${dv} logs</span></div>`
     : '';
-  const STL={work:'⚙ working',wait:'Zz waiting',ask:'! approval'};
+  const STL={work:'⚙ working',wait:'Zz waiting',ask:'! approval',stalled:'! stalled'};
   let hpRow='';
   if(g.running&&typeof g.ctxUsed==='number'){
     const hpv=100-g.ctxUsed,
@@ -35141,10 +35148,12 @@ function tipShow(name,ev){
       `<i style="width:${hpv}%"></i></span>`+
       `${hpv}% left <span class="gt-empty">(${g.ctxUsed}% used${win})</span>`+
       `</span></div>`;
-    const tm=g.actState==='work'&&g.workDisp
-      ? ` <span class="gt-empty">· ${esc(g.workDisp)}</span>`
-      : (g.actState!=='work'&&g.lastDisp
-        ? ` <span class="gt-empty">· last ${esc(g.lastDisp)}</span>`:'');
+    const tm=g.actState==='stalled'
+      ? ` <span class="gt-empty">· ${esc(g.stallReason||'the last turn did not finish')}</span>`
+      : (g.actState==='work'&&g.workDisp
+        ? ` <span class="gt-empty">· ${esc(g.workDisp)}</span>`
+        : (g.actState!=='work'&&g.lastDisp
+          ? ` <span class="gt-empty">· last ${esc(g.lastDisp)}</span>`:''));
     hpRow+=`<div class="gt-row"><b>state</b><span>`+
       `${STL[g.actState]||'—'}${tm}</span></div>`;
   }
@@ -37387,11 +37396,13 @@ function renderPanelSummary(name, a, g){
       `<span class="ts-gauge ts-gauge-${tier}">`+
       `<i style="width:${hpv}%"></i></span>`+
       `${hpv}% left <span class="ts-empty">(${ctxUsed}% used${win})</span></span></div>`);
-    const STL={work:'⚙ working',wait:'Zz waiting',ask:'! approval',question:'? question'};
-    const tm=actState==='work'&&workDisp
-      ? ` <span class="ts-empty">· ${esc(workDisp)}</span>`
-      : (actState!=='work'&&lastDisp
-        ? ` <span class="ts-empty">· last ${esc(lastDisp)}</span>`:'');
+    const STL={work:'⚙ working',wait:'Zz waiting',ask:'! approval',question:'? question',stalled:'! stalled'};
+    const tm=actState==='stalled'
+      ? ` <span class="ts-empty">· ${esc(a.stall_reason||g.stallReason||'the last turn did not finish')}</span>`
+      : (actState==='work'&&workDisp
+        ? ` <span class="ts-empty">· ${esc(workDisp)}</span>`
+        : (actState!=='work'&&lastDisp
+          ? ` <span class="ts-empty">· last ${esc(lastDisp)}</span>`:''));
     if(actState) rows.push(`<div class="ts-row"><b>state</b><span>${STL[actState]||'—'}${tm}</span></div>`);
   }
   const taskHtml=task?esc(task):'<span class="ts-empty">(no task recorded)</span>';

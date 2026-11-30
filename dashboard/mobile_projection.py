@@ -23,7 +23,7 @@ NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 MODEL = re.compile(r'[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)?\Z')
 EVENT_KEY = re.compile(r'[a-f0-9]{32}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
-ACTS = {'work', 'wait', 'ask', 'question'}
+ACTS = {'work', 'wait', 'ask', 'question', 'stalled'}
 PHASE_ELAPSED = re.compile(
     r'(?:[0-9]{1,4}h(?: [0-9]{1,3}m)?(?: [0-9]{1,2}s)?|[0-9]{1,3}m(?: [0-9]{1,2}s)?|[0-9]{1,2}s)')
 

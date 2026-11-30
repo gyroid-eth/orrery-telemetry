@@ -1,0 +1,324 @@
+"""Read the last turn's terminal outcome from each harness's own record.
+
+This is display evidence, never an authenticated event.  Every reader is
+bounded and fails closed: a missing, truncated, or unreadable record is
+unknown, not a stalled turn.  No message body is read or returned; only the
+record's terminal status and timestamp leave this module.
+"""
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import select
+import sqlite3
+import stat
+import subprocess
+
+TAIL_BYTES = 512 * 1024
+STALLED_MAX_AGE = 24 * 60 * 60
+_ZSTD_TIMEOUT = 8.0
+
+REASONS = {
+    "max_tokens": "the last turn hit the output limit",
+    "api_error": "the last turn ended with an API error",
+}
+
+# The two exact sentences the public Antigravity adapter matches.  A generic
+# "output token limit" phrase also appears in unrelated checkpoint messages.
+_AGY_OUTPUT_LIMIT = (
+    "your previous response was cut off because it exceeded the output token limit",
+    "your response exceeded the maximum output token limit and was truncated",
+)
+
+
+def _epoch(value):
+    """ISO-8601 text, Unix seconds, or Unix milliseconds; None when unknown."""
+    if type(value) in (int, float):
+        number = float(value)
+        return int(number / 1000) if number > 10_000_000_000 else int(number)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("message", "error", "detail"):
+            if isinstance(value.get(key), str):
+                return value[key]
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def _failure_kind(value):
+    text = " ".join(_text(value).lower().split())
+    if "max_output_tokens" in text or "max output tokens" in text:
+        return "max_tokens"
+    return "api_error"
+
+
+def _result(state, reason="", at=None):
+    return {"state": state, "reason": reason, "at": at}
+
+
+def _regular(path):
+    """Open a regular, owned file without following a final symlink."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            os.close(descriptor)
+            return None
+        return descriptor, info
+    except OSError:
+        return None
+
+
+def _rows(data):
+    rows = []
+    for line in data.splitlines():
+        try:
+            value = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict):
+            rows.append(value)
+    return rows
+
+
+def _tail_rows(path, limit=TAIL_BYTES):
+    opened = _regular(path)
+    if opened is None:
+        return None
+    descriptor, info = opened
+    try:
+        start = max(0, info.st_size - limit)
+        data = os.pread(descriptor, info.st_size - start, start)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    if start and b"\n" in data:
+        data = data.split(b"\n", 1)[1]
+    return _rows(data.decode("utf-8", "replace"))
+
+
+def _zstd_rows(path, limit=TAIL_BYTES):
+    """Keep only the decompressed tail; never hold a whole large session."""
+    try:
+        process = subprocess.Popen(
+            ["zstd", "-dc", "--", str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    chunks, total, trimmed = deque(), 0, False
+    try:
+        while True:
+            ready, _, _ = select.select([process.stdout], [], [], _ZSTD_TIMEOUT)
+            if not ready:
+                return None
+            chunk = process.stdout.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            while total > limit and chunks:
+                total -= len(chunks[0])
+                chunks.popleft()
+                trimmed = True
+    except (OSError, ValueError):
+        return None
+    finally:
+        process.kill()
+        process.wait(timeout=2)
+    data = b"".join(chunks)
+    if trimmed and b"\n" in data:
+        data = data.split(b"\n", 1)[1]
+    return _rows(data.decode("utf-8", "replace"))
+
+
+def _claude_human(row):
+    if row.get("type") != "user" or row.get("isMeta"):
+        return False
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("kind"):
+        return origin.get("kind") == "human"
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list):
+        return not any(isinstance(block, dict) and block.get("type") == "tool_result"
+                       for block in content)
+    return isinstance(content, str)
+
+
+def _claude(rows):
+    start = next((index for index in range(len(rows) - 1, -1, -1)
+                  if _claude_human(rows[index])), None)
+    if start is None:
+        return None
+    assistant = error = None
+    for index, row in enumerate(rows[start + 1:], start + 1):
+        if row.get("type") == "assistant" and row.get("isSidechain") is not True:
+            assistant = (index, row)
+        elif (row.get("type") == "system"
+              and (row.get("level") == "error" or row.get("subtype") == "api_error")):
+            error = (index, row)
+    if assistant is not None:
+        index, row = assistant
+        at = _epoch(row.get("timestamp"))
+        message = row.get("message") or {}
+        if row.get("isApiErrorMessage") is True:
+            return _result("stalled", "api_error", at)
+        if message.get("stop_reason") == "max_tokens":
+            return _result("stalled", "max_tokens", at)
+        if error is None or error[0] < index:
+            return _result("ok", "", at)
+    if error is not None:
+        return _result("stalled", "api_error", _epoch(error[1].get("timestamp")))
+    return None
+
+
+def _codex(rows):
+    start = next((index for index in range(len(rows) - 1, -1, -1)
+                  if rows[index].get("type") == "event_msg"
+                  and (rows[index].get("payload") or {}).get("type")
+                  in ("task_started", "turn_started")), None)
+    if start is None:
+        return None
+    for row in reversed(rows[start + 1:]):
+        if row.get("type") != "event_msg":
+            continue
+        payload = row.get("payload") or {}
+        kind = payload.get("type")
+        at = _epoch(payload.get("completed_at") or row.get("timestamp"))
+        if kind in ("task_complete", "turn_complete"):
+            failure = payload.get("error")
+            return (_result("stalled", _failure_kind(failure), at) if failure
+                    else _result("ok", "", at))
+        if kind == "turn_aborted":
+            failure = payload.get("error")
+            return (_result("stalled", _failure_kind(failure), at) if failure
+                    else _result("ok", "", at))
+        if kind == "error":
+            return _result("stalled", "api_error", _epoch(row.get("timestamp")))
+    return None
+
+
+def _dsh(rows):
+    start = next((index for index in range(len(rows) - 1, -1, -1)
+                  if rows[index].get("type") == "turn/start"), None)
+    if start is None:
+        return None
+    for row in reversed(rows[start + 1:]):
+        if row.get("type") != "turn/end":
+            continue
+        reason = (row.get("data") or {}).get("reason") or {}
+        kind, at = reason.get("kind"), _epoch(row.get("time"))
+        if kind == "max-tokens":
+            return _result("stalled", "max_tokens", at)
+        if kind == "error":
+            return _result("stalled", _failure_kind(reason.get("error")), at)
+        if kind in ("completed", "blocked", "interrupted", "aborted"):
+            return _result("ok", "", at)
+        return None
+    return None
+
+
+def _hermes(path, session_id):
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        connection = sqlite3.connect(Path(path).as_uri() + "?mode=ro",
+                                     uri=True, timeout=0.1)
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            connection.set_progress_handler(lambda: 1, 10000)
+            row = connection.execute(
+                "SELECT role, finish_reason, timestamp FROM messages "
+                "WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+        finally:
+            connection.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    if row is None:
+        return None
+    role, finish, at = row
+    if role != "assistant":
+        return _result("ok", "", _epoch(at))
+    if finish == "length":
+        return _result("stalled", "max_tokens", _epoch(at))
+    if finish == "error":
+        return _result("stalled", "api_error", _epoch(at))
+    return _result("ok", "", _epoch(at))
+
+
+def _agy(rows):
+    start = next((index for index in range(len(rows) - 1, -1, -1)
+                  if rows[index].get("type") == "USER_INPUT"), None)
+    if start is None:
+        return None
+    for row in reversed(rows[start + 1:]):
+        kind, status = row.get("type"), row.get("status")
+        if kind == "PLANNER_RESPONSE" and status == "DONE":
+            return _result("ok", "", _epoch(row.get("created_at")))
+        if kind == "ERROR_MESSAGE" or (kind == "PLANNER_RESPONSE" and status == "ERROR"):
+            text = " ".join(_text(row.get("error") or row.get("content")).lower().split())
+            reason = "max_tokens" if any(marker in text for marker in _AGY_OUTPUT_LIMIT) else "api_error"
+            return _result("stalled", reason, _epoch(row.get("created_at")))
+    return None
+
+
+def _identity(path):
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+@lru_cache(maxsize=1024)
+def _cached(program, transcript_path, session_id, identity):
+    if program in ("claude", "claude-code"):
+        rows = _tail_rows(transcript_path)
+        return _claude(rows) if rows is not None else None
+    if program in ("codex", "codex-cli"):
+        rows = _tail_rows(transcript_path)
+        return _codex(rows) if rows is not None else None
+    if program == "dsh":
+        rows = (_zstd_rows(transcript_path) if transcript_path.endswith(".zstd")
+                else _tail_rows(transcript_path))
+        return _dsh(rows) if rows is not None else None
+    if program == "hermes":
+        return _hermes(transcript_path, session_id)
+    if program in ("agy", "antigravity", "antigravity-cli", "antigravity-agent"):
+        rows = _tail_rows(transcript_path)
+        return _agy(rows) if rows is not None else None
+    return None
+
+
+def observe(program, transcript_path, *, session_id=None, now=None):
+    """The last turn's outcome for one bound transcript, or None when unknown."""
+    if not isinstance(program, str) or not isinstance(transcript_path, str):
+        return None
+    identity = _identity(transcript_path)
+    if identity is None:
+        return None
+    outcome = _cached(program, transcript_path, session_id, identity)
+    if not outcome:
+        return None
+    at = outcome.get("at")
+    if outcome["state"] == "stalled" and (at is None or now is None or now - at > STALLED_MAX_AGE):
+        return _result("unknown")
+    return outcome
+

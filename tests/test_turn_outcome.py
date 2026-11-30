@@ -1,0 +1,235 @@
+"""Synthetic terminal-record fixtures for the stalled-turn reader.
+
+The shapes come from the harnesses' public records and the dashboard's own
+readers; no real conversation is copied.  Only terminal fields are present.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import sqlite3
+import subprocess
+import time
+
+import pytest
+
+from dashboard import server, turn_outcome
+
+NOW = int(time.time())
+
+
+def _iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _write(path, rows):
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def test_claude_max_tokens(tmp_path):
+    path = _write(tmp_path / "claude.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens",
+                                          "content": [{"type": "text", "text": "cut"}]},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW) == {
+        "state": "stalled", "reason": "max_tokens", "at": NOW - 10}
+
+
+def test_claude_api_error(tmp_path):
+    path = _write(tmp_path / "claude.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "isApiErrorMessage": True,
+         "message": {"id": "m1", "model": "<synthetic>", "stop_reason": "stop_sequence",
+                     "content": [{"type": "text", "text": "API Error"}]},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude-code", path, now=NOW)["reason"] == "api_error"
+
+
+def test_claude_normal_and_new_unfinished_turn(tmp_path):
+    normal = _write(tmp_path / "normal.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "end_turn"},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", normal, now=NOW)["state"] == "ok"
+    unfinished = _write(tmp_path / "unfinished.jsonl", [
+        {"type": "user", "message": {"content": "one"}, "timestamp": _iso(NOW - 40)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "end_turn"},
+         "timestamp": _iso(NOW - 30)},
+        {"type": "user", "message": {"content": "two"}, "timestamp": _iso(NOW - 20)},
+        {"type": "assistant", "message": {"id": "m2", "stop_reason": "tool_use"},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", unfinished, now=NOW)["state"] == "ok"
+
+
+def test_codex_max_tokens_and_normal(tmp_path):
+    rows = [
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "task_complete", "turn_id": "t1",
+                     "completed_at": NOW - 10,
+                     "error": {"message": "Incomplete response returned, reason: max_output_tokens"}}},
+    ]
+    path = _write(tmp_path / "codex.jsonl", rows)
+    assert turn_outcome.observe("codex", path, now=NOW)["reason"] == "max_tokens"
+    rows[-1]["payload"].pop("error")
+    normal = _write(tmp_path / "normal.jsonl", rows)
+    assert turn_outcome.observe("codex-cli", normal, now=NOW)["state"] == "ok"
+
+
+def test_codex_api_error_and_unfinished(tmp_path):
+    failed = _write(tmp_path / "failed.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted",
+                     "completed_at": NOW - 10,
+                     "error": {"message": "stream disconnected"}}},
+    ])
+    assert turn_outcome.observe("codex", failed, now=NOW)["reason"] == "api_error"
+    unfinished = _write(tmp_path / "unfinished.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 40),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_complete", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_started", "turn_id": "t2"}},
+    ])
+    assert turn_outcome.observe("codex", unfinished, now=NOW) is None
+
+
+def test_dsh_max_tokens_error_and_completed(tmp_path):
+    rows = [
+        {"type": "turn/start", "time": (NOW - 20) * 1000, "data": {"turn": 1}},
+        {"type": "turn/end", "time": (NOW - 10) * 1000,
+         "data": {"turn": 1, "reason": {"kind": "max-tokens"}}},
+    ]
+    path = _write(tmp_path / "session.jsonl", rows)
+    assert turn_outcome.observe("dsh", path, now=NOW)["reason"] == "max_tokens"
+    rows[-1]["data"]["reason"] = {"kind": "error", "error": {"code": "SERVER", "message": "503"}}
+    error = _write(tmp_path / "error.jsonl", rows)
+    assert turn_outcome.observe("dsh", error, now=NOW)["reason"] == "api_error"
+    rows[-1]["data"]["reason"] = {"kind": "completed"}
+    completed = _write(tmp_path / "completed.jsonl", rows)
+    assert turn_outcome.observe("dsh", completed, now=NOW)["state"] == "ok"
+
+
+def test_dsh_zstd_tail(tmp_path):
+    source = tmp_path / "session.jsonl"
+    _write(source, [
+        {"type": "turn/start", "time": (NOW - 20) * 1000, "data": {"turn": 1}},
+        {"type": "turn/end", "time": (NOW - 10) * 1000,
+         "data": {"turn": 1, "reason": {"kind": "max-tokens"}}},
+    ])
+    target = tmp_path / "session.jsonl.zstd"
+    result = subprocess.run(["zstd", "-q", "-o", str(target), str(source)])
+    if result.returncode:
+        pytest.skip("zstd is unavailable")
+    assert turn_outcome.observe("dsh", str(target), now=NOW)["reason"] == "max_tokens"
+
+
+def _hermes_db(path, rows):
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT,"
+                       " role TEXT, content TEXT, timestamp REAL, finish_reason TEXT)")
+    connection.executemany(
+        "INSERT INTO messages (session_id, role, content, timestamp, finish_reason)"
+        " VALUES (?, ?, '', ?, ?)", rows)
+    connection.commit()
+    connection.close()
+    return str(path)
+
+
+def test_hermes_length_error_and_normal(tmp_path):
+    length = _hermes_db(tmp_path / "length.db", [
+        ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length")])
+    assert turn_outcome.observe("hermes", length, session_id="s1", now=NOW)["reason"] == "max_tokens"
+    error = _hermes_db(tmp_path / "error.db", [
+        ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "error")])
+    assert turn_outcome.observe("hermes", error, session_id="s1", now=NOW)["reason"] == "api_error"
+    normal = _hermes_db(tmp_path / "normal.db", [
+        ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "stop")])
+    assert turn_outcome.observe("hermes", normal, session_id="s1", now=NOW)["state"] == "ok"
+    replied = _hermes_db(tmp_path / "replied.db", [
+        ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length"),
+        ("s1", "user", NOW - 5, None)])
+    assert turn_outcome.observe("hermes", replied, session_id="s1", now=NOW)["state"] == "ok"
+
+
+def test_agy_output_limit_and_api_error(tmp_path):
+    limit = _write(tmp_path / "limit.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "Your previous response was cut off because it exceeded the output token limit"},
+    ])
+    assert turn_outcome.observe("antigravity", limit, now=NOW)["reason"] == "max_tokens"
+    error = _write(tmp_path / "error.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "API error (attempt 1): UNAVAILABLE (code 503)"},
+    ])
+    assert turn_outcome.observe("agy", error, now=NOW)["reason"] == "api_error"
+    normal = _write(tmp_path / "normal.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("antigravity-cli", normal, now=NOW)["state"] == "ok"
+
+
+def test_agy_old_error_then_new_turn_is_not_stalled(tmp_path):
+    path = _write(tmp_path / "old.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 60)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 50),
+         "error": "API error (attempt 1): UNAVAILABLE (code 503)"},
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW)["state"] == "ok"
+
+
+def test_unknown_and_old_outcomes_are_not_stalled(tmp_path):
+    assert turn_outcome.observe("claude", str(tmp_path / "missing.jsonl"), now=NOW) is None
+    old = _write(tmp_path / "old.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 90000)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens"},
+         "timestamp": _iso(NOW - 89990)},
+    ])
+    assert turn_outcome.observe("claude", old, now=NOW)["state"] == "unknown"
+
+
+def _row(**values):
+    row = {"name": "Child", "program": "claude", "category": "agent", "running": True,
+           "act_state": "wait", "history_binding": "bound", "transcript_path": "/tmp/x",
+           "history_session_id": "s", "created": NOW - 100, "mail_active": NOW - 100}
+    row.update(values)
+    return row
+
+
+@pytest.mark.parametrize("activity", ["work", "ask", "question"])
+def test_active_states_are_never_stalled(monkeypatch, activity):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "max_tokens", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(act_state=activity), NOW) == {}
+
+
+def test_waiting_child_is_stalled_until_mail_activity(monkeypatch):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "max_tokens", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(), NOW)["act_state"] == "stalled"
+    assert server._stalled_turn_fields(_row(mail_active=NOW - 5), NOW) == {}
+
+
+def test_normal_finished_child_is_not_stalled(monkeypatch):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "ok", "reason": "", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(), NOW) == {}
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "api_error", "at": NOW - 90000})
+    assert server._stalled_turn_fields(_row(), NOW) == {}
+

@@ -38,6 +38,12 @@ modal. Without that contradictory frame, a modal takes priority over the generic
 interrupt hint. A dsh approval hint alone stays unknown.
 The context parser itself does not infer activity.
 
+The roster adds a separate `stalled` display state from the bound conversation's
+terminal record, never from the pane. It applies only when the last turn ended
+at the output limit or with an API error, no Mail activity followed, and the
+agent is not working. Normal completion, approval and question rows stay
+unchanged; an unreadable or unbound record stays unknown.
+
 Supported formats are dsh-tui 0.16.1's English/Chinese approval and question
 panels (including folded questions), its interrupt footer, and Hermes
 d923a5eb's bundled English/Japanese approval and clarify panels. Hermes busy
