@@ -128,7 +128,10 @@ def test_dsh_zstd_tail(tmp_path):
          "data": {"turn": 1, "reason": {"kind": "max-tokens"}}},
     ])
     target = tmp_path / "session.jsonl.zstd"
-    result = subprocess.run(["zstd", "-q", "-o", str(target), str(source)])
+    try:
+        result = subprocess.run(["zstd", "-q", "-o", str(target), str(source)])
+    except FileNotFoundError:
+        pytest.skip("zstd is unavailable")
     if result.returncode:
         pytest.skip("zstd is unavailable")
     assert turn_outcome.observe("dsh", str(target), now=NOW)["reason"] == "max_tokens"
