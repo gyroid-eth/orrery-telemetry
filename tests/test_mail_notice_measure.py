@@ -587,3 +587,10 @@ def test_unchanged_watcher_delivers_into_real_tmux_tty_sink(tmp_path):
                     os.killpg(process.pid, signal.SIGKILL); process.wait()
             terminal('kill-server')  # 自分の一時socketだけ。
             os.close(read_fd); os.close(keep_fd)
+
+
+def test_notice_with_a_message_id_is_parsed_like_the_old_header():
+    parser = m.PasteParser()
+    packet = m.BEGIN + prompt().replace(b'message from', b'message #44060 from') + m.END
+    assert parser.feed(packet) == []
+    assert parser.feed(b'\r') == [packet[len(m.BEGIN):-len(m.END)]]

@@ -566,3 +566,47 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lea
     row = json.loads((tmp_path / "state.json").read_text())["ProbeAgent:777"]
     assert row["wait_reason"] == "notice_will_not_fit"
     assert 0 < row["editor_blocked_since_epoch"] <= row["last_attempt_epoch"]
+
+
+def test_the_three_notice_shapes_keep_the_message_id_before_from(tmp_path):
+    source = WATCHER.read_text(encoding="utf-8")
+
+    def build(script):
+        return subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                              capture_output=True, text=True, check=True, timeout=15)
+
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PROBE="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '%%1\n' ;;
+        show-environment) : ;;
+        submit-input) cp "$3" "$PROBE/notice-${SHAPE}.txt" ;;
+    esac
+}
+SHAPE=complete deliver_worker "$1/1.signal" ProbeAgent 44060 Sender "fixture" normal 0 "Body text" 0
+SHAPE=preview deliver_worker "$1/2.signal" ProbeAgent 44061 Sender "fixture" normal 0 "Body text" 1
+SHAPE=fetch deliver_worker "$1/3.signal" ProbeAgent 44062 Sender "fixture" normal 0 "" 0
+SHAPE=legacy deliver_worker "$1/4.signal" ProbeAgent mtime-1 Sender "fixture" normal 0 "Body text" 0
+'''
+    build(script)
+    complete = (tmp_path / 'notice-complete.txt').read_text()
+    preview = (tmp_path / 'notice-preview.txt').read_text()
+    fetch = (tmp_path / 'notice-fetch.txt').read_text()
+    legacy = (tmp_path / 'notice-legacy.txt').read_text()
+    assert complete.startswith('ORRERY Mail notification: message #44060 from Sender [normal]: fixture. Body (complete; ')
+    assert preview.startswith('ORRERY Mail notification: message #44061 from Sender [normal]: fixture. Body preview: ')
+    assert preview.endswith(' ... Fetch inbox to read the rest.')
+    assert fetch.startswith('ORRERY Mail notification: message #44062 from Sender [normal]: fixture. Please call fetch_inbox to read it.')
+    assert legacy.startswith('ORRERY Mail notification: message from Sender [normal]: fixture. Body (complete; ')

@@ -28,7 +28,7 @@ PROGRAM = 'mail-notice-measure'
 PHASES = ('warmup', 'normal', 'burst', 'recovery')
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9-]{0,127}')
 NONCE = r'notice-probe/([0-9a-f-]{36})/(warmup|normal|burst|recovery)/([1-9][0-9]*)'
-NOTICE = re.compile(r'ORRERY Mail notification: message from ([A-Za-z][A-Za-z0-9-]*) '
+NOTICE = re.compile(r'ORRERY Mail notification: message (?:#[1-9][0-9]* )?from ([A-Za-z][A-Za-z0-9-]*) '
                     r'\[(low|normal|high|urgent)\]: (' + NONCE + r')\. Body ')
 BEGIN, END = b'\x1b[200~', b'\x1b[201~'
 SCHEMA = 1

@@ -124,7 +124,8 @@ CODEX_EFFORT_FOOTER = re.compile(
 # Codex marks the viewport edge with a dim arrow, even flush against the text.
 CODEX_SCROLL_ARROW = re.compile(rf'{DIM.pattern}([↑↓])(?:{SGR.pattern})*[ \t]*$')
 NOTICE_TRAILER = re.compile(r'\s*(?:\.{3}\s+)?(?:Fetch inbox to read the rest\.|Please call fetch_inbox to read it\.)$')
-NOTICE_PREFIX = 'ORRERY Mail notification: message from '
+NOTICE_HEAD = re.compile(r'^ORRERY Mail notification: message (?:#(?P<id>[1-9][0-9]*) )?from ')
+NOTICE_PREFIX = 'ORRERY Mail notification: message from '  # older captures
 NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '
 NOTICE_PREVIEW = '. Body preview: '
 NOTICE_PREVIEW_END = ' ... Fetch inbox to read the rest.'
@@ -1022,8 +1023,14 @@ def capture(command,pane,*,on_frame=None):
     return frame(metadata,lines,pane)
 
 
+def notice_prefix(text):
+    """The header a notification starts with, with its optional message id."""
+    match = NOTICE_HEAD.match(text)
+    return match.group(0) if match else ''
+
+
 def _notice_paste_digest(view, text, *, original=None):
-    if view.editor in ('agy', 'claude', 'codex', 'dsh', 'hermes') and text.startswith(NOTICE_PREFIX):
+    if view.editor in ('agy', 'claude', 'codex', 'dsh', 'hermes') and NOTICE_HEAD.match(text):
         # Keep existing receipts distinct by editor.
         provider = '' if view.editor == 'codex' else f'{view.editor}\0'
         if original is not None and original != text:
@@ -1047,8 +1054,9 @@ def _claude_notice_rows(height, start):
     return min(CLAUDE_NOTICE_MAX_ROWS, max(current, room))
 
 
-def _claude_notice_variants(text):
-    if not text.startswith(NOTICE_PREFIX):
+def _claude_notice_variants(text, *, resuming=False):
+    base = notice_prefix(text)
+    if not base:
         return ()
     head, separator, body = text.partition(NOTICE_COMPLETE)
     if not separator and text.endswith(NOTICE_PREVIEW_END):
@@ -1064,13 +1072,13 @@ def _claude_notice_variants(text):
     # The fetch hint is the shortest useful shape. A long Japanese subject can
     # still overflow a narrow composer, so offer deterministic truncations of
     # that subject as well; the first that fits is transmitted and recorded.
-    rest = head.removeprefix(NOTICE_PREFIX)
+    rest = head[len(base):]
     sender_part, separator, subject = rest.partition(']: ')
     if separator:
-        prefix = f'{NOTICE_PREFIX}{sender_part}]'
+        prefix = f'{base}{sender_part}]'
     else:
         sender_part, separator, subject = rest.partition(': ')
-        prefix = f'{NOTICE_PREFIX}{sender_part}'
+        prefix = f'{base}{sender_part}'
     fetch = [head + NOTICE_FETCH]
     if separator:
         fetch.extend(f'{prefix}: {subject[:cut].rstrip()}…{NOTICE_FETCH}'
@@ -1080,11 +1088,12 @@ def _claude_notice_variants(text):
         if sender:
             # Last resort: keep the sender and the inbox hint, drop the
             # importance tag and subject so a 55-column editor still fits.
-            fetch.append(f'{NOTICE_PREFIX}{sender}{NOTICE_FETCH}')
-    legacy = [head + NOTICE_PREVIEW + body[:24].rstrip() + NOTICE_PREVIEW_END
-              if 24 < len(body) else None]
-    return tuple(dict.fromkeys([text, *previews, *fetch,
-                                *(item for item in legacy if item is not None)]))
+            fetch.append(f'{base}{sender}{NOTICE_FETCH}')
+    variants = [text, *previews, *fetch]
+    if resuming and 24 < len(body):
+        # Only an existing receipt can name this older, shorter shape.
+        variants.append(head + NOTICE_PREVIEW + body[:24].rstrip() + NOTICE_PREVIEW_END)
+    return tuple(dict.fromkeys(variants))
 
 
 def _claude_notice_fits(view, text):
@@ -1155,7 +1164,7 @@ def same_notice(view, text, *, allow_clipped=False):
     if (view.editor not in ('claude','codex','dsh','hermes','agy')
             or view.waiting or view.selected or not view.draft
             or view.draft_continues
-            or not text.startswith('ORRERY Mail notification: message from ')):
+            or not NOTICE_HEAD.match(text)):
         return False
     if view.scrolled or view.dsh_clipped or view.bottom_clipped:
         if not allow_clipped:
@@ -1301,7 +1310,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'editor_waiting')
         resuming=not before.empty
         original = text
-        variants = (_claude_notice_variants(text)
+        variants = (_claude_notice_variants(text, resuming=resuming)
                     if before.editor == 'claude' and claim_handoff is not None else ())
         if resuming and variants:
             stored = os.pread(fd, hashlib.sha256().digest_size, 0)

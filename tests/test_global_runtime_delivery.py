@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import uuid
 import pytest
+import runpy
 
 from test_global_runtime_client_s2a import api, context as unconfigured_context
 from service_teardown import TEST_LABEL_PREFIX
@@ -1191,3 +1192,16 @@ def test_provider_instruction_configuration_is_explicit_and_stale_launch_is_read
     assert target.read_bytes()==stale
     delivery.instruction_configure(provider)
     assert target.read_bytes()==before
+
+
+def test_notification_formatter_carries_the_message_id_before_from():
+    api = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))
+    formatter = api['format_notification']
+    message = {'id': 44060, 'sender': {'name': 'Sender'}, 'subject': 'Topic',
+               'importance': 'high', 'body_md': 'Body.'}
+    assert formatter(message).startswith(
+        'ORRERY Mail notification: message #44060 from Sender [high]: Topic. Body ')
+    message['id'] = '44061'
+    assert formatter(message).startswith('ORRERY Mail notification: message #44061 from ')
+    message.pop('id')
+    assert formatter(message).startswith('ORRERY Mail notification: message from ')
