@@ -69,6 +69,11 @@ HERMES_PASTE = re.compile(r'\[Pastedtext#(\d+):(\d+)lines→/.+/pastes/paste_\1_
 HERMES_HINT = re.compile(r'^(?:msg=[\w-]+ · /queue · /bg · /steer · Ctrl\+C cancel|cli\.tui\.placeholder_busy)$')
 HERMES_STATUS = re.compile(r'^(?:[^│]+ │ )?☤ \S')
 HERMES_EDITOR_ROWS = 8
+# Claude's composer grows into the transcript, but its visible text is bounded
+# by the pane and by the rows below the current prompt. Six rows is the height
+# a real 2.1.332 capture showed; the cap leaves the status and transcript room.
+CLAUDE_NOTICE_MIN_ROWS = 6
+CLAUDE_NOTICE_MAX_ROWS = 14
 ITALIC_CHANGE = re.compile(r'\x1b\[(0|3|23)m')
 HERMES_TOOL_PROGRESS = re.compile(
     r'^  [^ \t┊│].* {2}\(\s*(?:\d+\.\ds|\d+m[0-5]\ds|cli\.shared\.duration_(?:s|ms_compact))'
@@ -816,7 +821,7 @@ def _frame(fields, lines, pane, *, size=None):
                      slash_picker=editor is not None, selected_command=selected_command,
                      dsh_clipped=dsh_clipped, hermes_busy=hermes_busy, editor=editor,
                      running=running or compacting, compacting=compacting,
-                     claude_notice_size=(size[0], max(0, size[1] - start - 1))
+                     claude_notice_size=(size[0], _claude_notice_rows(size[1], start))
                      if size is not None and editor == 'claude' else None,
                      claude_bottom_visible=framed and editor == 'claude',
                      claude_paste=claude_paste, slash_view=slash_view, scrolled=scrolled,
@@ -1028,6 +1033,20 @@ def _notice_paste_digest(view, text, *, original=None):
     return b''
 
 
+def _claude_notice_rows(height, start):
+    """Rows a Claude notice may use, not just the ones below the caret.
+
+    The prompt row is part of the notice.  An empty composer often leaves only
+    two or three rows below it, but the composer grows into the transcript;
+    using only those rows shrank a 400-character Japanese notice to a
+    24-character preview.  Keep the measured minimum, cap the growth, and
+    still use the larger current space when the pane already has it.
+    """
+    current = max(0, height - start)
+    room = min(CLAUDE_NOTICE_MIN_ROWS, max(0, height - 4))
+    return min(CLAUDE_NOTICE_MAX_ROWS, max(current, room))
+
+
 def _claude_notice_variants(text):
     if not text.startswith(NOTICE_PREFIX):
         return ()
@@ -1038,8 +1057,10 @@ def _claude_notice_variants(text):
         return (text,) if text.endswith(NOTICE_FETCH) else ()
     # Fixed cuts let a retry reconstruct the exact transmitted text after a
     # resize. The pane receipt binds that text to the full original notice.
+    # Keep a useful amount of the body; a 24-character fragment is not.  The
+    # 24 cut stays available only for receipts written by an older release.
     previews = [head + NOTICE_PREVIEW + body[:cut].rstrip() + NOTICE_PREVIEW_END
-                for cut in (480, 240, 120, 60, 24) if cut < len(body)]
+                for cut in (480, 240, 120, 60) if cut < len(body)]
     # The fetch hint is the shortest useful shape. A long Japanese subject can
     # still overflow a narrow composer, so offer deterministic truncations of
     # that subject as well; the first that fits is transmitted and recorded.
@@ -1060,7 +1081,10 @@ def _claude_notice_variants(text):
             # Last resort: keep the sender and the inbox hint, drop the
             # importance tag and subject so a 55-column editor still fits.
             fetch.append(f'{NOTICE_PREFIX}{sender}{NOTICE_FETCH}')
-    return tuple(dict.fromkeys([text, *previews, *fetch]))
+    legacy = [head + NOTICE_PREVIEW + body[:24].rstrip() + NOTICE_PREVIEW_END
+              if 24 < len(body) else None]
+    return tuple(dict.fromkeys([text, *previews, *fetch,
+                                *(item for item in legacy if item is not None)]))
 
 
 def _claude_notice_fits(view, text):
