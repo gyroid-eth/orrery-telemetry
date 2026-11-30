@@ -265,8 +265,11 @@ def current_modal_activity(current):
                     f"6. No, and always deny tool '{tool}' (Persist to settings.json)"]):
             return "ask"
     # Antigravity puts the approval controls above its model status bar.
+    # The footer is either "esc to cancel" with the status bar, or the status
+    # bar alone (seen 2026-11-30 in an 87-column pane).
     if (len(rows) >= 5 and rows[-2] == _AGY_COMMAND_APPROVAL_CONTROLS
-            and _AGY_APPROVAL_FOOTER_RE.fullmatch(rows[-1])):
+            and (_AGY_APPROVAL_FOOTER_RE.fullmatch(rows[-1])
+                 or _AGY_MCP_STATUS.fullmatch(rows[-1]))):
         for index, row in enumerate(rows[:-4]):
             if row != "Run this command?":
                 continue
