@@ -907,6 +907,7 @@ html[data-demo="on"] .reader-bar::after{
 .reader-summary{display:flex;align-items:center;gap:8px;flex:0 0 100%;min-height:44px;margin-top:2px;
   padding:3px 8px;border:1px solid transparent;border-radius:9px;background:none;color:var(--ink);
   font:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation;
   transition:background .16s,border-color .16s}
 .reader-summary:active,.reader-summary[aria-expanded=true]{background:rgba(255,255,255,.045);border-color:rgba(229,186,106,.28)}
 .reader-summary:focus-visible{outline:1px solid var(--amber);outline-offset:2px}
@@ -932,11 +933,11 @@ html[data-demo="on"] .reader-bar::after{
 .reader-detail-close{margin-left:auto;flex:none;width:30px;height:30px;border:0;border-radius:8px;background:none;color:var(--ink-dim);font:15px var(--mono);cursor:pointer}
 .reader-detail-close:active{background:rgba(255,255,255,.06)}
 .reader-detail-rows{display:flex;flex-direction:column}
-.reader-detail-row{display:flex;align-items:center;gap:10px;min-height:34px;border-top:1px solid color-mix(in srgb,var(--hair) 60%,transparent)}
+.reader-detail-row{display:flex;align-items:center;gap:9px;min-height:34px;border-top:1px solid color-mix(in srgb,var(--hair) 60%,transparent)}
 .reader-detail-row:first-child{border-top:0}
-.reader-detail-key{flex:none;width:84px;font:11px/1.3 var(--reader-sans);color:var(--ink-dim)}
+.reader-detail-icon{flex:none;width:14px;height:14px;color:var(--ink-faint)}
 .reader-detail-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 var(--reader-sans);color:var(--ink)}
-.reader-detail-value.mono{font:11px/1.35 var(--mono);color:var(--ink-dim)}
+.reader-detail-value.mono{font:11px/1.35 var(--mono);color:var(--ink-dim);white-space:normal;overflow-wrap:anywhere}
 .reader-detail-value.dim{color:var(--ink-faint)}
 .reader-detail-effort{display:flex;align-items:center;gap:8px}
 .reader-detail-word{font:11px/1.2 var(--mono);color:var(--amber)}
@@ -946,7 +947,6 @@ html[data-demo="on"] .reader-bar::after{
 .reader-effort-steps{display:inline-flex;gap:3px;pointer-events:none}
 .reader-effort-step{display:block;width:20px;height:18px;border:1px solid color-mix(in srgb,var(--ink-faint) 45%,transparent);border-radius:4px}
 .reader-effort-step.on{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 22%,transparent)}
-.reader-effort-note{font:9.5px/1.35 var(--reader-sans);color:var(--ink-faint)}
 .reader-detail-context{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .reader-context-meter{position:relative;flex:1;min-width:60px;height:4px;border-radius:2px;background:rgba(255,255,255,.10);overflow:hidden}
 .reader-context-meter i{position:absolute;inset:0 auto 0 0;background:var(--amber)}
@@ -956,10 +956,11 @@ html[data-demo="on"] .reader-bar::after{
 .reader-detail-change:focus-visible{outline:1px solid var(--amber);outline-offset:2px}
 .reader-detail-chev{margin-left:auto;color:var(--ink-faint);font:13px var(--mono)}
 .reader-detail-reason{font:10.5px/1.4 var(--reader-sans);color:var(--ink-faint)}
+.reader-detail-value[aria-disabled=true]{color:var(--ink-dim)}
 .reader-detail-note{margin:8px 0 0;font:10.5px/1.5 var(--reader-sans);color:var(--ink-faint)}
 .reader-toast{position:absolute;left:50%;bottom:96px;z-index:7;max-width:calc(100% - 24px);transform:translate(-50%,6px);
-  padding:8px 12px;border:1px solid var(--hair);border-radius:999px;background:var(--panel-2);color:var(--ink);
-  font:11px/1.2 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;pointer-events:none;
+  padding:8px 12px;border:1px solid var(--hair);border-radius:14px;background:var(--panel-2);color:var(--ink);
+  font:11px/1.45 var(--mono);white-space:normal;overflow-wrap:anywhere;opacity:0;pointer-events:none;
   transition:opacity .16s,transform .2s}
 .reader-toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .reader-permissions{display:flex;align-items:center;gap:4px;height:14px;margin-top:1px}.reader-permissions[hidden]{display:none}

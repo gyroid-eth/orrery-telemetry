@@ -481,6 +481,22 @@ def test_model_display_and_effort_step_cross_as_bounded_values():
     assert project_agent(dict(row,effort='high'))['effort_step']==3
     assert project_agent(dict(row,effort='max'))['effort_step']==5
     assert project_agent(dict(row,effort='ultra'))['effort_step']==5
+    # `none` and `default` are recorded values, not missing ones: they cross as
+    # efforts that light no step, and never as "not recorded".
+    for recorded in ('none','default'):
+        projected=project_agent(dict(row,effort=recorded))
+        assert (projected['effort'],projected['effort_step'])==(recorded,0)
+    # Codex carries six steps, and its pips follow the desktop formula
+    # 1+round(index*4/(n-1)) over that model's list, not a flat five.
+    codex=dict(row,harness_kind='codex',model='gpt-5.6-sol')
+    assert project_agent(dict(codex,effort='low'))['effort_step']==1
+    assert project_agent(dict(codex,effort='medium'))['effort_step']==2
+    assert project_agent(dict(codex,effort='high'))['effort_step']==3
+    assert project_agent(dict(codex,effort='xhigh'))['effort_step']==3
+    assert project_agent(dict(codex,effort='max'))['effort_step']==4
+    assert project_agent(dict(codex,effort='ultra'))['effort_step']==5
+    assert project_agent(dict(codex,effort='default'))['effort_step']==0
+    assert project_agent(dict(codex,effort='none'))['effort_step']==0
     assert 'effort_step' not in project_agent(dict(row,effort=None))
     # Without a recorded display name the raw identifier is the only label.
     assert project_agent(dict(row,model_display=''))['model_display']=='claude-opus-4-5-20251101'

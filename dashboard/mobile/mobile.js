@@ -137,7 +137,7 @@ function paintRuntime(box){
  const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
  const display=typeof a.model_display==='string'&&a.model_display?a.model_display:(typeof a.model==='string'?a.model:'');
  const harness=HARNESS_LABELS[a.harness]||'';
- const step=Number.isInteger(a.effort_step)&&a.effort_step>=1&&a.effort_step<=5?a.effort_step:null;
+ const step=Number.isInteger(a.effort_step)&&a.effort_step>=0&&a.effort_step<=5?a.effort_step:null;
  const effort=typeof a.effort==='string'?a.effort:'';
  const signature=JSON.stringify([display,harness,step,effort]);
  if(box.dataset.signature===signature)return;box.dataset.signature=signature;
@@ -871,7 +871,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000).catch(()=>{});
 }
 function stop(){clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;detailOpen=false;closeDetailAtRest=null;sheet.replaceChildren();}
+function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1490,50 +1490,85 @@ function dismissLayer(){
 }
 function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
 function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
-let detailOpen=false,closeDetailAtRest=null;
+let closeDetailAtRest=null;
+// The sheet's outside tap is wired once, at load. The bar is rebuilt on every
+// render, so a listener added per bar would stack up and the oldest would close
+// a detail that is no longer on screen.
+function closeAnyOpenDetail(){
+ const open=sheet.querySelector('.reader-detail[data-open]');if(!open)return false;
+ open.removeAttribute('data-open');
+ for(const line of sheet.querySelectorAll('.reader-summary[aria-expanded=true]'))line.setAttribute('aria-expanded','false');
+ return true;
+}
+sheet.addEventListener('click',event=>{
+ const open=sheet.querySelector('.reader-detail[data-open]');if(!open)return;
+ if(open.contains(event.target))return;
+ const line=sheet.querySelector('.reader-summary');
+ if(line&&line.contains(event.target))return;
+ if(!closeDetailAtRest?.())closeAnyOpenDetail();
+});
 function wireRuntime(runtime,detail,toast){
  if(runtime.dataset.wired)return;
  runtime.dataset.wired='true';
  const profile=window.OrreryMobileProfile;
  const agent=()=>profile?.agent?.(name)||null;
  const value=text=>typeof text==='string'&&text?text:'';
- const row=(key,body)=>{const r=make('div','reader-detail-row');r.append(make('span','reader-detail-key',key),body);return r;};
- const effortRow=agent=>{
-  const step=Number.isInteger(agent.effort_step)?agent.effort_step:null;
-  if(step===null)return make('span','reader-detail-value dim','not recorded');
-  // Drawn as the five-step control the desktop offers, but there is no wire
-  // to change effort yet, so it is not a control and does not pretend to be.
-  const steps=make('span','reader-effort-steps');steps.setAttribute('role','group');
-  steps.setAttribute('aria-label','Effort '+value(agent.effort));
-  steps.setAttribute('aria-disabled','true');
-  for(let i=1;i<=5;i++){const seg=make('span','reader-effort-step');if(i===step)seg.classList.add('on');steps.append(seg);}
-  const box=make('span','reader-detail-effort');box.append(steps,make('span','reader-detail-word',value(agent.effort)));
-  const note=make('small','reader-effort-note','Changing effort is not available yet.');
-  const wrap=make('span','reader-effort-wrap');wrap.append(box,note);
-  return wrap;
+ // The desktop card shows these rows as an icon and a value, with the name in
+ // the tooltip; the phone follows it instead of printing a label column.
+ const icon=id=>{
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','reader-detail-icon');svg.setAttribute('aria-hidden','true');
+  const use=document.createElementNS('http://www.w3.org/2000/svg','use');
+  use.setAttribute('href','#icon-'+id);svg.append(use);return svg;
  };
- const contextRow=agent=>{
-  const remaining=profile?.contextRemaining?.(agent);
-  if(!Number.isFinite(remaining))return null;
-  const meter=make('span','reader-context-meter');meter.setAttribute('role','meter');meter.setAttribute('aria-valuenow',remaining);
-  meter.setAttribute('aria-label','Context remaining');meter.title='Context remaining: '+remaining+'%';
-  const fill=make('i');fill.style.width=remaining+'%';meter.append(fill);
-  const box=make('span','reader-detail-context');box.append(meter,make('b','',remaining+'%'));
+ const row=(id,label,body)=>{
+  const r=make('div','reader-detail-row');r.setAttribute('role','group');
+  r.setAttribute('aria-label',label);r.title=label;r.append(icon(id),body);return r;
+ };
+ const effortRow=agentRow=>{
+  const step=Number.isInteger(agentRow.effort_step)?agentRow.effort_step:null;
+  const effort=value(agentRow.effort);
+  const steps=make('span','reader-effort-steps');
+  steps.setAttribute('role','img');steps.setAttribute('aria-label','Effort '+effort);
+  if(step!==null)for(let i=1;i<=5;i++){const seg=make('span','reader-effort-step');if(i<=step)seg.classList.add('on');steps.append(seg);}
+  // Effort cannot be changed from the phone yet, so the five steps are a
+  // picture of the level and the sentence that would explain it is a tooltip.
+  steps.title=effort+'. Changing effort is not available yet.';
+  const box=make('span','reader-detail-effort');box.append(steps,make('span','reader-detail-word',effort));
   return box;
  };
- const permissionRow=(key,label,current,reason)=>{
+ const contextRow=agentRow=>{
+  const remaining=profile?.contextRemaining?.(agentRow);
+  if(!Number.isFinite(remaining))return null;
+  const used=100-remaining;
+  const meter=make('span','reader-context-meter');meter.setAttribute('role','meter');
+  meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax','100');
+  meter.setAttribute('aria-valuenow',used);meter.setAttribute('aria-label','Context used');
+  meter.title='Context used: '+used+'%';
+  const fill=make('i');fill.style.width=used+'%';meter.append(fill);
+  const box=make('span','reader-detail-context');box.append(meter,make('b','',used+'% used'));
+  return box;
+ };
+ const permissionRow=(label,iconId,current,reason)=>{
+  const waiting=busy()||phase==='review'||phase==='unknown';
+  const changeable=enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
   const body=make('span','reader-detail-permission');
-  if(enabled&&capability?.session_controls===true&&sessionControls?.open){
+  if(changeable){
    const button=make('button','reader-detail-change');button.type='button';
-   button.setAttribute('aria-label',label+' · '+current+'. Change in session controls.');
+   button.setAttribute('aria-label',label+': '+current+'. Change in session controls.');
+   button.title=label+' · '+current;
    button.append(make('span','reader-detail-value',current),make('span','reader-detail-chev','›'));
-   button.onclick=()=>{closeDetail();sessionControls.open();};
+   // Closing first and then failing to open leaves the reader with nothing.
+   button.onclick=()=>{if(sessionControls.open())closeDetail();};
    body.append(button);
   }else{
-   body.append(make('span','reader-detail-value',current));
+   const shown=make('span','reader-detail-value',current);shown.setAttribute('aria-disabled','true');
+   // A row that cannot open anything is not drawn as a control.
+   if(waiting)shown.title=label+' cannot change while this session waits for approval.';
+   body.append(shown);
   }
-  if(reason)body.append(make('small','reader-detail-reason',reason));
-  return row(label,body);
+  if(reason){const why=make('span','reader-detail-reason',reason);why.title=reason;body.append(why);}
+  return row(iconId,label,body);
  };
  const build=()=>{
   const agentRow=agent()||{};
@@ -1546,29 +1581,31 @@ function wireRuntime(runtime,detail,toast){
   closeButton.setAttribute('aria-label','Close agent details');closeButton.onclick=()=>closeDetail(true);
   head.append(make('strong','',name),closeButton);detail.append(head);
   const rows=make('div','reader-detail-rows');
-  if(display)rows.append(row('Model',make('span','reader-detail-value',display)));
-  if(raw&&raw!==display)rows.append(row('Model id',make('span','reader-detail-value mono',raw)));
-  if(harness)rows.append(row('Harness',make('span','reader-detail-value',harness)));
-  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('Effort',effortRow(agentRow)));
-  const context=contextRow(agentRow);if(context)rows.append(row('Context',context));
-  const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
+  if(display)rows.append(row('launch-model','Model',make('span','reader-detail-value',display)));
+  if(raw&&raw!==display){
+   const id=make('span','reader-detail-value mono',raw);id.title=raw;
+   rows.append(row('file','Model id',id));
+  }
+  if(harness)rows.append(row('terminal','Harness',make('span','reader-detail-value',harness)));
+  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('tune','Effort',effortRow(agentRow)));
+  const context=contextRow(agentRow);if(context)rows.append(row('activity','Context',context));
   if(agentRow.running===true||agentRow.computer_use_reason||agentRow.browser_use_reason){
-   rows.append(permissionRow('computer_use','Computer use',
-     {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
-   rows.append(permissionRow('browser_use','Browser use',
-     typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown',
-     value(agentRow.browser_use_reason)));
+   const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
+   rows.append(permissionRow('Computer use','launch-computer',
+    {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
+   rows.append(permissionRow('Browser use','launch-browser',
+    typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown',
+    value(agentRow.browser_use_reason)));
   }
   detail.append(rows);
-  if(enabled&&capability?.session_controls===true)detail.append(make('p','reader-detail-note','Permission changes restart this session.'));
-  else detail.append(make('p','reader-detail-note','This session has no permission controls on the phone.'));
  };
  const closeDetail=(focus=false)=>{
   if(!detail.hasAttribute('data-open'))return false;
-  detailOpen=false;detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
+  detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
   toast.classList.remove('on');
   // Let the fade finish before the panel leaves the accessibility tree.
-  clearTimeout(detail._hide);detail._hide=setTimeout(()=>{if(!detailOpen)detail.hidden=true;},220);
+  clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
+   if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
   if(focus&&runtime.isConnected)runtime.focus({preventScroll:true});
   return true;
  };
@@ -1576,8 +1613,10 @@ function wireRuntime(runtime,detail,toast){
   build();clearTimeout(detail._hide);detail.hidden=false;
   // A forced reflow starts the transition from its hidden state; rAF is
   // throttled to zero in a headless window, so it cannot be the trigger.
-  void detail.offsetWidth;detailOpen=true;detail.setAttribute('data-open','');
+  void detail.offsetWidth;detail.setAttribute('data-open','');
   runtime.setAttribute('aria-expanded','true');
+  const closeButton=detail.querySelector('.reader-detail-close');
+  if(closeButton)closeButton.focus({preventScroll:true});
  };
  closeDetailAtRest=closeDetail;
  const rawChip=()=>{
@@ -1585,7 +1624,7 @@ function wireRuntime(runtime,detail,toast){
   const raw=value(agentRow.model);
   if(!raw)return;
   toast.textContent=raw;toast.classList.add('on');
-  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),4000);
+  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),5000);
  };
  let pressed=false,pressTimer=0;
  runtime.addEventListener('pointerdown',()=>{
@@ -1606,10 +1645,6 @@ function wireRuntime(runtime,detail,toast){
   event.preventDefault();event.stopPropagation();closeDetail(true);
  });
  toast.addEventListener('click',()=>toast.classList.remove('on'));
- sheet.addEventListener('click',event=>{
-  if(!detailOpen||detail.contains(event.target)||runtime.contains(event.target))return;
-  closeDetail();
- });
 }
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>{portrait.remove();};
@@ -1622,8 +1657,9 @@ function readerBar(){
  const runtime=make('div','reader-summary');runtime.dataset.agent=name;runtime.hidden=true;
  runtime.setAttribute('role','button');runtime.tabIndex=0;
  runtime.setAttribute('aria-expanded','false');runtime.setAttribute('aria-controls','reader-detail');
+ runtime.setAttribute('aria-haspopup','dialog');
  const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
- detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');
+ detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');detail.tabIndex=-1;
  const toast=make('div','reader-toast');toast.setAttribute('role','status');
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);

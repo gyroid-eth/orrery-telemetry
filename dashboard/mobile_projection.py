@@ -30,8 +30,30 @@ HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
 # Same bound the card applies to a recorded per-turn effort.
 EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 # One row of the five-step scale the spawn sheet also draws. Two values at each
-# end collapse: minimal and low sit on 1, max and ultra on 5.
-EFFORT_STEPS = {'minimal': 1, 'low': 1, 'medium': 2, 'high': 3, 'xhigh': 4, 'max': 5, 'ultra': 5}
+# end collapse: minimal and low sit on 1, max and ultra on 5. `none` and
+# `default` are recorded values, not missing ones, so they light nothing.
+EFFORT_STEPS = {'none': 0, 'default': 0, 'minimal': 1, 'low': 1, 'medium': 2,
+                'high': 3, 'xhigh': 4, 'max': 5, 'ultra': 5}
+# Codex models carry six steps (or fewer), and the desktop draws their pips as
+# 1+round(index*4/(n-1)) over the model's own list, so the phone does the same.
+CODEX_STANDARD = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+try:
+    from dashboard.codex_models import BUNDLED_EFFORTS as _CODEX_POLICY
+except Exception:  # pragma: no cover - the catalog is optional at import time
+    _CODEX_POLICY = {}
+
+
+def effort_step(harness, model, effort):
+    """The pips the desktop would light for this recorded effort, 0 to 5."""
+    if effort in ('none', 'default'):
+        return 0
+    if harness == 'codex':
+        policy = _CODEX_POLICY.get(model or '')
+        ladder = tuple(policy.supported) if policy else CODEX_STANDARD
+        if effort not in ladder:
+            return None
+        return 5 if len(ladder) == 1 else 1 + int(ladder.index(effort) * 4 / (len(ladder) - 1) + .5)
+    return EFFORT_STEPS.get(effort)
 # The model name the desktop card shows; a display label, never a path.
 DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
@@ -114,10 +136,10 @@ def project_agent(row):
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
-        # The phone draws the same five-step scale as the spawn sheet, so the
-        # mapping stays here instead of a second table in the browser.
-        step = EFFORT_STEPS.get(effort)
-        if step:
+        # The phone draws the same scale as the desktop, so the mapping stays
+        # here instead of a second table in the browser.
+        step = effort_step(harness, result.get('model') or '', effort)
+        if step is not None:
             result['effort_step'] = step
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.

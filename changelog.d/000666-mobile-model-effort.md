@@ -1,6 +1,8 @@
 ### スマホの Reader の見出しを、押すと開く 1 行に
 
-- 見出しの下の 1 行に model の表示名・harness・effort の 5 段の目盛りを出し、押すとその場に詳細を開く。詳細には生の model id、context の残り、Computer use と Browser use の現在値、変更への入口を出す。生の id は行の長押しでも札で出る。
-- effort は表示だけ。変えられるのは Computer use と Browser use で、既存のセッション操作の確認と再起動をそのまま使う。
-- 表示名はデスクトップと同じ関数の結果を投影に `model_display` として渡し、スマホ側に同じ表を持たない。目盛りの段も投影が `effort_step`（minimal は 1、ultra は 5）で渡す。
+- 見出しの下の 1 行に model の表示名・harness・effort の 5 段の目盛りを出し、押すとその場に詳細を開く。詳細には生の model id、context の使用量、Computer use と Browser use の現在値、変更への入口を出す。生の id は行の長押しでも札で出る。
+- 詳細の行はデスクトップの agent の詳細に合わせ、項目名はアイコンと `title` にだけ置く。説明の文は画面に出さず `title` にする。
+- effort は表示だけ。変えられるのは Computer use と Browser use で、既存のセッション操作の確認と再起動をそのまま使う。承認待ちの間は変更の行をボタンにせず、開けなかったときに詳細を閉じない。
+- 表示名はデスクトップと同じ関数の結果を投影に `model_display` として渡し、スマホ側に同じ表を持たない。段も投影が `effort_step` で渡す（`minimal` は 1、`ultra` は 5、`none` と `default` は 0 で値だけ出す。Codex はモデルの段数に応じ、デスクトップと同じ 1+round(index*4/(n-1))）。
+- 外側タップで閉じる動きは、Reader が再描画されて行が作り直された後も効く。
 - 出す値が 1 つも無いエージェントでは行ごと出さず、見出しの高さも既定の 48px に戻す。
