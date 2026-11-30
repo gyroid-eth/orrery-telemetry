@@ -1,6 +1,7 @@
 """Selected full-screen mobile Conversation, using synthetic local APIs."""
 import time
 import json
+import threading
 
 import pytest
 
@@ -36,6 +37,234 @@ def test_mobile_lists_update_an_antigravity_context_meter(phone):
     state["snapshot"]["sources"]["agents"] = dict(status="stale", observed_at=time.time() - 45, age_seconds=45)
     js(refresh)
     wait(picker + "===null && " + meter + "===null")
+
+
+SUMMARY = ("[...document.querySelectorAll('.reader-summary>span')]"
+           ".filter(s=>!s.classList.contains('reader-chev')).map(s=>[s.className,s.textContent])")
+
+
+def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    agent.update(model='claude-opus-4-5-20251101', model_display='Opus 4.5', harness='claude',
+                 effort='xhigh', effort_step=4, effort_index=3, effort_count=5, ctx_used=38)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait(SUMMARY + ".length===3")
+    assert js(SUMMARY) == [['reader-model', 'Opus 4.5'], ['reader-harness', 'Claude Code'],
+                           ['reader-ticks', '']]
+    assert js("[...document.querySelectorAll('.reader-ticks i.on')].length") == 4
+    # The raw identifier stays off the line; it is inside the detail and behind a press.
+    assert js("document.querySelector('.reader-summary').textContent.includes('claude-opus')") is False
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
+
+    # The bar keeps its second line inside the bar, above the record.
+    assert js("""(() => {
+        const bar = document.querySelector('.reader-bar').getBoundingClientRect();
+        const line = document.querySelector('.reader-summary').getBoundingClientRect();
+        const first = document.querySelector('.conversation-byline')?.getBoundingClientRect();
+        return line.height >= 30 && line.top >= bar.top && line.bottom <= bar.bottom
+            && line.right <= innerWidth && (!first || first.top >= bar.bottom);
+    })()""")
+
+    # A press opens the detail; the bar's height and the record do not move.
+    height = js("document.querySelector('.reader-bar').offsetHeight")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'true'
+    rows = js("[...document.querySelectorAll('.reader-detail-row')].map(r=>r.getAttribute('aria-label'))")
+    assert rows == ['Model', 'Model id', 'Harness', 'Effort', 'Context', 'Computer use', 'Browser use']
+    # The desktop's rule: an icon carries the row, the name lives in the tooltip.
+    assert js("[...document.querySelectorAll('.reader-detail-row')].every(r=>r.querySelector('svg.reader-detail-icon'))")
+    # The icons are drawn with the shared sprite's stroke, not as filled blobs.
+    assert js("[...document.querySelectorAll('.reader-detail-row svg')].every(s=>s.classList.contains('mobile-icon')" +
+              "&&getComputedStyle(s).stroke!=='none'&&parseFloat(getComputedStyle(s).strokeWidth)>0" +
+              "&&s.getBoundingClientRect().width>=14)")
+    # Focus lands on the panel for a screen reader; a programmatic focus on the
+    # close button would paint its ring every time the panel opens.
+    assert js("document.activeElement===document.querySelector('.reader-detail')")
+    assert js("document.querySelector('.reader-detail-close').getBoundingClientRect().width>0")
+    assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'xhigh'
+    # A scrubber with one stop per level: five for Claude, four ticks between
+    # them, the thumb on xhigh — and no numbers anywhere in the row.
+    assert js("document.querySelectorAll('.reader-scrubber').length") == 1
+    assert js("document.querySelector('.reader-scrubber').getAttribute('role')") == 'slider'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-disabled')") == 'true'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemin')") == '1'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '5'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuetext')") == 'xhigh'
+    assert js("document.querySelectorAll('.reader-scrubber-ticks i').length") == 4
+    assert js("Math.round(parseFloat(document.querySelector('.reader-scrubber-fill').style.width))") == 75
+    assert js("getComputedStyle(document.querySelector('.reader-scrubber')).pointerEvents") == 'none'
+    assert js("document.querySelector('.reader-scrubber').querySelectorAll('button,[tabindex]').length") == 0
+    assert not js("[...document.querySelectorAll('.reader-detail-row')][3].innerText.match(/\\d/)")
+    assert js("document.querySelector('.reader-detail .reader-detail-context b').textContent") == '38% used'
+    # Effort is shown, never offered as a control.
+    assert js("[...document.querySelectorAll('.reader-detail button')].filter(b=>/low|max|xhigh/.test(b.textContent)).length") == 0
+    assert js("document.querySelector('.reader-bar').offsetHeight") == height
+
+    js("document.querySelector('.reader-detail-close').click()")
+    wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
+
+    # Press again opens, a press on the line closes, Escape closes too.
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    js("document.querySelector('.reader-summary').click()")
+    wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+
+
+@pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+def test_reader_detail_offers_the_session_controls_for_permissions(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    agent.update(running=True, computer_use='view', browser_use=False)
+    state['gate'] = threading.Event()
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileProfile.agent('SampleAgent')?.computer_use==='view'")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("[...document.querySelectorAll('.reader-detail-change')].map(b=>b.textContent)") == [
+        'View›', 'Off›']
+    assert js("document.querySelector('.reader-detail-note')") is None
+    js("document.querySelector('.reader-detail-change').click()")
+    wait("document.querySelector('.reader-session-sheet')?.open===true")
+
+
+def test_reader_summary_long_press_copies_the_model_id(phone):
+    _, js, wait, state = phone
+    raw = 'claude-opus-4-5-20251101'
+    state['snapshot']['agents'][0].update(model=raw, model_display='Opus 4.5',
+                                          harness='claude', effort='xhigh', effort_step=4)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary .reader-model')?.textContent==='Opus 4.5'")
+    js("""(() => {
+        window.__copied = [];
+        Object.defineProperty(navigator, 'clipboard', {configurable: true,
+            value: {writeText: text => { window.__copied.push(text); return Promise.resolve(); }}});
+    })()""")
+    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
+    time.sleep(.6)
+    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))")
+    js("document.querySelector('.reader-summary').click()")
+    wait("window.__copied.length===1")
+    assert js("window.__copied[0]") == raw
+    # The hold is a copy, not a chip: the toast carries the outcome only, and
+    # the panel stays shut.
+    wait("document.querySelector('.reader-toast').classList.contains('on')===true", 3)
+    assert js("document.querySelector('.reader-toast').textContent") == 'Copied'
+    assert js("document.querySelector('.reader-toast').textContent.includes('claude')") is False
+    assert js("document.querySelector('.reader-detail')?.hasAttribute('data-open')") is not True
+    # iOS must not raise its callout or start a text selection under the hold.
+    assert js("getComputedStyle(document.querySelector('.reader-summary')).userSelect") == 'none'
+    assert js("document.querySelector('.reader-summary').title") == 'Agent details. Hold to copy the model id.'
+
+
+def test_reader_browser_row_uses_the_desktop_words(phone):
+    _, js, wait, state = phone
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    for mode, shown in (('off', 'Off'), ('temporary', 'Temporary Chrome'), ('personal', 'My Chrome')):
+        state['snapshot']['agents'][0].update(browser_use=True, browser_mode=mode)
+        js("document.dispatchEvent(new Event('visibilitychange'))")
+        wait("OrreryMobileProfile.agent('SampleAgent')?.browser_mode===" + repr(mode))
+        js("document.querySelector('.reader-detail-close').click()")
+        time.sleep(.25)
+        js("document.querySelector('.reader-summary').click()")
+        wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        assert js("[...document.querySelectorAll('.reader-detail-row')].at(-1).innerText") == shown, mode
+    # A row with no recorded mode keeps the coarse boolean, never a made-up mode.
+    state['snapshot']['agents'][0].update(browser_use=True, browser_mode=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileProfile.agent('SampleAgent')?.browser_mode===undefined||OrreryMobileProfile.agent('SampleAgent')?.browser_mode===null")
+    js("document.querySelector('.reader-detail-close').click()")
+    time.sleep(.25)
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("[...document.querySelectorAll('.reader-detail-row')].at(-1).innerText") == 'On'
+
+
+def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
+    _, js, wait, state = phone
+    with_values = "document.querySelector('.reader-bar').offsetHeight"
+    state['snapshot']['agents'][0].update(model='claude-opus-4-5-20251101', model_display='Opus 4.5',
+                                          harness='claude', effort='xhigh', effort_step=4)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary')?.hidden===false")
+    tall = js(with_values)
+    # No model, no harness, no effort: the line goes and the bar loses its height.
+    state['snapshot']['agents'][0].update(model='', model_display='', harness=None, effort=None, effort_step=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary')?.hidden===true")
+    short = js(with_values)
+    assert (tall, short) == (92, 48), (tall, short)
+    assert js("document.querySelector('.reader-bar h2').textContent") == 'SampleAgent'
+
+
+def test_reader_detail_keeps_recorded_default_effort_visible(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(model='gpt-6-sol', model_display='GPT-6 Sol', harness='codex',
+                                          effort='default', effort_step=0, effort_count=6)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary .reader-harness')?.textContent==='Codex CLI'")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    # A recorded `default` is not one of the six detents: no fill, no thumb, but
+    # still a named level rather than "not recorded".
+    assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'default'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '6'
+    assert js("document.querySelector('.reader-scrubber-fill').style.width") == '0%'
+    assert js("document.querySelector('.reader-scrubber-thumb').classList.contains('is-off')")
+    assert js("!document.querySelector('.reader-scrubber').hasAttribute('aria-valuenow')")
+    assert js("!document.querySelector('.reader-detail').innerText.includes('not recorded')")
+    # And it still counts as a fact on the summary line: the meter is drawn.
+    assert js("document.querySelectorAll('.reader-summary .reader-ticks i').length") == 5
+
+
+def test_reader_detail_closes_on_outside_tap_after_a_redraw(phone):
+    _, js, wait, _ = phone
+    wait("document.querySelector('.reader-summary')!==null")
+    # A redraw replaces the bar and the panel; the outside tap must still close
+    # the panel that is on screen now, not one that left with the old bar.
+    for _ in range(2):
+        js("OrreryMobileTerminal.open('SampleAgent')")
+        wait("document.querySelector('.reader-summary')!==null")
+        js("document.querySelector('.reader-summary').click()")
+        wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        js("document.querySelector('.conversation').click()")
+        wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
+
+
+@pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+def test_reader_change_row_leaves_the_detail_open_when_the_sheet_cannot_open(phone):
+    _, js, wait, _ = phone
+    wait("document.querySelector('.reader-session-trigger')!==null")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    # A trigger that cannot fire (review wait, no epoch) must not eat the panel.
+    js("document.querySelector('.reader-session-trigger').disabled=true")
+    js("document.querySelector('.reader-detail-change').click()")
+    assert js("document.querySelector('.reader-detail').hasAttribute('data-open')")
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'true'
+
+
+def test_reader_model_id_row_wraps_a_long_id(phone):
+    _, js, wait, state = phone
+    long_id = 'meta-llama/Llama-3.3-70B-Instruct-Turbo-Quality-2026-v2'
+    state['snapshot']['agents'][0].update(model=long_id, model_display='Llama 3.3 70B', harness='hermes')
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary .reader-model')?.textContent==='Llama 3.3 70B'")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    # The id is readable in full: it wraps inside the row rather than ending in
+    # an ellipsis, and the row carries it as a tooltip too.
+    assert js("document.querySelector('.reader-detail .reader-detail-value.mono').textContent") == long_id
+    assert js("getComputedStyle(document.querySelector('.reader-detail .reader-detail-value.mono')).whiteSpace") == 'normal'
+    assert js("""(() => {
+        const el = document.querySelector('.reader-detail .reader-detail-value.mono');
+        return el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height > 20;
+    })()""")
+    assert js("document.querySelector('.reader-detail .reader-detail-value.mono').title") == long_id
 
 
 def test_local_inkling_uses_thinking_machines_logo_in_reader(phone):

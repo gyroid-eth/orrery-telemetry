@@ -454,3 +454,111 @@ def test_mobile_model_projection_keeps_raw_identifier_after_full_display(raw):
     agent=inputs()['agents']['agents'][0]
     agent.update(model=server._display_model(raw),model_raw=raw)
     assert project_agents({'agents':[agent]})[0]['model']==raw
+
+
+def test_harness_and_effort_cross_the_projection_only_as_known_values():
+    from dashboard.mobile_projection import project_agent
+    row=dict(name='Alpha',harness_kind='claude',effort='xhigh')
+    projected=project_agent(row)
+    assert (projected['harness'],projected['effort'])==('claude','xhigh')
+    # The program name is the fallback when no harness kind was recorded.
+    assert project_agent(dict(row,harness_kind=None,program='hermes'))['harness']=='hermes'
+    assert project_agent(dict(row,harness_kind='claude-code'))['harness']=='claude'
+    # A harness with no recorded effort carries no effort at all, not a filler.
+    assert 'effort' not in project_agent(dict(row,effort=None))
+    assert 'harness' not in project_agent(dict(row,harness_kind=None,program=''))
+    for invalid in ('shell','x'*32,'dsh/../sh',' claude','claude ','Claude Code',12,{'k':'claude'},True):
+        assert 'harness' not in project_agent(dict(row,harness_kind=invalid))
+    for invalid in ('XHigh','','xhigh ','-low','x'*33,3,False,{'k':'xhigh'}):
+        assert 'effort' not in project_agent(dict(row,effort=invalid))
+
+
+@pytest.mark.parametrize('harness,model,effort,count,index', [
+    ('claude', 'claude-opus-4-5-20251101', 'xhigh', 5, 3),
+    ('claude', 'claude-sonnet-4-6-20260101', 'high', 4, 2),
+    ('codex', 'gpt-6-sol', 'xhigh', 6, 3),
+    ('antigravity', 'gemini-3-pro', 'high', 5, 2),
+    ('dsh', 'deepseek-v4', 'high', 5, 2),
+    ('hermes', 'hermes-4-70b', 'high', 5, 2),
+])
+def test_scrubber_stops_come_from_the_model_ladder(harness, model, effort, count, index):
+    """The thumb sits on the same ladder the header's pips are drawn from."""
+    from dashboard.mobile_projection import project_agent
+    projected = project_agent(dict(name='Alpha', harness_kind=harness, model=model, model_raw=model,
+                                   effort=effort, running=True))
+    assert projected['effort_count'] == count
+    assert projected['effort_index'] == index
+    # The same ladder, mapped to five pips, is what the header shows.
+    pips = 1 + int(index * 4 / (count - 1) + .5)
+    assert projected['effort_step'] == pips
+
+
+def test_browser_mode_crosses_the_projection_with_the_desktop_words():
+    from dashboard.mobile_projection import project_agent
+    # The permission control's mode is what the desktop card prints.
+    row = dict(name='Alpha', running=True, browser_use=True,
+               permission_controls={'browser_use': {'mode': 'temporary', 'options': ['off', 'temporary']}})
+    assert project_agent(row)['browser_mode'] == 'temporary'
+    assert project_agent(dict(row, permission_controls={'browser_use': {'mode': 'personal'}}))['browser_mode'] == 'personal'
+    # A recorded launch mode stands in when no control was built.
+    assert project_agent(dict(row, permission_controls=None, browser_mode='personal'))['browser_mode'] == 'personal'
+    # Browser use off is off, whether or not a mode was recorded.
+    assert project_agent(dict(row, permission_controls=None, browser_use=False, browser_mode=None))['browser_mode'] == 'off'
+    # Anything outside the three words is dropped, never translated.
+    for bad in ('on', 'chrome', 'Personal', '', 1, ['temporary']):
+        projected = project_agent(dict(row, permission_controls=None, browser_mode=bad))
+        assert 'browser_mode' not in projected, bad
+    # Computer use keeps the desktop's own three values and nothing else.
+    assert project_agent(dict(row, computer_use='control'))['computer_use'] == 'control'
+    assert 'computer_use' not in project_agent(dict(row, computer_use='Control'))
+
+
+def test_model_display_and_effort_step_cross_as_bounded_values():
+    from dashboard.mobile_projection import project_agent
+    row=dict(name='Alpha',model='claude-opus-4-5-20251101',model_display='Opus 4.5',
+             harness_kind='claude',effort='xhigh')
+    projected=project_agent(row)
+    assert projected['model']=='claude-opus-4-5-20251101'
+    assert projected['model_display']=='Opus 4.5'
+    assert projected['effort_step']==4
+    # A Claude model has five detents; the pips are those five, in order.
+    assert project_agent(dict(row,effort='low'))['effort_step']==1
+    assert project_agent(dict(row,effort='medium'))['effort_step']==2
+    assert project_agent(dict(row,effort='high'))['effort_step']==3
+    assert project_agent(dict(row,effort='max'))['effort_step']==5
+    # minimal and ultra are not Claude levels: the value crosses, the pips do not.
+    for absent in ('minimal','ultra'):
+        projected=project_agent(dict(row,effort=absent))
+        assert projected['effort']==absent and 'effort_step' not in projected, absent
+    # `none` and `default` are recorded values, not missing ones: they cross as
+    # efforts that light no step, and never as "not recorded". They also sit on
+    # no detent, so the scrubber has no stop for them.
+    for recorded in ('none','default'):
+        projected=project_agent(dict(row,effort=recorded))
+        assert (projected['effort'],projected['effort_step'])==(recorded,0)
+        assert 'effort_index' not in projected and projected['effort_count']==5
+    # Codex carries six steps, and its pips follow the desktop formula
+    # 1+round(index*4/(n-1)) over that model's list, not a flat five.
+    codex=dict(row,harness_kind='codex',model='gpt-5.6-sol')
+    assert project_agent(dict(codex,effort='low'))['effort_step']==1
+    assert project_agent(dict(codex,effort='medium'))['effort_step']==2
+    assert project_agent(dict(codex,effort='high'))['effort_step']==3
+    assert project_agent(dict(codex,effort='xhigh'))['effort_step']==3
+    assert project_agent(dict(codex,effort='max'))['effort_step']==4
+    assert project_agent(dict(codex,effort='ultra'))['effort_step']==5
+    # The scrubber's stop and count, per ladder: Claude carries seven, Codex six.
+    assert project_agent(dict(row,effort='xhigh'))['effort_index']==3
+    assert project_agent(dict(row,effort='xhigh'))['effort_count']==5
+    assert 'effort_index' not in project_agent(dict(row,effort='minimal'))
+    assert project_agent(dict(codex,effort='xhigh'))['effort_index']==3
+    assert project_agent(dict(codex,effort='ultra'))['effort_count']==6
+    assert project_agent(dict(codex,effort='ultra'))['effort_index']==5
+    assert project_agent(dict(codex,effort='default'))['effort_step']==0
+    assert project_agent(dict(codex,effort='none'))['effort_step']==0
+    assert 'effort_step' not in project_agent(dict(row,effort=None))
+    # Without a recorded display name the raw identifier is the only label.
+    assert project_agent(dict(row,model_display=''))['model_display']=='claude-opus-4-5-20251101'
+    # A path, a control character or an over-long label is dropped, never trimmed.
+    for invalid in ('/Users/someone/model','C:/models/x','Opus\n4','x'*41,' Opus 4.5'):
+        projected=project_agent(dict(row,model_display=invalid))
+        assert 'model_display' not in projected, invalid

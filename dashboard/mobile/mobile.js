@@ -130,6 +130,38 @@ function paintPermissions(box){
  box.replaceChildren(...elements);
  box.hidden=!marks.length;
 }
+// The words the desktop's agent card prints for Browser use.
+const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Chrome'};
+// The same harness names the desktop card uses, so the phone adds no vocabulary.
+const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
+// The bar's summary is one pressable line: model name, harness, effort steps.
+// Everything else (raw id, context, permissions) lives behind the press.
+function paintRuntime(box){
+ const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
+ const display=typeof a.model_display==='string'&&a.model_display?a.model_display:(typeof a.model==='string'?a.model:'');
+ const harness=HARNESS_LABELS[a.harness]||'';
+ const step=Number.isInteger(a.effort_step)&&a.effort_step>=0&&a.effort_step<=5?a.effort_step:null;
+ const effort=typeof a.effort==='string'?a.effort:'';
+ const signature=JSON.stringify([display,harness,step,effort]);
+ if(box.dataset.signature===signature)return;box.dataset.signature=signature;
+ const parts=[];
+ if(display)parts.push(node('span','reader-model',display));
+ if(harness)parts.push(node('span','reader-harness',harness));
+ if(step!==null){
+  const ticks=node('span','reader-ticks');ticks.setAttribute('role','img');
+  ticks.setAttribute('aria-label','Effort '+effort);
+  for(let i=0;i<5;i++){const bar=node('i');if(i<step)bar.className='on';ticks.append(bar);}
+  parts.push(ticks);
+ }
+ const chev=node('span','reader-chev','⌄');chev.setAttribute('aria-hidden','true');
+ // A harness without a recorded effort shows none; three empty facts hide the line.
+ box.replaceChildren(...parts,chev);
+ box.hidden=!parts.length;
+ // The bar loses its second line entirely when there is nothing to say.
+ const host=box.closest('dialog');if(host)host.toggleAttribute('data-runtime',Boolean(parts.length));
+ if(parts.length)box.setAttribute('aria-label','Agent details. '+[display,harness,effort].filter(Boolean).join('. '));
+ else box.setAttribute('aria-label','Agent details');
+}
 function contextRemaining(agent){
  const used=agent.ctx_used;
  return agent.running&&OrreryMobileIdentity.roster()&&Number.isFinite(used)&&used>=0&&used<=100
@@ -150,7 +182,10 @@ function contextMeter(agent){
  meter.append(fill);
  return meter;
 }
-window.OrreryMobileProfile={forName:readerProfile,paintPermissions,contextMeter,refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
+window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
+ harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
+ agent:name=>{const rows=(snapshot?.agents||[]).filter(a=>a.name===name);return rows.length===1?rows[0]:null;},
+ refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
@@ -393,6 +428,7 @@ function render(data){
  window.OrreryMobileConversation?.refreshProfiles?.();
  window.OrreryMobileConversation?.refreshActivity?.();
  for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
+ for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
  $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
 function syncFilters(){
@@ -838,7 +874,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000).catch(()=>{});
 }
 function stop(){clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;sheet.replaceChildren();}
+function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1449,6 +1485,7 @@ window.visualViewport?.addEventListener('resize',resizeSheetFromViewport);
 window.visualViewport?.addEventListener('scroll',resizeSheetFromViewport);
 window.addEventListener('resize',resizeSheetFromViewport);
 function dismissLayer(){
+ if(closeDetailAtRest?.())return true;
  if(sessionControls?.close())return true;
  if(conversation()?.dismissPreview?.())return true;
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
@@ -1456,12 +1493,222 @@ function dismissLayer(){
 }
 function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
 function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
+let closeDetailAtRest=null;
+// The scrubber is a picture until the effort-change path exists: nothing here
+// listens yet, and the track is inert for pointers. The day the path lands,
+// this function is the only place that needs a body.
+function scrubberInput(_track){return null;}
+// The sheet's outside tap is wired once, at load. The bar is rebuilt on every
+// render, so a listener added per bar would stack up and the oldest would close
+// a detail that is no longer on screen.
+function closeAnyOpenDetail(){
+ const open=sheet.querySelector('.reader-detail[data-open]');if(!open)return false;
+ open.removeAttribute('data-open');
+ for(const line of sheet.querySelectorAll('.reader-summary[aria-expanded=true]'))line.setAttribute('aria-expanded','false');
+ return true;
+}
+sheet.addEventListener('click',event=>{
+ const open=sheet.querySelector('.reader-detail[data-open]');if(!open)return;
+ if(open.contains(event.target))return;
+ const line=sheet.querySelector('.reader-summary');
+ if(line&&line.contains(event.target))return;
+ if(!closeDetailAtRest?.())closeAnyOpenDetail();
+});
+function wireRuntime(runtime,detail,toast){
+ if(runtime.dataset.wired)return;
+ runtime.dataset.wired='true';
+ const profile=window.OrreryMobileProfile;
+ const agent=()=>profile?.agent?.(name)||null;
+ const value=text=>typeof text==='string'&&text?text:'';
+ // The desktop card shows these rows as an icon and a value, with the name in
+ // the tooltip; the phone follows it instead of printing a label column.
+ const icon=id=>{
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  // The shared sprite draws with stroke only; without .mobile-icon the
+  // shapes fill black and read as solid squares at 14px.
+  svg.setAttribute('class','mobile-icon reader-detail-icon');svg.setAttribute('aria-hidden','true');
+  const use=document.createElementNS('http://www.w3.org/2000/svg','use');
+  use.setAttribute('href','#icon-'+id);svg.append(use);return svg;
+ };
+ const row=(id,label,body)=>{
+  const r=make('div','reader-detail-row');r.setAttribute('role','group');
+  r.setAttribute('aria-label',label);r.title=label;r.append(icon(id),body);return r;
+ };
+ const effortRow=agentRow=>{
+  const effort=value(agentRow.effort);
+  const count=Number.isInteger(agentRow.effort_count)&&agentRow.effort_count>1?agentRow.effort_count:null;
+  const index=Number.isInteger(agentRow.effort_index)&&agentRow.effort_index>=0?agentRow.effort_index:null;
+  const box=make('span','reader-effort');
+  // A scrubber, not a set of boxes: one stop per level the model offers, the
+  // recorded level under the thumb. MIT: SmoothUI Scrubber (smoothui.dev) —
+  // same track/fill/capsule shape, its 150ms cubic-bezier and 250ms spring.
+  const track=make('span','reader-scrubber');
+  track.setAttribute('role','slider');track.setAttribute('aria-label','Effort');
+  track.setAttribute('aria-disabled','true');
+  if(count){
+   const position=index===null?0:index/(count-1)*100;
+   track.setAttribute('aria-valuemin','1');track.setAttribute('aria-valuemax',String(count));
+   track.setAttribute('aria-valuetext',effort);
+   if(index!==null)track.setAttribute('aria-valuenow',String(index+1));
+   track.style.setProperty('--scrubber-pos',position+'%');
+   const fill=make('span','reader-scrubber-fill');
+   fill.style.width=(index===null?0:position)+'%';
+   const ticks=make('span','reader-scrubber-ticks');
+   for(let i=1;i<count;i++){const tick=make('i');tick.style.left=((i-0.5)/(count-1)*100)+'%';ticks.append(tick);}
+   const thumb=make('span','reader-scrubber-thumb');
+   if(index===null)thumb.classList.add('is-off');
+   track.append(fill,ticks,thumb);
+   scrubberInput(track);
+  }else{
+   track.classList.add('is-empty');
+  }
+  box.append(track,make('span','reader-detail-word',effort));
+  return box;
+ };
+ const contextRow=agentRow=>{
+  const remaining=profile?.contextRemaining?.(agentRow);
+  if(!Number.isFinite(remaining))return null;
+  const used=100-remaining;
+  const meter=make('span','reader-context-meter');meter.setAttribute('role','meter');
+  meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax','100');
+  meter.setAttribute('aria-valuenow',used);meter.setAttribute('aria-label','Context used');
+  meter.title='Context used: '+used+'%';
+  const fill=make('i');fill.style.width=used+'%';meter.append(fill);
+  const box=make('span','reader-detail-context');box.append(meter,make('b','',used+'% used'));
+  return box;
+ };
+ const permissionRow=(label,iconId,current,reason)=>{
+  const waiting=busy()||phase==='review'||phase==='unknown';
+  const changeable=enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
+  const body=make('span','reader-detail-permission');
+  if(changeable){
+   const button=make('button','reader-detail-change');button.type='button';
+   button.setAttribute('aria-label',label+': '+current+'. Change in session controls.');
+   button.title=label+' · '+current;
+   button.append(make('span','reader-detail-value',current),make('span','reader-detail-chev','›'));
+   // Closing first and then failing to open leaves the reader with nothing.
+   button.onclick=()=>{if(sessionControls.open())closeDetail();};
+   body.append(button);
+  }else{
+   const shown=make('span','reader-detail-value',current);shown.setAttribute('aria-disabled','true');
+   // A row that cannot open anything is not drawn as a control.
+   if(waiting)shown.title=label+' cannot change while this session waits for approval.';
+   body.append(shown);
+  }
+  if(reason){const why=make('span','reader-detail-reason',reason);why.title=reason;body.append(why);}
+  return row(iconId,label,body);
+ };
+ const build=()=>{
+  const agentRow=agent()||{};
+  const display=value(agentRow.model_display)||value(agentRow.model);
+  const raw=value(agentRow.model);
+  const harness=profile?.harness?.(agentRow.harness)||'';
+  detail.replaceChildren();
+  const head=make('div','reader-detail-head');
+  const closeButton=make('button','reader-detail-close','×');closeButton.type='button';
+  closeButton.setAttribute('aria-label','Close agent details');closeButton.onclick=()=>closeDetail(true);
+  head.append(make('strong','',name),closeButton);detail.append(head);
+  const rows=make('div','reader-detail-rows');
+  if(display)rows.append(row('launch-model','Model',make('span','reader-detail-value',display)));
+  if(raw&&raw!==display){
+   const id=make('span','reader-detail-value mono',raw);id.title=raw;
+   rows.append(row('file','Model id',id));
+  }
+  if(harness)rows.append(row('terminal','Harness',make('span','reader-detail-value',harness)));
+  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('tune','Effort',effortRow(agentRow)));
+  const context=contextRow(agentRow);if(context)rows.append(row('activity','Context',context));
+  if(agentRow.running===true||agentRow.computer_use_reason||agentRow.browser_use_reason){
+   const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
+   rows.append(permissionRow('Computer use','launch-computer',
+    {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
+   rows.append(permissionRow('Browser use','launch-browser',
+    profile?.browser?.(agentRow.browser_mode)||(typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown'),
+    value(agentRow.browser_use_reason)));
+  }
+  detail.append(rows);
+ };
+ const closeDetail=(focus=false)=>{
+  if(!detail.hasAttribute('data-open'))return false;
+  detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
+  toast.classList.remove('on');
+  // Let the fade finish before the panel leaves the accessibility tree.
+  clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
+   if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
+  if(focus&&runtime.isConnected)runtime.focus({preventScroll:true});
+  return true;
+ };
+ const openDetail=()=>{
+  build();clearTimeout(detail._hide);detail.hidden=false;
+  // A forced reflow starts the transition from its hidden state; rAF is
+  // throttled to zero in a headless window, so it cannot be the trigger.
+  void detail.offsetWidth;detail.setAttribute('data-open','');
+  runtime.setAttribute('aria-expanded','true');
+  // Focus the panel, not the ×: a programmatic focus on a button draws its
+  // ring on open, and the ring belongs to keyboard navigation.
+  detail.focus({preventScroll:true});
+ };
+ closeDetailAtRest=closeDetail;
+ // A hold copies the id the panel shows. The chip carries only the outcome:
+ // printing the id again would duplicate the row and cut off on narrow phones.
+ const say=(text)=>{
+  toast.textContent=text;toast.classList.add('on');
+  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),1600);
+ };
+ const copyRaw=async()=>{
+  const raw=value((agent()||{}).model);
+  if(!raw)return;
+  try{
+   await navigator.clipboard.writeText(raw);say('Copied');
+  }catch(_error){
+   // Older iOS webviews only allow the selection-based copy.
+   const area=document.createElement('textarea');area.value=raw;area.setAttribute('readonly','');
+   area.style.cssText='position:fixed;top:-1000px;opacity:0';
+   document.body.append(area);area.select();
+   const ok=document.execCommand&&document.execCommand('copy');area.remove();
+   say(ok?'Copied':'Copy failed');
+  }
+ };
+ let pressed=false,pressTimer=0;
+ runtime.addEventListener('pointerdown',()=>{
+  pressed=false;clearTimeout(pressTimer);
+  pressTimer=setTimeout(()=>{pressed=true;},450);
+ });
+ for(const type of ['pointerup','pointerleave','pointercancel'])runtime.addEventListener(type,()=>clearTimeout(pressTimer));
+ runtime.addEventListener('click',()=>{
+  // The release after a hold is the gesture the clipboard needs.
+  if(pressed){pressed=false;void copyRaw();return;}
+  detail.hasAttribute('data-open')?closeDetail():openDetail();
+ });
+ runtime.addEventListener('keydown',event=>{
+  if(event.key==='Enter'||event.key===' '){
+   if(event.target!==runtime)return;
+   event.preventDefault();detail.hasAttribute('data-open')?closeDetail():openDetail();return;
+  }
+  if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
+  event.preventDefault();event.stopPropagation();closeDetail(true);
+ });
+ detail.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
+  event.preventDefault();event.stopPropagation();closeDetail(true);
+ });
+ toast.addEventListener('click',()=>toast.classList.remove('on'));
+}
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>{portrait.remove();};
  const initials=make('span','reader-initials',name.slice(0,2)),title=make('h2','',name);title.id='terminal-title';title.title=name;
  // Permission marks sit under the name so they never take its width.
  const label=make('div','reader-name'),permissions=make('div','reader-permissions');permissions.dataset.agent=name;permissions.hidden=true;label.append(title,permissions);
  who.append(initials,portrait,label,make('span','reader-state'));bar.append(who);
+ // A row, not a button: the bar's icon targets keep their own 44px contract,
+ // while this full-width line is a 44px-tall press target of its own.
+ const runtime=make('div','reader-summary');runtime.dataset.agent=name;runtime.hidden=true;
+ runtime.setAttribute('role','button');runtime.tabIndex=0;
+ runtime.setAttribute('aria-expanded','false');runtime.setAttribute('aria-controls','reader-detail');
+ runtime.setAttribute('aria-haspopup','dialog');
+ runtime.title='Agent details. Hold to copy the model id.';
+ const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
+ detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');detail.tabIndex=-1;
+ const toast=make('div','reader-toast');toast.setAttribute('role','status');
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
  if(enabled&&capability?.session_controls===true&&profile){
@@ -1482,7 +1729,11 @@ function readerBar(){
  }
  const bell=window.OrreryMobilePush?.button(name);if(bell){bell.disabled=busy();bar.insertBefore(bell,bar.lastElementChild);}
  if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)bar.insertBefore(add,bar.lastElementChild);}
- sheet.append(bar);queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
+ // The summary is a pressable line under the name; its detail hangs from it.
+ bar.append(runtime);sheet.append(bar,detail,toast);wireRuntime(runtime,detail,toast);
+ // Paint after the bar is in the dialog so the sheet learns it has a second line.
+ window.OrreryMobileProfile?.paintRuntime?.(runtime);
+ queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
 function fitInput(field,animate=false){
  if(readerMotion){readerMotion.fit(field,animate);return;}

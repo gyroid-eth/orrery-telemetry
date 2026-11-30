@@ -32,7 +32,7 @@
   function create(request) {
     const sheet = el('dialog', 'reader-session-sheet');
     sheet.setAttribute('aria-labelledby', 'reader-session-title');
-    let trigger, subject, catalog;
+    let trigger, subject, catalog, triggerButton = null;
     let running = false;
     let revision = 0;
     const mask = value => window.OrreryDemo?.mask?.(value) ?? value;
@@ -265,12 +265,20 @@
       entry.disabled = target.inputBusy;
       entry.setAttribute('aria-haspopup', 'dialog');
       entry.setAttribute('aria-label', 'Session controls for ' + mask(target.name));
-      box.sessionControl = entry;
+      box.sessionControl = entry; triggerButton = entry;
       delete box.dataset.signature;
       paint(box);
     }
 
-    return {enhance, close};
+    // The bar's detail card opens the same sheet the trigger opens; nothing
+    // about the review/restart path is duplicated there.
+    function open() {
+      if (!triggerButton?.isConnected || triggerButton.disabled) return false;
+      triggerButton.click();
+      return true;
+    }
+
+    return {enhance, close, open};
   }
   window.OrreryMobileSessionControls = {create};
 })();

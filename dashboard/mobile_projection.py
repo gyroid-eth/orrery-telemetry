@@ -22,6 +22,71 @@ WINDOWS = {'all': None, 'day': 86400, '15m': 900,
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 MODEL = re.compile(r'[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)?\Z')
 EVENT_KEY = re.compile(r'[a-f0-9]{32}\Z')
+# The desktop card's harness labels are keyed by harness kind, so the phone
+# carries that kind and not a program name. Nothing else may cross.
+HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
+                   'codex': 'codex', 'codex-cli': 'codex',
+                   'antigravity': 'antigravity', 'dsh': 'dsh', 'hermes': 'hermes'}
+# Same bound the card applies to a recorded per-turn effort.
+EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
+# The five pips the header draws are a squash of the model's own ladder:
+# 1+round(index*4/(n-1)), the same rule the desktop's spawn pips use.
+def pips(index, count):
+    if count <= 0:
+        return None
+    return 5 if count == 1 else 1 + int(index * 4 / (count - 1) + .5)
+
+
+# Codex models carry six steps (or fewer) from the catalog; every other harness
+# uses the levels the desktop offers it (Claude's come from claude_models).
+CODEX_STANDARD = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+try:
+    from dashboard.codex_models import BUNDLED_EFFORTS as _CODEX_POLICY
+except Exception:  # pragma: no cover - the catalog is optional at import time
+    _CODEX_POLICY = {}
+try:
+    from dashboard import claude_models as _CLAUDE_MODELS
+except Exception:  # pragma: no cover
+    _CLAUDE_MODELS = None
+
+
+def effort_levels(harness, model):
+    """The detents this harness and model actually offer, low to high."""
+    if harness == 'codex':
+        policy = _CODEX_POLICY.get(model or '')
+        return tuple(policy.supported) if policy else CODEX_STANDARD
+    if harness == 'claude' and _CLAUDE_MODELS is not None:
+        levels, _default = _CLAUDE_MODELS.effort_policy(model or '')
+        return tuple(levels) or tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
+    if _CLAUDE_MODELS is not None:
+        # Antigravity, dsh and Hermes show the same low..max footer.
+        return tuple(_CLAUDE_MODELS.EFFORT_LEVELS)
+    return ('low', 'medium', 'high', 'xhigh', 'max')
+
+
+def effort_scale(harness, model, effort):
+    """The stop the recorded effort sits on, and how many stops there are."""
+    ladder = effort_levels(harness, model)
+    if effort in ('none', 'default'):
+        # A recorded default is not one of the detents: no stop, no fill.
+        return None, len(ladder)
+    if effort not in ladder:
+        return None, len(ladder)
+    return ladder.index(effort), len(ladder)
+
+
+def effort_step(harness, model, effort):
+    """The pips the header lights for this effort, 0 to 5."""
+    if effort in ('none', 'default'):
+        return 0
+    index, count = effort_scale(harness, model, effort)
+    return None if index is None else pips(index, count)
+
+
+# The words the desktop's agent card uses for Browser use, in its order.
+BROWSER_MODES = ('off', 'temporary', 'personal')
+# The model name the desktop card shows; a display label, never a path.
+DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
 ACTS = {'work', 'wait', 'ask', 'question'}
 PHASE_ELAPSED = re.compile(
@@ -93,6 +158,30 @@ def project_agent(row):
             'ctx_used': number(row.get('ctx_used'), maximum=100) if running is True else None,
             # HTTP observation time does not prove a context sampling time.
             'context_sampled_at': None, 'last_active': number(row.get('last_active'))}
+    # Harness and effort are the model facts the desktop card already shows.
+    # A harness outside the known kinds, or an effort the card would reject,
+    # is dropped rather than replaced: a harness without effort shows none.
+    harness = HARNESS_ALIASES.get(str(row.get('harness_kind') or row.get('program') or '').lower(), '')
+    if harness:
+        result['harness'] = harness
+    effort = row.get('effort')
+    if isinstance(effort, str) and EFFORT.fullmatch(effort):
+        result['effort'] = effort
+        # The phone draws the same scale as the desktop, so the mapping stays
+        # here instead of a second table in the browser.
+        step = effort_step(harness, result.get('model') or '', effort)
+        if step is not None:
+            result['effort_step'] = step
+        index, count = effort_scale(harness, result.get('model') or '', effort)
+        if count:
+            result['effort_count'] = count
+        if index is not None:
+            result['effort_index'] = index
+    # `model` above is the raw identifier. The name the desktop shows is a
+    # second, bounded string; without it the phone falls back to the raw id.
+    display = row.get('model_display') or row.get('model')
+    if isinstance(display, str) and DISPLAY.fullmatch(display) and display:
+        result['model_display'] = display
     annotation = row.get('annot')
     role = annotation.get('role') if isinstance(annotation, dict) else None
     # Only the operator's short display role crosses this boundary, never
@@ -106,6 +195,20 @@ def project_agent(row):
             result['computer_use'] = row['computer_use']
         if type(row.get('browser_use')) is bool:
             result['browser_use'] = row['browser_use']
+        # Browser use reads the same place the desktop card reads: the mode on
+        # its permission control, else the recorded launch mode, else a plain
+        # off. The phone then says Temporary Chrome / My Chrome as it does.
+        mode = None
+        controls = row.get('permission_controls')
+        browser = controls.get('browser_use') if isinstance(controls, dict) else None
+        if isinstance(browser, dict) and browser.get('mode') in BROWSER_MODES:
+            mode = browser['mode']
+        if mode is None and row.get('browser_use') is False:
+            mode = 'off'
+        if mode is None and row.get('browser_mode') in BROWSER_MODES:
+            mode = row['browser_mode']
+        if mode:
+            result['browser_mode'] = mode
         if 'computer_use' in result and row.get('computer_use_source') in ('launch', 'relay'):
             result['computer_use_source'] = row['computer_use_source']
         if 'browser_use' in result and row.get('browser_use_source') == 'launch':
