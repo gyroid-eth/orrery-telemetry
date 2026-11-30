@@ -27,6 +27,8 @@ TEXTS = {
     "launch_folder": ("settings", "The launch folder cannot be used. Choose another folder."),
     "agent_name": ("settings", "The agent name cannot be used. Choose another name."),
     "model_unavailable": ("settings", "The model or harness is not available. Choose another one."),
+    "credential_item_missing": ("settings", "The keyring has no item for this connection. "
+                                            "Add the credential, then try again."),
     "tools_unavailable": ("settings", "The selected tools cannot be used with this harness."),
     "browser_setup": ("settings", "The browser for this agent is not set up on the computer."),
     "codex_browser_config": ("settings", "Codex Browser requires [mcp_servers.chrome-devtools] "
@@ -86,6 +88,8 @@ _ERROR_CODES = (
 # Fixed launcher lines that name a cause the error does not (exact prefixes).
 _DETAIL_CODES = (
     ("Harness prepare failed: unsupported_mcp_selection", "tools_unavailable"),
+    ("Harness prepare failed: credential_item_missing", "credential_item_missing"),
+    ("Harness command failed: credential_item_missing", "credential_item_missing"),
     ("child_resume: tools.browser for a Codex child needs ", "codex_browser_config"),
 )
 _REQUEST_ERRORS = re.compile(r"^(?:unknown spawn fields\b|\w+ must be (?:a |an )?\w+$"
