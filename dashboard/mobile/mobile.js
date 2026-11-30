@@ -131,21 +131,33 @@ function paintPermissions(box){
 }
 // The same harness names the desktop card uses, so the phone adds no vocabulary.
 const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
+// The bar's summary is one pressable line: model name, harness, effort steps.
+// Everything else (raw id, context, permissions) lives behind the press.
 function paintRuntime(box){
  const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
- const values=[
-  ['reader-model','Model',typeof a.model==='string'?a.model:''],
-  ['reader-harness','Harness',HARNESS_LABELS[a.harness]||''],
-  ['reader-effort','Effort',typeof a.effort==='string'?a.effort:''],
- ].filter(entry=>entry[2]);
- const signature=JSON.stringify(values);if(box.dataset.signature===signature)return;box.dataset.signature=signature;
- // A harness without a recorded effort shows no effort, never a filler word.
- box.replaceChildren(...values.map(([cls,label,value])=>{
-  const span=node('span',cls,value);span.title=label+': '+value;span.setAttribute('aria-hidden','true');return span;
- }));
- box.hidden=!values.length;
- if(values.length)box.setAttribute('aria-label',values.map(([,label,value])=>label+' '+value).join(', '));
- else box.removeAttribute('aria-label');
+ const display=typeof a.model_display==='string'&&a.model_display?a.model_display:(typeof a.model==='string'?a.model:'');
+ const harness=HARNESS_LABELS[a.harness]||'';
+ const step=Number.isInteger(a.effort_step)&&a.effort_step>=1&&a.effort_step<=5?a.effort_step:null;
+ const effort=typeof a.effort==='string'?a.effort:'';
+ const signature=JSON.stringify([display,harness,step,effort]);
+ if(box.dataset.signature===signature)return;box.dataset.signature=signature;
+ const parts=[];
+ if(display)parts.push(node('span','reader-model',display));
+ if(harness)parts.push(node('span','reader-harness',harness));
+ if(step!==null){
+  const ticks=node('span','reader-ticks');ticks.setAttribute('role','img');
+  ticks.setAttribute('aria-label','Effort '+effort);
+  for(let i=0;i<5;i++){const bar=node('i');if(i<step)bar.className='on';ticks.append(bar);}
+  parts.push(ticks);
+ }
+ const chev=node('span','reader-chev','⌄');chev.setAttribute('aria-hidden','true');
+ // A harness without a recorded effort shows none; three empty facts hide the line.
+ box.replaceChildren(...parts,chev);
+ box.hidden=!parts.length;
+ // The bar loses its second line entirely when there is nothing to say.
+ const host=box.closest('dialog');if(host)host.toggleAttribute('data-runtime',Boolean(parts.length));
+ if(parts.length)box.setAttribute('aria-label','Agent details. '+[display,harness,effort].filter(Boolean).join('. '));
+ else box.setAttribute('aria-label','Agent details');
 }
 function contextRemaining(agent){
  const used=agent.ctx_used;
@@ -167,7 +179,10 @@ function contextMeter(agent){
  meter.append(fill);
  return meter;
 }
-window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
+window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
+ harness:value=>HARNESS_LABELS[value]||'',
+ agent:name=>{const rows=(snapshot?.agents||[]).filter(a=>a.name===name);return rows.length===1?rows[0]:null;},
+ refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
@@ -410,7 +425,7 @@ function render(data){
  window.OrreryMobileConversation?.refreshProfiles?.();
  window.OrreryMobileConversation?.refreshActivity?.();
  for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
- for(const box of document.querySelectorAll('.reader-runtime[data-agent]'))paintRuntime(box);
+ for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
  $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
 function syncFilters(){
@@ -856,7 +871,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000).catch(()=>{});
 }
 function stop(){clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;sheet.replaceChildren();}
+function clear(){sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;detailOpen=false;closeDetailAtRest=null;sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -1467,6 +1482,7 @@ window.visualViewport?.addEventListener('resize',resizeSheetFromViewport);
 window.visualViewport?.addEventListener('scroll',resizeSheetFromViewport);
 window.addEventListener('resize',resizeSheetFromViewport);
 function dismissLayer(){
+ if(closeDetailAtRest?.())return true;
  if(sessionControls?.close())return true;
  if(conversation()?.dismissPreview?.())return true;
  if(composer){composer=false;sheet.focus({preventScroll:true});return true;}
@@ -1474,13 +1490,141 @@ function dismissLayer(){
 }
 function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
 function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
+let detailOpen=false,closeDetailAtRest=null;
+function wireRuntime(runtime,detail,toast){
+ if(runtime.dataset.wired)return;
+ runtime.dataset.wired='true';
+ const profile=window.OrreryMobileProfile;
+ const agent=()=>profile?.agent?.(name)||null;
+ const value=text=>typeof text==='string'&&text?text:'';
+ const row=(key,body)=>{const r=make('div','reader-detail-row');r.append(make('span','reader-detail-key',key),body);return r;};
+ const effortRow=agent=>{
+  const step=Number.isInteger(agent.effort_step)?agent.effort_step:null;
+  if(step===null)return make('span','reader-detail-value dim','not recorded');
+  // Drawn as the five-step control the desktop offers, but there is no wire
+  // to change effort yet, so it is not a control and does not pretend to be.
+  const steps=make('span','reader-effort-steps');steps.setAttribute('role','group');
+  steps.setAttribute('aria-label','Effort '+value(agent.effort));
+  steps.setAttribute('aria-disabled','true');
+  for(let i=1;i<=5;i++){const seg=make('span','reader-effort-step');if(i===step)seg.classList.add('on');steps.append(seg);}
+  const box=make('span','reader-detail-effort');box.append(steps,make('span','reader-detail-word',value(agent.effort)));
+  const note=make('small','reader-effort-note','Changing effort is not available yet.');
+  const wrap=make('span','reader-effort-wrap');wrap.append(box,note);
+  return wrap;
+ };
+ const contextRow=agent=>{
+  const remaining=profile?.contextRemaining?.(agent);
+  if(!Number.isFinite(remaining))return null;
+  const meter=make('span','reader-context-meter');meter.setAttribute('role','meter');meter.setAttribute('aria-valuenow',remaining);
+  meter.setAttribute('aria-label','Context remaining');meter.title='Context remaining: '+remaining+'%';
+  const fill=make('i');fill.style.width=remaining+'%';meter.append(fill);
+  const box=make('span','reader-detail-context');box.append(meter,make('b','',remaining+'%'));
+  return box;
+ };
+ const permissionRow=(key,label,current,reason)=>{
+  const body=make('span','reader-detail-permission');
+  if(enabled&&capability?.session_controls===true&&sessionControls?.open){
+   const button=make('button','reader-detail-change');button.type='button';
+   button.setAttribute('aria-label',label+' · '+current+'. Change in session controls.');
+   button.append(make('span','reader-detail-value',current),make('span','reader-detail-chev','›'));
+   button.onclick=()=>{closeDetail();sessionControls.open();};
+   body.append(button);
+  }else{
+   body.append(make('span','reader-detail-value',current));
+  }
+  if(reason)body.append(make('small','reader-detail-reason',reason));
+  return row(label,body);
+ };
+ const build=()=>{
+  const agentRow=agent()||{};
+  const display=value(agentRow.model_display)||value(agentRow.model);
+  const raw=value(agentRow.model);
+  const harness=profile?.harness?.(agentRow.harness)||'';
+  detail.replaceChildren();
+  const head=make('div','reader-detail-head');
+  const closeButton=make('button','reader-detail-close','×');closeButton.type='button';
+  closeButton.setAttribute('aria-label','Close agent details');closeButton.onclick=()=>closeDetail(true);
+  head.append(make('strong','',name),closeButton);detail.append(head);
+  const rows=make('div','reader-detail-rows');
+  if(display)rows.append(row('Model',make('span','reader-detail-value',display)));
+  if(raw&&raw!==display)rows.append(row('Model id',make('span','reader-detail-value mono',raw)));
+  if(harness)rows.append(row('Harness',make('span','reader-detail-value',harness)));
+  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('Effort',effortRow(agentRow)));
+  const context=contextRow(agentRow);if(context)rows.append(row('Context',context));
+  const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
+  if(agentRow.running===true||agentRow.computer_use_reason||agentRow.browser_use_reason){
+   rows.append(permissionRow('computer_use','Computer use',
+     {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
+   rows.append(permissionRow('browser_use','Browser use',
+     typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown',
+     value(agentRow.browser_use_reason)));
+  }
+  detail.append(rows);
+  if(enabled&&capability?.session_controls===true)detail.append(make('p','reader-detail-note','Permission changes restart this session.'));
+  else detail.append(make('p','reader-detail-note','This session has no permission controls on the phone.'));
+ };
+ const closeDetail=(focus=false)=>{
+  if(!detail.hasAttribute('data-open'))return false;
+  detailOpen=false;detail.removeAttribute('data-open');runtime.setAttribute('aria-expanded','false');
+  toast.classList.remove('on');
+  // Let the fade finish before the panel leaves the accessibility tree.
+  clearTimeout(detail._hide);detail._hide=setTimeout(()=>{if(!detailOpen)detail.hidden=true;},220);
+  if(focus&&runtime.isConnected)runtime.focus({preventScroll:true});
+  return true;
+ };
+ const openDetail=()=>{
+  build();clearTimeout(detail._hide);detail.hidden=false;
+  // A forced reflow starts the transition from its hidden state; rAF is
+  // throttled to zero in a headless window, so it cannot be the trigger.
+  void detail.offsetWidth;detailOpen=true;detail.setAttribute('data-open','');
+  runtime.setAttribute('aria-expanded','true');
+ };
+ closeDetailAtRest=closeDetail;
+ const rawChip=()=>{
+  const agentRow=agent()||{};
+  const raw=value(agentRow.model);
+  if(!raw)return;
+  toast.textContent=raw;toast.classList.add('on');
+  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),4000);
+ };
+ let pressed=false,pressTimer=0;
+ runtime.addEventListener('pointerdown',()=>{
+  pressed=false;clearTimeout(pressTimer);
+  pressTimer=setTimeout(()=>{pressed=true;rawChip();},450);
+ });
+ for(const type of ['pointerup','pointerleave','pointercancel'])runtime.addEventListener(type,()=>clearTimeout(pressTimer));
+ runtime.addEventListener('click',()=>{
+  if(pressed){pressed=false;return;}
+  detail.hasAttribute('data-open')?closeDetail():openDetail();
+ });
+ runtime.addEventListener('keydown',event=>{
+  if(event.key==='Enter'||event.key===' '){
+   if(event.target!==runtime)return;
+   event.preventDefault();detail.hasAttribute('data-open')?closeDetail():openDetail();return;
+  }
+  if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
+  event.preventDefault();event.stopPropagation();closeDetail(true);
+ });
+ toast.addEventListener('click',()=>toast.classList.remove('on'));
+ sheet.addEventListener('click',event=>{
+  if(!detailOpen||detail.contains(event.target)||runtime.contains(event.target))return;
+  closeDetail();
+ });
+}
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>{portrait.remove();};
  const initials=make('span','reader-initials',name.slice(0,2)),title=make('h2','',name);title.id='terminal-title';title.title=name;
  // Permission marks sit under the name so they never take its width.
  const label=make('div','reader-name'),permissions=make('div','reader-permissions');permissions.dataset.agent=name;permissions.hidden=true;label.append(title,permissions);
  who.append(initials,portrait,label,make('span','reader-state'));bar.append(who);
- const runtime=make('div','reader-runtime');runtime.dataset.agent=name;runtime.hidden=true;runtime.setAttribute('role','group');
+ // A row, not a button: the bar's icon targets keep their own 44px contract,
+ // while this full-width line is a 44px-tall press target of its own.
+ const runtime=make('div','reader-summary');runtime.dataset.agent=name;runtime.hidden=true;
+ runtime.setAttribute('role','button');runtime.tabIndex=0;
+ runtime.setAttribute('aria-expanded','false');runtime.setAttribute('aria-controls','reader-detail');
+ const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
+ detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');
+ const toast=make('div','reader-toast');toast.setAttribute('role','status');
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
  if(enabled&&capability?.session_controls===true&&profile){
@@ -1500,10 +1644,11 @@ function readerBar(){
  }
  const bell=window.OrreryMobilePush?.button(name);if(bell){bell.disabled=busy();bar.insertBefore(bell,bar.lastElementChild);}
  if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)bar.insertBefore(add,bar.lastElementChild);}
- // Model, harness and effort take their own line under the name, using the
- // bar's full width so a long model identifier is never cut for the icon row.
- bar.append(runtime);window.OrreryMobileProfile?.paintRuntime?.(runtime);
- sheet.append(bar);queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
+ // The summary is a pressable line under the name; its detail hangs from it.
+ bar.append(runtime);sheet.append(bar,detail,toast);wireRuntime(runtime,detail,toast);
+ // Paint after the bar is in the dialog so the sheet learns it has a second line.
+ window.OrreryMobileProfile?.paintRuntime?.(runtime);
+ queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
 function fitInput(field,animate=false){
  if(readerMotion){readerMotion.fit(field,animate);return;}

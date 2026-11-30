@@ -29,6 +29,11 @@ HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
                    'antigravity': 'antigravity', 'dsh': 'dsh', 'hermes': 'hermes'}
 # Same bound the card applies to a recorded per-turn effort.
 EFFORT = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
+# One row of the five-step scale the spawn sheet also draws. Two values at each
+# end collapse: minimal and low sit on 1, max and ultra on 5.
+EFFORT_STEPS = {'minimal': 1, 'low': 1, 'medium': 2, 'high': 3, 'xhigh': 4, 'max': 5, 'ultra': 5}
+# The model name the desktop card shows; a display label, never a path.
+DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
 ACTS = {'work', 'wait', 'ask', 'question'}
 PHASE_ELAPSED = re.compile(
@@ -109,6 +114,16 @@ def project_agent(row):
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
+        # The phone draws the same five-step scale as the spawn sheet, so the
+        # mapping stays here instead of a second table in the browser.
+        step = EFFORT_STEPS.get(effort)
+        if step:
+            result['effort_step'] = step
+    # `model` above is the raw identifier. The name the desktop shows is a
+    # second, bounded string; without it the phone falls back to the raw id.
+    display = row.get('model_display') or row.get('model')
+    if isinstance(display, str) and DISPLAY.fullmatch(display) and display:
+        result['model_display'] = display
     annotation = row.get('annot')
     role = annotation.get('role') if isinstance(annotation, dict) else None
     # Only the operator's short display role crosses this boundary, never

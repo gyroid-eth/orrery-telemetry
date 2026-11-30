@@ -1,6 +1,7 @@
 """Selected full-screen mobile Conversation, using synthetic local APIs."""
 import time
 import json
+import threading
 
 import pytest
 
@@ -38,46 +39,113 @@ def test_mobile_lists_update_an_antigravity_context_meter(phone):
     wait(picker + "===null && " + meter + "===null")
 
 
-def test_reader_heading_shows_model_harness_and_effort_without_a_new_box(phone):
+SUMMARY = ("[...document.querySelectorAll('.reader-summary>span')]"
+           ".filter(s=>!s.classList.contains('reader-chev')).map(s=>[s.className,s.textContent])")
+
+
+def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     _, js, wait, state = phone
     agent = state['snapshot']['agents'][0]
-    values = "[...document.querySelectorAll('.reader-runtime>span')].map(s=>[s.className,s.textContent])"
-
-    def shows(pairs):
-        return values + ".map(([c,t])=>c+':'+t).join('|')===" + repr('|'.join(c + ':' + t for c, t in pairs))
-
-    agent.update(model='claude-opus-4-5-20251101', harness='claude', effort='xhigh')
+    agent.update(model='claude-opus-4-5-20251101', model_display='Opus 4.5', harness='claude',
+                 effort='xhigh', effort_step=4, ctx_used=38)
     js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait(shows([['reader-model', 'claude-opus-4-5-20251101'],
-                ['reader-harness', 'Claude Code'], ['reader-effort', 'xhigh']]))
-    assert js("document.querySelector('.reader-runtime').getAttribute('aria-label')") == (
-        'Model claude-opus-4-5-20251101, Harness Claude Code, Effort xhigh')
-    # The facts live in the existing heading bar, read inside it and above the record.
-    assert js("document.querySelector('.reader-runtime').closest('.reader-bar')!==null")
-    assert js("document.querySelectorAll('.reader-runtime').length") == 1
+    wait(SUMMARY + ".length===3")
+    assert js(SUMMARY) == [['reader-model', 'Opus 4.5'], ['reader-harness', 'Claude Code'],
+                           ['reader-ticks', '']]
+    assert js("[...document.querySelectorAll('.reader-ticks i.on')].length") == 4
+    # The raw identifier stays off the line; it is inside the detail and behind a press.
+    assert js("document.querySelector('.reader-summary').textContent.includes('claude-opus')") is False
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
+
+    # The bar keeps its second line inside the bar, above the record.
     assert js("""(() => {
         const bar = document.querySelector('.reader-bar').getBoundingClientRect();
-        const runtime = document.querySelector('.reader-runtime').getBoundingClientRect();
+        const line = document.querySelector('.reader-summary').getBoundingClientRect();
         const first = document.querySelector('.conversation-byline')?.getBoundingClientRect();
-        return runtime.height > 0 && runtime.top >= bar.top && runtime.bottom <= bar.bottom
-            && runtime.right <= innerWidth && (!first || first.top >= bar.bottom);
+        return line.height >= 30 && line.top >= bar.top && line.bottom <= bar.bottom
+            && line.right <= innerWidth && (!first || first.top >= bar.bottom);
     })()""")
 
-    # A harness without a recorded effort shows no effort, never a filler word.
-    agent.update(harness='hermes', effort=None)
-    js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait(shows([['reader-model', 'claude-opus-4-5-20251101'], ['reader-harness', 'Hermes']]))
+    # A press opens the detail; the bar's height and the record do not move.
+    height = js("document.querySelector('.reader-bar').offsetHeight")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'true'
+    rows = js("[...document.querySelectorAll('.reader-detail-row')].map(r=>r.querySelector('.reader-detail-key').textContent)")
+    assert rows == ['Model', 'Model id', 'Harness', 'Effort', 'Context', 'Computer use', 'Browser use']
+    assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'xhigh'
+    # Five steps, the current one filled; the group is inert until effort can
+    # be changed, so it is not focusable and takes no pointer events.
+    assert js("[...document.querySelectorAll('.reader-effort-step')].length") == 5
+    assert js("document.querySelectorAll('.reader-effort-step.on').length") == 1
+    assert js("document.querySelector('.reader-effort-steps').getAttribute('aria-disabled')") == 'true'
+    assert js("getComputedStyle(document.querySelector('.reader-effort-steps')).pointerEvents") == 'none'
+    assert js("document.querySelector('.reader-effort-steps').querySelectorAll('button,[tabindex]').length") == 0
+    assert js("document.querySelector('.reader-detail .reader-detail-context b').textContent") == '62%'
+    # Effort is shown, never offered as a control.
+    assert js("[...document.querySelectorAll('.reader-detail button')].filter(b=>/low|max|xhigh/.test(b.textContent)).length") == 0
+    assert js("document.querySelector('.reader-bar').offsetHeight") == height
 
-    # An unknown harness keeps the other facts and invents no label for itself.
-    agent.update(harness='shell', effort='low')
-    js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait(shows([['reader-model', 'claude-opus-4-5-20251101'], ['reader-effort', 'low']]))
+    js("document.querySelector('.reader-detail-close').click()")
+    wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
 
-    # With no fact at all the line is absent and the name keeps the heading.
-    agent.update(model='', harness=None, effort=None)
+    # Press again opens, a press on the line closes, Escape closes too.
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    js("document.querySelector('.reader-summary').click()")
+    wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+
+
+@pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+def test_reader_detail_offers_the_session_controls_for_permissions(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    agent.update(running=True, computer_use='view', browser_use=False)
+    state['gate'] = threading.Event()
     js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait("document.querySelector('.reader-runtime').hidden===true")
-    assert js("document.querySelector('.reader-runtime').textContent") == ''
+    wait("OrreryMobileProfile.agent('SampleAgent')?.computer_use==='view'")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("[...document.querySelectorAll('.reader-detail-change')].map(b=>b.textContent)") == [
+        'View›', 'Off›']
+    assert js("document.querySelector('.reader-detail-note').textContent") == 'Permission changes restart this session.'
+    js("document.querySelector('.reader-detail-change').click()")
+    wait("document.querySelector('.reader-session-sheet')?.open===true")
+
+
+def test_reader_summary_long_press_reveals_the_raw_model_id(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(model='claude-opus-4-5-20251101', model_display='Opus 4.5',
+                                          harness='claude', effort='xhigh', effort_step=4)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary .reader-model')?.textContent==='Opus 4.5'")
+    js("""(() => {
+        const line = document.querySelector('.reader-summary');
+        line.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+        return true;
+    })()""")
+    wait("document.querySelector('.reader-toast')?.classList.contains('on')===true", 3)
+    assert js("document.querySelector('.reader-toast').textContent") == 'claude-opus-4-5-20251101'
+    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerup', {bubbles: true}))")
+    js("document.querySelector('.reader-summary').click()")
+    assert js("document.querySelector('.reader-detail')?.hasAttribute('data-open')") is not True
+
+
+def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
+    _, js, wait, state = phone
+    with_values = "document.querySelector('.reader-bar').offsetHeight"
+    state['snapshot']['agents'][0].update(model='claude-opus-4-5-20251101', model_display='Opus 4.5',
+                                          harness='claude', effort='xhigh', effort_step=4)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary')?.hidden===false")
+    tall = js(with_values)
+    # No model, no harness, no effort: the line goes and the bar loses its height.
+    state['snapshot']['agents'][0].update(model='', model_display='', harness=None, effort=None, effort_step=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-summary')?.hidden===true")
+    short = js(with_values)
+    assert (tall, short) == (92, 48), (tall, short)
     assert js("document.querySelector('.reader-bar h2').textContent") == 'SampleAgent'
 
 

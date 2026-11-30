@@ -464,3 +464,27 @@ def test_harness_and_effort_cross_the_projection_only_as_known_values():
         assert 'harness' not in project_agent(dict(row,harness_kind=invalid))
     for invalid in ('XHigh','','xhigh ','-low','x'*33,3,False,{'k':'xhigh'}):
         assert 'effort' not in project_agent(dict(row,effort=invalid))
+
+
+def test_model_display_and_effort_step_cross_as_bounded_values():
+    from dashboard.mobile_projection import project_agent
+    row=dict(name='Alpha',model='claude-opus-4-5-20251101',model_display='Opus 4.5',
+             harness_kind='claude',effort='xhigh')
+    projected=project_agent(row)
+    assert projected['model']=='claude-opus-4-5-20251101'
+    assert projected['model_display']=='Opus 4.5'
+    assert projected['effort_step']==4
+    # The five-step scale pins both ends, as the spawn sheet draws them.
+    assert project_agent(dict(row,effort='minimal'))['effort_step']==1
+    assert project_agent(dict(row,effort='low'))['effort_step']==1
+    assert project_agent(dict(row,effort='medium'))['effort_step']==2
+    assert project_agent(dict(row,effort='high'))['effort_step']==3
+    assert project_agent(dict(row,effort='max'))['effort_step']==5
+    assert project_agent(dict(row,effort='ultra'))['effort_step']==5
+    assert 'effort_step' not in project_agent(dict(row,effort=None))
+    # Without a recorded display name the raw identifier is the only label.
+    assert project_agent(dict(row,model_display=''))['model_display']=='claude-opus-4-5-20251101'
+    # A path, a control character or an over-long label is dropped, never trimmed.
+    for invalid in ('/Users/someone/model','C:/models/x','Opus\n4','x'*41,' Opus 4.5'):
+        projected=project_agent(dict(row,model_display=invalid))
+        assert 'model_display' not in projected, invalid

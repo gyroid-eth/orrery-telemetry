@@ -871,10 +871,13 @@ summary.markdown-callout-title::marker{color:var(--callout-color)}
 }
 .mobile .reader-fullscreen:before{display:none}
 .reader-fullscreen{
-  --reader-bar-bottom:calc(64px + env(safe-area-inset-top));
+  --reader-sans:'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif;
+  --reader-bar-bottom:calc(48px + env(safe-area-inset-top));
   --reader-content-top:var(--reader-bar-bottom);
   --reader-conversation-top:calc(var(--reader-bar-bottom) + 12px);
 }
+/* The summary line only exists when the roster has something to say. */
+.reader-fullscreen[data-runtime]{--reader-bar-bottom:calc(92px + env(safe-area-inset-top))}
 html[data-demo="on"] .reader-fullscreen{
   --reader-content-top:calc(var(--reader-bar-bottom) + 22px);
   --reader-conversation-top:var(--reader-content-top);
@@ -899,14 +902,66 @@ html[data-demo="on"] .reader-bar::after{
 .reader-person img,.reader-initials{flex:none;width:25px;height:25px;border:1px solid var(--hair);border-radius:50%;filter:grayscale(1);object-fit:cover}
 .reader-person img{position:absolute;left:0}.reader-initials{display:grid;place-items:center;font:12px var(--serif);color:var(--ink-dim)}
 .reader-name{display:flex;flex-direction:column;justify-content:center;min-width:0}
-/* Model, harness and effort share the bar's second line: values sit side by
-   side with spacing instead of separator glyphs, as elsewhere in ORRERY. */
-.reader-runtime{display:flex;align-items:baseline;gap:8px;flex:0 0 auto;width:calc(100% - 29px);margin-left:29px;
-  height:12px;font:10px/1.2 var(--mono);color:var(--ink-dim);white-space:nowrap;overflow:hidden}
-.reader-runtime[hidden]{display:none}
-.reader-runtime>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.reader-runtime>.reader-model{flex:0 1 auto;color:var(--ink)}
-.reader-runtime>.reader-harness,.reader-runtime>.reader-effort{flex:none}
+/* One pressable summary line: model name (serif), harness (body face, pale)
+   and the five effort steps. Everything else opens below it. */
+.reader-summary{display:flex;align-items:center;gap:8px;flex:0 0 100%;min-height:44px;margin-top:2px;
+  padding:3px 8px;border:1px solid transparent;border-radius:9px;background:none;color:var(--ink);
+  font:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background .16s,border-color .16s}
+.reader-summary:active,.reader-summary[aria-expanded=true]{background:rgba(255,255,255,.045);border-color:rgba(229,186,106,.28)}
+.reader-summary:focus-visible{outline:1px solid var(--amber);outline-offset:2px}
+.reader-summary[hidden]{display:none}
+.reader-summary>.reader-model{font:400 12.5px/1.2 var(--serif);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+.reader-summary>.reader-harness{font:400 11px/1.2 var(--reader-sans);color:var(--ink-dim);flex:none;white-space:nowrap}
+.reader-ticks{display:inline-flex;align-items:flex-end;gap:2.5px;flex:none}
+.reader-ticks i{display:block;width:2.5px;height:9px;border-radius:1px;background:rgba(255,255,255,.16)}
+.reader-ticks i.on{background:var(--amber)}
+.reader-summary>.reader-chev{margin-left:auto;flex:none;color:var(--ink-faint);font:12px var(--mono);transition:transform .18s}
+.reader-summary[aria-expanded=true]>.reader-chev{transform:rotate(180deg);color:var(--amber)}
+/* The detail hangs under the bar, as the desktop card hangs off its row. */
+.reader-detail{position:absolute;z-index:6;left:8px;right:8px;top:calc(var(--reader-bar-bottom) + 4px);
+  max-height:min(56vh,420px);overflow:auto;padding:10px 12px 11px;border:1px solid var(--hair);border-radius:14px;
+  background:var(--panel);box-shadow:0 24px 60px rgba(0,0,0,.6);font:13px/1.5 var(--reader-sans);color:var(--ink);
+  opacity:0;transform:translateY(-6px) scale(.98);transform-origin:24px 0;pointer-events:none;
+  transition:opacity .16s ease,transform .3s cubic-bezier(.34,1.4,.64,1)}
+.reader-detail[data-open]{opacity:1;transform:none;pointer-events:auto}
+.reader-detail[hidden]{display:none}
+@media(prefers-reduced-motion:reduce){.reader-detail{transition:none}}
+.reader-detail-head{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+.reader-detail-head strong{flex:1;min-width:0;font:500 14px/1.2 var(--serif);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reader-detail-close{margin-left:auto;flex:none;width:30px;height:30px;border:0;border-radius:8px;background:none;color:var(--ink-dim);font:15px var(--mono);cursor:pointer}
+.reader-detail-close:active{background:rgba(255,255,255,.06)}
+.reader-detail-rows{display:flex;flex-direction:column}
+.reader-detail-row{display:flex;align-items:center;gap:10px;min-height:34px;border-top:1px solid color-mix(in srgb,var(--hair) 60%,transparent)}
+.reader-detail-row:first-child{border-top:0}
+.reader-detail-key{flex:none;width:84px;font:11px/1.3 var(--reader-sans);color:var(--ink-dim)}
+.reader-detail-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 var(--reader-sans);color:var(--ink)}
+.reader-detail-value.mono{font:11px/1.35 var(--mono);color:var(--ink-dim)}
+.reader-detail-value.dim{color:var(--ink-faint)}
+.reader-detail-effort{display:flex;align-items:center;gap:8px}
+.reader-detail-word{font:11px/1.2 var(--mono);color:var(--amber)}
+/* The effort control as the desktop draws it, before there is a way to send it:
+   five segments, the current one filled, the rest outlined and unpressable. */
+.reader-effort-wrap{display:flex;flex-direction:column;gap:3px;min-width:0}
+.reader-effort-steps{display:inline-flex;gap:3px;pointer-events:none}
+.reader-effort-step{display:block;width:20px;height:18px;border:1px solid color-mix(in srgb,var(--ink-faint) 45%,transparent);border-radius:4px}
+.reader-effort-step.on{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 22%,transparent)}
+.reader-effort-note{font:9.5px/1.35 var(--reader-sans);color:var(--ink-faint)}
+.reader-detail-context{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+.reader-context-meter{position:relative;flex:1;min-width:60px;height:4px;border-radius:2px;background:rgba(255,255,255,.10);overflow:hidden}
+.reader-context-meter i{position:absolute;inset:0 auto 0 0;background:var(--amber)}
+.reader-detail-context b{font:500 11px var(--mono)}
+.reader-detail-permission{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.reader-detail-change{display:flex;align-items:center;gap:6px;border:0;border-radius:6px;background:none;padding:6px 0;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.reader-detail-change:focus-visible{outline:1px solid var(--amber);outline-offset:2px}
+.reader-detail-chev{margin-left:auto;color:var(--ink-faint);font:13px var(--mono)}
+.reader-detail-reason{font:10.5px/1.4 var(--reader-sans);color:var(--ink-faint)}
+.reader-detail-note{margin:8px 0 0;font:10.5px/1.5 var(--reader-sans);color:var(--ink-faint)}
+.reader-toast{position:absolute;left:50%;bottom:96px;z-index:7;max-width:calc(100% - 24px);transform:translate(-50%,6px);
+  padding:8px 12px;border:1px solid var(--hair);border-radius:999px;background:var(--panel-2);color:var(--ink);
+  font:11px/1.2 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;pointer-events:none;
+  transition:opacity .16s,transform .2s}
+.reader-toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .reader-permissions{display:flex;align-items:center;gap:4px;height:14px;margin-top:1px}.reader-permissions[hidden]{display:none}
 .reader-permission{position:relative;display:grid;place-items:center;width:16px;height:14px;color:var(--ink-dim)}
 .reader-permission .mobile-icon{width:13px;height:13px;stroke-width:1.8}
