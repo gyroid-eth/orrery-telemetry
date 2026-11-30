@@ -35,9 +35,9 @@ dashboard（と ORRERY cockpit の usage の表示）が Claude・Codex（OpenAI
 
 > Provider logos: `dashboard/assets/anthropic.svg` (Claude) is from Simple Icons (Iconify `simple-icons:claude`) and `dashboard/assets/openai.svg` (OpenAI) from SVG Logos by Gil Barbara (Iconify `logos:openai-icon`), both CC0 1.0; `dashboard/assets/google.svg` (Gemini) has no recorded source. Changes: the fill colour of the three files above is `#ece2cc`. Each logo is a trademark of its company and is used only to identify the provider.
 
-OpenCodeのロゴは [公式ブランド資料](https://opencode.ai/brand) の `opencode-logo-light.svg` / `opencode-logo-dark.svg` を、形状・色・viewBox・mask を変えずに `dashboard/mobile/assets/opencode-go-light.svg` / `opencode-go-dark.svg` として同梱しています。スマホの usage に表示し、light theme では light 版に切り替えます。OpenCode の商標で、provider を識別するためだけに使います。
+OpenCodeのロゴは [公式ブランド資料](https://opencode.ai/brand) の `opencode-logo-light.svg` / `opencode-logo-dark.svg` を、形状・色・viewBox・mask を変えずに `dashboard/assets/opencode-go-light.svg` / `opencode-go-dark.svg` として同梱しています。スマホの usage に表示し、light theme では light 版に切り替えます。OpenCode の商標で、provider を識別するためだけに使います。
 
-> OpenCode logos: `dashboard/mobile/assets/opencode-go-light.svg` and `opencode-go-dark.svg` are the official `opencode-logo-light.svg` and `opencode-logo-dark.svg` from the [OpenCode brand guidelines](https://opencode.ai/brand), bundled without changes to shape, colours, viewBox or masks. The phone usage sheet shows the mark and uses the light file in the light theme. OpenCode is a trademark of its owner, used only to identify the provider.
+> OpenCode logos: `dashboard/assets/opencode-go-light.svg` and `opencode-go-dark.svg` are the official `opencode-logo-light.svg` and `opencode-logo-dark.svg` from the [OpenCode brand guidelines](https://opencode.ai/brand), bundled without changes to shape, colours, viewBox or masks. The phone usage sheet shows the mark and uses the light file in the light theme. OpenCode is a trademark of its owner, used only to identify the provider.
 
 DeepSeekとQwenの利用は運営者の判断（2026-10-19）。
 DeepSeekは [公式integration配布元](https://github.com/deepseek-ai/awesome-deepseek-integration/tree/main/docs/_logo%20svg)
