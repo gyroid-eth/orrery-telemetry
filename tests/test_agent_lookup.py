@@ -182,3 +182,13 @@ def test_jump_resolves_one_agent_without_the_whole_history(world, monkeypatch):
     assert server.do_jump("HuskClaude")["ok"] is False
     assert server.do_jump("GoneClaude")["ok"] is False
     assert seen == [("HuskClaude", "finished"), ("GoneClaude", "gone")]
+
+
+def test_build_agents_applies_the_stalled_turn_fields(world, monkeypatch):
+    monkeypatch.setattr(server, "_stalled_turn_fields", lambda row, now: (
+        {"act_state": "stalled", "stall_reason": "the last turn hit the output limit",
+         "stall_reason_code": "max_tokens", "stall_at": 1}
+        if row["name"] == "LiveClaude" else {}))
+    roster = {row["name"]: row for row in server.build_agents(None)}
+    assert roster["LiveClaude"]["act_state"] == "stalled"
+    assert roster["LiveClaude"]["stall_reason"] == "the last turn hit the output limit"

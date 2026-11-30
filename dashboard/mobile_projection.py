@@ -88,7 +88,7 @@ BROWSER_MODES = ('off', 'temporary', 'personal')
 # The model name the desktop card shows; a display label, never a path.
 DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
-ACTS = {'work', 'wait', 'ask', 'question'}
+ACTS = {'work', 'wait', 'ask', 'question', 'stalled'}
 PHASE_ELAPSED = re.compile(
     r'(?:[0-9]{1,4}h(?: [0-9]{1,3}m)?(?: [0-9]{1,2}s)?|[0-9]{1,3}m(?: [0-9]{1,2}s)?|[0-9]{1,2}s)')
 

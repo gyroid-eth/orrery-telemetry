@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 65
+API_GENERATION = 66
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -80,7 +80,7 @@ if __name__ == '__main__':
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
-    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure
+    from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -95,6 +95,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import dsh_history
     import hermes_history
     import spawn_failure
+    import turn_outcome
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -2588,6 +2589,42 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     }
 
 
+def _stalled_turn_fields(row: dict, now: float) -> dict:
+    """Mark a turn that ended abnormally and was not followed by Mail activity.
+
+    Only a running child at its prompt is considered: a finished child is not
+    marked.  A bound transcript is required, and the existing Mail activity
+    timestamp is the only "reported afterwards" evidence: a send (or any other
+    Mail activity) after the turn suppresses the marker.  Missing evidence stays
+    unknown.
+    """
+    activity = row.get("act_state")
+    if activity != "wait" or row.get("running") is not True:
+        return {}
+    if row.get("history_binding") != "bound":
+        return {}
+    path = row.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return {}
+    outcome = turn_outcome.observe(
+        row.get("program"), path, session_id=row.get("history_session_id"), now=now)
+    if not outcome or outcome.get("state") != "stalled":
+        return {}
+    at = outcome.get("at")
+    created = row.get("created")
+    if at is None or now - at > turn_outcome.STALLED_MAX_AGE:
+        return {}
+    if type(created) in (int, float) and created and at < created - 5:
+        return {}
+    mail_active = row.get("mail_active")
+    if type(mail_active) in (int, float) and mail_active > at:
+        return {}
+    code = outcome.get("reason") or "unknown"
+    return {"act_state": "stalled",
+            "stall_reason": turn_outcome.REASONS.get(code, "the last turn did not finish"),
+            "stall_reason_code": code, "stall_at": at}
+
+
 @_with_registration_batch
 def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict]:
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
@@ -2865,6 +2902,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         row.update(_agent_card_fields(row, session or {}, runtime_by_name.get(name, {}),
                                       registration, codex_catalog, screen_launch=screen_launch,
                                       process_tree=process_tree))
+        row.update(_stalled_turn_fields(row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
         row["resume_capability"] = _resume_capability_for_row(
