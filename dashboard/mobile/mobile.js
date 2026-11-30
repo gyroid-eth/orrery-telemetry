@@ -1493,6 +1493,10 @@ function dismissLayer(){
 function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
 function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
+// The scrubber is a picture until the effort-change path exists: nothing here
+// listens yet, and the track is inert for pointers. The day the path lands,
+// this function is the only place that needs a body.
+function scrubberInput(_track){return null;}
 // The sheet's outside tap is wired once, at load. The bar is rebuilt on every
 // render, so a listener added per bar would stack up and the oldest would close
 // a detail that is no longer on screen.
@@ -1530,15 +1534,34 @@ function wireRuntime(runtime,detail,toast){
   r.setAttribute('aria-label',label);r.title=label;r.append(icon(id),body);return r;
  };
  const effortRow=agentRow=>{
-  const step=Number.isInteger(agentRow.effort_step)?agentRow.effort_step:null;
   const effort=value(agentRow.effort);
-  const steps=make('span','reader-effort-steps');
-  steps.setAttribute('role','img');steps.setAttribute('aria-label','Effort '+effort);
-  if(step!==null)for(let i=1;i<=5;i++){const seg=make('span','reader-effort-step');if(i<=step)seg.classList.add('on');steps.append(seg);}
-  // Effort cannot be changed from the phone yet, so the five steps are a
-  // picture of the level and the sentence that would explain it is a tooltip.
-  steps.title=effort+'. Changing effort is not available yet.';
-  const box=make('span','reader-detail-effort');box.append(steps,make('span','reader-detail-word',effort));
+  const count=Number.isInteger(agentRow.effort_count)&&agentRow.effort_count>1?agentRow.effort_count:null;
+  const index=Number.isInteger(agentRow.effort_index)&&agentRow.effort_index>=0?agentRow.effort_index:null;
+  const box=make('span','reader-effort');
+  // A scrubber, not a set of boxes: one stop per level the model offers, the
+  // recorded level under the thumb. MIT: SmoothUI Scrubber (smoothui.dev) —
+  // same track/fill/capsule shape, its 150ms cubic-bezier and 250ms spring.
+  const track=make('span','reader-scrubber');
+  track.setAttribute('role','slider');track.setAttribute('aria-label','Effort');
+  track.setAttribute('aria-disabled','true');
+  if(count){
+   const position=index===null?0:index/(count-1)*100;
+   track.setAttribute('aria-valuemin','1');track.setAttribute('aria-valuemax',String(count));
+   track.setAttribute('aria-valuetext',effort);
+   if(index!==null)track.setAttribute('aria-valuenow',String(index+1));
+   track.style.setProperty('--scrubber-pos',position+'%');
+   const fill=make('span','reader-scrubber-fill');
+   fill.style.width=(index===null?0:position)+'%';
+   const ticks=make('span','reader-scrubber-ticks');
+   for(let i=1;i<count;i++){const tick=make('i');tick.style.left=((i-0.5)/(count-1)*100)+'%';ticks.append(tick);}
+   const thumb=make('span','reader-scrubber-thumb');
+   if(index===null)thumb.classList.add('is-off');
+   track.append(fill,ticks,thumb);
+   scrubberInput(track);
+  }else{
+   track.classList.add('is-empty');
+  }
+  box.append(track,make('span','reader-detail-word',effort));
   return box;
  };
  const contextRow=agentRow=>{

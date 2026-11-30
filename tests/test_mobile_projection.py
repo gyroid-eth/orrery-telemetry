@@ -502,10 +502,12 @@ def test_model_display_and_effort_step_cross_as_bounded_values():
     assert project_agent(dict(row,effort='max'))['effort_step']==5
     assert project_agent(dict(row,effort='ultra'))['effort_step']==5
     # `none` and `default` are recorded values, not missing ones: they cross as
-    # efforts that light no step, and never as "not recorded".
+    # efforts that light no step, and never as "not recorded". They also sit on
+    # no detent, so the scrubber has no stop for them.
     for recorded in ('none','default'):
         projected=project_agent(dict(row,effort=recorded))
         assert (projected['effort'],projected['effort_step'])==(recorded,0)
+        assert 'effort_index' not in projected and projected['effort_count']==7
     # Codex carries six steps, and its pips follow the desktop formula
     # 1+round(index*4/(n-1)) over that model's list, not a flat five.
     codex=dict(row,harness_kind='codex',model='gpt-5.6-sol')
@@ -515,6 +517,14 @@ def test_model_display_and_effort_step_cross_as_bounded_values():
     assert project_agent(dict(codex,effort='xhigh'))['effort_step']==3
     assert project_agent(dict(codex,effort='max'))['effort_step']==4
     assert project_agent(dict(codex,effort='ultra'))['effort_step']==5
+    # The scrubber's stop and count, per ladder: Claude carries seven, Codex six.
+    assert project_agent(dict(row,effort='xhigh'))['effort_index']==4
+    assert project_agent(dict(row,effort='xhigh'))['effort_count']==7
+    assert project_agent(dict(row,effort='minimal'))['effort_index']==0
+    assert project_agent(dict(row,effort='ultra'))['effort_index']==6
+    assert project_agent(dict(codex,effort='xhigh'))['effort_index']==3
+    assert project_agent(dict(codex,effort='ultra'))['effort_count']==6
+    assert project_agent(dict(codex,effort='ultra'))['effort_index']==5
     assert project_agent(dict(codex,effort='default'))['effort_step']==0
     assert project_agent(dict(codex,effort='none'))['effort_step']==0
     assert 'effort_step' not in project_agent(dict(row,effort=None))

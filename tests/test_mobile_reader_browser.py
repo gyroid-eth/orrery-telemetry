@@ -47,7 +47,7 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     _, js, wait, state = phone
     agent = state['snapshot']['agents'][0]
     agent.update(model='claude-opus-4-5-20251101', model_display='Opus 4.5', harness='claude',
-                 effort='xhigh', effort_step=4, ctx_used=38)
+                 effort='xhigh', effort_step=4, effort_index=4, effort_count=7, ctx_used=38)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait(SUMMARY + ".length===3")
     assert js(SUMMARY) == [['reader-model', 'Opus 4.5'], ['reader-harness', 'Claude Code'],
@@ -84,13 +84,19 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     assert js("document.activeElement===document.querySelector('.reader-detail')")
     assert js("document.querySelector('.reader-detail-close').getBoundingClientRect().width>0")
     assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'xhigh'
-    # Five steps with four lit for xhigh; no button and no sentence on screen,
-    # the "not yet" note lives in the tooltip.
-    assert js("[...document.querySelectorAll('.reader-effort-step')].length") == 5
-    assert js("document.querySelectorAll('.reader-effort-step.on').length") == 4
-    assert js("document.querySelector('.reader-effort-steps').querySelectorAll('button,[tabindex]').length") == 0
-    assert js("document.querySelector('.reader-effort-steps').title.includes('not available yet')")
-    assert js("!document.querySelector('.reader-detail').innerText.includes('not available yet')")
+    # A scrubber with one stop per level: seven for Claude, four ticks between
+    # them, the thumb on xhigh — and no numbers anywhere in the row.
+    assert js("document.querySelectorAll('.reader-scrubber').length") == 1
+    assert js("document.querySelector('.reader-scrubber').getAttribute('role')") == 'slider'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-disabled')") == 'true'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemin')") == '1'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '7'
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuetext')") == 'xhigh'
+    assert js("document.querySelectorAll('.reader-scrubber-ticks i').length") == 6
+    assert js("Math.round(parseFloat(document.querySelector('.reader-scrubber-fill').style.width))") == 67
+    assert js("getComputedStyle(document.querySelector('.reader-scrubber')).pointerEvents") == 'none'
+    assert js("document.querySelector('.reader-scrubber').querySelectorAll('button,[tabindex]').length") == 0
+    assert not js("[...document.querySelectorAll('.reader-detail-row')][3].innerText.match(/\\d/)")
     assert js("document.querySelector('.reader-detail .reader-detail-context b').textContent") == '38% used'
     # Effort is shown, never offered as a control.
     assert js("[...document.querySelectorAll('.reader-detail button')].filter(b=>/low|max|xhigh/.test(b.textContent)).length") == 0
@@ -197,15 +203,18 @@ def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
 def test_reader_detail_keeps_recorded_default_effort_visible(phone):
     _, js, wait, state = phone
     state['snapshot']['agents'][0].update(model='gpt-6-sol', model_display='GPT-6 Sol', harness='codex',
-                                          effort='default', effort_step=0)
+                                          effort='default', effort_step=0, effort_count=6)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-summary .reader-harness')?.textContent==='Codex CLI'")
     js("document.querySelector('.reader-summary').click()")
     wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
-    # A recorded `default` lights nothing but is not called missing.
+    # A recorded `default` is not one of the six detents: no fill, no thumb, but
+    # still a named level rather than "not recorded".
     assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'default'
-    assert js("[...document.querySelectorAll('.reader-effort-step')].length") == 5
-    assert js("document.querySelectorAll('.reader-effort-step.on').length") == 0
+    assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuemax')") == '6'
+    assert js("document.querySelector('.reader-scrubber-fill').style.width") == '0%'
+    assert js("document.querySelector('.reader-scrubber-thumb').classList.contains('is-off')")
+    assert js("!document.querySelector('.reader-scrubber').hasAttribute('aria-valuenow')")
     assert js("!document.querySelector('.reader-detail').innerText.includes('not recorded')")
     # And it still counts as a fact on the summary line: the meter is drawn.
     assert js("document.querySelectorAll('.reader-summary .reader-ticks i').length") == 5

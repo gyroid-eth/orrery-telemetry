@@ -37,10 +37,28 @@ EFFORT_STEPS = {'none': 0, 'default': 0, 'minimal': 1, 'low': 1, 'medium': 2,
 # Codex models carry six steps (or fewer), and the desktop draws their pips as
 # 1+round(index*4/(n-1)) over the model's own list, so the phone does the same.
 CODEX_STANDARD = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+# The detents the desktop offers on a Claude model; the phone's scrubber draws
+# one stop per level so the thumb can sit on the recorded one.
+CLAUDE_LADDER = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 try:
     from dashboard.codex_models import BUNDLED_EFFORTS as _CODEX_POLICY
 except Exception:  # pragma: no cover - the catalog is optional at import time
     _CODEX_POLICY = {}
+
+
+def effort_scale(harness, model, effort):
+    """The stop the effort sits on, and how many stops the model has."""
+    if harness == 'codex':
+        policy = _CODEX_POLICY.get(model or '')
+        ladder = tuple(policy.supported) if policy else CODEX_STANDARD
+    else:
+        ladder = CLAUDE_LADDER
+    if effort in ('none', 'default'):
+        # A recorded default is not one of the detents: no stop, no fill.
+        return None, len(ladder)
+    if effort not in ladder:
+        return None, None
+    return ladder.index(effort), len(ladder)
 
 
 def effort_step(harness, model, effort):
@@ -143,6 +161,11 @@ def project_agent(row):
         step = effort_step(harness, result.get('model') or '', effort)
         if step is not None:
             result['effort_step'] = step
+        index, count = effort_scale(harness, result.get('model') or '', effort)
+        if count:
+            result['effort_count'] = count
+        if index is not None:
+            result['effort_index'] = index
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.
     display = row.get('model_display') or row.get('model')
