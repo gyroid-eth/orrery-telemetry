@@ -27,8 +27,9 @@ Sources: [Antigravity FAQ](https://antigravity.google/docs/faq) ·
 The installer symlinks the bundled `delegate` and `log` skills from
 `~/.agentstack/skills` into `~/.gemini/config/skills/<name>`. Set
 `AGENTSTACK_GEMINI_SKILLS_DIR` to use a different destination. An existing skill
-with the same name is left untouched, and uninstall removes only the links the
-installer created. Antigravity reads `name` and `description` from `SKILL.md`
+with the same name is left untouched. Uninstall removes links that point at
+`~/.agentstack/skills/<name>` and keeps a same-named skill, directory, or file
+that does not. Antigravity reads `name` and `description` from `SKILL.md`
 and also lists the skill as a slash command.
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).

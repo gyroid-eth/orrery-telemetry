@@ -26,7 +26,8 @@ Google は 2026-12-02 に変更を予告しています。設定を変える前�
 installer は同梱の `delegate` と `log` を `~/.agentstack/skills` から
 `~/.gemini/config/skills/<name>` へ symlink します。置き場所は
 `AGENTSTACK_GEMINI_SKILLS_DIR` で変更できます。既に同名の skill があれば
-触らず、uninstall は installer が作った link だけを外します。
+触りません。uninstall は `~/.agentstack/skills/<name>` を指す link を外し、
+別の場所を指す同名の skill・directory・file は残します。
 Antigravity は `SKILL.md` の `name` と `description` を読み、skill を slash
 command としても表示します。
 
