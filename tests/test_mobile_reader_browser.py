@@ -75,6 +75,14 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     assert rows == ['Model', 'Model id', 'Harness', 'Effort', 'Context', 'Computer use', 'Browser use']
     # The desktop's rule: an icon carries the row, the name lives in the tooltip.
     assert js("[...document.querySelectorAll('.reader-detail-row')].every(r=>r.querySelector('svg.reader-detail-icon'))")
+    # The icons are drawn with the shared sprite's stroke, not as filled blobs.
+    assert js("[...document.querySelectorAll('.reader-detail-row svg')].every(s=>s.classList.contains('mobile-icon')" +
+              "&&getComputedStyle(s).stroke!=='none'&&parseFloat(getComputedStyle(s).strokeWidth)>0" +
+              "&&s.getBoundingClientRect().width>=14)")
+    # Focus lands on the panel for a screen reader; a programmatic focus on the
+    # close button would paint its ring every time the panel opens.
+    assert js("document.activeElement===document.querySelector('.reader-detail')")
+    assert js("document.querySelector('.reader-detail-close').getBoundingClientRect().width>0")
     assert js("document.querySelector('.reader-detail .reader-detail-word').textContent") == 'xhigh'
     # Five steps with four lit for xhigh; no button and no sentence on screen,
     # the "not yet" note lives in the tooltip.

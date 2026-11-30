@@ -1517,7 +1517,9 @@ function wireRuntime(runtime,detail,toast){
  // the tooltip; the phone follows it instead of printing a label column.
  const icon=id=>{
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  svg.setAttribute('class','reader-detail-icon');svg.setAttribute('aria-hidden','true');
+  // The shared sprite draws with stroke only; without .mobile-icon the
+  // shapes fill black and read as solid squares at 14px.
+  svg.setAttribute('class','mobile-icon reader-detail-icon');svg.setAttribute('aria-hidden','true');
   const use=document.createElementNS('http://www.w3.org/2000/svg','use');
   use.setAttribute('href','#icon-'+id);svg.append(use);return svg;
  };
@@ -1615,8 +1617,9 @@ function wireRuntime(runtime,detail,toast){
   // throttled to zero in a headless window, so it cannot be the trigger.
   void detail.offsetWidth;detail.setAttribute('data-open','');
   runtime.setAttribute('aria-expanded','true');
-  const closeButton=detail.querySelector('.reader-detail-close');
-  if(closeButton)closeButton.focus({preventScroll:true});
+  // Focus the panel, not the ×: a programmatic focus on a button draws its
+  // ring on open, and the ring belongs to keyboard navigation.
+  detail.focus({preventScroll:true});
  };
  closeDetailAtRest=closeDetail;
  const rawChip=()=>{
@@ -1641,6 +1644,10 @@ function wireRuntime(runtime,detail,toast){
    if(event.target!==runtime)return;
    event.preventDefault();detail.hasAttribute('data-open')?closeDetail():openDetail();return;
   }
+  if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
+  event.preventDefault();event.stopPropagation();closeDetail(true);
+ });
+ detail.addEventListener('keydown',event=>{
   if(event.key!=='Escape'||!detail.hasAttribute('data-open'))return;
   event.preventDefault();event.stopPropagation();closeDetail(true);
  });
