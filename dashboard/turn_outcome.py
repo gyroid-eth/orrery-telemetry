@@ -2,8 +2,8 @@
 
 This is display evidence, never an authenticated event.  Every reader is
 bounded and fails closed: a missing, truncated, or unreadable record is
-unknown, not a stalled turn.  No message body is read or returned; only the
-record's terminal status and timestamp leave this module.
+unknown, not a stalled turn.  Message content is never extracted into the
+result; only the terminal status and timestamp leave this module.
 """
 from __future__ import annotations
 
