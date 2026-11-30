@@ -349,6 +349,86 @@ def test_reply_above_a_named_input_border_is_not_work():
     assert parsed["act_state"] == "wait"
 
 
+# Transcribed from a 39-column pane (2026-11-30). The custom status line is
+# clipped before "used", which must not hide the live spinner above the input.
+_CLAUDE_39_COL_WORK = (
+    '     cd "/path/to/some/project" && for f in\n'
+    '     models/MODEL_*v1.3.229*.md; d…\n'
+    '\n'
+    '✶ Determining… (5m 3s · thinking)\n'
+    '   ✔ Update installed · Restart to u…\n'
+    '─────────────────────── StarryGalileo ─\n'
+    '❯ \n'
+    '───────────────────────────────────────\n'
+    '  Local AI | Sonnet 5.5 | ctx: 36% u…\n'
+    '  ⏵⏵ auto mode on · ⧉ 3 · esc to int…\n'
+)
+
+
+def test_narrow_claude_work_survives_a_clipped_statusline():
+    parsed = server._parse_runtime(_CLAUDE_39_COL_WORK)
+    assert (parsed['act_state'], parsed['work_secs'], parsed['work_disp']) == (
+        'work', 303, '5m03s')
+    # A clipped "u…" is composer chrome only; it must not invent ctx_used.
+    assert parsed['ctx_used'] is None
+
+
+@pytest.mark.parametrize('status', [
+    '✶ Determining… (5m 3s · thinking)',
+    '✶ Determining… (5m 3s · ↓ 23.2k tokens)',
+    '✶ Determining… (5m 3s · thought for 2s)',
+])
+@pytest.mark.parametrize('notice', [True, False])
+def test_narrow_claude_work_shapes(status, notice):
+    lines = _CLAUDE_39_COL_WORK.splitlines()
+    lines[3] = status
+    if not notice:
+        del lines[4]
+    parsed = server._parse_runtime('\n'.join(lines) + '\n')
+    assert parsed['act_state'] == 'work'
+    assert parsed['work_secs'] == 303
+
+
+def test_wide_claude_work_keeps_the_existing_shape():
+    screen = (
+        '✶ Determining… (5m 3s · ↓ 23.2k tokens)\n'
+        '────────────────────────────────────────────────────────────────────────────────\n'
+        '❯ \n'
+        '────────────────────────────────────────────────────────────────────────────────\n'
+        '  Local AI | Sonnet 5.5 | ctx: 36% used\n'
+        '  ⏵⏵ auto mode on (shift+tab to cycle) · ⧉ 3 · esc to interrupt\n'
+    )
+    parsed = server._parse_runtime(screen)
+    assert (parsed['act_state'], parsed['work_secs'], parsed['ctx_used']) == ('work', 303, 36)
+
+
+@pytest.mark.parametrize('marker', [
+    '✻ Cooked for 8s',
+    '⏺ The parser keeps the last line…',
+])
+def test_narrow_claude_completion_and_reply_ellipsis_are_not_work(marker):
+    screen = (_CLAUDE_39_COL_WORK
+              .replace('✶ Determining… (5m 3s · thinking)', marker)
+              .replace('⏵⏵ auto mode on · ⧉ 3 · esc to int…', '⏵⏵ auto mode on'))
+    parsed = server._parse_runtime(screen)
+    assert parsed['act_state'] == 'wait'
+    assert parsed['work_secs'] is None
+
+
+def test_narrow_claude_clipped_interrupt_hint_is_work_between_spinner_renders():
+    screen = (_CLAUDE_39_COL_WORK
+              .replace('✶ Determining… (5m 3s · thinking)\n', '⏺ Running the command.\n'))
+    parsed = server._parse_runtime(screen)
+    assert (parsed['act_state'], parsed['work_disp']) == ('work', None)
+
+
+@pytest.mark.parametrize('hint', ['type esc to int…', 'esc to cancel…', 'esc to'])
+def test_narrow_claude_footer_prose_does_not_invent_work(hint):
+    screen = (_CLAUDE_39_COL_WORK
+              .replace('✶ Determining… (5m 3s · thinking)\n', '⏺ Finished.\n')
+              .replace('esc to int…', hint))
+    assert server._parse_runtime(screen)['act_state'] == 'wait'
+
 
 def test_claude_completion_timestamp_does_not_join_the_update_hint():
     # Reproduce the completion and tip rows from an idle Channels pane.

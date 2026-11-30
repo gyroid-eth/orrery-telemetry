@@ -8054,6 +8054,13 @@ _STATUSLINE_HINT_RE = re.compile(
     # Claude's /model or /status line: "Model: Default (Opus 5 with 1M context)"
     r"|^\s*Model:\s",
     re.IGNORECASE)
+# 狭いペインでは Claude の statusline が "ctx: 36% u…" で切れる。"used" まで
+# 読めないので ctx_used には使わないが、入力欄の chrome であることは変わり
+# ない。これを見落とすと composer 自体が確定せず、直上のスピナーが current
+# block の末尾に来ないため work が wait に化ける。
+_CLIPPED_CTX_STATUS_RE = re.compile(
+    r"ctx:\s*\d+%\s*(?:u(?:s(?:e(?:d)?)?)?\s*)?[.…]{1,3}\s*$",
+    re.IGNORECASE)
 
 
 def _pane_model_from(tail: str) -> str | None:
@@ -8480,9 +8487,26 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             r"(?:\s+\(shift\+tab to cycle\))?(?:\s+·\s+.*)?\s*",
             line) is not None
 
+    def interrupt_control(line):
+        # A narrow mode footer clips the hint ("esc to int…"). Only a whole
+        # segment of a recognized mode footer is read, so prose mentioning the
+        # hint does not count. "esc to" is the shortest prefix accepted.
+        for segment in (part.strip() for part in line.split(" · ")):
+            if segment == "esc to interrupt":
+                return True
+            body = segment.rstrip("…. ")
+            if (segment.endswith(("…", "...")) and len(body) >= 6
+                    and "esc to interrupt".startswith(body)):
+                return True
+        return False
+
+    def clipped_status(line):
+        return _CLIPPED_CTX_STATUS_RE.search(line) is not None
+
     def chrome(line):
         row = line.strip()
-        return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row)) or usage_footer(row) or mode_footer(row)
+        return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
+                or clipped_status(row) or usage_footer(row) or mode_footer(row)
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
     def codex_wrapped_chrome(suffix):
@@ -8507,7 +8531,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         if prompt is None or re.match(r"\d+\.\s", prompt.group(1) or ""):
             continue
         suffix = lines[index + 1:]
-        if (any(_STATUSLINE_HINT_RE.search(row) or usage_footer(row) or mode_footer(row)
+        if (any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
+                or usage_footer(row) or mode_footer(row)
                 or row.strip().startswith("? for shortcuts")
                 for row in suffix)
                 and (all(chrome(row) for row in suffix)
@@ -8592,7 +8617,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             footer = next((row.strip() for row in reversed(lines[composer + 1:]) if row.strip()), "")
             # Claude can keep the current turn's interrupt control visible
             # between spinner renders. Check it after the spinner for timing.
-            if mode_footer(footer) and "esc to interrupt" in footer.split(" · "):
+            if mode_footer(footer) and interrupt_control(footer):
                 return "work", ""
         return "wait", ""
 
