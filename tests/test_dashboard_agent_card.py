@@ -444,3 +444,30 @@ def test_roster_exposes_card_fields_from_the_batched_active_pane(monkeypatch, tm
     assert row["computer_use"] is row["browser_use"] is row["parentless"] is None
     assert calls == ["list-sessions", "list-panes", "list-clients", "show-environment"]
     assert "launch-private" not in full.body("").decode()
+
+
+def test_missing_cua_driver_disables_the_direct_computer_choices(monkeypatch, tmp_path):
+    settings = tmp_path / "claude.json"
+    settings.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(settings))
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    row = {"harness_kind": "claude", "computer_use_source": "launch", "cwd": str(tmp_path),
+           "running": True}
+    unavailable = server._computer_use_unavailable(row)
+    assert set(unavailable) == {"view", "control"}
+    assert "not in ~/.claude.json" in unavailable["view"]["reason"]
+    assert "docs/computer-use.md" in unavailable["view"]["reason"]
+    settings.write_text(json.dumps({"mcpServers": {"cua-driver": {
+        "command": "/bin/echo", "args": ["mcp"]}}}), encoding="utf-8")
+    assert server._computer_use_unavailable(row) is None
+
+
+def test_computer_unavailable_keeps_off_restart_and_disables_view_control():
+    row = dict(harness_kind="claude", running=True, category="agent", parent_state="child",
+               history_binding="bound", history_session_id="session",
+               permission_resume_supported=True, computer_use="off")
+    unavailable = {mode: {"reason": "missing definition"} for mode in ("view", "control")}
+    control = agent_card.permission_controls(row, ("off",), computer_unavailable=unavailable)["computer_use"]
+    assert control["action"] == "restart"
+    assert control["can_change"] is True
+    assert control["unavailable"] == unavailable

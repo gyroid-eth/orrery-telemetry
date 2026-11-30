@@ -2589,6 +2589,28 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     }
 
 
+def _computer_use_unavailable(row: dict) -> dict | None:
+    """Why a direct Cua Driver choice cannot be offered for this child."""
+    if (row.get("harness_kind") != "claude" or sys.platform == "darwin"
+            or row.get("computer_use_source") == "relay"):
+        return None
+    cwd = row.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    try:
+        module = _child_tools_module()
+        settings = module._load_claude_settings(
+            _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
+        module._copyable_definition("cua-driver", settings, cwd)
+    except Exception as exc:
+        reason = str(exc)
+        if "not in ~/.claude.json" in reason:
+            reason += (" Add a cua-driver entry under mcpServers in ~/.claude.json, "
+                       "or follow docs/computer-use.md; choose Off to restart without it.")
+        return {mode: {"reason": reason} for mode in ("view", "control")}
+    return None
+
+
 def _stalled_turn_fields(row: dict, now: float) -> dict:
     """Mark a turn that ended abnormally and was not followed by Mail activity.
 
@@ -2925,7 +2947,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 permission_browser_modes = {}
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
         browser_options = (permission_browser_modes or {}).get(browser_kind, ("off",))
-        controls = agent_card.permission_controls(row, browser_options, browser_unavailable=permission_browser_unavailable)
+        controls = agent_card.permission_controls(
+            row, browser_options, browser_unavailable=permission_browser_unavailable,
+            computer_unavailable=_computer_use_unavailable(row))
         if controls is not None:
             row["permission_controls"] = controls
             if all(control["can_change"] for control in controls.values()):
