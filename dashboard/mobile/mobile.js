@@ -129,6 +129,8 @@ function paintPermissions(box){
  box.replaceChildren(...elements);
  box.hidden=!marks.length;
 }
+// The words the desktop's agent card prints for Browser use.
+const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Chrome'};
 // The same harness names the desktop card uses, so the phone adds no vocabulary.
 const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
 // The bar's summary is one pressable line: model name, harness, effort steps.
@@ -180,7 +182,7 @@ function contextMeter(agent){
  return meter;
 }
 window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
- harness:value=>HARNESS_LABELS[value]||'',
+ harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
  agent:name=>{const rows=(snapshot?.agents||[]).filter(a=>a.name===name);return rows.length===1?rows[0]:null;},
  refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
@@ -1596,7 +1598,7 @@ function wireRuntime(runtime,detail,toast){
    rows.append(permissionRow('Computer use','launch-computer',
     {off:'Off',view:'View',control:'Control'}[computer]||'Unknown',value(agentRow.computer_use_reason)));
    rows.append(permissionRow('Browser use','launch-browser',
-    typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown',
+    profile?.browser?.(agentRow.browser_mode)||(typeof agentRow.browser_use==='boolean'?(agentRow.browser_use?'On':'Off'):'Unknown'),
     value(agentRow.browser_use_reason)));
   }
   detail.append(rows);
@@ -1622,21 +1624,35 @@ function wireRuntime(runtime,detail,toast){
   detail.focus({preventScroll:true});
  };
  closeDetailAtRest=closeDetail;
- const rawChip=()=>{
-  const agentRow=agent()||{};
-  const raw=value(agentRow.model);
+ // A hold copies the id the panel shows. The chip carries only the outcome:
+ // printing the id again would duplicate the row and cut off on narrow phones.
+ const say=(text)=>{
+  toast.textContent=text;toast.classList.add('on');
+  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),1600);
+ };
+ const copyRaw=async()=>{
+  const raw=value((agent()||{}).model);
   if(!raw)return;
-  toast.textContent=raw;toast.classList.add('on');
-  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),5000);
+  try{
+   await navigator.clipboard.writeText(raw);say('Copied');
+  }catch(_error){
+   // Older iOS webviews only allow the selection-based copy.
+   const area=document.createElement('textarea');area.value=raw;area.setAttribute('readonly','');
+   area.style.cssText='position:fixed;top:-1000px;opacity:0';
+   document.body.append(area);area.select();
+   const ok=document.execCommand&&document.execCommand('copy');area.remove();
+   say(ok?'Copied':'Copy failed');
+  }
  };
  let pressed=false,pressTimer=0;
  runtime.addEventListener('pointerdown',()=>{
   pressed=false;clearTimeout(pressTimer);
-  pressTimer=setTimeout(()=>{pressed=true;rawChip();},450);
+  pressTimer=setTimeout(()=>{pressed=true;},450);
  });
  for(const type of ['pointerup','pointerleave','pointercancel'])runtime.addEventListener(type,()=>clearTimeout(pressTimer));
  runtime.addEventListener('click',()=>{
-  if(pressed){pressed=false;return;}
+  // The release after a hold is the gesture the clipboard needs.
+  if(pressed){pressed=false;void copyRaw();return;}
   detail.hasAttribute('data-open')?closeDetail():openDetail();
  });
  runtime.addEventListener('keydown',event=>{
@@ -1665,6 +1681,7 @@ function readerBar(){
  runtime.setAttribute('role','button');runtime.tabIndex=0;
  runtime.setAttribute('aria-expanded','false');runtime.setAttribute('aria-controls','reader-detail');
  runtime.setAttribute('aria-haspopup','dialog');
+ runtime.title='Agent details. Hold to copy the model id.';
  const detail=make('div','reader-detail');detail.id='reader-detail';detail.hidden=true;
  detail.setAttribute('role','dialog');detail.setAttribute('aria-label','Agent details');detail.tabIndex=-1;
  const toast=make('div','reader-toast');toast.setAttribute('role','status');

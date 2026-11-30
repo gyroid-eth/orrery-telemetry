@@ -54,6 +54,8 @@ def effort_step(harness, model, effort):
             return None
         return 5 if len(ladder) == 1 else 1 + int(ladder.index(effort) * 4 / (len(ladder) - 1) + .5)
     return EFFORT_STEPS.get(effort)
+# The words the desktop's agent card uses for Browser use, in its order.
+BROWSER_MODES = ('off', 'temporary', 'personal')
 # The model name the desktop card shows; a display label, never a path.
 DISPLAY = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}\Z')
 STATES = {'run', 'idle', 'finished', 'gone', 'retired', 'unknown'}
@@ -159,6 +161,20 @@ def project_agent(row):
             result['computer_use'] = row['computer_use']
         if type(row.get('browser_use')) is bool:
             result['browser_use'] = row['browser_use']
+        # Browser use reads the same place the desktop card reads: the mode on
+        # its permission control, else the recorded launch mode, else a plain
+        # off. The phone then says Temporary Chrome / My Chrome as it does.
+        mode = None
+        controls = row.get('permission_controls')
+        browser = controls.get('browser_use') if isinstance(controls, dict) else None
+        if isinstance(browser, dict) and browser.get('mode') in BROWSER_MODES:
+            mode = browser['mode']
+        if mode is None and row.get('browser_use') is False:
+            mode = 'off'
+        if mode is None and row.get('browser_mode') in BROWSER_MODES:
+            mode = row['browser_mode']
+        if mode:
+            result['browser_mode'] = mode
         if 'computer_use' in result and row.get('computer_use_source') in ('launch', 'relay'):
             result['computer_use_source'] = row['computer_use_source']
         if 'browser_use' in result and row.get('browser_use_source') == 'launch':

@@ -466,6 +466,26 @@ def test_harness_and_effort_cross_the_projection_only_as_known_values():
         assert 'effort' not in project_agent(dict(row,effort=invalid))
 
 
+def test_browser_mode_crosses_the_projection_with_the_desktop_words():
+    from dashboard.mobile_projection import project_agent
+    # The permission control's mode is what the desktop card prints.
+    row = dict(name='Alpha', running=True, browser_use=True,
+               permission_controls={'browser_use': {'mode': 'temporary', 'options': ['off', 'temporary']}})
+    assert project_agent(row)['browser_mode'] == 'temporary'
+    assert project_agent(dict(row, permission_controls={'browser_use': {'mode': 'personal'}}))['browser_mode'] == 'personal'
+    # A recorded launch mode stands in when no control was built.
+    assert project_agent(dict(row, permission_controls=None, browser_mode='personal'))['browser_mode'] == 'personal'
+    # Browser use off is off, whether or not a mode was recorded.
+    assert project_agent(dict(row, permission_controls=None, browser_use=False, browser_mode=None))['browser_mode'] == 'off'
+    # Anything outside the three words is dropped, never translated.
+    for bad in ('on', 'chrome', 'Personal', '', 1, ['temporary']):
+        projected = project_agent(dict(row, permission_controls=None, browser_mode=bad))
+        assert 'browser_mode' not in projected, bad
+    # Computer use keeps the desktop's own three values and nothing else.
+    assert project_agent(dict(row, computer_use='control'))['computer_use'] == 'control'
+    assert 'computer_use' not in project_agent(dict(row, computer_use='Control'))
+
+
 def test_model_display_and_effort_step_cross_as_bounded_values():
     from dashboard.mobile_projection import project_agent
     row=dict(name='Alpha',model='claude-opus-4-5-20251101',model_display='Opus 4.5',

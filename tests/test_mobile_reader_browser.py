@@ -124,22 +124,57 @@ def test_reader_detail_offers_the_session_controls_for_permissions(phone):
     wait("document.querySelector('.reader-session-sheet')?.open===true")
 
 
-def test_reader_summary_long_press_reveals_the_raw_model_id(phone):
+def test_reader_summary_long_press_copies_the_model_id(phone):
     _, js, wait, state = phone
-    state['snapshot']['agents'][0].update(model='claude-opus-4-5-20251101', model_display='Opus 4.5',
+    raw = 'claude-opus-4-5-20251101'
+    state['snapshot']['agents'][0].update(model=raw, model_display='Opus 4.5',
                                           harness='claude', effort='xhigh', effort_step=4)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-summary .reader-model')?.textContent==='Opus 4.5'")
     js("""(() => {
-        const line = document.querySelector('.reader-summary');
-        line.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-        return true;
+        window.__copied = [];
+        Object.defineProperty(navigator, 'clipboard', {configurable: true,
+            value: {writeText: text => { window.__copied.push(text); return Promise.resolve(); }}});
     })()""")
-    wait("document.querySelector('.reader-toast')?.classList.contains('on')===true", 3)
-    assert js("document.querySelector('.reader-toast').textContent") == 'claude-opus-4-5-20251101'
-    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerup', {bubbles: true}))")
+    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
+    time.sleep(.6)
+    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))")
     js("document.querySelector('.reader-summary').click()")
+    wait("window.__copied.length===1")
+    assert js("window.__copied[0]") == raw
+    # The hold is a copy, not a chip: the toast carries the outcome only, and
+    # the panel stays shut.
+    wait("document.querySelector('.reader-toast').classList.contains('on')===true", 3)
+    assert js("document.querySelector('.reader-toast').textContent") == 'Copied'
+    assert js("document.querySelector('.reader-toast').textContent.includes('claude')") is False
     assert js("document.querySelector('.reader-detail')?.hasAttribute('data-open')") is not True
+    # iOS must not raise its callout or start a text selection under the hold.
+    assert js("getComputedStyle(document.querySelector('.reader-summary')).userSelect") == 'none'
+    assert js("document.querySelector('.reader-summary').title") == 'Agent details. Hold to copy the model id.'
+
+
+def test_reader_browser_row_uses_the_desktop_words(phone):
+    _, js, wait, state = phone
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    for mode, shown in (('off', 'Off'), ('temporary', 'Temporary Chrome'), ('personal', 'My Chrome')):
+        state['snapshot']['agents'][0].update(browser_use=True, browser_mode=mode)
+        js("document.dispatchEvent(new Event('visibilitychange'))")
+        wait("OrreryMobileProfile.agent('SampleAgent')?.browser_mode===" + repr(mode))
+        js("document.querySelector('.reader-detail-close').click()")
+        time.sleep(.25)
+        js("document.querySelector('.reader-summary').click()")
+        wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        assert js("[...document.querySelectorAll('.reader-detail-row')].at(-1).innerText") == shown, mode
+    # A row with no recorded mode keeps the coarse boolean, never a made-up mode.
+    state['snapshot']['agents'][0].update(browser_use=True, browser_mode=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileProfile.agent('SampleAgent')?.browser_mode===undefined||OrreryMobileProfile.agent('SampleAgent')?.browser_mode===null")
+    js("document.querySelector('.reader-detail-close').click()")
+    time.sleep(.25)
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    assert js("[...document.querySelectorAll('.reader-detail-row')].at(-1).innerText") == 'On'
 
 
 def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
@@ -204,18 +239,23 @@ def test_reader_change_row_leaves_the_detail_open_when_the_sheet_cannot_open(pho
     assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'true'
 
 
-def test_reader_toast_wraps_a_long_model_id(phone):
+def test_reader_model_id_row_wraps_a_long_id(phone):
     _, js, wait, state = phone
     long_id = 'meta-llama/Llama-3.3-70B-Instruct-Turbo-Quality-2026-v2'
     state['snapshot']['agents'][0].update(model=long_id, model_display='Llama 3.3 70B', harness='hermes')
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-summary .reader-model')?.textContent==='Llama 3.3 70B'")
-    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
-    wait("document.querySelector('.reader-toast')?.classList.contains('on')===true", 3)
-    assert js("document.querySelector('.reader-toast').textContent") == long_id
-    # The chip wraps rather than cutting the id behind an ellipsis.
-    assert js("getComputedStyle(document.querySelector('.reader-toast')).whiteSpace") == 'normal'
-    assert js("document.querySelector('.reader-toast').scrollWidth<=document.querySelector('.reader-toast').clientWidth+1")
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+    # The id is readable in full: it wraps inside the row rather than ending in
+    # an ellipsis, and the row carries it as a tooltip too.
+    assert js("document.querySelector('.reader-detail .reader-detail-value.mono').textContent") == long_id
+    assert js("getComputedStyle(document.querySelector('.reader-detail .reader-detail-value.mono')).whiteSpace") == 'normal'
+    assert js("""(() => {
+        const el = document.querySelector('.reader-detail .reader-detail-value.mono');
+        return el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height > 20;
+    })()""")
+    assert js("document.querySelector('.reader-detail .reader-detail-value.mono').title") == long_id
 
 
 def test_local_inkling_uses_thinking_machines_logo_in_reader(phone):
