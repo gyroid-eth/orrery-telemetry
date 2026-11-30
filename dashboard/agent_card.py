@@ -155,7 +155,8 @@ def antigravity_tool_permissions(spec, computer=None, *, screen_live=False):
                    else {"browser_use_source": "launch"}))
 
 
-def permission_controls(row, browser_options=(), *, browser_unavailable=None):
+def permission_controls(row, browser_options=(), *, browser_unavailable=None,
+                        computer_unavailable=None):
     """Pair a display value with the action available for this roster row."""
     computer = row.get("computer_use")
     browser = row.get("browser_use")
@@ -209,6 +210,12 @@ def permission_controls(row, browser_options=(), *, browser_unavailable=None):
         unavailable = {option: detail for option, detail in browser_unavailable.items() if option not in browser_options}
         if unavailable:
             browser_control["unavailable"] = unavailable
+    computer_control = controls["computer_use"]
+    if action and computer_unavailable:
+        unavailable = {option: detail for option, detail in computer_unavailable.items()
+                       if option in ("view", "control")}
+        if unavailable:
+            computer_control["unavailable"] = unavailable
     return controls
 
 

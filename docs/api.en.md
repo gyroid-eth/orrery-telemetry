@@ -72,6 +72,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 
 API 42 adds explicit computer use for standard children launched with `orrery-screen`. [Setup and verification](https://github.com/gyroid-eth/orrery/blob/master/docs/computer-use.md)
 
+A permission request with the same `computer_use` or `browser_mode` value is treated as a restart without changing it.
 On macOS, legacy `POST /api/spawn` maps `tools.screen` with `read` or `operate` to the existing `orrery-screen` relay for generated Claude Code, Codex CLI, dsh, Hermes, and Antigravity CLI children. Omitting the server, using `orrery-screen`, and using the earlier `cua-driver` name select the same route. Use `tools.mcp:["orrery-screen"]` to start in Off.
 
 | Method | Path | Credential | Request and response |

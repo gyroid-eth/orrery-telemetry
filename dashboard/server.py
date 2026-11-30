@@ -2589,6 +2589,40 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     }
 
 
+_CUA_MISSING_REASON = ("cua-driver is not defined; add it to ~/.claude.json "
+                       "or choose Off (docs/computer-use.md)")
+
+
+@functools.lru_cache(maxsize=128)
+def _cua_definition_reason(claude_json: str, mtime_ns: int, size: int, cwd: str) -> str | None:
+    """One read/parse per ~/.claude.json version, not per roster row."""
+    try:
+        module = _child_tools_module()
+        settings = module._load_claude_settings(claude_json)
+        module._copyable_definition("cua-driver", settings, cwd)
+    except Exception:
+        return _CUA_MISSING_REASON
+    return None
+
+
+def _computer_use_unavailable(row: dict) -> dict | None:
+    """Why a direct Cua Driver choice cannot be offered for this child."""
+    if (row.get("harness_kind") != "claude" or sys.platform == "darwin"
+            or row.get("computer_use_source") == "relay"):
+        return None
+    cwd = row.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    path = _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json")
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        mtime_ns, size = info.st_mtime_ns, info.st_size
+    except OSError:
+        mtime_ns, size = 0, 0
+    reason = _cua_definition_reason(path, mtime_ns, size, cwd)
+    return {mode: {"reason": reason} for mode in ("view", "control")} if reason else None
+
+
 def _stalled_turn_fields(row: dict, now: float) -> dict:
     """Mark a turn that ended abnormally and was not followed by Mail activity.
 
@@ -2925,7 +2959,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 permission_browser_modes = {}
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
         browser_options = (permission_browser_modes or {}).get(browser_kind, ("off",))
-        controls = agent_card.permission_controls(row, browser_options, browser_unavailable=permission_browser_unavailable)
+        controls = agent_card.permission_controls(
+            row, browser_options, browser_unavailable=permission_browser_unavailable,
+            computer_unavailable=_computer_use_unavailable(row))
         if controls is not None:
             row["permission_controls"] = controls
             if all(control["can_change"] for control in controls.values()):

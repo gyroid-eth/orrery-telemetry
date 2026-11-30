@@ -662,8 +662,10 @@ def _copyable_definition(name: str, settings: dict, cwd: str) -> dict:
     if definition is None:
         raise ToolsError(
             f"MCP server {name!r} is not in ~/.claude.json (user scope or the "
-            "project of the child's directory). Servers from a project .mcp.json, "
-            "a plugin or claude.ai connectors cannot be given to a child")
+            "project of the child's directory). Add it under mcpServers there, "
+            "or choose Off to restart without it; see docs/computer-use.md. "
+            "Servers from a project .mcp.json, a plugin or claude.ai connectors "
+            "cannot be given to a child")
     if not isinstance(definition, dict):
         raise ToolsError(f"MCP server {name!r} has an invalid definition")
     for field in ("env", "headers"):

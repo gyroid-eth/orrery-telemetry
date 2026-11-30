@@ -84,6 +84,8 @@
       const resumeWithSettings = combined ? resumeChoices > 0 : catalog.can_resume && resumeChoices === 1;
       const stagePermissions = combined || resumeWithSettings;
       const effect = resumeWithSettings ? 'resume' : catalog.controls.computer_use.action;
+      const canRestart = catalog.controls.computer_use.action === 'restart'
+        && Object.hasOwn(modes.computer_use, catalog.controls.computer_use.value);
       let submit;
       const reasons = controls.map(setting => setting.reason);
       const sharedReason = reasons[0] && reasons.every(reason => reason === reasons[0]) ? reasons[0] : '';
@@ -118,7 +120,7 @@
               for (const option of choices.children) {
                 option.setAttribute('aria-pressed', String(option.value === (staged[action] ?? setting.value)));
               }
-              submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length;
+              submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length && !canRestart;
             });
             choice.value = value;
             choice.setAttribute('aria-pressed', String((staged[action] ?? setting.value) === value));
@@ -126,11 +128,14 @@
             choices.append(choice);
           }
           group.append(choices);
-          const unavailable = Object.entries(setting.unavailable);
+          const unavailable = Object.entries(setting.unavailable).filter(([, reason]) => reason);
           if (unavailable.length) {
             const list = el('ul', 'reader-session-reason');
-            for (const [value, reason] of unavailable) {
-              if (reason) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
+            const reasons = [...new Set(unavailable.map(([, reason]) => mask(reason)))];
+            if (reasons.length === 1) {
+              list.append(el('li', '', unavailable.map(([value]) => options[value]).join(' / ') + ' · ' + reasons[0]));
+            } else {
+              for (const [value, reason] of unavailable) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
             }
             group.append(list);
           }
@@ -149,7 +154,8 @@
         }
         submit = button(verb, 'reader-session-submit ' + (resumeWithSettings ? 'reader-session-resume' : 'reader-session-apply-permissions'), () => {
           const entries = Object.entries(staged);
-          const [action, value] = entries[0] || ['resume'];
+          const [action, value] = entries[0] || (canRestart
+            ? ['computer_use', catalog.controls.computer_use.value] : ['resume']);
           const change = entries.length === 2 ? {action:'permissions', value:{...staged}, effect} : {action, value, effect};
           if (resumeWithSettings) {
             const selected = entries.map(([key, mode]) => {
@@ -157,14 +163,21 @@
               return labels[setting] + ' will be set to ' + modes[setting][mode];
             });
             review(change, selected, () => settings(staged));
+          } else if (canRestart && !entries.length) {
+            review({...change, sameValue:true}, [], () => settings(staged));
           } else {
             apply(change);
           }
         });
         if (resumeWithSettings) submit.prepend(glyph('forward'));
-        submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length;
+        submit.disabled = !(resumeWithSettings && catalog.can_resume) && !Object.keys(staged).length && !canRestart;
         body.append(submit);
       } else if (controls.some(setting => setting.action === 'restart')) {
+        if (canRestart) {
+          body.append(button('Restart', 'reader-session-submit', () => review(
+            {action:'computer_use', value:catalog.controls.computer_use.value, effect:'restart', sameValue:true},
+            [], settings)));
+        }
         body.append(el('p', 'reader-session-help', 'Permission changes restart this session.'));
       }
       if (catalog.can_exit) {
@@ -187,6 +200,7 @@
       const body = frame(verb + ' ' + mask(subject.name) + '?');
       const text = exit ? 'This stops the current session.'
         : resume ? 'The same conversation will resume with its saved permissions.'
+        : change.sameValue ? 'The same conversation will restart with its current permissions.'
         : selected.length ? selected.join('. ') + '. The same conversation will resume.'
         : labels[setting] + ' will be set to ' + label + '. The same conversation will resume.';
       body.append(el('p', 'reader-session-message', text));
