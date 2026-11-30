@@ -82,34 +82,57 @@ def test_missing_item_is_named_only_when_the_probe_confirms_it(reader):
     assert str(error.value) == 'credential_unavailable'
 
 
-def test_fake_runner_without_explicit_probe_never_queries_the_bus(reader, monkeypatch):
-    monkeypatch.setattr(reader.subprocess, 'run',
-                        lambda *args, **kwargs: pytest.fail('unexpected D-Bus probe'))
+def test_failed_lookup_always_uses_the_value_free_probe(reader):
+    calls = []
+
+    def probe(argv, **options):
+        calls.append(argv)
+        assert argv[-7:] == ['SearchItems', 'a{ss}', '2', 'account',
+                             'fixture-account', 'service', 'fixture-service']
+        return SimpleNamespace(returncode=0, stdout='aoao 1 "/open/item" 0\n')
+
     with pytest.raises(ValueError) as error:
-        reader.read_ref(REF, runner=lambda argv, **options: SimpleNamespace(returncode=1, stdout=b''))
+        reader.read_ref(REF, runner=lambda argv, **options: SimpleNamespace(returncode=1, stdout=b''),
+                        probe_runner=probe)
     assert str(error.value) == 'credential_unavailable'
+    assert len(calls) == 1
 
 
-def test_default_collection_warning_is_emitted_only_on_a_confirmed_root(reader):
-    root = lambda argv, **options: SimpleNamespace(returncode=0, stdout='o "/"\n')
+def test_default_collection_warning_uses_the_read_alias_method(reader):
+    seen = []
+
+    def root(argv, **options):
+        seen.append(argv)
+        assert argv[-7:] == ['call', 'org.freedesktop.secrets', '/org/freedesktop/secrets',
+                             'org.freedesktop.Secret.Service', 'ReadAlias', 's', 'default']
+        return SimpleNamespace(returncode=0, stdout='o "/"\n')
+
     stream = io.StringIO()
     assert reader.default_collection_missing(runner=root) is True
-    assert reader.warn_default_collection(REF, runner=root, stream=stream) is True
+    assert reader.warn_default_collection(REF, item_state='missing', runner=root, stream=stream) is True
     warning = stream.getvalue()
     assert 'no default collection' in warning and 'ReadAlias' in warning
+    assert 'Existing keyring items can still be read' in warning
+    assert '--collection' in warning and 'persistent destination' in warning
+    assert 'cannot be unlocked or read' not in warning
     assert CANARY not in warning and 'fixture-service' not in warning
+
+    # An item that is already saved stays readable, so do not query or warn.
+    calls, stream = len(seen), io.StringIO()
+    assert reader.warn_default_collection(REF, item_state='unlocked', runner=root, stream=stream) is False
+    assert len(seen) == calls and stream.getvalue() == ''
 
     collection = lambda argv, **options: SimpleNamespace(
         returncode=0, stdout='o "/org/freedesktop/secrets/collection/login"\n')
     assert reader.default_collection_missing(runner=collection) is False
     stream = io.StringIO()
-    assert reader.warn_default_collection(REF, runner=collection, stream=stream) is False
+    assert reader.warn_default_collection(REF, item_state='missing', runner=collection, stream=stream) is False
     assert stream.getvalue() == ''
 
     failed = lambda argv, **options: SimpleNamespace(returncode=1, stdout='')
     assert reader.default_collection_missing(runner=failed) is False
     assert reader.warn_default_collection({'store': 'keychain', 'service': 's', 'account': 'a'},
-                                          runner=root, stream=stream) is False
+                                          item_state='missing', runner=root, stream=stream) is False
 
 
 @pytest.mark.parametrize('reason', ['credential_unavailable', 'credential_item_missing'])

@@ -25,8 +25,9 @@ LOCKED_MESSAGE = (
 )
 DEFAULT_COLLECTION_WARNING = (
     'Warning: the Secret Service has no default collection (ReadAlias is "/"). '
-    'Set the collection that stores this keyring item; otherwise the item '
-    'cannot be unlocked or read.'
+    'Existing keyring items can still be read. When saving a new item, pass the '
+    "collection's object path with --collection; otherwise it has no persistent "
+    'destination.'
 )
 _SEARCH_REPLY = re.compile(
     r'aoao\s+(\d+)((?:\s+"?/[^"\s]+"?)*)\s+(\d+)((?:\s+"?/[^"\s]+"?)*)\s*'
@@ -124,7 +125,8 @@ def ref_is_locked(ref, *, runner=None):
 def default_collection_missing(*, runner=None):
     """True only when the Secret Service confirms that ReadAlias is '/'.
 
-    A failed query is False: a warning is emitted only on a confirmed fact.
+    ReadAlias is a method, not a property. A failed query is False: a warning
+    is emitted only on a confirmed fact.
     """
     if sys.platform != 'linux':
         return False
@@ -132,8 +134,9 @@ def default_collection_missing(*, runner=None):
            'LANG': 'C.UTF-8', **context()}
     bus = (['--address=' + env['DBUS_SESSION_BUS_ADDRESS']]
            if 'DBUS_SESSION_BUS_ADDRESS' in env else ['--user'])
-    argv = [BUSCTL, *bus, '--timeout=2s', 'get-property', 'org.freedesktop.secrets',
-            '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'ReadAlias']
+    argv = [BUSCTL, *bus, '--timeout=2s', 'call', 'org.freedesktop.secrets',
+            '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service',
+            'ReadAlias', 's', 'default']
     try:
         result = (runner or subprocess.run)(argv, env=env, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3)
@@ -143,9 +146,13 @@ def default_collection_missing(*, runner=None):
             and re.fullmatch(r'o\s+"/"\s*', result.stdout) is not None)
 
 
-def warn_default_collection(ref, *, runner=None, stream=None):
-    """Warn about a collectionless Secret Service without blocking a launch."""
-    if validate_ref(ref)['store'] != 'secret-service':
+def warn_default_collection(ref, *, item_state, runner=None, stream=None):
+    """Warn only when a missing item is saved without a default collection.
+
+    An existing item is still readable when ReadAlias is '/', so a healthy
+    configuration must not print this warning on every launch.
+    """
+    if item_state != 'missing' or validate_ref(ref)['store'] != 'secret-service':
         return False
     if not default_collection_missing(runner=runner):
         return False
@@ -176,7 +183,6 @@ def read_ref(ref, *, runner=None, probe_runner=None):
     # A locked item, an unreadable value and an unparseable probe keep the
     # existing credential_unavailable result instead of asserting a cause.
     if (ref['store'] == 'secret-service' and result.returncode
-            and (runner is None or probe_runner is not None)
             and ref_state(ref, runner=probe_runner) == 'missing'):
         raise ValueError('credential_item_missing')
     try:

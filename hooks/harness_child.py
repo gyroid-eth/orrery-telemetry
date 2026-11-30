@@ -441,8 +441,10 @@ def prepare(args):
             if state == 'locked':
                 raise ValueError('credential_keyring_locked')
             if state == 'missing':
+                # Only a missing item needs a save destination; an item already
+                # saved is readable even when ReadAlias is '/'.
+                llm_secret_reader.warn_default_collection(ref, item_state=state)
                 raise ValueError('credential_item_missing')
-            llm_secret_reader.warn_default_collection(ref)
     state_dir = child_file.parent / (args.agent_name + '.harness') / args.generation
     state_dir.mkdir(parents=True, mode=0o700)
     os.chmod(state_dir, 0o700)

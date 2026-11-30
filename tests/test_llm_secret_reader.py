@@ -82,8 +82,10 @@ def test_failure_never_returns_ambient_or_raw_output(prepared, rc, output):
     def run(*args, **kwargs):
         calls.append(1)
         return SimpleNamespace(returncode=rc, stdout=output)
+    def probe(*args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout='aoao 1 "/open/item" 0\n')
     with pytest.raises(ValueError) as error:
-        reader.read_ref(REF, runner=run)
+        reader.read_ref(REF, runner=run, probe_runner=probe)
     assert str(error.value) == 'credential_unavailable'
     assert calls == [1]
 
