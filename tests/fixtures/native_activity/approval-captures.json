@@ -65,6 +65,13 @@
       "dismissed": "● Ran (/usr/bin/printf ORRERY_FIXTURE) (ctrl+o to expand)\n\n  ⎿  Interrupted · What should Antigravity CLI do instead?\n──────────────────────────────────────────────────────────────────────────\n>\n──────────────────────────────────────────────────────────────────────────\n? for shortcuts                                 auto · Gemini 4 Neon · low\n"
     },
     {
+      "id": "agy-command-status-footer",
+      "program": "agy",
+      "version": "1.5.16",
+      "active": "\nRequesting permission for:\n   python3\n/tmp/fixture/brain/20eac01f-76da-4a73-ab87-6f32beee2e2\n5/scratch/stage_repo.py\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'python3\n/tmp/fixture/brain/20eac01f-76da-4a73-ab87-6f...'\n  3. Yes, and always allow for commands that start with 'python3\n/tmp/fixture/brain/20eac01f-76da-4a73-ab87-6f...' (Persist\nto settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nauto · Gemini 4 Neon (High) · high\n",
+      "dismissed": "● Ran (/usr/bin/printf ORRERY_FIXTURE) (ctrl+o to expand)\n\n  ⎿  Interrupted · What should Antigravity CLI do instead?\n──────────────────────────────────────────────────────────────────────────\n>\n──────────────────────────────────────────────────────────────────────────\n? for shortcuts                                 auto · Gemini 4 Neon · low\n"
+    },
+    {
       "id": "dsh-long-approval-clipped-controls",
       "program": "dsh",
       "version": "0.16.1",
