@@ -78,7 +78,9 @@ def test_here_tag_placement_matches_the_cockpit_rule():
 def embedded(tmp_path):
     endpoint = os.environ.get("ORRERY_TEST_CDP_URL")
     if not endpoint:
-        pytest.skip("set ORRERY_TEST_CDP_URL to an existing CDP browser")
+        pytest.skip(
+            "set ORRERY_TEST_CDP_URL to an existing CDP browser "
+            "(or run scripts/test-browser.sh start and export its output)")
     bundle = tmp_path / "demo"
     subprocess.run(["bash", str(DASHBOARD / "demo" / "build.sh"), str(bundle)], check=True,
                    capture_output=True, timeout=60)

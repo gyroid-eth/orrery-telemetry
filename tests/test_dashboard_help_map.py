@@ -141,7 +141,9 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 def demo_page(tmp_path):
     endpoint = os.environ.get("ORRERY_TEST_CDP_URL")
     if not endpoint:
-        pytest.skip("set ORRERY_TEST_CDP_URL to an existing CDP browser")
+        pytest.skip(
+            "set ORRERY_TEST_CDP_URL to an existing CDP browser "
+            "(or run scripts/test-browser.sh start and export its output)")
     # The demo bundle, as published: build.sh is what adds the stories (and the help map).
     bundle = tmp_path / "demo"
     subprocess.run(["bash", str(DASHBOARD / "demo" / "build.sh"), str(bundle)], check=True,
