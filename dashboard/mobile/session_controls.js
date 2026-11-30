@@ -128,11 +128,14 @@
             choices.append(choice);
           }
           group.append(choices);
-          const unavailable = Object.entries(setting.unavailable);
+          const unavailable = Object.entries(setting.unavailable).filter(([, reason]) => reason);
           if (unavailable.length) {
             const list = el('ul', 'reader-session-reason');
-            for (const [value, reason] of unavailable) {
-              if (reason) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
+            const reasons = [...new Set(unavailable.map(([, reason]) => mask(reason)))];
+            if (reasons.length === 1) {
+              list.append(el('li', '', unavailable.map(([value]) => options[value]).join(' / ') + ' · ' + reasons[0]));
+            } else {
+              for (const [value, reason] of unavailable) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
             }
             group.append(list);
           }
@@ -160,6 +163,8 @@
               return labels[setting] + ' will be set to ' + modes[setting][mode];
             });
             review(change, selected, () => settings(staged));
+          } else if (canRestart && !entries.length) {
+            review({...change, sameValue:true}, [], () => settings(staged));
           } else {
             apply(change);
           }

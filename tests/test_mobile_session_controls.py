@@ -250,3 +250,17 @@ def test_running_off_restarts_with_the_current_permission(phone):
     assert [p for op, p in state['calls'] if op == 'session' and p['action'] != 'view'] == [
         dict(epoch='fixture-epoch', action='computer_use', ticket='a'*32, value='off')
     ]
+
+
+@pytest.mark.parametrize('phone', [{
+    'session': True, 'permission_batch': True, 'computer_off': True,
+    'computer_unavailable': {'view': 'cua-driver is not defined; add it or choose Off',
+                             'control': 'cua-driver is not defined; add it or choose Off'},
+}], indirect=True)
+def test_phone_shows_one_shared_unavailable_reason(phone):
+    _, js, wait, state = phone
+    wait("!!document.querySelector('.reader-session-trigger')")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-reason li') !== null")
+    items = js("[...document.querySelectorAll('.reader-session-reason li')].map(li=>li.textContent)")
+    assert items.count('View / Control · cua-driver is not defined; add it or choose Off') == 1

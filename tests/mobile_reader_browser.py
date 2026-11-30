@@ -192,7 +192,7 @@ def serve_reader(session=None):
                     effect='resume' if stopped else 'restart'
                     controls = dict(
                         computer_use=dict(value='view' if stopped else ('off' if state.get('computer_off') else None), action=effect, options=['off', 'view', 'control'],
-                                          reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable={}),
+                                          reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable=state.get('computer_unavailable', {})),
                         browser_use=dict(value='off', action=effect, options=['off', 'temporary'],
                                          reason='', observation='', unavailable={'personal':'My Chrome is unavailable'}),
                     )

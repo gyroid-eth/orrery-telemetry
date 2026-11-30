@@ -455,7 +455,7 @@ def test_missing_cua_driver_disables_the_direct_computer_choices(monkeypatch, tm
            "running": True}
     unavailable = server._computer_use_unavailable(row)
     assert set(unavailable) == {"view", "control"}
-    assert "not in ~/.claude.json" in unavailable["view"]["reason"]
+    assert unavailable["view"]["reason"] == server._CUA_MISSING_REASON
     assert "docs/computer-use.md" in unavailable["view"]["reason"]
     settings.write_text(json.dumps({"mcpServers": {"cua-driver": {
         "command": "/bin/echo", "args": ["mcp"]}}}), encoding="utf-8")
@@ -471,3 +471,48 @@ def test_computer_unavailable_keeps_off_restart_and_disables_view_control():
     assert control["action"] == "restart"
     assert control["can_change"] is True
     assert control["unavailable"] == unavailable
+
+
+@pytest.mark.parametrize("harness", ["codex", "dsh", "hermes", "antigravity"])
+def test_cua_preflight_is_claude_only(monkeypatch, tmp_path, harness):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    row = {"harness_kind": harness, "computer_use_source": "launch", "cwd": str(tmp_path)}
+    assert server._computer_use_unavailable(row) is None
+
+
+def test_cua_preflight_skips_macos(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    row = {"harness_kind": "claude", "computer_use_source": "launch", "cwd": str(tmp_path)}
+    assert server._computer_use_unavailable(row) is None
+
+
+def test_cua_preflight_never_echoes_env_values(monkeypatch, tmp_path):
+    settings = tmp_path / "claude.json"
+    settings.write_text(json.dumps({"mcpServers": {"cua-driver": {
+        "command": "/bin/echo", "env": {"SECRET": "do-not-leak"}}}}), encoding="utf-8")
+    monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(settings))
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    row = {"harness_kind": "claude", "computer_use_source": "launch", "cwd": str(tmp_path)}
+    reason = server._computer_use_unavailable(row)["view"]["reason"]
+    assert reason == server._CUA_MISSING_REASON
+    assert "SECRET" not in reason and "do-not-leak" not in reason
+
+
+def test_cua_preflight_reads_the_file_once_per_version(monkeypatch, tmp_path):
+    class Fake:
+        calls = 0
+        def _load_claude_settings(self, _path):
+            Fake.calls += 1
+            return {}
+        def _copyable_definition(self, *_args):
+            raise RuntimeError("missing")
+    settings = tmp_path / "claude.json"
+    settings.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(settings))
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_child_tools_module", lambda: Fake())
+    server._cua_definition_reason.cache_clear()
+    row = {"harness_kind": "claude", "computer_use_source": "launch", "cwd": str(tmp_path)}
+    assert server._computer_use_unavailable(row)["view"]["reason"] == server._CUA_MISSING_REASON
+    assert server._computer_use_unavailable(row)["view"]["reason"] == server._CUA_MISSING_REASON
+    assert Fake.calls == 1

@@ -71,6 +71,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 
 API 42 の computer use は、標準の子が `orrery-screen` を選択したときに利用できます。[準備と確認手順](https://github.com/gyroid-eth/orrery/blob/master/docs/computer-use.md)
 
+同じ `computer_use`／`browser_mode` の値を送る permission は、値を変えずに再起動する要求として扱います。
 macOS の legacy `POST /api/spawn` は、生成する Claude Code、Codex CLI、dsh、Hermes、Antigravity CLI で `tools.screen` の `read`／`operate` を既存の `orrery-screen` に割り当てます。サーバー名省略、`orrery-screen`、従来の `cua-driver` 指定で同じ経路を使います。`tools.mcp:["orrery-screen"]` は初期値 Off です。
 
 | Method | Path | 資格 | Request と Response |

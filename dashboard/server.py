@@ -2589,6 +2589,22 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     }
 
 
+_CUA_MISSING_REASON = ("cua-driver is not defined; add it to ~/.claude.json "
+                       "or choose Off (docs/computer-use.md)")
+
+
+@functools.lru_cache(maxsize=128)
+def _cua_definition_reason(claude_json: str, mtime_ns: int, size: int, cwd: str) -> str | None:
+    """One read/parse per ~/.claude.json version, not per roster row."""
+    try:
+        module = _child_tools_module()
+        settings = module._load_claude_settings(claude_json)
+        module._copyable_definition("cua-driver", settings, cwd)
+    except Exception:
+        return _CUA_MISSING_REASON
+    return None
+
+
 def _computer_use_unavailable(row: dict) -> dict | None:
     """Why a direct Cua Driver choice cannot be offered for this child."""
     if (row.get("harness_kind") != "claude" or sys.platform == "darwin"
@@ -2597,18 +2613,14 @@ def _computer_use_unavailable(row: dict) -> dict | None:
     cwd = row.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         return None
+    path = _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json")
     try:
-        module = _child_tools_module()
-        settings = module._load_claude_settings(
-            _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
-        module._copyable_definition("cua-driver", settings, cwd)
-    except Exception as exc:
-        reason = str(exc)
-        if "not in ~/.claude.json" in reason:
-            reason += (" Add a cua-driver entry under mcpServers in ~/.claude.json, "
-                       "or follow docs/computer-use.md; choose Off to restart without it.")
-        return {mode: {"reason": reason} for mode in ("view", "control")}
-    return None
+        info = os.stat(path, follow_symlinks=False)
+        mtime_ns, size = info.st_mtime_ns, info.st_size
+    except OSError:
+        mtime_ns, size = 0, 0
+    reason = _cua_definition_reason(path, mtime_ns, size, cwd)
+    return {mode: {"reason": reason} for mode in ("view", "control")} if reason else None
 
 
 def _stalled_turn_fields(row: dict, now: float) -> dict:
