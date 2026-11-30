@@ -70,7 +70,8 @@ def test_fresh_manifest_owns_exact_four_files_and_private_uninstall_keeps_neighb
         INSTALL_DIR=str(install), PYTHON_BIN=sys.executable, REPO_ROOT=str(ROOT), SCRIPT_DIR=str(ROOT / 'scripts'),
         AGENT_MAIL_NAME_CAPABILITY_JSON='{}', ENV_FILE=str(install / 'env.sh'),
         SAFE_MERGE_RESULT_FILE=str(install / 'no-settings-result'), MCP_MERGE_RESULT_FILE=str(install / 'no-mcp-result'),
-        CLAUDE_SKILLS_DIR=str(tmp_path / 'unused-claude-skills'), CODEX_SKILLS_DIR=str(tmp_path / 'unused-codex-skills'))
+        CLAUDE_SKILLS_DIR=str(tmp_path / 'unused-claude-skills'), CODEX_SKILLS_DIR=str(tmp_path / 'unused-codex-skills'),
+        GEMINI_SKILLS_DIR=str(tmp_path / 'unused-gemini-skills'))
     script = '\n'.join(['set -eu', 'plan() { :; }',
         *[name + '=' + shlex.quote(value) for name, value in variables.items()], function,
         'write_manifest manual "" "" ""'])
