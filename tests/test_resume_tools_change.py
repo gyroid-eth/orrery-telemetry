@@ -162,7 +162,7 @@ def test_joint_permission_check_and_resume_change_both_in_one_launch(stopped, mo
 
     tools = {"browser_mode": "off", "mcp": ["reader"],
              "screen": {"server": "orrery-screen", "access": "read"}}
-    def check_relay(selection):
+    def check_relay(selection, **_kwargs):
         assert selection["tools"] == tools
 
     monkeypatch.setattr(child_tools, "check_screen_relay", check_relay)
