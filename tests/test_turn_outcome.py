@@ -49,6 +49,30 @@ def test_claude_api_error(tmp_path):
     assert turn_outcome.observe("claude-code", path, now=NOW)["reason"] == "api_error"
 
 
+def test_claude_normal_end_ignores_a_later_error(tmp_path):
+    path = _write(tmp_path / "late-error.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 30)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "end_turn"},
+         "timestamp": _iso(NOW - 20)},
+        {"type": "system", "level": "error", "subtype": "api_error",
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW)["state"] == "ok"
+
+
+def test_claude_normal_end_ignores_a_sidechain_error(tmp_path):
+    path = _write(tmp_path / "sidechain-error.jsonl", [
+        {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 30)},
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "end_turn"},
+         "timestamp": _iso(NOW - 20)},
+        {"type": "system", "level": "error", "subtype": "api_error",
+         "isSidechain": True, "timestamp": _iso(NOW - 10)},
+        {"type": "user", "isSidechain": True, "message": {"content": "subagent"},
+         "timestamp": _iso(NOW - 5)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW)["state"] == "ok"
+
+
 def test_claude_normal_and_new_unfinished_turn(tmp_path):
     normal = _write(tmp_path / "normal.jsonl", [
         {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
@@ -81,6 +105,18 @@ def test_codex_max_tokens_and_normal(tmp_path):
     rows[-1]["payload"].pop("error")
     normal = _write(tmp_path / "normal.jsonl", rows)
     assert turn_outcome.observe("codex-cli", normal, now=NOW)["state"] == "ok"
+
+
+def test_codex_normal_terminal_ignores_a_later_error(tmp_path):
+    path = _write(tmp_path / "normal-then-error.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "task_complete", "turn_id": "t1", "completed_at": NOW - 20}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "error", "message": "late tool error"}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW)["state"] == "ok"
 
 
 def test_codex_api_error_and_unfinished(tmp_path):
@@ -153,16 +189,17 @@ def test_hermes_length_error_and_normal(tmp_path):
     length = _hermes_db(tmp_path / "length.db", [
         ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length")])
     assert turn_outcome.observe("hermes", length, session_id="s1", now=NOW)["reason"] == "max_tokens"
-    error = _hermes_db(tmp_path / "error.db", [
-        ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "error")])
-    assert turn_outcome.observe("hermes", error, session_id="s1", now=NOW)["reason"] == "api_error"
+    for finish in ("error", "agent_error", "content_filter"):
+        error = _hermes_db(tmp_path / f"{finish}.db", [
+            ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, finish)])
+        assert turn_outcome.observe("hermes", error, session_id="s1", now=NOW)["reason"] == "api_error"
     normal = _hermes_db(tmp_path / "normal.db", [
         ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "stop")])
     assert turn_outcome.observe("hermes", normal, session_id="s1", now=NOW)["state"] == "ok"
     replied = _hermes_db(tmp_path / "replied.db", [
         ("s1", "user", NOW - 20, None), ("s1", "assistant", NOW - 10, "length"),
         ("s1", "user", NOW - 5, None)])
-    assert turn_outcome.observe("hermes", replied, session_id="s1", now=NOW)["state"] == "ok"
+    assert turn_outcome.observe("hermes", replied, session_id="s1", now=NOW)["state"] == "unknown"
 
 
 def test_agy_output_limit_and_api_error(tmp_path):
@@ -183,6 +220,16 @@ def test_agy_output_limit_and_api_error(tmp_path):
         {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 10)},
     ])
     assert turn_outcome.observe("antigravity-cli", normal, now=NOW)["state"] == "ok"
+
+
+def test_agy_normal_terminal_ignores_a_later_error(tmp_path):
+    path = _write(tmp_path / "normal-then-error.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "A tool invocation failed"},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW)["state"] == "ok"
 
 
 def test_agy_old_error_then_new_turn_is_not_stalled(tmp_path):
@@ -228,7 +275,13 @@ def test_waiting_child_is_stalled_until_mail_activity(monkeypatch):
     assert server._stalled_turn_fields(_row(mail_active=NOW - 5), NOW) == {}
 
 
-def test_normal_finished_child_is_not_stalled(monkeypatch):
+def test_finished_rows_are_never_stalled(monkeypatch):
+    monkeypatch.setattr(turn_outcome, "observe",
+                        lambda *_a, **_k: {"state": "stalled", "reason": "max_tokens", "at": NOW - 10})
+    assert server._stalled_turn_fields(_row(running=False, category="finished"), NOW) == {}
+
+
+def test_normal_waiting_child_is_not_stalled(monkeypatch):
     monkeypatch.setattr(turn_outcome, "observe",
                         lambda *_a, **_k: {"state": "ok", "reason": "", "at": NOW - 10})
     assert server._stalled_turn_fields(_row(), NOW) == {}

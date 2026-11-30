@@ -2592,17 +2592,14 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
 def _stalled_turn_fields(row: dict, now: float) -> dict:
     """Mark a turn that ended abnormally and was not followed by Mail activity.
 
-    The pane only says ``wait`` for both a child that finished and one that hit
-    the output limit.  The transcript's terminal record is the difference.  A
-    bound transcript is required, and the existing Mail activity timestamp is
-    the only "reported afterwards" evidence: a send (or any other Mail activity)
-    after the turn suppresses the marker.  Missing evidence stays unknown.
+    Only a running child at its prompt is considered: a finished child is not
+    marked.  A bound transcript is required, and the existing Mail activity
+    timestamp is the only "reported afterwards" evidence: a send (or any other
+    Mail activity) after the turn suppresses the marker.  Missing evidence stays
+    unknown.
     """
     activity = row.get("act_state")
-    if activity in ("work", "ask", "question"):
-        return {}
-    if not (activity == "wait" or (row.get("running") is False
-                                   and row.get("category") in ("agent", "finished"))):
+    if activity != "wait" or row.get("running") is not True:
         return {}
     if row.get("history_binding") != "bound":
         return {}

@@ -39,10 +39,18 @@ interrupt hint. A dsh approval hint alone stays unknown.
 The context parser itself does not infer activity.
 
 The roster adds a separate `stalled` display state from the bound conversation's
-terminal record, never from the pane. It applies only when the last turn ended
-at the output limit or with an API error, no Mail activity followed, and the
-agent is not working. Normal completion, approval and question rows stay
-unchanged; an unreadable or unbound record stays unknown.
+terminal record, never from the pane. It applies only to a running child at its
+prompt (`act_state: wait`) when the last turn ended at the output limit or with
+an API error and no Mail activity followed. A finished child is not marked.
+Normal completion, approval and question rows stay unchanged; an unreadable or
+unbound record stays unknown.
+
+`mail_active` is the existing last Mail activity timestamp, not a send to the
+parent: a parent nudge or any other Mail activity can clear the marker. The dsh
+`.jsonl.zstd` reader needs the `zstd` command and gives up after an 8-second
+total deadline, leaving the outcome unknown. Hermes treats `error`,
+`agent_error`, and `content_filter` as API failures; a trailing user or tool row
+is interrupted and is not marked.
 
 Supported formats are dsh-tui 0.16.1's English/Chinese approval and question
 panels (including folded questions), its interrupt footer, and Hermes

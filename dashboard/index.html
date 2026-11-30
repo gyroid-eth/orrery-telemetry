@@ -34577,7 +34577,7 @@ function bay(a,i){
     ? `<img class="pimg" src="${portURL(pkey,true)}" alt="" loading="lazy" `+
       `onerror="portraitFallback(this)">`
     : `<div class="pna">${esc(a.name.slice(0,2).toUpperCase())}</div>`;
-  const stCls=a.act_state?' st-'+a.act_state:'';
+  const stCls=a.running&&a.act_state?' st-'+a.act_state:'';
   // kill button: finished/gone かつ tmux client が attached していない場合のみ。
   // attached=True は「人間が画面で見ている」サイン。running 判定が /compact 中などに
   // false negative になっても、attached が出ているうちは絶対に kill ボタンを出さない。

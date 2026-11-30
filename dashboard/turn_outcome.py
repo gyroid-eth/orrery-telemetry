@@ -17,6 +17,7 @@ import select
 import sqlite3
 import stat
 import subprocess
+import time
 
 TAIL_BYTES = 512 * 1024
 STALLED_MAX_AGE = 24 * 60 * 60
@@ -128,10 +129,14 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     except OSError:
         return None
     chunks, total, trimmed = deque(), 0, False
+    deadline = time.monotonic() + _ZSTD_TIMEOUT
     try:
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
             if os.name != "nt":
-                ready, _, _ = select.select([process.stdout], [], [], _ZSTD_TIMEOUT)
+                ready, _, _ = select.select([process.stdout], [], [], remaining)
                 if not ready:
                     return None
             chunk = process.stdout.read(65536)
@@ -161,7 +166,7 @@ def _zstd_rows(path, limit=TAIL_BYTES):
 
 
 def _claude_human(row):
-    if row.get("type") != "user" or row.get("isMeta"):
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") is True:
         return False
     origin = row.get("origin")
     if isinstance(origin, dict) and origin.get("kind"):
@@ -182,22 +187,23 @@ def _claude(rows):
     for index, row in enumerate(rows[start + 1:], start + 1):
         if row.get("type") == "assistant" and row.get("isSidechain") is not True:
             assistant = (index, row)
-        elif (row.get("type") == "system"
+        elif (row.get("type") == "system" and row.get("isSidechain") is not True
               and (row.get("level") == "error" or row.get("subtype") == "api_error")):
             error = (index, row)
-    if assistant is not None:
-        index, row = assistant
-        at = _epoch(row.get("timestamp"))
-        message = row.get("message") or {}
-        if row.get("isApiErrorMessage") is True:
-            return _result("stalled", "api_error", at)
-        if message.get("stop_reason") == "max_tokens":
-            return _result("stalled", "max_tokens", at)
-        if error is None or error[0] < index:
-            return _result("ok", "", at)
-    if error is not None:
-        return _result("stalled", "api_error", _epoch(error[1].get("timestamp")))
-    return None
+    if assistant is None:
+        return (_result("stalled", "api_error", _epoch(error[1].get("timestamp")))
+                if error is not None else None)
+    # The last non-sidechain assistant is the turn's terminal.  A later system
+    # error can belong to another request or tool and must not override a
+    # normal end_turn.
+    row = assistant[1]
+    at = _epoch(row.get("timestamp"))
+    message = row.get("message") or {}
+    if row.get("isApiErrorMessage") is True:
+        return _result("stalled", "api_error", at)
+    if message.get("stop_reason") == "max_tokens":
+        return _result("stalled", "max_tokens", at)
+    return _result("ok", "", at)
 
 
 def _codex(rows):
@@ -207,22 +213,21 @@ def _codex(rows):
                   in ("task_started", "turn_started")), None)
     if start is None:
         return None
+    trailing_error = None
     for row in reversed(rows[start + 1:]):
         if row.get("type") != "event_msg":
             continue
         payload = row.get("payload") or {}
         kind = payload.get("type")
         at = _epoch(payload.get("completed_at") or row.get("timestamp"))
-        if kind in ("task_complete", "turn_complete"):
+        if kind in ("task_complete", "turn_complete", "turn_aborted"):
             failure = payload.get("error")
             return (_result("stalled", _failure_kind(failure), at) if failure
                     else _result("ok", "", at))
-        if kind == "turn_aborted":
-            failure = payload.get("error")
-            return (_result("stalled", _failure_kind(failure), at) if failure
-                    else _result("ok", "", at))
-        if kind == "error":
-            return _result("stalled", "api_error", _epoch(row.get("timestamp")))
+        if kind == "error" and trailing_error is None:
+            trailing_error = row
+    if trailing_error is not None:
+        return _result("stalled", "api_error", _epoch(trailing_error.get("timestamp")))
     return None
 
 
@@ -244,6 +249,9 @@ def _dsh(rows):
             return _result("ok", "", at)
         return None
     return None
+
+
+_HERMES_ERRORS = frozenset({"error", "agent_error", "content_filter"})
 
 
 def _hermes(path, session_id):
@@ -269,11 +277,13 @@ def _hermes(path, session_id):
     if row is None:
         return None
     role, finish, at = row
+    finish = finish.strip().lower() if isinstance(finish, str) else finish
     if role != "assistant":
-        return _result("ok", "", _epoch(at))
+        # A trailing user/tool row is interrupted, not an API failure.
+        return _result("unknown")
     if finish == "length":
         return _result("stalled", "max_tokens", _epoch(at))
-    if finish == "error":
+    if finish in _HERMES_ERRORS:
         return _result("stalled", "api_error", _epoch(at))
     return _result("ok", "", _epoch(at))
 
@@ -283,14 +293,19 @@ def _agy(rows):
                   if rows[index].get("type") == "USER_INPUT"), None)
     if start is None:
         return None
-    for row in reversed(rows[start + 1:]):
+    normal, failure = None, None
+    for row in rows[start + 1:]:
         kind, status = row.get("type"), row.get("status")
         if kind == "PLANNER_RESPONSE" and status == "DONE":
-            return _result("ok", "", _epoch(row.get("created_at")))
-        if kind == "ERROR_MESSAGE" or (kind == "PLANNER_RESPONSE" and status == "ERROR"):
-            text = " ".join(_text(row.get("error") or row.get("content")).lower().split())
-            reason = "max_tokens" if any(marker in text for marker in _AGY_OUTPUT_LIMIT) else "api_error"
-            return _result("stalled", reason, _epoch(row.get("created_at")))
+            normal = row
+        elif kind == "ERROR_MESSAGE" or (kind == "PLANNER_RESPONSE" and status == "ERROR"):
+            failure = row
+    if normal is not None:
+        return _result("ok", "", _epoch(normal.get("created_at")))
+    if failure is not None:
+        text = " ".join(_text(failure.get("error") or failure.get("content")).lower().split())
+        reason = "max_tokens" if any(marker in text for marker in _AGY_OUTPUT_LIMIT) else "api_error"
+        return _result("stalled", reason, _epoch(failure.get("created_at")))
     return None
 
 
