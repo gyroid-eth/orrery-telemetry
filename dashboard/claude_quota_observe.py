@@ -3,7 +3,8 @@
 
 This helper is intentionally opt-in. ORRERY does not overwrite an existing
 Claude statusLine command. Operators who choose this helper receive a compact
-status line while the quota fields are copied into dashboard runtime state.
+status line, including the context percentage Claude Code reports, while the
+quota fields are copied into dashboard runtime state.
 
 An operator who already has a status line keeps it by wrapping it::
 
@@ -157,6 +158,19 @@ def _remaining(window: object) -> float | None:
     return max(0.0, min(100.0, 100.0 - used))
 
 
+def _context_used(payload: dict) -> int | None:
+    """The payload's context reading, or None when it is not a usable number."""
+    window = payload.get("context_window")
+    if not isinstance(window, dict):
+        return None
+    value = window.get("used_percentage")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or not 0 <= value <= 100:
+        return None
+    return int(value + 0.5)
+
+
 def _delegate(command: list[str], raw: str) -> int:
     """Run the operator's own status line with the untouched payload."""
     try:
@@ -202,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         model_name = "Claude"
     parts = [f"[{model_name}]"]
+    ctx = _context_used(payload)
+    if ctx is not None:
+        parts.append(f"ctx: {ctx}% used")
     if isinstance(rate_limits, dict):
         five = _remaining(rate_limits.get("five_hour"))
         week = _remaining(rate_limits.get("seven_day"))

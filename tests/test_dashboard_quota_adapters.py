@@ -18,6 +18,7 @@ from dashboard.quotas import codex as codex_quota
 from dashboard.quotas.base import QuotaBucket, QuotaSnapshot
 from dashboard.quotas.codex import CodexQuotaProvider, _read_response
 from dashboard.quotas.service import QuotaService
+from dashboard.terminal_state import _CTX_RE
 
 
 def _ok(provider: str) -> QuotaSnapshot:
@@ -311,6 +312,54 @@ def test_observer_without_exec_still_prints_its_own_line(tmp_path, monkeypatch, 
 
     assert code == 0
     assert captured.out.strip() == "[Opus] | 5h 60% left"
+
+
+def test_observer_prints_the_context_percentage_claude_reports(tmp_path, monkeypatch, capsys):
+    payload = json.dumps({"model": {"display_name": "Opus"},
+                          "context_window": {"used_percentage": 42.6},
+                          "rate_limits": {"five_hour": {"used_percentage": 40, "resets_at": 5}}})
+
+    code, captured = _observe([], payload, tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert captured.out.strip() == "[Opus] | ctx: 43% used | 5h 60% left"
+    match = _CTX_RE.search(captured.out)
+    assert match is not None and match.group(1) == "43"
+
+
+@pytest.mark.parametrize("used", [0, 100])
+def test_observer_keeps_context_readings_at_the_boundaries(tmp_path, monkeypatch, capsys, used):
+    payload = json.dumps({"context_window": {"used_percentage": used}})
+
+    _, captured = _observe([], payload, tmp_path, monkeypatch, capsys)
+
+    assert captured.out.strip() == f"[Claude] | ctx: {used}% used"
+
+
+@pytest.mark.parametrize("window", [
+    None, {}, {"used_percentage": None}, {"used_percentage": "42"},
+    {"used_percentage": True}, {"used_percentage": -0.1},
+    {"used_percentage": 100.1}, {"used_percentage": float("nan")},
+])
+def test_observer_omits_ctx_without_a_usable_percentage(tmp_path, monkeypatch, capsys, window):
+    payload = json.dumps({"model": {"display_name": "Opus"},
+                          "context_window": window,
+                          "rate_limits": {"five_hour": {"used_percentage": 40, "resets_at": 5}}})
+
+    _, captured = _observe([], payload, tmp_path, monkeypatch, capsys)
+
+    assert "ctx" not in captured.out
+    assert captured.out.strip() == "[Opus] | 5h 60% left"
+
+
+def test_observer_wrapping_a_status_line_does_not_add_ctx(tmp_path, monkeypatch, capsys):
+    payload = json.dumps({"context_window": {"used_percentage": 42}})
+
+    code, captured = _observe(
+        ["--exec", *_status_line_script(tmp_path)], payload, tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert captured.out == "MY LINE"
 
 
 def test_observer_carries_a_model_window_a_later_session_did_not_report(tmp_path, monkeypatch, capsys):
