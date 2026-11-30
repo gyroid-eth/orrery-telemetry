@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Read one protection setting as literal data, never as executable shell.
+"""Read one installed setting as literal data, never as executable shell.
 
 Only the single-line export syntax emitted by shlex.quote (and ordinary
 literal shell quoting) is accepted. Absence, empty, value and invalid are
 separate states: an invalid file must never look like permission to reset it.
+Protection names are validated on every read, even when another setting is
+requested, so an ambiguous protection line cannot hide behind a valid one.
 """
 from __future__ import annotations
 
@@ -11,6 +13,9 @@ import pathlib
 import re
 import shlex
 import sys
+
+
+PROTECTION_NAMES = ("AGENTSTACK_PROTECTED_ROOTS", "AGENTSTACK_EXTRA_PROTECTED_ROOTS")
 
 
 class InvalidAssignment(ValueError):
@@ -114,7 +119,7 @@ def read_assignment(path: pathlib.Path, name: str) -> tuple[str, str]:
         if not match:
             raise InvalidAssignment("ambiguous shell syntax; expected literal export assignments")
         record_name, rhs = match.groups()
-        if record_name in ("AGENTSTACK_PROTECTED_ROOTS", "AGENTSTACK_EXTRA_PROTECTED_ROOTS"):
+        if record_name in PROTECTION_NAMES:
             value = literal_value(rhs)
             if record_name == name:
                 found.append(value)
@@ -135,6 +140,8 @@ def read_assignment(path: pathlib.Path, name: str) -> tuple[str, str]:
                 raise InvalidAssignment("multiple export operands; expected one assignment")
             if name in record and "\n" in record:
                 raise InvalidAssignment("protection name in an ambiguous assignment or multiline literal")
+            if record_name == name:
+                found.append(literal_value(rhs))
     if len(found) > 1:
         raise InvalidAssignment("duplicate assignments")
     if not found:

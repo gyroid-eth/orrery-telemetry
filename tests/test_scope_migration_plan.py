@@ -1,0 +1,616 @@
+"""Read-only preflight for the project -> instance scope migration (PR5a)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "bin/agentstack-scope-migrate"
+PREFIX = "org.agentstack.test.scope"
+
+
+class Stack:
+    def __init__(self, tmp_path: Path, *, projects, mail="managed", extras="",
+                 project_key: str | None = None, sessions=(), persistent=(),
+                 services="launchd", windows=None, scope_mode="project",
+                 ledger=None, deployment_db=None, vault_path=None,
+                 source_id="fixture-source"):
+        self.tmp_path = tmp_path
+        self.home = tmp_path / "stack"
+        self.user_home = tmp_path / "user"
+        self.vault = Path(vault_path) if vault_path else tmp_path / "vault"
+        self.extra = tmp_path / "extra"
+        self.work = tmp_path / "work"
+        for path in (self.home, self.user_home, self.vault, self.extra, self.work):
+            path.mkdir(parents=True, exist_ok=True)
+        self.project_key = project_key or str(self.vault)
+        self.sock = None
+        self.mail = mail
+        self.source_id = source_id
+        self.sessions = list(sessions)
+        self.services = services
+        port = 1
+        if mail in {"managed", "external"}:
+            self.sock = socket.socket()
+            self.sock.bind(("127.0.0.1", 0))
+            self.sock.listen(8)
+            port = self.sock.getsockname()[1]
+        self.port = port
+        self._write_stack(projects, windows or {}, scope_mode, deployment_db)
+        self._write_env(extras, mail)
+        if ledger is not None:
+            self._write_ledger(ledger)
+        self._write_sessions(sessions)
+        self._write_persistent(persistent)
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+
+    def _write_stack(self, projects, windows, scope_mode, deployment_db):
+        db = self.home / "mail/storage.sqlite3"
+        db.parent.mkdir(parents=True)
+        connection = sqlite3.connect(db)
+        connection.executescript(
+            "PRAGMA journal_mode=DELETE;"
+            "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
+            " created_at TEXT, archived_at TEXT);"
+            "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
+            " program TEXT, model TEXT, retired_at TEXT);"
+            "CREATE TABLE window_identities(id INTEGER PRIMARY KEY, project_id INTEGER,"
+            " window_uuid TEXT, display_name TEXT, expires_ts TEXT);"
+            "CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT, created_at TEXT);"
+        )
+        connection.execute("INSERT INTO mail_instances VALUES (1, 'fixture-instance', NULL)")
+        agent_id = 1
+        window_id = 1
+        for project_id, project in enumerate(projects, 1):
+            connection.execute("INSERT INTO projects VALUES (?,?,?,?,NULL)",
+                               (project_id, project["slug"], project.get("human_key", f"/k/{project_id}"),
+                                "2026-01-01T00:00:00Z"))
+            for name, retired in project.get("agents", []):
+                connection.execute("INSERT INTO agents VALUES (?,?,?,?,?,?)",
+                                   (agent_id, project_id, name, "fixture", "fixture",
+                                    "2026-01-01T00:00:00Z" if retired else None))
+                agent_id += 1
+            for uuid, expired in windows.get(project["slug"], []):
+                connection.execute("INSERT INTO window_identities VALUES (?,?,?,?,?)",
+                                   (window_id, project_id, uuid, f"window-{window_id}",
+                                    "2020-01-01T00:00:00Z" if expired else None))
+                window_id += 1
+        if scope_mode == "instance":
+            connection.execute("CREATE TABLE namespace_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            connection.execute("INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance')")
+        connection.commit()
+        connection.close()
+        self.db = db
+
+        render = self.home / "mail-service/renders/fixture-run"
+        render.mkdir(parents=True)
+        (render / "run-agentstack-mail.sh").write_text("#!/bin/sh\n")
+        (render / "service.env").write_text("AGENTSTACK_MAIL_DB=%s\n" % db)
+        if self.mail == "managed":
+            deployment_db = deployment_db or db.parent
+            (render / "deployment.json").write_text(json.dumps({
+                "kind": "orrery-mail-deployment-v1",
+                "source_id": self.source_id,
+                "service_env": str(render / "service.env"),
+                "state_root": str(deployment_db),
+                "mcp_url": f"http://127.0.0.1:{self.port}/mcp",
+                "candidate_venv": str(self.home / "venv"),
+            }))
+        if self.mail == "managed":
+            (self.home / "mail-service/runtime").mkdir(parents=True)
+            (self.home / "mail-service/runtime/agentstack-mail.pid").write_text(
+                f"{os.getpid()}\n{render / 'run-agentstack-mail.sh'}\n")
+        services = []
+        if self.services == "launchd":
+            directory = self.user_home / "Library/LaunchAgents"
+            directory.mkdir(parents=True)
+            for suffix, role in (("dashboard", ""), ("mail-watcher", "mail-watcher"),
+                                 ("mail", "agent-mail-autostart")):
+                path = directory / f"{PREFIX}.{suffix}.plist"
+                path.write_text("<plist/>")
+                entry = {"kind": "launchd", "label": f"{PREFIX}.{suffix}", "path": str(path)}
+                if role:
+                    entry["role"] = role
+                services.append(entry)
+        elif self.services == "systemd":
+            directory = self.user_home / ".config/systemd/user"
+            directory.mkdir(parents=True)
+            for suffix, unit, role in (("dashboard", "dashboard", ""),
+                                       ("mail-watcher", "mail-watcher", "mail-watcher"),
+                                       ("mail", "mail", "agent-mail-autostart")):
+                path = directory / f"{PREFIX}.{unit}.service"
+                path.write_text("[Service]\n")
+                entry = {"kind": "systemd-user", "unit": f"{PREFIX}.{unit}.service",
+                         "path": str(path)}
+                if role:
+                    entry["role"] = role
+                services.append(entry)
+        bridge = self.home / "integrations/codex_app"
+        bridge.mkdir(parents=True)
+        (bridge / "install-state.json").write_text(json.dumps({
+            "tool": "agentstack-codex-app", "install_dir": str(bridge),
+            "plugin": {"enabled": True}}))
+        state = {
+            "schema_version": 1,
+            "tool": "claude-agent-stack",
+            "install_dir": str(self.home),
+            "repo_root": str(ROOT),
+            "agent_mail": {
+                "provider": "agentstack",
+                "deployment_identified": self.mail == "managed",
+                "state_root": str(db.parent),
+                "service_env": str(render / "service.env"),
+                "deployment_metadata": str(render / "deployment.json"),
+            },
+            "services": services,
+            "env": {"AGENTSTACK_MAIL_DB": str(db), "AGENTSTACK_PROJECT_KEY": self.project_key},
+        }
+        (self.home / "install-state.json").write_text(json.dumps(state))
+
+    def _write_env(self, extras, mail):
+        exports = {
+            "AGENTSTACK_PROJECT_KEY": self.project_key,
+            "AGENTSTACK_EXTRA_PROTECTED_ROOTS": extras,
+            "AGENTSTACK_MAIL_DB": str(self.db),
+            "AGENTSTACK_MAIL_DIR": str(self.home / "mail-service"),
+            "AGENTSTACK_MAIL_HOME": str(self.home / "mail"),
+            "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{self.port}/mcp",
+            "AGENTSTACK_PORT": "1",
+            "AGENTSTACK_RUNTIME_DIR": str(self.home / "runtime"),
+            "AGENTSTACK_WORKTREE_ROOT": str(self.tmp_path / "worktrees"),
+            "AGENTSTACK_SPAWN_DIRS": "",
+            "AGENTSTACK_LABEL_PREFIX": PREFIX,
+            "AGENTSTACK_PERSISTENT_PROFILES_DIR": str(self.home / "profiles"),
+        }
+        for name in ("AGENTSTACK_MAIL_DIR",) if mail == "external" else ():
+            exports[name] = str(self.home / "mail-service")
+        lines = [f"export {name}={json.dumps(value)}" for name, value in exports.items()]
+        (self.home / "env.sh").write_text("\n".join(lines) + "\n")
+
+    def _write_ledger(self, roots):
+        (self.home / "protected-roots.json").write_text(json.dumps({
+            "schema_version": 1, "state": "active",
+            "roots": [{"path": str(Path(root).resolve()), "shared_id": None} for root in roots],
+        }))
+        (self.home / "protected-roots.json").chmod(0o600)
+
+    def _write_sessions(self, sessions):
+        # Always isolate tmux: a test must never inspect the developer's panes.
+        bin_dir = self.tmp_path / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        script = bin_dir / "tmux"
+        script.write_text("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 1\n"
+                          "printf '%s\\n' \"$FAKE_TMUX_ROWS\"\n")
+        script.chmod(0o755)
+        self.fake_bin = bin_dir
+        self.tmux_rows = "\n".join(
+            f"{name}\t{command}\t{cwd}" for name, command, cwd in sessions)
+
+    def _write_persistent(self, persistent):
+        directory = self.home / "runtime/persistent"
+        directory.mkdir(parents=True, exist_ok=True)
+        for index, record in enumerate(persistent):
+            profile = self.home / f"profiles/bot-{index}.json"
+            profile.parent.mkdir(exist_ok=True)
+            profile.write_text(json.dumps({"working_directory": record.get("cwd", str(self.vault))}))
+            (directory / f"{record['name']}.json").write_text(json.dumps({
+                "kind": "orrery-persistent-runtime-v1",
+                "pid": os.getpid(),
+                "profile_path": str(profile),
+                "name": record["name"],
+                "provider": record.get("provider", "hermes"),
+            }))
+
+
+def run(stack: Stack, *args, mode=None, explicit=False):
+    env = {
+        **os.environ,
+        "HOME": str(stack.user_home),
+        "AGENTSTACK_HOME": str(stack.home),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_LABEL_PREFIX": PREFIX,
+    }
+    env.pop("AGENTSTACK_MAIL_UPDATE", None)
+    if getattr(stack, "fake_bin", None):
+        env["PATH"] = str(stack.fake_bin) + os.pathsep + env["PATH"]
+        env["FAKE_TMUX_ROWS"] = stack.tmux_rows
+    argv = [str(CLI), "plan", "--json", "--home", str(stack.home)]
+    if mode:
+        argv += ["--mail-mode", mode]
+    if explicit:
+        argv += ["--keep-explicit"]
+    argv += list(args)
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    return done.returncode, json.loads(done.stdout), done
+
+
+def digest(root: Path) -> dict[str, str]:
+    result = {}
+    for path in sorted(root.rglob("*")):
+        key = str(path.relative_to(root))
+        if path.is_symlink():
+            result[key] = "link:" + os.readlink(path)
+        elif path.is_file():
+            result[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def _snapshot(stack):
+    return digest(stack.home), digest(stack.user_home)
+
+
+def _assert_read_only(stack, before):
+    assert _snapshot(stack) == before, "the plan changed installed bytes"
+    assert not list(stack.home.rglob("__pycache__")), "the plan wrote bytecode into the installation"
+    assert not list(stack.user_home.rglob("__pycache__")), "the plan wrote bytecode under HOME"
+
+
+def test_fresh_home_is_ready_and_writes_nothing(tmp_path):
+    stack = Stack(tmp_path, projects=[], mail="absent", services=None)
+    try:
+        stack.home.joinpath("env.sh").unlink()
+        stack.home.joinpath("install-state.json").unlink()
+        stack.db.unlink()
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready")
+        assert plan["fresh_install"] is True
+        assert plan["database"]["projects"] == []
+        assert plan["writers"] == []
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_mac_like_single_project_reports_writers_and_protections(tmp_path):
+    stack = Stack(
+        tmp_path,
+        projects=[{"slug": "vault", "agents": [("Alpha", False), ("Retired", True)]}],
+        extras=str(tmp_path / "extra"),
+        sessions=[
+            ("ClaudeOne", "claude", str(tmp_path / "work/claude")),
+            ("CodexOne", "codex", str(tmp_path / "work/codex")),
+            ("DshOne", "dsh", str(tmp_path / "work/dsh")),
+            ("HermesOne", "hermes", str(tmp_path / "work/hermes")),
+            ("AgyOne", "agy", str(tmp_path / "work/agy")),
+            ("mail-watcher", "python3", str(tmp_path / "work")),
+        ],
+        persistent=[{"name": "TelegramBot", "provider": "hermes"}],
+        ledger=[str(tmp_path / "vault"), str(tmp_path / "extra")],
+    )
+    try:
+        for name in ("claude", "codex", "dsh", "hermes", "agy"):
+            (tmp_path / "work" / name).mkdir(parents=True)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert len(plan["database"]["projects"]) == 1
+        ids = {writer["id"] for writer in plan["writers"]}
+        assert {"mail-server", "mail-watcher", "persistent-TelegramBot",
+                "codex-app-bridge"} <= ids
+        assert {session["harness"] for session in plan["sessions"]} == {
+            "claude", "codex", "dsh", "hermes", "antigravity"}
+        keep = set(plan["protected"]["keep"])
+        assert str(stack.vault) in keep
+        assert str(tmp_path / "extra") in keep
+        assert all(str(tmp_path / "work" / name) in keep
+                   for name in ("claude", "codex", "dsh", "hermes", "agy"))
+        add = set(plan["protected"]["add"])
+        assert str(stack.vault) not in add and str(tmp_path / "extra") not in add
+        assert all(str(tmp_path / "work" / name) in add
+                   for name in ("claude", "codex", "dsh", "hermes", "agy"))
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_multiple_projects_without_collision_is_ready(tmp_path):
+    stack = Stack(
+        tmp_path,
+        projects=[
+            {"slug": "one", "agents": [("Alpha", False)]},
+            {"slug": "two", "agents": [("Beta", False), ("Gone", True)]},
+        ],
+        services="systemd",
+        windows={"one": [("window-one", False)], "two": [("window-two", False)]},
+    )
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert [item["slug"] for item in plan["database"]["projects"]] == ["one", "two"]
+        assert plan["database"]["collisions"] == {"agent_names": [], "windows": []}
+        assert plan["database"]["namespace_plan"] == "ready"
+        assert any(writer["kind"] == "systemd-user" for writer in plan["writers"])
+        assert any(str(writer["path"]).endswith(".service") for writer in plan["writers"])
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_multiple_projects_with_live_collisions_is_blocked(tmp_path):
+    stack = Stack(
+        tmp_path,
+        projects=[
+            {"slug": "one", "agents": [("Alpha", False)]},
+            {"slug": "two", "agents": [("Alpha", False)]},
+        ],
+        windows={"one": [("same-window", False)], "two": [("same-window", False)]},
+    )
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        codes = {reason["code"] for reason in plan["reasons"]}
+        assert {"AGENT_NAME_COLLISION", "WINDOW_MAPPING_REQUIRED"} <= codes
+        name_issue = next(item for item in plan["reasons"]
+                          if item["code"] == "AGENT_NAME_COLLISION")
+        assert "Alpha" in name_issue["message"]
+        assert "retire" in name_issue["fix"].lower()
+        assert plan["database"]["collisions"]["agent_names"][0]["live"] is True
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_explicit_keep_blocks_before_any_switch(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack, mode="keep", explicit=True)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert plan["mail"]["mode_explicit"] is True
+        assert {reason["code"] for reason in plan["reasons"]} >= {"MAIL_KEEP_EXPLICIT"}
+        assert any("auto" in reason["fix"] for reason in plan["reasons"]
+                   if reason["code"] == "MAIL_KEEP_EXPLICIT")
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_default_keep_is_not_treated_as_explicit_keep(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["mail"]["mode"] == "keep"
+        assert plan["mail"]["mode_explicit"] is False
+    finally:
+        stack.close()
+
+
+def test_external_mail_is_blocked(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  mail="external")
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert plan["mail"]["state"] == "external"
+        assert "MAIL_EXTERNAL" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_non_git_vault_is_kept_by_default(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "vault", "agents": [("Alpha", False)]}])
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        vault = str(stack.vault)
+        assert vault in plan["protected"]["keep"]
+        assert vault not in plan["protected"]["drop"]
+        entry = next(item for item in plan["protected"]["current"] if item["path"] == vault)
+        assert entry["git"] is False
+        assert "project-key" in entry["sources"]
+    finally:
+        stack.close()
+
+
+def test_symlinked_vault_is_resolved_once(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    link = tmp_path / "vault-link"
+    link.symlink_to(library, target_is_directory=True)
+    stack = Stack(tmp_path, projects=[{"slug": "vault", "agents": [("Alpha", False)]}],
+                  project_key=str(link), extras=str(link), vault_path=library)
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        matches = [item for item in plan["protected"]["current"]
+                   if item["path"] in {str(library), str(library.resolve())}]
+        assert len(matches) == 1
+        assert matches[0]["path"] == str(library.resolve())
+        assert str(link) not in plan["protected"]["keep"]
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_retired_only_name_collision_gets_a_suffix(tmp_path):
+    stack = Stack(
+        tmp_path,
+        projects=[
+            {"slug": "one", "agents": [("Gone", True)]},
+            {"slug": "two", "agents": [("Gone", True)]},
+        ],
+    )
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        entry = plan["database"]["collisions"]["agent_names"][0]
+        assert entry["live"] is False
+        assert entry["resolution"] == "retired-suffix"
+        assert set(entry["renames"].values()) == {"Gone__retired_p1", "Gone__retired_p2"}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_missing_managed_database_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        stack.db.unlink()
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "MAIL_DB_MISSING" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_invalid_installed_settings_block_instead_of_resetting(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        env = stack.home / "env.sh"
+        env.write_text(env.read_text() +
+                       'export AGENTSTACK_EXTRA_PROTECTED_ROOTS="$(rm -rf /)"\n')
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert "PROTECTION_SETTINGS_INVALID" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_json_reasons_are_complete_and_machine_readable(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  mail="external")
+    try:
+        rc, plan, done = run(stack)
+        assert done.returncode == rc
+        assert plan["schema_version"] == 1
+        assert plan["exit_code"] == rc
+        for reason in plan["reasons"]:
+            assert {"code", "message", "fix", "severity"} <= set(reason)
+        assert isinstance(plan["protected"]["add"], list)
+        assert isinstance(plan["writers"], list)
+    finally:
+        stack.close()
+
+
+def test_git_project_is_optional_and_the_flag_keeps_it(tmp_path):
+    repository = tmp_path / "git-project"
+    repository.mkdir()
+    subprocess.run(["git", "-C", str(repository), "init", "-q"], check=True)
+    stack = Stack(tmp_path, projects=[{"slug": "repo", "agents": [("Alpha", False)]}],
+                  project_key=str(repository))
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert str(repository) in plan["protected"]["drop"]
+        entry = next(item for item in plan["protected"]["current"]
+                     if item["path"] == str(repository))
+        assert entry["git"] is True
+        rc, kept, _ = run(stack, "--keep-legacy-project-protected")
+        assert (rc, kept["result"]) == (0, "ready")
+        assert str(repository) in kept["protected"]["keep"]
+        assert str(repository) not in kept["protected"]["drop"]
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_install_dry_run_prints_the_same_plan(tmp_path):
+    from test_install_preflight import _env_for_a_complete_dry_run, _run as run_installer
+
+    env = _env_for_a_complete_dry_run(tmp_path)
+    result = run_installer(env, "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "Scope migration preflight (read-only):" in result.stdout
+    assert "scope-migration: ready" in result.stdout
+    assert result.stdout.rstrip().splitlines()[-1].startswith("mail-plan:")
+
+
+def test_installed_settings_reader_leaves_no_bytecode(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        hooks = stack.home / "hooks"
+        hooks.mkdir()
+        shutil.copy(ROOT / "hooks/installed-env.py", hooks / "installed-env.py")
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        _assert_read_only(stack, before)
+        assert not list(hooks.rglob("__pycache__"))
+    finally:
+        stack.close()
+
+
+def test_explicit_keep_is_ready_when_mail_already_runs_this_build(tmp_path):
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  source_id=head)
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack, mode="keep", explicit=True)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["mail"]["switch_required"] is False
+        assert plan["mail"]["candidate_source"] == head
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_running_mail_on_another_database_is_blocked(tmp_path):
+    other = tmp_path / "other-db"
+    other.mkdir()
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  deployment_db=other)
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert plan["mail"]["db_mismatch"] is True
+        assert "MAIL_DB_MISMATCH" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_missing_extra_root_blocks_before_it_is_dropped(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  extras=str(tmp_path / "unmounted"))
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert "PROTECTION_SOURCE_MISSING" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_invalid_protected_roots_ledger_blocks(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        ledger = stack.home / "protected-roots.json"
+        ledger.write_text('{"schema_version":1,"state":"migrating","roots":[]}')
+        ledger.chmod(0o600)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert "PROTECTED_ROOTS_STATE_INVALID" in {reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()

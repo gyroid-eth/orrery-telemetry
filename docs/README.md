@@ -26,6 +26,7 @@
 - [隔離 global 予約・contact welcome（S2c）](global-reservations.md)
 - [global runtime client の4a準備](global-runtime-client.md)
 - [global server の S1 / S2a 準備](global-server.md)
+- [project → instance の事前検査（PR5a）](scope-migration-preflight.md)
 - [Mail と配送の記録を統合する候補](namespace-state-migration.md)
 - [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
 - [R2-Tb v3: 起動・終了 lifecycle と red fixture](r2-tb-lifecycle-plan-v3.md)

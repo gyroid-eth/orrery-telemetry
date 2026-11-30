@@ -95,6 +95,14 @@ The service helper/controller and copy/verify/rollback-assess migration
 commands are implemented. The installer provisions this provider by default
 with the fixed `orrery-mail` client key.
 
+### Migration preflight
+
+`agentstack-scope-migrate plan [--json]` checks whether the project → instance
+switch is possible, reading only. It reports Mail management, project
+collisions, protections to carry and writers to stop, and returns `ready` /
+`blocked` / `unknown` with exit code 0 / 2 / 3. It writes nothing. See
+[the project → instance preflight](scope-migration-preflight.en.md).
+
 ## Installation and lifecycle
 
 The regular installer provisions the bundled package into an immutable

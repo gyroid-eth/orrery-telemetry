@@ -2928,6 +2928,9 @@ install_payload() {
     done
     cp "$REPO_ROOT/bin/agentstack-runtime-client" "$BIN_DIR/agentstack-runtime-client"
     cp "$REPO_ROOT/bin/agentstack-protected-roots" "$BIN_DIR/agentstack-protected-roots"
+    cp "$REPO_ROOT/bin/agentstack-scope-migrate" "$BIN_DIR/agentstack-scope-migrate"
+    cp "$REPO_ROOT/bin/lib/scope_migrate.py" "$BIN_DIR/lib/scope_migrate.py"
+    chmod +x "$BIN_DIR/agentstack-scope-migrate"
     cp "$REPO_ROOT/bin/lib/agentstack-scientists.sh" "$BIN_DIR/lib/agentstack-scientists.sh"
     rm -f "$BIN_DIR/lib/agentstack-managed-block.sh"
     cp "$REPO_ROOT/bin/agent-start" "$BIN_DIR/agent-start"
@@ -5839,6 +5842,7 @@ PY
   if ! check_agent_mail_provisioning_dependencies; then
     exit 1
   fi
+  report_scope_migration_plan
   # detect_service_kind knows which manager to try, not whether it will work:
   # the bootstrap below is the capability probe. Say "planned" so a dry-run,
   # which never reaches that probe, cannot be read as a promise.
@@ -5947,6 +5951,26 @@ print_mail_stale_notice() {
   "$PYTHON_BIN" "$SCRIPT_DIR/lib/mail_update_notice.py" stale --running "$from" --to "$to" \
     --repo "$REPO_ROOT" --mcp-url "$MCP_URL" || true
   echo
+}
+
+# PR5a: a dry run prints the read-only project -> instance migration plan.
+# Nothing is enabled here; a blocked plan is reported and the dry run still
+# exits 0 so this preview cannot become the gate before PR5c wires it.
+report_scope_migration_plan() {
+  [[ "$DRY_RUN" == true ]] || return 0
+  [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]] || return 0
+  [[ "$TIER" != tier0 ]] || return 0
+  local args=(plan --home "$INSTALL_DIR" --mail-mode "$MAIL_UPDATE_MODE")
+  [[ -z "$MAIL_UPDATE_MODE_EXPLICIT" ]] || args+=(--keep-explicit)
+  [[ -z "${MAIL_DB:-}" ]] || args+=(--mail-db "$MAIL_DB")
+  say ""
+  say "Scope migration preflight (read-only):"
+  local rc=0
+  "$PYTHON_BIN" "$REPO_ROOT/bin/lib/scope_migrate.py" "${args[@]}" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    say "scope-migration: plan is not ready (exit $rc); this dry run still changed nothing."
+  fi
+  return 0
 }
 
 # The last line about ORRERY Mail, for setup.sh/update.sh to read instead of
