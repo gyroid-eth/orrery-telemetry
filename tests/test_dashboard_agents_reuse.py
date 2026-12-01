@@ -24,7 +24,7 @@ def clock(monkeypatch):
 def roster(monkeypatch, clock):
     calls = []
 
-    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT):
+    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT, **kwargs):
         calls.append(history_days)
         return [{"name": "Worker", "category": "agent", "running": True, "n": len(calls)}]
 
@@ -72,10 +72,10 @@ def test_expired_answer_is_served_during_one_refresh(roster, clock, http, monkey
     started, unblock = threading.Event(), threading.Event()
     build = server.build_agents
 
-    def refresh(days):
+    def refresh(days, **kwargs):
         started.set()
         assert unblock.wait(5)
-        return build(days)
+        return build(days, **kwargs)
 
     monkeypatch.setattr(server, "build_agents", refresh)
     clock[0] += 4.0
@@ -267,3 +267,48 @@ def test_the_answer_is_dropped_before_a_post_reply_is_written(roster, clock, htt
     while order[-1] != "invalidate" and time.monotonic() < deadline:
         time.sleep(0.01)  # the handler thread finishes just after the reply
     assert order[-1] == "invalidate"  # and once more after the operation
+
+
+def test_last_instruction_query_only_aggregates_requested_names(monkeypatch, tmp_path):
+    import os
+    import sqlite3
+    database = tmp_path / "mail.sqlite3"
+    with sqlite3.connect(database) as con:
+        con.executescript("""
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, sender_id INT,
+                subject TEXT, created_ts TEXT, importance TEXT);
+            CREATE TABLE message_recipients(message_id INT, agent_id INT);
+            CREATE INDEX agent_names ON agents(name);
+            CREATE INDEX recipient_agent ON message_recipients(agent_id, message_id);
+            INSERT INTO agents VALUES (1, 'Boss'), (2, 'Worker'), (3, 'History');
+            INSERT INTO messages VALUES
+                (1, 1, 'old', '2026-01-01 00:00:00', 'normal'),
+                (2, 1, 'new', '2026-01-02 00:00:00', 'high'),
+                (3, 1, 'historical', '2026-01-03 00:00:00', 'normal');
+            INSERT INTO message_recipients VALUES (1, 2), (2, 2), (3, 3);
+        """)
+    os.utime(database, (1, 1))
+    statements = []
+    def connect():
+        con = sqlite3.connect(database)
+        con.set_trace_callback(statements.append)
+        return con
+    monkeypatch.setattr(server, "DB_PATH", str(database))
+    monkeypatch.setattr(server, "_db", connect)
+    monkeypatch.setattr(server, "_mail_registrations", lambda _: {"Worker": {}, "History": {}})
+    monkeypatch.setattr(server, "_INSTRUCTION_MEMO", {})
+    registrations, scoped = server.agentmail_state(instruction_names=["Worker"])
+    assert set(registrations) == {"Worker", "History"}
+    assert set(scoped) == {"Worker"} and scoped["Worker"]["subject"] == "new"
+    assert any("WHERE a2.name IN ('Worker')" in sql for sql in statements)
+    statements.clear()
+    assert server.agentmail_state(instruction_names=["Worker"])[1] == scoped
+    assert not statements
+    assert server.agentmail_state(instruction_names=[])[1] == {}
+    assert not statements
+    all_instructions = server.agentmail_state()[1]
+    assert all_instructions["Worker"] == scoped["Worker"]
+    assert all_instructions["History"]["subject"] == "historical"
+    assert server.agentmail_state(instruction_names=["History"])[1] == {
+        "History": all_instructions["History"]}

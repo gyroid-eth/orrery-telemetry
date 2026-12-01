@@ -45,7 +45,7 @@ RETIRED = ["OldOne", "OldSelftest"]
 def roster(monkeypatch):
     calls = []
 
-    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT):
+    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT, **kwargs):
         calls.append(history_days)
         time.sleep(fake_build_agents.delay)
         return json.loads(json.dumps(ROWS))  # a fresh list each computation
@@ -119,11 +119,11 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
 
     monkeypatch.setattr(server, "wait", observe_wait)
 
-    def first_one_blocks(history_days=server.HISTORY_DAYS_DEFAULT):
+    def first_one_blocks(history_days=server.HISTORY_DAYS_DEFAULT, **kwargs):
         if not entered.is_set():
             entered.set()
             assert gate.wait(10)
-        return real_build(history_days)
+        return real_build(history_days, **kwargs)
 
     monkeypatch.setattr(server, "build_agents", first_one_blocks)
     results = {}
@@ -182,3 +182,81 @@ def test_the_shared_payload_is_not_changed_by_a_projection():
     assert answer.payload["agents"] == ROWS
     assert json.loads(answer.body(""))["agents"] == ROWS
     assert answer.body("live") is answer.body("live")  # written once per scope
+
+
+def test_deferred_full_serialization_does_not_block_live_followers(monkeypatch):
+    live = {"name": "Live", "category": "agent", "running": True}
+    old = {"name": "Old", "category": "retired", "running": False}
+    entered, release, live_done = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def complete():
+        calls.append(1)
+        entered.set()
+        assert release.wait(5)
+        return [live, dict(old, history_binding="bound")]
+
+    monkeypatch.setattr(server, "build_agents",
+                        lambda *args, **kwargs: server._DeferredAgentRows([live, old], complete))
+    answer = server._AgentsAnswer(None, True)
+    full = []
+    small = []
+
+    def read_live():
+        small.append(json.loads(answer.body("live")))
+        live_done.set()
+
+    threads = [threading.Thread(target=lambda: full.append(json.loads(answer.body(""))))
+               for _ in range(2)]
+    follow = threading.Thread(target=read_live)
+    threads[0].start()
+    try:
+        assert entered.wait(5)
+        threads[1].start()
+        follow.start()
+        assert live_done.wait(2)
+        assert small[0]["agents"] == [live]
+        assert small[0]["retired"] == ["Old"]
+    finally:
+        release.set()
+        for thread in (*threads, follow):
+            if thread.ident is not None:
+                thread.join(5)
+    assert calls == [1]
+    assert len(full) == 2
+    assert full[0] == full[1]
+    assert full[0]["agents"] == [live, dict(old, history_binding="bound")]
+
+
+def test_http_retries_deferred_projection_invalidated_by_state_change(monkeypatch, http):
+    from concurrent.futures import ThreadPoolExecutor
+    entered, release = threading.Event(), threading.Event()
+    old = {"name": "Old", "category": "retired", "running": False}
+    new = {"name": "New", "category": "agent", "running": True}
+    generation = [0]
+
+    def complete():
+        entered.set()
+        assert release.wait(5)
+        return [dict(old, history_binding="bound")]
+
+    def build(*args, **kwargs):
+        if generation[0] == 0:
+            return server._DeferredAgentRows([old], complete)
+        return [new]
+
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "build_agents", build)
+    monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(60))
+    live = json.loads(http("/api/agents?scope=live"))
+    assert live["retired"] == ["Old"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(http, "/api/agents")
+        try:
+            assert entered.wait(5)
+            generation[0] = 1
+            server.invalidate_display_reuse()
+            assert json.loads(http("/api/agents?scope=live"))["agents"] == [new]
+        finally:
+            release.set()
+        assert json.loads(future.result(timeout=5))["agents"] == [new]
