@@ -942,6 +942,7 @@ def test_installed_cli_has_its_own_namespace_planner(tmp_path):
                         package / name)
         env = {
             **os.environ, "HOME": str(stack.user_home), "AGENTSTACK_HOME": str(stack.home),
+            "AGENTSTACK_LABEL_PREFIX": PREFIX,
             "AGENTSTACK_PYTHON": sys.executable, "PATH": str(stack.fake_bin) + os.pathsep + os.environ["PATH"],
             "FAKE_TMUX_ROWS": "", "FAKE_TMUX_RC": "0",
             "FAKE_LAUNCHCTL_RC": "0", "FAKE_LAUNCHCTL_OUTPUT": "",
