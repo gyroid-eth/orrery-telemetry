@@ -32,6 +32,8 @@ with it, so a multi-project plan works without the source checkout.
 From a checkout, run `bin/agentstack-scope-migrate` directly. After installation
 it is `~/.agentstack/bin/agentstack-scope-migrate`. `install.sh --dry-run` and the
 Cockpit's `scripts/update.sh --dry-run` print the same plan.
+For a fresh installation the installer passes its resolved Mail endpoint.
+For an existing installation the installed endpoint remains authoritative.
 
 ## Exit codes and results
 

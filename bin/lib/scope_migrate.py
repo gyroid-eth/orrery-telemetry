@@ -523,7 +523,7 @@ def _port_open(url: str, timeout: float = 0.4) -> bool:
 
 
 def inspect_mail(home: Path, settings: dict, state: dict, db_override: str | None,
-                 mode: str, explicit: bool) -> dict:
+                 mode: str, explicit: bool, fresh_mcp_url: str | None = None) -> dict:
     agent_mail = state.get("agent_mail") if isinstance(state.get("agent_mail"), dict) else {}
     service_root = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                                    str(home / "mail-service")))
@@ -531,8 +531,8 @@ def inspect_mail(home: Path, settings: dict, state: dict, db_override: str | Non
                                 str(agent_mail.get("state_root") or home / "mail")))
     configured_db = Path(db_override or _env_value(
         settings, state, "AGENTSTACK_MAIL_DB", str(mail_home / "storage.sqlite3")))
-    mcp_url = _env_value(settings, state, "AGENTSTACK_MCP_URL",
-                         "http://127.0.0.1:18765/mcp")
+    mcp_url = fresh_mcp_url or _env_value(settings, state, "AGENTSTACK_MCP_URL",
+                                         "http://127.0.0.1:18765/mcp")
     pidfile = service_root / "runtime/agentstack-mail.pid"
     pid_info = _read_pidfile(pidfile)
     deployment_path: Path | None = None
@@ -687,10 +687,26 @@ def inspect_persistent(settings: dict) -> tuple[list[dict], list[dict]]:
     records: list[dict] = []
     issues: list[dict] = []
     directory = runtime / "persistent"
-    if not directory.is_dir():
-        return records, issues
+    # A broken or inaccessible path is not evidence of an absent writer.
+    # Inspect ancestors as well, since lstat below a dangling link can return
+    # ENOENT even though the broken ancestor exists.
+    for candidate in (*reversed(directory.parents), directory):
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            return records, issues
+        except OSError:
+            issues.append(_writer_issue("The persistent-agent directory cannot be inspected."))
+            return records, issues
+        try:
+            if not stat.S_ISDIR(candidate.stat().st_mode):
+                issues.append(_writer_issue("The persistent-agent location is not a directory."))
+                return records, issues
+        except OSError:
+            issues.append(_writer_issue("The persistent-agent directory cannot be inspected."))
+            return records, issues
     try:
-        paths = sorted(directory.glob("*.json"))
+        paths = sorted(path for path in directory.iterdir() if path.name.endswith(".json"))
     except OSError:
         issues.append(_writer_issue("The persistent-agent directory cannot be listed."))
         return records, issues
@@ -872,13 +888,34 @@ def _ledger_module(home: Path):
     candidates = (home / "bin/lib/protected_roots.py",
                   _source_root() / "bin/lib/protected_roots.py")
     for path in candidates:
-        if path.is_file():
-            spec = importlib.util.spec_from_file_location("_scope_protected_roots", path)
-            if spec is None or spec.loader is None:
-                continue
-            module = importlib.util.module_from_spec(spec)
+        if not path.is_file():
+            continue
+        helper_path = path.with_name("reservation_paths.py")
+        if not helper_path.is_file():
+            helper_path = (path.resolve().parents[2]
+                           / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py")
+        if not helper_path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("_scope_protected_roots", path)
+        helper_spec = importlib.util.spec_from_file_location("reservation_paths", helper_path)
+        if spec is None or spec.loader is None or helper_spec is None or helper_spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        helper = importlib.util.module_from_spec(helper_spec)
+        # Bind the reader's absolute import to the matching installed or source file.
+        previous = sys.modules.get(helper_spec.name)
+        search_path = sys.path[:]
+        sys.modules[helper_spec.name] = helper
+        try:
+            helper_spec.loader.exec_module(helper)
             spec.loader.exec_module(module)
-            return module
+        finally:
+            sys.path[:] = search_path
+            if previous is None:
+                sys.modules.pop(helper_spec.name, None)
+            else:
+                sys.modules[helper_spec.name] = previous
+        return module
     return None
 
 
@@ -1042,7 +1079,8 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
 
 
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
-               keep_explicit: bool = False, keep_legacy: bool = False) -> dict:
+               keep_explicit: bool = False, keep_legacy: bool = False,
+               fresh_mcp_url: str | None = None) -> dict:
     home = home.expanduser().resolve()
     issues: list[dict] = []
     notes: list[str] = []
@@ -1076,7 +1114,10 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
 
 
     if settings:
-        mail = inspect_mail(home, settings, state, mail_db, mode, explicit)
+        # An existing installation must be inspected at its installed endpoint.
+        # Only a genuinely fresh target uses the installer's resolved endpoint.
+        mail = inspect_mail(home, settings, state, mail_db, mode, explicit,
+                            fresh_mcp_url if not known_install else None)
         repo_root = state.get("repo_root")
         candidate = (_git_head(Path(repo_root)) if isinstance(repo_root, str) and repo_root
                      else _git_head(_source_root()))
@@ -1265,6 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser.add_argument("--home", default=os.environ.get("AGENTSTACK_HOME")
                              or str(Path.home() / ".agentstack"))
     plan_parser.add_argument("--mail-db")
+    plan_parser.add_argument("--fresh-mcp-url", help="resolved Mail endpoint for a fresh installation only")
     plan_parser.add_argument("--mail-mode", choices=MAIL_MODES)
     plan_parser.add_argument("--keep-explicit", action="store_true",
                              help="the caller explicitly asked to keep the running Mail")
@@ -1273,7 +1315,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         plan = build_plan(Path(args.home), args.mail_db, args.mail_mode,
-                          args.keep_explicit, getattr(args, "keep_legacy_project_protected"))
+                          args.keep_explicit, getattr(args, "keep_legacy_project_protected"),
+                          args.fresh_mcp_url)
     except Exception as exc:  # fail closed: a crash is never evidence of ready
         plan = {
             "schema_version": 1, "result": "unknown", "exit_code": EXIT_UNKNOWN,
