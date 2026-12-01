@@ -492,6 +492,25 @@ def test_antigravity_accepts_current_usage_command_envelope():
     ]
 
 
+def test_antigravity_unstarted_window_has_no_reset_time():
+    def runner(argv, **_):
+        if argv[-1] == '--version':
+            return subprocess.CompletedProcess(argv, 0, '1.5.20\n', '')
+        groups = [{'name': 'Claude and GPT models', 'buckets': [
+            {'id': 'other-weekly', 'name': 'Weekly Limit Remaining', 'window': 'weekly',
+             'remaining_fraction': 1, 'reset_time': '1970-01-01T00:00:00Z'},
+            {'id': 'other-5h', 'name': 'Five Hour Limit Remaining', 'window': '5h',
+             'remaining_fraction': 1, 'reset_time': 0},
+        ]}]
+        payload = {'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': groups}}}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload), '')
+
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', enabled=True, runner=runner).read()
+    assert snapshot.status == 'ok'
+    assert [bucket.resets_at for bucket in snapshot.buckets] == [None, None]
+    assert [bucket.remaining_percent for bucket in snapshot.buckets] == [100, 100]
+
+
 @pytest.mark.parametrize("code,stdout,stderr", [
     (1, "1.2.1", "failed"),
     (0, "", "requires version 1.2.1"),
