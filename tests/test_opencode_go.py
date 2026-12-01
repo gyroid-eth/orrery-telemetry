@@ -17,7 +17,7 @@ from hooks import harness_child, opencode_go_models
 
 MODEL_LIST = {'data': [
     {'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash', 'type': 'chat',
-     'limit': {'context': 1000000}, 'api': {'chat-completions': {}},
+     'limit': {'context': 1000000, 'output': 384000}, 'api': {'chat-completions': {}},
      'modalities': {'input': ['text', 'image/jpeg']}},
     {'id': 'next-model', 'name': 'New Chat Model', 'type': 'chat',
      'api': {'responses': {}}, 'capabilities': {'tools': {'supported': False}}},
@@ -45,6 +45,7 @@ def test_go_catalog_admits_translated_chat_and_explains_unavailable_pairs(tmp_pa
     default, new, embedding, free = result['models']
     assert default['default'] and default['display_name'] == 'DeepSeek V4.1 Flash'
     assert default['context'] == 1000000 and default['vision']
+    assert models_api.parse_models(MODEL_LIST)['deepseek-v4.1-flash']['output'] == 384000
     assert all(row['available'] for row in default['harnesses'])
     assert [(row['available'], row['reason']) for row in new['harnesses']] == [
         (False, 'model_tools_unsupported'), (True, None),
@@ -100,6 +101,7 @@ def test_go_uses_workspace_inventory_and_blocks_unsupported_launch(monkeypatch, 
               'program': 'dsh', 'model': 'deepseek-v4.1-flash'}
     assert harness_child.dynamic_prelaunch(source)['workspace_restricted']
     assert source['server_context'] == {'n_ctx': 1000000}
+    assert source['server_output'] == 384000
     assert source['server_input_modalities'] == ['text', 'image']
     with pytest.raises(ValueError, match='model_tools_unsupported'):
         harness_child.dynamic_prelaunch({**source, 'model': 'next-model'})

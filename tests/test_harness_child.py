@@ -304,7 +304,7 @@ def test_real_dynamic_prepare_and_command_selected_endpoint_once(tmp_path, monke
         route = next(r['config'] for r in overlay if r.get('id') == 'llm-deepseek')
         assert route['baseURL'] == base and route['models'][0]['id'] == identity
         assert route['models'][0]['contextWindow'] == context
-        assert route['models'][0]['maxTokens'] == 8192
+        assert route['models'][0]['maxTokens'] == min(65536, context // 4)
         assert route['models'][0].get('inputModalities', ['text']) == expected
         runtime = Path(args.runtime_dir)
         child_resume.finish_registration(runtime, args.agent_name, generation=args.generation, rollback=False)

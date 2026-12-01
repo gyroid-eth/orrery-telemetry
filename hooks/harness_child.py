@@ -502,6 +502,8 @@ def dynamic_prelaunch(source):
                                source['model'], source.get('effort'))
             model = opencode_go_models.require_model(spec, source['model'], source['program'])
             source['server_context'] = {'n_ctx': model['context']}
+            if model.get('output') is not None:
+                source['server_output'] = model['output']
             source['server_input_modalities'] = ['text', 'image'] if model['vision'] else ['text']
             return runner
     if 'url_index' in source:

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 DEFAULT_CONTEXT = 64000
-DEFAULT_OUTPUT = 8192
+DEFAULT_OUTPUT = 65536
 MAX_RESPONSE_BYTES = 1024 * 1024
 HTTP_TIMEOUT = 3
 MAX_PARALLEL = 2

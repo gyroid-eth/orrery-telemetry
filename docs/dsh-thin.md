@@ -36,8 +36,8 @@ TUI の状態は本人の `harness_state_dir/tui` に保存し、起動時に選
 
 ## Compaction の予算
 
-動的 model の選択 context `C` は従来どおり server の `meta.n_ctx`、`context_override`、64,000 の順に決めます。生成する通常出力予算 `O` は `min(8192, floor(C/4))` です。`C` が16未満なら別の値へ置き換えず `invalid_compaction_context` で拒否します。server/override/default は由来であり、fallback の値は実測ではありません。
+動的 model の選択 context `C` は従来どおり server の `meta.n_ctx`、`context_override`、64,000 の順に決めます。生成する通常出力予算 `O` は `min(65536, floor(C/4))` です。Go では catalog の `limit.output` があれば、それでも頭打ちにします。`C` が16未満なら別の値へ置き換えず `invalid_compaction_context` で拒否します。server/override/default は由来であり、fallback の値は実測ではありません。
 
-選択した provider/model の exact route だけに、TUI の公開 `preset-patch` で `standard` / `ptc` / `cordis` の compaction を設定します。`H=floor(C/10)`、summary 出力上限は `min(O,H)`、threshold ratio は 0.8、retain ratio は 0.16 です。native の閾値は `floor(min(C*0.8, C-O-H))`、保持量は `floor((C-O)*0.16)` です。例えば `C=131072`、`O=8192` では閾値104857、headroom 13107、summary上限8192、保持量19660です。これらは生成時の設定値であり、モデルの認可、serverの実 context や compaction の成功を保証しません。native は最新 request の出力上限を使って閾値を再計算するため、明示的な変更後は値が異なります。別 model に切り替えた場合に、元 model の予算を適用しません。`minimal` preset の compaction 設定は変更しません。
+選択した provider/model の exact route だけに、TUI の公開 `preset-patch` で `standard` / `ptc` / `cordis` の compaction を設定します。`H=floor(C/10)`、summary 出力上限は `min(O,H)`、threshold ratio は 0.8、retain ratio は 0.16 です。native の閾値は `floor(min(C*0.8, C-O-H))`、保持量は `floor((C-O)*0.16)` です。例えば `C=131072`、`O=32768` では閾値85197、headroom 13107、summary上限13107、保持量15728です。`C=1000000`、`O=65536` では閾値800000、headroom 100000、summary上限65536、保持量149514です。これらは生成時の設定値であり、モデルの認可、serverの実 context や compaction の成功を保証しません。native は最新 request の出力上限を使って閾値を再計算するため、明示的な変更後は値が異なります。別 model に切り替えた場合に、元 model の予算を適用しません。`minimal` preset の compaction 設定は変更しません。
 
 固定 backend は `model_definition.id` が選択モデルと一致し、正の `contextWindow` / `maxTokens` が有効な予算を作れる場合だけ同じ policy を付けます。それ以外は既存 native default のままです。生成された `launch.json` の `compaction.policy` / `reason` は、適用または見送りの理由を示します。既定を引き継ぐ場合も native の大きな固定 headroom は小さい context と整合しないことがあります。値が不明な場合は推測せず、backend の定義を確認してください。

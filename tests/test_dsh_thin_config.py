@@ -353,13 +353,13 @@ class ThinTests(unittest.TestCase):
         self.assertEqual(plan['compaction'], {'policy': 'selected_route', 'reason': 'selected_model_budget'})
         provider = next(row['config'] for row in self.rows(plan) if row.get('id') == 'llm-deepseek')
         self.assertEqual(provider['baseURL'], 'https://third.invalid')
-        self.assertEqual(provider['models'], [{'id': 'new-wire-id', 'contextWindow': 131072, 'maxTokens': 8192}])
+        self.assertEqual(provider['models'], [{'id': 'new-wire-id', 'contextWindow': 131072, 'maxTokens': 32768}])
         patches = [row for group in self.rows(plan) for row in group.get('insert', [])
                    if row.get('name') == '@deepseek-harness-tui/dsh-tui/preset-patch']
         self.assertEqual([row['config']['preset'] for row in patches], ['standard', 'ptc', 'cordis'])
         policy = patches[0]['config']['config']['compaction-basic']['modelPolicies'][0]
         self.assertEqual(policy, {'provider': 'deepseek-official', 'model': 'new-wire-id',
-            'thresholdRatio': 0.8, 'headroomTokens': 13107, 'retainRatio': 0.16, 'maxTokens': 8192})
+            'thresholdRatio': 0.8, 'headroomTokens': 13107, 'retainRatio': 0.16, 'maxTokens': 13107})
         self.assertTrue(all(row['config']['config']['compaction-basic']['modelPolicies'] == [policy]
                             for row in patches))
         resumed = thin.generate({**document, 'resume_session_id': 'original-session'})
@@ -376,7 +376,7 @@ class ThinTests(unittest.TestCase):
         thin.save(self.manifest, manifest)
         for context in (8192, 16384, 32768, 64000, 131072, 262144, 1000000):
             with self.subTest(context=context):
-                output = min(8192, context // 4)
+                output = min(65536, context // 4)
                 policy = thin.compaction_policy('model', context, output)
                 threshold = min(context * 8 // 10, context - output - policy['headroomTokens'])
                 retained = (context - output) * 16 // 100
@@ -421,8 +421,21 @@ class ThinTests(unittest.TestCase):
                     definition = provider['models'][0]
                     self.assertEqual(definition['id'], identity)
                     self.assertEqual(definition['contextWindow'], context)
-                    self.assertEqual(definition['maxTokens'], 8192)
+                    self.assertEqual(definition['maxTokens'], min(65536, context // 4))
                     self.assertEqual(definition.get('inputModalities', ['text']), expected)
+
+    def test_server_output_caps_the_generated_budget(self):
+        manifest = thin.read(self.manifest)
+        manifest['backends']['strata'] = {'model_source': 'server', 'urls': ['https://fixture.invalid/v1']}
+        thin.save(self.manifest, manifest)
+        document = {**self.doc, 'model': 'model', 'url_index': 0,
+                    'server_url': 'https://fixture.invalid/v1',
+                    'server_context': {'n_ctx': 1000000}, 'server_output': 20000}
+        plan = thin.generate(document)
+        provider = next(row['config'] for row in self.rows(plan) if row.get('id') == 'llm-deepseek')
+        self.assertEqual(provider['models'][0]['maxTokens'], 20000)
+        with self.assertRaisesRegex(ValueError, 'invalid_server_output'):
+            thin.generate({**document, 'server_output': 0})
 
     def test_fixed_backend_preserves_explicit_input_modalities(self):
         backends = self.root / 'backends.json'
