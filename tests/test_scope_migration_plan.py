@@ -12,11 +12,19 @@ import sqlite3
 import subprocess
 import sys
 
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "bin/agentstack-scope-migrate"
 PREFIX = "org.agentstack.test.scope"
+
+
+def _install_protected_roots_reader(home: Path) -> None:
+    lib = home / "bin/lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "bin/lib/protected_roots.py", lib)
+    shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py", lib)
 
 
 class Stack:
@@ -248,7 +256,7 @@ def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
     }
     env.pop("AGENTSTACK_MAIL_UPDATE", None)
     if stack.hide_tmux:
-        env["PATH"] = "/usr/bin:/bin"
+        env["PATH"] = str(stack.fake_bin)
     elif getattr(stack, "fake_bin", None):
         env["PATH"] = str(stack.fake_bin) + os.pathsep + env["PATH"]
         env["FAKE_TMUX_ROWS"] = stack.tmux_rows
@@ -590,15 +598,44 @@ def test_fresh_endpoint_override_does_not_hide_installed_mail(tmp_path):
         stack.close()
 
 
-def test_install_dry_run_prints_the_same_plan(tmp_path):
-    from test_install_preflight import _env_for_a_complete_dry_run, _run as run_installer
+@pytest.mark.parametrize("installed_ledger", [False, True], ids=["fresh", "installed"])
+def test_install_dry_run_prints_the_same_plan(tmp_path, installed_ledger):
+    from test_install_preflight import (
+        _env_for_a_complete_dry_run,
+        _installed_env_sh,
+        _run as run_installer,
+        _write_command,
+    )
 
     env = _env_for_a_complete_dry_run(tmp_path)
+    env.pop("PYTHONPATH", None)
+    home = Path(env["AGENTSTACK_HOME"])
+    if installed_ledger:
+        _install_protected_roots_reader(home)
+        path = Path(env["AGENTSTACK_PROJECT_KEY"]).resolve()
+        _installed_env_sh(env, "".join(
+            f"export {name}={json.dumps(env[name])}\n"
+            for name in ("AGENTSTACK_PROJECT_KEY", "AGENTSTACK_MCP_URL", "AGENTSTACK_LABEL_PREFIX")
+        ))
+        env["AGENTSTACK_SCOPE_SERVICE_MANAGER"] = "systemd"
+        _write_command(tmp_path / "fake-bin", "systemctl", "#!/bin/sh\nexit 0\n")
+        ledger = home / "protected-roots.json"
+        ledger.write_text(json.dumps({
+            "schema_version": 1, "state": "active",
+            "roots": [{"path": str(path), "shared_id": None}],
+        }))
+        ledger.chmod(0o600)
+    before = digest(home)
     result = run_installer(env, "--dry-run")
     assert result.returncode == 0, result.stderr
-    assert "Scope migration preflight (read-only):" in result.stdout
-    assert "scope-migration: ready" in result.stdout
+    marker = "Scope migration preflight (read-only):"
+    assert marker in result.stdout
+    plan = result.stdout.split(marker, 1)[1].partition("\n  exit:")[0]
+    assert "scope-migration: ready" in plan, plan
+    if installed_ledger:
+        assert "protected folders: keep=1 add=0 drop=0" in plan, plan
     assert result.stdout.rstrip().splitlines()[-1].startswith("mail-plan:")
+    assert digest(home) == before
 
 
 def test_installed_settings_reader_leaves_no_bytecode(tmp_path):
@@ -727,10 +764,14 @@ def test_tmux_watcher_alone_is_a_writer(tmp_path):
 def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
+        (stack.fake_bin / "tmux").unlink()
+        for name in ("dirname", "git"):
+            (stack.fake_bin / name).symlink_to(shutil.which(name))
         stack.hide_tmux = True
         rc, plan, _ = run(stack)
         assert (rc, plan["result"]) == (3, "unknown")
-        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+        assert any(reason["code"] == "WRITER_STATE_UNVERIFIED" and "tmux is not installed" in reason["message"]
+                   for reason in plan["reasons"])
     finally:
         stack.close()
 
@@ -940,22 +981,21 @@ def test_unknown_mail_build_is_unknown(tmp_path):
         stack.close()
 
 
-def test_installed_cli_has_its_own_namespace_planner(tmp_path):
+@pytest.mark.parametrize("layout", ["checkout", "installed"])
+def test_cli_uses_bundled_namespace_planner_and_ledger_helpers(tmp_path, layout):
     stack = Stack(tmp_path, projects=[
         {"slug": "one", "agents": [("Alpha", False)]},
         {"slug": "two", "agents": [("Alpha", False)]},
-    ])
+    ], ledger=[tmp_path / "extra"])
     try:
         state = json.loads((stack.home / "install-state.json").read_text())
         state["repo_root"] = str(tmp_path / "checkout-gone")
         (stack.home / "install-state.json").write_text(json.dumps(state))
         (stack.home / "hooks").mkdir()
-        (stack.home / "bin/lib").mkdir(parents=True)
+        _install_protected_roots_reader(stack.home)
         shutil.copy(ROOT / "hooks/installed-env.py", stack.home / "hooks/installed-env.py")
-        for name in ("scope_migrate.py", "protected_roots.py", "instance_scope.py"):
+        for name in ("scope_migrate.py", "instance_scope.py"):
             shutil.copy(ROOT / "bin/lib" / name, stack.home / "bin/lib" / name)
-        shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py",
-                    stack.home / "bin/lib/reservation_paths.py")
         shutil.copy(ROOT / "bin/agentstack-scope-migrate", stack.home / "bin/")
         package = stack.home / "bin/lib/scope_namespace"
         package.mkdir()
@@ -963,22 +1003,31 @@ def test_installed_cli_has_its_own_namespace_planner(tmp_path):
         for name in ("namespace_plan.py", "utils.py"):
             shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail" / name,
                         package / name)
+        unrelated = tmp_path / "unrelated-python"
+        unrelated.mkdir()
+        (unrelated / "reservation_paths.py").write_text(
+            'raise AssertionError("unrelated reservation_paths imported")\n')
         env = {
             **os.environ, "HOME": str(stack.user_home), "AGENTSTACK_HOME": str(stack.home),
             "AGENTSTACK_LABEL_PREFIX": PREFIX,
             "AGENTSTACK_PYTHON": sys.executable, "PATH": str(stack.fake_bin) + os.pathsep + os.environ["PATH"],
+            "PYTHONPATH": str(unrelated),
             "FAKE_TMUX_ROWS": "", "FAKE_TMUX_RC": "0",
             "FAKE_LAUNCHCTL_RC": "0", "FAKE_LAUNCHCTL_OUTPUT": "",
             "AGENTSTACK_SCOPE_SERVICE_MANAGER": stack.service_manager,
         }
+        cli = CLI if layout == "checkout" else stack.home / "bin/agentstack-scope-migrate"
+        before = _snapshot(stack)
         done = subprocess.run(
-            [str(stack.home / "bin/agentstack-scope-migrate"), "plan", "--json",
-             "--home", str(stack.home)], env=env, capture_output=True, text=True, timeout=30)
-        assert done.returncode == 2, done.stderr
+            [str(cli), "plan", "--json", "--home", str(stack.home)],
+            env=env, capture_output=True, text=True, timeout=30)
         plan = json.loads(done.stdout)
+        assert done.returncode == 2, (plan["reasons"], done.stderr)
         codes = {reason["code"] for reason in plan["reasons"]}
         assert "AGENT_NAME_COLLISION" in codes
         assert "NAMESPACE_PLAN_UNAVAILABLE" not in codes
+        assert plan["protected"]["ledger"] == [str(stack.extra.resolve())]
+        _assert_read_only(stack, before)
     finally:
         stack.close()
 

@@ -888,13 +888,34 @@ def _ledger_module(home: Path):
     candidates = (home / "bin/lib/protected_roots.py",
                   _source_root() / "bin/lib/protected_roots.py")
     for path in candidates:
-        if path.is_file():
-            spec = importlib.util.spec_from_file_location("_scope_protected_roots", path)
-            if spec is None or spec.loader is None:
-                continue
-            module = importlib.util.module_from_spec(spec)
+        if not path.is_file():
+            continue
+        helper_path = path.with_name("reservation_paths.py")
+        if not helper_path.is_file():
+            helper_path = (path.resolve().parents[2]
+                           / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py")
+        if not helper_path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("_scope_protected_roots", path)
+        helper_spec = importlib.util.spec_from_file_location("reservation_paths", helper_path)
+        if spec is None or spec.loader is None or helper_spec is None or helper_spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        helper = importlib.util.module_from_spec(helper_spec)
+        # Bind the reader's absolute import to the matching installed or source file.
+        previous = sys.modules.get(helper_spec.name)
+        search_path = sys.path[:]
+        sys.modules[helper_spec.name] = helper
+        try:
+            helper_spec.loader.exec_module(helper)
             spec.loader.exec_module(module)
-            return module
+        finally:
+            sys.path[:] = search_path
+            if previous is None:
+                sys.modules.pop(helper_spec.name, None)
+            else:
+                sys.modules[helper_spec.name] = previous
+        return module
     return None
 
 
