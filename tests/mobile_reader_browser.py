@@ -383,7 +383,7 @@ def test_closing_while_a_key_is_in_flight_clears_the_busy_state(phone):
 READY_APPROVAL = dict(state='ready', title='Bash command', body='echo approved\n' + 'line ' * 80,
                       reason='A hook needs confirmation.\nIt wraps here.', token='a' * 32,
                       choices=[dict(id=1, label='Yes'),
-                               dict(id=2, label='No, and tell Claude what to do differently', other=True)],
+                               dict(id=2, label='No, and tell Claude what to do differently', tell=True)],
                       selected=1, default=1)
 
 
@@ -465,6 +465,7 @@ def test_phone_approval_tell_claude_enters_review(phone):
     prepared = [c for c in state['calls'] if c[0] == 'prepare'][-1][1]
     assert prepared['question'] == dict(token='a' * 32, choice=2)
     assert [c for c in state['calls'] if c[0] == 'commit']
+    wait("document.activeElement?.id==='terminal-text'", timeout=6)
 
 
 def test_terminal_key_theme_screenshots(phone):
@@ -520,3 +521,25 @@ def test_phone_approval_reader_tab_screenshots(phone):
     wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
     image = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
     (Path(shot) / 'phone-approval-reader-terminal-dark.png').write_bytes(base64.b64decode(image['data']))
+
+
+def test_phone_terminal_approval_ignores_generic_review(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    js("document.querySelector('#terminal-text').value='typed text';document.querySelector('#terminal-text').dispatchEvent(new Event('input',{bubbles:true}))")
+    assert js("document.querySelector('#terminal-review').disabled") is True
+    before = len(state['calls'])
+    js("document.querySelector('#terminal-review').click()")
+    time.sleep(.3)
+    assert len([c for c in state['calls'][before:] if c[0] in ('prepare','commit')]) == 0
+
+
+def test_phone_overlong_approval_shows_reason_and_no_choices(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the command is too long to review here')
+    wait("document.querySelector('.reader-question')?.textContent.includes('too long')", timeout=10)
+    assert js("document.querySelectorAll('.reader-question-choice').length") == 0
+    assert js("document.querySelector('.reader-approval-terminal')!==null") is True

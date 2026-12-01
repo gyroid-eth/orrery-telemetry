@@ -807,7 +807,7 @@ function addReference(value,beforeFocus){
 function refreshReference(){
  if(replyReference&&phase==='review'&&!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  q('#terminal-input-error')?.refresh?.();
- const review=q('#terminal-review');if(review&&replyReference)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid();
+ const review=q('#terminal-review');if(review&&replyReference)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
 }
 const MAX_ATTACHMENTS=10;
 const imageTypes=['image/jpeg','image/png','image/webp'], imageExtensions=['jpg','jpeg','png','webp'];
@@ -1057,7 +1057,7 @@ function refreshOutput(){
  const terminalState=q('.reader-terminal-state');if(terminalState)terminalState.textContent=delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':''):'';
  const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||120)+' lines · up to '+((limits.max_bytes||12288)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
  const dot=q('.reader-state');if(tab==='terminal'&&dot){dot.dataset.state=previewOK&&!delayed?'work':'unknown';dot.title=delayed?'Terminal preview delayed':previewOK?'Terminal updating every 3s':'Waiting for terminal preview';dot.setAttribute('aria-label',dot.title);}
- const review=q('#terminal-review');if(review)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid();
+ const review=q('#terminal-review');if(review)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
  refreshQuestion();
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=!previewOK;
  refreshReference();
@@ -1174,7 +1174,7 @@ const inputValid=()=>preview?.question
  :validText(draftText())&&validText(inputText())&&referenceCurrent(replyReference);
 
 let questionSelection={token:null,choices:new Set()};
-let approvalOther=false;
+let approvalTell=false;
 function refreshApproval(host,approval){
  const signature=JSON.stringify([approval.state,approval.token,approval.message,phase]);
  if(host.dataset.approval===signature)return;
@@ -1184,7 +1184,8 @@ function refreshApproval(host,approval){
  if(approval.title)host.append(make('p','reader-question-prompt',approval.title));
  if(approval.reason)host.append(make('p','reader-approval-reason',approval.reason));
  if(approval.state==='terminal'){
-  if(approval.message&&!approval.message.startsWith('Approval needs terminal review'))host.append(make('p','reader-approval-message',approval.message));
+  const detail=(approval.message||'').replace(/^Approval needs terminal review\s*[—-]?\s*/,'');
+  if(detail)host.append(make('p','reader-approval-message',detail));
   if(tab!=='terminal'){
    const open=action('Open terminal','reader-approval-terminal',()=>{if(enabled)switchTab('terminal');});
    open.disabled=!enabled;host.append(open);
@@ -1192,10 +1193,12 @@ function refreshApproval(host,approval){
   return;
  }
  if(approval.body)host.append(make('pre','reader-approval-command',approval.body));
+ const blocked=!!replyReference||attachments.length;
+ if(blocked)host.append(make('p','reader-approval-message','Remove the reference or attachments to answer here.'));
  const choices=make('div','reader-question-choices');
  for(const choice of approval.choices){
-  const button=action(choice.label,'reader-question-choice',()=>{approvalOther=Boolean(choice.other);reviewInput(choice.id);});
-  button.dataset.choice=choice.id;choices.append(button);
+  const button=action(choice.label,'reader-question-choice',()=>{approvalTell=Boolean(choice.tell);reviewInput(choice.id,true);});
+  button.dataset.choice=choice.id;button.disabled=blocked;choices.append(button);
  }
  host.append(choices);
 }
@@ -1374,7 +1377,9 @@ async function uploadAttachments(files,source){
   }
  }finally{if(g===generation&&attachmentController===controller){attachmentController=null;render();}}
 }
-async function reviewInput(option){
+async function reviewInput(option,fromApproval=false){
+ if(preview?.approval&&!fromApproval)return;
+ if(preview?.approval?.state==='terminal')return;
  const question=preview?.question||preview?.approval;
  const requested=Array.isArray(option)?option:[option];
  const selected=question?.choices.filter(item=>requested.includes(item.id)&&!item.other)||[];
@@ -1410,7 +1415,7 @@ async function send(){
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
-  approvalOther:approvalOther&&Boolean(prepared.question)};
+  approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';render();
  if(history&&tab==='conversation'&&!p.question)p.pending=conversation()?.beginPending(p.text,origin,p.display);
@@ -1425,13 +1430,14 @@ async function send(){
 }
 function showSendReceipt(p){
  const accepted=phase==='accepted';
- if(accepted&&p.approvalOther){approvalOther=false;tab='terminal';composer=true;document.activeElement?.blur?.();}
+ if(accepted&&p.approvalTell){approvalTell=false;tab='terminal';composer=true;document.activeElement?.blur?.();}
  else if(accepted&&history){tab='conversation';composer=false;}
  if(phase==='refused'&&p.draft){
   text=p.draft.text;replyReference=p.draft.reference;
   attachments=p.draft.attachments.map(attachment=>({...attachment,url:attachment.kind==='image'?URL.createObjectURL(attachment.file):null}));
  }
  render();
+ if(accepted&&p.approvalTell)setTimeout(()=>q('#terminal-text')?.focus({preventScroll:true}),0);
  if(history){
   const reader=conversation();
   // The verified record remains authoritative. The local copy only shows
@@ -1926,12 +1932,12 @@ function readerInputBar(){
   if(['sending','accepted','unknown','refused'].includes(phase))receiptBox=readerReceipt(panel);
   const available=!!choice&&['editing','accepted','refused'].includes(phase),label=make('label','reader-input-label','Your input');label.htmlFor='terminal-text';
   const row=make('div','reader-input-row'),field=make('textarea','terminal-text');field.id='terminal-text';field.rows=1;field.value=text;field.placeholder=choice?'Write one line…':'Waiting for a verified pane';field.autocomplete='off';field.spellcheck=false;field.disabled=!available;
-  const review=action(phase==='preparing'?'…':'↑','terminal-primary reader-input-send',reviewInput);review.id='terminal-review';review.title='Review input';review.setAttribute('aria-label','Review input');review.disabled=!available||!previewOK||!!attachmentController||!inputValid();
+  const review=action(phase==='preparing'?'…':'↑','terminal-primary reader-input-send',reviewInput);review.id='terminal-review';review.title='Review input';review.setAttribute('aria-label','Review input');review.disabled=!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
-   review.disabled=!previewOK||!!attachmentController||!inputValid();refreshReference();layoutInputBar(panel);
+   review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();layoutInputBar(panel);
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
@@ -2039,8 +2045,8 @@ function render({restoreFocus=true}={}){
   const count=make('span','',new TextEncoder().encode(inputText()).length+' / 4096 bytes'),meta=make('div','terminal-input-meta');meta.append(make('span','','One line + Enter'),count);
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   scroll.append(label,field,meta,error,make('p','terminal-help','Check the terminal above before sending.'));
-  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Preparing…':'Review input','terminal-primary',reviewInput);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!validText(inputText());
-  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!validText(inputText());error.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),review);actionsHost.append(actions);
+  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Preparing…':'Review input','terminal-primary',reviewInput);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!validText(inputText())||!!preview?.approval;
+  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!validText(inputText())||!!preview?.approval;error.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),review);actionsHost.append(actions);
  }else if(phase==='review'){
   scroll.append(make('p','terminal-compose-label','Exact text to '+prepared.target.name),make('pre','terminal-exact',prepared.text));const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send once','terminal-primary terminal-confirm',send));actionsHost.append(actions);
