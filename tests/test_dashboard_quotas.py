@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from dashboard.quotas.antigravity import parse_antigravity_usage
 from dashboard.quotas.base import QuotaBucket, QuotaSnapshot
 from dashboard.quotas.claude import ClaudeQuotaProvider, parse_claude_statusline
 from dashboard.quotas.codex import parse_codex_rate_limits
@@ -379,3 +380,58 @@ def test_provider_exception_details_do_not_escape_payload_or_logs(caplog):
     assert "secret-account-token" not in json.dumps(payload)
     assert "secret-account-token" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+def test_antigravity_uses_only_returned_dynamic_buckets():
+    snapshot = parse_antigravity_usage(
+        {
+            "response": {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "bucketId": "gemini-5h",
+                                "displayName": "Five Hour Limit",
+                                "remainingFraction": 0.41,
+                                "resetTime": "2026-09-11T18:00:00Z",
+                            },
+                            {
+                                "bucketId": "gemini-weekly",
+                                "displayName": "Weekly Limit",
+                                "remainingFraction": 0.73,
+                                "resetTime": "2026-09-14T00:00:00Z",
+                            },
+                            {
+                                "bucketId": "disabled",
+                                "remainingFraction": 1.0,
+                                "disabled": True,
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+        observed_at=1000,
+    )
+
+    assert snapshot.status == "ok"
+    assert [bucket.id for bucket in snapshot.buckets] == ["gemini-5h", "gemini-weekly"]
+    assert [bucket.label for bucket in snapshot.buckets] == [
+        "Gemini Models · 5h",
+        "Gemini Models · 7d",
+    ]
+    assert [bucket.remaining_percent for bucket in snapshot.buckets] == [41.0, 73.0]
+
+
+@pytest.mark.parametrize("fraction", [1.01, 58, -0.01, True, float("nan"), float("inf")])
+def test_antigravity_rejects_invalid_fractions_without_guessing_units(fraction):
+    snapshot = parse_antigravity_usage(
+        {"groups": [{"buckets": [
+            {"id": "invalid", "remainingFraction": fraction},
+            {"id": "valid", "remainingFraction": 0},
+        ]}]},
+        observed_at=1000,
+    )
+    assert [bucket.id for bucket in snapshot.buckets] == ["valid"]
+    assert snapshot.buckets[0].remaining_percent == 0

@@ -2,7 +2,7 @@
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md)。
 
-Gemini の子への委任は、消費者のプランではサポートされません。[注意](antigravity.md#gemini-consumer-terms)を先に読んでください。
+Gemini の子への委任は、手を加えていない Antigravity CLI を呼ぶ形で行えます。規約の範囲は [Antigravity の注意](antigravity.md#gemini-consumer-terms)を参照してください。
 
 <a id="一言でいうと"></a><a id="違い"></a><a id="見分け方"></a><a id="なぜ黙って入れ替わるのか"></a>
 <a id="codex-child-と-mcp-承認"></a><a id="worktree-の-codex-child-と-hook-の信頼"></a><a id="codex-child-の-mcp-を最小化する"></a><a id="途中で必要な-mcp-が増えたとき"></a>
