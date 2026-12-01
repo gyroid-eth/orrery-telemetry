@@ -14,6 +14,7 @@ import time
 _SESSION_ID = re.compile(r"[A-Za-z0-9-]{8,128}\Z")
 _TAIL_BYTES = 1024 * 1024
 _SNAPSHOT_BYTES = 8192
+_CODEX_HEADER_BYTES = 256 * 1024
 _CODEX_BASELINE = 12000
 
 
@@ -156,8 +157,8 @@ def _codex_tail(path, sid, identity):
         with _open_regular(path) as stream:
             if _identity(os.fstat(stream.fileno())) != identity:
                 return None
-            header = stream.readline(65537)
-            if len(header) > 65536 or not header.endswith(b"\n"):
+            header = stream.readline(_CODEX_HEADER_BYTES + 1)
+            if len(header) > _CODEX_HEADER_BYTES or not header.endswith(b"\n"):
                 return None
             first = json.loads(header)
             if (not isinstance(first, dict) or first.get("type") != "session_meta"

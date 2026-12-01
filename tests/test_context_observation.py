@@ -80,6 +80,14 @@ def test_codex_latest_context_not_accumulated_tokens(tmp_path):
     assert not context.codex_context(OTHER, str(path), 1)
 
 
+def test_codex_accepts_long_session_meta(tmp_path):
+    header = _header()
+    header["payload"]["base_instructions"] = {"text": "x" * (70 * 1024)}
+    path = tmp_path / "rollout.jsonl"
+    path.write_text(_line(header) + _line(_count()))
+    assert context.codex_context(SID, str(path), 1)["ctx_used"] == 50
+
+
 def test_codex_resume_waits_for_a_count_from_the_current_launch(tmp_path):
     launched = time.time() - 5
     path = _rollout(tmp_path, _count(observed_at=launched - 1))
