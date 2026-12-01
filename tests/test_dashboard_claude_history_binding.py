@@ -58,6 +58,9 @@ def binding(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "VAULT", "")
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(indices))
     monkeypatch.setattr(server, "CLAUDE_PROJECTS", str(projects))
+    # The fixtures share an agent name but use different databases and transcripts.
+    monkeypatch.setattr(server, "_STOPPED_BINDING_REUSE",
+                        server._TimedReuse(server._STOPPED_BINDING_REUSE_SECONDS))
 
     def forbidden(*args, **kwargs):
         raise AssertionError("verified binding entered a heuristic or another provider")
