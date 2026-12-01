@@ -1,17 +1,17 @@
 {"pane": "%428", "width": 80, "height": 24, "cursor_x": 11, "cursor_y": 18, "reason": "completion_unverified", "truncated": false}
 
 
-    [1mTests[0m ([38;5;153mtests/test_dashboard_runtime_cache.py[39m): three regression tests added
-    — stale Claude / Codex / y/n approval screens above the tail are no longer
-    [38;5;153mask[39m (verified they fail on the original code), while a live screen at the
-    end still is.
+    Sample output line 02 neutral sample text for the fixture neutral sample te
+    Sample output line 03 neutral sample text for the fixture neutral sample t
+    Sample output line 04 neutral sample text for the fixture neutral sample 
+    Sample output
 
-    [1mVerification[0m: [38;5;153mtest_dashboard_runtime_cache.py[39m 7 passed;
-    [38;5;153mtest_dashboard_demo_reel.py[39m + runtime cache 12 passed;
-    [38;5;153mtest_dashboard_classify.py[39m 3 passed. Not verified: live tmux capture-pane
-    (unit tests only), and the 12-line window boundary (a stale screen within
-    the last 12 lines still reads [38;5;153mask[39m, same as the existing question-window
-    heuristic).
+    Sample output line 07 neutral sample text for the fixtu
+    Sample output line 08 neutral sample text for the fixt
+    Sample output line 09 neutral sample text for the fixture neutral sample 
+    Sample output line 10 neutral sample text for the fixture neutral sample 
+    Sample output line 11 neutral sample text for the fixture neutral sampl
+    Sample outp
 
   [38;5;102m╭─ commands · 1 items ─────────────────────────────────────────────────────╮[39me
   [38;5;102m│[39m [1m[38;5;153m❯ exit     [0m[38;5;153mExit dsh-tui[39m                                                  [38;5;102m│[39m
@@ -19,7 +19,7 @@
   [38;5;102m╭──────────────────────────────────────────────────────────────────────────╮[39m
   [38;5;145m⌸ [39m❯ /exit                                                                  [38;5;145m⛶[39m
   [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
-   [48;5;60m  [48;5;61m  [48;5;105m                   [38;5;145m[48;5;59m                                     80k/262k 30.5%[39m[49m
-   [38;5;146minkling-2…[38;5;145m · [38;5;146mhi…[38;5;145m · cache [38;5;146m9…[38;5;145m · [38;5;146m≈ unpriced 2.…[38;5;145m · [38;5;146md56d67…[39m  [38;5;145mctx [38;5;146m30% (80k/262k)[39m
+    Sample output line 20 neutral sample text for the fixture neutral sample 
+    Sample output line 21 neutral sample text for the fixture neutral sample 
 
 
