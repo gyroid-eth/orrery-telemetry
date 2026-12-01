@@ -82,6 +82,7 @@ if __name__ == '__main__':
 try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
+    from dashboard import context_observation
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
     import codex_models
@@ -92,6 +93,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_runtime
     import harness_helpers
     import harness_context
+    import context_observation
     import harness_activity
     import dsh_history
     import hermes_history
@@ -2324,6 +2326,7 @@ def _instance_app_matches(runtime: dict, agent_id: int, project_key: str) -> boo
 
 
 def _card_codex_provenance(row, session, registration):
+    expected_at = None
     if session:
         launch = _card_private_mapping(Path(CODEX_LAUNCH_DIR) / f"{registration['agent_id']}.json")
         live_id = _card_session_env(row["name"], session, "AGENTSTACK_CODEX_LAUNCH_ID",
@@ -2337,7 +2340,7 @@ def _card_codex_provenance(row, session, registration):
             return {}
     provenance, error = _codex_resume_provenance(
         row["name"], registration=registration, transcript_path=row["transcript_path"])
-    return provenance if provenance and not error else {}
+    return {**provenance, "expected_at": expected_at} if provenance and not error else {}
 
 
 def _codex_saved_permission_tools(directory, name, state):
@@ -2429,6 +2432,23 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
     if mode not in ("off", "view", "control"):
         mode = tools.screen_mode(spec) or "off"
     return {**agent_card.antigravity_tool_permissions(spec, mode), "browser_mode": browser_mode}
+
+
+def _session_context_fields(row, session, registration, provenance):
+    """Overlay provider data on the pane fields after live-history verification."""
+    if (row.get("running") is not True or not session or not registration
+            or row.get("history_binding") != "bound" or row.get("reader_phase") == "compacting"):
+        return {}
+    sid, transcript = row.get("history_session_id"), row.get("transcript_path")
+    program, created = row.get("program"), session.get("created")
+    if program in ("claude", "claude-code"):
+        return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created)
+    if program in _CODEX_PROGRAMS and provenance and type(created) in (int, float):
+        expected_at = provenance.get("expected_at")
+        if type(expected_at) in (int, float) and created < expected_at <= time.time():
+            created = expected_at
+        return context_observation.codex_context(sid, transcript, created)
+    return {}
 
 
 def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None):
@@ -2670,6 +2690,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         **({"permission_managed_launch": True} if adoption and not permission_reason else {}),
         "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
+        **_session_context_fields(row, session, registration, provenance),
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,
         "parent_state": parent_state, "parent_agent": parent,
@@ -3731,6 +3752,27 @@ def graph_payload(days: float, show_all: bool) -> dict:
         }
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all)
     now_real = int(time.time())
+    claude_index = None
+
+    def bound_context(name, program, session):
+        nonlocal claude_index
+        registration = _resume_registration(name, {program})
+        if registration is None:
+            return {}
+        if program in {"claude", "claude-code"} and claude_index is None:
+            claude_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
+        row = {"name": name, "program": program, "running": True, "created": session.get("created")}
+        if _INSTANCE_SCOPE is not None:
+            binding = _instance_pane_binding(row, session, registration["agent_id"],
+                                             now=now_real, claude_index=claude_index)
+        else:
+            binding = _history_binding_fields(row, now=now_real, claude_index=claude_index,
+                                              session_state=session)
+        if not binding or binding.get("history_binding") != "bound":
+            return {}
+        row.update(binding)
+        provenance = _card_codex_provenance(row, session, registration) if program in _CODEX_PROGRAMS else {}
+        return _session_context_fields(row, session, registration, provenance)
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
@@ -3761,12 +3803,19 @@ def graph_payload(days: float, show_all: bool) -> dict:
         sig = max(0.0, min(1.0, 1.0 - delta / 480.0))
         # graph ノードは全て ORRERY Mail 登録済。present だが claude 非稼働
         # = exit 済でセッションだけ残った husk → idle ではなく finished
-        # HP(ctx 残量) + 動作状態は running のみ取得（capture-pane 抑制）
+        # HP(ctx 残量) + 動作状態は running のみ取得
         rt = (
             (_native_context_runtime(name, s.get("created"), s.get("session_id"), program)
              if program in harness_runtime.HARNESSES
              else _agent_runtime(name, s.get("created"), s.get("session_id")))
             if running else {}
+        )
+        provider = agent_card.HARNESS_KIND.get(program)
+        phase = rt.get("_reader_compaction")
+        context = (
+            bound_context(name, program, s)
+            if running and provider in {"claude", "codex"} and (not phase or phase[0] != provider)
+            else {}
         )
         return {
             "present": True,
@@ -3776,10 +3825,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "state": ("unknown" if program in harness_runtime.HARNESSES and agent_alive is None
                       else "run" if running else "finished"),
             "sig": round(sig, 3) if running else 0.0,
-            "ctx_used": rt.get("ctx_used"),
+            "ctx_used": context.get("ctx_used", rt.get("ctx_used")),
             "act_state": rt.get("act_state"),
             "provider_stall": _provider_stall_view(name, s) if running else None,
-            "ctx_window": rt.get("ctx_window"),  # ペイン直読み（権威）
+            "ctx_window": context.get("ctx_window", rt.get("ctx_window")),
             "work_disp": rt.get("work_disp"),    # work 中の経過（live）
             "work_secs": rt.get("work_secs"),
             "last_disp": rt.get("last_disp"),    # wait 中の直前ターン尺
@@ -3802,7 +3851,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
          "lifecycle": persistent_profiles.get(n["name"], {}).get("lifecycle", "unknown"),
          "interaction": persistent_profiles.get(n["name"], {}).get("interaction", "unknown"),
          **(lv := live(n["name"], n.get("program"))),
-         # 窓: running はペイン直読み(権威)、不在はモデル文字列で補完
+         # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
                         else lv.get("ctx_window") or _ctx_window(n.get("model"))),
          # モデル: pane 由来を優先 (warm pool claim で DB が乖離するケース)

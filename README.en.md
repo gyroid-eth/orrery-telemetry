@@ -12,7 +12,7 @@ Start with the ORRERY cockpit in your browser. [Quick start and guides](https://
 
 ## Claude Code context bar and USAGE
 
-Point Claude Code's `statusLine` at the bundled helper with one line to show the context bar in the cockpit and on the phone, plus the 5h and 7d USAGE windows. This is optional: without it, neither appears for Claude.
+Point Claude Code's `statusLine` at the bundled helper with one line to show the context bar in the cockpit and on the phone, plus the 5h and 7d USAGE windows. The helper is optional.
 
 Add this to `~/.claude/settings.json`:
 
@@ -20,4 +20,4 @@ Add this to `~/.claude/settings.json`:
 "statusLine": {"type": "command", "command": "python3 ~/.agentstack/dashboard/claude_quota_observe.py"}
 ```
 
-If you installed elsewhere (`AGENTSTACK_HOME`), point at that install's `dashboard/claude_quota_observe.py`. The same line works on macOS and WSL. If you already use your own statusLine, wrap its command with `claude_quota_observe.py --exec` to keep its output unchanged; put `ctx: N% used` in that output to get the context bar.
+If you installed elsewhere (`AGENTSTACK_HOME`), point at that install's `dashboard/claude_quota_observe.py`. The same line works on macOS and WSL. If you already use your own statusLine, wrap its command with `claude_quota_observe.py --exec` to keep its output unchanged. The context bar reads Claude's JSON when the conversation binding is verified. If the JSON value is unavailable, it uses `ctx: N% used` when present in the pane.

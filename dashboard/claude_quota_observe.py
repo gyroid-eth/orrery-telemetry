@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Capture Claude Code status-line quota fields into ORRERY runtime state.
+"""Capture Claude Code status-line quota and context into ORRERY runtime state.
 
 This helper is intentionally opt-in. ORRERY does not overwrite an existing
 Claude statusLine command. Operators who choose this helper receive a compact
 status line, including the context percentage Claude Code reports, while the
-quota fields are copied into dashboard runtime state.
+quota and context fields are copied into dashboard runtime state.
 
 An operator who already has a status line keeps it by wrapping it::
 
@@ -25,6 +25,11 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+
+try:
+    from dashboard import context_observation
+except ModuleNotFoundError:  # direct statusLine command
+    import context_observation
 
 
 def _snapshot_path() -> pathlib.Path:
@@ -158,19 +163,6 @@ def _remaining(window: object) -> float | None:
     return max(0.0, min(100.0, 100.0 - used))
 
 
-def _context_used(payload: dict) -> int | None:
-    """The payload's context reading, or None when it is not a usable number."""
-    window = payload.get("context_window")
-    if not isinstance(window, dict):
-        return None
-    value = window.get("used_percentage")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if not math.isfinite(value) or not 0 <= value <= 100:
-        return None
-    return int(value + 0.5)
-
-
 def _delegate(command: list[str], raw: str) -> int:
     """Run the operator's own status line with the untouched payload."""
     try:
@@ -207,6 +199,11 @@ def main(argv: list[str] | None = None) -> int:
     rate_limits = payload.get("rate_limits")
     _write_snapshot(rate_limits)
 
+    runtime = pathlib.Path(
+        os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip() or "~/.agentstack/runtime"
+    ).expanduser()
+    context_observation.observe_claude(runtime, payload)
+
     if delegate:
         return _delegate(delegate, raw)
 
@@ -216,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         model_name = "Claude"
     parts = [f"[{model_name}]"]
-    ctx = _context_used(payload)
+    ctx = context_observation.claude_used_percentage(payload.get("context_window"))
     if ctx is not None:
         parts.append(f"ctx: {ctx}% used")
     if isinstance(rate_limits, dict):
