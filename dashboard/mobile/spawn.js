@@ -63,6 +63,7 @@
     return [mode, button];
   });
   const egoAuth = $('spawn-ego-auth');
+  if (egoAuth) browserMenu.append(egoAuth);
   for (const button of egoAuth?.querySelectorAll('[data-ego-auth]') || []) {
     button.onclick = () => {
       browserAuth = button.dataset.egoAuth;

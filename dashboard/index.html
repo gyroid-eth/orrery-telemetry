@@ -39638,7 +39638,7 @@ setInterval(()=>{
   const status=document.getElementById('ego-profile-status');
   const note=document.getElementById('ego-profile-note');
   if(!publicSel||!loginSel||!save)return;
-  let profiles=[],loaded=false,busy=false;
+  let profiles=[],currentLogins=[],loaded=false,busy=false;
   const label=entry=>entry?entry.name||entry.id:'';
   function fill(select,value){
     select.replaceChildren();
@@ -39650,7 +39650,7 @@ setInterval(()=>{
     select.value=value&&profiles.some(entry=>entry.id===value)?value:'';
   }
   async function load(){
-    if(loaded)return;loaded=true;
+    if(loaded)return;
     status.textContent='Loading…';
     try{
       const [profileResponse,prefResponse]=await Promise.all([
@@ -39658,12 +39658,16 @@ setInterval(()=>{
       if(!profileResponse.ok||!prefResponse.ok)throw new Error('unavailable');
       const profileData=await profileResponse.json(),prefs=await prefResponse.json();
       profiles=Array.isArray(profileData.profiles)?profileData.profiles:[];
+      currentLogins=Array.isArray(prefs.login_profiles)?prefs.login_profiles:[];
       fill(publicSel,prefs.public_profile?.id);
-      const login=(prefs.login_profiles||[])[0];
-      fill(loginSel,login?.id);
-      note.textContent=profiles.length?'No sign-in uses the public profile; Sign in uses the login profile.':'ego lite is not running; open it, then reopen Settings.';
-      status.textContent='';
+      fill(loginSel,currentLogins[0]?.id);
+      const ego=profileData.ego||{};
+      note.textContent=ego.state==='ready'&&profiles.length
+        ?'No sign-in uses the public profile; Sign in uses the login profile.'
+        :(ego.reason||'ego lite profiles are unavailable.');
+      status.textContent='';loaded=true;
     }catch(_){
+      loaded=false;
       note.textContent='ego lite profiles are unavailable. Open ego lite, then reopen Settings.';
       status.textContent='';
     }
@@ -39674,13 +39678,15 @@ setInterval(()=>{
     if(busy)return;
     busy=true;save.disabled=true;status.textContent='Saving…';
     const pick=select=>profiles.find(entry=>entry.id===select.value)||null;
-    const body={public_profile:pick(publicSel),
-      login_profiles:pick(loginSel)?[pick(loginSel)]:[]};
+    const chosen=pick(loginSel);
+    const login_profiles=chosen?[chosen,...currentLogins.filter(entry=>entry.id!==chosen.id)]:currentLogins;
+    const body={public_profile:pick(publicSel),login_profiles};
     try{
       const response=await fetch('/api/browser-prefs',{method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const result=await response.json().catch(()=>({}));
       if(!response.ok||!result.ok)throw new Error(result.error||response.status);
+      currentLogins=Array.isArray(result.login_profiles)?result.login_profiles:login_profiles;
       status.textContent='Saved.';
     }catch(error){status.textContent='Could not save: '+String(error.message||error);}
     busy=false;save.disabled=false;

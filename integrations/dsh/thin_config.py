@@ -231,47 +231,60 @@ def skill_root_stamp(root):
 
 
 def build_personal_farm(source_root, target_home, *, include_ego):
-    """Copy the personal skills into a private root, minus ego unless chosen."""
+    """Symlink the personal skills into a private root, minus ego unless chosen.
+
+    Only the caller-owned ``dsh-agents-home`` may be replaced.  An empty farm
+    is still a farm: it keeps dsh from falling back to ~/.agents/skills.
+    """
+    target_home = Path(target_home)
+    if target_home.name != 'dsh-agents-home' or not target_home.is_absolute():
+        raise OSError('invalid personal skills farm')
     if target_home.exists():
         shutil.rmtree(target_home)
     target_skills = target_home / 'skills'
     target_skills.mkdir(parents=True, mode=0o700)
-    for entry in sorted(source_root.iterdir(), key=lambda item: item.name):
-        if entry.name == 'ego-browser' and not include_ego:
-            continue
-        if entry.is_dir():
-            shutil.copytree(entry, target_skills / entry.name, symlinks=True)
-        else:
-            shutil.copy2(entry, target_skills / entry.name)
+    if source_root is not None and Path(source_root).is_dir():
+        for entry in sorted(Path(source_root).iterdir(), key=lambda item: item.name):
+            if entry.name == 'ego-browser' and not include_ego:
+                continue
+            try:
+                (target_skills / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+            except OSError:
+                continue
+    agents_md = Path.home() / '.agents' / 'AGENTS.md'
+    if agents_md.is_file():
+        try:
+            (target_home / 'AGENTS.md').symlink_to(agents_md)
+        except OSError:
+            pass
     os.chmod(target_home, 0o700)
     return target_home
 
-
 def personal_skills(document, facts, product_root):
-    """Read the optional root before changing any product skill links."""
+    """Read the optional root and build the farm dsh will use as agents home."""
     personal = document.get('personal_skills_home')
+    reason = document.get('personal_skills_reason')
+    farm = None
+    if document.get('program') == 'dsh':
+        state = Path(document.get('state_dir', ''))
+        if not state.is_absolute():
+            raise ValueError('personal_skills_root_unavailable')
+        farm = state / 'dsh-agents-home'
+    if farm is not None:
+        include_ego = (document.get('tools') or {}).get('browser_mode') == 'ego'
+        source = Path(personal) / 'skills' if isinstance(personal, str) and Path(personal).is_absolute() else None
+        if source is not None and not source.is_dir():
+            source, reason = None, 'personal_skills_root_unavailable'
+        try:
+            target_home = build_personal_farm(source, farm, include_ego=include_ego)
+        except OSError as exc:
+            raise ValueError('personal_skills_root_unavailable') from exc
+        return str(target_home), reason, set()
     if personal is None:
-        return None, document.get('personal_skills_reason'), set()
+        return None, reason, set()
     if not isinstance(personal, str) or '\0' in personal or not Path(personal).is_absolute():
         return None, 'claude_config_dir_unresolved', set()
-    source_root = Path(personal) / 'skills'
-    farm = document.get('personal_skills_farm')
-    agents_home = personal
-    if farm is not None:
-        # The farm is built here, inside the generator: a personal root that
-        # vanished before this process started keeps the old contract (no
-        # personal skills, product links only).
-        if not isinstance(farm, str) or '\0' in farm or not Path(farm).is_absolute():
-            return None, 'personal_skills_root_unavailable', set()
-        include_ego = (document.get('tools') or {}).get('browser_mode') == 'ego'
-        try:
-            target_home = build_personal_farm(source_root, Path(farm), include_ego=include_ego)
-        except OSError:
-            return None, 'personal_skills_root_unavailable', set()
-        root = target_home / 'skills'
-        agents_home = str(target_home)
-    else:
-        root = source_root
+    root = Path(personal) / 'skills'
     try:
         before = skill_root_stamp(root)
     except OSError:
@@ -295,8 +308,7 @@ def personal_skills(document, facts, product_root):
             return None, 'personal_skills_root_changed', set()
     except OSError:
         return None, 'personal_skills_root_unavailable', set()
-    return agents_home, None, set(shadowed)
-
+    return personal, None, set(shadowed)
 
 def generate(document):
     facts = validate_input(document)

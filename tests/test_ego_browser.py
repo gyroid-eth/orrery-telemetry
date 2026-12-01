@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from dashboard import server
-from hooks import child_tools, harness_child
+from hooks import child_tools, claude_chrome_policy, harness_child
 
 
 def test_ego_requires_mode_and_accepts_profile_id():
@@ -39,8 +39,9 @@ def test_claude_hides_the_ego_skill_unless_selected(monkeypatch):
     settings = json.loads(off["flags"][off["flags"].index("--settings") + 1])
     assert settings["skillOverrides"] == {"ego-browser": "off"}
     assert "--no-chrome" in off["flags"]
-    ego = child_tools.claude_plan(child_tools.normalize(None, {"browser_mode": "ego"}),
-                                  cwd="/tmp", chrome=False, claude_json="/none")
+    ego = child_tools.claude_plan(child_tools.normalize(
+        None, {"browser_mode": "ego", "browser_auth": "public"}),
+        cwd="/tmp", chrome=False, claude_json="/none")
     assert "--no-chrome" in ego["flags"]
     ego_settings = json.loads(ego["flags"][ego["flags"].index("--settings") + 1])
     assert "skillOverrides" not in ego_settings
@@ -68,11 +69,28 @@ def test_dsh_personal_farm_hides_ego_unless_selected(tmp_path, monkeypatch):
     home, reason = harness_child.personal_skill_home("dsh")
     assert reason is None and Path(home) == tmp_path / "claude"
     from integrations.dsh import thin_config
-    farm = thin_config.build_personal_farm(source, state / "farm", include_ego=False)
-    assert (farm / "skills" / "other-skill").is_dir()
+    farm = thin_config.build_personal_farm(source, state / "dsh-agents-home", include_ego=False)
+    assert (farm / "skills" / "other-skill").is_symlink()
     assert not (farm / "skills" / "ego-browser").exists()
-    farm = thin_config.build_personal_farm(source, state / "farm", include_ego=True)
-    assert (farm / "skills" / "ego-browser").is_dir()
+    farm = thin_config.build_personal_farm(source, state / "dsh-agents-home", include_ego=True)
+    assert (farm / "skills" / "ego-browser").is_symlink()
+
+
+def test_session_text_repeats_the_profile_id():
+    state = {"version": claude_chrome_policy.RESUME_TOOLS_VERSION,
+             "base": "default", "standalone": False, "claude_chrome": False,
+             "tools": {"browser_mode": "ego", "browser_profile": "Profile 5",
+                       "browser_auth": "public"}}
+    text = claude_chrome_policy.session_text(state)
+    assert 'profile id Profile 5' in text and 'profileId: "Profile 5"' in text
+
+
+def test_browser_prefs_unreadable_is_empty(tmp_path, monkeypatch):
+    path = tmp_path / "browser-prefs.json"
+    path.write_text("{not json")
+    path.chmod(0o600)
+    monkeypatch.setattr(server, "BROWSER_PREFS_PATH", path)
+    assert server._browser_prefs() == {"public_profile": None, "login_profiles": []}
 
 
 def test_browser_prefs_round_trip_and_permissions(tmp_path, monkeypatch):
@@ -88,6 +106,12 @@ def test_spawn_args_resolve_auth_to_an_explicit_profile(monkeypatch):
     prefs = {"public_profile": {"id": "Profile 5", "name": "public"},
              "login_profiles": [{"id": "Profile 6", "name": "login"}]}
     monkeypatch.setattr(server, "_browser_prefs", lambda: prefs)
+    monkeypatch.setattr(server, "_browser_profiles_cached",
+                        lambda: [{"id": "Profile 5", "name": "public"},
+                                 {"id": "Profile 6", "name": "login"}])
+    tools_module = server._child_tools_module()
+    monkeypatch.setattr(tools_module, "ego_state",
+                        lambda home=None, refresh=False: {"state": "ready", "version": "", "binary": "/x"})
     args, error = server._spawn_tools_args(
         {"base": "default", "tools": {"browser_mode": "ego", "browser_auth": "public"}},
         "claude", False, "")
@@ -100,7 +124,7 @@ def test_spawn_args_resolve_auth_to_an_explicit_profile(monkeypatch):
     assert "browser-profile:Profile 6" in args and "browser-auth:login" in args
     args, error = server._spawn_tools_args(
         {"base": "default", "tools": {"browser_mode": "ego"}}, "claude", False, "")
-    assert error and error.startswith("ego_profile_required")
+    assert error and error.startswith("ego lite needs")
     args, error = server._spawn_tools_args(
         {"base": "default", "tools": {"browser_mode": "ego"}}, "dsh", False, "", provider_id="opencode-go")
     assert error is None and "browser-profile:Profile 5" in args

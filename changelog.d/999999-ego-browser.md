@@ -3,3 +3,5 @@
 - New agent の Browser に ego lite を追加。ego を選んだときだけ「ログインなし／あり」を出し、設定の public/login profile から明示の id を渡す。profile の省略は拒否する。
 - ego の子には ego の skill と使い方だけを渡し、選んでいない Claude の子には `skillOverrides`、dsh の子には個人 skill の farm から ego を外して見せない。
 - WSL は Linux 版が出るまで非表示。Go の既定は「ログインなし」。
+- spawn 時に live の `profiles()` で id を確かめ、消えた profile では起動しない。ego が使えない理由は catalog に載せる。
+- dsh は personal root が使えなくても空の farm を必ず作り、`~/.agents` への fallback を閉じる。`AGENTS.md` は farm に symlink する。

@@ -241,15 +241,46 @@ class ThinTests(unittest.TestCase):
                         document['resume_session_id'] = session
                     harness_child.generate_plan(document, {'python': sys.executable})
                     plan = thin.read(self.state / 'launch.json')
-                    self.assertNotIn('DSH_AGENTS_HOME', plan['env'])
-                    self.assertEqual(thin.read(self.state / 'personal-skills.json'), {
-                        'agents_home': None, 'reason': 'personal_skills_root_unavailable',
-                        'shadowed_product_skills': [],
-                    })
+                    self.assertIn('DSH_AGENTS_HOME', plan['env'])
+                    farm = Path(plan['env']['DSH_AGENTS_HOME'])
+                    self.assertEqual(farm.name, 'dsh-agents-home')
+                    self.assertTrue((farm / 'skills').is_dir())
+                    self.assertEqual(list((farm / 'skills').iterdir()), [])
+                    record = thin.read(self.state / 'personal-skills.json')
+                    self.assertEqual(record['agents_home'], str(farm))
+                    self.assertEqual(record['reason'], 'personal_skills_root_unavailable')
                     self.assertTrue((Path(plan['env']['DSH_HOME']) / 'skills/delegate').is_symlink())
                     if session is not None:
                         self.assertEqual(plan['argv'][-2:], ['--resume', session])
                     parked.rename(personal_root)
+
+    def test_ego_farm_sets_agents_home_and_hides_ego(self):
+        personal = self.personal_fixture()
+        (personal / 'skills/ego-browser').mkdir()
+        (personal / 'skills/ego-browser/SKILL.md').write_text(
+            '---\nname: ego-browser\ndescription: app skill\n---\n')
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(personal)}):
+            plan = thin.generate({**self.doc, 'program': 'dsh',
+                                  'personal_skills_home': str(personal), 'tools': {}})
+            farm = Path(plan['env']['DSH_AGENTS_HOME'])
+            self.assertEqual(farm.name, 'dsh-agents-home')
+            self.assertTrue((farm / 'skills/delegate').is_symlink())
+            self.assertFalse((farm / 'skills/ego-browser').exists())
+            record = thin.read(self.state / 'personal-skills.json')
+            self.assertEqual(record['agents_home'], str(farm))
+            plan = thin.generate({**self.doc, 'program': 'dsh',
+                                  'personal_skills_home': str(personal),
+                                  'tools': {'browser_mode': 'ego'}})
+            farm = Path(plan['env']['DSH_AGENTS_HOME'])
+            self.assertTrue((farm / 'skills/ego-browser').is_symlink())
+
+    def test_ego_farm_creation_failure_stops_the_launch(self):
+        personal = self.personal_fixture()
+        (self.state / 'dsh-agents-home').write_text('not a directory')
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(personal)}):
+            with self.assertRaises(ValueError):
+                thin.generate({**self.doc, 'program': 'dsh',
+                               'personal_skills_home': str(personal), 'tools': {}})
 
     def test_inventory_failure_or_root_replacement_keeps_product_links(self):
         personal = self.personal_fixture()

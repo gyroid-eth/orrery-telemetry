@@ -377,6 +377,8 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
         result["browser_mode"] = mode
 
     mode = tools.get("browser_mode")
+    if mode == "ego" and "browser_profile" not in tools and "browser_auth" not in tools:
+        raise ToolsError("ego lite needs a profile id or a sign-in choice")
     if "browser_profile" in tools:
         if mode != "ego":
             raise ToolsError("browser_profile requires browser_mode ego")
@@ -610,7 +612,9 @@ def merge_chrome(spec: dict, chrome: bool, device: str, *, provider="claude") ->
     Both may be given only when they agree on the deviceId."""
     browser = spec["tools"].get("browser")
     mode = spec["tools"].get("browser_mode")
-    if (spec["tools"].get("browser_off") or mode in ("off", "temporary", "ego")) and (chrome or device):
+    if mode == "ego" and (chrome or device):
+        raise ToolsError("ego lite cannot be combined with Claude in Chrome")
+    if (spec["tools"].get("browser_off") or mode in ("off", "temporary")) and (chrome or device):
         raise ToolsError("Browser Off cannot be combined with Claude in Chrome")
     if mode == "personal" and provider == "claude":
         return True, device
@@ -1073,8 +1077,16 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None):
     if ego["state"] == "ready":
         for modes in choices.values():
             modes.append("ego")
-    elif unavailable is not None and ego["state"] == "platform_unsupported":
-        unavailable["ego"] = {"reason": "ego lite runs on macOS and Windows; Linux is planned."}
+    elif unavailable is not None:
+        reason = {
+            "not_installed": "ego lite is not installed on this Mac.",
+            "not_running": "ego lite is installed but not answering.",
+            "error": "ego lite did not answer its version check.",
+            "platform_unsupported": (
+                "ego lite is waiting for its Linux build; WSL children cannot use it yet."
+                if running_in_wsl() else "ego lite is available on macOS in this build."),
+        }.get(ego["state"], "ego lite is unavailable.")
+        unavailable["ego"] = {"reason": reason}
     return choices
 
 
