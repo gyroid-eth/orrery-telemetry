@@ -36,6 +36,13 @@ The `selected tests passed` check reports whether each planned job passed.
 PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
 all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
 
+During shadow verification, every PR also runs the full suite. The macOS
+runner records the selected and full pytest timings and the number of failures
+outside the selection in the workflow summary. The aggregate check records
+the results of the other platform jobs. After reviewing those comparisons,
+maintainers can set the repository Actions variable `ORRERY_CI_SHADOW` to
+`off` to use the selected scope for PRs.
+
 Caveats learned by measurement:
 
 - Do not pipe pytest through `tail` without `pipefail`: the pipeline exits

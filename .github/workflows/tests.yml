@@ -20,17 +20,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      shadow: ${{ steps.scope.outputs.shadow }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: Classify pull request changes
+        if: ${{ !cancelled() }}
         id: scope
         shell: bash
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          SHADOW_SETTING: ${{ vars.ORRERY_CI_SHADOW }}
         run: |
           scope=all
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -40,8 +43,13 @@ jobs:
             docs|quota|all) ;;
             *) scope=all ;;
           esac
+          shadow=false
+          if [[ "$scope" != all && "$SHADOW_SETTING" != off ]]; then
+            shadow=true
+          fi
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "Test scope: $scope" >> "$GITHUB_STEP_SUMMARY"
+          echo "shadow=$shadow" >> "$GITHUB_OUTPUT"
+          echo "Test scope: $scope (shadow: $shadow)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         if: steps.scope.outputs.scope == 'docs'
         with:
@@ -57,7 +65,7 @@ jobs:
 
   secret-service-linux:
     needs: docs
-    if: needs.docs.outputs.scope == 'all'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
     # 合成storeだけ。WSL/D-Bus/unlockや実providerの受入ではない。
     runs-on: ubuntu-latest
     name: native credential references (Ubuntu)
@@ -84,7 +92,7 @@ jobs:
 
   pane-frame-replay:
     needs: docs
-    if: needs.docs.outputs.scope == 'all'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
     # Real dashboard refusal frames, redacted to geometry, plus the mutation
     # matrix. No harness, node, tmux or provider account is needed.
     runs-on: ubuntu-latest
@@ -107,7 +115,7 @@ jobs:
 
   portable-startup:
     needs: docs
-    if: needs.docs.outputs.scope != 'docs'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # These regressions cover portable components, not a full Windows install.
     runs-on: windows-latest
     name: portable startup (Windows)
@@ -136,7 +144,7 @@ jobs:
 
   watcher-linux:
     needs: docs
-    if: needs.docs.outputs.scope == 'all'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
     # The Mail watcher is the one component that behaves differently on Linux:
     # fswatch there is inotify, which reports a signal in a brand-new recipient
     # folder late or not at all. Only the watcher's tests run here, with the
@@ -160,7 +168,7 @@ jobs:
 
   tests:
     needs: docs
-    if: needs.docs.outputs.scope != 'docs'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # 対応 OS は macOS（README「対応環境」）。ubuntu で回すと launchd / launchctl /
     # mailctl の rehearsal が環境不在で落ち、対応外の失敗と本物の回帰が混ざる。
     # 2026-09-03 の公開まで ubuntu で 22 run 連続赤だったのはこれ。
@@ -193,12 +201,25 @@ jobs:
       - name: Install tmux and uv
         run: brew install tmux uv
       - name: Install test and package-build tools
+        id: test-tools
         run: python3 -m pip install pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
+      - name: Run quota adapter tests and dashboard smoke tests
+        if: needs.docs.outputs.scope == 'quota'
+        env:
+          PYTHONPATH: .:packages/agentstack_mail/src
+        run: |
+          python3 -m pytest -q -n auto --dist loadfile \
+            --junitxml="$RUNNER_TEMP/ci-selected.xml" -o junit_family=xunit1 \
+            tests/test_dashboard_quota*.py tests/test_dashboard_claude_account_quota.py \
+            tests/test_deepseek_balance.py tests/test_opencode_go.py tests/test_credential_reasons.py \
+            tests/test_dashboard_startup.py tests/test_ci_test_scope.py \
+            tests/test_docs_consistency.py tests/test_changelog_release.py tests/test_no_personal_identifiers.py
       # `tests/` だけを指定していた間、integrations/codex_app/tests/ の 111 件は
       # 一度も CI で実行されていなかった。テストの置き場所が増えるたびに黙って
       # 対象から外れるので、ディレクトリは明示して数を数えられるようにする。
       - name: Run full tests
-        if: needs.docs.outputs.scope == 'all'
+        id: full
+        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
         run: |
           set -euo pipefail
           # tests/windows/ is the community Windows lane; its conftest already skips collection off win32,
@@ -206,19 +227,15 @@ jobs:
           # -n auto: the suite is a long tail of process-spawning rehearsals (12 min serial on
           # this runner); --dist loadfile keeps one file's tests on one worker, since files
           # share fixtures and fake homes.
-          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
-      - name: Run quota adapter tests and dashboard smoke tests
-        if: needs.docs.outputs.scope == 'quota'
-        env:
-          PYTHONPATH: .:packages/agentstack_mail/src
-        run: >-
-          python3 -m pytest -q -n auto --dist loadfile
-          tests/test_dashboard_quota*.py tests/test_dashboard_claude_account_quota.py
-          tests/test_deepseek_balance.py tests/test_opencode_go.py tests/test_credential_reasons.py
-          tests/test_dashboard_startup.py tests/test_ci_test_scope.py
-          tests/test_docs_consistency.py tests/test_changelog_release.py tests/test_no_personal_identifiers.py
+          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
+            --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
+            tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
+      - name: Compare selected and full pytest reports
+        if: ${{ !cancelled() && needs.docs.outputs.scope == 'quota' && needs.docs.outputs.shadow == 'true' }}
+        run: |
+          python3 scripts/ci_shadow_report.py "$RUNNER_TEMP/ci-selected.xml" "$RUNNER_TEMP/ci-full.xml" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and inspect agentstack-mail distribution
-        if: needs.docs.outputs.scope == 'all'
+        if: ${{ !cancelled() && steps.full.outcome == 'success' }}
         run: |
           set -euo pipefail
           python3 -m build packages/agentstack_mail --outdir /tmp/agentstack-mail-dist
@@ -234,6 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SCOPE: ${{ needs.docs.outputs.scope }}
+      SHADOW: ${{ needs.docs.outputs.shadow }}
       DOCS: ${{ needs.docs.result }}
       MACOS: ${{ needs.tests.result }}
       WINDOWS: ${{ needs.portable-startup.result }}
@@ -244,11 +262,12 @@ jobs:
       - name: Verify the selected jobs ran and passed
         shell: bash
         run: |
-          echo "Scope: $SCOPE. Results: docs=$DOCS macOS=$MACOS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER"
+          results="$MACOS $WINDOWS $SECRET $PANE $WATCHER"
+          echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS macOS=$MACOS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER" | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$DOCS" == success ]] || exit 1
-          case "$SCOPE" in
-            docs)   [[ "$MACOS $WINDOWS $SECRET $PANE $WATCHER" == "skipped skipped skipped skipped skipped" ]] ;;
-            quota)  [[ "$MACOS $WINDOWS $SECRET $PANE $WATCHER" == "success success skipped skipped skipped" ]] ;;
-            all)    [[ "$MACOS $WINDOWS $SECRET $PANE $WATCHER" == "success success success success success" ]] ;;
+          case "$SCOPE:$SHADOW" in
+            docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
+            quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;
+            all:false|docs:true|quota:true) [[ "$results" == "success success success success success" ]] ;;
             *)      exit 1 ;;
           esac
