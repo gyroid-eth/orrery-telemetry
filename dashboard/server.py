@@ -1324,8 +1324,9 @@ class _DisplayReuse:
             self._generation += 1
             self._entries.clear()
 
-    def get(self, key, compute):
-        deadline = time.monotonic() + self.WAIT_LIMIT
+    def get(self, key, compute, *, deadline: float | None = None):
+        if deadline is None:
+            deadline = time.monotonic() + self.WAIT_LIMIT
         while True:
             with self._lock:
                 now = self._clock()
@@ -1408,7 +1409,7 @@ def _roster_response_body(reuse, history_days, scope):
     while True:
         with reuse._lock:
             generation = reuse._generation
-        answer = reuse.get(key, lambda: _AgentsAnswer(history_days, scope == "live"))
+        answer = reuse.get(key, lambda: _AgentsAnswer(history_days, scope == "live"), deadline=deadline)
         with reuse._lock:
             current = generation == reuse._generation
         if current:

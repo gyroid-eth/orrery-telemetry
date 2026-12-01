@@ -299,3 +299,57 @@ def test_http_full_follower_times_out_while_history_enrichment_continues(monkeyp
         finally:
             release.set()
         assert json.loads(leader.result(timeout=5))["agents"] == [enriched]
+
+
+def test_http_roster_retry_uses_the_original_wait_deadline(monkeypatch, http):
+    from concurrent.futures import ThreadPoolExecutor
+
+    now = [100.0]
+    timeouts = []
+    entered, release = threading.Event(), threading.Event()
+    old = {"name": "Old", "category": "retired", "running": False}
+    new = {"name": "New", "category": "agent", "running": True}
+    real_wait = server.wait
+    refresh = None
+
+    def complete():
+        nonlocal refresh
+        now[0] += 4.0
+        server.invalidate_display_reuse()
+        refresh = pool.submit(http, "/api/agents")
+        assert entered.wait(5)
+        return [old]
+
+    def build(*args, **kwargs):
+        if now[0] == 100.0:
+            return server._DeferredAgentRows([old], complete)
+        entered.set()
+        assert release.wait(5)
+        return [new]
+
+    def expire_pending_wait(futures, *, timeout):
+        if not futures[0].done():
+            timeouts.append(timeout)
+            timeout = 0  # Simulate expiry while the new computation is pending.
+        return real_wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "_AGENTS_REUSE", server._DisplayReuse(60))
+    monkeypatch.setattr(server, "build_agents", build)
+    monkeypatch.setattr(server, "wait", expire_pending_wait)
+    assert json.loads(http("/api/agents?scope=live"))["retired"] == ["Old"]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                http("/api/agents")
+            with caught.value as response:
+                assert response.code == 503
+                assert response.headers["Retry-After"] == "1"
+            assert timeouts == [26.0]
+        finally:
+            release.set()
+        assert json.loads(refresh.result(timeout=5))["agents"] == [new]

@@ -287,7 +287,7 @@ def test_a_cold_follower_waits_at_most_the_limit(monkeypatch):
 
 
 def test_busy_poll_gets_503_with_retry_after(roster, http, monkeypatch):
-    def busy(_key, _compute):
+    def busy(_key, _compute, *, deadline=None):
         raise server._DisplayBusy()
 
     for reuse, path in ((server._AGENTS_REUSE, "/api/agents"),
