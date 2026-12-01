@@ -8129,6 +8129,8 @@ _CODEX_MODEL_FOOTER_RE = re.compile(
     rf"\s+{_CODEX_EFFORT}\s+[·•]", re.IGNORECASE)
 _CODEX_WRAPPED_FOOTER_RE = re.compile(
     r"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?weekly (?:100|[1-9]?\d)% left")
+_CODEX_WEEKLY_CONTINUATION_RE = re.compile(
+    r"·\s*weekly (?:100|[1-9]?\d)% left")
 _MODEL_PANE_RE = re.compile(
     r"\b(Opus|Sonnet|Haiku|Fable|Mythos)\s+(\d+(?:\.\d+)?)\b"
     r"|\b(gpt-\d+(?:\.\d+)?)(?:-([a-z0-9_]+(?:-[a-z0-9_]+)*)"
@@ -8198,6 +8200,7 @@ _ACTIVE_T_RE = re.compile(
 # background-terminal summary (same wording as provider_stalls).
 _CODEX_INTERRUPT_END_RE = re.compile(
     r"esc to interrupt\)"
+    r"(?: · Running hooks)?"
     r"(?: · (?:1 background terminal|(?:[2-9]|[1-9][0-9]+) background terminals)"
     r" running · /ps to view · /stop to close)?$")
 _CODEX_TRUNCATED_WORK_RE = re.compile(
@@ -8727,6 +8730,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         row = line.strip()
         return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
                 or clipped_status(row) or usage_footer(row) or mode_footer(row)
+                or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
     def codex_wrapped_chrome(suffix):
