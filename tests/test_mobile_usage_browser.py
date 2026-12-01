@@ -67,7 +67,7 @@ def test_usage_strip_wraps_longer_readings_at_phone_width(phone):
     })()""")
 
 
-def test_usage_shows_no_row_for_a_provider_telemetry_does_not_report(phone):
+def test_usage_shows_no_row_for_a_provider_outside_the_telemetry_set(phone):
     _, js, wait, fixture = phone
     now = int(time.time())
     fixture['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
@@ -87,7 +87,22 @@ def test_usage_shows_no_row_for_a_provider_telemetry_does_not_report(phone):
     js('location.reload()')
     wait("document.querySelectorAll('.usage-compact').length===3")
     assert js("document.querySelectorAll('.usage-compact').length") == 3
-    assert 'Antigravity' not in js("document.getElementById('usage-strip').getAttribute('aria-label')")
+    assert 'Gemini' not in js("document.getElementById('usage-strip').getAttribute('aria-label')")
     js("document.getElementById('usage-strip').click()")
     wait("document.getElementById('usage-sheet').matches(':modal')")
-    assert 'Antigravity' not in js("document.getElementById('usage-details').innerText")
+    assert 'Gemini' not in js("document.getElementById('usage-details').innerText")
+
+
+def test_usage_names_antigravity_when_telemetry_reports_it(phone):
+    _, js, wait, fixture = phone
+    now = int(time.time())
+    fixture['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
+        dict(provider='antigravity', status='available', windows=[
+            dict(window_seconds=18000, remaining_percent=64, status='available',
+                 observed_at=now - 20, resets_at=now + 7200),
+        ]),
+    ])
+    js('location.reload()')
+    wait("document.querySelectorAll('.usage-compact').length===1")
+    label = js("document.getElementById('usage-strip').getAttribute('aria-label')")
+    assert 'Antigravity' in label and '64%' in label

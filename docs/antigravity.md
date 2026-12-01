@@ -1,24 +1,24 @@
 # Google Antigravity / Gemini provider
 
 <a id="gemini-consumer-terms"></a>
-## 消費者のプランで Gemini を agent に使うときの注意
+## Antigravity の規約と ORRERY の使い方
 
-Google AI Pro / Ultra などの消費者のプラン（Google アカウントで `agy` にサインインする形）では、
-Google の追加規約 6 条と FAQ が、第三者のソフト・道具・サービスから Antigravity にアクセスすることを
-禁止しています。ORRERY では次の使い方がこれに当たります。
+Antigravity の追加規約（第 6 条、2026-12-01 改訂）では、手を加えていない
+Antigravity の harness を別の harness から道具やサブエージェントとして呼ぶこと、
+CLI を headless で使うこと、MCP・skills・rules・hooks・plugins などの決められた口で
+設定や拡張をすることが許されています。ORRERY はこの範囲だけを使います。
 
-- Claude / Codex などの親 agent から Gemini の子に仕事を委任する（`spawn_gemini_child.sh`、Dashboard の委任起動）。
-- 親や他の agent からの Mail を Gemini の子の入力欄に代理で注入する。
-- `agy -p` を第三者のアプリから呼ぶ。利用枠の読み取り（`/usage`、`/credits`）も含む。
+- Claude / Codex などの親から Gemini の子へ仕事を委任できます（`spawn_gemini_child.sh`、Dashboard の委任起動）。
+- 親や他の agent からの Mail を Gemini の子へ渡せます。
+- 利用枠は、手を加えていない `agy` を headless で呼んで読みます（`agy -p /usage`）。
+- ORRERY は Antigravity の OAuth トークンを読んだり、runtime を改変・迂回したりしません。
 
-これらは消費者のプランではサポートされません。続ける場合は `GEMINI_API_KEY`（Google AI Studio）か
-Gemini Enterprise の認証を使ってください。消費者のサインインのまま委任しないでください。
-Google は 2026-12-02 に変更を予告しています。設定を変える前に最新の FAQ と規約を確認してください。
+禁止のまま: Antigravity の資格を公式 runtime の外の第三者のソフトで直接使うこと、
+runtime を改変・迂回すること、harness をただのモデルの中継に使うこと、1 人分の契約を
+複数人で分けること。違反は Antigravity の利用停止になり得ます。
 
-出典: [Antigravity FAQ](https://antigravity.google/docs/faq) ·
-[Antigravity Additional Terms](https://antigravity.google/terms) ·
-[読み取り専用 `/usage` の回答（2026-11-23）](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283) ·
-[別 agent からの委任の回答（2026-11-23）](https://discuss.ai.google.dev/t/clarifying-headless-agy-cli-usage-with-gemini-subs-not-api/203835)
+出典: [Antigravity Additional Terms](https://antigravity.google/terms)（第 6 条） ·
+[Antigravity FAQ](https://antigravity.google/docs/faq)
 
 <a id="bundled-skills"></a>
 ## 同梱する skill

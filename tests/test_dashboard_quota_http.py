@@ -41,14 +41,14 @@ class _FakeQuotaService:
                     ],
                 },
                 {
-                    "provider": "opencode-go",
+                    "provider": "antigravity",
                     "status": "unavailable",
                     "source": "fixture",
                     "observed_at": 1000,
                     "last_observed_at": None,
                     "checked_at": 1000,
                     "buckets": [],
-                    "reason": "sign_in_required",
+                    "reason": "telemetry_opt_in_required",
                 },
             ],
         }
@@ -156,5 +156,5 @@ def test_optional_provider_server_still_serves_the_quota_route(monkeypatch):
     assert service.calls == 1
     assert [provider["provider"] for provider in payload["providers"]] == [
         "codex",
-        "opencode-go",
+        "antigravity",
     ]

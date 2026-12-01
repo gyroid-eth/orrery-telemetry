@@ -92,7 +92,7 @@ This product skill is installed at `${AGENTSTACK_HOME:-$HOME/.agentstack}/skills
 
 For an **Antigravity child** requested with `gemini` or `antigravity`, choose provider `gemini` from the same catalog and use `POST /api/spawn`. Select its formal model ID, choose an explicit `effort` (`low`, `medium`, or `high`), and provide `resources` as a comma-separated string of repository-relative paths. Include the task, parent and working directory as above. The launcher creates a worktree and holds the declared reservations. Use the shared spawn-status and Mail follow-up steps. On macOS the child remains available after sending its report.
 
-On a consumer plan (Google AI Pro/Ultra sign-in), Google does not support delegating tasks from another agent to `agy`, injecting Mail into a Gemini child, or calling `agy -p` from a third-party application. Use `GEMINI_API_KEY` or Gemini Enterprise instead. See `docs/antigravity.md#gemini-consumer-terms`.
+Antigravity's Additional Terms (revised 2026-12-01) allow delegating to the unmodified `agy` harness, including headless use and Mail handoff. Do not read or reuse Antigravity OAuth credentials outside its runtime, modify or bypass the runtime, or use it as a mere model relay. See `docs/antigravity.md#gemini-consumer-terms` and https://antigravity.google/terms.
 <!-- native-delegate:end -->
 ## Environment
 

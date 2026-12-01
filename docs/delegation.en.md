@@ -2,7 +2,7 @@
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md).
 
-Delegating to a Gemini child is not supported on consumer plans. Read the [notice](antigravity.en.md#gemini-consumer-terms) first.
+Delegating to a Gemini child is supported by calling the unmodified Antigravity CLI. See the [Antigravity notice](antigravity.en.md#gemini-consumer-terms) for the terms boundary.
 
 <a id="in-one-sentence"></a><a id="differences"></a><a id="how-to-tell-them-apart"></a><a id="why-they-are-silently-substituted"></a>
 <a id="codex-children-and-mcp-approvals"></a><a id="codex-children-in-a-worktree-and-hook-trust"></a><a id="minimizing-mcp-for-a-codex-child"></a><a id="when-another-mcp-is-needed-partway-through-a-task"></a>
