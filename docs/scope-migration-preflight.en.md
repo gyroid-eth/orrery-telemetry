@@ -10,6 +10,11 @@ PR5a stops at the plan. PR5b performs the stop and the database merge; PR5c wire
 the switch into `update`, adds recovery, and enforces the gate. Merging this
 preflight does not change any ordinary `update` behavior.
 
+The installed `~/.agentstack/bin/agentstack-scope-migrate` never sources
+`env.sh`. It reads `AGENTSTACK_PYTHON` as literal data and falls back to
+`python3`. The planner files (`namespace_plan.py`, `utils.py`) are installed
+with it, so a multi-project plan works without the source checkout.
+
 ## Usage
 
 ```sh
@@ -51,8 +56,11 @@ Common `blocked` reasons:
 | `PROTECTION_SOURCE_MISSING` | A folder to carry is missing or unmounted | Reconnect it, or remove that entry explicitly |
 
 `unknown` reasons include `MAIL_DB_MISSING`, `MAIL_DB_UNREADABLE`,
-`MAIL_UNREACHABLE`, `INSTALL_STATE_INVALID` and `NAMESPACE_PLAN_UNAVAILABLE`.
-They exist so an unreadable input is never read as "empty" or "nothing to do".
+`MAIL_UNREACHABLE`, `MAIL_STATE_UNVERIFIED`, `MAIL_BUILD_UNKNOWN`,
+`INSTALL_STATE_INVALID`, `NAMESPACE_PLAN_UNAVAILABLE`, `WRITER_STATE_UNVERIFIED`
+and `PROTECTION_SOURCE_MISSING` (persistent workdir). A missing tmux, an
+unavailable service list, or an unreadable bridge/persistent record is also
+`unknown`.
 
 ## What it inspects
 
@@ -60,8 +68,9 @@ They exist so an unreadable input is never read as "empty" or "nothing to do".
   `deployment.json`, and whether the MCP URL answers. It distinguishes managed
   from external, reports the running build's `source_id`, and separates the
   default keep from an explicit keep.
-- **Projects and collisions**: opens the Mail database read-only and passes
-  `projects`, `agents` and `window_identities` through `namespace_plan.py`'s
+- **Projects and collisions**: copies the Mail database and `-wal` to a temporary
+  directory, then passes `projects`, `agents` and `window_identities` through
+  `namespace_plan.py`'s
   `plan_agent_names()` / `plan_windows()`. Retired-only duplicates get a
   `<name>__retired_p<id>` proposal that is planned a second time to prove the
   suffix does not collide.
@@ -73,12 +82,16 @@ They exist so an unreadable input is never read as "empty" or "nothing to do".
   working directory of persistent agents. Git and non-Git are reported. By
   default it keeps EXTRA, legacy protections and non-Git cwds; Git folders are
   kept only with `--keep-legacy-project-protected`. Anything not kept is listed
-  under `drop`.
+  under `drop`. `protected.extra_state` / `legacy_state` separate unset from
+  empty. A missing project key, a missing path or a non-directory is `blocked`
+  (a persistent agent's workdir is `unknown`).
 - **Writers to stop**: services recorded in `install-state.json` (launchd,
   systemd, nohup), units under `~/Library/LaunchAgents` and
-  `~/.config/systemd/user`, the Mail pidfile, the mail watcher, the Codex App
-  bridge, `runtime/persistent/*.json` agents, and tmux harness sessions. It
-  **does not stop them**; it only lists them.
+  `~/.config/systemd/user`, `launchctl list` / `systemctl --user`, the Mail
+  pidfile, the mail watcher (service, tmux, or
+  `runtime/mail-watcher.lock/watcher.pid`), the Codex App bridge,
+  `runtime/persistent/*.json` agents, and tmux harness sessions. It **does not
+  stop them**; it only lists them.
 
 ## Read-only guarantee
 
@@ -95,8 +108,9 @@ a temporary `AGENTSTACK_HOME` and a synthetic Mail database, never the real
 
 ## Current limits
 
-- Harness launch records come from tmux panes. Without a tmux server the session
-  inspection is skipped and noted; it is not treated as `blocked`.
+- Harness launch records come from tmux panes. A missing tmux or server is
+  `unknown` (`WRITER_STATE_UNVERIFIED`). A custom tmux socket is out of scope;
+  only the default socket is read.
 - Mail reachability probes the loopback MCP URL only; a remote Mail is out of
   scope.
 - Outage estimation, the database merge, window re-numbering, thread separation

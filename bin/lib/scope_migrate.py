@@ -10,6 +10,7 @@ setting. PR5b and PR5c consume this plan; nothing here activates a scope.
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import json
 import os
@@ -146,6 +147,7 @@ def _git_head(path: Path) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+@functools.lru_cache(maxsize=1024)
 def _git_worktree(path: Path) -> bool:
     if not path.is_dir():
         return False
@@ -180,32 +182,39 @@ def _read_pidfile(path: Path) -> tuple[int, str] | None:
     return pid, runner
 
 
+def _load_planner_package(package: Path, package_name: str):
+    if not (package / "namespace_plan.py").is_file():
+        return None
+    loaded = sys.modules.get(package_name)
+    if loaded is None:
+        loaded = types.ModuleType(package_name)
+        loaded.__path__ = [str(package)]
+        sys.modules[package_name] = loaded
+    for name in ("utils", "namespace_plan"):
+        module_name = f"{package_name}.{name}"
+        if module_name in sys.modules:
+            continue
+        spec = importlib.util.spec_from_file_location(module_name, package / f"{name}.py")
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    return sys.modules.get(f"{package_name}.namespace_plan")
+
+
 def _load_planning(home: Path, state: dict) -> types.ModuleType:
-    """Load the shared pure planner from this checkout or the install record."""
+    """Load the pure planner bundled with the install, or from a checkout."""
+    planner = _load_planner_package(home / "bin/lib/scope_namespace", "scope_namespace")
+    if planner is not None:
+        return planner
     roots = [_source_root()]
     repo_root = state.get("repo_root")
     if isinstance(repo_root, str) and repo_root:
         roots.append(Path(repo_root))
     for root in roots:
         package = root / "packages/agentstack_mail/src/agentstack_mail"
-        if not (package / "namespace_plan.py").is_file():
-            continue
-        scope_package = sys.modules.get("agentstack_mail")
-        if scope_package is None:
-            scope_package = types.ModuleType("agentstack_mail")
-            scope_package.__path__ = [str(package)]
-            sys.modules["agentstack_mail"] = scope_package
-        for name in ("utils", "namespace_plan"):
-            module_name = f"agentstack_mail.{name}"
-            if module_name in sys.modules:
-                continue
-            spec = importlib.util.spec_from_file_location(module_name, package / f"{name}.py")
-            if spec is None or spec.loader is None:
-                break
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[module_name] = module
-            spec.loader.exec_module(module)
-        planner = sys.modules.get("agentstack_mail.namespace_plan")
+        planner = _load_planner_package(package, "agentstack_mail")
         if planner is not None:
             return planner
     raise PlannerUnavailable("The namespace planner is not available in this checkout.")
@@ -571,6 +580,14 @@ def inspect_mail(home: Path, settings: dict, state: dict, db_override: str | Non
             "code": "MAIL_UNREACHABLE",
             "message": f"The managed Mail process is alive but {mcp_url} does not answer.",
             "fix": "Start or repair the running Mail build, then re-run the plan.",
+            "severity": "unknown",
+        })
+    if managed and not running and reachable:
+        report["issues"].append({
+            "code": "MAIL_STATE_UNVERIFIED",
+            "message": ("The Mail pidfile is not running, but the endpoint answers; "
+                        "another process may own it."),
+            "fix": "Run agentstack-mailctl status and stop the unexpected listener before migrating.",
             "severity": "unknown",
         })
     return report
@@ -1001,7 +1018,8 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         settings = {}
     env_mode = os.environ.get("AGENTSTACK_MAIL_UPDATE", "")
     mode = mail_mode or (env_mode if env_mode in MAIL_MODES else "keep")
-    explicit = bool(keep_explicit or (mail_mode is None and env_mode in MAIL_MODES))
+    explicit = bool((keep_explicit or (mail_mode is None and env_mode in MAIL_MODES))
+                    and mode == "keep")
     if mode not in MAIL_MODES:
         issues.append(_issue(
             "MAIL_MODE_INVALID", f"Unknown Mail update mode {mode!r}.",
@@ -1022,6 +1040,13 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         mail["candidate_source"] = candidate
         if candidate and mail.get("running_source"):
             mail["switch_required"] = mail["running_source"] != candidate
+        if (mail["state"] in {"managed", "external"}
+                and mail.get("switch_required") is None):
+            issues.append(_issue(
+                "MAIL_BUILD_UNKNOWN",
+                "The running Mail build or this checkout's build cannot be identified.",
+                "Make the deployment record readable, then run the plan again.",
+                "unknown"))
         db_path = Path(mail["db"])
         if mail["state"] == "external":
             issues.append(_issue(

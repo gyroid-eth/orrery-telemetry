@@ -9,6 +9,11 @@ DB の書換えは行いません。
 PR5a の範囲は計画までです。実際の停止・DB 統合は PR5b、`update` への接続と復旧は
 PR5c で入ります。この事前検査を merge しても、普段の `update` の動きは変わりません。
 
+install 済みの `~/.agentstack/bin/agentstack-scope-migrate` は `env.sh` を
+source しません。`AGENTSTACK_PYTHON` は literal に読み、無ければ `python3` を
+使います。複数 project の plan に必要な `namespace_plan.py` と `utils.py` も
+install に含まれるため、checkout を消しても動きます。
+
 ## 使い方
 
 ```sh
@@ -50,17 +55,21 @@ Cockpit の `scripts/update.sh --dry-run` も、この計画をそのまま表�
 | `PROTECTION_SOURCE_MISSING` | 引き継ぐはずの folder が無い／未マウント | 接続し直すか、その項目を明示的に外す |
 
 `unknown` の主な理由は `MAIL_DB_MISSING`、`MAIL_DB_UNREADABLE`、
-`MAIL_UNREACHABLE`、`INSTALL_STATE_INVALID`、`NAMESPACE_PLAN_UNAVAILABLE` です。
-読めないものを「空」や「問題なし」と解釈しないための区別です。
+`MAIL_UNREACHABLE`、`MAIL_STATE_UNVERIFIED`、`MAIL_BUILD_UNKNOWN`、
+`INSTALL_STATE_INVALID`、`NAMESPACE_PLAN_UNAVAILABLE`、`WRITER_STATE_UNVERIFIED`、
+`PROTECTION_SOURCE_MISSING`（常駐 agent の作業 folder）です。
+読めないものを「空」や「問題なし」と解釈しないための区別です。tmux が無い、
+service の一覧が取れない、bridge/persistent の記録が壊れている場合も `unknown` に
+なります。
 
 ## 何を見ているか
 
 - **Mail の管理形態**: `install-state.json`、Mail の pidfile、render の
   `deployment.json`、MCP URL への到達。管理下か管理外か、動いている build の
   `source_id`、既定の keep と明示の keep を分けて出します。
-- **project と衝突**: Mail DB を読み取り専用で開き、`projects`・`agents`・
-  `window_identities` を `namespace_plan.py` の `plan_agent_names()` /
-  `plan_windows()` に通します。退役済みだけの同名は `<name>__retired_p<id>` の
+- **project と衝突**: Mail DB の本体と `-wal` を一時ディレクトリへ写してから、
+  `projects`・`agents`・`window_identities` を `namespace_plan.py` の
+  `plan_agent_names()` / `plan_windows()` に通します。退役済みだけの同名は `<name>__retired_p<id>` の
   案を作り、もう一度 plan に通して二次衝突が無いことを確かめます。
 - **保護の引き継ぎ**: 明示の `AGENTSTACK_EXTRA_PROTECTED_ROOTS`（空も区別）、
   保存された旧 `AGENTSTACK_PROTECTED_ROOTS`、`protected-roots.json`、旧 project
@@ -69,11 +78,15 @@ Cockpit の `scripts/update.sh --dry-run` も、この計画をそのまま表�
   Git か非 Git かも出します。既定では
   EXTRA・旧保護・非 Git の cwd を残し、Git 側は
   `--keep-legacy-project-protected` を付けたときだけ残します。消える項目は `drop`
-  に並びます。
+  に並びます。`protected.extra_state` / `legacy_state` で「未設定」と「空」を
+  区別します。project key が無い、実体が無い、ディレクトリでない場合は `blocked`
+  （常駐 agent の作業 folder は `unknown`）です。
 - **止める writer**: `install-state.json` の service（launchd / systemd / nohup）、
   `~/Library/LaunchAgents` と `~/.config/systemd/user` の unit、Mail の pidfile、
-  mail watcher、Codex App bridge、`runtime/persistent/*.json` の常駐 agent、tmux の
-  harness session。**止めはしません**。一覧に出すだけです。
+  mail watcher（service・tmux・`runtime/mail-watcher.lock/watcher.pid`）、
+  `launchctl list` / `systemctl --user` の一覧、Codex App bridge、
+  `runtime/persistent/*.json` の常駐 agent、tmux の harness session。
+  **止めはしません**。一覧に出すだけです。
 
 ## 読むだけであること
 
@@ -89,8 +102,9 @@ Mail DB だけを使い、実の `~/.agentstack` や実の port には触れま�
 
 ## いまの限界
 
-- 5 harness の起動記録は tmux の pane から読みます。tmux server が無い場合は
-  session の検査を飛ばし、その旨を `notes` に出します（`blocked` にはしません）。
+- 5 harness の起動記録は tmux の pane から読みます。tmux が無い／server が無い
+  場合は `WRITER_STATE_UNVERIFIED` の `unknown` にします。custom socket の tmux は
+  拾えないため、既定 socket の範囲です。
 - Mail の到達確認は loopback の MCP URL だけです。remote の Mail は対象外です。
 - 停止時間の見積り、DB の統合、window の再採番、thread の分離、予約の絶対 path 化は
   PR5b で行います。この計画はそれらの対象を数えるだけで、変換はしません。

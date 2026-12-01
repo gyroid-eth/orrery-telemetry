@@ -889,3 +889,82 @@ def test_missing_persistent_workdir_is_unknown(tmp_path):
         assert issue["severity"] == "unknown"
     finally:
         stack.close()
+
+
+def test_dead_pid_with_live_endpoint_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        runner = next((stack.home / "mail-service/renders").glob("*/run-agentstack-mail.sh"))
+        (stack.home / "mail-service/runtime/agentstack-mail.pid").write_text(
+            f"999999\\n{runner}\\n")
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "MAIL_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_unknown_mail_build_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        next((stack.home / "mail-service/renders").glob("*/deployment.json")).unlink()
+        (stack.home / "mail-service/runtime/agentstack-mail.pid").write_text(f"{os.getpid()}\\n")
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert plan["mail"]["switch_required"] is None
+        assert "MAIL_BUILD_UNKNOWN" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_installed_cli_has_its_own_namespace_planner(tmp_path):
+    stack = Stack(tmp_path, projects=[
+        {"slug": "one", "agents": [("Alpha", False)]},
+        {"slug": "two", "agents": [("Alpha", False)]},
+    ])
+    try:
+        state = json.loads((stack.home / "install-state.json").read_text())
+        state["repo_root"] = str(tmp_path / "checkout-gone")
+        (stack.home / "install-state.json").write_text(json.dumps(state))
+        (stack.home / "hooks").mkdir()
+        (stack.home / "bin/lib").mkdir(parents=True)
+        shutil.copy(ROOT / "hooks/installed-env.py", stack.home / "hooks/installed-env.py")
+        for name in ("scope_migrate.py", "protected_roots.py", "instance_scope.py"):
+            shutil.copy(ROOT / "bin/lib" / name, stack.home / "bin/lib" / name)
+        shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py",
+                    stack.home / "bin/lib/reservation_paths.py")
+        shutil.copy(ROOT / "bin/agentstack-scope-migrate", stack.home / "bin/")
+        package = stack.home / "bin/lib/scope_namespace"
+        package.mkdir()
+        shutil.copy(ROOT / "bin/lib/scope_namespace/__init__.py", package / "__init__.py")
+        for name in ("namespace_plan.py", "utils.py"):
+            shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail" / name,
+                        package / name)
+        env = {
+            **os.environ, "HOME": str(stack.user_home), "AGENTSTACK_HOME": str(stack.home),
+            "AGENTSTACK_PYTHON": sys.executable, "PATH": str(stack.fake_bin) + os.pathsep + os.environ["PATH"],
+            "FAKE_TMUX_ROWS": "", "FAKE_TMUX_RC": "0",
+            "FAKE_LAUNCHCTL_RC": "0", "FAKE_LAUNCHCTL_OUTPUT": "",
+            "AGENTSTACK_SCOPE_SERVICE_MANAGER": stack.service_manager,
+        }
+        done = subprocess.run(
+            [str(stack.home / "bin/agentstack-scope-migrate"), "plan", "--json",
+             "--home", str(stack.home)], env=env, capture_output=True, text=True, timeout=30)
+        assert done.returncode == 2, done.stderr
+        plan = json.loads(done.stdout)
+        codes = {reason["code"] for reason in plan["reasons"]}
+        assert "AGENT_NAME_COLLISION" in codes
+        assert "NAMESPACE_PLAN_UNAVAILABLE" not in codes
+    finally:
+        stack.close()
+
+
+def test_keep_explicit_is_ignored_when_the_mode_is_not_keep(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        rc, plan, _ = run(stack, mode="auto", explicit=True)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["mail"]["mode"] == "auto"
+        assert plan["mail"]["mode_explicit"] is False
+    finally:
+        stack.close()

@@ -2930,6 +2930,10 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-protected-roots" "$BIN_DIR/agentstack-protected-roots"
     cp "$REPO_ROOT/bin/agentstack-scope-migrate" "$BIN_DIR/agentstack-scope-migrate"
     cp "$REPO_ROOT/bin/lib/scope_migrate.py" "$BIN_DIR/lib/scope_migrate.py"
+    mkdir -p "$BIN_DIR/lib/scope_namespace"
+    cp "$REPO_ROOT/bin/lib/scope_namespace/__init__.py" "$BIN_DIR/lib/scope_namespace/__init__.py"
+    cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/namespace_plan.py" "$BIN_DIR/lib/scope_namespace/namespace_plan.py"
+    cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/utils.py" "$BIN_DIR/lib/scope_namespace/utils.py"
     chmod +x "$BIN_DIR/agentstack-scope-migrate"
     cp "$REPO_ROOT/bin/lib/agentstack-scientists.sh" "$BIN_DIR/lib/agentstack-scientists.sh"
     rm -f "$BIN_DIR/lib/agentstack-managed-block.sh"
@@ -5961,7 +5965,9 @@ report_scope_migration_plan() {
   [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]] || return 0
   [[ "$TIER" != tier0 ]] || return 0
   local args=(plan --home "$INSTALL_DIR" --mail-mode "$MAIL_UPDATE_MODE")
-  [[ -z "$MAIL_UPDATE_MODE_EXPLICIT" ]] || args+=(--keep-explicit)
+  if [[ -n "$MAIL_UPDATE_MODE_EXPLICIT" && "$MAIL_UPDATE_MODE" == keep ]]; then
+    args+=(--keep-explicit)
+  fi
   [[ -z "${MAIL_DB:-}" ]] || args+=(--mail-db "$MAIL_DB")
   say ""
   say "Scope migration preflight (read-only):"
