@@ -33,7 +33,7 @@ class Stack:
         self.work = tmp_path / "work"
         for path in (self.home, self.user_home, self.vault, self.extra, self.work):
             path.mkdir(parents=True, exist_ok=True)
-        self.project_key = project_key or str(self.vault)
+        self.project_key = str(self.vault) if project_key is None else project_key
         self.sock = None
         self.mail = mail
         self.source_id = source_id
@@ -398,6 +398,8 @@ def test_multiple_projects_with_live_collisions_is_blocked(tmp_path):
         assert "Alpha" in name_issue["message"]
         assert "retire" in name_issue["fix"].lower()
         assert plan["database"]["collisions"]["agent_names"][0]["live"] is True
+        for reason in plan["reasons"]:
+            assert {"code", "message", "fix", "severity"} <= set(reason)
         _assert_read_only(stack, before)
     finally:
         stack.close()
@@ -836,3 +838,54 @@ def test_extra_empty_and_unset_are_distinct(tmp_path):
     finally:
         empty.close()
         unset.close()
+
+
+def test_missing_project_key_blocks(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  project_key=str(tmp_path / "missing-vault"))
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert "PROTECTION_SOURCE_MISSING" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_project_key_file_blocks_as_not_a_directory(tmp_path):
+    target = tmp_path / "not-a-folder"
+    target.write_text("x")
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  project_key=str(target))
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        issue = next(reason for reason in plan["reasons"]
+                     if reason["code"] == "PROTECTION_SOURCE_MISSING")
+        assert "not a directory" in issue["message"]
+    finally:
+        stack.close()
+
+
+def test_empty_project_key_blocks(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  project_key="")
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert "PROTECTION_PROJECT_KEY_MISSING" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_missing_persistent_workdir_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  persistent=[{"name": "Bot", "provider": "hermes",
+                               "cwd": str(tmp_path / "gone")}])
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        issue = next(reason for reason in plan["reasons"]
+                     if reason["code"] == "PROTECTION_SOURCE_MISSING")
+        assert issue["severity"] == "unknown"
+    finally:
+        stack.close()

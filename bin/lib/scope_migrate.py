@@ -351,11 +351,11 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
     try:
         plan = planner.plan_agent_names(records)
     except planner.PlanningError as exc:
-        report["issues"].append({
-            "code": "AGENT_NAME_INVALID",
-            "message": f"An agent name cannot be used in the single namespace ({exc}).",
-            "fix": "Rename the offending agent in its original project, then run the plan again.",
-        })
+        report["issues"].append(_issue(
+            "AGENT_NAME_INVALID",
+            f"An agent name cannot be used in the single namespace ({exc}).",
+            "Rename the offending agent in its original project, then run the plan again.",
+            "blocked"))
         report["namespace_plan"] = "blocked"
         return
     if not plan.conflicts:
@@ -384,13 +384,13 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
             entry["resolution"] = "rename-or-retire-one"
             blocked = True
             report["collisions"]["agent_names"].append(entry)
-            report["issues"].append({
-                "code": "AGENT_NAME_COLLISION",
-                "message": (f"Agent name {entry['name']!r} is still live in projects "
-                            f"{', '.join(group_projects)}."),
-                "fix": ("Retire or rename one of those agents in its original project "
-                        "(retire_agent), then run the plan again."),
-            })
+            report["issues"].append(_issue(
+                "AGENT_NAME_COLLISION",
+                f"Agent name {entry['name']!r} is still live in projects "
+                f"{', '.join(group_projects)}.",
+                "Retire or rename one of those agents in its original project "
+                "(retire_agent), then run the plan again.",
+                "blocked"))
             continue
         # Retired rows only: the receipt may keep both by appending a stable
         # suffix, but a second planning pass must prove the suffix is free.
@@ -406,12 +406,12 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
             blocked = True
             entry["resolution"] = "unresolved-retired-suffix"
             report["collisions"]["agent_names"].append(entry)
-            report["issues"].append({
-                "code": "AGENT_NAME_COLLISION_UNRESOLVED",
-                "message": (f"Retired agents share {entry['name']!r} in projects "
-                            f"{', '.join(group_projects)} and the generated suffix collides."),
-                "fix": "Rename one retired agent, then run the plan again.",
-            })
+            report["issues"].append(_issue(
+                "AGENT_NAME_COLLISION_UNRESOLVED",
+                f"Retired agents share {entry['name']!r} in projects "
+                f"{', '.join(group_projects)} and the generated suffix collides.",
+                "Rename one retired agent, then run the plan again.",
+                "blocked"))
         else:
             entry["resolution"] = "retired-suffix"
             entry["renames"] = {str(key): value for key, value in rename.items()}
@@ -433,11 +433,11 @@ def _plan_windows(windows, projects, report: dict, home: Path, state: dict) -> N
     try:
         plan = planner.plan_windows(records)
     except planner.PlanningError:
-        report["issues"].append({
-            "code": "WINDOW_MAPPING_REQUIRED",
-            "message": "A window identity cannot be mapped into the single namespace.",
-            "fix": "Inspect window_identities, then retire or re-create the conflicting window.",
-        })
+        report["issues"].append(_issue(
+            "WINDOW_MAPPING_REQUIRED",
+            "A window identity cannot be mapped into the single namespace.",
+            "Inspect window_identities, then retire or re-create the conflicting window.",
+            "blocked"))
         report["namespace_plan"] = "blocked"
         return
     by_id = {record.row_id: record for record in records}
@@ -461,12 +461,12 @@ def _plan_windows(windows, projects, report: dict, home: Path, state: dict) -> N
         }
         report["collisions"]["windows"].append(entry)
         if live:
-            report["issues"].append({
-                "code": "WINDOW_MAPPING_REQUIRED",
-                "message": (f"Window {uuid!r} is live in projects "
-                            f"{', '.join(entry['projects'])}."),
-                "fix": "Close one of the live windows (or retire its agent), then run the plan again.",
-            })
+            report["issues"].append(_issue(
+                "WINDOW_MAPPING_REQUIRED",
+                f"Window {uuid!r} is live in projects "
+                f"{', '.join(entry['projects'])}.",
+                "Close one of the live windows (or retire its agent), then run the plan again.",
+                "blocked"))
     if plan.unresolved and any(not by_id[row_id].expired for row_id in plan.unresolved):
         report["namespace_plan"] = "blocked"
 
@@ -856,7 +856,8 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
         if entry is None:
             entries[path] = {
                 "path": path, "sources": [source], "git": _git_worktree(Path(path)),
-                "default_keep": default_keep, "missing": not Path(path).is_dir(),
+                "default_keep": default_keep, "is_dir": Path(path).is_dir(),
+                "missing": not Path(path).exists(),
             }
             return
         if source not in entry["sources"]:
@@ -941,14 +942,19 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
                 (not _git_worktree(Path(record["working_directory"]))) or keep_legacy)
 
     for entry in entries.values():
-        if entry["missing"] and entry["default_keep"] and any(
-                source in {"extra", "legacy", "ledger"} for source in entry["sources"]):
-            issues.append({
-                "code": "PROTECTION_SOURCE_MISSING",
-                "message": f"Protected folder {entry['path']} is missing or not mounted.",
-                "fix": "Reconnect the volume, or remove the entry explicitly before migrating.",
-                "severity": "blocked",
-            })
+        if entry["is_dir"] or not entry["default_keep"]:
+            continue
+        sources = set(entry["sources"])
+        if sources & {"extra", "legacy", "ledger", "project-key"}:
+            severity = "blocked"
+        else:
+            severity = "unknown"
+        state = "is not a directory" if entry["missing"] is False else "is missing or not mounted"
+        issues.append(_issue(
+            "PROTECTION_SOURCE_MISSING",
+            f"Protected folder {entry['path']} {state}.",
+            "Reconnect it, or remove the entry explicitly before migrating.",
+            severity))
     current = sorted(entries.values(), key=lambda item: item["path"])
     keep = [entry["path"] for entry in current if entry["default_keep"]]
     ledger_paths = {entry.get("path") for entry in ledger if isinstance(entry, dict)}
@@ -1000,6 +1006,13 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         issues.append(_issue(
             "MAIL_MODE_INVALID", f"Unknown Mail update mode {mode!r}.",
             "Use keep, auto or update.", "blocked"))
+    if (known_install and settings
+            and not _env_value(settings, state, "AGENTSTACK_PROJECT_KEY")):
+        issues.append(_issue(
+            "PROTECTION_PROJECT_KEY_MISSING",
+            "The installation has no project key to carry into protected folders.",
+            "Set AGENTSTACK_PROJECT_KEY to an absolute project folder before migrating.",
+            "blocked"))
 
     if settings:
         mail = inspect_mail(home, settings, state, mail_db, mode, explicit)
