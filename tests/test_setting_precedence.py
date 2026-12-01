@@ -241,6 +241,79 @@ def _resolve_like_the_installer(
     return result.stdout.splitlines()
 
 
+def test_gemini_cli_defaults_are_preserved_and_explicit_override_wins(tmp_path):
+    home, chosen = _previous_install(tmp_path)
+    env_file = home / ".agentstack/env.sh"
+    # Seed the old installed file, without duplicate assignments from
+    # the current writer (which now records empty defaults).
+    lines = [line for line in env_file.read_text().splitlines(keepends=True)
+             if not line.startswith(("export AGENTSTACK_GEMINI_MODEL=",
+                                     "export AGENTSTACK_GEMINI_EFFORT="))]
+    env_file.write_text("".join(lines) +
+                        "export AGENTSTACK_GEMINI_MODEL=gemini-3.8-flash-high\n"
+                        "export AGENTSTACK_GEMINI_EFFORT=high\n")
+    names = ("GEMINI_MODEL_SETTING", "GEMINI_EFFORT_SETTING")
+    assert _resolve_like_the_installer(home, *names) == ["gemini-3.8-flash-high", "high"]
+    assert _resolve_like_the_installer(home, *names, args=("--reset-settings",)) == ["", ""]
+    assert _resolve_like_the_installer(home, *names, env={
+        "AGENTSTACK_GEMINI_MODEL": "gemini-4-hydrogen-xhigh",
+        "AGENTSTACK_GEMINI_EFFORT": "medium",
+    }) == ["gemini-4-hydrogen-xhigh", "medium"]
+    _write_env_sh_like_the_installer(home, {
+        **chosen, "GEMINI_MODEL_SETTING": "gemini-3.8-flash-high",
+        "GEMINI_EFFORT_SETTING": "high",
+    })
+    assert "export AGENTSTACK_GEMINI_MODEL=gemini-3.8-flash-high" in env_file.read_text()
+    assert "export AGENTSTACK_GEMINI_EFFORT=high" in env_file.read_text()
+    command = f'. {shlex.quote(str(CONTEXT))}; agentstack_load_installed_env "$1"; printf "%s\n%s\n" "$AGENTSTACK_GEMINI_MODEL" "$AGENTSTACK_GEMINI_EFFORT"'
+    out = subprocess.run([BASH, "-c", command, "fixture", str(env_file)],
+                         env=_scrubbed_env(home, AGENTSTACK_GEMINI_EFFORT="low"),
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.splitlines() == ["gemini-3.8-flash-high", "low"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("AGENTSTACK_GEMINI_MODEL", "gemini-test;touch"),
+    ("AGENTSTACK_GEMINI_EFFORT", "invalid"),
+    ("AGENTSTACK_GEMINI_EFFORT", "xhigh"),
+])
+def test_gemini_cli_default_validation_does_not_write(tmp_path, key, value):
+    home, _ = _previous_install(tmp_path)
+    env_file = home / ".agentstack/env.sh"
+    before = env_file.read_bytes()
+    result = _dry_run(home, **{key: value})
+    assert result.returncode != 0
+    assert key in result.stderr
+    assert env_file.read_bytes() == before
+
+
+def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tmp_path):
+    home, chosen = _previous_install(tmp_path, GEMINI_EFFORT_SETTING="xhigh")
+    env_file = home / ".agentstack/env.sh"
+    before = env_file.read_bytes()
+    refused = _dry_run(home)
+    assert refused.returncode != 0
+    assert "expected low, medium, high, or empty" in refused.stderr
+    assert "AGENTSTACK_GEMINI_EFFORT=" in refused.stderr
+    assert "--reset-settings" in refused.stderr
+
+    for args, environment in (
+        ((), {"AGENTSTACK_GEMINI_EFFORT": ""}),
+        (("--reset-settings",), {"AGENTSTACK_GEMINI_EFFORT": "xhigh"}),
+    ):
+        recovered = _dry_run(home, *args, **environment)
+        assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+        assert _resolve_like_the_installer(home, "GEMINI_EFFORT_SETTING", args=args, env=environment) == [""]
+    assert env_file.read_bytes() == before
+
+    argv = [str(ROOT / "bin" / "agent-start-gemini"), "--dry-run", chosen["PROJECT_KEY"]]
+    invalid = subprocess.run(argv, env=_scrubbed_env(home), capture_output=True, text=True)
+    assert invalid.returncode != 0 and "expected low, medium, or high" in invalid.stderr
+    launch = subprocess.run(argv, env=_scrubbed_env(home, AGENTSTACK_GEMINI_EFFORT="medium"),
+                            capture_output=True, text=True, check=True)
+    assert "--effort medium" in launch.stdout
+
+
 def test_reinstall_preserves_codex_full_access(tmp_path):
     home, _ = _previous_install(tmp_path, CODEX_SANDBOX_SETTING="danger-full-access")
     assert _resolve_like_the_installer(home, "CODEX_SANDBOX_SETTING") == ["danger-full-access"]
