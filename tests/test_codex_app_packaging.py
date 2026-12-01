@@ -17,6 +17,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from scripts.codex_plugin_trust import AppServer, _persisted_trust_state, plugin_hooks
+
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-codex-app-integration.sh"
@@ -298,8 +300,9 @@ def test_installer_dry_run_does_not_write_clean_home(tmp_path):
 
 
 @needs_codex_cli
+@pytest.mark.parametrize("existing_approval", [False, True])
 def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_effects(
-    tmp_path: Path,
+    tmp_path: Path, existing_approval: bool,
 ) -> None:
     home = _prepare_home(tmp_path)
     environment = _environment(home)
@@ -340,6 +343,32 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
     ).read_bytes()
 
     config = home / ".codex" / "config.toml"
+    command = shutil.which("codex") or "codex"
+    hook_cwd = (home / "project").resolve()
+    refresh_args = [*_refresh_args(home, install_dir, command), "--project-key", str(hook_cwd)]
+
+    def discover():
+        with AppServer(command, config.parent, hook_cwd, environment=environment) as server:
+            return plugin_hooks(server, hook_cwd, PLUGIN_ID)
+
+    def fixture_approvals(text: str, hooks: list[dict]) -> None:
+        # Model the isolated user's approval without sending any trust write to Codex.
+        blocks = []
+        for hook in hooks:
+            hashes = _persisted_trust_state(hook["currentHash"])
+            blocks.extend([f'[hooks.state.{json.dumps(hook["key"])}]', "enabled = true",
+                           f'trusted_hash = "{hashes["trusted_hash"]}"',
+                           f'trusted_content_hash = "{hashes["trusted_content_hash"]}"', ""])
+        config.write_text(text.rstrip() + "\n\n" + "\n".join(blocks), encoding="utf-8")
+
+    original_config = config.read_text(encoding="utf-8")
+    if existing_approval:
+        old_hooks = discover()
+        if not old_hooks or any("/" not in hook["currentHash"] for hook in old_hooks):
+            pytest.skip("requires a Codex CLI that reports separate hook and plugin-content hashes")
+        fixture_approvals(original_config, old_hooks)
+        assert all(hook["trustStatus"] == "trusted" for hook in discover())
+
     before_dry_run = {
         "config": config.read_bytes(),
         "marketplace": (marketplace_plugin / "scripts" / "run-hook.sh").read_bytes(),
@@ -347,7 +376,7 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
         **{str(path): path.read_bytes() for path in sentinels},
     }
     dry_run = subprocess.run(
-        [*_refresh_args(home, install_dir, shutil.which("codex") or "codex"), "--dry-run"],
+        [*refresh_args, "--dry-run"],
         env=environment,
         capture_output=True,
         text=True,
@@ -364,7 +393,7 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
         assert path.read_bytes() == before_dry_run[str(path)]
 
     refreshed = subprocess.run(
-        _refresh_args(home, install_dir, shutil.which("codex") or "codex"),
+        refresh_args,
         env=environment,
         capture_output=True,
         text=True,
@@ -385,6 +414,22 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
     assert cached_recorder.stat().st_mode & 0o111
     for path, value in sentinels.items():
         assert path.read_bytes() == value
+
+    if existing_approval:
+        updated_hooks = discover()
+        before = {hook["key"]: hook["currentHash"].split("/") for hook in old_hooks}
+        after = {hook["key"]: hook["currentHash"].split("/") for hook in updated_hooks}
+        assert before.keys() == after.keys()
+        assert all(before[key][0] == after[key][0] and before[key][1] != after[key][1] for key in before)
+        assert all(hook["trustStatus"] == "modified" for hook in updated_hooks)
+        assert "ORRERY Codex hooks need review." in refreshed.stdout
+        fixture_approvals(original_config, updated_hooks)
+        approved_config = config.read_bytes()
+        unchanged = subprocess.run(refresh_args, env=environment, capture_output=True, text=True)
+        assert unchanged.returncode == 0, unchanged.stderr
+        assert "Current ORRERY Codex hook approval verified." in unchanged.stdout
+        assert "review/approve" not in unchanged.stdout
+        assert config.read_bytes() == approved_config
 
 
 @pytest.mark.parametrize(

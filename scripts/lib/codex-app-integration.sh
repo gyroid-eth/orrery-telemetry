@@ -562,7 +562,7 @@ PY
 }
 
 refresh_plugin_only() {
-  local registry_state state reason install_json selected_path
+  local registry_state state reason install_json selected_path hook_cwd
   [[ "$NO_PLUGIN" != true ]] || die "--refresh-plugin-only cannot be combined with --no-plugin"
   [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
   [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
@@ -597,6 +597,15 @@ refresh_plugin_only() {
   PLUGIN_SELECTED_PATH="$selected_path"
   say "Plugin refresh complete: agentstack-codex-app@$MARKETPLACE_NAME -> $selected_path"
   record_hook_trust
+  hook_cwd="$PWD"
+  [[ ! -d "$PROJECT_KEY" ]] || hook_cwd="$PROJECT_KEY"
+  if "$PYTHON_BIN" -B "$SCRIPT_DIR/codex_plugin_trust.py" check \
+      --codex-binary "$CODEX_BIN" --shared-codex-home "$SHARED_CODEX_HOME" \
+      --cwd "$hook_cwd" --plugin-id "agentstack-codex-app@$MARKETPLACE_NAME"; then
+    HOOK_TRUST=observed_current
+  else
+    HOOK_TRUST=needs_review
+  fi
   say_hook_approval_guidance
 }
 

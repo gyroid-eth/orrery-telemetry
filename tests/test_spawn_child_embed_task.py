@@ -229,6 +229,57 @@ def test_orrery_only_stops_before_cli_when_profile_home_cannot_be_built(
     )
 
 
+@pytest.mark.parametrize(("trust", "failure"), [
+    ("trusted", ""),
+    ("modified", "codex_hook_review"),
+    (None, "codex_hook_status"),
+])
+def test_codex_child_checks_effective_home_before_opening_tmux(tmp_path, trust, failure):
+    env, workdir = _fake_launch_env(tmp_path, codex=True)
+    _enable_fake_codex_profile(tmp_path, env)
+    source = pathlib.Path(env["CODEX_HOME"]) / "config.toml"
+    plugin = "agentstack-codex-app@agentstack-local"
+    with source.open("a", encoding="utf-8") as config:
+        config.write(f'\n[plugins."{plugin}"]\nenabled = true\n')
+    original = source.read_bytes()
+    codex = tmp_path / "bin/codex"
+    _executable(codex, f"""#!{sys.executable}
+import json, os, pathlib, sys
+
+if sys.argv[1:] == ['--version']:
+    print('codex-cli 0.171.0')
+elif sys.argv[1:] == ['--help']:
+    print('  --ask-for-approval <POLICY>')
+elif sys.argv[1:] == ['app-server']:
+    assert pathlib.Path(os.environ['CODEX_HOME']).name == 'HookReview.codex-home'
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request['method']
+        if method == 'initialized':
+            continue
+        assert method in ('initialize', 'hooks/list')
+        result = {{}} if method == 'initialize' else {{'data': [{{
+            'cwd': request['params']['cwds'][0],
+            'hooks': [{{'source': 'plugin', 'pluginId': {plugin!r}, 'trustStatus': {trust!r}}}],
+        }}]}}
+        print(json.dumps({{'id': request['id'], 'result': result}}), flush=True)
+""")
+    handoff = _codex_handoff(tmp_path, "HookReview")
+    result = subprocess.run(
+        ["/bin/bash", str(SPAWN), "--pre-registered", "HookReview", "--child-token-file", str(handoff),
+         "--codex", "--codex-mcp", "orrery-only", "task", str(workdir)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    tmux_log = pathlib.Path(env["FAKE_TMUX_LOG"])
+    launched = tmux_log.exists() and "new-session" in tmux_log.read_text(encoding="utf-8")
+    assert source.read_bytes() == original
+    if failure:
+        assert result.returncode != 0 and not launched
+        assert f"[launch-failure] code={failure} cli=Codex" in result.stderr
+    else:
+        assert result.returncode == 0 and launched, result.stderr
+
+
 @pytest.mark.parametrize("prompt_path,approval_override,sandbox,full_access,expected_flags", [
     ("embed", "untrusted", "on", False, "--sandbox workspace-write --ask-for-approval untrusted"),
     ("mail", None, None, False, "--sandbox danger-full-access --ask-for-approval never"),

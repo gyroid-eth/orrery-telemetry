@@ -5,21 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from codex_plugin_trust import AppServer, TrustUnavailable
-
-
-def plugin_hooks(server, cwd: Path, plugin_id: str | None) -> list[dict] | None:
-    result = server.request('hooks/list', {'cwds': [str(cwd)]})
-    entries = [item for item in result.get('data', []) if item.get('cwd') == str(cwd)]
-    if len(entries) != 1 or entries[0].get('errors'):
-        return None
-    hooks = entries[0].get('hooks')
-    if not isinstance(hooks, list) or any(not isinstance(h, dict) for h in hooks):
-        return None
-    if plugin_id is None:
-        return [h for h in hooks if isinstance(h.get('pluginId'), str)
-                and h['pluginId'].startswith('agentstack-codex-app@')]
-    return [h for h in hooks if h.get('pluginId') == plugin_id]
+from codex_plugin_trust import AppServer, TrustUnavailable, plugin_hooks
 
 
 def reservation_status(hooks: list[dict] | None) -> str:

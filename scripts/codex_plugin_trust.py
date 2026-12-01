@@ -16,6 +16,7 @@ import re
 import signal
 import subprocess
 import time
+import tomllib
 
 
 class TrustUnavailable(RuntimeError):
@@ -146,17 +147,59 @@ class AppServer:
         self.close()
 
 
+def plugin_hooks(server, cwd: Path, plugin_id: str | None) -> list[dict]:
+    result = server.request('hooks/list', {'cwds': [str(cwd)]})
+    entries = [item for item in result.get('data', []) if item.get('cwd') == str(cwd)]
+    if len(entries) != 1 or entries[0].get('errors'):
+        raise TrustUnavailable('hook discovery is incomplete')
+    hooks = entries[0].get('hooks')
+    if not isinstance(hooks, list) or any(not isinstance(h, dict) for h in hooks):
+        raise TrustUnavailable('invalid hook discovery result')
+    if plugin_id is None:
+        return [h for h in hooks if isinstance(h.get('pluginId'), str)
+                and h['pluginId'].startswith('agentstack-codex-app@')]
+    return [h for h in hooks if h.get('pluginId') == plugin_id]
+
+
+def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None) -> int:
+    """Return 2 for review required, 3 for an unverifiable approval state."""
+    try:
+        if plugin_id is None:
+            try:
+                config = tomllib.loads((home / 'config.toml').read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                return 0
+            required = {key for key, plugin in config.get('plugins', {}).items()
+                        if key.startswith('agentstack-codex-app@') and isinstance(plugin, dict)
+                        and plugin.get('enabled', True) is not False}
+            if not required:
+                return 0
+        else:
+            required = {plugin_id}
+        cwd = cwd.resolve()
+        with AppServer(binary, home.resolve(), cwd, timeout=5) as server:
+            hooks = [hook for hook in plugin_hooks(server, cwd, plugin_id)
+                     if hook.get('pluginId') in required and hook.get('source') == 'plugin']
+        states = [hook.get('trustStatus') for hook in hooks]
+        if any(state in ('untrusted', 'modified') for state in states):
+            print('ORRERY Codex hooks need review. Open Codex /hooks and review and approve the current hooks.')
+            return 2
+        if {hook['pluginId'] for hook in hooks} == required and all(state == 'trusted' for state in states):
+            print('Current ORRERY Codex hook approval verified.')
+            return 0
+    except (TrustUnavailable, OSError, ValueError, TypeError, AttributeError):
+        pass
+    print('Current ORRERY Codex hook approval could not be verified. Check Codex /hooks.')
+    return 3
+
+
 def scoped_hooks(server, cwd: Path, plugin_id: str, root: Path):
     if not re.fullmatch(r'agentstack-codex-app@[a-z0-9-]+', plugin_id):
         raise TrustUnavailable('plugin is not owned by ORRERY')
     manifest = json.loads((root/'.codex-plugin/plugin.json').read_text())
     if manifest.get('name') != 'agentstack-codex-app':
         raise TrustUnavailable('plugin manifest ownership mismatch')
-    entries = server.request('hooks/list', {'cwds': [str(cwd)]}).get('data', [])
-    matches = [entry for entry in entries if entry.get('cwd') == str(cwd)]
-    if len(matches) != 1 or matches[0].get('errors'):
-        raise TrustUnavailable('hook discovery is incomplete')
-    hooks = [h for h in matches[0].get('hooks', []) if h.get('pluginId') == plugin_id]
+    hooks = plugin_hooks(server, cwd, plugin_id)
     definition = json.loads((root/'hooks/hooks.json').read_text())['hooks']
     expected = {''.join(c for c in event.lower() if c.isalnum()):
                     [handler for group in groups for handler in group['hooks']]
@@ -263,7 +306,6 @@ def verify_approved_plan(plan: dict) -> None:
     apply_trust performs native discovery. Launch checks its immutable inputs
     and native config; it neither installs nor approves a hook.
     """
-    import tomllib
     import stat
     if plan.get('schema_version') != 1 or plan.get('approved') is not True or plan.get('enable_hooks') is not True:
         raise TrustUnavailable('reviewed hook approval is required')
@@ -303,7 +345,14 @@ def main():
     apply.add_argument('--receipt', required=True)
     for name in ('shared-codex-home', 'codex-binary', 'plugin-id'):
         apply.add_argument('--'+name, required=True)
+    check = sub.add_parser('check', help='observe current approval without writing trust')
+    check.add_argument('--codex-binary', required=True)
+    check.add_argument('--shared-codex-home', required=True, type=Path)
+    check.add_argument('--cwd', required=True, type=Path)
+    check.add_argument('--plugin-id')
     args = parser.parse_args()
+    if args.operation == 'check':
+        return check_hook_approval(args.codex_binary, args.shared_codex_home, args.cwd, args.plugin_id)
     try:
         if args.operation == 'plan':
             atomic_json(Path(args.output), capture_plan(args.codex_binary, Path(args.shared_codex_home).resolve(),
