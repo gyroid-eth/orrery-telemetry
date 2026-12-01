@@ -2198,26 +2198,32 @@ def _effort_value(data: dict):
 
 
 def _effort_evidence(state: dict) -> dict:
-    """The newest of pending/applied, with its revision and freshness."""
+    """The newer of pending and applied, with the plugin's confirmation.
+
+    Pending has no clock: an idle child may take minutes to make its next
+    request. Applied is evidence only while it is fresh; a stale record from a
+    previous launch must not describe the current one.
+    """
     applied = _effort_record(state, "effort-applied.json")
     pending = _effort_record(state, "effort-pending.json")
     capability = _effort_record(state, "effort-capability.json")
-    defence = {"live": capability.get("version") == 1}
-    records = []
-    for kind, data in (("applied", applied), ("pending", pending)):
-        value, valid = _effort_value(data)
-        at, revision = data.get("at"), data.get("revision")
-        if valid and isinstance(at, (int, float)) and now_ts() - float(at) < 300:
-            records.append({"kind": kind, "value": value, "at": float(at),
-                            "revision": revision if isinstance(revision, int) else 0})
-    if not records:
-        return {**defence, "kind": "", "value": None, "at": None}
-    newest = max(records, key=lambda row: (row["revision"], row["at"]))
-    return {**defence, **newest}
-
-
-def now_ts() -> float:
-    return time.time()
+    live = capability.get("version") == 1
+    applied_value, applied_ok = _effort_value(applied)
+    applied_at = applied.get("at")
+    applied_revision = applied.get("revision") if isinstance(applied.get("revision"), int) else 0
+    fresh_applied = (applied_ok and isinstance(applied_at, (int, float))
+                     and time.time() - float(applied_at) < 300)
+    pending_value, pending_ok = _effort_value(pending)
+    pending_revision = pending.get("revision") if isinstance(pending.get("revision"), int) else 0
+    pending_at = pending.get("at")
+    if (pending_ok and isinstance(pending_at, (int, float)) and pending_revision > 0
+            and (not fresh_applied or applied_revision < pending_revision)):
+        return {"live": live, "kind": "pending", "value": pending_value,
+                "at": float(pending_at)}
+    if fresh_applied:
+        return {"live": live, "kind": "applied", "value": applied_value,
+                "at": float(applied_at)}
+    return {"live": live, "kind": "", "value": None, "at": None}
 
 
 @functools.lru_cache(maxsize=8)
@@ -9440,28 +9446,47 @@ def _confirmed_resume_options(session, proof):
 _EFFORT_TOKEN = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 
 
-def _write_effort_state(directory: str, value, revision: int) -> dict:
-    """Write the override plus its pending marker; the plugin acks the applied one."""
-    payload = {"value": value, "revision": revision,
-               "updated_at": datetime.now(timezone.utc).isoformat(),
-               "at": time.time()}
-    for name in ("effort.json", "effort-pending.json"):
-        target = os.path.join(directory, name)
-        temporary = target + ".tmp"
+def _write_private_json(target: str, payload: dict) -> None:
+    temporary = target + ".tmp"
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(temporary, target)
+    finally:
         try:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
+def _write_effort_state(directory: str, value, revision: int) -> dict:
+    """Write pending first, then the override; a half-written pair is rolled back."""
+    payload = {"value": value, "revision": revision,
+               "updated_at": datetime.now(timezone.utc).isoformat(),
+               "at": time.time()}
+    pending = os.path.join(directory, "effort-pending.json")
+    effort = os.path.join(directory, "effort.json")
+    try:
+        previous = Path(pending).read_bytes()
+    except OSError:
+        previous = None
+    _write_private_json(pending, payload)
+    try:
+        _write_private_json(effort, payload)
+    except OSError:
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
-            os.replace(temporary, target)
-        finally:
-            try:
-                os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+            if previous is None:
+                os.unlink(pending)
+            else:
+                _write_private_json(pending, json.loads(previous))
+        except (OSError, ValueError):
+            pass
+        raise
     return payload
 
 

@@ -140,3 +140,23 @@ def test_evidence_requires_a_fresh_record_and_ignores_broken_shapes(tmp_path, mo
         {'value': 'max', 'at': server.time.time(), 'revision': 3}))
     os.chmod(tmp_path / 'effort-applied.json', 0o600)
     assert server._effort_evidence(state)['kind'] == 'applied'
+
+
+def test_pending_is_written_first_and_rolled_back_on_failure(tmp_path, monkeypatch):
+    target = tmp_path / 'effort-pending.json'
+    target.write_text(json.dumps({'value': 'high', 'revision': 1}))
+    os.chmod(target, 0o600)
+    calls = []
+    real = server._write_private_json
+
+    def failing(path, payload):
+        calls.append(Path(path).name)
+        if Path(path).name == 'effort.json':
+            raise OSError('disk full')
+        return real(path, payload)
+
+    monkeypatch.setattr(server, '_write_private_json', failing)
+    with pytest.raises(OSError):
+        server._write_effort_state(str(tmp_path), 'max', 2)
+    assert calls[0] == 'effort-pending.json'
+    assert json.loads(target.read_text())['value'] == 'high'
