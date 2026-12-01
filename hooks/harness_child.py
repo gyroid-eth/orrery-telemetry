@@ -437,13 +437,13 @@ def prepare(args):
     if sys.platform == 'linux':
         ref = runner.get('credential_ref')
         if ref is not None:
-            state = llm_secret_reader.ref_state(ref)
-            if state == 'locked':
+            item_state = llm_secret_reader.ref_state(ref)
+            if item_state == 'locked':
                 raise ValueError('credential_keyring_locked')
-            if state == 'missing':
+            if item_state == 'missing':
                 # Only a missing item needs a save destination; an item already
                 # saved is readable even when ReadAlias is '/'.
-                llm_secret_reader.warn_default_collection(ref, item_state=state)
+                llm_secret_reader.warn_default_collection(ref, item_state=item_state)
                 raise ValueError('credential_item_missing')
     state_dir = child_file.parent / (args.agent_name + '.harness') / args.generation
     state_dir.mkdir(parents=True, mode=0o700)

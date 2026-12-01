@@ -198,6 +198,33 @@ def test_prepare_names_a_missing_keyring_item_before_starting(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('program', ['dsh','hermes'])
+def test_prepare_keeps_the_child_state_when_the_keyring_item_is_unlocked(tmp_path, monkeypatch, program):
+    # The credential probe must not replace the child state that the launch
+    # expectation and the saved record still need.
+    args = staged(tmp_path, program)
+    ref = dict(store='secret-service', attributes={'service': 'synthetic-reference'})
+    monkeypatch.setattr(child, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(child, 'selection', lambda *a: {'python': sys.executable, 'credential_ref': ref})
+    monkeypatch.setattr(child.llm_secret_reader, 'ref_state', lambda candidate: 'unlocked' if candidate == ref else 'unknown')
+    monkeypatch.setattr(child.llm_secret_reader, 'warn_default_collection',
+                        lambda *a, **k: pytest.fail('warning for an unlocked item'))
+    generator = tmp_path / 'generator.py'
+    generator.write_text('import argparse,json\n'
+        'p=argparse.ArgumentParser();p.add_argument("--input");p.add_argument("--out");'
+        'a=p.parse_args();d=json.load(open(a.input));'
+        'json.dump({"argv":["/bin/true"],"env":{},"cwd":d["cwd"]},open(a.out,"w"))\n')
+    monkeypatch.setattr(child, 'config_generator', lambda *a: generator)
+    state_dir = child.prepare(args)
+    saved = child.read(Path(args.runtime_dir) / 'child-agents' / 'FixtureChild.json')
+    assert saved['agent_id'] == 7 and saved['harness_state_dir'] == str(state_dir)
+    source = child.read(state_dir / 'input.json')
+    assert source['program'] == program and source['agent_name'] == 'FixtureChild'
+    if program == 'dsh':
+        assert source['history_binding']['agent_id'] == 7
+        assert child.read(Path(args.runtime_dir) / 'dsh-history' / 'FixtureChild.json')['agent_id'] == 7
+
+
+@pytest.mark.parametrize('program', ['dsh','hermes'])
 @pytest.mark.parametrize('helper', [None,'same','alternate'])
 def test_native_generation_keeps_identity_prompt_and_shared_instructions(tmp_path, program, helper, monkeypatch):
     args = staged(tmp_path, program)
