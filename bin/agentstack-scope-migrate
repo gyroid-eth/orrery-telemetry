@@ -1,5 +1,6 @@
 #!/bin/bash
 # Read-only plan for the one-time project -> instance Mail migration.
+# It reads installed settings as literal data and never sources env.sh.
 set -euo pipefail
 
 export PYTHONDONTWRITEBYTECODE=1
@@ -7,19 +8,17 @@ export PYTHONDONTWRITEBYTECODE=1
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 install_dir="$(cd "$script_dir/.." && pwd -P)"
 env_file="$install_dir/env.sh"
-if [[ -e "$env_file" || -L "$env_file" ]]; then
-  unset AGENTSTACK_PYTHON
-  export AGENTSTACK_HOME="$install_dir"
-  . "$script_dir/lib/global-client-loader.sh"
-  bootstrap_rc=0
-  ags_client_bootstrap "$env_file" --system || bootstrap_rc=$?
-  if [[ "$bootstrap_rc" -ne 0 ]]; then
-    printf '%s\n' 'The scope preflight only runs in the legacy (project) runtime.' >&2
-    exit 3
-  fi
-  if [[ "${AGENTSTACK_PYTHON:-}" != /* || ! -x "$AGENTSTACK_PYTHON" ]]; then
-    printf '%s\n' 'Installed Python is unavailable. Check the AgentStack installation.' >&2
-    exit 3
-  fi
+reader="$install_dir/hooks/installed-env.py"
+python_bin="${AGENTSTACK_PYTHON:-}"
+if [[ -z "$python_bin" && -f "$reader" && -f "$env_file" ]]; then
+  python_bin="$(python3 "$reader" value AGENTSTACK_PYTHON "$env_file" 2>/dev/null || true)"
 fi
-exec "${AGENTSTACK_PYTHON:-python3}" "$script_dir/lib/scope_migrate.py" "$@"
+if [[ "$python_bin" != /* || ! -x "$python_bin" ]]; then
+  python_bin="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -z "$python_bin" ]]; then
+  printf '%s\n' 'Python 3 is required to run the scope preflight.' >&2
+  exit 3
+fi
+export AGENTSTACK_HOME="${AGENTSTACK_HOME:-$install_dir}"
+exec "$python_bin" "$script_dir/lib/scope_migrate.py" "$@"

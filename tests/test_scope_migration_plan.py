@@ -784,3 +784,30 @@ def test_service_list_adds_a_writer_outside_unit_files(tmp_path):
         assert extra and extra[0]["state"] == "running"
     finally:
         stack.close()
+
+
+def test_installed_cli_never_sources_env_sh(tmp_path):
+    home = tmp_path / "home"
+    (home / "bin/lib").mkdir(parents=True)
+    (home / "hooks").mkdir()
+    shutil.copy(ROOT / "bin/agentstack-scope-migrate", home / "bin/")
+    for name in ("scope_migrate.py", "protected_roots.py", "instance_scope.py"):
+        shutil.copy(ROOT / "bin/lib" / name, home / "bin/lib" / name)
+    shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py",
+                home / "bin/lib/reservation_paths.py")
+    shutil.copy(ROOT / "hooks/installed-env.py", home / "hooks/installed-env.py")
+    marker = tmp_path / "pwned"
+    (home / "env.sh").write_text(
+        f'export AGENTSTACK_EXTRA_PROTECTED_ROOTS="$(touch {marker})"\n')
+    env = {**os.environ, "HOME": str(tmp_path / "user")}
+    env.pop("AGENTSTACK_HOME", None)
+    env.pop("AGENTSTACK_PYTHON", None)
+    done = subprocess.run(
+        [str(home / "bin/agentstack-scope-migrate"), "plan", "--json"],
+        env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2, done.stderr
+    plan = json.loads(done.stdout)
+    assert plan["result"] == "blocked"
+    assert "PROTECTION_SETTINGS_INVALID" in {reason["code"] for reason in plan["reasons"]}
+    assert not marker.exists()
+    assert not list(home.rglob("__pycache__"))
