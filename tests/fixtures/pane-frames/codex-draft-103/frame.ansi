@@ -1,0 +1,31 @@
+{"pane": "%1", "width": 103, "height": 30, "cursor_x": 1, "cursor_y": 27, "reason": "editor_not_empty", "harness": "codex", "expected": "refuse", "redaction": "geometry-public"}
+[48;2;30;30;30m
+[1m  xxxxxx xxxxxx[0m[48;2;30;30;30m
+  [2m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                                   [0m[48;2;30;30;30m
+
+  [38;5;3mxxxxx xxxxxx xx x xxxxxxxxxxxx xx x xxx xxxxxxxx xxxxxxxx xxxx xxxxx to xxx xxxxxxxxxx xxxxx[39m
+  [2m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                                      [0m[48;2;30;30;30m
+
+  xxxxx xxxx xxxxxx? Codex xxx xxxx, xxxx, xxx xxx xxxxx xxxx, xxxxxxx to xxxx xxxxxxxxxx xxxxxxxxx
+  xxxxxx xxxxxxxx xxx xxx xxxx xxxxxxxxxxxxx, xxxx xxxxxxx x model xxxxxxxx xxxxxxxx xxxx xx xxx
+  xxxxx xxxxx xxxxxx xxxx xxxxx xxxxxxxx xxxx xx xxxxxx
+
+[1m[38;2;0;0;46m[48;2;99;168;248m› xx xxxxx xxx xxxxxxxx
+[0m[48;2;30;30;30m  xx xxxx to xxxxx xxxxxxx xxxxxx
+
+  [1m[38;2;117;117;117menter[0;2m[48;2;30;30;30m xxxxxxxx · [0;1m[38;2;117;117;117m[48;2;30;30;30mesc[0;2m[48;2;30;30;30m xxxx[0m[48;2;30;30;30m
+
+[49m
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,25 @@
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 4, "cursor_y": 5, "reason": "pane_changed", "harness": "unknown", "expected": "refuse", "redaction": "geometry-public"}
+
+    [38;5;153m [39m 27                                                                      [38;5;145m ▴
+[39m    [38;5;153m [39m xxxxxx / 3 xxxxx errorxxxxxxxxxx xxxxxx xxxxxxxxxxxx xxxxx              [38;5;102m ─
+[39m    [38;5;153m [39m xxxxxxxxxxxxxxx                                                         [38;5;102m ─
+[39m    [38;5;153m [39m xxxxxxxxxxxx                                                            [38;5;102m ─
+[39m    [38;5;153m-[39m xxxxxxx [38;5;153m64 xxxxxx[39mxx[38;5;153mxxxxxxxxxxxxxxxxxxx[39m / [38;5;153mxxxxxxxxxxxxxxxxx[39mxxxxxxxxxxx xx[38;5;102m ─
+[39m                                                                              [38;5;102m ─
+[39m    xxxx: [38;5;153mxxxxxxxxxx[39m / [38;5;153mxxxxxxxxx[39m xx                                           [38;5;102m ─
+[39m    [38;5;153m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m xxxxxxxxxxxxxx[38;5;102m ─
+[39m    xxxx: [38;5;153mxxxxxxxxxx[39m / [38;5;153mxxxxxxxxx[39m xx                                           [38;5;102m ─
+[39m    [38;5;153m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m               [38;5;230m━━
+[39m    xxxxxxxxxxxxxxxx                                                          [38;5;102m ▾
+[39m
+    [38;5;145m▾ ✓ xxx[39m
+    [38;5;145m└─ [38;5;153m● [39mxxxxx xxxxxxxx xxxx xxx xxx xxxxx xxxxx
+    [38;5;145m  xxxx+x to xxxx[39m
+
+  [38;5;102m╭──────────────────────────────────────────────────────────────────────────╮[39m
+  [38;5;145m⌸ [39m❯                                                                        [38;5;145m⛶[39m
+  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+   [48;5;60m  [48;5;61m        [48;5;105m                                       [38;5;145m[48;5;59m          xxxxxxxxx xxxx%[39m[49m
+   [38;5;146mxxxxxxxxxxxx…[38;5;145m ·[38;5;146mx…[39m [38;5;145m ·xxxxx [38;5;146m…[38;5;145m · [38;5;146mx xxxxxxxx 22…[38;5;145m · [38;5;146mxxxxx…[39m  [38;5;145mxxx [38;5;146m67% (xxxxxxxxx)[39m
+
+

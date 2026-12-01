@@ -12224,10 +12224,14 @@ _EXIT_REFUSAL_HISTORY = 3
 _EXIT_REFUSAL_FRAME_BYTES = 512 * 1024
 
 
-def _write_exit_refusal_frame(session, reason, frame):
-    """Retain only local, private diagnostic frames beside the child state."""
+def _write_pane_failure_frame(session, reason, frame, *, harness=None, log_label="Pane failure"):
+    """Retain only local, private diagnostic frames beside the child state.
+
+    The metadata stays small: the geometry a redacted replay fixture needs and
+    the harness name. Free-text review fields do not go into this file.
+    """
     if frame is None:
-        logging.warning("Exit refused session=%s reason=%s frame unavailable", session, reason)
+        logging.warning("%s session=%s reason=%s frame unavailable", log_label, session, reason)
         return
     children = Path(RUNTIME_DIR) / "child-agents"
     directory = children / f"{session}.exit-refusals"
@@ -12240,7 +12244,8 @@ def _write_exit_refusal_frame(session, reason, frame):
                     raise OSError("Exit diagnostic directory is not private")
             captured = frame["ansi"].encode("utf-8", "replace")
             metadata = {key: value for key, value in frame.items() if key != "ansi"}
-            metadata.update(reason=reason, truncated=len(captured) > _EXIT_REFUSAL_FRAME_BYTES)
+            metadata.update(reason=reason, truncated=len(captured) > _EXIT_REFUSAL_FRAME_BYTES,
+                            harness=harness, redaction="full-private")
             with tempfile.NamedTemporaryFile(dir=directory, prefix=f"{time.time_ns():020d}-",
                                              suffix=".ansi", delete=False) as evidence:
                 evidence.write(json.dumps(metadata).encode("utf-8") + b"\n")
@@ -12250,9 +12255,15 @@ def _write_exit_refusal_frame(session, reason, frame):
             for expired in previous[_EXIT_REFUSAL_HISTORY:]:
                 expired.unlink(missing_ok=True)
     except OSError as exc:
-        logging.warning("Exit refused session=%s reason=%s frame unavailable: %s", session, reason, exc)
+        logging.warning("%s session=%s reason=%s frame unavailable: %s", log_label, session, reason, exc)
     else:
-        logging.warning("Exit refused session=%s reason=%s frame=%s", session, reason, path)
+        logging.warning("%s session=%s reason=%s frame=%s", log_label, session, reason, path)
+
+
+# The historical name stays as the exit-specific entry point.
+def _write_exit_refusal_frame(session, reason, frame, *, harness=None):
+    return _write_pane_failure_frame(session, reason, frame, harness=harness,
+                                     log_label="Exit refused")
 
 
 def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET) -> dict:
@@ -12374,7 +12385,8 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
         activity=lambda screen: harness_activity.parse_activity(screen, program),
-        on_refusal=lambda reason, frame: _write_exit_refusal_frame(session, reason, frame))
+        on_refusal=lambda reason, frame: _write_exit_refusal_frame(
+            session, reason, frame, harness=program))
     if error:
         return {"ok": False, "error": error}
     if interrupted:

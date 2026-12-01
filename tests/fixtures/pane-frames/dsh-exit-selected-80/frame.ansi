@@ -1,0 +1,25 @@
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 11, "cursor_y": 18, "reason": "completion_unverified", "harness": "dsh", "expected": "accept", "redaction": "geometry-public"}
+
+  [1m[38;5;174m  xxxxxxxxxxxxxxxx → **xxxxxxxxxxxxxxxxxxxxxx** x - xxxxxxxxxx x→x→x xx[0m     [38;5;145m ▴
+[39m  [1m[38;5;174m  1xx10 xxxxxx x  x xxxxxxxxxxxxxxxxxxxxxxxxxx: xxxxxxxxxxxxxxxxxxxxxxxx[0m    [38;5;102m ─
+[39m  [1m[38;5;174m  xxxxxxxx 3xx6xx9xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[0m                          [38;5;102m ─
+[39m                                                                              [38;5;102m ─
+[39m  [3m[38;5;145mxx xxxxxxxx (xxxx+x to xxxxxx)[0m                                              [38;5;102m ─
+[39m                                                                              [38;5;102m ─
+[39m  [38;5;230mx[39m xxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx   [38;5;102m ─
+[39m                                                                              [38;5;102m ─
+[39m    [1mxxxxxxxx: 10xxxxxxxxxxxxxxxxxxxxxxxxxxxx[0m                                  [38;5;102m ─
+[39m                                                                              [38;5;102m ─
+[39m    [38;5;153m-[39m xxxx xxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                   [38;5;102m ─
+[39m    [38;5;153m-[39m xxxxxx x→x→x xxxxxxxxxxxxxx 4xx / xx 3xx / xxxxx 3xxxx                  [38;5;102m ─
+[39m    [38;5;153m-[39m xxxxxxxxxxxxxxxxxxxx: xxxxxxxxxxxxxxxxxxxx                              [38;5;102m ─
+[39m  [38;5;102m╭─ commands · 1 items ─────────────────────────────────────────────────────╮[38;5;230m━━
+[39m  [38;5;102m│[39m [1m[38;5;153m❯ exit     [0m[38;5;153mExit xxxxxxx[39m                                                  [38;5;102m│ ▾
+[39m  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+  [38;5;102m╭──────────────────────────────────────────────────────────────────────────╮[39m
+  [38;5;145m⌸ [39m❯ /exit                                                                  [38;5;145m⛶[39m
+  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+   [48;5;61m [48;5;105m   [38;5;145m[48;5;59m                                                         xxxxxxxx xxx%[39m[49m
+   [38;5;146mxxxxxxxxx…[38;5;145m · [38;5;146mx…[38;5;145m · xxxxx [38;5;146m9…[38;5;145m ·[38;5;146mxxxxxx …[38;5;145m · [38;5;146mxxxxxxxxxxxxx…[39m  [38;5;145mxxx [38;5;146mxxx% (xxxxxxxx)[39m
+
+

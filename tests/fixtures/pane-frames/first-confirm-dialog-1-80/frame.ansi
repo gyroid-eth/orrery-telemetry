@@ -1,0 +1,6 @@
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 4, "cursor_y": 3, "reason": "input_not_found", "harness": "hermes", "expected": "refuse", "redaction": "geometry-public"}
+  ↑/↓ to select, Enter to confirm  (xxxx)
+ ☤ xxxxxxxxxxxxxx │ ~xxxxxxxx │ [░░░░░░░░░░] ~3% │ .. ─ xxxxx xxxxxxxxx xxxxxxx
+────────────────────────────────────────────────────────────────────────────────
+⚠ ❯
+────────────────────────────────────────────────────────────────────────────────

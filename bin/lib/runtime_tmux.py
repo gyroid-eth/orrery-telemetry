@@ -596,6 +596,33 @@ EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
 
 
+def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
+                        interrupt_key=None, prepared=False, running=None, state=None):
+    """Return the reason to keep /exit out of a captured editor, or None.
+
+    This is the shared refusal policy used by the dashboard exit path and by
+    the redacted replay tests. ``view`` is the pane parser frame, ``plain`` the
+    SGR-stripped screen rows.
+    """
+    if view is None or not view.editor:
+        return 'input-not-found'
+    if view.scrolled:
+        return 'editor-scrolled'
+    if view.draft_continues:
+        return 'draft-continues'
+    if state is None and activity is not None:
+        state = activity('\n'.join(plain))
+    if running is None:
+        running = bool(view.running) or state == 'work'
+    if modal_activity is not None and modal_activity(plain):
+        return 'modal-open'
+    if state in ('ask', 'question'):
+        return 'agent-waiting'
+    if running and (not interrupt_key or prepared):
+        return 'agent-working'
+    return None
+
+
 def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None):
     """Send Enter only when the shared input protocol confirms /exit."""
     submission = module_api('pane_submission')
@@ -624,17 +651,20 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                 fields = fields[:-2]
                 metadata = '\t'.join(fields)
                 result = subprocess.CompletedProcess(result.args, 0, metadata + '\n' + screen, result.stderr)
-                if fields[2] == pane and all(value.isdigit() for value in (width, height, fields[4], fields[6])):
+                if (fields[2] == pane
+                        and all(value.isdigit() for value in (width, height, fields[4], fields[5], fields[6]))):
                     last_capture = dict(pane=pane, width=int(width), height=int(height),
-                                        cursor_x=int(fields[6]), cursor_y=int(fields[4]), ansi=screen)
+                                        cursor_x=int(fields[6]), cursor_y=int(fields[4]),
+                                        pane_in_mode=int(fields[5]), ansi=screen)
             lines = screen.splitlines()
             view = submission['frame'](metadata, lines, pane)
             plain = [submission['SGR'].sub('', line) for line in lines]
             state = activity('\n'.join(plain)) if activity else None
             running = bool(view and view.running) or state == 'work'
-            if (not view or not view.editor or view.scrolled or view.draft_continues
-                    or modal_activity(plain) or state in ('ask', 'question')
-                    or (running and (not interrupt_key or prepared))):
+            refused = terminal_exit_guard(
+                view, plain, activity=activity, modal_activity=modal_activity,
+                interrupt_key=interrupt_key, prepared=prepared, running=running, state=state)
+            if refused:
                 return subprocess.CompletedProcess(args, 1, '', '')
         return result
 

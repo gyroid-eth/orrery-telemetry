@@ -1,0 +1,31 @@
+{"pane": "%1", "width": 93, "height": 30, "cursor_x": 2, "cursor_y": 26, "reason": "input_not_found", "harness": "codex", "expected": "refuse", "redaction": "geometry-public"}
+
+  [38;2;99;168;248m>_ [1m[39mxxxxxx Codex[0;2m (xxxxxxxx)[0m
+     [2m~/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx[0m
+[2m  xxxxxxxxxxxx [0;1m[38;5;5mxxxx xxxx[0m
+
+[48;5;8m
+[1;2m› [0m[48;5;8mxxx xxx xxxxxxxxxxx, x xxxxxxxxxx xxxxx xxxx no xxxxxxx xxx xxxx xxxxxxxxxxx xx xxxxxxx
+  xxxxxxxx xxx xxxxxxxxxx; do xxx xxxxxxxx xxxxxxx xxxxxxxx, do xxx xxxxxxxxxxx xxxxxxxx (no
+  xxxxxxxxxxxxxxxxxxxxx), xxx do xxx xxxxx xxx xxxxx xx x xxxxxxx xxxxxxx xxxxxxxx xxxxx
+  agents xx xxxx xxx xxxxx xx xxxxxxxx xxxx xxxxxx xx xxx xxxxxxxxx xxxxx xxxxx xx
+  xxxxxxxxxxxx
+
+  xxxxxxxxxxxxxxxxxxx xxxxx READY xxxx xxx xxxx for xx xxxxx
+
+  xxxxxx xxx xxxxxxx'x xxxxxxxx xxxx xxxxxxxxxxxxx xx xx xxxx xxx xxx xxxxxxx'x xxxxxxxx
+  xxxxx, xxxxxxxxx xxx xxxxxx xx xxxxx xxxx xxxxxxxxxx xxx xxxxxxx xxxxxxxxxxx xx xxx for
+  xxxx xxxxxxx xx x xxxx xxx xxxx xx xxxxxxx, xxxxxx xx to xxx xxxxxxxx xxxxxxx xx working
+  xxxxxx xxx xxxx xx xx xxxxxxxxxxx, xxx x xxxxxxxxx xxxxx
+
+[49m
+[2m• [0mREADY
+
+[1m[38;2;138;138;138m•[0m [2mWorking[0m [2m(xx xxx • [0;1mesc[0;2m to interrupt)[0m
+[2m  └ [0;1m[38;2;243;139;168mxxxx[0m xxx [1m[38;2;243;139;168m/xxxxxx[0m to xxxxxxxxx xxxxxxxx xxxxxxxxxx
+
+
+[1m›[0m [2mAsk Codex to do anything[0m
+
+  [38;2;246;226;183mxxxxxxxxxxx high[39m · [38;2;242;181;144mxxxxxxx 97% xxxx[39m · [38;2;171;223;167m~/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m · [38;2;233;144;169mxxxxxx 59% xxxx[39m
+  [1m←[0m for agents · [1m?[0m for shortcuts                                   ⚠ [38;2;196;167;103m2 xxxxxxxx[39m · [1mxx[0m to xxxx
