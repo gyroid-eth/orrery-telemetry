@@ -477,6 +477,8 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .spawn-ego-auth button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 10px}
 .spawn-ego-auth button b{font-size:12px;font-weight:600}
 .spawn-ego-auth button small{font-size:10px;opacity:.62}
+.spawn-ego-auth button[aria-pressed=true]{background:var(--control-active);box-shadow:inset 0 0 0 1px var(--amber)}
+.spawn-ego-auth button[aria-pressed=true] b{color:var(--amber)}
 .spawn-ego-auth button[aria-pressed=true]::after{content:none!important}
 .mobile #spawn-browser[data-browser-mode]+.spawn-tool-help{display:none}
 .spawn-tool-help{
