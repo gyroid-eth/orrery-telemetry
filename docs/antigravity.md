@@ -31,6 +31,9 @@ installer は同梱の `delegate` と `log` を `~/.agentstack/skills` から
 Antigravity は `SKILL.md` の `name` と `description` を読み、skill を slash
 command としても表示します。
 
+CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で明示すると、core installer が env.sh に保存し、再インストールでも引き継ぎます。
+コマンド単位の明示指定が優先し、`--reset-settings` で初期化できます。Dashboard で明示したモデル・effort と、各 launcher がサポートする値は変更しません。
+
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
 <a id="prerequisites"></a><a id="gemini-を使うための設定"></a><a id="usage-left-に利用枠を表示"></a><a id="top-level-launcher"></a>

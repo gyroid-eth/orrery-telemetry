@@ -33,6 +33,9 @@ with the same name is left untouched. Uninstall removes links that point at
 that does not. Antigravity reads `name` and `description` from `SKILL.md`
 and also lists the skill as a slash command.
 
+Explicit CLI defaults in `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` are persisted in env.sh by the core installer and retained on reinstall.
+An explicit command environment takes precedence; `--reset-settings` clears saved defaults. Dashboard choices and each launcher's supported effort values are unchanged.
+
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>
