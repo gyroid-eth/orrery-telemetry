@@ -11,8 +11,15 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  # Match the core workflow's queued-run policy. Preserve each weekly run.
+  group: >-
+    ${{ format('{0}-ubuntu-latest-windows-latest-macos-latest-{1}-{2}-{3}-{4}-{5}-{6}-{7}',
+      github.workflow, github.event_name, github.ref, github.sha,
+      github.event.pull_request.base.sha || github.event.before || 'full-history',
+      github.event.pull_request.head.sha || 'checkout',
+      vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow',
+      github.event_name == 'schedule' && github.run_id || 'same-request') }}
+  cancel-in-progress: false
 
 jobs:
   docs:
