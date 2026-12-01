@@ -111,6 +111,9 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
     assert 'Focus: tap a peer to focus' in js("document.querySelector('#gsvg').getAttribute('aria-label')")
     assert js("testNetwork.elements.node.get('Agent6').grp.classList.contains('finished')")
     assert js("testNetwork.elements.node.get('Agent7').grp.classList.contains('retired')")
+    assert js("getComputedStyle(testNetwork.elements.node.get('Agent6').grp).opacity") == '0.55'
+    assert js("getComputedStyle(testNetwork.elements.node.get('Agent7').grp).opacity") == '0.55'
+    assert js("getComputedStyle(testNetwork.elements.node.get('Agent0').grp).opacity") != '0.55'
     assert js("testNetwork.map.size")==8
     assert js("testNetwork.elements.node.get('Agent0').grp.getAttribute('aria-label')")=='Open Reader for Agent0 · Coordinator'
     assert js("testNetwork.elements.node.get('SampleAgent').grp.getAttribute('aria-label')")=='Focus on SampleAgent · Review'
