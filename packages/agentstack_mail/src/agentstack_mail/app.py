@@ -3800,6 +3800,58 @@ async def _legacy_approved_recipient(
     raise ToolExecutionError("RECIPIENT_NOT_FOUND", "No approved contact matches the qualified recipient.")
 
 
+async def _local_contact_link(
+    session: AsyncSession, project_id: int, sender_id: int, recipient_id: int,
+    reason: str, now: datetime, expires: datetime, *, existing_only: bool = False,
+) -> AgentLink:
+    """Stage the same-project auto-accept used by the contact macro."""
+    link = await session.scalar(
+        select(AgentLink).where(
+            AgentLink.a_project_id == project_id,
+            AgentLink.a_agent_id == sender_id,
+            AgentLink.b_project_id == project_id,
+            AgentLink.b_agent_id == recipient_id,
+        )
+    )
+    if link is None:
+        if existing_only:
+            raise NoResultFound()
+        link = AgentLink(a_project_id=project_id, a_agent_id=sender_id,
+                         b_project_id=project_id, b_agent_id=recipient_id, created_ts=now)
+    link.status = "approved"
+    link.reason = reason
+    link.updated_ts = now
+    link.expires_ts = expires
+    session.add(link)
+    return link
+
+
+async def _approve_planned_local_contacts(
+    project: Project, sender: Agent, contacts: dict[int, str], ttl_seconds: int,
+) -> None:
+    """Apply a fully admitted mixed send's local approvals in one transaction."""
+    if project.id is None or sender.id is None:
+        raise ToolExecutionError("CONTACT_REQUIRED", "The planned local contact identities could not be verified.")
+    async with get_session() as session:
+        if session.bind.dialect.name == "sqlite":
+            await session.execute(text("BEGIN IMMEDIATE"))
+        rows = await session.scalars(
+            select(Agent).where(Agent.project_id == project.id, cast(Any, Agent.id).in_(contacts))
+        )
+        by_id = {agent.id: agent for agent in rows}
+        for agent_id, name in contacts.items():
+            target = by_id.get(agent_id)
+            if (target is None or target.name != name or target.retired_at is not None
+                    or (target.contact_policy or "auto").lower() == "block_all"):
+                raise ToolExecutionError("CONTACT_REQUIRED", "A planned local contact changed before approval.")
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=max(60, ttl_seconds))
+        for agent_id in contacts:
+            await _local_contact_link(session, project.id, sender.id, agent_id,
+                                      "auto-handshake by send_message", now, expires)
+        await session.commit()
+
+
 async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
     """Resolve every address before contact automation can change any state."""
     scope = project.__dict__["_instance_scope"]
@@ -5253,6 +5305,7 @@ def build_mcp_server() -> FastMCP:
         ack_required: bool,
         thread_id: Optional[str],
         topic: Optional[str] = None,
+        recipient_map: dict[str, Agent] | None = None,
     ) -> dict[str, Any]:
         # Re-fetch settings at call time so tests that mutate env + clear cache take effect
         settings = get_settings()
@@ -5272,7 +5325,7 @@ def build_mcp_server() -> FastMCP:
         cc_names = _unique(cc_names)
         bcc_names = _unique(bcc_names)
         combined_names = [*to_names, *cc_names, *bcc_names]
-        agent_map = await _get_agents_batch(project, combined_names)
+        agent_map = recipient_map if recipient_map is not None else await _get_agents_batch(project, combined_names)
         to_agents = [agent_map[name] for name in to_names]
         cc_agents = [agent_map[name] for name in cc_names]
         bcc_agents = [agent_map[name] for name in bcc_names]
@@ -7038,6 +7091,7 @@ def build_mcp_server() -> FastMCP:
             elif sender.registration_token:
                 raise ValueError(f"sender_token does not match registered token for agent '{sender_name}'")
         external: dict[int, dict[str, Any]] = {}
+        explicit_agent_ids: dict[tuple[int | None, str], int | None] = {}
         if instance_scope is not None:
             if not broadcast:
                 to = await _instance_recipients(project, to)
@@ -7057,6 +7111,7 @@ def build_mcp_server() -> FastMCP:
                         unqualified[kind].append(address)
                         continue
                     target, agent = await _legacy_approved_recipient(project, sender, address, qualifier, name)
+                    explicit_agent_ids[(target.id, agent.name)] = agent.id
                     group = external.setdefault(target.id or 0, {"project": target, "to": [], "cc": [], "bcc": []})
                     group[kind].append(agent.name)
             to, cc, bcc = unqualified["to"], unqualified["cc"], unqualified["bcc"]
@@ -7081,9 +7136,10 @@ def build_mcp_server() -> FastMCP:
                         },
                     )
 
-        # In a qualified request, every recipient must already be eligible.
-        # Automatic writes could otherwise survive the refusal of a sibling.
+        # Defer an otherwise eligible local auto-contact until every address
+        # in a qualified request has been resolved and checked.
         has_explicit_recipients = bool(external)
+        planned_local_contacts: dict[int, str] = {}
         # Enforce contact policies (per-recipient) with auto-allow heuristics
         settings_local = get_settings()
         if settings_local.contact_enforcement_enabled:
@@ -7146,6 +7202,7 @@ def build_mcp_server() -> FastMCP:
                 logger.exception("Failed to check file reservation overlap for contact auto-allow")
             # For each recipient, require link unless policy/open or in auto_ok
             blocked_recipients: list[str] = []
+            blocked_local_ids: dict[int, str] = {}
             # Batch-fetch all recipient agents in a single query (eliminates N+1)
             all_recipient_names = list(set(to + (cc or []) + (bcc or [])))
             recipient_agents = await _get_agents_batch_lenient(project, all_recipient_names)
@@ -7248,6 +7305,8 @@ def build_mcp_server() -> FastMCP:
                         continue
                     # Contact policy must be enforced regardless of ack_required flag.
                     blocked_recipients.append(rec.name)
+                    if rec.id is not None:
+                        blocked_local_ids[rec.id] = rec.name
 
             if blocked_recipients:
                 remedies = [
@@ -7257,7 +7316,11 @@ def build_mcp_server() -> FastMCP:
                 attempted: list[str] = []
                 # Respect explicit flag or server default ergonomics
                 effective_auto_contact: bool = bool(auto_contact_if_blocked or getattr(settings_local, "messaging_auto_handshake_on_block", True))
-                if effective_auto_contact and not has_explicit_recipients:
+                if (has_explicit_recipients and effective_auto_contact and settings_local.contact_auto_retry_enabled
+                        and set(blocked_local_ids.values()) == set(blocked_recipients)):
+                    planned_local_contacts = blocked_local_ids
+                    blocked_recipients = []
+                elif effective_auto_contact and not has_explicit_recipients:
                     try:
                         from fastmcp.tools.tool import FunctionTool
                         # Prefer a single handshake with auto_accept=true
@@ -7501,16 +7564,49 @@ def build_mcp_server() -> FastMCP:
                 await ctx.error(f"RECIPIENT_NOT_FOUND: {message}")
                 raise ToolExecutionError("RECIPIENT_NOT_FOUND", message, recoverable=True, data=data_payload)
 
+        resolved_groups: dict[int | None, dict[str, Agent]] = {}
         if has_explicit_recipients:
-            # A message has one recipient row per agent. Check role conflicts
-            # before any project's delivery can commit or create a sender alias.
-            for group in (local_recipients, *external.values()):
-                primary, copies, blind_copies = (set(group[kind]) for kind in ("to", "cc", "bcc"))
-                if primary & (copies | blind_copies) or copies & blind_copies:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT", "A recipient cannot appear in more than one of TO, CC, and BCC.",
-                        recoverable=True,
-                    )
+            # Ordinary names and explicit names for this project share one
+            # delivery. Deduplicate identical roles and reject role conflicts
+            # by the stored recipient identities before sending any delivery.
+            local_explicit = external.pop(project.id, None)
+            if local_explicit is not None:
+                for kind in local_recipients:
+                    local_recipients[kind].extend(local_explicit[kind])
+            groups = [(project, local_recipients)]
+            groups.extend((bucket["project"], bucket) for bucket in external.values())
+            for target, group in groups:
+                kinds = ("to", "cc", "bcc")
+                agents = await _get_agents_batch(target, [name for kind in kinds for name in group[kind]])
+                roles: dict[int, str] = {}
+                by_name: dict[str, Agent] = {}
+                for kind in kinds:
+                    canonical_names = []
+                    for name in group[kind]:
+                        agent = agents[name]
+                        if (agent.id is None
+                                or explicit_agent_ids.get((target.id, name), agent.id) != agent.id):
+                            raise ToolExecutionError("RECIPIENT_NOT_FOUND", "The recipient identity could not be verified.")
+                        previous = roles.get(agent.id)
+                        if previous is not None and previous != kind:
+                            raise ToolExecutionError(
+                                "INVALID_ARGUMENT", "A recipient cannot appear in more than one of TO, CC, and BCC.",
+                                recoverable=True,
+                            )
+                        if previous is None:
+                            roles[agent.id] = kind
+                            canonical_names.append(agent.name)
+                            by_name[agent.name] = agent
+                    group[kind] = canonical_names
+                resolved_groups[target.id] = by_name
+            if planned_local_contacts:
+                local_agents = resolved_groups[project.id]
+                if any(name not in local_agents or local_agents[name].id != agent_id
+                       for agent_id, name in planned_local_contacts.items()):
+                    raise ToolExecutionError("CONTACT_REQUIRED", "A planned local contact changed before approval.")
+                await _approve_planned_local_contacts(
+                    project, sender, planned_local_contacts, int(settings_local.contact_auto_ttl_seconds),
+                )
 
         local_to, local_cc, local_bcc = (local_recipients[kind] for kind in ("to", "cc", "bcc"))
         deliveries: list[dict[str, Any]] = []
@@ -7532,6 +7628,7 @@ def build_mcp_server() -> FastMCP:
                 ack_required,
                 thread_id,
                 topic=topic,
+                recipient_map=resolved_groups.get(project.id),
             )
             deliveries.append({"project": project.human_key, "payload": payload_local})
         # External per-target project deliver (requires aliasing sender in target project)
@@ -7555,6 +7652,7 @@ def build_mcp_server() -> FastMCP:
                     ack_required,
                     thread_id,
                     topic=topic,
+                    recipient_map=resolved_groups.get(p.id),
                 )
                 deliveries.append({"project": p.human_key, "payload": payload_ext})
             except Exception:
@@ -8862,55 +8960,17 @@ def build_mcp_server() -> FastMCP:
             exp = now + timedelta(seconds=max(60, ttl_seconds))
 
             async with get_session() as s:
-                existing = await s.execute(
-                    select(AgentLink).where(
-                        cast(Any, AgentLink.a_project_id) == project.id,
-                        cast(Any, AgentLink.a_agent_id) == a.id,
-                        cast(Any, AgentLink.b_project_id) == project.id,
-                        cast(Any, AgentLink.b_agent_id) == b.id,
-                    )
-                )
-                link = existing.scalars().first()
-                if link:
-                    link.status = "approved"
-                    link.reason = reason
-                    link.updated_ts = now
-                    link.expires_ts = exp
-                    s.add(link)
-                else:
-                    link = AgentLink(
-                        a_project_id=project.id or 0,
-                        a_agent_id=a.id or 0,
-                        b_project_id=project.id or 0,
-                        b_agent_id=b.id or 0,
-                        status="approved",
-                        reason=reason,
-                        created_ts=now,
-                        updated_ts=now,
-                        expires_ts=exp,
-                    )
-                    s.add(link)
+                args = (project.id or 0, a.id or 0, b.id or 0, reason, now, exp)
+                await _local_contact_link(s, *args)
                 try:
                     await s.commit()
-                except IntegrityError:
-                    # Another concurrent handshake created the link; treat as idempotent approval.
+                except IntegrityError as error:
+                    # Another concurrent handshake created the link.
                     await s.rollback()
-                    existing = await s.execute(
-                        select(AgentLink).where(
-                            cast(Any, AgentLink.a_project_id) == project.id,
-                            cast(Any, AgentLink.a_agent_id) == a.id,
-                            cast(Any, AgentLink.b_project_id) == project.id,
-                            cast(Any, AgentLink.b_agent_id) == b.id,
-                        )
-                    )
-                    link = existing.scalars().first()
-                    if link is None:
-                        raise
-                    link.status = "approved"
-                    link.reason = reason
-                    link.updated_ts = now
-                    link.expires_ts = exp
-                    s.add(link)
+                    try:
+                        await _local_contact_link(s, *args, existing_only=True)
+                    except NoResultFound:
+                        raise error from None
                     await s.commit()
 
             approved_payload = {

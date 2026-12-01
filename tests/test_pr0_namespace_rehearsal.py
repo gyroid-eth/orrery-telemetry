@@ -281,6 +281,45 @@ def test_qualified_legacy_recipient_delivery_preserves_slug_symlink_and_recipien
     assert inbox(mail, source, "ProbeTwin")[0]["kind"] == "to"
 
 
+def test_qualified_legacy_mixed_delivery_uses_existing_local_auto_contact(mail, projects):
+    source, destination = projects
+    approve_contact(mail, source, destination, "ProbeTwin")
+    call(mail, "set_contact_policy", project_key=str(source), agent_name="ProbeTwin", policy="contacts_only")
+
+    before = delivery_state(mail)
+    refused = send(mail, source, "ProbeTwin", cc=[f"ProbeTwin@{destination}"],
+                   bcc=["MissingProbe"], auto_contact_if_blocked=True)
+    assert refused.get("isError"), refused
+    assert delivery_state(mail) == before
+
+    result = send(mail, source, "ProbeTwin", cc=[f"ProbeTwin@{destination}"], auto_contact_if_blocked=True)
+    assert not result.get("isError"), result
+    deliveries = result["structuredContent"]["deliveries"]
+    assert [delivery["project"] for delivery in deliveries] == [str(source), str(destination)]
+    assert inbox(mail, source, "ProbeTwin")[0]["kind"] == "to"
+    assert inbox(mail, destination, "ProbeTwin")[0]["kind"] == "cc"
+
+
+def test_qualified_legacy_local_roles_are_checked_across_address_forms(mail, projects, tmp_path):
+    source, _ = projects
+    alias = tmp_path / "source-alias"
+    alias.symlink_to(source, target_is_directory=True)
+    approve_contact(mail, source, source, "ProbeTwin")
+    explicit = f"ProbeTwin@{alias}"
+
+    before = delivery_state(mail)
+    refused = send(mail, source, "ProbeTwin", bcc=[explicit])
+    assert refused.get("isError"), refused
+    assert "cannot appear in more than one" in str(refused)
+    assert delivery_state(mail) == before
+
+    result = send(mail, source, "ProbeTwin", to=["ProbeTwin", explicit])
+    assert not result.get("isError"), result
+    deliveries = result["structuredContent"]["deliveries"]
+    assert len(deliveries) == 1 and deliveries[0]["project"] == str(source)
+    assert deliveries[0]["payload"]["to"] == ["ProbeTwin"]
+
+
 def hook_environment(mail, home, project, cwd):
     home.mkdir(exist_ok=True)
     runtime = home / "runtime"
