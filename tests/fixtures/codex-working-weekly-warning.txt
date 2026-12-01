@@ -1,0 +1,12 @@
+• Called a synthetic tool
+  └ synthetic output
+
+• Working (10m 37s • esc to interrupt) · Running hooks
+
+                                                    ⚠ weekly limit: only 1% left · /status
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol xhigh · Context 66% left · ~/work/project
+  · weekly 1% left
+  ← for agents · ? for shortcuts                                 ⚠ 6 warnings · f2 to view
