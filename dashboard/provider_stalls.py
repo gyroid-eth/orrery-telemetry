@@ -313,6 +313,16 @@ class Monitor:
         row = self._views.get((name, generation))
         return dict(row) if row else None
 
+    def state(self, name, generation):
+        """The live capacity episode for one generation, if it has one."""
+        with self._lock:
+            for row in self._rows.values():
+                if (row["name"] == name and row["generation"] == generation
+                        and row["phase"] in ("candidate", "stalled")):
+                    return {key: row.get(key) for key in (
+                        "phase", "since", "first_seen", "last_seen", "notification_status")}
+        return None
+
     def run(self, sample, stop, *, interval=10):
         # Each sample captures every running Codex pane; ten seconds halves that.
         # A stop is confirmed by two separate captures, so it is now reported
