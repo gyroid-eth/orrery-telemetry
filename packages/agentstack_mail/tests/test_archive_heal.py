@@ -176,7 +176,7 @@ def test_archive_gc_serializes_across_processes_and_preserves_git_locks(
     repo, root = _archive_with_dirty_files(tmp_path)
     repo.index.add(["tracked.md", "untracked.md"])
     repo.index.commit("clean")
-    repo.git.config("--local", "maintenance.auto", "false")
+    repo.git.config("--local", "maintenance.auto", "true")
     marker = root / ".git" / storage._ARCHIVE_GC_MARKER_NAME
     ctx = multiprocessing.get_context("spawn")
     entered, release, outcome = ctx.Event(), ctx.Event(), ctx.Queue()
@@ -195,6 +195,7 @@ def test_archive_gc_serializes_across_processes_and_preserves_git_locks(
         assert summary["gc_checked"] is False
         assert summary["gc_error"] is None
         assert summary["recovery_error"] is None
+        assert repo.git.config("--local", "--get", "maintenance.auto") == "false"
         storage._seed_archive_gc_marker(root)
         assert not marker.exists()
         assert git_lock.read_text() == "held by Git"
@@ -215,24 +216,72 @@ def test_archive_gc_serializes_across_processes_and_preserves_git_locks(
         repo.close()
 
 
-def test_startup_does_not_commit_if_local_config_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("lock_name", ["HEAD.lock", "refs/heads/{branch}.lock", "config.lock", "index.lock"])
+def test_startup_heal_recovers_crash_left_git_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lock_name: str
 ) -> None:
     settings = _settings(monkeypatch, tmp_path)
-    with _archive_with_dirty_files(tmp_path)[0] as repo:
+    repo, root = _archive_with_dirty_files(tmp_path)
+    with repo:
         before = repo.head.commit.hexsha
-
-        def fail(*_args):
-            raise RuntimeError("archive configuration unavailable")
-
-        monkeypatch.setattr(storage, "_disable_archive_auto_maintenance", fail)
+        lock = root / ".git" / lock_name.format(branch=repo.active_branch.name)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("left by a hard shutdown")
         summary = asyncio.run(storage.heal_archive_locks(settings))
-        assert summary["recovery_error"] == "archive configuration unavailable"
-        assert summary["gc_checked"] is False
-        assert repo.head.commit.hexsha == before
-        assert repo.is_dirty(untracked_files=True)
-        with pytest.raises(RuntimeError, match="archive configuration unavailable"):
-            asyncio.run(storage.ensure_archive_root(settings))
+        assert not lock.exists()
+        assert str(lock) in summary["locks_removed"]
+        assert summary["recovery_error"] is None
+        assert summary["recovered_paths"] == ["tracked.md", "untracked.md"]
+        assert repo.head.commit.hexsha != before
+        assert not repo.is_dirty(untracked_files=True)
+
+
+def test_archive_config_write_failure_is_nonfatal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _settings(monkeypatch, tmp_path)
+    repo, root = _archive_with_dirty_files(tmp_path)
+    with repo:
+        repo.git.config("--local", "maintenance.auto", "true")
+        # Fail the actual Git config write, not the helper. Reopening an
+        # existing archive does not heal the lock first.
+        lock = root / ".git" / "config.lock"
+        lock.write_text("held config lock")
+        async def exercise():
+            try:
+                _, opened = await storage.ensure_archive_root(settings)
+                assert opened.git.config("--local", "--get", "maintenance.auto") == "true"
+                await storage._commit_direct(root, settings, "recover", ["tracked.md", "untracked.md"])
+            finally:
+                await storage.shutdown_commit_queue()
+                storage.clear_repo_cache()
+        asyncio.run(exercise())
+        assert "archive.maintenance_config_failed" in caplog.text
+        assert repo.head.commit.message == "recover"
+        assert lock.exists()
+        assert not repo.is_dirty(untracked_files=True)
+
+
+def test_startup_config_write_failure_still_recovers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _settings(monkeypatch, tmp_path)
+    repo, root = _archive_with_dirty_files(tmp_path)
+    with repo:
+        repo.git.config("--local", "maintenance.auto", "true")
+        config_lock = root / ".git" / "config.lock"
+        config_lock.write_text("held config lock")
+        try:
+            with storage._archive_gc_lock(root).acquire(timeout=0):
+                summary = asyncio.run(storage.heal_archive_locks(settings))
+                assert config_lock.exists()
+                assert summary["recovery_error"] is None
+                assert summary["recovered_paths"] == ["tracked.md", "untracked.md"]
+                assert summary["gc_checked"] is False
+            assert "archive.maintenance_config_failed" in caplog.text
+            assert not repo.is_dirty(untracked_files=True)
+        finally:
+            storage.clear_repo_cache()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="real macOS native archive commit path")
@@ -268,6 +317,8 @@ def test_native_archive_commit_burst_does_not_spawn_implicit_maintenance(
     async def run():
         try:
             root, repo = await storage.ensure_archive_root(settings)
+            # Simulate an archive whose local setting could not be written.
+            repo.git.config("--local", "maintenance.auto", "true")
             for number in range(16):
                 relative = f"event-{number}.md"
                 (root / relative).write_text(f"mail record {number}")

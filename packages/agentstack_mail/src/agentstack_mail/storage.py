@@ -1259,11 +1259,14 @@ def _disable_archive_auto_maintenance(root: Path, repo: Repo) -> None:
             raise
         return values.splitlines() == ["false"]
 
-    if disabled():
-        return
-    with _archive_gc_lock(root).acquire(timeout=10):
+    try:
         if not disabled():
             repo.git.config("--file", config_path, "--replace-all", "maintenance.auto", "false")
+    except Exception as exc:
+        # Git's config lock is sufficient. A failed setting must not make
+        # Mail unavailable; native commits also override it per command.
+        _logger.warning("archive.maintenance_config_failed",
+                        extra={"path": str(root), "error": str(exc)})
 
 
 async def _ensure_repo(root: Path, settings: Settings) -> Repo:
@@ -1336,12 +1339,7 @@ async def _ensure_repo(root: Path, settings: Settings) -> Repo:
 
             # Configure both new and existing archives before caching the
             # repository or allowing its first native commit.
-            try:
-                await _to_thread(_disable_archive_auto_maintenance, root, repo)
-            except Exception:
-                with contextlib.suppress(Exception):
-                    repo.close()
-                raise
+            await _to_thread(_disable_archive_auto_maintenance, root, repo)
             _REPO_CACHE.put(cache_key, repo)
 
         # Initialize archive contents outside the cache lock.
@@ -2101,7 +2099,7 @@ async def _commit_direct(
                         ):
                             # One-command override; do not change repo/user config
                             # or run the hooks above a second time.
-                            target_repo.git(c="core.hooksPath=/dev/null")
+                            target_repo.git(c=["core.hooksPath=/dev/null", "maintenance.auto=false"])
                             _native_archive_git(
                                 target_repo, "commit", "--quiet", "--allow-empty",
                                 "--allow-empty-message", "--cleanup=verbatim",
@@ -2372,6 +2370,57 @@ def _check_archive_gc(root: Path) -> dict[str, Any]:
     return summary
 
 
+def _heal_archive_lock_files(root: Path, summary: dict[str, Any], *, include_git: bool) -> None:
+    for lock_path_item in sorted(root.rglob("*.lock"), key=str):
+        # rglob returns Path objects at runtime; cast for type checker
+        lock_path = cast(Path, lock_path_item)
+        if not include_git and lock_path.is_relative_to(root / ".git"):
+            continue
+        summary["locks_scanned"] += 1
+        try:
+            lock = AsyncFileLock(lock_path, timeout_seconds=0.0, stale_timeout_seconds=0.0)
+            removed = lock._cleanup_if_stale()
+            if removed:
+                summary["locks_removed"].append(str(lock_path))
+        except FileNotFoundError:
+            continue
+
+    for metadata_path_item in sorted(root.rglob("*.lock.owner.json"), key=str):
+        # rglob returns Path objects at runtime; cast for type checker
+        metadata_path = cast(Path, metadata_path_item)
+        if not include_git and metadata_path.is_relative_to(root / ".git"):
+            continue
+        name = metadata_path.name
+        if not name.endswith(".owner.json"):
+            continue
+        lock_candidate = metadata_path.parent / name[: -len(".owner.json")]
+        if lock_candidate.exists():
+            continue
+        try:
+            metadata_path.unlink()
+            summary["metadata_removed"].append(str(metadata_path))
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            continue
+
+def _heal_archive_lock_files_guarded(root: Path, summary: dict[str, Any]) -> None:
+    # Preserve startup repair of crash-left Git locks, but never remove
+    # them while another process holds the archive GC guard. Keep the guard
+    # and cleanup in the same worker so cancellation cannot release it early.
+    if (root / ".git").is_dir():
+        try:
+            with _archive_gc_lock(root).acquire(timeout=0):
+                _heal_archive_lock_files(root, summary, include_git=True)
+                return
+        except Timeout:
+            pass
+        except OSError as exc:
+            _logger.warning("archive.gc_guard_unavailable",
+                            extra={"path": str(root), "error": str(exc)})
+    _heal_archive_lock_files(root, summary, include_git=False)
+
+
 async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     """Repair stale locks and uncommitted files, then conditionally check gc."""
 
@@ -2392,47 +2441,13 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     if not root.exists():
         return summary
 
-    for lock_path_item in sorted(root.rglob("*.lock"), key=str):
-        # rglob returns Path objects at runtime; cast for type checker
-        lock_path = cast(Path, lock_path_item)
-        # Git's own locks do not carry Mail owner metadata. Another process
-        # may be updating config or packing refs; never heal those as stale
-        # Mail locks. The commit retry path handles stale Git index locks.
-        if lock_path.is_relative_to(root / ".git"):
-            continue
-        summary["locks_scanned"] += 1
-        try:
-            lock = AsyncFileLock(lock_path, timeout_seconds=0.0, stale_timeout_seconds=0.0)
-            removed = await _to_thread(lock._cleanup_if_stale)
-            if removed:
-                summary["locks_removed"].append(str(lock_path))
-        except FileNotFoundError:
-            continue
-
-    for metadata_path_item in sorted(root.rglob("*.lock.owner.json"), key=str):
-        # rglob returns Path objects at runtime; cast for type checker
-        metadata_path = cast(Path, metadata_path_item)
-        if metadata_path.is_relative_to(root / ".git"):
-            continue
-        name = metadata_path.name
-        if not name.endswith(".owner.json"):
-            continue
-        lock_candidate = metadata_path.parent / name[: -len(".owner.json")]
-        if lock_candidate.exists():
-            continue
-        try:
-            await _to_thread(metadata_path.unlink)
-            summary["metadata_removed"].append(str(metadata_path))
-        except FileNotFoundError:
-            continue
-        except PermissionError:
-            continue
+    await _to_thread(_heal_archive_lock_files_guarded, root, summary)
 
     if not (root / ".git").is_dir():
         return summary
 
     # Startup recovery can commit before the first ensure_archive() call.
-    # Configure the existing archive first, and do not commit if that fails.
+    # Configure the existing archive first, but continue if it is unavailable.
     def configure_existing() -> None:
         with Repo(str(_windows_git_path(root))) as repo:
             _disable_archive_auto_maintenance(root, repo)
@@ -2440,8 +2455,8 @@ async def heal_archive_locks(settings: Settings) -> dict[str, Any]:
     try:
         await _to_thread(configure_existing)
     except Exception as exc:
-        summary["recovery_error"] = str(exc)
-        return summary
+        _logger.warning("archive.maintenance_config_failed",
+                        extra={"path": str(root), "error": str(exc)})
 
     try:
         recovered_paths = await _to_thread(_find_uncommitted_archive_paths, root)

@@ -345,7 +345,7 @@ trade-off は Git の projection に限られます。process や machine の
 hard shutdown は、tool が返った後で commit を取り消してしまうことが
 あります。database は commit されたままで、audit file は archive の
 working tree に uncommitted な file として残ります。次に server が
-起動したとき、既存の archive heal pass が stale な Mail lock artifact（Git 自身の lock は除く）を
+起動したとき、既存の archive heal pass が stale な Mail lock artifact（Git 自身の stale lock は GC の排他を取得できた場合のみ）を
 除去し、untracked かつ modified な audit file を発見して、service が
 work を受け付け始める前に同期的に commit します。recovery や
 maintenance の失敗は log されますが、database や file を破棄することは
@@ -353,7 +353,9 @@ maintenance の失敗は log されますが、database や file を破棄する
 
 新規・既存の Mail archive を開くとき、その repository に限って
 `maintenance.auto=false` を設定し、通常の Git commit などに付随する
-自動メンテナンスを抑止します。開発対象 repository と global config、
+自動メンテナンスを抑止します。設定に失敗した場合は log して処理を続け、
+native commit でもコマンド単位で自動メンテナンスを無効化します。
+開発対象 repository と global config、
 `gc.auto` のしきい値は変更しません。
 Startup では `git gc --auto` もチェックしますが、`.git` 以下の marker に
 よって最大でも 24 時間に 1 回にレート制限されます。この日次の上限に

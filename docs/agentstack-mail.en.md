@@ -307,13 +307,16 @@ The trade-off is limited to the Git projection. A hard process or machine
 shutdown can cancel a commit after the tool has returned. The database remains
 committed and the audit files remain as uncommitted files in the archive working
 tree. At the next server startup, the existing archive heal pass removes stale
-Mail lock artifacts (not Git's own locks), discovers untracked and modified audit files, and commits them
+Mail lock artifacts (including stale Git locks only when the GC guard can
+be acquired), discovers untracked and modified audit files, and commits them
 synchronously before the service starts accepting work. A recovery or
 maintenance failure is logged but does not discard the database or files.
 
 Opening either a new or an existing Mail archive sets `maintenance.auto=false`
 only in that repository, suppressing implicit maintenance from ordinary Git
-commands. The user's global config, development repositories and the
+commands. A configuration failure is logged without blocking Mail; native
+commits also disable implicit maintenance for that command. The user's
+global config, development repositories and the
 `gc.auto` threshold are unchanged.
 Startup also checks `git gc --auto`, rate-limited by a marker under `.git` to at
 most once every 24 hours. The daily limit avoids paying even the object-count
