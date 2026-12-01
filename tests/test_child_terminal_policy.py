@@ -98,6 +98,27 @@ def test_automatic_open_is_default_on_and_focus_is_independent(
             assert body.rstrip().endswith("attach-session -t QuietCurie")
 
 
+@pytest.mark.parametrize("adapter", ["iterm", "terminal"])
+@pytest.mark.parametrize("name", ["../../Escape", "a/b", ".hidden", "A B"])
+def test_a_name_that_is_not_a_plain_identifier_opens_nothing(tmp_path, adapter, name):
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTSTACK_TERMINAL": adapter,
+           "TMPDIR": str(tmp_path / "tmp")}
+    (tmp_path / "tmp").mkdir()
+    log = tmp_path / "open.log"
+    _fake_terminals(tmp_path / "bin", env, log)
+    script = "\n".join([
+        _assignment(SPAWN, "TERMINAL_SETTING"),
+        "uname() { printf 'Darwin\\n'; }", "mac_app_exists() { return 0; }",
+        _function(SPAWN, "terminal_adapter"),
+        _function(SPAWN, "_open_child_terminal"),
+        f"_open_child_terminal {shlex.quote(name)}",
+    ])
+    result = _shell(script, env)
+    assert result.returncode == 0, result.stderr
+    assert not log.exists()
+    assert not list(tmp_path.rglob("*.command"))
+
+
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
 @pytest.mark.parametrize("setting", [None, "0", "1"])
 def test_spawn_keeps_detached_session_and_propagates_observer_policy(

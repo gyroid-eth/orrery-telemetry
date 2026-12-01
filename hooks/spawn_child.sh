@@ -240,7 +240,11 @@ _open_child_terminal() {
             # consent guard has nothing to refuse in this script.
             local bundle="com.apple.Terminal" open_dir open_file shell_dir
             [[ "$adapter" == "iterm" ]] && bundle="com.googlecode.iterm2"
+            # The name becomes a file name (it titles the window), so it may
+            # not carry a path: a registered name never has a slash or a dot.
+            [[ "$child_name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 0
             open_dir="$(mktemp -d "${TMPDIR:-/tmp}/orrery-attach.XXXXXX" 2>/dev/null)" || return 0
+            open_dir="$(cd "$open_dir" && pwd -P)" || return 0
             open_file="$open_dir/$child_name.command"
             printf -v shell_dir '%q' "$open_dir"
             printf '#!/bin/bash\nrm -rf %s\nexec %s\n' "$shell_dir" "$shell_cmd" > "$open_file" \
