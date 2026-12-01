@@ -17,7 +17,7 @@ const vm=require('node:vm'),assert=require('node:assert/strict');
 const staticElements=new Map(),timers=new Map(),calls=[],frames=[];let seq=0,lines=40,shift=0,updates=0,failPreview=false,truncated=false,controls=false;
 let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false;
 class Element{
- constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={toggle(){}};this.isConnected=true;this.open=false;this._text='';this._top=0;}
+ constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
  set textContent(value){this._text=String(value);this.children=[];this.scrollTop=this._top;}
  get clientHeight(){return this.tag==='pre'?viewHeight:0;}get clientWidth(){return viewWidth;}
@@ -36,7 +36,7 @@ function find(selector,root=staticElements.get('#terminal-sheet')){
  if(match)return root;for(const child of root.children){const got=find(selector,child);if(got)return got;}return null;
 }
 const q=s=>staticElements.get(s)||find(s);
-const doc={querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),events:{},addEventListener(kind,fn){this.events[kind]=fn;},hidden:false,activeElement:new Element()};
+const doc={querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t),events:{},addEventListener(kind,fn){this.events[kind]=fn;},hidden:false,activeElement:new Element()};
 const target=c=>({name:'ScrollFixture',pane_label:'Pane '+c,choice:String(c).repeat(64),revision:'d'.repeat(64)});
 const context={document:doc,console,TextEncoder,AbortController,MutationObserver:class{observe(){}},innerHeight:844,
  requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},
