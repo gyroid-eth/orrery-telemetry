@@ -159,6 +159,56 @@ export async function saveSession(agent, config, runHook = callHook) {
 export function apply(ctx, config, runHook = callHook) {
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
+  // One small file per child holds the effort the next request should use.
+  // The dashboard writes it; this listener only reads and applies. A missing
+  // or malformed file leaves the launch's own reasoningEffort untouched.
+  const effortFile = config.state_dir ? path.join(config.state_dir, 'effort.json') : null;
+  let effortSeen = {mtimeMs: -1, value: undefined, revision: 0};
+  let effortRecorded = {revision: -1, value: undefined};
+  const currentEffort = () => {
+    if (!effortFile) return undefined;
+    try {
+      const stat = fs.statSync(effortFile);
+      if (stat.mtimeMs !== effortSeen.mtimeMs) {
+        const data = JSON.parse(fs.readFileSync(effortFile, 'utf8'));
+        const value = data?.value;
+        const valid = value === null || (typeof value === 'string'
+          && /^[a-z][a-z0-9_-]{0,31}$/.test(value));
+        effortSeen = {mtimeMs: stat.mtimeMs, value: valid ? value : undefined,
+                      revision: Number.isInteger(data?.revision) ? data.revision : 0};
+      }
+      return effortSeen.value;
+    } catch {
+      return undefined;
+    }
+  };
+  const recordApplied = (value, revision) => {
+    if (!config.state_dir) return;
+    if (effortRecorded.revision === revision && effortRecorded.value === value) return;
+    const target = path.join(config.state_dir, 'effort-applied.json');
+    const temporary = target + '.tmp';
+    try {
+      fs.writeFileSync(temporary, JSON.stringify({value, at: Date.now() / 1000, revision}),
+                       {mode: 0o600});
+      fs.renameSync(temporary, target);
+      effortRecorded = {revision, value};
+    } catch {
+      // Evidence is best-effort; the request itself must still proceed.
+    }
+  };
+  ctx.on('llm/stream', (options, next) => {
+    const value = currentEffort();
+    if (value === undefined) return next();
+    let applied = true;
+    try {
+      if (value === null) delete options.reasoningEffort;
+      else options.reasoningEffort = value;
+    } catch {
+      applied = false;
+    }
+    if (applied) recordApplied(value, effortSeen.revision);
+    return next();
+  });
   ctx.on('agent/created', ({agent}) => saveSession(agent, config, runHook));
   // Keep the original tools/guard dependency and all fresh callbacks unchanged.
   if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'fresh'

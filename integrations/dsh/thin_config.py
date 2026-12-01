@@ -173,7 +173,11 @@ def validate_input(document):
         if url.scheme not in ('https', 'http') or not url.hostname or url.username or url.password:
             raise ValueError('invalid_backend_url')
         effort = document.get('effort')
-        if effort is not None and effort not in ('off', 'low', 'high', 'max'):
+        # The dashboard checks the model's declared list; this layer accepts
+        # the wire vocabulary the servers document (including medium/xhigh and
+        # Qwen's off/minimal), not the old four-value test set.
+        if effort is not None and effort not in ('none', 'off', 'minimal', 'low', 'medium',
+                                                 'high', 'xhigh', 'max', 'ultra'):
             raise ValueError('invalid_effort')
         plugin = root / 'integrations/dsh/orrery_tools.mjs'
         credential_plugin = root / 'integrations/dsh/keychain_credentials.mjs'

@@ -33,6 +33,7 @@ MAX_PREVIEW_BYTES=12288
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
+EFFORT=re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 QUESTION_TOKEN=re.compile(r'[A-Za-z0-9_-]{32}\Z')
 OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'epoch','choice','revision','text'},
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
@@ -41,7 +42,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
 KEYS={'up','down','left','right','enter','esc'}
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
-                 'permissions':{'ticket','value'}}
+                 'permissions':{'ticket','value'},'effort':{'ticket','value'}}
 
 def request_fields(operation,payload,*,fresh=None):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
@@ -64,6 +65,9 @@ def request_fields(operation,payload,*,fresh=None):
         elif not _matches(EPOCH,payload.get('ticket')):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode' and payload.get('value') not in ('off','temporary','personal'):return False
+        if action=='effort':
+            value=payload.get('value')
+            if value is not None and (not isinstance(value,str) or not _matches(EFFORT,value)):return False
         if action=='permissions':
             value=payload.get('value')
             if (not isinstance(value,dict) or set(value)!={'computer_use','browser_mode'}
@@ -213,6 +217,10 @@ def _session_response(value, action):
                 else:
                     return value
         if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
+            return value
+        if (action == 'effort' and set(value) == base | {'result', 'value', 'applied'}
+                and value['result'] == 'effort' and value.get('applied') == 'next_request'
+                and (value.get('value') is None or _matches(EFFORT, value.get('value')))):
             return value
         if (action in {'computer_use', 'browser_mode', 'permissions', 'resume'} and set(value) == base | {'result', 'warning'}
                 and value['result'] in (('resumed',) if action == 'resume' else ('restarted', 'resumed'))

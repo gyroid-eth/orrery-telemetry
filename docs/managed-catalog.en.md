@@ -48,7 +48,7 @@ The picker gets the model list from OpenCode Go and defaults to `deepseek-v4.1-f
 
 ## Effort capabilities and defaults
 
-Handwritten `efforts` / `default_effort` fields in a manifest do not establish capability. Each selected model's harness entry carries `efforts`, `default_effort` and `effort_source`; the picker and validation of explicit POST requests use that same entry.
+Each selected model's harness entry carries `efforts`, `default_effort` and `effort_source`; the picker and validation of explicit POST requests use that same entry. A harness report wins; when it reports unknown, the manifest's connection-wide `efforts` / `default_effort` is the fallback. Per-model overrides use `model_efforts` / `model_effort_defaults`. Accepted words are `none` / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`; spawn rejects anything not declared. Settings → Connections edits the JSON per connection (only those keys change, and the previous file is kept as a backup).
 
 In both the bundled **NEW AGENT** and cockpit's **New Agent**, leaving the effort control untouched or choosing **Use default** sends the specific default reported by the catalog, if it is valid. When that default is `null`, unknown or outside the available choices, the screen omits effort. It does not treat the first choice as the default. Omitting effort from an API request preserves the harness settings. The provider-level array exists only for compatibility and reflects the default available harness.
 
@@ -60,7 +60,7 @@ dsh reports `source=harness`; this is not a report from the Strata server. Its p
 
 Hermes reports `default_effort=null`. Leaving effort unspecified or choosing **Use default** sends no `--reasoning` argument, preserving saved global or model-specific settings and the harness defaults. The screen does not guess a particular level. Unlike Chat Completions, `none` on the manual route does not explicitly disable thinking, so it is not offered there.
 
-Experimental `low` / `high` settings left in older manifests or private backend files require migration of the user's configuration. The installer does not rewrite private settings without approval. Standard startup with effort omitted does not advertise those settings as harness defaults.
+Experimental `low` / `high` settings left in older manifests or private backend files require migration of the user's configuration. The installer does not rewrite private settings without approval. Standard startup with effort omitted does not advertise those settings as harness defaults. For a dsh child, a live `session-action` action named `effort` rewrites the child's `effort.json` and applies from the next request (no restart); the plugin replaces `reasoningEffort` in `llm/stream` and records what it sent in `effort-applied.json`. Hermes, Claude, Codex and Antigravity keep their launch effort in this version and are display-only.
 
 ## Current limitations
 

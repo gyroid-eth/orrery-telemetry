@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 66
+API_GENERATION = 67
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2174,6 +2174,49 @@ def _card_private_mapping(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _effort_applied(state: dict) -> dict:
+    """The value dsh's plugin actually put on the last request, when recorded.
+
+    This is evidence of what was sent, not proof that the server honoured it.
+    Missing/unreadable evidence stays None so the card never guesses.
+    """
+    directory = state.get("harness_state_dir")
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        return {}
+    try:
+        raw = _read_private_regular(os.path.join(directory, "effort-applied.json"),
+                                    "effort evidence", 4096)
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    value, at = data.get("value"), data.get("at")
+    if (not isinstance(data, dict) or (value is not None and
+            (not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value)))
+            or not isinstance(at, (int, float))):
+        return {}
+    return {"value": value, "at": float(at)}
+
+
+@functools.lru_cache(maxsize=8)
+def _effort_manifest(path, mtime_ns, size):
+    return _standard_catalog_module().CONNECTIONS["read_manifest"](path)
+
+
+def _agent_effort_meta(state: dict, backend_id, model):
+    """Declared levels for this model plus dsh's last sent value."""
+    levels = default = None
+    path = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
+    if path and isinstance(backend_id, str) and isinstance(model, str) and model:
+        try:
+            info = os.stat(path)
+            manifest = _effort_manifest(path, info.st_mtime_ns, info.st_size)
+            _, spec = _standard_catalog_module().CONNECTIONS["resolve_connection"](manifest, backend_id)
+            levels, default = _standard_catalog_module().declared_efforts(spec, model)
+        except (OSError, ValueError, KeyError, TypeError):
+            levels = default = None
+    return levels, default, _effort_applied(state)
+
+
 def _card_child_state(directory: Path, name: str, registration: dict) -> dict:
     state = _card_private_mapping(directory / f"{name}.json")
     if (state.get("launch_origin") != "child"
@@ -2412,6 +2455,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     parent_state = "child" if parent else "top" if row.get("parentless") is True else None
     model = effort = computer = browser = spec = None
     managed_screen = adoption = False
+    effort_extra = {}
     provenance = {}
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
@@ -2510,6 +2554,19 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             if launch.get("resume_session_id") == row.get("history_session_id") and launch:
                 cwd = cwd or agent_card.absolute_cwd(launch.get("cwd"))
                 model = agent_card.native_model_id(launch.get("model") or registration.get("model"))
+                levels, default, applied = _agent_effort_meta(
+                    state, launch.get("backend_id"), model)
+                if levels:
+                    effort_extra = {"efforts": levels, "effort_default": default,
+                                    "effort_source": "observed" if effort else "config"}
+                if applied and (effort is None or (applied.get("value") is not None
+                        and time.time() - applied["at"] < 300)):
+                    # A live change is newer evidence than a footer that may lag.
+                    effort = applied.get("value")
+                    effort_extra.update({"effort_source": "sent",
+                                         "effort_sent_at": applied["at"]})
+                if kind == "dsh" and levels:
+                    effort_extra["effort_live"] = True
                 if launch.get("parent_agent", state_parent) == state_parent and (not parent or parent == state_parent):
                     parent = state_parent
                     parent_state = "child" if parent else "top"
@@ -2582,7 +2639,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         **({"permission_resume_supported": not permission_reason, "permission_resume_reason": permission_reason}
            if permission_reason != _PERMISSION_UNSUPPORTED else {}),
         **({"permission_managed_launch": True} if adoption and not permission_reason else {}),
-        "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind,
+        "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,
@@ -9357,6 +9414,80 @@ def _confirmed_resume_options(session, proof):
     return {"confirmed_resume": proof, "confirmed_husk": exact_husk}
 
 
+_EFFORT_TOKEN = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
+
+
+def _write_effort_state(directory: str, value, revision: int) -> dict:
+    """Write the per-child override the dsh plugin reads on every request."""
+    target = os.path.join(directory, "effort.json")
+    payload = {"value": value, "revision": revision,
+               "updated_at": datetime.now(timezone.utc).isoformat()}
+    temporary = target + ".tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(temporary, target)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    return payload
+
+
+def apply_effort_change(session: str, value, expected=None) -> dict:
+    """Change a running dsh child's next-request effort; never restarts it."""
+    if not _valid(session):
+        return {"ok": False, "error": "invalid session name"}
+    if value is not None and (not isinstance(value, str) or not _EFFORT_TOKEN.fullmatch(value)):
+        return {"ok": False, "error": "invalid effort value"}
+    if not _has_session(session):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "Only a running agent can change effort"}
+    row = lookup_agent(session)
+    if not row:
+        return {"ok": False, "error": "agent not found", "error_code": "effort_not_live"}
+    if (expected is not None and row.get("session_action_revision") != expected):
+        return {"ok": False, "error": "The agent changed. Refresh to continue"}
+    state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
+    if (state.get("agent_name") != session or state.get("program") != "dsh"
+            or state.get("launch_origin") != "child"):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This harness applies effort at launch"}
+    directory = state.get("harness_state_dir")
+    owned = Path(RUNTIME_DIR) / "child-agents" / (session + ".harness")
+    if (not isinstance(directory, str) or not os.path.isabs(directory)
+            or not os.path.isdir(directory) or Path(directory).is_symlink()
+            or owned.is_symlink() or not (Path(directory) == owned or Path(directory).parent == owned)):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This agent has no saved native configuration"}
+    try:
+        document = json.loads(_read_private_regular(os.path.join(directory, "input.json"),
+                                                   "native input", 256 * 1024))
+    except (OSError, ValueError, RecursionError):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This agent has no saved native configuration"}
+    levels, _default = _standard_catalog_module().declared_efforts_for(
+        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"),
+        document.get("backend_id"), document.get("model"))
+    if value is not None and value not in (levels or ()):
+        return {"ok": False, "error_code": "effort_not_declared",
+                "error": "effort not supported for model"}
+    try:
+        previous = json.loads(_read_private_regular(os.path.join(directory, "effort.json"),
+                                                   "effort state", 4096))
+        revision = int(previous.get("revision", 0)) + 1
+    except (OSError, ValueError, TypeError, RecursionError):
+        revision = 1
+    try:
+        written = _write_effort_state(directory, value, revision)
+    except OSError:
+        return {"ok": False, "error": "Could not save the effort change"}
+    return {"ok": True, "session": session, "action": "effort",
+            "applied": "next_request", "value": value, "revision": written["revision"]}
+
+
 def do_jump(session: str, *, open_terminal: bool | None = None,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
             expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:
@@ -11186,6 +11317,18 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     return tuple(args), None
 
 
+def dynamic_effort_error(provider: str, model: str, effort: str, helper_model) -> dict | None:
+    """Admission for a dynamic model's effort, before any server is contacted."""
+    if helper_model not in (None, "same"):
+        return {"ok": False, "error": "dynamic model effort is unreported; helper must be same"}
+    levels, _default = _standard_catalog_module().declared_efforts_for(
+        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), provider, model)
+    if effort and effort not in (levels or ()):
+        return {"ok": False, "error": "effort not supported for model",
+                "error_code": "effort_not_declared"}
+    return None
+
+
 def do_spawn(payload: dict) -> dict:
     """spawn フォーム payload から子エージェントを spawn して child name を返す。
 
@@ -11351,8 +11494,9 @@ def do_spawn(payload: dict) -> dict:
                         and row.get('dynamic_models') is True), None)
         dynamic_go = dynamic and dynamic.get('model_source') == 'opencode-go'
         if dynamic:
-            if effort or helper_model not in (None, 'same'):
-                return {'ok': False, 'error': 'dynamic model effort is unreported; helper must be same'}
+            error = dynamic_effort_error(provider, model, effort, helper_model)
+            if error:
+                return error
             try:
                 if not dynamic_go and (not isinstance(payload.get('url_key'), str)
                         or not re.fullmatch(r'[0-9a-f]{64}', payload['url_key'])):
@@ -12972,6 +13116,19 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(QUOTA_SERVICE.read_all(), ensure_ascii=False,
                               separators=(",", ":")).encode("utf-8")
             self._send(200, body, "application/json; charset=utf-8")
+        elif path == "/api/connections":
+            try:
+                from dashboard.connection_efforts import view as _connections_view
+            except ModuleNotFoundError:
+                from connection_efforts import view as _connections_view
+            try:
+                rows = _connections_view(os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"))
+            except ValueError as exc:
+                self._send(409, json.dumps({"connections": [], "error": str(exc)}).encode(),
+                           "application/json; charset=utf-8")
+                return
+            self._send(200, json.dumps({"connections": rows}).encode(),
+                       "application/json; charset=utf-8")
         elif path == "/api/version":
             version = _resolve_version()
             # "api" is the compatibility generation for programs using this
@@ -12980,7 +13137,8 @@ class Handler(BaseHTTPRequestHandler):
             # Managed this way from 2 on; every earlier release reported 1.
             try:
                 payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
-                           "session_action_revision": True, "resume_target_proof": True, **_roster_scope()}
+                           "session_action_revision": True, "resume_target_proof": True,
+                           "effort_change": True, "connection_efforts": True, **_roster_scope()}
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -13324,7 +13482,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path not in ("/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/spawn", "/api/reactivate",
-                        "/api/jserr", "/api/wsl-anchor/lease"):
+                        "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
             return
 
@@ -13388,6 +13546,23 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
             return
+        if path == "/api/connection-efforts":
+            try:
+                from dashboard.connection_efforts import save as _connections_save
+            except ModuleNotFoundError:
+                from connection_efforts import save as _connections_save
+            connection = body.get("connection")
+            payload = body.get("efforts")
+            try:
+                saved = _connections_save(os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"),
+                                          connection, payload)
+            except (ValueError, OSError) as exc:
+                self._send(400, json.dumps({"ok": False, "error": str(exc)}).encode(),
+                           "application/json; charset=utf-8")
+                return
+            self._send(200, json.dumps({"ok": True, "connection": saved}).encode(),
+                       "application/json; charset=utf-8")
+            return
         if path == "/api/spawn":
             result = do_spawn(body) if FRESH_MODE else do_spawn_held(body)
             if not result.get("ok") and "failure" not in result:
@@ -13407,6 +13582,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jump" and "resume_expected" in body:
                 result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
             elif (path == "/api/jump" and ("permission" in body or "check_only" in body)
+                    or path == "/api/jump" and "effort" in body
                     or path == "/api/exit" and "history_session_id" in body):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
             elif path in {'/api/jump','/api/exit','/api/kill'}:
@@ -13419,7 +13595,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         session = body.get("session", "")
         if path == "/api/jump":
-            if "resume_expected" in body and body.get("runtime_mode") not in (None, "legacy"):
+            if "effort" in body:
+                if any(key in body for key in ("permission", "check_only", "base", "tools",
+                                               "resume_expected", "open")):
+                    result = {"ok": False, "error": "effort cannot be combined with a resume"}
+                elif body.get("runtime_mode") not in (None, "legacy"):
+                    result = {"ok": False, "error": "Effort changes require a legacy CLI agent"}
+                else:
+                    result = apply_effort_change(session, body["effort"], body.get("expected_start"))
+            elif "resume_expected" in body and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Stopped conversation proof requires a legacy CLI agent"}
             elif ("permission" in body or "check_only" in body) and body.get("runtime_mode") not in (None, "legacy"):
                 result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}

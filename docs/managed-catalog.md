@@ -49,7 +49,7 @@ New agent は OpenCode Go のモデル一覧を取得し、`deepseek-v4.1-flash`
 
 ## effort の能力と既定
 
-manifestの手書きefforts/default_effortを能力の根拠にはしません。選択modelのharness entryがefforts/default_effort/effort_sourceを持ち、pickerと明示POSTの検証は同じentryを使います。同梱 NEW AGENT と追加の New Agent の画面では、未操作・Use default のとき、catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。API で effort 自体を省略した場合は、ハーネスの設定を保持します。provider共通配列は既定の利用可能harnessからの互換投影だけです。
+選択modelのharness entryがefforts/default_effort/effort_sourceを持ち、pickerと明示POSTの検証は同じentryを使います。harnessが能力を報告した場合はそれを優先し、報告が無いときだけmanifestの`efforts`/`default_effort`（接続全体）をfallbackに使います。modelごとに変えるときは`model_efforts`/`model_effort_defaults`で上書きします。値は`none`/`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`ultra`の語で、宣言外の値はspawn前に拒否します。SettingsのConnectionsで接続ごとのJSONを直せます（保存は該当キーだけ、直前のファイルはbackup）。同梱 NEW AGENT と追加の New Agent の画面では、未操作・Use default のとき、catalog が報告した有効な具体 effort を送り、既定が null・不明・候補外なら effort を省略します。候補先頭を既定と推測しません。API で effort 自体を省略した場合は、ハーネスの設定を保持します。provider共通配列は既定の利用可能harnessからの互換投影だけです。
 
 **dsh**: install/updateは保存済み又は指定した manifestのmodelを対象に、固定Node・runtimeのローカルresolveModelInfoから段と既定を取得します。鍵・profile・discovery・モデルAPIを使わず、runtime世代のevidence/effort-capabilities.jsonへ保存します。runtime/modelが変わったcache・取得失敗はunknown（null/null/unknown）。選択肢だけを無効にし、未指定の起動を妨げません。opt-in offでは取得/投影しません。
 
@@ -59,7 +59,7 @@ dshの報告はsource=harnessで、Strataのserver報告ではありません。
 
 Hermes の公開既定は `default_effort=null` です。未指定や「Use default」は `--reasoning` を送らず、保存済みの全体・model 別設定や harness の既定に任せます。一定の段を推測表示しません。Chat の `none` と違い、manual 経路の `none` は明示的な thinking 無効化にならないため選択肢にしません。
 
-旧manifestやprivate backendに残る試行low/highは利用者設定の移行対象です。installerはprivate設定を無断書換せず、標準起動の未指定 effort 経路はこれらをハーネス既定として投影しません。
+旧manifestやprivate backendに残る試行low/highは利用者設定の移行対象です。installerはprivate設定を無断書換せず、標準起動の未指定 effort 経路はこれらをハーネス既定として投影しません。dshの子では、起動後に`session-action`の`effort`（同じ会話のまま、次のリクエストから）で子の状態の`effort.json`を書き換えられます。pluginが`llm/stream`で`reasoningEffort`を差し替え、送った値を`effort-applied.json`に残します。Hermes・Claude・Codex・Antigravityはこの版では起動時の値のままで、表示だけです。
 
 ## native の web_search
 

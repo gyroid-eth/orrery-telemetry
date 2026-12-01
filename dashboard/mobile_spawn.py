@@ -53,10 +53,14 @@ _COMPUTER_MODES = ('off', 'view', 'control')
 
 def _effort_policy(provider, model, harness):
     fallback = model.get('effort_default', provider.get('effort_default'))
-    if 'efforts' in harness:
-        levels, fallback = harness['efforts'], harness.get('default_effort')
-    elif 'efforts' in model:
+    # A key that is present but null is "unreported", not "no levels": fall
+    # through to the model, then to the connection's declared list.
+    levels = harness.get('efforts') if 'efforts' in harness else None
+    if levels is not None:
+        fallback = harness.get('default_effort')
+    elif 'efforts' in model and model['efforts'] is not None:
         levels = model['efforts']
+        fallback = model.get('effort_default', fallback)
     elif isinstance(provider.get('model_efforts'), dict) and model['id'] in provider['model_efforts']:
         levels = provider['model_efforts'][model['id']]
         defaults = provider.get('model_effort_defaults')

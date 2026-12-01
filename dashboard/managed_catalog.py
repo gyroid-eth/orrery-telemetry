@@ -31,6 +31,59 @@ def _read(file):
     return json.loads(Path(file).read_text())
 
 
+EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
+
+
+def _effort_levels(value):
+    """A declared level list, or None when it is not one. Never guesses."""
+    if not isinstance(value, list) or len(value) > 32:
+        return None
+    if not all(isinstance(level, str) and EFFORT_LEVEL.fullmatch(level) for level in value):
+        return None
+    if len(set(value)) != len(value):
+        return None
+    return list(value)
+
+
+def declared_efforts(spec, model):
+    """(levels, default) a connection declares for one model, or (None, None).
+
+    ``model_efforts`` is the per-model override; ``efforts`` is the connection
+    default. ``[]`` means "declared, none" and behaves like an absent list: the
+    launch sends no effort and the picker offers no slider.
+    """
+    if not isinstance(spec, dict) or not isinstance(model, str) or not model:
+        return None, None
+    overrides = spec.get('model_efforts')
+    levels = None
+    if isinstance(overrides, dict) and model in overrides:
+        # A malformed override is not a reason to fall back to a broader list.
+        levels = _effort_levels(overrides[model])
+    elif 'efforts' in spec:
+        levels = _effort_levels(spec['efforts'])
+    if not levels:
+        return None, None
+    defaults = spec.get('model_effort_defaults')
+    default = defaults.get(model) if isinstance(defaults, dict) else None
+    if default is None:
+        default = spec.get('default_effort')
+    if default not in levels:
+        default = None
+    return levels, default
+
+
+def declared_efforts_for(config_file, backend, model):
+    """Read a manifest and return one connection's declared levels for a model."""
+    if not config_file:
+        return None, None
+    try:
+        manifest = CONNECTIONS['read_manifest'](config_file)
+        _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    return declared_efforts(spec, model)
+
+
 def catalog_providers(backends, availability, *, mode, enabled):
     """Project checked backend and harness metadata for the standard picker."""
     if enabled is not True:
@@ -157,6 +210,15 @@ def standard_catalog(config_file, *, mode):
         ids = [row['id'] for row in provider['models']]
         if provider['default_model'] not in ids:
             provider['default_model'] = ids[0] if ids else None
+        # A declared list fills only what the harness did not report.
+        for row in provider['models']:
+            levels, default_effort = declared_efforts(backends[backend], row['id'])
+            if not levels:
+                continue
+            for harness in row['harnesses']:
+                if harness.get('efforts') is None:
+                    harness.update({'efforts': levels, 'default_effort': default_effort,
+                                    'effort_source': 'config'})
     result = [provider for provider in providers if provider['models']]
     for backend, kind, spec in CONNECTIONS['declared_connections'](manifest):
         source = spec.get('model_source')
@@ -209,10 +271,15 @@ def _go_catalog(provider, config, config_file, *, mode):
             harnesses.append({'id': harness, 'available': reason is None, 'reason': reason,
                               'default': reason is None and not any(h['available'] for h in harnesses),
                               **UNKNOWN, 'helper_models': [dict(harness_helpers.SAME)]})
-        models.append({'id': model['id'], 'label': model['name'], 'display_name': model['name'],
-                       'default': model['id'] == provider['default_model'], 'context': model['context'],
-                       'context_source': 'server' if model['context'] else 'unreported',
-                       'vision': model['vision'], 'harnesses': harnesses})
+        row = {'id': model['id'], 'label': model['name'], 'display_name': model['name'],
+               'default': model['id'] == provider['default_model'], 'context': model['context'],
+               'context_source': 'server' if model['context'] else 'unreported',
+               'vision': model['vision'], 'harnesses': harnesses}
+        levels, default_effort = declared_efforts(config, model['id'])
+        if levels:
+            row.update({'efforts': levels, 'default_effort': default_effort,
+                        'effort_source': 'config'})
+        models.append(row)
     return {**provider, 'models': models, 'model_error': None}
 
 
@@ -272,11 +339,16 @@ def discover_catalog(providers, config_file, *, mode):
                     first = next((h for h in harnesses if h['available']), None)
                     if first:
                         first['default'] = True
-                    public['models'].append({'id': model['id'], 'label': model['id'],
+                    row = {'id': model['id'], 'label': model['id'],
                         'display_name': model['display_name'], 'url_index': index,
                         'url_key': server_models.url_key(values[index]),
                         'model_state': model['model_state'], 'context': context,
-                        'context_source': source, 'harnesses': harnesses})
+                        'context_source': source, 'harnesses': harnesses}
+                    levels, default_effort = declared_efforts(config, model['id'])
+                    if levels:
+                        row.update({'efforts': levels, 'default_effort': default_effort,
+                                    'effort_source': 'config'})
+                    public['models'].append(row)
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
             public['model_error'] = str(error) if re.fullmatch(r'[a-z_]+', str(error)) else 'runtime_not_prepared'
