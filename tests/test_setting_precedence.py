@@ -275,6 +275,7 @@ def test_gemini_cli_defaults_are_preserved_and_explicit_override_wins(tmp_path):
 @pytest.mark.parametrize("key,value", [
     ("AGENTSTACK_GEMINI_MODEL", "gemini-test;touch"),
     ("AGENTSTACK_GEMINI_EFFORT", "invalid"),
+    ("AGENTSTACK_GEMINI_EFFORT", "xhigh"),
 ])
 def test_gemini_cli_default_validation_does_not_write(tmp_path, key, value):
     home, _ = _previous_install(tmp_path)
@@ -284,6 +285,33 @@ def test_gemini_cli_default_validation_does_not_write(tmp_path, key, value):
     assert result.returncode != 0
     assert key in result.stderr
     assert env_file.read_bytes() == before
+
+
+def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tmp_path):
+    home, chosen = _previous_install(tmp_path, GEMINI_EFFORT_SETTING="xhigh")
+    env_file = home / ".agentstack/env.sh"
+    before = env_file.read_bytes()
+    refused = _dry_run(home)
+    assert refused.returncode != 0
+    assert "expected low, medium, high, or empty" in refused.stderr
+    assert "AGENTSTACK_GEMINI_EFFORT=" in refused.stderr
+    assert "--reset-settings" in refused.stderr
+
+    for args, environment in (
+        ((), {"AGENTSTACK_GEMINI_EFFORT": ""}),
+        (("--reset-settings",), {"AGENTSTACK_GEMINI_EFFORT": "xhigh"}),
+    ):
+        recovered = _dry_run(home, *args, **environment)
+        assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+        assert _resolve_like_the_installer(home, "GEMINI_EFFORT_SETTING", args=args, env=environment) == [""]
+    assert env_file.read_bytes() == before
+
+    argv = [str(ROOT / "bin" / "agent-start-gemini"), "--dry-run", chosen["PROJECT_KEY"]]
+    invalid = subprocess.run(argv, env=_scrubbed_env(home), capture_output=True, text=True)
+    assert invalid.returncode != 0 and "expected low, medium, or high" in invalid.stderr
+    launch = subprocess.run(argv, env=_scrubbed_env(home, AGENTSTACK_GEMINI_EFFORT="medium"),
+                            capture_output=True, text=True, check=True)
+    assert "--effort medium" in launch.stdout
 
 
 def test_reinstall_preserves_codex_full_access(tmp_path):

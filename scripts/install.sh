@@ -1456,11 +1456,11 @@ preflight_gemini_defaults() {
   if [[ -n "$model" ]]; then
     [[ ${#model} -le 128 && "$model" =~ ^gemini-[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || preflight_error "invalid AGENTSTACK_GEMINI_MODEL"
   fi
-  # xhigh is supported by the preregistered Gemini adapter; other launchers
-  # continue to validate their own supported effort levels.
+  # This shared default also reaches agent-start-gemini. The preregistered
+  # adapter can still receive xhigh explicitly for a compatible model.
   case "$effort" in
-    ""|low|medium|high|xhigh) ;;
-    *) preflight_error "invalid AGENTSTACK_GEMINI_EFFORT" ;;
+    ""|low|medium|high) ;;
+    *) preflight_error "invalid AGENTSTACK_GEMINI_EFFORT for the shared Gemini CLI default (expected low, medium, high, or empty). Set AGENTSTACK_GEMINI_EFFORT= when rerunning the installer to clear only this setting, or use --reset-settings to clear saved defaults." ;;
   esac
 }
 
