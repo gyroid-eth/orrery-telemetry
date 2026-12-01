@@ -25,7 +25,7 @@ HELPER_MODEL_CONTRACT = 1
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_connections.py'))
 SERVER_MODELS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_server_models.py'))
 PLUGIN = 'orrery-thin-guard'
-EFFORTS = {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
+EFFORTS = {'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
 
 
 def read(path):
@@ -539,7 +539,8 @@ def generate(document):
     argv = [facts['executable'], 'chat', '--provider', native_provider, '--model', facts['model']]
     if telegram is not None:argv.append('--tui')
     if document.get('effort') is not None:
-        argv.extend(['--reasoning', document['effort']])
+        # Qwen's declared "off" is the same wire meaning as Hermes' "none".
+        argv.extend(['--reasoning', 'none' if document['effort'] == 'off' else document['effort']])
     if document.get('resume_session_id') is not None:
         argv.extend(['--resume', document['resume_session_id']])
     if prompt_text:

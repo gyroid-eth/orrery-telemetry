@@ -1542,10 +1542,65 @@ function dismissLayer(){
 function changePane(){if(busy()||phase==='unknown')return;window.OrreryMobileComposer?.fold();composer=false;tab='terminal';return list();}
 function paneButton(label,cls=''){const b=action(label,'terminal-pane-button '+cls,changePane);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
-// The scrubber is a picture until the effort-change path exists: nothing here
-// listens yet, and the track is inert for pointers. The day the path lands,
-// this function is the only place that needs a body.
-function scrubberInput(_track){return null;}
+/* A scrubber the reader can drag or step with the keyboard. The value is sent
+   once, on release (pointerup/Enter), never on every intermediate stop. */
+function scrubberInput(track, {levels, index, onChange, onCommit}) {
+ if (!Array.isArray(levels) || levels.length < 2) return null;
+ const count = levels.length;
+ let current = Number.isInteger(index) && index >= 0 && index < count ? index : null;
+ const fill = track.querySelector('.reader-scrubber-fill');
+ const thumb = track.querySelector('.reader-scrubber-thumb');
+ const word = track.parentElement?.querySelector('.reader-detail-word') || null;
+ const paint = () => {
+  const position = current === null ? 0 : current / (count - 1) * 100;
+  track.style.setProperty('--scrubber-pos', position + '%');
+  if (fill) fill.style.width = (current === null ? 0 : position) + '%';
+  if (thumb) thumb.classList.toggle('is-off', current === null);
+  track.setAttribute('aria-valuemin', '1');
+  track.setAttribute('aria-valuemax', String(count));
+  track.setAttribute('aria-valuetext', current === null ? 'Not set' : levels[current]);
+  if (current === null) track.removeAttribute('aria-valuenow');
+  else track.setAttribute('aria-valuenow', String(current + 1));
+  if (word) word.textContent = current === null ? '' : levels[current];
+  if (onChange) onChange(current === null ? null : levels[current]);
+ };
+ const choose = clientX => {
+  const box = track.getBoundingClientRect();
+  if (!box.width) return;
+  const ratio = Math.min(1, Math.max(0, (clientX - box.left) / box.width));
+  current = Math.round(ratio * (count - 1));
+  paint();
+ };
+ const commit = () => { if (current !== null && onCommit) onCommit(levels[current]); };
+ track.tabIndex = 0;
+ track.removeAttribute('aria-disabled');
+ track.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  track.setPointerCapture?.(event.pointerId);
+  choose(event.clientX);
+  event.preventDefault();
+ });
+ track.addEventListener('pointermove', event => {
+  if (track.hasPointerCapture?.(event.pointerId)) choose(event.clientX);
+ });
+ track.addEventListener('pointerup', event => {
+  if (track.hasPointerCapture?.(event.pointerId)) track.releasePointerCapture(event.pointerId);
+  commit();
+ });
+ track.addEventListener('keydown', event => {
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+   event.preventDefault();
+   const next = (current === null ? 0 : current) + (event.key === 'ArrowRight' ? 1 : -1);
+   current = Math.min(count - 1, Math.max(0, next));
+   paint();
+  } else if (event.key === 'Enter' || event.key === ' ') {
+   event.preventDefault();
+   commit();
+  }
+ });
+ paint();
+ return {setValue:value => {current = levels.indexOf(value); paint();}};
+}
 // The sheet's outside tap is wired once, at load. The bar is rebuilt on every
 // render, so a listener added per bar would stack up and the oldest would close
 // a detail that is no longer on screen.
@@ -1582,6 +1637,31 @@ function wireRuntime(runtime,detail,toast){
   const r=make('div','reader-detail-row');r.setAttribute('role','group');
   r.setAttribute('aria-label',label);r.title=label;r.append(icon(id),body);return r;
  };
+ const applyEffort=async(value,track)=>{
+  try{
+   if(!capability?.epoch)throw new Error('unavailable');
+   const view=await request('session',{epoch:capability.epoch,action:'view',name},new AbortController(),8000);
+   if(!view?.ticket)throw new Error('unavailable');
+   const result=await request('session',{epoch:capability.epoch,action:'effort',
+     ticket:view.ticket,value},new AbortController(),8000);
+   if(result?.ok!==true)throw new Error(result?.error||'unavailable');
+   const word=track.parentElement?.querySelector('.reader-detail-word');
+   if(word)word.textContent=value??'default';
+  }catch(error){
+   toast.classList.add('on');toast.textContent='Effort was not changed. Try again.';
+   const agentRow=agent()||{};
+   const values=Array.isArray(agentRow.efforts)?agentRow.efforts:[];
+   const at=values.indexOf(typeof agentRow.effort==='string'?agentRow.effort:'');
+   if(track&&at>=0){
+    track.style.setProperty('--scrubber-pos',(at/(values.length-1)*100)+'%');
+    track.querySelector('.reader-scrubber-fill').style.width=(at/(values.length-1)*100)+'%';
+    track.setAttribute('aria-valuenow',String(at+1));
+    track.setAttribute('aria-valuetext',values[at]);
+    const word=track.parentElement?.querySelector('.reader-detail-word');
+    if(word)word.textContent=values[at];
+   }
+  }
+ };
  const effortRow=agentRow=>{
   const effort=value(agentRow.effort);
   const count=Number.isInteger(agentRow.effort_count)&&agentRow.effort_count>1?agentRow.effort_count:null;
@@ -1592,25 +1672,37 @@ function wireRuntime(runtime,detail,toast){
   // same track/fill/capsule shape, its 150ms cubic-bezier and 250ms spring.
   const track=make('span','reader-scrubber');
   track.setAttribute('role','slider');track.setAttribute('aria-label','Effort');
-  track.setAttribute('aria-disabled','true');
-  if(count){
-   const position=index===null?0:index/(count-1)*100;
-   track.setAttribute('aria-valuemin','1');track.setAttribute('aria-valuemax',String(count));
-   track.setAttribute('aria-valuetext',effort);
-   if(index!==null)track.setAttribute('aria-valuenow',String(index+1));
-   track.style.setProperty('--scrubber-pos',position+'%');
-   const fill=make('span','reader-scrubber-fill');
-   fill.style.width=(index===null?0:position)+'%';
+  // Claude / Codex publish only a count; draw their detents from it.
+  const levels=Array.isArray(agentRow.efforts)&&agentRow.efforts.length?agentRow.efforts:
+    (count?Array.from({length:count},(_,i)=>String(i)):[]);
+  if(count&&levels.length>1){
+   track.setAttribute('aria-valuemin','1');track.setAttribute('aria-valuemax',String(levels.length));
    const ticks=make('span','reader-scrubber-ticks');
-   for(let i=1;i<count;i++){const tick=make('i');tick.style.left=((i-0.5)/(count-1)*100)+'%';ticks.append(tick);}
+   for(let i=1;i<levels.length;i++){const tick=make('i');tick.style.left=((i-0.5)/(levels.length-1)*100)+'%';ticks.append(tick);}
+   const fill=make('span','reader-scrubber-fill');
    const thumb=make('span','reader-scrubber-thumb');
-   if(index===null)thumb.classList.add('is-off');
    track.append(fill,ticks,thumb);
-   scrubberInput(track);
+   box.append(track,make('span','reader-detail-word',effort));
+   const live=agentRow.effort_live===true;
+   if(live){
+    scrubberInput(track,{levels,index,onCommit:value=>applyEffort(value,track)});
+   }else{
+    track.setAttribute('aria-disabled','true');
+    track.title='This harness uses its launch effort only.';
+    if(index!==null){
+      track.setAttribute('aria-valuenow',String(index+1));
+      track.setAttribute('aria-valuetext',effort);
+    }
+    const position=index===null?0:index/(levels.length-1)*100;
+    track.style.setProperty('--scrubber-pos',position+'%');
+    fill.style.width=position+'%';
+    if(index===null)thumb.classList.add('is-off');
+   }
   }else{
    track.classList.add('is-empty');
+   box.append(track,make('span','reader-detail-word',effort));
+   return box;
   }
-  box.append(track,make('span','reader-detail-word',effort));
   return box;
  };
  const contextRow=agentRow=>{

@@ -159,6 +159,66 @@ export async function saveSession(agent, config, runHook = callHook) {
 export function apply(ctx, config, runHook = callHook) {
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
+  // One small file per child holds the effort the next request should use.
+  // The agent loop builds the request config in the `agent/request` waterfall
+  // and deep-freezes it right after; `llm/stream` only ever sees that frozen
+  // object. So the override is applied here, before prepareCall(), and the
+  // stream listener only records what was actually sent.
+  const effortFile = config.state_dir ? path.join(config.state_dir, 'effort.json') : null;
+  const appliedFile = config.state_dir ? path.join(config.state_dir, 'effort-applied.json') : null;
+  let effortSeen = {mtimeMs: -1, value: undefined, revision: 0};
+  const currentEffort = () => {
+    if (!effortFile) return undefined;
+    try {
+      const stat = fs.statSync(effortFile);
+      if (stat.mtimeMs !== effortSeen.mtimeMs) {
+        const data = JSON.parse(fs.readFileSync(effortFile, 'utf8'));
+        const value = data?.value;
+        const valid = value === null || (typeof value === 'string'
+          && /^[a-z][a-z0-9_-]{0,31}$/.test(value));
+        effortSeen = {mtimeMs: stat.mtimeMs, value: valid ? value : undefined,
+                      revision: Number.isInteger(data?.revision) ? data.revision : 0};
+      }
+      return effortSeen.value;
+    } catch {
+      return undefined;
+    }
+  };
+  if (config.state_dir) {
+    try {
+      fs.writeFileSync(path.join(config.state_dir, 'effort-capability.json'),
+                       JSON.stringify({version: 1}), {mode: 0o600});
+    } catch {
+      // A child without a marker stays read-only in the dashboard.
+    }
+  }
+  ctx.on('agent/request', (payload, next) => {
+    const value = currentEffort();
+    if (value === undefined) return next();
+    return Promise.resolve(next()).then(config => {
+      if (!config || typeof config !== 'object') return config;
+      const answer = {...config};
+      if (value === null) delete answer.reasoningEffort;
+      else answer.reasoningEffort = value;
+      return answer;
+    });
+  });
+  ctx.on('llm/stream', (options, next) => {
+    // Read-only evidence: the frozen request is what prepareCall() accepted.
+    const value = currentEffort();
+    const matches = value === null ? !(options && 'reasoningEffort' in options)
+      : value !== undefined && options && options.reasoningEffort === value;
+    if (matches && appliedFile) {
+      const target = appliedFile;
+      const temporary = target + '.tmp';
+      try {
+        fs.writeFileSync(temporary, JSON.stringify({value, at: Date.now() / 1000,
+          revision: effortSeen.revision}), {mode: 0o600});
+        fs.renameSync(temporary, target);
+      } catch {}
+    }
+    return next();
+  });
   ctx.on('agent/created', ({agent}) => saveSession(agent, config, runHook));
   // Keep the original tools/guard dependency and all fresh callbacks unchanged.
   if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'fresh'

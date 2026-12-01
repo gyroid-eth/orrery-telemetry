@@ -53,7 +53,8 @@ def test_by_name_lookups_search_the_whole_history():
     # its own buttons refuse to act on.
     # They look up that one agent (lookup_agent has no history cutoff; its
     # behaviour is tested in test_agent_lookup.py), never the windowed roster.
-    assert src.count("lookup_agent(session)") == 5
+    # The effort change resolves its one running child by name too.
+    assert src.count("lookup_agent(session)") == 6
     assert "for r in build_agents():" not in src
     assert "for r in build_agents(None)" not in src
 

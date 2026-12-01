@@ -50,8 +50,14 @@ except Exception:  # pragma: no cover
     _CLAUDE_MODELS = None
 
 
-def effort_levels(harness, model):
-    """The detents this harness and model actually offer, low to high."""
+def effort_levels(harness, model, efforts=None):
+    """The detents this harness and model actually offer, low to high.
+
+    A model-level declared list wins over the harness ladder: local servers
+    reject levels the harness would otherwise offer.
+    """
+    if isinstance(efforts, list) and efforts:
+        return tuple(efforts)
     if harness == 'codex':
         policy = _CODEX_POLICY.get(model or '')
         return tuple(policy.supported) if policy else CODEX_STANDARD
@@ -64,9 +70,9 @@ def effort_levels(harness, model):
     return ('low', 'medium', 'high', 'xhigh', 'max')
 
 
-def effort_scale(harness, model, effort):
+def effort_scale(harness, model, effort, efforts=None):
     """The stop the recorded effort sits on, and how many stops there are."""
-    ladder = effort_levels(harness, model)
+    ladder = effort_levels(harness, model, efforts)
     if effort in ('none', 'default'):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
@@ -75,11 +81,11 @@ def effort_scale(harness, model, effort):
     return ladder.index(effort), len(ladder)
 
 
-def effort_step(harness, model, effort):
+def effort_step(harness, model, effort, efforts=None):
     """The pips the header lights for this effort, 0 to 5."""
     if effort in ('none', 'default'):
         return 0
-    index, count = effort_scale(harness, model, effort)
+    index, count = effort_scale(harness, model, effort, efforts)
     return None if index is None else pips(index, count)
 
 
@@ -164,15 +170,20 @@ def project_agent(row):
     harness = HARNESS_ALIASES.get(str(row.get('harness_kind') or row.get('program') or '').lower(), '')
     if harness:
         result['harness'] = harness
+    declared = row.get('efforts')
+    declared = ([level for level in declared if isinstance(level, str) and EFFORT.fullmatch(level)]
+                if isinstance(declared, list) else [])
+    if declared:
+        result['efforts'] = declared
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
         # The phone draws the same scale as the desktop, so the mapping stays
         # here instead of a second table in the browser.
-        step = effort_step(harness, result.get('model') or '', effort)
+        step = effort_step(harness, result.get('model') or '', effort, declared)
         if step is not None:
             result['effort_step'] = step
-        index, count = effort_scale(harness, result.get('model') or '', effort)
+        index, count = effort_scale(harness, result.get('model') or '', effort, declared)
         if count:
             result['effort_count'] = count
         if index is not None:
