@@ -167,13 +167,10 @@ html[data-color-theme=light] .mobile #net {
     radial-gradient(ellipse 68% 62% at 50% 42%,rgb(var(--theme-ink-rgb) / .045),transparent 72%);
 }
 #net svg.mobile-icon{position:static;inset:auto;width:19px;height:19px;cursor:inherit}
-.mobile #net .node:is(.finished,.gone,.retired,.unknown){opacity:1}
-.mobile #net .node:is(.finished,.retired) .pimg{opacity:1;transform:none}
-.mobile #net .node:is(.finished,.retired) .portrait-shade{opacity:0}
-.mobile #net .node:is(.finished,.retired)>text:not([class]){fill:var(--ink)}
-.mobile #net .node:is(.gone,.unknown) .pimg{opacity:.48}
-.mobile #net .node:is(.gone,.unknown) .portrait-shade{opacity:.18}
-.mobile #net .node:is(.gone,.unknown)>text:not([class]){fill:var(--ink-dim)}
+.mobile #net .node:is(.finished,.retired,.gone,.unknown){opacity:.55}
+.mobile #net .node:is(.finished,.retired,.gone,.unknown) .pimg{transform:none}
+.mobile #net .node:is(.finished,.retired,.gone,.unknown) .portrait-shade{opacity:.18}
+.mobile #net .node:is(.finished,.retired,.gone,.unknown)>text:not([class]){fill:var(--ink-dim)}
 /* The miniature SVG images use the same bone artwork as the cockpit. A
    dark seat supplies contrast without filtering the SVG image in WebKit. */
 html[data-color-theme=light] .mobile .node .provider-seat{fill:var(--panel);stroke:var(--theme-border-control)}

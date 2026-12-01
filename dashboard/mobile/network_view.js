@@ -70,7 +70,7 @@ class NetworkView{
  visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}
  metadata(a){
   return {provider:a.provider,model:a.model,locality:a.locality,running:a.running===true,retired:a.retired,
-   state:a.state,present:a.state!=='gone'&&a.state!=='unknown',actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||''};
+   state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||''};
  }
  refreshMetadata(){
   const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false;
