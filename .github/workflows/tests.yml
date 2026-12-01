@@ -40,7 +40,7 @@ jobs:
             scope=$(python3 scripts/ci_test_scope.py "$PR_BASE" "$PR_HEAD") || scope=all
           fi
           case "$scope" in
-            docs|quota|all) ;;
+            docs|quota|mail|dashboard|mcp|hooks|provider|installer|os|all) ;;
             *) scope=all ;;
           esac
           shadow=false
@@ -65,7 +65,7 @@ jobs:
 
   secret-service-linux:
     needs: docs
-    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # 合成storeだけ。WSL/D-Bus/unlockや実providerの受入ではない。
     runs-on: ubuntu-latest
     name: native credential references (Ubuntu)
@@ -92,7 +92,7 @@ jobs:
 
   pane-frame-replay:
     needs: docs
-    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # Real dashboard refusal frames, redacted to geometry, plus the mutation
     # matrix. No harness, node, tmux or provider account is needed.
     runs-on: ubuntu-latest
@@ -144,7 +144,7 @@ jobs:
 
   watcher-linux:
     needs: docs
-    if: ${{ !cancelled() && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # The Mail watcher is the one component that behaves differently on Linux:
     # fswatch there is inotify, which reports a signal in a brand-new recipient
     # folder late or not at all. Only the watcher's tests run here, with the
@@ -203,17 +203,14 @@ jobs:
       - name: Install test and package-build tools
         id: test-tools
         run: python3 -m pip install pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
-      - name: Run quota adapter tests and dashboard smoke tests
-        if: needs.docs.outputs.scope == 'quota'
+      - name: Run the selected area tests and dashboard smoke tests
+        id: selected
+        if: ${{ needs.docs.outputs.scope != '' && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'all' }}
         env:
           PYTHONPATH: .:packages/agentstack_mail/src
+          TEST_SCOPE: ${{ needs.docs.outputs.scope }}
         run: |
-          python3 -m pytest -q -n auto --dist loadfile \
-            --junitxml="$RUNNER_TEMP/ci-selected.xml" -o junit_family=xunit1 \
-            tests/test_dashboard_quota*.py tests/test_dashboard_claude_account_quota.py \
-            tests/test_deepseek_balance.py tests/test_opencode_go.py tests/test_credential_reasons.py \
-            tests/test_dashboard_startup.py tests/test_ci_test_scope.py \
-            tests/test_docs_consistency.py tests/test_changelog_release.py tests/test_no_personal_identifiers.py
+          python3 scripts/ci_test_scope.py --run-selected "$TEST_SCOPE" "$RUNNER_TEMP/ci-selected.xml"
       # `tests/` だけを指定していた間、integrations/codex_app/tests/ の 111 件は
       # 一度も CI で実行されていなかった。テストの置き場所が増えるたびに黙って
       # 対象から外れるので、ディレクトリは明示して数を数えられるようにする。
@@ -231,11 +228,11 @@ jobs:
             --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
             tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
       - name: Compare selected and full pytest reports
-        if: ${{ !cancelled() && needs.docs.outputs.scope == 'quota' && needs.docs.outputs.shadow == 'true' }}
+        if: ${{ !cancelled() && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
         run: |
           python3 scripts/ci_shadow_report.py "$RUNNER_TEMP/ci-selected.xml" "$RUNNER_TEMP/ci-full.xml" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and inspect agentstack-mail distribution
-        if: ${{ !cancelled() && steps.full.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.full.outcome == 'success' || (needs.docs.outputs.shadow == 'false' && needs.docs.outputs.scope != 'quota' && steps.selected.outcome == 'success')) }}
         run: |
           set -euo pipefail
           python3 -m build packages/agentstack_mail --outdir /tmp/agentstack-mail-dist
@@ -269,5 +266,8 @@ jobs:
             docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
             quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;
             all:false|docs:true|quota:true) [[ "$results" == "success success success success success" ]] ;;
+            mail:*|dashboard:*|mcp:*|hooks:*|provider:*|installer:*|os:*)
+              [[ "$SHADOW" == true || "$SHADOW" == false ]] &&
+                [[ "$results" == "success success success success success" ]] ;;
             *)      exit 1 ;;
           esac

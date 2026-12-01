@@ -28,20 +28,36 @@ the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
 Pull requests limited to documentation run the documentation, release-note and
-publication checks on Ubuntu. Changes limited to the dashboard quota adapters in
-`scripts/ci_test_scope.py` run the quota and startup tests on macOS and the
-portable startup suite on Windows. The full workflow covers all other changes,
-including runtime instructions, shared code, and unavailable or ambiguous diffs.
+publication checks on Ubuntu. The exact paths and test suites in
+`scripts/ci_test_scope.py` cover reviewed changes in one area at a time.
+Each area includes macOS startup and publication smoke tests and the Windows
+portable suite. New area scopes also keep the existing Ubuntu and Mail package
+checks.
+
+| Area | Reviewed paths | Examples of reverse dependencies covered by tests |
+| --- | --- | --- |
+| Quotas | Dashboard quota adapters | Dashboard quota HTTP and provider credential reasons |
+| Mail | Archive CLI | Fresh installer payload and Mail runtime contract |
+| Dashboard | Chrome readiness probe | Gemini and Codex child launch, resume, and Phone Reader spawn |
+| MCP | Codex App MCP server | Native child resume, proxy config, fresh installer payload and integration protocol |
+| Hooks | macOS consent guard | LLM-key guard, Gemini hooks and the fresh guard |
+| Provider | Human wait, provider/turn stall, and turn outcome readers | Dashboard tmux observation, runtime HTTP and operator confirmation |
+| Installer | Claude settings and MCP config mergers | Install, uninstall, runtime defaults and permissions |
+| OS contracts | WSL config/anchor and Windows process/catalog helpers | Portable startup on Windows, WSL dashboard and Mail service |
+
+The full workflow covers mixed areas, additions other than documentation,
+renames or deletions, changed file types, runtime instructions, shared code,
+and unavailable or ambiguous diffs or test paths.
 The `selected tests passed` check reports whether each planned job passed.
 PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
 all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
 
-During shadow verification, every PR also runs the full suite. The macOS
-runner records the selected and full pytest timings and the number of failures
-outside the selection in the workflow summary. The aggregate check records
-the results of the other platform jobs. After reviewing those comparisons,
-maintainers can set the repository Actions variable `ORRERY_CI_SHADOW` to
-`off` to use the selected scope for PRs.
+During shadow verification, every PR also runs the full suite. For a scoped
+code change, the macOS runner records the selected and full pytest timings and
+the number of failures outside the selection in the workflow summary. The
+aggregate check records the results of the other platform jobs. After reviewing
+those comparisons, maintainers can set the repository Actions variable
+`ORRERY_CI_SHADOW` to `off` to use the selected scope for PRs.
 
 Caveats learned by measurement:
 
