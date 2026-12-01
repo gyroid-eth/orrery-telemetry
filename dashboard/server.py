@@ -10602,12 +10602,19 @@ def _browser_profiles_cached():
     if now - _BROWSER_PROFILES_CACHE[0] < 60:
         return _BROWSER_PROFILES_CACHE[1]
     tools = _child_tools_module()
-    if tools.ego_state().get("state") != "ready":
+    if _ego_state(tools).get("state") != "ready":
         _BROWSER_PROFILES_CACHE = (now, [])
         return []
     profiles = tools.browser_profiles()
     _BROWSER_PROFILES_CACHE = (now, profiles)
     return profiles
+
+
+def _ego_state(tools):
+    getter = getattr(tools, "ego_state", None)
+    if getter is None:
+        return {"state": "unavailable", "version": "", "binary": ""}
+    return getter()
 
 
 def _ego_reason(state):
@@ -10622,7 +10629,7 @@ def _ego_reason(state):
 
 
 def _browser_ego_state():
-    state = _child_tools_module().ego_state()
+    state = _ego_state(_child_tools_module())
     return {**state, "reason": _ego_reason(state.get("state"))}
 
 
@@ -11482,7 +11489,7 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
             auth = auth or "login"
         else:
             return (), "ego_profile_missing: choose a profile configured in Settings"
-        state = _child_tools_module().ego_state().get("state")
+        state = _ego_state(_child_tools_module()).get("state")
         if state != "ready":
             return (), "ego_not_running: start ego lite and try again"
         live = {entry.get("id") for entry in _browser_profiles_cached() if isinstance(entry, dict)}

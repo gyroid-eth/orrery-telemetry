@@ -285,7 +285,7 @@ def test_spawn_catalog_reports_my_chrome_health_for_managed_browser_harnesses(mo
     modes = {key:['off','temporary','personal'] for key in ('claude-code','codex','dsh','hermes','antigravity')}
     monkeypatch.setattr(server, '_is_wsl', lambda: True)
     monkeypatch.setattr(tools, 'native_codex_config', lambda **_: {})
-    monkeypatch.setattr(tools, 'launch_browser_modes', lambda _: modes)
+    monkeypatch.setattr(tools, 'launch_browser_modes', lambda _, unavailable=None: modes)
     monkeypatch.setattr(server.chrome_readiness, '_windows_state', lambda: status)
 
     catalog = server._spawn_browser_catalog()

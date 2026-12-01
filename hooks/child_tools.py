@@ -861,7 +861,8 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     # The app installs a global skill that tells every agent to prefer ego.
     # Children that did not choose ego must not see it; a Claude child that did
     # keeps it as its browser skill.
-    if mode != "ego":
+    ego_skill = Path(claude_json).parent / "skills" / "ego-browser"
+    if mode != "ego" and ego_skill.is_dir():
         extra_settings["skillOverrides"] = {"ego-browser": "off"}
     if extra_settings:
         flags += ["--settings", json.dumps(extra_settings, separators=(",", ":"))]

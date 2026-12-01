@@ -91,6 +91,20 @@ def test_claude_browser_approves_exactly_known_names(tmp_path, source, base):
     assert pathlib.Path(cj).read_text() == json.dumps({"mcpServers": {}, "projects": {}})
 
 
+def test_claude_hides_ego_skill_only_when_it_is_installed(tmp_path):
+    cj = _claude_json(tmp_path / "c.json")
+    skill = tmp_path / "skills/ego-browser"
+    skill.mkdir(parents=True)
+    plan = child_tools.claude_plan(_spec("default"), cwd=str(tmp_path), chrome=False,
+                                   claude_json=cj, platform="linux")
+    settings = json.loads(plan["flags"][plan["flags"].index("--settings") + 1])
+    assert settings["skillOverrides"] == {"ego-browser": "off"}
+    ego = _spec("default", {"browser_mode": "ego", "browser_auth": "public"})
+    plan = child_tools.claude_plan(ego, cwd=str(tmp_path), chrome=False,
+                                   claude_json=cj, platform="linux")
+    assert "--settings" not in plan["flags"]
+
+
 @pytest.mark.parametrize("base, flags", [("default", []), ("mail-only", ["--no-chrome"])])
 def test_claude_without_browser_keeps_original_plan(tmp_path, base, flags):
     cj = _claude_json(tmp_path / "c.json")
