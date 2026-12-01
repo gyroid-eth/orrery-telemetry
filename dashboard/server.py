@@ -81,6 +81,7 @@ if __name__ == '__main__':
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
+    from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -97,6 +98,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import spawn_failure
     import turn_outcome
+    from display_cache import _TimedReuse
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -1454,45 +1456,6 @@ AGENTS_REUSE_SECONDS = 4.0
 # a display refresh and its reuse window, a stopped row can still show its
 # previous binding.
 _STOPPED_BINDING_REUSE_SECONDS = 30.0
-
-
-class _TimedReuse:
-    """Short-lived answers shared across requests, dropped by `invalidate()`.
-
-    An entry is stored only if no invalidation happened since its computation
-    started, so a computation that overlapped a state change never outlives it.
-    """
-
-    def __init__(self, seconds: float, clock=time.monotonic) -> None:
-        self._seconds, self._clock = seconds, clock
-        self._lock = threading.Lock()
-        self._generation = 0
-        self._entries: dict = {}
-
-    def get(self, key):
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                return None
-            started, value = entry
-            if not 0 <= self._clock() - started < self._seconds:
-                del self._entries[key]
-                return None
-            return value
-
-    def begin(self) -> tuple[float, int]:
-        with self._lock:
-            return self._clock(), self._generation
-
-    def put(self, key, value, mark: tuple[float, int]) -> None:
-        with self._lock:
-            if mark[1] == self._generation:
-                self._entries[key] = (mark[0], value)
-
-    def invalidate(self) -> None:
-        with self._lock:
-            self._generation += 1
-            self._entries.clear()
 
 
 _AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
