@@ -1,0 +1,24 @@
+
+
+    Sample output line 02 neutral sample text for the fixture neutral sample te
+    Sample output line 03 neutral sample text for the fixture neutral sample t
+    Sample output line 04 neutral sample text for the fixture neutral sample 
+    Sample output
+
+    Sample output line 07 neutral sample text for the fixtu
+    Sample output line 08 neutral sample text for the fixt
+    Sample output line 09 neutral sample text for the fixture neutral sample 
+    Sample output line 10 neutral sample text for the fixture neutral sample 
+    Sample output line 11 neutral sample text for the fixture neutral sampl
+    Sample outp
+
+    Sample output line 14 neutral sample text for the fixture neutral sample te
+    Sample output line 15 neutral sample text for the fi
+
+  [38;5;102m╭──────────────────────────────────────────────────────────────────────────╮[39m
+  [38;5;145m⌸ [39m❯                                                                        [38;5;145m⛶[39m
+  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+    Sample output line 20 neutral sample text for the fixture neutral sample 
+    Sample output line 21 neutral sample text for the fixture neutral sample 
+
+
