@@ -217,6 +217,16 @@ def _claude(rows):
     return None
 
 
+_CODEX_HOUSEKEEPING = frozenset({"token_count", "turn_context"})
+
+
+def _codex_housekeeping(row):
+    if row.get("type") == "turn_context":
+        return True
+    return (row.get("type") == "event_msg"
+            and (row.get("payload") or {}).get("type") in _CODEX_HOUSEKEEPING)
+
+
 def _codex(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
                   if rows[index].get("type") == "event_msg"
@@ -256,9 +266,10 @@ def _codex(rows):
         at = _epoch(payload.get("completed_at") or abort.get("timestamp"))
         return (_result("stalled", _failure_kind(failure), at) if failure
                 else _result("ok", "", at))
-    # An error followed by any later record is not a terminal stop: the turn
-    # may have continued after a transient stream error.
-    if trailing_error is not None and trailing_index == len(rows) - 1:
+    # An error followed by real progress is not a terminal stop.  Usage and
+    # context bookkeeping can still be written after a terminal error.
+    if trailing_error is not None and all(
+            _codex_housekeeping(row) for row in rows[trailing_index + 1:]):
         return _result("stalled", "api_error", _epoch(trailing_error.get("timestamp")))
     return None
 

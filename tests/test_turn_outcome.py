@@ -311,7 +311,7 @@ def test_codex_error_followed_by_progress_is_not_stalled(tmp_path):
         {"type": "event_msg", "timestamp": _iso(NOW - 20),
          "payload": {"type": "error", "message": "stream disconnected, retrying"}},
         {"type": "event_msg", "timestamp": _iso(NOW - 10),
-         "payload": {"type": "token_count"}},
+         "payload": {"type": "agent_message", "message": "still working"}},
     ])
     assert turn_outcome.observe("codex", path, now=NOW) is None
 
@@ -327,9 +327,21 @@ def test_codex_mid_turn_error_with_start_outside_tail_is_not_stalled(tmp_path):
          "payload": {"type": "error", "message": "stream disconnected, retrying"}})
     rows = path and (tmp_path / "codex-mid-error.jsonl").read_text().splitlines()
     rows.append(json.dumps({"type": "event_msg", "timestamp": _iso(NOW - 10),
-                            "payload": {"type": "token_count"}}))
+                            "payload": {"type": "agent_message", "message": "still working"}}))
     (tmp_path / "codex-mid-error.jsonl").write_text("\n".join(rows) + "\n")
     assert turn_outcome.observe("codex", path, now=NOW) is None
+
+
+def test_codex_terminal_error_before_usage_is_stalled(tmp_path):
+    path = _write(tmp_path / "error-usage.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "error", "message": "stream disconnected"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "token_count"}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW)["reason"] == "api_error"
 
 
 def test_codex_error_is_stalled_only_as_the_last_record(tmp_path):
