@@ -1174,8 +1174,35 @@ const inputValid=()=>preview?.question
  :validText(draftText())&&validText(inputText())&&referenceCurrent(replyReference);
 
 let questionSelection={token:null,choices:new Set()};
+let approvalOther=false;
+function refreshApproval(host,approval){
+ const signature=JSON.stringify([approval.state,approval.token,approval.message,phase]);
+ if(host.dataset.approval===signature)return;
+ host.dataset.approval=signature;host.classList.add('reader-question-approval');host.replaceChildren();host.hidden=!canReview();
+ if(host.hidden)return;
+ host.append(make('strong','',approval.state==='terminal'?'Approval needs terminal review':'Approval needed'));
+ if(approval.title)host.append(make('p','reader-question-prompt',approval.title));
+ if(approval.reason)host.append(make('p','reader-approval-reason',approval.reason));
+ if(approval.state==='terminal'){
+  if(approval.message&&!approval.message.startsWith('Approval needs terminal review'))host.append(make('p','reader-approval-message',approval.message));
+  if(tab!=='terminal'){
+   const open=action('Open terminal','reader-approval-terminal',()=>{if(enabled)switchTab('terminal');});
+   open.disabled=!enabled;host.append(open);
+  }
+  return;
+ }
+ if(approval.body)host.append(make('pre','reader-approval-command',approval.body));
+ const choices=make('div','reader-question-choices');
+ for(const choice of approval.choices){
+  const button=action(choice.label,'reader-question-choice',()=>{approvalOther=Boolean(choice.other);reviewInput(choice.id);});
+  button.dataset.choice=choice.id;choices.append(button);
+ }
+ host.append(choices);
+}
 function refreshQuestion(){
  const host=q('.reader-question');if(!host)return;
+ if(previewOK&&preview?.approval){refreshApproval(host,preview.approval);return;}
+ host.dataset.approval='';host.classList.remove('reader-question-approval');
  const question=previewOK?preview?.question:null;
  if(question?.token!==questionSelection.token){
   questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked).map(item=>item.id))};
@@ -1348,10 +1375,10 @@ async function uploadAttachments(files,source){
  }finally{if(g===generation&&attachmentController===controller){attachmentController=null;render();}}
 }
 async function reviewInput(option){
- const question=preview?.question;
+ const question=preview?.question||preview?.approval;
  const requested=Array.isArray(option)?option:[option];
  const selected=question?.choices.filter(item=>requested.includes(item.id)&&!item.other)||[];
- if(!canReview()||attachmentController||!target||!choice||!previewOK||(!selected.length&&!inputValid()))return;
+ if(!canReview()||attachmentController||!target||!choice||!previewOK||(!selected.length&&!question?.choices?.some(item=>item.other)&&!inputValid()))return;
  if(question&&(attachments.length||replyReference))return;
  const other=otherChoice(question);
  let chosen=selected.length?(question.multiple?selected.map(item=>item.id):selected[0].id):other;
@@ -1382,7 +1409,8 @@ async function send(){
  const display={text:inputText(text.replace(/[\r\n]+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,origin,at:Date.now(),display,draft,pending:null,question:prepared.question};
+  text:prepared.text,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  approvalOther:approvalOther&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';render();
  if(history&&tab==='conversation'&&!p.question)p.pending=conversation()?.beginPending(p.text,origin,p.display);
@@ -1397,7 +1425,8 @@ async function send(){
 }
 function showSendReceipt(p){
  const accepted=phase==='accepted';
- if(accepted&&history){tab='conversation';composer=false;}
+ if(accepted&&p.approvalOther){approvalOther=false;tab='terminal';composer=true;document.activeElement?.blur?.();}
+ else if(accepted&&history){tab='conversation';composer=false;}
  if(phase==='refused'&&p.draft){
   text=p.draft.text;replyReference=p.draft.reference;
   attachments=p.draft.attachments.map(attachment=>({...attachment,url:attachment.kind==='image'?URL.createObjectURL(attachment.file):null}));
@@ -1800,16 +1829,28 @@ function attachmentPicker(panel,row,available){
  });
  add.setAttribute('aria-expanded','false');panel.refreshAttachmentPicker();panel.append(sources);row.append(add);
 }
-const KEY_BUTTONS=[['up','↑','Move up'],['down','↓','Move down'],['left','←','Move left'],['right','→','Move right'],
- ['enter','↵','Enter'],['esc','⎋','Escape'],['tab','⇥','Tab']];
+const KEY_BUTTONS=[['up','Move up'],['down','Move down'],['left','Move left'],['right','Move right'],
+ ['enter','Enter'],['esc','Escape']];
+const KEY_PATHS={up:'M12 19V5M6 11l6-6 6 6',down:'M12 5v14M6 13l6 6 6-6',
+ left:'M19 12H5M11 6l-6 6 6 6',right:'M5 12h14M13 6l6 6-6 6',
+ enter:'M20 5v7a4 4 0 0 1-4 4H5M9 12l-4 4 4 4'};
+function keyIcon(name){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+ path.setAttribute('d',KEY_PATHS[name]);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');
+ path.setAttribute('stroke-width','2');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');
+ svg.append(path);return svg;
+}
 const keysUsable=()=>previewOK&&!!target&&!!preview?.target?.revision&&!!choice&&!busy()&&!keyBusy&&['editing','accepted','refused'].includes(phase);
 function refreshKeys(){for(const button of sheet.querySelectorAll('.terminal-key'))button.disabled=!keysUsable();}
 function terminalKeys(){
  if(!enabled)return null;
  const row=make('div','terminal-keys');row.setAttribute('role','group');row.setAttribute('aria-label','Terminal keys');
  const usable=keysUsable();
- for(const [key,glyph,label] of KEY_BUTTONS){
-  const button=make('button','terminal-key',glyph);button.type='button';button.dataset.key=key;
+ for(const [key,label] of KEY_BUTTONS){
+  const text=key==='esc';
+  const button=make('button','terminal-key'+(text?' is-text':''));button.type='button';button.dataset.key=key;
+  if(text)button.textContent='Esc';else button.append(keyIcon(key));
   button.title=label;button.setAttribute('aria-label',label);button.disabled=!usable;
   button.onclick=()=>sendKey(key);row.append(button);
  }
