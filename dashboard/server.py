@@ -3282,6 +3282,7 @@ def mobile_mail_content_payload(route,query):
 # エージェント名 -> 成果物 LOG の索引（60秒キャッシュ）。
 # LOG_*.md の frontmatter `agent:` がノード名と一致するものを成果物とみなす。
 _DELIV_CACHE: dict = {"ts": 0.0, "key": None, "map": None}
+_DELIV_REFRESH_LOCK = threading.Lock()
 _DELIV_BASE_CACHE: dict = {"cwd": None, "base": None}
 _AGENT_FM_RE = re.compile(r"^agent:\s*(.+?)\s*$", re.M)
 
@@ -3350,11 +3351,9 @@ def _deliverable_roots() -> list[str]:
     return roots
 
 
-def _deliverable_location(path: str, root: str) -> tuple[str, str]:
+def _deliverable_location(path: str, real_path: str, root: str, vault_root: str) -> tuple[str, str]:
     """Return ``(relative_path, obsidian_vault_name)`` for one result."""
-    if VAULT and not GLOBAL_MODE:
-        vault_root = os.path.realpath(VAULT)
-        real_path = os.path.realpath(path)
+    if vault_root:
         try:
             if os.path.commonpath([real_path, vault_root]) == vault_root:
                 return (
@@ -3366,59 +3365,126 @@ def _deliverable_location(path: str, root: str) -> tuple[str, str]:
     return os.path.relpath(path, root), ""
 
 
+def _deliverable_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+_DELIV_FULL_SCAN_SECONDS = 600
+
+
+def _deliverable_directory_entries(root, previous, current, *, force=False):
+    """Reconcile directory names by metadata; always recheck known child dirs.
+
+    Directory mtime is not a file-content change detector. Every candidate
+    LOG file is still stat'ed separately by the caller. Periodic full scans
+    cover filesystems whose directory metadata is unreliable.
+    """
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            # Match os.walk(followlinks=False), including a directory replaced
+            # by a symlink since the last index refresh.
+            info = os.stat(directory, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            signature = _deliverable_signature(info)
+            old = previous.get(directory)
+            if not force and old is not None and old[0] == signature:
+                _, dirs, files = old
+                current[directory] = old
+            else:
+                dirs, files = [], []
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs.append(entry.path)
+                        elif entry.name.startswith("LOG_") and entry.name.endswith(".md"):
+                            files.append(entry.name)
+                # Do not reuse an enumeration concurrent with a rename/write.
+                # The next refresh retries even if no further changes occur.
+                if _deliverable_signature(os.stat(directory, follow_symlinks=False)) == signature:
+                    current[directory] = (signature, tuple(dirs), tuple(files))
+            yield directory, files
+            pending.extend(reversed(dirs))
+        except OSError:
+            # A vanished or inaccessible directory is absent from this index;
+            # do not retain a stale subtree or a failed listing.
+            continue
+
+
 def _deliverables_index() -> dict:
-    """{agent_name: [{title, rel, mtime}, ...]} を返す（mtime 降順）。
+    """Refresh the index once per TTL, re-reading only changed LOG files.
 
-    走査対象は ``AGENTSTACK_DELIVERABLE_ROOTS``、未設定なら project の
-    ``logs/``。frontmatter 先頭付近のみ読むので軽量。"""
-    now = time.time()
-    roots = _deliverable_roots()
-    cache_key = (tuple(roots), os.path.realpath(VAULT) if VAULT else "")
-    cached = _DELIV_CACHE["map"]
-    if (cached is not None and _DELIV_CACHE.get("key") == cache_key
-            and now - _DELIV_CACHE["ts"] < 60):
-        return cached
+    Re-enumerate changed directories, re-stat all known LOG candidates, and
+    periodically reconcile the complete tree. Removal, rename, symlink changes
+    and scope changes must not be hidden by an unchanged file cache.
+    """
+    with _DELIV_REFRESH_LOCK:
+        now = time.time()
+        roots = _deliverable_roots()
+        vault_root = os.path.realpath(VAULT) if VAULT and not GLOBAL_MODE else ""
+        cache_key = (tuple(roots), vault_root, GLOBAL_MODE)
+        cached = _DELIV_CACHE["map"]
+        same_scope = _DELIV_CACHE.get("key") == cache_key
+        if cached is not None and same_scope and 0 <= now - _DELIV_CACHE["ts"] < 60:
+            return cached
 
-    idx: dict[str, list] = {}
-    seen_files: set[str] = set()
-    for root in roots:
-        for dp, _dn, fns in os.walk(root):
-            for fn in fns:
-                if not (fn.startswith("LOG_") and fn.endswith(".md")):
-                    continue
-                fp = os.path.join(dp, fn)
-                real_fp = os.path.realpath(fp)
-                if GLOBAL_MODE and not _is_within_root(real_fp, root):
-                    continue
-                if real_fp in seen_files:
-                    continue
-                seen_files.add(real_fp)
-                try:
-                    with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
-                        head = fh.read(800)  # frontmatter のみで十分
-                except OSError:
-                    continue
-                m = _AGENT_FM_RE.search(head)
-                if not m:
-                    continue
-                ag = m.group(1).strip().strip('"').strip("'")
-                if not ag:
-                    continue
-                try:
-                    mt = int(os.path.getmtime(fp))
-                except OSError:
-                    mt = 0
-                rel, vault_name = _deliverable_location(fp, root)
-                idx.setdefault(ag, []).append(
-                    {"title": fn[:-3],
-                     "rel": rel,
-                     "vault": vault_name,
-                     "mtime": mt}
-                )
-    for v in idx.values():
-        v.sort(key=lambda x: -x["mtime"])
-    _DELIV_CACHE.update(ts=now, key=cache_key, map=idx)
-    return idx
+        previous = _DELIV_CACHE.get("files", {}) if same_scope else {}
+        previous_dirs = _DELIV_CACHE.get("directories", {}) if same_scope else {}
+        last_full_scan = _DELIV_CACHE.get("full_scan_ts", 0.0)
+        force_scan = not same_scope or not 0 <= now - last_full_scan < _DELIV_FULL_SCAN_SECONDS
+        current = {}
+        current_dirs = {}
+        idx: dict[str, list] = {}
+        seen_files: set[str] = set()
+        for root in roots:
+            for dp, fns in _deliverable_directory_entries(
+                root, previous_dirs, current_dirs, force=force_scan
+            ):
+                for fn in fns:
+                    fp = os.path.join(dp, fn)
+                    real_fp = os.path.realpath(fp)
+                    if GLOBAL_MODE and not _is_within_root(real_fp, root):
+                        continue
+                    if real_fp in seen_files:
+                        continue
+                    seen_files.add(real_fp)
+                    try:
+                        info = os.stat(fp)
+                        if not stat.S_ISREG(info.st_mode):
+                            continue
+                        signature = _deliverable_signature(info)
+                        old = previous.get(real_fp)
+                        if old is not None and old[0] == signature:
+                            ag = old[1]
+                        else:
+                            with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                                head = fh.read(800)
+                                # A concurrently changed file is not a reusable
+                                # observation. A subsequent refresh retries it.
+                                observed = _deliverable_signature(os.fstat(fh.fileno()))
+                            if observed != signature or _deliverable_signature(os.stat(fp)) != signature:
+                                continue
+                            m = _AGENT_FM_RE.search(head)
+                            ag = m.group(1).strip().strip('"').strip("'") if m else ""
+                    except OSError:
+                        continue
+                    current[real_fp] = (signature, ag)
+                    if not ag:
+                        continue
+                    rel, vault_name = _deliverable_location(fp, real_fp, root, vault_root)
+                    idx.setdefault(ag, []).append(
+                        {"title": fn[:-3], "rel": rel, "vault": vault_name,
+                         "mtime": int(info.st_mtime)}
+                    )
+        for v in idx.values():
+            v.sort(key=lambda x: -x["mtime"])
+        _DELIV_CACHE.update(ts=now, key=cache_key, map=idx, files=current,
+                            directories=current_dirs,
+                            full_scan_ts=now if force_scan else last_full_scan)
+        return idx
 
 
 # --------------------------------------------------------------------------- #
