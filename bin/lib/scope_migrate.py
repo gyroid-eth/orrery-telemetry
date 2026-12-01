@@ -782,13 +782,13 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                     continue
                 if manager == "launchd":
                     pid, label = fields[0], fields[2]
-                    state = "running" if pid.isdigit() else "stopped"
+                    writer_state = "running" if pid.isdigit() else "stopped"
                 else:
-                    label, state = fields[0], fields[2]
+                    label, active = fields[0], fields[2]
                     label = label.removesuffix(".timer")
-                    state = "running" if state == "active" else "stopped"
+                    writer_state = "running" if active == "active" else "stopped"
                 if label.startswith(prefix):
-                    add(label, manager, state, "", "", f"{command[0]} list")
+                    add(label, manager, writer_state, "", "", f"{command[0]} list")
 
     pidfile = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                               str(home / "mail-service"))) / "runtime/agentstack-mail.pid"
@@ -958,6 +958,8 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
         "add": [path for path in keep if path not in ledger_paths],
         "drop": [entry["path"] for entry in current if not entry["default_keep"]],
         "ledger": sorted(path for path in ledger_paths if isinstance(path, str)),
+        "extra_state": extra_state,
+        "legacy_state": legacy_state,
         "issues": issues,
         "notes": notes,
     }
@@ -1140,7 +1142,9 @@ def _human(plan: dict) -> str:
             lines.append(f"    - {record['name']} ({record['provider']}, "
                          f"{'running' if record['running'] else 'stopped'})")
     lines.append(f"  protected folders: keep={len(protected.get('keep', []))} "
-                 f"add={len(protected.get('add', []))} drop={len(protected.get('drop', []))}")
+                 f"add={len(protected.get('add', []))} drop={len(protected.get('drop', []))} "
+                 f"extra={protected.get('extra_state', 'absent')} "
+                 f"legacy={protected.get('legacy_state', 'absent')}")
     for path in protected.get("keep", []):
         lines.append(f"    - keep {path}")
     for path in protected.get("drop", []):

@@ -178,7 +178,6 @@ class Stack:
     def _write_env(self, extras, mail):
         exports = {
             "AGENTSTACK_PROJECT_KEY": self.project_key,
-            "AGENTSTACK_EXTRA_PROTECTED_ROOTS": extras,
             "AGENTSTACK_MAIL_DB": str(self.db),
             "AGENTSTACK_MAIL_DIR": str(self.home / "mail-service"),
             "AGENTSTACK_MAIL_HOME": str(self.home / "mail"),
@@ -190,6 +189,8 @@ class Stack:
             "AGENTSTACK_LABEL_PREFIX": PREFIX,
             "AGENTSTACK_PERSISTENT_PROFILES_DIR": str(self.home / "profiles"),
         }
+        if extras is not None:
+            exports["AGENTSTACK_EXTRA_PROTECTED_ROOTS"] = extras
         for name in ("AGENTSTACK_MAIL_DIR",) if mail == "external" else ():
             exports[name] = str(self.home / "mail-service")
         lines = [f"export {name}={json.dumps(value)}" for name, value in exports.items()]
@@ -237,7 +238,7 @@ class Stack:
             }))
 
 
-def run(stack: Stack, *args, mode=None, explicit=False):
+def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
     env = {
         **os.environ,
         "HOME": str(stack.user_home),
@@ -257,13 +258,17 @@ def run(stack: Stack, *args, mode=None, explicit=False):
         env["FAKE_LAUNCHCTL_OUTPUT"] = stack.launchctl_output
         env["FAKE_SYSTEMCTL_RC"] = str(stack.systemctl_rc)
         env["FAKE_SYSTEMCTL_OUTPUT"] = stack.systemctl_output
-    argv = [str(CLI), "plan", "--json", "--home", str(stack.home)]
+    argv = [str(CLI), "plan", "--home", str(stack.home)]
+    if json_output:
+        argv.insert(2, "--json")
     if mode:
         argv += ["--mail-mode", mode]
     if explicit:
         argv += ["--keep-explicit"]
     argv += list(args)
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+    if not json_output:
+        return done.returncode, done.stdout, done
     return done.returncode, json.loads(done.stdout), done
 
 
@@ -811,3 +816,23 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
     assert "PROTECTION_SETTINGS_INVALID" in {reason["code"] for reason in plan["reasons"]}
     assert not marker.exists()
     assert not list(home.rglob("__pycache__"))
+
+
+def test_extra_empty_and_unset_are_distinct(tmp_path):
+    empty = Stack(tmp_path / "empty", projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  extras="")
+    unset = Stack(tmp_path / "unset", projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  extras=None)
+    try:
+        rc, plan, _ = run(empty)
+        assert (rc, plan["result"]) == (0, "ready")
+        assert plan["protected"]["extra_state"] == "present-empty"
+        rc, text, _ = run(empty, json_output=False)
+        assert "extra=present-empty" in text
+        rc, plan, _ = run(unset)
+        assert plan["protected"]["extra_state"] == "absent"
+        rc, text, _ = run(unset, json_output=False)
+        assert "extra=absent" in text
+    finally:
+        empty.close()
+        unset.close()
