@@ -229,6 +229,11 @@ def serve_reader(session=None):
                 if gate:
                     gate.wait(5)
                 return self.send(dict(contract, target=selected, state='accepted', key=payload['key']))
+            if operation == 'interrupt':
+                gate = state.get('interrupt_gate')
+                if gate:
+                    gate.wait(5)
+                return self.send(dict(contract, target=selected, state=state.get('interrupt_state','accepted')))
             if operation == 'preview':
                 if state.get('preview_failures',0):
                     state['preview_failures'] -= 1

@@ -768,6 +768,43 @@ def test_bar_composer_and_guarded_send(phone):
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
 
 
+def test_empty_input_is_a_stop_only_while_the_selected_turn_runs(phone):
+    _, js, wait, state = phone
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelector('#terminal-text')!==null&&document.querySelector('#terminal-output')!==null")
+    # The fixture roster reports a fresh running turn, so an empty input shows
+    # the icon-only stop in the send button's place.
+    wait("document.querySelector('#terminal-stop').hidden===false")
+    assert js("document.querySelector('#terminal-review').hidden===true")
+    assert js("document.querySelector('#terminal-stop').textContent.trim()===''")
+    assert js("document.querySelector('#terminal-stop').title") == 'Stop'
+    assert js("document.querySelector('#terminal-stop').getAttribute('aria-label')") == 'Stop'
+    assert js("document.querySelector('#terminal-stop .reader-stop-square').getBoundingClientRect().width") > 8
+    assert js("document.querySelector('#terminal-stop').getBoundingClientRect().width") == 44
+
+    # One press is one interrupt, carrying the same verified pane revision.
+    js("const b=document.querySelector('#terminal-stop');b.click();b.click()")
+    wait("document.querySelector('.terminal-message')?.textContent==='Interrupted'")
+    interrupts = [body for op, body in state['calls'] if op == 'interrupt']
+    assert len(interrupts) == 1
+    assert set(interrupts[0]) == {'epoch', 'choice', 'revision'}
+    assert interrupts[0]['revision'] == 'fixture-revision'
+    assert interrupts[0]['choice'] == 'fixture-choice'
+
+    # Typing brings the send button back; clearing the input brings the stop.
+    js("(()=>{const f=document.querySelector('#terminal-text');f.value='Next task';f.dispatchEvent(new Event('input',{bubbles:true}))})()")
+    assert js("document.querySelector('#terminal-stop').hidden===true")
+    assert js("document.querySelector('#terminal-review').hidden===false")
+    js("(()=>{const f=document.querySelector('#terminal-text');f.value='';f.dispatchEvent(new Event('input',{bubbles:true}))})()")
+    wait("document.querySelector('#terminal-stop').hidden===false")
+
+    # A turn that finishes returns the button to send on the next observation.
+    state['snapshot']['agents'][0].update(act_state='wait')
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('#terminal-stop').hidden===true")
+    assert js("document.querySelector('#terminal-review').hidden===false")
+
+
 def test_markdown_copy_safe_links_and_shell(phone):
     _, js, wait, state = phone
     assert js("document.querySelector('[data-id=result] strong').textContent==='Benchmark result'")

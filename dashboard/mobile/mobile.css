@@ -1142,6 +1142,8 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .reader-input-label{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .mobile .reader-input-bar .terminal-text{flex:1;min-width:0;height:44px;min-height:44px;padding:10px 9px;border:0;border-radius:15px;background:none;font:16px/1.4 var(--mono)}
 .mobile .reader-input-send{flex:none;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;font-size:23px}
+.mobile .reader-input-row [hidden]{display:none}
+.reader-stop-square{display:block;width:13px;height:13px;border-radius:2px;background:currentColor}
 .mobile .reader-input-bar .terminal-primary{flex:none;color:var(--amber);border-color:color-mix(in srgb,var(--amber) 50%,transparent);background:color-mix(in srgb,var(--amber) 18%,transparent)}
 html[data-color-theme=light] .mobile .terminal-primary{
   color:var(--amber);border-color:var(--theme-accent-edge);background:var(--panel);
