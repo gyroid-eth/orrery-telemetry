@@ -75,7 +75,15 @@
     if (!egoAuth) return;
     egoAuth.hidden = browserMode !== 'ego';
     for (const button of egoAuth.querySelectorAll('[data-ego-auth]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.egoAuth === browserAuth));
+      const selected = button.dataset.egoAuth === browserAuth;
+      button.setAttribute('aria-pressed', String(selected));
+      button.style.background = selected ? 'var(--control-active)' : '';
+      button.style.boxShadow = selected ? 'inset 0 0 0 1px var(--amber)' : '';
+      const label = button.querySelector('b');
+      if (label) {
+        if (button.dataset.label === undefined) button.dataset.label = label.textContent;
+        label.textContent = button.dataset.label + (selected ? ' ✓' : '');
+      }
     }
   }
   const mobileControls = window.OrrerySpawnControls;
