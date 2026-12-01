@@ -139,6 +139,25 @@ def test_legacy_qualified_names_and_mixed_recipient_side_effects(mail, projects)
             matching_relative_leases_in_both_projects=True)
 
 
+@pytest.mark.parametrize("approved", [False, True], ids=["no-contact", "approved-contact"])
+def test_legacy_explicit_recipient_refuses_retired_agent(mail, projects, approved):
+    a, b = projects
+    target = b if approved else a
+    if approved:
+        call(mail, "respond_contact", project_key=str(target), to_agent="ProbeTwin",
+             from_agent="ProbeSender", from_project=str(a), accept=True)
+    call(mail, "retire_agent", project_key=str(target), agent_name="ProbeTwin")
+    before = inbox(mail, target, "ProbeTwin")
+    contacts = call(mail, "list_contacts", project_key=str(a), agent_name="ProbeSender")
+
+    for address in (f"ProbeTwin@{target}", f"project:{target}#ProbeTwin"):
+        result = send(mail, a, address)
+        assert result.get("isError"), result
+        assert "is retired" in result["content"][0]["text"]
+    assert inbox(mail, target, "ProbeTwin") == before
+    assert call(mail, "list_contacts", project_key=str(a), agent_name="ProbeSender") == contacts
+
+
 def hook_environment(mail, home, project, cwd):
     home.mkdir(exist_ok=True)
     runtime = home / "runtime"

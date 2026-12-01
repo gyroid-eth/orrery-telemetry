@@ -7462,6 +7462,22 @@ def build_mcp_server() -> FastMCP:
                         (records_by_name[key] for key in key_candidates if key in records_by_name),
                         None,
                     )
+                    if explicit_override and target_project_override is not None:
+                        # Check retirement even without an approved link, before
+                        # the automatic handshake can send a contact request.
+                        if rec:
+                            explicit_agent = rec[2]
+                        else:
+                            agents = await _get_agents_batch_lenient(target_project_override, [agent_fragment])
+                            explicit_agent = agents.get(agent_fragment)
+                        if explicit_agent is not None and explicit_agent.retired_at is not None:
+                            raise ToolExecutionError(
+                                "AGENT_RETIRED",
+                                f"Agent '{explicit_agent.name}' is retired and no longer accepts new messages. "
+                                "Use unretire_agent to restore it first.",
+                                recoverable=True,
+                                data={"agent_name": explicit_agent.name, "retired_at": _iso(explicit_agent.retired_at)},
+                            )
                     if rec:
                         _link, target_project, target_agent = rec
                         pol = (getattr(target_agent, "contact_policy", "auto") or "auto").lower()
