@@ -80,8 +80,9 @@ def test_empty_and_single_project_contract(mail, tmp_path):
 
 
 @pytest.fixture
-def projects(mail, tmp_path):
-    a, b = (tmp_path / name for name in ("project-a", "project-b"))
+def projects(mail, tmp_path, request):
+    a = tmp_path / "project-a"
+    b = tmp_path / getattr(request, "param", "project-b")
     for project in (a, b):
         project.mkdir()
         call(mail, "ensure_project", human_key=str(project))
@@ -90,6 +91,7 @@ def projects(mail, tmp_path):
     return a, b
 
 
+@pytest.mark.parametrize("projects", ["project-b", "project-b.with.dot"], indirect=True)
 def test_legacy_qualified_names_and_mixed_recipient_side_effects(mail, projects):
     a, b = projects
     call(mail, "request_contact", project_key=str(a), from_agent="ProbeSender",
@@ -112,12 +114,15 @@ def test_legacy_qualified_names_and_mixed_recipient_side_effects(mail, projects)
     assert not tests["known_hash"].get("isError"), tests["known_hash"]
     after = {project: len(inbox(mail, project, "ProbeTwin")) for project in projects}
     assert after[b] == known_b == before[b] + 2
+    email = send(mail, a, "ProbeTwin@example.com")
+    assert email.get("isError"), email
+    assert "looks like an email address" in email["content"][0]["text"]
     counts = {}
     with closing(sqlite3.connect(mail["db"])) as database:
         for field in ("to", "cc", "bcc"):
             local = "Missing" + field.upper()
             mixed = {
-                field: [local, "ProbeTwin@unknown-synthetic-project"],
+                field: [local, f"ProbeTwin@{b.parent / 'unknown.project'}"],
             }
             previous = [database.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                         for table in ("agents", "messages", "agent_links", "file_reservations")]

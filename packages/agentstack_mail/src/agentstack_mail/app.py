@@ -6908,6 +6908,11 @@ def build_mcp_server() -> FastMCP:
         for recipient in legacy_targets:
             if _to_known.get(recipient) is not None:
                 continue
+            # An absolute project path can contain dots. Let explicit routing
+            # resolve the project and apply the existing contact checks.
+            name_part, separator, project_part = recipient.partition("@")
+            if separator and name_part.strip() and Path(project_part.strip()).is_absolute():
+                continue
             mistake = _detect_agent_name_mistake(recipient)
             if mistake:
                 raise ToolExecutionError(
