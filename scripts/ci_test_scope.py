@@ -106,11 +106,12 @@ def classify(raw_diff: bytes) -> tuple[str, str]:
 
     focused = set()
     for change, path in zip(records[::2], records[1::2]):
-        if path in (b"docs/api.md", b"docs/api.en.md"):
-            return "all", "public API documentation is covered by contract tests"
+        # Contract and anchor tests read docs directly, including dynamic paths.
+        if path.startswith(b"docs/"):
+            return "all", f"contract and anchor tests use documentation: {path!r}"
         regular = REGULAR_CHANGE.fullmatch(change)
         doc = (path in DOCUMENTS or path == b"changelog.d/README.txt"
-               or path.startswith((b"docs/", b"changelog.d/")) and path.endswith(DOC_SUFFIXES))
+               or path.startswith(b"changelog.d/") and path.endswith(DOC_SUFFIXES))
         if doc and (regular or DOCUMENT_ADD.fullmatch(change)):
             continue
         if regular and path in SCOPE_FOR_PATH:

@@ -43,6 +43,12 @@ def test_classify(diff, scope):
     assert ci_test_scope.classify(diff)[0] == scope
 
 
+def test_mail_contract_document_always_runs_full_suite():
+    document = record(b"docs/agentstack-mail.en.md")
+    mail = record(b"packages/agentstack_mail/src/agentstack_mail/archive_cli.py")
+    assert [ci_test_scope.classify(diff)[0] for diff in (document, mail + document)] == ["all", "all"]
+
+
 def test_failed_diff_uses_full_scope(monkeypatch):
     def failed(*args, **kwargs):
         raise subprocess.CalledProcessError(128, "git diff")

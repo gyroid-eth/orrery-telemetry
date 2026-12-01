@@ -27,8 +27,9 @@ note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
 the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
-Pull requests limited to documentation run the documentation, release-note and
-publication checks on Ubuntu. The exact paths and test suites in
+Pull requests limited to the top-level README files, this guide, or release
+notes run the documentation, release-note and publication checks on Ubuntu.
+The exact paths and test suites in
 `scripts/ci_test_scope.py` cover reviewed changes in one area at a time.
 Each area includes macOS startup and publication smoke tests and the Windows
 portable suite. New area scopes also keep the existing Ubuntu and Mail package
@@ -47,7 +48,8 @@ checks.
 
 The full workflow covers mixed areas, additions other than documentation,
 renames or deletions, changed file types, runtime instructions, shared code,
-and unavailable or ambiguous diffs or test paths.
+and unavailable or ambiguous diffs or test paths. Changes under `docs/` also
+run the full workflow because contract and anchor tests read these files.
 The `selected tests passed` check reports whether each planned job passed.
 PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
 all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
