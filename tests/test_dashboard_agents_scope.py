@@ -260,3 +260,42 @@ def test_http_retries_deferred_projection_invalidated_by_state_change(monkeypatc
         finally:
             release.set()
         assert json.loads(future.result(timeout=5))["agents"] == [new]
+
+
+def test_http_full_follower_times_out_while_history_enrichment_continues(monkeypatch, http):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = threading.Event(), threading.Event()
+    old = {"name": "Old", "category": "retired", "running": False}
+    enriched = dict(old, history_binding="bound")
+
+    def complete():
+        entered.set()
+        assert release.wait(5)
+        return [enriched]
+
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "build_agents",
+                        lambda *args, **kwargs: server._DeferredAgentRows([old], complete))
+    reuse = server._DisplayReuse(60)
+    monkeypatch.setattr(reuse, "WAIT_LIMIT", 0.1)
+    monkeypatch.setattr(server, "_AGENTS_REUSE", reuse)
+    assert json.loads(http("/api/agents?scope=live"))["retired"] == ["Old"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(http, "/api/agents")
+        try:
+            assert entered.wait(5)
+            follower = pool.submit(http, "/api/agents")
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                follower.result(timeout=2)
+            with caught.value as response:
+                assert response.code == 503
+                assert response.headers["Retry-After"] == "1"
+                assert json.load(response) == {"error": "busy", "retry": True}
+            assert not leader.done()
+        finally:
+            release.set()
+        assert json.loads(leader.result(timeout=5))["agents"] == [enriched]

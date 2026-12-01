@@ -1412,7 +1412,7 @@ def _roster_response_body(reuse, history_days, scope):
         with reuse._lock:
             current = generation == reuse._generation
         if current:
-            body = answer.body(scope)
+            body = answer.body(scope, deadline=deadline)
             with reuse._lock:
                 if generation == reuse._generation:
                     return body
@@ -1456,17 +1456,22 @@ class _AgentsAnswer:
         self._bodies: dict[str, bytes] = {}
         self._full_lock = threading.Lock()
 
-    def body(self, scope: str) -> bytes:
+    def body(self, scope: str, *, deadline: float | None = None) -> bytes:
         scope = "live" if scope == "live" else ""
         # Do not hold the serialization lock while enriching historical rows:
         # live followers can still consume the original lightweight snapshot.
         if scope != "live" and isinstance(self.payload["agents"], _DeferredAgentRows):
-            with self._full_lock:
+            timeout = _DisplayReuse.WAIT_LIMIT if deadline is None else max(0, deadline - time.monotonic())
+            if not self._full_lock.acquire(timeout=timeout):
+                raise _DisplayBusy()
+            try:
                 rows = self.payload["agents"]
                 if isinstance(rows, _DeferredAgentRows):
                     completed = rows.complete()
                     with self._lock:
                         self.payload["agents"] = completed
+            finally:
+                self._full_lock.release()
         with self._lock:
             body = self._bodies.get(scope)
             if body is None:
