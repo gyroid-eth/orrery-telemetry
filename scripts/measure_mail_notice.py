@@ -649,7 +649,8 @@ def instrument_python(args):
     if not (state_call or metadata):
         os.execv(args.python, [args.python, *argv])
     if state_call:
-        operation = 'state_check' if len(argv) == 5 else 'state_result'
+        # A state check may include the signal path after the retry cooldown.
+        operation = 'state_check' if len(argv) in (5, 6) else 'state_result'
         key_tag = tag(argv[2] + ':' + argv[3])
     else:
         operation, key_tag = 'metadata', tag(target.parent.name + ':' + target.stem)

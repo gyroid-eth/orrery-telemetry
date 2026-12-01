@@ -260,11 +260,13 @@ def test_real_inline_state_helper_is_counted_without_changing_return(tmp_path):
     root = tmp_path / 'seed'
     m.seed_fixture(root, epoch=int(time.time()), target_bytes=0)
     source = (ROOT / 'hooks/watch_agent_mail_signals.sh').read_text()
-    start = source.index("import json, sys, time\n", source.index('state_should_attempt()'))
+    heredoc = "<<'PY'\n"
+    start = source.index(heredoc, source.index('state_should_attempt()')) + len(heredoc)
     block = source[start:source.index('\nPY\n', start)]
     result = subprocess.run([sys.executable, '-I', '-B', str(SCRIPT), 'instrument-python',
         '--root', str(root), '--phase', 'first', '--python', sys.executable, '--', '-',
-        str(root / 'runtime/notify-state.json'), 'MeasureSuccess', '36', '30'],
+        str(root / 'runtime/notify-state.json'), 'MeasureSuccess', '36', '30',
+        str(root / 'signals/agents/MeasureSuccess/36.signal')],
         input=block, text=True, capture_output=True, timeout=5)
     assert result.returncode == 1, result.stderr
     begin, output = [json.loads(line) for line in (root / 'io-first.jsonl').read_text().splitlines()]
