@@ -10544,11 +10544,76 @@ def _spawn_browser_modes(*, unavailable=None):
     return tools.launch_browser_modes(config, unavailable=unavailable)
 
 
+BROWSER_PREFS_PATH = Path(RUNTIME_DIR) / "browser-prefs.json"
+_BROWSER_PROFILES_CACHE: tuple[float, list] = (0.0, [])
+_BROWSER_PROFILE_ID = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
+
+
+def _browser_profile_entry(value):
+    if not isinstance(value, dict):
+        return None
+    profile_id, name = value.get("id"), value.get("name")
+    if not isinstance(profile_id, str) or not _BROWSER_PROFILE_ID.fullmatch(profile_id):
+        return None
+    return {"id": profile_id, "name": name if isinstance(name, str) and name else profile_id}
+
+
+def _browser_prefs():
+    """{public_profile, login_profiles}; unreadable is an empty preference."""
+    try:
+        raw = json.loads(BROWSER_PREFS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    public = _browser_profile_entry(raw.get("public_profile"))
+    logins = []
+    for value in raw.get("login_profiles") or []:
+        entry = _browser_profile_entry(value)
+        if entry and entry not in logins:
+            logins.append(entry)
+    return {"public_profile": public, "login_profiles": logins[:8]}
+
+
+def _save_browser_prefs(public, logins):
+    data = {"version": 1, "public_profile": public, "login_profiles": logins[:8]}
+    BROWSER_PREFS_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".browser-prefs-", dir=BROWSER_PREFS_PATH.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, BROWSER_PREFS_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return data
+
+
+def _browser_profiles_cached():
+    global _BROWSER_PROFILES_CACHE
+    now = time.time()
+    if now - _BROWSER_PROFILES_CACHE[0] < 60:
+        return _BROWSER_PROFILES_CACHE[1]
+    profiles = _child_tools_module().browser_profiles()
+    _BROWSER_PROFILES_CACHE = (now, profiles)
+    return profiles
+
+
 def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     modes = tools.launch_browser_modes(config)
-    catalog = {"browser_modes": modes}
+    ego = tools.ego_state()
+    prefs = _browser_prefs()
+    catalog = {"browser_modes": modes,
+               "browser": {"ego": {"state": ego["state"], "version": ego["version"],
+                                   "platform": sys.platform},
+                           "public_profile": prefs["public_profile"],
+                           "login_profiles": prefs["login_profiles"],
+                           "login_profile_count": len(prefs["login_profiles"])}}
     harnesses = {key for key in ("codex", "dsh", "hermes", "antigravity") if "personal" in modes.get(key, ())}
     if status := _personal_browser_status(harnesses, tools, config):
         catalog["personal_browser_status"] = status
@@ -11336,7 +11401,7 @@ def _load_child_tools(path):
 
 
 def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
-                      chrome_device: str) -> tuple[tuple[str, ...], str | None]:
+                      chrome_device: str, *, provider_id: str | None = None) -> tuple[tuple[str, ...], str | None]:
     """Launcher arguments for the payload's base/tools, or an error message.
 
     Omitted fields add nothing. Explicit default/empty selections suppress
@@ -11358,6 +11423,34 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     if spec["base"] != "default":
         args += ["--base", spec["base"]]
     tools = spec["tools"]
+    if tools.get("browser_mode") == "ego":
+        prefs = _browser_prefs()
+        public = (prefs["public_profile"] or {}).get("id")
+        logins = [entry["id"] for entry in prefs["login_profiles"]]
+        profile, auth = tools.get("browser_profile"), tools.get("browser_auth")
+        go_provider = str(provider_id or provider).lower() in {"go", "opencode", "opencode-go"} or str(provider_id or provider).lower().startswith("opencode")
+        if not profile:
+            if auth == "login":
+                if len(logins) != 1:
+                    return (), "ego_profile_required: configure one login profile in Settings"
+                profile = logins[0]
+            elif auth == "public" or (auth is None and go_provider):
+                if not public:
+                    return (), "ego_public_profile_required: set the public profile in Settings"
+                profile = public
+            else:
+                return (), "ego_profile_required: choose No sign-in or Sign in"
+        if auth == "public" and profile != public:
+            return (), "ego_profile_missing: that id is not the public profile"
+        if auth == "login" and profile not in logins:
+            return (), "ego_profile_missing: that id is not a configured login profile"
+        if profile == public:
+            auth = auth or "public"
+        elif profile in logins:
+            auth = auth or "login"
+        else:
+            return (), "ego_profile_missing: choose a profile configured in Settings"
+        tools = {**tools, "browser_profile": profile, "browser_auth": auth}
     if "browser" in tools:
         device = tools["browser"]["device"]
         args += ["--tools", "browser:" + device if device else "browser"]
@@ -11365,6 +11458,10 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "no-browser"]
     if "browser_mode" in tools:
         args += ["--tools", "browser-mode:" + tools["browser_mode"]]
+    if "browser_profile" in tools:
+        args += ["--tools", "browser-profile:" + tools["browser_profile"]]
+    if "browser_auth" in tools:
+        args += ["--tools", "browser-auth:" + tools["browser_auth"]]
     if "chrome_extension" in tools:
         args += ["--tools", "chrome-extension"]
     if tools.get("screen_off"):
@@ -11517,7 +11614,7 @@ def do_spawn(payload: dict) -> dict:
     # base / tools (hooks/child_tools.py). Everything that depends on the
     # child's final directory is checked again by the launcher, which fails
     # closed before tmux starts.
-    tools_args, tools_error = _spawn_tools_args(payload, harness if is_native else provider, chrome, chrome_device)
+    tools_args, tools_error = _spawn_tools_args(payload, harness if is_native else provider, chrome, chrome_device, provider_id=provider)
     if tools_error:
         return {"ok": False, "error": tools_error}
     if provider == "claude":
@@ -12935,6 +13032,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/spawn-names':
                 payload=spawn_names_payload()
                 payload['capabilities']={'worktree':False,'browser':False,'tools':False,'terminal_open':False,'annotations':False}
+            elif path=='/api/browser-profiles':
+                payload={'profiles':_browser_profiles_cached(),'ego':_child_tools_module().ego_state()}
+            elif path=='/api/browser-prefs':
+                payload=_browser_prefs()
             elif path=='/api/name-status':
                 payload=dict(name=query.get('name',[''])[0],status=_spawn_name_status(query.get('name',[''])[0]))
             elif path=='/api/suggest-name':
@@ -13255,6 +13356,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(spawn_names_payload()).encode(), "application/json; charset=utf-8")
             except ValueError as e:
                 self._send(503, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json; charset=utf-8")
+        elif path == "/api/browser-profiles":
+            self._send(200, json.dumps({"profiles": _browser_profiles_cached(),
+                                        "ego": _child_tools_module().ego_state()}).encode(),
+                       "application/json; charset=utf-8")
+        elif path == "/api/browser-prefs":
+            self._send(200, json.dumps(_browser_prefs()).encode(), "application/json; charset=utf-8")
         elif path == "/api/name-status":
             query = parse_qs(urlparse(self.path).query)
             name = (query.get("name") or [""])[0]
@@ -13640,6 +13747,44 @@ class Handler(BaseHTTPRequestHandler):
                            "application/json; charset=utf-8")
                 return
             self._send(200, json.dumps({"ok": True, "connection": saved}).encode(),
+                       "application/json; charset=utf-8")
+            return
+        if path == "/api/browser-prefs":
+            if not _same_origin_request(self):
+                self._send(403, b'{"ok":false,"error":"cross_origin_browser_prefs"}',
+                           "application/json; charset=utf-8")
+                return
+            public = _browser_profile_entry(body.get("public_profile")) if body.get("public_profile") is not None else None
+            raw_logins = body.get("login_profiles") or []
+            logins = []
+            if not isinstance(raw_logins, list):
+                raw_logins = None
+            elif raw_logins:
+                for value in raw_logins:
+                    entry = _browser_profile_entry(value)
+                    if entry is None or entry in logins:
+                        logins = None
+                        break
+                    logins.append(entry)
+            if logins is None or (body.get("public_profile") is not None and public is None):
+                self._send(400, b'{"ok":false,"error":"invalid_browser_profile"}',
+                           "application/json; charset=utf-8")
+                return
+            if public and any(entry["id"] == public["id"] for entry in logins):
+                self._send(400, b'{"ok":false,"error":"profile_in_both_lists"}',
+                           "application/json; charset=utf-8")
+                return
+            known = {entry["id"] for entry in _browser_profiles_cached()}
+            if not known:
+                self._send(409, b'{"ok":false,"error":"ego_not_running"}',
+                           "application/json; charset=utf-8")
+                return
+            if (public and public["id"] not in known) or any(entry["id"] not in known for entry in logins):
+                self._send(400, b'{"ok":false,"error":"ego_profile_missing"}',
+                           "application/json; charset=utf-8")
+                return
+            saved = _save_browser_prefs(public, logins)
+            self._send(200, json.dumps({"ok": True, **saved}).encode(),
                        "application/json; charset=utf-8")
             return
         if path == "/api/spawn":

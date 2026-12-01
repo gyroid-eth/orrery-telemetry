@@ -69,6 +69,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from functools import lru_cache
 from pathlib import Path
@@ -76,8 +77,97 @@ from typing import Any
 
 BASES = ("default", "mail-only")
 ACCESS = ("read", "operate")
-BROWSER_MODES = ("off", "temporary", "personal")
-TOOL_KINDS = ("browser", "browser_mode", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
+BROWSER_MODES = ("off", "temporary", "personal", "ego")
+BROWSER_AUTHS = ("public", "login")
+TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
+              "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
+# profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
+PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
+_EGO_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _ego_candidates(home=None):
+    base = Path(home).expanduser() if home else Path.home()
+    yield base / ".local" / "bin" / "ego-browser"
+    found = shutil.which("ego-browser")
+    if found:
+        yield Path(found)
+
+
+def ego_binary(home=None) -> str:
+    """The CLI the launcher can execute, or empty. Never guesses a path."""
+    for candidate in _ego_candidates(home):
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
+    return ""
+
+
+def ego_state(home=None, *, refresh: bool = False) -> dict:
+    """{state, version, binary}; platform-gated and cached for 30 seconds."""
+    key = str(home or "")
+    now = time.monotonic()
+    hit = _EGO_CACHE.get(key)
+    if hit and not refresh and now - hit[0] < 30:
+        return dict(hit[1])
+    if sys.platform != "darwin" or running_in_wsl():
+        state = {"state": "platform_unsupported", "version": "", "binary": ""}
+    else:
+        binary = ego_binary(home)
+        if not binary:
+            state = {"state": "not_installed", "version": "", "binary": ""}
+        else:
+            try:
+                result = subprocess.run([binary, "--version"], capture_output=True,
+                                        text=True, timeout=1)
+            except (OSError, subprocess.SubprocessError):
+                state = {"state": "error", "version": "", "binary": binary}
+            else:
+                text = (result.stdout or result.stderr or "").strip().splitlines()
+                version = text[0].strip() if text else ""
+                state = {"state": "ready" if result.returncode == 0 else "error",
+                         "version": version, "binary": binary}
+    _EGO_CACHE[key] = (now, state)
+    return dict(state)
+
+
+def browser_profiles(home=None, *, timeout: float = 3.0) -> list[dict]:
+    """profiles() from the running app, normalized; [] when unavailable."""
+    binary = ego_binary(home)
+    if not binary:
+        return []
+    script = ('const list = await profiles(); console.log(JSON.stringify((list || []).map(p => '
+              '({id: p.id ?? p.profileId, name: p.name ?? p.displayName ?? p.label}))));')
+    try:
+        result = subprocess.run([binary, "nodejs", "-e", script], capture_output=True,
+                                text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode:
+        return []
+    rows = None
+    for line in reversed((result.stdout or "").splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, list):
+            rows = value
+            break
+    if not isinstance(rows, list):
+        return []
+    profiles = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        profile_id, name = row.get("id"), row.get("name")
+        if not isinstance(profile_id, str) or not PROFILE_ID_RE.fullmatch(profile_id):
+            continue
+        profiles.append({"id": profile_id,
+                         "name": name if isinstance(name, str) and name else profile_id})
+    return profiles
 CODEX_CHROME_PLUGIN = "chrome@openai-bundled"
 CODEX_NATIVE_CUA_PLUGIN = "unified-computer-use@openai-bundled"
 SERVER_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -286,6 +376,22 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
             raise ToolsError("Select one Browser mode")
         result["browser_mode"] = mode
 
+    mode = tools.get("browser_mode")
+    if "browser_profile" in tools:
+        if mode != "ego":
+            raise ToolsError("browser_profile requires browser_mode ego")
+        profile = tools["browser_profile"]
+        if not isinstance(profile, str) or not PROFILE_ID_RE.fullmatch(profile):
+            raise ToolsError("browser_profile must be one profile id (1-64 chars, no spaces, commas or quotes)")
+        result["browser_profile"] = profile
+    if "browser_auth" in tools:
+        if mode != "ego":
+            raise ToolsError("browser_auth requires browser_mode ego")
+        auth = tools["browser_auth"]
+        if auth not in BROWSER_AUTHS:
+            raise ToolsError("browser_auth must be \"public\" or \"login\"")
+        result["browser_auth"] = auth
+
     if "browser" in tools:
         browser = tools["browser"]
         if browser is True:
@@ -416,6 +522,16 @@ def parse_cli(values: list[str]) -> dict:
                 if "browser_mode" in tools:
                     raise ToolsError("Select one Browser mode")
                 tools["browser_mode"] = rest
+            elif kind == "browser-profile":
+                if not rest or not PROFILE_ID_RE.fullmatch(rest):
+                    raise ToolsError("--tools browser-profile needs one profile id")
+                if "browser_profile" in tools:
+                    raise ToolsError("--tools browser-profile given twice")
+                tools["browser_profile"] = rest
+            elif kind == "browser-auth" and rest in BROWSER_AUTHS:
+                if "browser_auth" in tools:
+                    raise ToolsError("--tools browser-auth given twice")
+                tools["browser_auth"] = rest
             elif item == "no-browser":
                 tools["browser_off"] = True
             elif item == "chrome-extension":
@@ -477,7 +593,7 @@ def check_provider(spec: dict, provider: str) -> None:
     elif provider in ("gemini", "antigravity", "agy") and sys.platform in {"darwin", "linux"}:
         names = tools.get("mcp", [])
         screen = tools.get("screen")
-        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode"}
+        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth"}
                 or (screen and screen["server"] != SCREEN_SERVER)
                 or any(name != SCREEN_SERVER for name in names)):
             raise ToolsError("Antigravity supports only the managed Computer use selection")
@@ -494,7 +610,7 @@ def merge_chrome(spec: dict, chrome: bool, device: str, *, provider="claude") ->
     Both may be given only when they agree on the deviceId."""
     browser = spec["tools"].get("browser")
     mode = spec["tools"].get("browser_mode")
-    if (spec["tools"].get("browser_off") or mode in ("off", "temporary")) and (chrome or device):
+    if (spec["tools"].get("browser_off") or mode in ("off", "temporary", "ego")) and (chrome or device):
         raise ToolsError("Browser Off cannot be combined with Claude in Chrome")
     if mode == "personal" and provider == "claude":
         return True, device
@@ -580,6 +696,8 @@ def _describe(spec: dict, provider: str = "claude") -> list[str]:
                      if provider != "codex" else "browser (the chrome-devtools MCP server)")
     if "chrome_extension" in tools:
         parts.append("Chrome extension plugin")
+    if tools.get("browser_mode") == "ego":
+        parts.append("ego lite browser")
     screen = tools.get("screen")
     if screen is not None:
         where = f"MCP server {screen['server']}" if screen["server"] else "computer use"
@@ -732,9 +850,17 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
         raise ToolsError("The built-in computer use exists only on macOS; on this OS name "
                          "the screen server: screen:<read|operate>:<server>")
 
+    extra_settings = {}
     if platform == "darwin":
-        flags += claude_native_screen_flags(platform)[:2]
+        extra_settings["deniedMcpServers"] = [{"serverName": BUILTIN_SCREEN}]
         disallowed.append(f"mcp__{BUILTIN_SCREEN}")
+    # The app installs a global skill that tells every agent to prefer ego.
+    # Children that did not choose ego must not see it; a Claude child that did
+    # keeps it as its browser skill.
+    if mode != "ego":
+        extra_settings["skillOverrides"] = {"ego-browser": "off"}
+    if extra_settings:
+        flags += ["--settings", json.dumps(extra_settings, separators=(",", ":"))]
     names = list(tools.get("mcp", ()))
     if screen is not None and screen["server"] is not None:
         names.append(screen["server"])
@@ -768,7 +894,7 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
         if name in servers:
             raise ToolsError("Select one browser server")
         servers[name] = definition
-    if (mail_only or tools.get("browser_off") or mode in ("off", "temporary")) and not chrome:
+    if (mail_only or tools.get("browser_off") or mode in ("off", "temporary", "ego")) and not chrome:
         flags.append("--no-chrome")
     if allowed:
         flags += ["--allowed-tools", ",".join(allowed)]
@@ -926,13 +1052,14 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None):
         choices[key].append("personal")
     choices["hermes"] = list(choices["dsh"])
     choices["antigravity"] = []
+    inherited = None
     if sys.platform in {"darwin", "linux"}:
         try:
             inherited = _agy_inherited_servers(
                 (home or Path.home()) / ".gemini" / "config" / "mcp_config.json", "global")
         except ToolsError:
-            return choices
-        if not _agy_managed_browser_conflict(inherited):
+            inherited = None
+        if inherited is not None and not _agy_managed_browser_conflict(inherited):
             choices["antigravity"] = ["off"]
             if have_temporary:
                 choices["antigravity"].append("temporary")
@@ -942,6 +1069,12 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None):
                 pass
             else:
                 choices["antigravity"].append("personal")
+    ego = ego_state(home)
+    if ego["state"] == "ready":
+        for modes in choices.values():
+            modes.append("ego")
+    elif unavailable is not None and ego["state"] == "platform_unsupported":
+        unavailable["ego"] = {"reason": "ego lite runs on macOS and Windows; Linux is planned."}
     return choices
 
 
@@ -1495,6 +1628,24 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += " Use the harness's built-in tools, including web search or fetch when available."
     if spec["tools"].get("browser_off") or mode == "off":
         head += " The browser integration is off for this launch."
+    elif mode == "ego":
+        profile = spec["tools"].get("browser_profile")
+        binary = ego_binary() or "ego-browser"
+        if not profile:
+            head += (" The ego lite profile is missing for this launch. Do not create a "
+                     "task space; report this to " + report_to + " and stop.")
+        else:
+            head += (
+                " The Browser setting is ego lite, profile id " + profile + ". Use only "
+                "this browser. Write the script to a file under the child runtime dir and run: "
+                + binary + " nodejs < <file>. Minimal script: "
+                "const task = await taskSpace(\"orrery/<child>/<slug>\", {profileId: \""
+                + profile + "\"}); const page = task.page(\"p1\"); await page.goto(\"https://...\"); "
+                "console.log(await page.snapshot()); then, after the last output, a separate run: "
+                "task.finish({ keep: [] }). Always pass profileId; if you cannot, stop and report. "
+                "Use only this API (help(\"page.click\") for the rest); do not import Playwright "
+                "or call locator()/route(). If a call fails, stop; do not switch to Chrome, "
+                "another profile, or a new space. For login/CAPTCHA/2FA call task.handOff() and stop.")
     elif mode:
         head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
         if mode == "personal" and provider != "claude":

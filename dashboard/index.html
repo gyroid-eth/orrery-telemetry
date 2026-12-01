@@ -2804,6 +2804,18 @@
         <span class="st-switch-track" aria-hidden="true"></span>
       </label>
     </section>
+    <section class="st-sec" id="st-browser">
+      <h3 class="st-h">BROWSER<span>EGO LITE PROFILES</span></h3>
+      <div class="st-row"><span class="lab">Public profile</span>
+        <select id="ego-public-profile" aria-label="Public ego lite profile" style="max-width:190px"></select></div>
+      <div class="st-row"><span class="lab">Login profile</span>
+        <select id="ego-login-profile" aria-label="Login ego lite profile" style="max-width:190px"></select></div>
+      <p class="st-note" id="ego-profile-note">No sign-in uses the public profile; Sign in uses the login profile.</p>
+      <div class="st-foot" style="justify-content:flex-start;gap:10px">
+        <button class="st-reset" id="ego-profile-save" type="button">SAVE</button>
+        <span class="st-note" id="ego-profile-status" role="status"></span>
+      </div>
+    </section>
     <section class="st-sec" id="st-usage">
       <h3 class="st-h">USAGE<span>LEFT · PROVIDERS</span></h3>
       <div id="usage-provider-rows">
@@ -39616,6 +39628,64 @@ setInterval(()=>{
     setTimeout(()=>spawnMurmur(name,pickMurmur(name,'say')), i*250);
   });
 },1500);
+</script>
+<script>
+/* ego lite profiles: the public/login ids the New agent's two choices resolve to. */
+(function(){
+  const publicSel=document.getElementById('ego-public-profile');
+  const loginSel=document.getElementById('ego-login-profile');
+  const save=document.getElementById('ego-profile-save');
+  const status=document.getElementById('ego-profile-status');
+  const note=document.getElementById('ego-profile-note');
+  if(!publicSel||!loginSel||!save)return;
+  let profiles=[],loaded=false,busy=false;
+  const label=entry=>entry?entry.name||entry.id:'';
+  function fill(select,value){
+    select.replaceChildren();
+    const none=document.createElement('option');none.value='';none.textContent='(none)';select.append(none);
+    for(const entry of profiles){
+      const option=document.createElement('option');option.value=entry.id;
+      option.textContent=label(entry);select.append(option);
+    }
+    select.value=value&&profiles.some(entry=>entry.id===value)?value:'';
+  }
+  async function load(){
+    if(loaded)return;loaded=true;
+    status.textContent='Loading…';
+    try{
+      const [profileResponse,prefResponse]=await Promise.all([
+        fetch('/api/browser-profiles',{cache:'no-store'}),fetch('/api/browser-prefs',{cache:'no-store'})]);
+      if(!profileResponse.ok||!prefResponse.ok)throw new Error('unavailable');
+      const profileData=await profileResponse.json(),prefs=await prefResponse.json();
+      profiles=Array.isArray(profileData.profiles)?profileData.profiles:[];
+      fill(publicSel,prefs.public_profile?.id);
+      const login=(prefs.login_profiles||[])[0];
+      fill(loginSel,login?.id);
+      note.textContent=profiles.length?'No sign-in uses the public profile; Sign in uses the login profile.':'ego lite is not running; open it, then reopen Settings.';
+      status.textContent='';
+    }catch(_){
+      note.textContent='ego lite profiles are unavailable. Open ego lite, then reopen Settings.';
+      status.textContent='';
+    }
+    save.disabled=false;
+  }
+  document.getElementById('settings-btn')?.addEventListener('click',load);
+  save.addEventListener('click',async()=>{
+    if(busy)return;
+    busy=true;save.disabled=true;status.textContent='Saving…';
+    const pick=select=>profiles.find(entry=>entry.id===select.value)||null;
+    const body={public_profile:pick(publicSel),
+      login_profiles:pick(loginSel)?[pick(loginSel)]:[]};
+    try{
+      const response=await fetch('/api/browser-prefs',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok||!result.ok)throw new Error(result.error||response.status);
+      status.textContent='Saved.';
+    }catch(error){status.textContent='Could not save: '+String(error.message||error);}
+    busy=false;save.disabled=false;
+  });
+})();
 </script>
 </body>
 </html>

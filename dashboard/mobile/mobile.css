@@ -472,6 +472,12 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .spawn-browser-menu button:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--control-active)}
 .spawn-browser-menu button[aria-pressed=true]::after{content:"✓";float:right;padding-left:12px;color:var(--amber)}
 .spawn-browser-menu button[hidden]{display:none}
+.spawn-ego-auth{margin-top:4px;padding:7px 4px 2px;border-top:1px solid var(--line, rgba(255,255,255,.1))}
+.spawn-ego-auth[hidden]{display:none!important}
+.spawn-ego-auth button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 10px}
+.spawn-ego-auth button b{font-size:12px;font-weight:600}
+.spawn-ego-auth button small{font-size:10px;opacity:.62}
+.spawn-ego-auth button[aria-pressed=true]::after{content:none!important}
 .mobile #spawn-browser[data-browser-mode]+.spawn-tool-help{display:none}
 .spawn-tool-help{
   display:none;position:absolute;z-index:3;right:0;bottom:calc(100% + 8px);width:min(250px,70vw);padding:8px 10px;
