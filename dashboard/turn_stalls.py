@@ -73,6 +73,21 @@ class Monitor:
         return json.dumps([sample["project_key"], sample["name"], int(sample["stall_at"]),
                            sample.get("reason_code") or "unknown"])
 
+    def _deliver(self, row, sample, now):
+        if not sample.get("parent"):
+            row["notification_status"] = "no_parent"
+            return
+        try:
+            status = self.send(sample)
+            row["notification_status"] = status if status in {
+                "sent", "failed", "parent_unverified", "delivery_unknown"
+            } else "delivery_unknown"
+        except Exception:
+            row["notification_status"] = "delivery_unknown"
+            logging.warning("Stalled-turn delivery result is unknown for %s", sample["name"])
+        if row["notification_status"] == "failed":
+            row["retry_at"] = now + 60
+
     def tick(self, samples, *, now=None) -> None:
         now = time.time() if now is None else now
         samples = list(samples)
@@ -88,7 +103,16 @@ class Monitor:
                 old = rows.get(key)
                 if old is not None:
                     self._pending.pop(key, None)
-                    if now - old.get("last_seen", now) >= 3600:
+                    if (old.get("notification_status") == "failed"
+                            and old.get("attempts", 1) < 2
+                            and now >= old.get("retry_at", 0)):
+                        old["attempts"] = old.get("attempts", 1) + 1
+                        old["notification_status"] = "delivery_unknown"
+                        changed = True
+                        # Commit the retry before a call whose result could be lost.
+                        saved = save_events(self.path, rows, saved)
+                        self._deliver(old, sample, now)
+                    elif now - old.get("last_seen", now) >= 3600:
                         old["last_seen"] = now
                         changed = True
                     continue
@@ -96,23 +120,13 @@ class Monitor:
                     self._pending[key] = now
                     continue
                 self._pending.pop(key, None)
-                row = dict(sample, event_id=str(uuid.uuid4()),
+                row = dict(sample, event_id=str(uuid.uuid4()), attempts=1,
                            notification_status="delivery_unknown", last_seen=now)
                 rows[key] = row
                 changed = True
                 # Commit the claim before a call whose result could be lost.
                 saved = save_events(self.path, rows, saved)
-                if not sample.get("parent"):
-                    row["notification_status"] = "no_parent"
-                    continue
-                try:
-                    status = self.send(sample)
-                    row["notification_status"] = status if status in {
-                        "sent", "failed", "parent_unverified", "delivery_unknown"
-                    } else "delivery_unknown"
-                except Exception:
-                    row["notification_status"] = "delivery_unknown"
-                    logging.warning("Stalled-turn delivery result is unknown for %s", sample["name"])
+                self._deliver(row, sample, now)
             for key in set(self._pending) - keys:
                 del self._pending[key]
             for key, row in list(rows.items()):

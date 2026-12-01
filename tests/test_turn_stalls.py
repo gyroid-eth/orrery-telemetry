@@ -72,6 +72,33 @@ def test_restart_does_not_send_the_same_stall_again(tmp_path):
     assert len(sent) == 2
 
 
+def test_a_failed_delivery_is_retried_once(tmp_path):
+    path = tmp_path / "turn-stalls.json"
+    sent, results = [], iter(("failed", "sent"))
+    watcher = turn_stalls.Monitor(path, lambda row: sent.append(row) or next(results))
+    watcher.tick([sample()], now=NOW)
+    watcher.tick([sample()], now=NOW + 10)
+    assert len(sent) == 1
+    watcher.tick([sample()], now=NOW + 20)
+    assert len(sent) == 1  # still inside the retry delay
+    watcher.tick([sample()], now=NOW + 80)
+    watcher.tick([sample()], now=NOW + 90)
+    assert len(sent) == 2
+    saved = json.loads(path.read_text())
+    row = list(saved["events"].values())[0]
+    assert (row["attempts"], row["notification_status"]) == (2, "sent")
+
+
+def test_an_unknown_delivery_is_not_retried(tmp_path):
+    path = tmp_path / "turn-stalls.json"
+    sent = []
+    watcher = turn_stalls.Monitor(path, lambda row: sent.append(row) or "delivery_unknown")
+    watcher.tick([sample()], now=NOW)
+    watcher.tick([sample()], now=NOW + 10)
+    watcher.tick([sample()], now=NOW + 100)
+    assert len(sent) == 1
+
+
 def test_parentless_stall_is_recorded_without_mail(tmp_path):
     path = tmp_path / "turn-stalls.json"
     sent = []
