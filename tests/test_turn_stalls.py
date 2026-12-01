@@ -35,21 +35,37 @@ def test_same_stall_is_sent_once_and_a_new_stall_rearms(tmp_path):
     assert len(sent) == 2
 
 
+def test_one_observation_does_not_send(tmp_path):
+    sent = []
+    watcher = monitor(tmp_path / "turn-stalls.json", sent)
+    watcher.tick([sample()], now=NOW)
+    assert not sent
+    watcher.tick([sample()], now=NOW + 10)
+    assert len(sent) == 1
+
+
 def test_restart_does_not_send_the_same_stall_again(tmp_path):
     path = tmp_path / "turn-stalls.json"
     sent = []
-    monitor(path, sent).tick([sample()], now=NOW)
+    first = monitor(path, sent)
+    first.tick([sample()], now=NOW)
+    first.tick([sample()], now=NOW + 10)
     assert len(sent) == 1
-    monitor(path, sent).tick([sample()], now=NOW + 100)
+    second = monitor(path, sent)
+    second.tick([sample()], now=NOW + 100)
+    second.tick([sample()], now=NOW + 110)
     assert len(sent) == 1
-    monitor(path, sent).tick([sample(stall_at=NOW + 200)], now=NOW + 210)
+    second.tick([sample(stall_at=NOW + 200)], now=NOW + 210)
+    second.tick([sample(stall_at=NOW + 200)], now=NOW + 220)
     assert len(sent) == 2
 
 
 def test_parentless_stall_is_recorded_without_mail(tmp_path):
     path = tmp_path / "turn-stalls.json"
     sent = []
-    monitor(path, sent).tick([sample(parent="")], now=NOW)
+    watcher = monitor(path, sent)
+    watcher.tick([sample(parent="")], now=NOW)
+    watcher.tick([sample(parent="")], now=NOW + 10)
     assert not sent
     saved = json.loads(path.read_text())
     assert list(saved["events"].values())[0]["notification_status"] == "no_parent"
@@ -83,6 +99,27 @@ def test_samples_skip_a_stop_the_capacity_monitor_already_claimed(monkeypatch):
     monkeypatch.setattr(server, "_provider_stall_state",
                         lambda name, session: {"phase": "candidate", "first_seen": NOW - 5})
     assert server._stalled_turn_samples() == []
+
+
+def test_samples_skip_a_pane_that_still_shows_capacity(monkeypatch):
+    monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": {"created": 1, "session_id": "s"}})
+    monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row(program="codex")])
+    monkeypatch.setattr(server, "_resume_registration",
+                        lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
+    monkeypatch.setattr(server, "_provider_capacity_now", lambda name, session: True)
+    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
+    assert server._stalled_turn_samples() == []
+
+
+def test_capacity_send_defers_to_an_existing_turn_claim(monkeypatch):
+    calls = []
+    monkeypatch.setattr(turn_stalls, "claimed",
+                        lambda path, name, at, window: {"notification_status": "sent"})
+    monkeypatch.setattr(server, "_child_observation_mail",
+                        lambda *args, **kwargs: calls.append(args) or "sent")
+    row = {"name": "ChildCurie"}
+    assert server._provider_stall_send(row, {"since": NOW - 5}) == "sent"
+    assert calls == []
 
 
 def test_samples_skip_a_capacity_mail_for_the_same_stop(monkeypatch):

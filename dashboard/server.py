@@ -8264,6 +8264,20 @@ def _provider_stall_state(name: str, session: dict):
     return _provider_monitor.state(name, _provider_generation(session))
 
 
+def _provider_capacity_now(name: str, session: dict) -> bool:
+    """The current Codex pane is still showing the capacity error."""
+    with _rt_lock:
+        captured = _provider_captures.get(name)
+    if not captured:
+        return False
+    generation, at, evidence = captured
+    if generation != _runtime_generation(session.get("created"), session.get("session_id")):
+        return False
+    if time.monotonic() - at > 30:
+        return False
+    return isinstance(evidence, dict) and evidence.get("state") == "capacity"
+
+
 # PARENT_AGENT is set when a session is created and never changes during it, so
 # a parent that was found is kept for that session generation. An empty or
 # failed answer is never kept: the stop monitor settles "no parent" on its own
@@ -8378,6 +8392,10 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
 
 
 def _provider_stall_send(row: dict, event: dict) -> str:
+    claim = turn_stalls.claimed(Path(RUNTIME_DIR) / "turn-stalls.json",
+                                row["name"], event["since"], window=25)
+    if claim and claim.get("notification_status") in ("sent", "delivery_unknown"):
+        return "sent"
     return _child_observation_mail(row, f"{row['name']} が model の容量エラーで停止",
                                    provider_stalls.message(event))
 
@@ -8402,6 +8420,8 @@ def _stalled_turn_samples() -> list[dict]:
             continue
         # A Codex capacity stop already has its own single parent Mail.  Never
         # announce the same stop twice, including while that claim is pending.
+        if program in ("codex", "codex-cli") and _provider_capacity_now(name, session):
+            continue
         capacity = _provider_stall_state(name, session)
         if capacity:
             seen = capacity.get("since") or capacity.get("first_seen") or 0

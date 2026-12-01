@@ -39,6 +39,22 @@ def message(sample: dict) -> tuple[str, str]:
     )
 
 
+def claimed(path, name: str, at: int, *, window: int = 60):
+    """The durable turn claim for this child near one stop, if any."""
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        with locked_events(path) as (rows, _saved):
+            for row in rows.values():
+                if (row.get("name") == name
+                        and abs(int(row.get("stall_at", 0)) - int(at)) <= window):
+                    return dict(row)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 class Monitor:
     """One durable claim per (child generation, stopped turn)."""
 
@@ -46,6 +62,9 @@ class Monitor:
         self.path = Path(path)
         self.send = send
         self._lock = threading.RLock()
+        # A stop must survive two observations before it is announced.  This
+        # gives the capacity monitor a full cycle to claim the same stop first.
+        self._pending = {}
 
     @staticmethod
     def _key(sample: dict) -> str:
@@ -60,14 +79,21 @@ class Monitor:
             return
         with self._lock, locked_events(self.path) as (rows, saved):
             changed = False
+            keys = set()
             for sample in samples:
                 key = self._key(sample)
+                keys.add(key)
                 old = rows.get(key)
                 if old is not None:
+                    self._pending.pop(key, None)
                     if now - old.get("last_seen", now) >= 3600:
                         old["last_seen"] = now
                         changed = True
                     continue
+                if key not in self._pending:
+                    self._pending[key] = now
+                    continue
+                self._pending.pop(key, None)
                 row = dict(sample, event_id=str(uuid.uuid4()),
                            notification_status="delivery_unknown", last_seen=now)
                 rows[key] = row
@@ -85,6 +111,8 @@ class Monitor:
                 except Exception:
                     row["notification_status"] = "delivery_unknown"
                     logging.warning("Stalled-turn delivery result is unknown for %s", sample["name"])
+            for key in set(self._pending) - keys:
+                del self._pending[key]
             for key, row in list(rows.items()):
                 if now - row.get("last_seen", now) >= RETENTION_SECONDS:
                     del rows[key]
