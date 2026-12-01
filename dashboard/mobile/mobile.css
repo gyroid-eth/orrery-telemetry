@@ -386,7 +386,7 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
   @keyframes graph-selection-appear{from{opacity:0}}
 }
 .mobile #net .node .mobile-node-hit{fill:transparent;stroke:none;pointer-events:all}.mobile #net .node[role=button]>text{pointer-events:all}
-.mobile .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.mobile .sr-only,.mobile .conversation-table>.conversation-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .mobile #gsvg{touch-action:none}
 .mobile #net.focus .node:not(.hl){opacity:.26}
 .mobile #net.node-dragging :is(#gsvg,.node[role=button]){cursor:grabbing}
@@ -1046,7 +1046,7 @@ html[data-demo="on"] .reader-bar::after{
 .reader-composer{position:absolute;z-index:6;inset:auto 0 0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--hair);background:var(--panel);max-height:calc(100% - 48px - env(safe-area-inset-top));overflow:auto;overscroll-behavior:contain}
 .reader-composer .terminal-compose-label{clear:both}.reader-composer .terminal-pane-button{margin-bottom:8px;max-width:calc(100% - 40px);overflow-wrap:anywhere}.reader-composer .terminal-help,.reader-composer .terminal-input-meta>span:first-child{display:none}.mobile .reader-composer .terminal-text{height:86px;font-size:16px}
 .mobile .reader-fullscreen>.terminal-message:empty{display:none}.mobile .reader-fullscreen>.terminal-message:not(:empty){position:static;order:-1;flex:none;margin:var(--reader-content-top) 0 0;background:var(--panel);border:1px solid var(--alert);color:var(--ink);padding:7px 10px;max-height:25%;overflow:auto}
-.mobile .reader-fullscreen .conversation-status:not([hidden]){position:static;flex:none;padding:var(--reader-conversation-top) 10px 7px;border:0;border-bottom:1px solid var(--hair);background:var(--panel);font:11px/1.7 var(--mono);color:var(--ink)}
+.mobile .reader-fullscreen .conversation>.conversation-status:not([hidden]){position:static;flex:none;padding:var(--reader-conversation-top) 10px 7px;border:0;border-bottom:1px solid var(--hair);background:var(--panel);font:11px/1.7 var(--mono);color:var(--ink)}
 .reader-fullscreen .conversation-retry{position:absolute;z-index:3;top:100px;right:8px;background:var(--panel)}
 .reader-fullscreen .conversation-preview{position:absolute;inset:var(--reader-content-top) -8px 0;z-index:8;border-radius:0;padding-bottom:env(safe-area-inset-bottom)}
 .conversation-activity{font:10px/1.7 var(--mono);color:var(--ink-dim);padding:3px 0}.conversation-activity:before{content:'● ';color:var(--amber)}.conversation-activity.reply-needed{color:var(--alert)}.conversation-activity.reply-needed:before{color:var(--alert)}
@@ -1099,7 +1099,7 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .mobile .conversation-mail-body{padding-left:15px;font:12px/1.8 var(--mono);margin:0}
 .mobile .conversation-mail-body:not([hidden]){display:flow-root}
 
-.reader-fullscreen:has(>.terminal-message:not(:empty)) .conversation-status:not([hidden]){padding-top:7px}
+.reader-fullscreen:has(>.terminal-message:not(:empty)) .conversation>.conversation-status:not([hidden]){padding-top:7px}
 .reader-fullscreen:has(>.terminal-message:not(:empty)) .conversation-list,.reader-fullscreen .conversation:has(>.conversation-status:not([hidden])) .conversation-list{padding-top:14px}
 
 /* Confirmation and receipts stay inside the shared text dock. */
