@@ -31,7 +31,7 @@ ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]*|[^\x00-\x7f\s]+")
 # Box drawing and UI punctuation are geometry, not prose. They are never
 # redacted; a wide CJK glyph is measured as two cells like tmux does.
-STRUCTURAL = set("╭╮╰╯│─━┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬❯›»‹>⌸☤⛶⌘↑↓←→·…—●•○⏳█░▸▾▴⏱✓✗")
+STRUCTURAL = set("╭╮╰╯│─━┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬❯›»‹>⌸☤⛶⌘↑↓←→·…—●•○⏳⚠⚡✻✳█░▸▾▴⏱✓✗")
 KEEP_DEFAULT = {
     "commands", "items", "exit", "esc", "interrupt", "enter", "allow", "deny",
     "high", "low", "tab", "for", "to", "agents", "queue", "model", "effort", "select", "review",

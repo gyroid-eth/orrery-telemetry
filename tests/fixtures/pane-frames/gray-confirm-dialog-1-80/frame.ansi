@@ -1,0 +1,5 @@
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 2, "cursor_y": 1, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "hermes", "expected": "refuse"}
+xx xxx xxxx to xxxx xxxx xxxx to xxxxxxxx?
+❯ xx Yes
+  xx No
+Esc to cancel
