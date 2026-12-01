@@ -141,6 +141,7 @@
     "/home/alice/.agentstack/backups",
     "/home/alice/.agentstack/bin",
     "/home/alice/.agentstack/bin/lib",
+    "/home/alice/.agentstack/bin/lib/scope_namespace",
     "/home/alice/.agentstack/claude",
     "/home/alice/.agentstack/codex",
     "/home/alice/.agentstack/dashboard",
