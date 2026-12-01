@@ -39,3 +39,45 @@ def test_keys_response_is_bound_to_target_and_key():
     client._post = wrong_key
     with pytest.raises(mobile.InputUnavailable):
         client.call('keys', dict(payload))
+
+
+def test_interrupt_request_shape_has_no_key_and_needs_a_revision():
+    epoch = 'c' * 32
+    choice, revision = 'a' * 64, 'b' * 64
+    assert mobile.request_fields('interrupt', {'epoch': epoch, 'choice': choice, 'revision': revision})
+    assert not mobile.request_fields('interrupt', {'epoch': epoch, 'choice': choice})
+    assert not mobile.request_fields('interrupt', {'epoch': epoch, 'choice': choice, 'revision': revision, 'key': 'esc'})
+    assert not mobile.request_fields('interrupt', {'epoch': epoch, 'choice': choice, 'revision': revision, 'text': 'hi'})
+
+
+def test_interrupt_response_is_bound_to_the_verified_target():
+    client = mobile.InputClient(1, 'fixture@example.invalid')
+    payload = {'epoch': 'c' * 32, 'choice': 'a' * 64, 'revision': 'b' * 64}
+
+    def post(operation, data, **kwargs):
+        assert operation == 'interrupt'
+        assert json.loads(data) == {**payload, 'contract': mobile.CONTRACT,
+                                   'owner': 'fixture@example.invalid',
+                                   'reader_epoch': client.reader_epoch}
+        return {'contract': mobile.CONTRACT, 'epoch': payload['epoch'], 'target': target(),
+                'state': 'accepted'}
+
+    client._post = post
+    value = client.call('interrupt', dict(payload))
+    assert value['state'] == 'accepted'
+
+    def stale_revision(operation, data, **kwargs):
+        return {'contract': mobile.CONTRACT, 'epoch': payload['epoch'],
+                'target': target(revision='d' * 64), 'state': 'accepted'}
+
+    client._post = stale_revision
+    with pytest.raises(mobile.InputUnavailable):
+        client.call('interrupt', dict(payload))
+
+    def unmapped_state(operation, data, **kwargs):
+        return {'contract': mobile.CONTRACT, 'epoch': payload['epoch'], 'target': target(),
+                'state': 'sent'}
+
+    client._post = unmapped_state
+    with pytest.raises(mobile.InputUnavailable):
+        client.call('interrupt', dict(payload))

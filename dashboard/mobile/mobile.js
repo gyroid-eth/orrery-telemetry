@@ -37,6 +37,9 @@ let pair=null,pairController=null,pairGeneration=0,detailController=null,detailG
 const minutesAt=position=>Math.max(15,Math.min(43200,Math.round(Math.exp(Math.log(15)+position/1000*Math.log(43200/15))/15)*15));
 const duration=seconds=>seconds===null?'All history':seconds<3600?'Last '+Math.round(seconds/60)+' min':seconds<=86400?'Last '+(seconds/3600).toLocaleString('en-GB',{maximumFractionDigits:2})+'h':'Last '+(seconds/86400).toLocaleString('en-GB',{maximumFractionDigits:2})+'d';
 window.OrreryMobileWindow={duration};
+/* One explicit roster re-read after a stop, so the send/stop button follows the
+   turn instead of waiting up to a full snapshot interval. */
+window.OrreryMobileAgents={refresh:()=>{clearTimeout(timer);return poll();}};
 const network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent);
 window.OrreryMobileGraph={
  agents:()=>snapshot?.agents||[],
@@ -380,6 +383,7 @@ function render(data){
  if(snapshot?.timeline.scope&&snapshot.timeline.scope!==data.timeline.scope){clearDetail();clearPair();resetMail();}
  snapshot=data;receivedAt=performance.now();
  window.OrreryMobileTerminal?.restore?.();
+ window.OrreryMobileTerminal?.refreshAgent?.();
  // The displayed roster is the projection's graph.nodes + agents union.
  // Mail success cannot establish an empty roster or agent status counts.
  const rosterSources=[data.sources.agents,data.sources.graph],mail=data.sources.mail;
@@ -785,7 +789,13 @@ const ref=value=>value&&/^[a-f0-9]{32}$/.test(value.mail_instance_id)&&Number.is
 const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
-let keyBusy='',keyOperation=0;
+let keyBusy='',keyOperation=0,stopBusy=false;
+/* The same roster signal the cockpit uses: a verified, fresh observation of a
+   running turn. A stale snapshot never turns the send button into a stop. */
+function agentWorking(){
+ const a=window.OrreryMobileAgent?.forName(name);
+ return !!a&&a.running===true&&a.state==='work'&&!a.stale;
+}
 let replyReference=null,preparedReference=null;
 const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice,target.revision,selector?.mail_instance_id,selector?.mail_agent_id]):'';
 const referenceCurrent=value=>!value||value.target===referenceTarget()&&value.value.isCurrent();
@@ -1075,6 +1085,7 @@ function refreshOutput(){
   }
  }
  refreshKeys();
+ q('.reader-input-bar')?.refreshPrimary?.();
 }
 function schedulePoll(reconnect=false){
  clearTimeout(pollTimer);
@@ -1874,6 +1885,23 @@ async function sendKey(key){
  }catch(_){if(g===generation)message='Key was not sent.';}
  finally{if(keyOperation===operation)keyBusy='';if(g===generation){render();previewController?.abort();previewController=null;clearTimeout(pollTimer);poll(true);}}
 }
+async function interrupt(){
+ // One press is one interrupt. The button is disabled before the request so a
+ // double tap cannot send the Escape twice; the backend verifies the same
+ // pane revision the keys use, never a raw Escape.
+ const chosen=choice;
+ if(!enabled||!previewOK||!target||!chosen||busy()||keyBusy||stopBusy||phase==='review'||!agentWorking())return;
+ const controller=new AbortController(),g=generation,revision=target.revision;
+ stopBusy=true;message='';refreshOutput();
+ try{
+  const value=await request('interrupt',{epoch:capability.epoch,choice:chosen.choice,revision},controller,7000);
+  if(g!==generation||!sheet.open||document.hidden)return;
+  if(value.target?.choice!==chosen.choice||value.target?.revision!==revision||!sameTarget(value.target))throw Error('unavailable');
+  message=value.state==='accepted'?'Interrupted':value.state==='unknown'?'Could not confirm interruption. Check the terminal.':'Interrupt was not sent.';
+  if(value.state==='accepted')window.OrreryMobileAgents?.refresh?.();
+ }catch(_){if(g===generation)message='Interrupt was not sent.';}
+ finally{stopBusy=false;if(g===generation){render();schedulePoll(true);}}
+}
 function readerInputBar(){
  const panel=make('div','reader-composer reader-input-bar'+(phase==='review'?' reader-review':''));panel.setAttribute('role','region');panel.setAttribute('aria-label',phase==='review'?'Review input':'Write input');
  let receiptBox=null;
@@ -1933,11 +1961,22 @@ function readerInputBar(){
   const available=!!choice&&['editing','accepted','refused'].includes(phase),label=make('label','reader-input-label','Your input');label.htmlFor='terminal-text';
   const row=make('div','reader-input-row'),field=make('textarea','terminal-text');field.id='terminal-text';field.rows=1;field.value=text;field.placeholder=choice?'Write one line…':'Waiting for a verified pane';field.autocomplete='off';field.spellcheck=false;field.disabled=!available;
   const review=action(phase==='preparing'?'…':'↑','terminal-primary reader-input-send',reviewInput);review.id='terminal-review';review.title='Review input';review.setAttribute('aria-label','Review input');review.disabled=!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
+  // The same 44px primary action becomes Stop while a verified turn runs and
+  // the input is empty. Icon only; the name lives in title and aria-label.
+  const stop=action('','terminal-primary reader-input-send reader-stop',interrupt);stop.id='terminal-stop';stop.title='Stop';stop.setAttribute('aria-label','Stop');stop.hidden=true;
+  const stopSquare=make('span','reader-stop-square');stopSquare.setAttribute('aria-hidden','true');stop.append(stopSquare);
+  const stopping=()=>phase!=='review'&&previewOK&&available&&!busy()&&!stopBusy&&!attachmentController&&
+    !preview?.question&&!preview?.approval&&!inputText().trim()&&!attachments.length&&agentWorking();
+  panel.refreshPrimary=()=>{
+   const value=stopping();review.hidden=value;stop.hidden=!value;
+   stop.disabled=!value||stopBusy;
+  };
   const count=make('span','reader-input-count',new TextEncoder().encode(inputText()).length+' / 4096 bytes');count.hidden=!inputText();
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
    review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();layoutInputBar(panel);
+   panel.refreshPrimary();
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
@@ -1947,7 +1986,8 @@ function readerInputBar(){
    fitInput(field,!!inputObserver);panel.refreshInput();
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
-  renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,review);panel.append(label,row,count,error);
+  renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,review,stop);panel.append(label,row,count,error);
+  panel.refreshPrimary();
  }
  sheet.append(panel);
  refreshQuestion();
@@ -2072,6 +2112,7 @@ function pauseView(){
  else if(phase==='preparing'){phase='editing';message='Input was not sent. Review again.';render();}
  previewOK=false;
  const review=q('#terminal-review');if(review)review.disabled=true;
+ const stop=q('#terminal-stop');if(stop)stop.disabled=true;
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=true;
 }
 function resumeView(){
@@ -2083,7 +2124,7 @@ function resumeView(){
 function startPane(){if(startupReady&&!sheet.open&&!document.hidden&&(enabled||history))open(pane.name,pane.identity,'conversation');}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView();else if(paused){paused=false;resumeView();}else if(pane)startPane();else restoreSavedView();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>q('.reader-input-bar')?.refreshPrimary?.(),canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});

@@ -37,7 +37,8 @@ QUESTION_TOKEN=re.compile(r'[A-Za-z0-9_-]{32}\Z')
 OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'epoch','choice','revision','text'},
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
-            'keys':{'epoch','choice','revision','key'},'session':{'epoch','action'}}
+            'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
+            'session':{'epoch','action'}}
 KEYS={'up','down','left','right','enter','esc'}
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
@@ -305,6 +306,14 @@ class InputClient:
             if set(value)!={'contract','epoch','target','state','key'}:raise InputUnavailable('input_response_invalid')
             value['target']=_public_target(value['target'],fresh=fresh)
             if (value['state'] not in {'accepted','refused','unknown'} or value['key']!=payload['key']
+                    or value['target']['choice']!=payload['choice']
+                    or value['target']['revision']!=payload['revision']):
+                raise InputUnavailable('input_response_invalid')
+            return value
+        if operation=='interrupt':
+            if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
+            value['target']=_public_target(value['target'],fresh=fresh)
+            if (value['state'] not in {'accepted','refused','unknown'}
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
                 raise InputUnavailable('input_response_invalid')
