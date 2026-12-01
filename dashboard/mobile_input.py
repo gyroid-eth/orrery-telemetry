@@ -129,10 +129,11 @@ def _checked_approval(value):
             or type(value['selected']) is not int or type(value['default']) is not int):
         raise InputUnavailable('input_response_invalid')
     for index,option in enumerate(value['choices'],1):
-        if (not isinstance(option,dict) or set(option) not in ({'id','label'},{'id','label','tell'})
+        if (not isinstance(option,dict) or set(option) not in ({'id','label'},{'id','label','tell'},{'id','label','other'})
                 or type(option['id']) is not int or option['id']!=index
                 or not isinstance(option['label'],str) or not 1<=len(option['label'])<=400
-                or 'tell' in option and option['tell'] is not True):
+                or 'tell' in option and option['tell'] is not True
+                or 'other' in option and option['other'] is not True):
             raise InputUnavailable('input_response_invalid')
     if not 1<=value['selected']<=len(value['choices']) or not 1<=value['default']<=len(value['choices']):
         raise InputUnavailable('input_response_invalid')

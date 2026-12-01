@@ -1197,7 +1197,7 @@ function refreshApproval(host,approval){
  if(blocked)host.append(make('p','reader-approval-message','Remove the reference or attachments to answer here.'));
  const choices=make('div','reader-question-choices');
  for(const choice of approval.choices){
-  const button=action(choice.label,'reader-question-choice',()=>{approvalTell=Boolean(choice.tell);reviewInput(choice.id,true);});
+  const button=action(choice.label,'reader-question-choice',()=>{approvalTell=Boolean(choice.tell||choice.other);reviewInput(choice.id,true);});
   button.dataset.choice=choice.id;button.disabled=blocked;choices.append(button);
  }
  host.append(choices);
@@ -1392,7 +1392,7 @@ async function reviewInput(option,fromApproval=false){
  if(phase==='refused'){cancelIntent();sendFeedback?.reset();}
  composer=false;
  clearTimeout(pollTimer);previewController?.abort();previewController=null;
- const g=generation,t=target,draft=question?(selected.length?selected.map(item=>item.label).join(' · '):text):inputText(),reference=replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
+ const g=generation,t=target,draft=question?(selected.length?selected.map(item=>item.label).join(' · '):preview?.approval?(question.choices.find(item=>item.id===option)?.label||''):text):inputText(),reference=replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
  let reconnect=false;
  try{
   const data=await request('prepare',{epoch:capability.epoch,choice:t.choice,revision:t.revision,text:draft,

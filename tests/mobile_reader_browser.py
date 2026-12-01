@@ -451,9 +451,11 @@ def test_phone_approval_screenshots(phone):
         (Path(shot) / ('phone-approval-terminal-' + theme + '.png')).write_bytes(base64.b64decode(image['data']))
 
 
-def test_phone_approval_tell_claude_enters_review(phone):
+@pytest.mark.parametrize('flag', ['tell', 'other'])
+def test_phone_approval_tell_claude_enters_review(phone, flag):
     client, js, wait, state = phone
-    state['approval'] = dict(READY_APPROVAL)
+    choice = dict(id=2, label='No, and tell Claude what to do differently', **{flag: True})
+    state['approval'] = dict(READY_APPROVAL, choices=[dict(id=1, label='Yes'), choice])
     js("document.querySelector('[aria-label=Terminal]').click()")
     wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
     js("document.querySelector('.reader-question-choice[data-choice=\"2\"]').click()")
