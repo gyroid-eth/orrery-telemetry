@@ -233,7 +233,9 @@ def serve_reader(session=None):
                 if state.get('preview_failures',0):
                     state['preview_failures'] -= 1
                     return self.send(dict(error='input_unavailable'),status=503)
-                return self.send(dict(contract, target=selected, text=state.get('preview_text', 'Generated terminal tail\nReady.'), max_lines=state.get('preview_lines',120), max_bytes=state.get('preview_bytes',12288), observed_at=time.time()), status=503 if state['preview_error'] else 200)
+                payload=dict(contract, target=selected, text=state.get('preview_text', 'Generated terminal tail\nReady.'), max_lines=state.get('preview_lines',120), max_bytes=state.get('preview_bytes',12288), observed_at=time.time())
+                if state.get('approval') is not None:payload['approval']=state['approval']
+                return self.send(payload, status=503 if state['preview_error'] else 200)
             if operation == 'image':
                 if payload.get('image') is None:
                     return self.send(dict(contract,target=selected,enabled=state.get('images',False)))
@@ -330,7 +332,7 @@ AREA = """(()=>{const r=document.querySelector('.conversation-list').getBounding
 def test_terminal_key_row_sends_one_key_and_refreshes(phone):
     client, js, wait, state = phone
     js("document.querySelector('[aria-label=Terminal]').click()")
-    wait("document.querySelectorAll('.terminal-key').length===7")
+    wait("document.querySelectorAll('.terminal-key').length===6")
     shot = os.environ.get('ORRERY_SHOT_DIR')
     if shot:
         Path(shot).mkdir(parents=True, exist_ok=True)
@@ -341,9 +343,11 @@ def test_terminal_key_row_sends_one_key_and_refreshes(phone):
         after = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
         (Path(shot) / 'terminal-keys-after.png').write_bytes(base64.b64decode(after['data']))
     assert js("[...document.querySelectorAll('.terminal-key')].map(b=>b.dataset.key)") == [
-        'up', 'down', 'left', 'right', 'enter', 'esc', 'tab']
+        'up', 'down', 'left', 'right', 'enter', 'esc']
     assert js("[...document.querySelectorAll('.terminal-key')].map(b=>b.title)") == [
-        'Move up', 'Move down', 'Move left', 'Move right', 'Enter', 'Escape', 'Tab']
+        'Move up', 'Move down', 'Move left', 'Move right', 'Enter', 'Escape']
+    assert js("document.querySelector('.terminal-key[data-key=up] svg')!==null") is True
+    assert js("document.querySelector('.terminal-key[data-key=esc]').textContent") == 'Esc'
     before = js("document.querySelector('.terminal-keys').getBoundingClientRect().bottom")
     field = js("document.querySelector('#terminal-text').getBoundingClientRect().top")
     assert before <= field
@@ -360,7 +364,7 @@ def test_terminal_key_row_sends_one_key_and_refreshes(phone):
 def test_closing_while_a_key_is_in_flight_clears_the_busy_state(phone):
     client, js, wait, state = phone
     js("document.querySelector('[aria-label=Terminal]').click()")
-    wait("document.querySelectorAll('.terminal-key').length===7")
+    wait("document.querySelectorAll('.terminal-key').length===6")
     gate = threading.Event()
     state['key_gate'] = gate
     js("document.querySelector('.terminal-key[data-key=enter]').click()")
@@ -372,5 +376,172 @@ def test_closing_while_a_key_is_in_flight_clears_the_busy_state(phone):
     time.sleep(.2)
     js("OrreryMobileTerminal.open('SampleAgent')")
     js("document.querySelector('[aria-label=Terminal]').click()")
-    wait("document.querySelectorAll('.terminal-key').length===7")
+    wait("document.querySelectorAll('.terminal-key').length===6")
     wait("document.querySelectorAll('.terminal-key[disabled]').length===0", timeout=12)
+
+
+READY_APPROVAL = dict(state='ready', title='Bash command', body='echo approved\n' + 'line ' * 80,
+                      reason='A hook needs confirmation.\nIt wraps here.', token='a' * 32,
+                      choices=[dict(id=1, label='Yes'),
+                               dict(id=2, label='No, and tell Claude what to do differently', tell=True)],
+                      selected=1, default=1)
+
+
+def test_phone_approval_ready_renders_and_sends_choice(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(READY_APPROVAL)
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needed')", timeout=10)
+    wait("document.querySelectorAll('.reader-question-choice').length===2")
+    assert 'A hook needs confirmation' in js("document.querySelector('.reader-approval-reason').textContent")
+    assert js("document.querySelector('.reader-approval-command').textContent").startswith('echo approved')
+    js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
+    wait("document.querySelector('.terminal-confirm')!==null")
+    js("document.querySelector('.terminal-confirm').click()")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not [c for c in state['calls'] if c[0] == 'commit']:
+        time.sleep(.03)
+    prepared = [c for c in state['calls'] if c[0] == 'prepare'][-1][1]
+    assert prepared['question'] == dict(token='a' * 32, choice=1)
+
+
+def test_phone_approval_terminal_shows_reason_and_open_terminal(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    assert 'A hook needs confirmation' in js("document.querySelector('.reader-approval-reason').textContent")
+    assert js("document.querySelector('.reader-approval-terminal').textContent") == 'Open terminal'
+    assert js("document.querySelectorAll('.reader-question-choice').length") == 0
+    js("document.querySelector('.reader-approval-terminal').click()")
+    wait("document.querySelector('.reader-approval-terminal')===null")
+
+
+
+def test_phone_approval_screenshots(phone):
+    import base64
+    shot = os.environ.get('ORRERY_SHOT_DIR')
+    if not shot:
+        pytest.skip('set ORRERY_SHOT_DIR to capture the phone approval frames')
+    client, js, wait, state = phone
+    Path(shot).mkdir(parents=True, exist_ok=True)
+    state['approval'] = dict(READY_APPROVAL)
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needed')", timeout=10)
+    for theme in ('dark', 'light'):
+        if theme == 'light':
+            js("document.querySelector('#mobile-theme').click()")
+            wait("document.documentElement.dataset.colorTheme==='light'")
+        else:
+            wait("document.documentElement.dataset.colorTheme==='dark'")
+        image = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / ('phone-approval-ready-' + theme + '.png')).write_bytes(base64.b64decode(image['data']))
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    for theme in ('dark', 'light'):
+        if theme == 'light':
+            js("document.querySelector('#mobile-theme').click()")
+            wait("document.documentElement.dataset.colorTheme==='light'")
+        else:
+            if js("document.documentElement.dataset.colorTheme")!='dark':
+                js("document.querySelector('#mobile-theme').click()")
+                wait("document.documentElement.dataset.colorTheme==='dark'")
+        image = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / ('phone-approval-terminal-' + theme + '.png')).write_bytes(base64.b64decode(image['data']))
+
+
+@pytest.mark.parametrize('flag', ['tell', 'other'])
+def test_phone_approval_tell_claude_enters_review(phone, flag):
+    client, js, wait, state = phone
+    choice = dict(id=2, label='No, and tell Claude what to do differently', **{flag: True})
+    state['approval'] = dict(READY_APPROVAL, choices=[dict(id=1, label='Yes'), choice])
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
+    js("document.querySelector('.reader-question-choice[data-choice=\"2\"]').click()")
+    wait("document.querySelector('.terminal-confirm')!==null", timeout=10)
+    js("document.querySelector('.terminal-confirm').click()")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not [c for c in state['calls'] if c[0] == 'commit']:
+        time.sleep(.03)
+    prepared = [c for c in state['calls'] if c[0] == 'prepare'][-1][1]
+    assert prepared['question'] == dict(token='a' * 32, choice=2)
+    assert [c for c in state['calls'] if c[0] == 'commit']
+    wait("document.activeElement?.id==='terminal-text'", timeout=6)
+
+
+def test_terminal_key_theme_screenshots(phone):
+    import base64
+    shot = os.environ.get('ORRERY_SHOT_DIR')
+    if not shot:
+        pytest.skip('set ORRERY_SHOT_DIR to capture the key row frames')
+    client, js, wait, state = phone
+    Path(shot).mkdir(parents=True, exist_ok=True)
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelectorAll('.terminal-key').length===6")
+    for theme in ('dark', 'light'):
+        if theme == 'light':
+            js("document.querySelector('#mobile-theme').click()")
+            wait("document.documentElement.dataset.colorTheme==='light'")
+        else:
+            wait("document.documentElement.dataset.colorTheme==='dark'")
+        js("document.querySelector('.terminal-keys').style.display='none'")
+        before = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / ('terminal-keys-before-' + theme + '.png')).write_bytes(base64.b64decode(before['data']))
+        js("document.querySelector('.terminal-keys').style.display=''")
+        after = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shot) / ('terminal-keys-after-' + theme + '.png')).write_bytes(base64.b64decode(after['data']))
+
+
+def test_phone_approval_reader_tab_and_terminal_link(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(READY_APPROVAL)
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needed')", timeout=10)
+    assert js("document.querySelectorAll('.reader-question-choice').length") == 2
+    assert js("document.querySelector('.reader-approval-terminal')") is None
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    assert js("document.querySelector('.reader-approval-terminal')!==null") is True
+    js("document.querySelector('.reader-approval-terminal').click()")
+    wait("document.querySelector('.reader-approval-terminal')===null")
+
+
+def test_phone_approval_reader_tab_screenshots(phone):
+    import base64
+    shot = os.environ.get('ORRERY_SHOT_DIR')
+    if not shot:
+        pytest.skip('set ORRERY_SHOT_DIR to capture the Reader tab frames')
+    client, js, wait, state = phone
+    Path(shot).mkdir(parents=True, exist_ok=True)
+    state['approval'] = dict(READY_APPROVAL)
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needed')", timeout=10)
+    image = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+    (Path(shot) / 'phone-approval-reader-ready-dark.png').write_bytes(base64.b64decode(image['data']))
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    image = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+    (Path(shot) / 'phone-approval-reader-terminal-dark.png').write_bytes(base64.b64decode(image['data']))
+
+
+def test_phone_terminal_approval_ignores_generic_review(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the recorded command is unavailable')
+    wait("document.querySelector('.reader-question')?.textContent.includes('Approval needs terminal review')", timeout=10)
+    js("document.querySelector('#terminal-text').value='typed text';document.querySelector('#terminal-text').dispatchEvent(new Event('input',{bubbles:true}))")
+    assert js("document.querySelector('#terminal-review').disabled") is True
+    before = len(state['calls'])
+    js("document.querySelector('#terminal-review').click()")
+    time.sleep(.3)
+    assert len([c for c in state['calls'][before:] if c[0] in ('prepare','commit')]) == 0
+
+
+def test_phone_overlong_approval_shows_reason_and_no_choices(phone):
+    client, js, wait, state = phone
+    state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
+                             message='Approval needs terminal review — the command is too long to review here')
+    wait("document.querySelector('.reader-question')?.textContent.includes('too long')", timeout=10)
+    assert js("document.querySelectorAll('.reader-question-choice').length") == 0
+    assert js("document.querySelector('.reader-approval-terminal')!==null") is True

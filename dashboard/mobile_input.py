@@ -38,7 +38,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'session':{'epoch','action'}}
-KEYS={'up','down','left','right','enter','esc','tab'}
+KEYS={'up','down','left','right','enter','esc'}
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'}}
@@ -111,6 +111,32 @@ def _checked_question(value):
                 or 'other' in option and (option['other'] is not True or index!=len(value['choices']))):
             raise InputUnavailable('input_response_invalid')
 
+
+
+def _checked_approval(value):
+    if (not isinstance(value, dict) or value.get('state') not in ('ready','terminal')
+            or not isinstance(value.get('body'),str) or len(value['body'])>8192
+            or not isinstance(value.get('reason'),str) or len(value['reason'])>4096
+            or not (value.get('title') is None or isinstance(value['title'],str) and len(value['title'])<=100)):
+        raise InputUnavailable('input_response_invalid')
+    if value['state']=='terminal':
+        if set(value)!={'state','title','body','reason','message'} or not isinstance(value['message'],str) or len(value['message'])>512:
+            raise InputUnavailable('input_response_invalid')
+        return
+    if (set(value)!={'state','title','body','reason','token','choices','selected','default'}
+            or not _matches(QUESTION_TOKEN,value['token'])
+            or not isinstance(value['choices'],list) or not 2<=len(value['choices'])<=9
+            or type(value['selected']) is not int or type(value['default']) is not int):
+        raise InputUnavailable('input_response_invalid')
+    for index,option in enumerate(value['choices'],1):
+        if (not isinstance(option,dict) or set(option) not in ({'id','label'},{'id','label','tell'},{'id','label','other'})
+                or type(option['id']) is not int or option['id']!=index
+                or not isinstance(option['label'],str) or not 1<=len(option['label'])<=400
+                or 'tell' in option and option['tell'] is not True
+                or 'other' in option and option['other'] is not True):
+            raise InputUnavailable('input_response_invalid')
+    if not 1<=value['selected']<=len(value['choices']) or not 1<=value['default']<=len(value['choices']):
+        raise InputUnavailable('input_response_invalid')
 
 def attachment_error(operation,reason):
     return (operation in ATTACHMENT_JSON_LIMITS and isinstance(reason,str)
@@ -244,6 +270,9 @@ class InputClient:
             if 'question' in value:
                 _checked_question(value['question'])
                 expected.add('question')
+            if 'approval' in value:
+                _checked_approval(value['approval'])
+                expected.add('approval')
             if set(value)!=expected:raise InputUnavailable('input_response_invalid')
             value['target']=_public_target(value['target'],fresh=fresh)
             lines,size=value['max_lines'],value['max_bytes']

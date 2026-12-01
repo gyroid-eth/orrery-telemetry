@@ -286,6 +286,8 @@ class El{
  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.parent=null;this._text='';this.className='';this.dataset={};this.hidden=false;this.attrs={};this.listeners={};this.scrollTop=0;this.style={};
   this.classList={
    add:(...xs)=>{this.className=[this.className,...xs].filter(Boolean).join(' ');},
+   remove:(...xs)=>{const drop=new Set(xs);this.className=this.className.split(' ').filter(c=>c&&!drop.has(c)).join(' ');},
+   contains:token=>this.className.split(' ').includes(token),
    toggle:(token,force)=>{
     const classes=new Set(this.className.split(' ').filter(Boolean));
     const add=force??!classes.has(token);
