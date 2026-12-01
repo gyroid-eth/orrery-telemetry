@@ -687,10 +687,26 @@ def inspect_persistent(settings: dict) -> tuple[list[dict], list[dict]]:
     records: list[dict] = []
     issues: list[dict] = []
     directory = runtime / "persistent"
-    if not directory.is_dir():
-        return records, issues
+    # A broken or inaccessible path is not evidence of an absent writer.
+    # Inspect ancestors as well, since lstat below a dangling link can return
+    # ENOENT even though the broken ancestor exists.
+    for candidate in (*reversed(directory.parents), directory):
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            return records, issues
+        except OSError:
+            issues.append(_writer_issue("The persistent-agent directory cannot be inspected."))
+            return records, issues
+        try:
+            if not stat.S_ISDIR(candidate.stat().st_mode):
+                issues.append(_writer_issue("The persistent-agent location is not a directory."))
+                return records, issues
+        except OSError:
+            issues.append(_writer_issue("The persistent-agent directory cannot be inspected."))
+            return records, issues
     try:
-        paths = sorted(directory.glob("*.json"))
+        paths = sorted(path for path in directory.iterdir() if path.name.endswith(".json"))
     except OSError:
         issues.append(_writer_issue("The persistent-agent directory cannot be listed."))
         return records, issues

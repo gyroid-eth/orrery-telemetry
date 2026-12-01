@@ -1038,3 +1038,75 @@ def test_bridge_directory_without_record_is_unknown(tmp_path):
         assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
     finally:
         stack.close()
+
+
+def _persistent_location_observation(tmp_path, case):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None)
+    try:
+        directory = stack.home / "runtime/persistent"
+        directory.rmdir()
+        if case == "file":
+            directory.write_text("not a directory")
+        elif case == "dangling":
+            directory.symlink_to(tmp_path / "missing", target_is_directory=True)
+        elif case == "loop":
+            directory.symlink_to(directory, target_is_directory=True)
+        elif case == "ancestor-dangling":
+            parent = tmp_path / "runtime-parent"
+            parent.symlink_to(tmp_path / "missing", target_is_directory=True)
+            env = stack.home / "env.sh"
+            env.write_text(env.read_text().replace(
+                str(stack.home / "runtime"), str(parent / "nested/runtime")))
+        elif case == "valid-link":
+            target = tmp_path / "target"
+            target.mkdir()
+            directory.symlink_to(target, target_is_directory=True)
+        elif case == "unreadable":
+            directory.mkdir()
+        before = _snapshot(stack)
+        if case == "unreadable":
+            directory.chmod(0)
+        try:
+            if case == "unreadable" and os.access(directory, os.R_OK):
+                import pytest
+                pytest.skip("current user can bypass directory permissions")
+            rc, plan, _ = run(stack)
+        finally:
+            if case == "unreadable":
+                directory.chmod(0o700)
+        _assert_read_only(stack, before)
+        if case in {"file", "dangling", "loop", "ancestor-dangling", "unreadable"}:
+            assert (rc, plan["result"]) == (3, "unknown"), plan["reasons"]
+            assert "WRITER_STATE_UNVERIFIED" in {r["code"] for r in plan["reasons"]}
+        else:
+            assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+    finally:
+        stack.close()
+
+
+def test_persistent_location_file(tmp_path):
+    _persistent_location_observation(tmp_path, "file")
+
+
+def test_persistent_location_dangling(tmp_path):
+    _persistent_location_observation(tmp_path, "dangling")
+
+
+def test_persistent_location_loop(tmp_path):
+    _persistent_location_observation(tmp_path, "loop")
+
+
+def test_persistent_location_ancestor_dangling(tmp_path):
+    _persistent_location_observation(tmp_path, "ancestor-dangling")
+
+
+def test_persistent_location_unreadable(tmp_path):
+    _persistent_location_observation(tmp_path, "unreadable")
+
+
+def test_persistent_location_absent(tmp_path):
+    _persistent_location_observation(tmp_path, "absent")
+
+
+def test_persistent_location_valid_link(tmp_path):
+    _persistent_location_observation(tmp_path, "valid-link")
