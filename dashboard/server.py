@@ -3175,7 +3175,7 @@ class _GraphMailScopeUnavailable(sqlite3.OperationalError):
     """No verified Mail snapshot is available for the instance graph."""
 
 
-def _raw_graph() -> dict:
+def _raw_graph(*, lineage_only: bool = False) -> dict:
     """graph_data.build_graph() を遅延 import + 8 秒キャッシュ。
 
     build_graph の集計をポーリングのたびに繰り返さないようにする。ただし
@@ -3196,11 +3196,11 @@ def _raw_graph() -> dict:
         except sqlite3.Error as exc:
             raise _GraphMailScopeUnavailable(str(exc)) from exc
         with con:
-            return _cached_raw_graph(graph_data, con)
-    return _cached_raw_graph(graph_data)
+            return _cached_raw_graph(graph_data, con, lineage_only=lineage_only)
+    return _cached_raw_graph(graph_data, lineage_only=lineage_only)
 
 
-def _cached_raw_graph(graph_data, con=None) -> dict:
+def _cached_raw_graph(graph_data, con=None, *, lineage_only: bool = False) -> dict:
     read_args = {"connection": con} if con is not None else {}
 
     def mail_mark():
@@ -3211,6 +3211,7 @@ def _cached_raw_graph(graph_data, con=None) -> dict:
 
     def fresh(mark):
         return (_GRAPH_CACHE["data"] is not None
+                and (lineage_only or not _GRAPH_CACHE.get("lineage_only", False))
                 and time.time() - _GRAPH_CACHE["ts"] < 8
                 and (mark is None or mark == _GRAPH_CACHE["mail"]))
 
@@ -3222,8 +3223,10 @@ def _cached_raw_graph(graph_data, con=None) -> dict:
         if fresh(mark):
             return _GRAPH_CACHE["data"]
         now = time.time()
+        if lineage_only:
+            read_args['lineage_only'] = True
         data = graph_data.build_graph(**read_args)
-        _GRAPH_CACHE.update(ts=now, data=data, mail=mark)
+        _GRAPH_CACHE.update(ts=now, data=data, mail=mark, lineage_only=lineage_only)
         return data
 
 
@@ -3703,7 +3706,7 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     The cockpit polls this every 6 s. It never needed the per-row resume
     capability, Mail fields or runtime reads of the full payload, which cost
     one or two SQLite connections per row (AUDIT 2026-10-01)."""
-    g = _raw_graph()
+    g = _raw_graph(lineage_only=True)
     nodes = g.get("nodes", [])
     if show_all:
         keep = {n["name"] for n in nodes}

@@ -555,7 +555,8 @@ def mail_mark(*, connection: sqlite3.Connection | None = None):
             con.close()
 
 
-def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
+def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: bool = False) -> dict:
+    """Build Mail graph data, skipping communication details for lineage reads."""
     diagnostics = _TimestampDiagnostics()
     owned = connection is None
     con = connection
@@ -590,8 +591,9 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
         act_map: dict[str, int] = {}
         created_epoch = _sql_epoch("created_ts")
         created_invalid = _sql_invalid("created_ts")
+        latest_select = "NULL" if lineage_only else f"MAX({created_epoch})"
         cur.execute(
-            f"""SELECT MAX({created_epoch}) AS mx,
+            f"""SELECT {latest_select} AS mx,
                        SUM({created_invalid}) AS invalid_cnt
                 FROM messages WHERE project_id = ?""",
             (PROJECT_ID,),
@@ -636,9 +638,10 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
             "retired_at" if _has_column(con, "agents", "retired_at")
             else "NULL AS retired_at"
         )
+        details = "NULL AS model, NULL AS task_description" if lineage_only else "model, task_description"
         cur.execute(
             f"""
-            SELECT name, model, program, task_description,
+            SELECT name, program, {details},
                    {retired_select}, last_active_ts, inception_ts
             FROM agents
             WHERE project_id = ?
@@ -673,40 +676,42 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
         # edges: first aggregate by identity ids, then re-aggregate by displayed
         # names. This retains the existing identity semantics without the slow
         # four-table name join on every message/recipient row.
-        edge_epoch = _sql_epoch("m.created_ts")
-        edge_invalid = _sql_invalid("m.created_ts")
-        cur.execute(
-            f"""
-            WITH pair AS (
-                SELECT m.sender_id AS s, mr.agent_id AS r, mr.kind AS kind,
-                       COUNT(*) AS cnt,
-                       MAX({edge_epoch}) AS last_ts,
-                       SUM({edge_invalid}) AS invalid_cnt
-                FROM messages m
-                JOIN message_recipients mr ON mr.message_id = m.id
-                WHERE m.project_id = ?
-                GROUP BY m.sender_id, mr.agent_id, mr.kind
+        edges = []
+        if not lineage_only:
+            edge_epoch = _sql_epoch("m.created_ts")
+            edge_invalid = _sql_invalid("m.created_ts")
+            cur.execute(
+                f"""
+                WITH pair AS (
+                    SELECT m.sender_id AS s, mr.agent_id AS r, mr.kind AS kind,
+                           COUNT(*) AS cnt,
+                           MAX({edge_epoch}) AS last_ts,
+                           SUM({edge_invalid}) AS invalid_cnt
+                    FROM messages m
+                    JOIN message_recipients mr ON mr.message_id = m.id
+                    WHERE m.project_id = ?
+                    GROUP BY m.sender_id, mr.agent_id, mr.kind
+                )
+                SELECT sa.name AS source, ra.name AS target,
+                       SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind,
+                       SUM(p.invalid_cnt) AS invalid_cnt
+                FROM pair p
+                JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
+                JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
+                GROUP BY sa.name, ra.name, p.kind
+                """,
+                (PROJECT_ID, PROJECT_ID, PROJECT_ID),
             )
-            SELECT sa.name AS source, ra.name AS target,
-                   SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind,
-                   SUM(p.invalid_cnt) AS invalid_cnt
-            FROM pair p
-            JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
-            JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
-            GROUP BY sa.name, ra.name, p.kind
-            """,
-            (PROJECT_ID, PROJECT_ID, PROJECT_ID),
-        )
-        edges = [
-            {
-                "source": r["source"],
-                "target": r["target"],
-                "count": r["cnt"],
-                "last_ts": r["last_ts"],
-                "kind": r["kind"],
-            }
-            for r in cur.fetchall()
-        ]
+            edges = [
+                {
+                    "source": r["source"],
+                    "target": r["target"],
+                    "count": r["cnt"],
+                    "last_ts": r["last_ts"],
+                    "kind": r["kind"],
+                }
+                for r in cur.fetchall()
+            ]
 
         # spawn(親子): 各エージェントの「最古の inbound メッセージ」を見て、
         # それが high/urgent かつ 送信者が自分より古い(inception_ts が前)
@@ -750,7 +755,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
                 spawn.append(
                     {"source": parent, "target": child, "type": "spawn"}
                 )
-        for r in cur.fetchall():
+        for r in cur:
             child = r["child"]
             if child in seen:
                 continue            # ASC なので最初=最古 inbound

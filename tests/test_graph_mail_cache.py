@@ -40,9 +40,10 @@ def mail(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
     builds = []
 
-    def build():
+    def build(*, lineage_only=False):
         builds.append(time.time())
-        return {"nodes": [], "edges": [], "spawn": [], "n": len(builds)}
+        return {"nodes": [], "edges": [], "spawn": [], "n": len(builds),
+                "lineage_only": lineage_only}
 
     monkeypatch.setattr(graph_data, "build_graph", build)
 
@@ -68,6 +69,22 @@ def test_without_new_mail_the_eight_second_cache_stays(mail):
     for _ in range(5):
         server._raw_graph()
     assert len(builds) == 1
+
+
+def test_full_graph_can_satisfy_a_lineage_read_but_not_the_reverse(mail):
+    builds, write = mail
+    lineage = server._raw_graph(lineage_only=True)
+    assert lineage["lineage_only"] is True
+    assert server._raw_graph(lineage_only=True) is lineage
+    full = server._raw_graph()
+    assert full["lineage_only"] is False
+    assert server._raw_graph(lineage_only=True) is full
+    assert len(builds) == 2
+
+    write("INSERT INTO messages VALUES (2, 'new')")
+    assert server._raw_graph(lineage_only=True)["lineage_only"] is True
+    assert server._raw_graph()["lineage_only"] is False
+    assert len(builds) == 4
 
 
 def test_recipients_written_after_the_message_rebuild_again(mail):
