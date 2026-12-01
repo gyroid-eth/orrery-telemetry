@@ -141,6 +141,16 @@ def test_only_invoked_source_is_checked(tmp_path):
         assert result.returncode == (expected if sys.platform == "darwin" else 0), result.stderr
 
 
+def test_the_child_launcher_passes_the_guard(tmp_path):
+    # The standard launcher must stay runnable from an agent in tmux: it may
+    # open a terminal window, but never through an Apple Event.
+    script = ROOT / "hooks/spawn_child.sh"
+    for command in (f"bash {script} --pre-registered Fixture ignored {tmp_path}",
+                    f"/bin/bash {script} --codex --pre-registered Fixture ignored {tmp_path}"):
+        result = invoke([sys.executable, str(HOOK)], shell_payload(tmp_path, command), tmp_path)
+        assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize(("platform", "provider"), [
     ("darwin", "claude"), ("darwin", "gemini"), ("linux", "claude"), ("linux", "gemini"),
 ])

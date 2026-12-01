@@ -233,33 +233,25 @@ _open_child_terminal() {
                 echo "[spawn_child] Opened terminal window (${child_name}, adapter: ghostty)" >&2
             fi
             ;;
-        iterm)
-            if command -v osascript >/dev/null 2>&1; then
-                # `activate` is what pulls the app in front, so it is applied
-                # only when the user asked for the child to take focus.
-                local iterm_activate=""
-                [[ "${AGENTSTACK_FOCUS_CHILD:-}" == "1" ]] && iterm_activate="activate"
-                osascript -e 'on run argv
-                  set cmd to item 1 of argv
-                  tell application "iTerm2"
-                    '"$iterm_activate"'
-                    create window with default profile command cmd
-                  end tell
-                end run' "$shell_cmd" >/dev/null 2>&1 || true
-            fi
-            ;;
-        terminal)
-            if command -v osascript >/dev/null 2>&1; then
-                local terminal_activate=""
-                [[ "${AGENTSTACK_FOCUS_CHILD:-}" == "1" ]] && terminal_activate="activate"
-                osascript -e 'on run argv
-                  set cmd to item 1 of argv
-                  tell application "Terminal"
-                    '"$terminal_activate"'
-                    do script cmd
-                  end tell
-                end run' "$shell_cmd" >/dev/null 2>&1 || true
-            fi
+        iterm|terminal)
+            # Open a one-shot .command file through LaunchServices instead of
+            # AppleScript. `open` sends no Apple Event, so an agent running in
+            # tmux never raises a macOS Automation consent dialog, and the
+            # consent guard has nothing to refuse in this script.
+            local bundle="com.apple.Terminal" open_dir open_file shell_dir
+            [[ "$adapter" == "iterm" ]] && bundle="com.googlecode.iterm2"
+            # The name becomes a file name (it titles the window), so it may
+            # not carry a path: a registered name never has a slash or a dot.
+            [[ "$child_name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 0
+            open_dir="$(mktemp -d "${TMPDIR:-/tmp}/orrery-attach.XXXXXX" 2>/dev/null)" || return 0
+            open_dir="$(cd "$open_dir" && pwd -P)" || return 0
+            open_file="$open_dir/$child_name.command"
+            printf -v shell_dir '%q' "$open_dir"
+            printf '#!/bin/bash\nrm -rf %s\nexec %s\n' "$shell_dir" "$shell_cmd" > "$open_file" \
+                && chmod 700 "$open_file" \
+                && env -u TMUX -u TMUX_PANE open ${open_bg[@]+"${open_bg[@]}"} -b "$bundle" "$open_file" 2>/dev/null \
+                && echo "[spawn_child] Opened terminal window (${child_name}, adapter: ${adapter})" >&2 \
+                || rm -rf "$open_dir"
             ;;
     esac
     return 0
