@@ -43,10 +43,13 @@ def _shell(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]
 
 def _fake_terminals(bindir: Path, env: dict[str, str], log: Path) -> None:
     bindir.mkdir(exist_ok=True)
-    for name in ("open", "osascript"):
-        command = bindir / name
-        command.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$OPEN_LOG"\n')
-        command.chmod(0o755)
+    opener = bindir / "open"
+    opener.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$OPEN_LOG"\n')
+    opener.chmod(0o755)
+    # A child launch must never send an Apple Event: any osascript call fails the test.
+    script = bindir / "osascript"
+    script.write_text('#!/bin/sh\nprintf "osascript %s\\n" "$*" >> "$OPEN_LOG.osascript"\nexit 1\n')
+    script.chmod(0o755)
     env.update(PATH=f"{bindir}:{env['PATH']}", OPEN_LOG=str(log))
 
 
@@ -60,7 +63,7 @@ def test_automatic_open_is_default_on_and_focus_is_independent(
     tmp_path, adapter, setting, focus, opens,
 ):
     env = {**os.environ, "HOME": str(tmp_path), "AGENTSTACK_TERMINAL": adapter,
-           "AGENTSTACK_FOCUS_CHILD": focus}
+           "AGENTSTACK_FOCUS_CHILD": focus, "TMPDIR": str(tmp_path)}
     env.pop("AGENTSTACK_AUTO_OPEN_CHILD", None)
     if setting is not None:
         env["AGENTSTACK_AUTO_OPEN_CHILD"] = setting
@@ -77,14 +80,22 @@ def test_automatic_open_is_default_on_and_focus_is_independent(
     ])
     result = _shell(script, env)
     assert result.returncode == 0, result.stderr
+    assert not Path(f"{log}.osascript").exists()
     assert log.exists() == (opens and adapter != "none")
     if log.exists():
         command = log.read_text()
         assert "QuietCurie" in command
-        if adapter in {"auto", "ghostty"}:
-            assert ("-g " in command) == (focus != "1")
-        else:
-            assert ("activate" in command) == (focus == "1")
+        assert ("-g " in command) == (focus != "1")
+        if adapter in {"iterm", "terminal"}:
+            bundle = "com.googlecode.iterm2" if adapter == "iterm" else "com.apple.Terminal"
+            assert f"-b {bundle} " in command
+            opened = Path(command.split()[-1])
+            assert opened.name == "QuietCurie.command"
+            assert opened.stat().st_mode & 0o777 == 0o700
+            body = opened.read_text()
+            assert body.startswith("#!/bin/bash\nrm -rf ")
+            assert "exec env -u TMUX -u TMUX_PANE python3 " in body
+            assert body.rstrip().endswith("attach-session -t QuietCurie")
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])

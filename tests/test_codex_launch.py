@@ -1065,13 +1065,10 @@ def test_child_window_opens_in_the_background_by_default():
     assert "open -na Ghostty.app" not in text, "child window still steals focus"
     assert "open ${open_bg[@]+\"${open_bg[@]}\"} -na Ghostty.app" in text
     assert 'AGENTSTACK_FOCUS_CHILD' in text
-    # The AppleScript adapters must not unconditionally activate either:
-    # 'activate' is now interpolated from a variable that stays empty unless
-    # the user opted into focus.
-    for var in ("iterm_activate", "terminal_activate"):
-        assert f'local {var}=""' in text, var
-        assert f'{var}="activate"' in text, var
-        assert f'\'"${var}"\'' in text, var
+    # iTerm and Terminal open the same way, through LaunchServices with the
+    # same background flag, and never through an Apple Event.
+    assert 'open ${open_bg[@]+"${open_bg[@]}"} -b "$bundle" "$open_file"' in text
+    assert "osascript -e" not in text
 
 
 
