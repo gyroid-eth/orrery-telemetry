@@ -27,11 +27,14 @@ note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
 the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
-Pull requests that change only documentation run the documentation, release-note
-and publication checks on Ubuntu. Markdown used as runtime instructions goes
-through the full workflow. Other pull requests run the macOS suite on Python
-3.12, and pushes to master run it on 3.11, 3.12 and 3.14. A failure specific to
-3.11 or 3.14 appears on master.
+Pull requests limited to documentation run the documentation, release-note and
+publication checks on Ubuntu. Changes limited to the dashboard quota adapters in
+`scripts/ci_test_scope.py` run the quota and startup tests on macOS and the
+portable startup suite on Windows. The full workflow covers all other changes,
+including runtime instructions, shared code, and unavailable or ambiguous diffs.
+The `selected tests passed` check reports whether each planned job passed.
+PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
+all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
 
 Caveats learned by measurement:
 
