@@ -9506,6 +9506,12 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     levels, _default = _standard_catalog_module().declared_efforts_for(
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"),
         document.get("backend_id"), document.get("model"))
+    reset = value is None
+    if reset:
+        # "Reset" means the effort this child was launched with. Only a child
+        # launched without one falls through to the adapter default.
+        launch_effort = document.get("effort")
+        value = launch_effort if isinstance(launch_effort, str) and launch_effort in (levels or ()) else None
     if value is not None and value not in (levels or ()):
         return {"ok": False, "error_code": "effort_not_declared",
                 "error": "effort not supported for model"}
@@ -9520,7 +9526,8 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     except OSError:
         return {"ok": False, "error": "Could not save the effort change"}
     return {"ok": True, "session": session, "action": "effort",
-            "pending": True, "value": value, "revision": written["revision"]}
+            "pending": True, "reset": reset, "value": value,
+            "revision": written["revision"]}
 
 
 def do_jump(session: str, *, open_terminal: bool | None = None,
