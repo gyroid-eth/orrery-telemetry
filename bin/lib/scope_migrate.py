@@ -591,14 +591,24 @@ def _harness_for(name: str, command: str) -> str:
     return "other"
 
 
-def inspect_sessions(settings: dict) -> tuple[list[dict], list[str]]:
+def _writer_issue(message: str) -> dict:
+    return _issue(
+        "WRITER_STATE_UNVERIFIED", message,
+        "Start or repair that writer, or make its record readable, then run the plan again.",
+        "unknown")
+
+
+def inspect_sessions(settings: dict) -> tuple[list[dict], list[str], list[dict]]:
     """Read live launch records without starting a tmux server."""
     sessions: list[dict] = []
     notes: list[str] = []
+    issues: list[dict] = []
     tmux = shutil.which("tmux")
     if tmux is None:
-        notes.append("tmux is not installed; live harness sessions were not inspected.")
-        return sessions, notes
+        notes.append("tmux is not installed; live harness and watcher sessions were not inspected.")
+        issues.append(_writer_issue(
+            "tmux is not installed, so live harness and watcher sessions are unknown."))
+        return sessions, notes, issues
     try:
         done = subprocess.run(
             [tmux, "list-panes", "-a", "-F",
@@ -607,83 +617,103 @@ def inspect_sessions(settings: dict) -> tuple[list[dict], list[str]]:
     except (OSError, subprocess.SubprocessError):
         done = None
     if done is None or done.returncode != 0:
-        notes.append("No tmux server answered; live harness sessions were not inspected.")
-        return sessions, notes
+        notes.append("No tmux server answered; live harness and watcher sessions were not inspected.")
+        issues.append(_writer_issue(
+            "No tmux server answered, so live harness and watcher sessions are unknown."))
+        return sessions, notes, issues
     for line in done.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) < 3:
             continue
         name, command, cwd = parts[0], parts[1], parts[2]
-        if name == "mail-watcher":
-            continue
         root = _safe_root(cwd)
         if root is None:
+            if name == "mail-watcher":
+                sessions.append({"name": name, "harness": "watcher", "command": command,
+                                 "cwd": "", "source": "tmux", "running": True})
             continue
         sessions.append({
             "name": name,
-            "harness": _harness_for(name, command),
+            "harness": "watcher" if name == "mail-watcher" else _harness_for(name, command),
             "command": command,
             "cwd": root,
             "source": "tmux",
             "running": True,
         })
-    return sessions, notes
+    return sessions, notes, issues
 
 
-def inspect_persistent(settings: dict) -> list[dict]:
+def inspect_persistent(settings: dict) -> tuple[list[dict], list[dict]]:
     profiles = Path(_setting(settings, "AGENTSTACK_PERSISTENT_PROFILES_DIR")
                     or Path(os.path.expanduser("~")) / ".agentstack/profiles")
     runtime = Path(_setting(settings, "AGENTSTACK_RUNTIME_DIR")
                    or Path(os.path.expanduser("~")) / ".agentstack/runtime")
     records: list[dict] = []
+    issues: list[dict] = []
     directory = runtime / "persistent"
     if not directory.is_dir():
-        return records
+        return records, issues
     try:
         paths = sorted(directory.glob("*.json"))
     except OSError:
-        return records
+        issues.append(_writer_issue("The persistent-agent directory cannot be listed."))
+        return records, issues
     for path in paths:
         value = _read_json(path)
         if value is None:
+            issues.append(_writer_issue(f"Persistent record {path.name} cannot be read."))
             continue
+        name = str(value.get("name") or path.stem)
         pid = value.get("pid")
         provider = value.get("provider") if isinstance(value.get("provider"), str) else "other"
-        workdir = ""
         profile_path = value.get("profile_path")
-        if isinstance(profile_path, str):
-            profile = _read_json(Path(profile_path))
-            if profile is not None:
-                for key in ("working_directory", "work_dir", "cwd"):
-                    if isinstance(profile.get(key), str) and profile[key]:
-                        workdir = profile[key]
-                        break
+        if not (isinstance(profile_path, str) and profile_path and Path(profile_path).is_absolute()):
+            profile_path = str(profiles / f"{name}.json")
+        profile = _read_json(Path(profile_path))
+        workdir = ""
+        if profile is None:
+            issues.append(_writer_issue(f"Persistent profile for {name} cannot be read."))
+        else:
+            for key in ("working_directory", "work_dir", "cwd"):
+                if isinstance(profile.get(key), str) and profile[key]:
+                    workdir = profile[key]
+                    break
+        root = _safe_root(workdir) if workdir else ""
+        if root and not Path(root).is_dir():
+            issues.append(_issue(
+                "PROTECTION_SOURCE_MISSING",
+                f"Persistent agent {name} points at a missing or non-directory folder {root}.",
+                "Fix the persistent profile or stop the agent, then run the plan again.",
+                "unknown"))
         records.append({
-            "name": str(value.get("name") or path.stem),
+            "name": name,
             "provider": provider,
             "pid": pid if type(pid) is int else None,
             "running": _pid_alive(pid) if type(pid) is int else False,
-            "working_directory": _safe_root(workdir) if workdir else "",
+            "working_directory": root or "",
+            "profile_path": profile_path,
             "path": str(path),
         })
-    return records
+    return records, issues
 
 
 def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict],
-                    persistent: list[dict]) -> list[dict]:
-    writers: list[dict] = []
-    seen: set[tuple[str, str]] = set()
+                    persistent: list[dict], issues: list[dict]) -> list[dict]:
+    writers: dict[str, dict] = {}
 
     def add(identifier: str, kind: str, writer_state: str, path: str = "",
             role: str = "", detail: str = "") -> None:
-        key = (identifier, path)
-        if key in seen:
+        existing = writers.get(identifier)
+        if existing is not None:
+            if writer_state == "running":
+                existing["state"] = "running"
+            if path and not existing["path"]:
+                existing["path"] = path
             return
-        seen.add(key)
-        writers.append({
+        writers[identifier] = {
             "id": identifier, "kind": kind, "state": writer_state,
             "path": path, "role": role, "detail": detail,
-        })
+        }
 
     services = state.get("services")
     if isinstance(services, list):
@@ -726,6 +756,40 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
     for path in systemd_units:
         add(path.stem, "systemd-user", "configured", str(path), "", "systemd user unit")
 
+    manager = os.environ.get("AGENTSTACK_SCOPE_SERVICE_MANAGER")
+    if manager not in {"launchd", "systemd"}:
+        manager = "launchd" if sys.platform == "darwin" else "systemd"
+    if manager == "launchd":
+        command = ["launchctl", "list"]
+    else:
+        command = ["systemctl", "--user", "list-units", "--all", "--type=service",
+                   "--type=timer", "--no-legend", "--no-pager"]
+    if shutil.which(command[0]) is None:
+        issues.append(_writer_issue(
+            f"{command[0]} is not available, so installed service state is unknown."))
+    else:
+        try:
+            listed = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            listed = None
+        if listed is None or listed.returncode != 0:
+            issues.append(_writer_issue(
+                f"{command[0]} did not return the service list, so writer state is unknown."))
+        else:
+            for line in listed.stdout.splitlines():
+                fields = line.split()
+                if len(fields) < 3:
+                    continue
+                if manager == "launchd":
+                    pid, label = fields[0], fields[2]
+                    state = "running" if pid.isdigit() else "stopped"
+                else:
+                    label, state = fields[0], fields[2]
+                    label = label.removesuffix(".timer")
+                    state = "running" if state == "active" else "stopped"
+                if label.startswith(prefix):
+                    add(label, manager, state, "", "", f"{command[0]} list")
+
     pidfile = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                               str(home / "mail-service"))) / "runtime/agentstack-mail.pid"
     pid_info = _read_pidfile(pidfile)
@@ -733,16 +797,27 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         add("mail-server", "pidfile", "running" if _pid_alive(pid_info[0]) else "stopped",
             str(pidfile), "ORRERY Mail", "Mail pidfile")
 
+    runtime = Path(_env_value(settings, state, "AGENTSTACK_RUNTIME_DIR",
+                              str(home / "runtime")))
+    watcher_pidfile = runtime / "mail-watcher.lock/watcher.pid"
+    watcher = _read_pidfile(watcher_pidfile)
+    if watcher is not None:
+        add("mail-watcher", "pidfile", "running" if _pid_alive(watcher[0]) else "stopped",
+            str(watcher_pidfile), "watcher", "watcher pidfile")
+
     for record in persistent:
         add(f"persistent-{record['name']}", f"{record['provider']}-persistent",
             "running" if record["running"] else "stopped",
             record["path"], "persistent agent", record["provider"])
 
-    bridge = _read_json(home / "integrations/codex_app/install-state.json")
-    if bridge is not None:
-        add("codex-app-bridge", "integration", "configured",
-            str(home / "integrations/codex_app/install-state.json"),
-            "Codex App bridge", "integration record")
+    bridge_path = home / "integrations/codex_app/install-state.json"
+    if bridge_path.exists() or bridge_path.is_symlink():
+        bridge = _read_json(bridge_path)
+        if bridge is None:
+            issues.append(_writer_issue("The Codex App bridge record cannot be read."))
+        else:
+            add("codex-app-bridge", "integration", "configured",
+                str(bridge_path), "Codex App bridge", "integration record")
 
     for session in sessions:
         if session["name"] == "mail-watcher":
@@ -751,7 +826,7 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         add(f"session-{session['name']}", "harness-session", "running",
             session["cwd"], session["harness"], "tmux pane")
 
-    return sorted(writers, key=lambda item: (item["id"], item["path"]))
+    return sorted(writers.values(), key=lambda item: (item["id"], item["path"]))
 
 
 def _ledger_module(home: Path):
@@ -994,13 +1069,17 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         }
 
     if known_install:
-        sessions, session_notes = inspect_sessions(settings)
-        persistent = inspect_persistent(settings)
+        sessions, session_notes, session_issues = inspect_sessions(settings)
+        persistent, persistent_issues = inspect_persistent(settings)
         notes.extend(session_notes)
+        issues.extend(session_issues)
+        issues.extend(persistent_issues)
+        writer_issues: list[dict] = []
+        writers = inspect_writers(home, settings, state, sessions, persistent, writer_issues)
+        issues.extend(writer_issues)
     else:
-        sessions, persistent = [], []
+        sessions, persistent, writers = [], [], []
         notes.append("Fresh installation: existing terminal sessions are not part of this install.")
-    writers = inspect_writers(home, settings, state, sessions, persistent) if known_install else []
     protection = inspect_protection(home, settings, sessions, persistent, keep_legacy)
     issues.extend(protection.pop("issues", []))
 

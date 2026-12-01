@@ -40,6 +40,13 @@ class Stack:
         self.wal = wal
         self.writer = None
         self.sessions = list(sessions)
+        self.service_manager = "launchd" if sys.platform == "darwin" else "systemd"
+        self.tmux_rc = 0
+        self.hide_tmux = False
+        self.launchctl_rc = 0
+        self.launchctl_output = ""
+        self.systemctl_rc = 0
+        self.systemctl_output = ""
         self.services = services
         port = 1
         if mail in {"managed", "external"}:
@@ -201,8 +208,15 @@ class Stack:
         bin_dir.mkdir(exist_ok=True)
         script = bin_dir / "tmux"
         script.write_text("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 1\n"
-                          "printf '%s\\n' \"$FAKE_TMUX_ROWS\"\n")
+                          "printf '%s\\n' \"$FAKE_TMUX_ROWS\"\n"
+                          "exit \"${FAKE_TMUX_RC:-0}\"\n")
         script.chmod(0o755)
+        for name, variable in (("launchctl", "LAUNCHCTL"), ("systemctl", "SYSTEMCTL")):
+            command = bin_dir / name
+            command.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$FAKE_{variable}_OUTPUT\"\n"
+                f"exit \"${{FAKE_{variable}_RC:-0}}\"\n")
+            command.chmod(0o755)
         self.fake_bin = bin_dir
         self.tmux_rows = "\n".join(
             f"{name}\t{command}\t{cwd}" for name, command, cwd in sessions)
@@ -232,9 +246,17 @@ def run(stack: Stack, *args, mode=None, explicit=False):
         "AGENTSTACK_LABEL_PREFIX": PREFIX,
     }
     env.pop("AGENTSTACK_MAIL_UPDATE", None)
-    if getattr(stack, "fake_bin", None):
+    if stack.hide_tmux:
+        env["PATH"] = "/usr/bin:/bin"
+    elif getattr(stack, "fake_bin", None):
         env["PATH"] = str(stack.fake_bin) + os.pathsep + env["PATH"]
         env["FAKE_TMUX_ROWS"] = stack.tmux_rows
+        env["FAKE_TMUX_RC"] = str(stack.tmux_rc)
+        env["AGENTSTACK_SCOPE_SERVICE_MANAGER"] = stack.service_manager
+        env["FAKE_LAUNCHCTL_RC"] = str(stack.launchctl_rc)
+        env["FAKE_LAUNCHCTL_OUTPUT"] = stack.launchctl_output
+        env["FAKE_SYSTEMCTL_RC"] = str(stack.systemctl_rc)
+        env["FAKE_SYSTEMCTL_OUTPUT"] = stack.systemctl_output
     argv = [str(CLI), "plan", "--json", "--home", str(stack.home)]
     if mode:
         argv += ["--mail-mode", mode]
@@ -309,8 +331,10 @@ def test_mac_like_single_project_reports_writers_and_protections(tmp_path):
         ids = {writer["id"] for writer in plan["writers"]}
         assert {"mail-server", "mail-watcher", "persistent-TelegramBot",
                 "codex-app-bridge"} <= ids
-        assert {session["harness"] for session in plan["sessions"]} == {
+        assert {session["harness"] for session in plan["sessions"]
+                if session["name"] != "mail-watcher"} == {
             "claude", "codex", "dsh", "hermes", "antigravity"}
+        assert any(session["name"] == "mail-watcher" for session in plan["sessions"])
         keep = set(plan["protected"]["keep"])
         assert str(stack.vault) in keep
         assert str(tmp_path / "extra") in keep
@@ -655,5 +679,108 @@ def test_closed_wal_database_gains_no_sidecars(tmp_path):
         _assert_read_only(stack, before)
         assert not Path(str(stack.db) + "-wal").exists()
         assert not Path(str(stack.db) + "-shm").exists()
+    finally:
+        stack.close()
+
+
+def test_tmux_watcher_alone_is_a_writer(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  services=None,
+                  sessions=[("mail-watcher", "python3", str(tmp_path))])
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        watcher = [writer for writer in plan["writers"] if writer["id"] == "mail-watcher"]
+        assert watcher and watcher[0]["kind"] == "tmux" and watcher[0]["state"] == "running"
+    finally:
+        stack.close()
+
+
+def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        stack.hide_tmux = True
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_tmux_without_a_server_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        stack.tmux_rc = 1
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_watcher_pidfile_is_a_writer(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  services=None)
+    try:
+        lock = stack.home / "runtime/mail-watcher.lock"
+        lock.mkdir(parents=True)
+        (lock / "watcher.pid").write_text(f"{os.getpid()}\n")
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        watcher = [writer for writer in plan["writers"] if writer["id"] == "mail-watcher"]
+        assert watcher and watcher[0]["kind"] == "pidfile" and watcher[0]["state"] == "running"
+    finally:
+        stack.close()
+
+
+def test_broken_bridge_and_persistent_records_are_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  persistent=[{"name": "Bot", "provider": "hermes"}])
+    try:
+        (stack.home / "integrations/codex_app/install-state.json").write_text("{broken")
+        (stack.home / "runtime/persistent/Bot.json").write_text("{broken")
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        messages = [reason["message"] for reason in plan["reasons"]
+                    if reason["code"] == "WRITER_STATE_UNVERIFIED"]
+        assert any("Codex App bridge" in message for message in messages)
+        assert any("Persistent record" in message for message in messages)
+    finally:
+        stack.close()
+
+
+def test_service_list_failure_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        stack.launchctl_rc = 1
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_systemd_list_failure_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  services="systemd")
+    try:
+        stack.service_manager = "systemd"
+        stack.systemctl_rc = 1
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_service_list_adds_a_writer_outside_unit_files(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        stack.launchctl_output = "123\t0\t%s.extra-service" % PREFIX
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        extra = [writer for writer in plan["writers"]
+                 if writer["id"] == f"{PREFIX}.extra-service"]
+        assert extra and extra[0]["state"] == "running"
     finally:
         stack.close()
