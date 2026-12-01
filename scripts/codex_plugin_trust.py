@@ -162,7 +162,7 @@ def plugin_hooks(server, cwd: Path, plugin_id: str | None) -> list[dict]:
 
 
 def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None) -> int:
-    """Return 2 for review required, 3 for an unverifiable approval state."""
+    """Return 20 for review required, 21 for an unverifiable approval state."""
     try:
         if plugin_id is None:
             try:
@@ -183,14 +183,14 @@ def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | Non
         states = [hook.get('trustStatus') for hook in hooks]
         if any(state in ('untrusted', 'modified') for state in states):
             print('ORRERY Codex hooks need review. Open Codex /hooks and review and approve the current hooks.')
-            return 2
+            return 20
         if {hook['pluginId'] for hook in hooks} == required and all(state == 'trusted' for state in states):
             print('Current ORRERY Codex hook approval verified.')
             return 0
     except (TrustUnavailable, OSError, ValueError, TypeError, AttributeError):
         pass
     print('Current ORRERY Codex hook approval could not be verified. Check Codex /hooks.')
-    return 3
+    return 21
 
 
 def scoped_hooks(server, cwd: Path, plugin_id: str, root: Path):

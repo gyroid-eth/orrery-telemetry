@@ -1416,7 +1416,7 @@ require_codex_hook_approval() {
         --cwd "$WORK_DIR" >&2 || status=$?
     case "$status" in
         0) return 0 ;;
-        2) launch_failure "code=codex_hook_review cli=Codex" ;;
+        20) launch_failure "code=codex_hook_review cli=Codex" ;;
         *) launch_failure "code=codex_hook_status cli=Codex" ;;
     esac
     return 1
