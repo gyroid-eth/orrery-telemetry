@@ -139,6 +139,47 @@ def test_legacy_qualified_names_and_mixed_recipient_side_effects(mail, projects)
             matching_relative_leases_in_both_projects=True)
 
 
+def test_legacy_dotted_project_requires_a_deliverable_contact(mail, projects, tmp_path):
+    source, _ = projects
+    destination = tmp_path / "existing.project"
+    destination.mkdir()
+    call(mail, "ensure_project", human_key=str(destination))
+    name = "DottedProbe"
+    register(mail, destination, name)
+    address = f"{name}@{destination}"
+
+    def refused(*targets):
+        counts = """
+            SELECT (SELECT count(*) FROM agents), (SELECT count(*) FROM messages),
+                   (SELECT count(*) FROM message_recipients), (SELECT count(*) FROM agent_links)
+        """
+        with closing(sqlite3.connect(mail["db"])) as fixture_db:
+            before = fixture_db.execute(counts).fetchone()
+            result = send(mail, source, targets[0], to=list(targets))
+            assert result.get("isError"), result
+            assert fixture_db.execute(counts).fetchone() == before
+        return result
+
+    refused(address)
+    call(mail, "request_contact", project_key=str(source), from_agent="ProbeSender",
+         to_agent=name, to_project=str(destination), register_if_missing=False)
+    call(mail, "respond_contact", project_key=str(destination), to_agent=name,
+         from_agent="ProbeSender", from_project=str(source), accept=True)
+    before = len(inbox(mail, destination, name))
+    delivered = send(mail, source, address)
+    assert not delivered.get("isError"), delivered
+    assert len(inbox(mail, destination, name)) == before + 1
+
+    refused(address, f"{name}@{tmp_path / 'missing.project'}")
+    refused(f"MissingProbe@{destination}")
+    assert "looks like an email address" in str(refused("reader@example.org"))
+    call(mail, "set_contact_policy", project_key=str(destination), agent_name=name, policy="block_all")
+    refused(address)
+    call(mail, "set_contact_policy", project_key=str(destination), agent_name=name, policy="open")
+    call(mail, "retire_agent", project_key=str(destination), agent_name=name)
+    refused(address)
+
+
 def hook_environment(mail, home, project, cwd):
     home.mkdir(exist_ok=True)
     runtime = home / "runtime"

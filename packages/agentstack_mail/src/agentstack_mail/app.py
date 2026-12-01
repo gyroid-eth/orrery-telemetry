@@ -6905,11 +6905,18 @@ def build_mcp_server() -> FastMCP:
         # delivery to legitimate explicit/passthrough identities is blocked.
         legacy_targets = to if instance_scope is None else []
         _to_known = await _get_agents_batch_lenient(project, legacy_targets)
+        qualified_to_verify: set[str] = set()
         for recipient in legacy_targets:
             if _to_known.get(recipient) is not None:
                 continue
             mistake = _detect_agent_name_mistake(recipient)
             if mistake:
+                name, separator, key = recipient.partition("@")
+                if separator and name.strip() and Path(key.strip()).is_absolute():
+                    # The project path can itself trigger a name hint. Let the
+                    # existing approved-contact lookup verify the whole address.
+                    qualified_to_verify.add(recipient)
+                    continue
                 raise ToolExecutionError(
                     mistake[0],
                     f"Unknown recipient '{recipient}': {mistake[1]}",
@@ -7464,6 +7471,8 @@ def build_mcp_server() -> FastMCP:
                     )
                     if rec:
                         _link, target_project, target_agent = rec
+                        if target_agent.retired_at is not None:
+                            raise ToolExecutionError("AGENT_RETIRED", "The addressed agent is retired.")
                         pol = (getattr(target_agent, "contact_policy", "auto") or "auto").lower()
                         if pol == "block_all":
                             await ctx.error("CONTACT_BLOCKED: Recipient is not accepting messages.")
@@ -7473,6 +7482,8 @@ def build_mcp_server() -> FastMCP:
                             {"project": target_project, "to": [], "cc": [], "bcc": []},
                         )
                         bucket[kind].append(target_agent.name)
+                        if explicit_override:
+                            qualified_to_verify.discard(raw)
                         continue
 
                     if explicit_override:
@@ -7491,6 +7502,11 @@ def build_mcp_server() -> FastMCP:
                     "Recipient is not accepting messages.",
                     recoverable=True,
                 ) from err
+
+            if qualified_to_verify:
+                # An address formerly rejected by the spelling check must not
+                # trigger automatic registration or a contact handshake.
+                raise ToolExecutionError("RECIPIENT_NOT_FOUND", "No approved contact matches the qualified recipient.")
 
             if unknown_local or unknown_external:
                 # Auto-register missing local recipients if enabled
