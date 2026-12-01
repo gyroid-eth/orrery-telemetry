@@ -108,7 +108,6 @@ CODEX_SLASH_SELECTION = re.compile(r'^[›»][ \t]+(' + SLASH_NAME.pattern + r')
 SLASH_CONTINUATION = re.compile(r'^[ \t]{8,}[^ \t/❯]')
 REVERSE_VIDEO = re.compile(r'\x1b\[(?:[0-9]+;)*7(?:;[0-9]+)*m')
 CODEX_PICKER_BACKGROUND = re.compile(r'\x1b\[48;2;(?:[0-9]{1,3};){2}[0-9]{1,3}m\Z')
-DSH_BORDER_SCROLLBAR = re.compile(r'(?<=[╮╯])[ \t]*[━─▴▾]+$')
 DSH_COMMAND_MENU = re.compile(r'^\s*╭─ commands · \d+ items? ─+╮$')
 DSH_COMMAND_SELECTED = re.compile(r'^\s*│\s+❯\s+([\w.:-]+)(?=\s|│|$)')
 AGY_COMMAND_SELECTED = re.compile(r'^>\s+(' + SLASH_NAME.pattern + r')(?=[ \t]|$)')
@@ -352,8 +351,21 @@ def _slash_selection(lines, plain, start, *, codex):
     return present, None
 
 
+def _box_edge(row):
+    """A box border through its closing corner.
+
+    tmux can leave one character of the previous frame beyond the right edge
+    of a redrawn box. That character is outside the box, so it is not box
+    content; the row inside the borders is still checked unchanged.
+    """
+    row = row.strip()
+    corner = min((index for index in (row.find('╮'), row.find('╯')) if index >= 0),
+                 default=-1)
+    return row[:corner + 1] if corner >= 0 else row
+
+
 def _claude_slash_menu(lines, plain, start, cursor):
-    border = plain[start - 1].strip() if start else ''
+    border = _box_edge(plain[start - 1]) if start else ''
     if start < 2 or not (BORDER.fullmatch(border) or CLAUDE_NAMED_BORDER.fullmatch(border)):
         return False, None
     return _slash_selection(lines, plain, start, codex=False)
@@ -367,11 +379,11 @@ def _codex_slash_menu(lines, plain, start, cursor):
 
 def _dsh_slash_menu(lines, plain, start, cursor):
     # The command box ends immediately above the editor's top border.
-    if start < 3 or not BORDER.fullmatch(DSH_BORDER_SCROLLBAR.sub('', plain[start - 2].strip())):
+    if start < 3 or not BORDER.fullmatch(_box_edge(plain[start - 2])):
         return False, None
     selected = []
     for row in reversed(plain[max(0, start - 24):start - 2]):
-        if DSH_COMMAND_MENU.fullmatch(DSH_BORDER_SCROLLBAR.sub('', row.rstrip())):
+        if DSH_COMMAND_MENU.fullmatch(_box_edge(row)):
             return True, selected[0] if len(selected) == 1 else None
         if not row.strip().startswith('│'):
             break
@@ -381,7 +393,7 @@ def _dsh_slash_menu(lines, plain, start, cursor):
 
 
 def _hermes_framed_top(plain, start):
-    return (start >= 2 and BORDER.fullmatch(plain[start-1].strip())
+    return (start >= 2 and BORDER.fullmatch(_box_edge(plain[start-1]))
             and HERMES_STATUS.match(plain[start-2].strip()))
 
 
@@ -665,8 +677,8 @@ def _frame(fields, lines, pane, *, size=None):
         tail=[row.strip() for row in plain[cursor+1:] if row.strip()]
         bottom = tail[0] if tail else ''
         if dsh_prompt:
-            top = DSH_BORDER_SCROLLBAR.sub('', top)
-            bottom = DSH_BORDER_SCROLLBAR.sub('', bottom)
+            top = _box_edge(top)
+            bottom = _box_edge(bottom)
         upper=bool(BORDER.fullmatch(top) or
                    (glyph=='❯' and not left and CLAUDE_NAMED_BORDER.fullmatch(top)))
         lower=bool(BORDER.fullmatch(bottom))

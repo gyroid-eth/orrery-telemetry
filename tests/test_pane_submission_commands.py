@@ -1,6 +1,7 @@
 """Selection evidence for the terminal submission used by the Mail watcher."""
 
 import itertools
+import json
 import os
 import runpy
 import subprocess
@@ -44,6 +45,70 @@ def test_dsh_exit_picker_with_a_right_edge_scrollbar(row, scrollbar):
     assert view.draft == view.selected_command == '/exit'
     assert view.command_ends_at_cursor and not view.draft_continues
     assert submission['completion_problem'](view, '/exit', operator=True) is None
+
+
+def test_dsh_exit_picker_ignores_stale_text_outside_the_box():
+    """The real refusal frame has one leftover character after the menu's ╮."""
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    fixture = Path(__file__).with_name('fixtures') / 'dsh-exit-menu-outside-text.ansi'
+    meta_line, _, body = fixture.read_text(encoding='utf-8').partition('\n')
+    meta = json.loads(meta_line)
+    lines = body.splitlines()
+    metadata = (f"/private/tmp/tmux-501/default\t1138\t{meta['pane']}\t19281\t{meta['cursor_y']}"
+                f"\t0\t{meta['cursor_x']}\t1\tdsh")
+    view = submission['frame'](metadata, lines, meta['pane'])
+    assert view.editor == 'dsh' and view.draft == '/exit'
+    assert view.selected_command == '/exit'
+    assert submission['completion_problem'](view, '/exit', operator=True) is None
+
+    # Only the stale text outside the border is ignored. A damaged row inside
+    # the box still leaves the command unverified.
+    damaged = [line.replace('❯ exit', '❯ exi') for line in lines]
+    view = submission['frame'](metadata, damaged, meta['pane'])
+    assert view.editor == 'dsh' and view.draft == '/exit'
+    assert view.selected_command == '/exi'
+    assert submission['completion_problem'](view, '/exit', operator=True) == 'completion-mismatch'
+
+
+def test_dsh_exit_enter_is_sent_for_the_frame_that_used_to_refuse(tmp_path, monkeypatch):
+    """The first attempt pastes /exit, confirms the boxed picker, and sends Enter."""
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    fixture = Path(__file__).with_name('fixtures') / 'dsh-exit-menu-outside-text.ansi'
+    meta_line, _, body = fixture.read_text(encoding='utf-8').partition('\n')
+    meta = json.loads(meta_line)
+    pane = meta['pane']
+    with_picker = body.splitlines()
+    empty = (Path(__file__).with_name('fixtures') / 'dsh-exit-after-refusal.txt').read_text(
+        encoding='utf-8').splitlines()
+    picker_metadata = (f"/private/tmp/tmux-501/default\t1138\t{pane}\t19281\t{meta['cursor_y']}"
+                       f"\t0\t{meta['cursor_x']}\t1\tdsh")
+    empty_metadata = (f"/private/tmp/tmux-501/default\t1138\t{pane}\t19281\t18"
+                      f"\t0\t6\t1\tdsh")
+    state = {'pasted': False, 'entered': False}
+
+    def command(*args, **kwargs):
+        if args[0] == 'display-message':
+            if state['entered']:
+                metadata, screen = empty_metadata, empty
+            elif state['pasted']:
+                metadata, screen = picker_metadata, with_picker
+            else:
+                metadata, screen = empty_metadata, empty
+            return subprocess.CompletedProcess(args, 0, metadata + '\n' + '\n'.join(screen) + '\n', '')
+        if args[0] == 'paste-buffer':
+            state['pasted'] = True
+        elif args[0] == 'send-keys' and args[-1] == 'C-m':
+            state['entered'] = True
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    lock = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submission['submit'].__globals__, 'try_lock',
+                        lambda _view: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
+    reasons = []
+    status = submission['submit'](command, lambda: True, pane, '/exit',
+                                  discard_unsubmitted=True, on_wait=reasons.append)
+    assert status == 'accepted', reasons
+    assert state['pasted'] and state['entered']
 
 
 @pytest.mark.parametrize(("prompt", "footer"), [
