@@ -52,6 +52,8 @@ Common `blocked` reasons:
 | `AGENT_NAME_COLLISION_UNRESOLVED` | The suffix for retired duplicates also collides | Rename one retired agent |
 | `WINDOW_MAPPING_REQUIRED` | The same window is live in several projects | Close one window or retire its agent |
 | `PROTECTION_SETTINGS_INVALID` | A protection setting is not a literal absolute path | Fix `env.sh`; it is never treated as empty |
+| `PROTECTION_SETTINGS_INCOMPLETE` / `CONFLICT` | A protection setting exists in only one file or differs between them | Write the same value to both; never drop it silently |
+| `PROTECTION_PROJECT_KEY_MISSING` | No project key while `scope_mode=project` | Set an absolute project folder |
 | `PROTECTED_ROOTS_STATE_INVALID` | The ledger is broken or mid-migration | Repair or remove it explicitly; the plan never overwrites it |
 | `PROTECTION_SOURCE_MISSING` | A folder to carry is missing or unmounted | Reconnect it, or remove that entry explicitly |
 
@@ -97,7 +99,7 @@ unavailable service list, or an unreadable bridge/persistent record is also
 
 The plan writes none of the following:
 
-- the Mail database (the main file and `-wal` are copied to a temporary directory, then read with `quick_check` and `query_only`; the original `-wal`/`-shm` are never opened)
+- the Mail database (the main file and `-wal` are byte-copied to a temporary directory, then read with `quick_check` and `query_only`; the original `-wal` is read only for the copy, `-shm` is not opened, and SQLite never opens the source database)
 - `env.sh`, `install-state.json`, `protected-roots.json`, `connections/local.json`
 - launchd / systemd units, pidfiles, or tmux state
 
@@ -116,5 +118,7 @@ a temporary `AGENTSTACK_HOME` and a synthetic Mail database, never the real
 - Outage estimation, the database merge, window re-numbering, thread separation
   and absolute-path reservations belong to PR5b. The plan only counts their
   targets.
+- A non-WAL rollback journal (`-journal`) is not copied. Real Mail is WAL; a
+  non-WAL database passed with `--mail-db` is out of scope.
 - A dry run still exits 0 when the plan is `blocked`. PR5c turns that into the
   gate.

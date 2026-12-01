@@ -51,6 +51,8 @@ Cockpit の `scripts/update.sh --dry-run` も、この計画をそのまま表�
 | `AGENT_NAME_COLLISION_UNRESOLVED` | 退役済みの同名に付ける接尾辞も衝突する | 退役済みの片方を改名する |
 | `WINDOW_MAPPING_REQUIRED` | 複数 project で同じ window が生きている | 片方の window を閉じるか agent を retire する |
 | `PROTECTION_SETTINGS_INVALID` | 保護設定が literal な絶対 path ではない | `env.sh` の設定を直す。空として扱わない |
+| `PROTECTION_SETTINGS_INCOMPLETE` / `CONFLICT` | 保護設定が `env.sh` と `install-state.json` で片方だけ／食い違う | 両方に同じ値を書く。片方だけなら黙って落とさず止める |
+| `PROTECTION_PROJECT_KEY_MISSING` | project key が無い（`scope_mode=project` のとき） | 絶対 path の project folder を設定する |
 | `PROTECTED_ROOTS_STATE_INVALID` | `protected-roots.json` が壊れている／途中状態 | 明示的に直すか消す。計画は上書きしない |
 | `PROTECTION_SOURCE_MISSING` | 引き継ぐはずの folder が無い／未マウント | 接続し直すか、その項目を明示的に外す |
 
@@ -92,7 +94,7 @@ service の一覧が取れない、bridge/persistent の記録が壊れている
 
 計画は次のものを書き換えません。
 
-- Mail DB（本体と `-wal` を一時ディレクトリへコピーし、`quick_check` と `query_only` で読む。元の `-wal`/`-shm` は開かない）
+- Mail DB（本体と `-wal` を一時ディレクトリへ byte コピーし、`quick_check` と `query_only` で読む。元の `-wal` はコピーのため読み、`-shm` は開かず、SQLite は元 DB を開かない）
 - `env.sh`、`install-state.json`、`protected-roots.json`、`connections/local.json`
 - launchd / systemd の unit、pidfile、tmux の状態
 
@@ -108,4 +110,6 @@ Mail DB だけを使い、実の `~/.agentstack` や実の port には触れま�
 - Mail の到達確認は loopback の MCP URL だけです。remote の Mail は対象外です。
 - 停止時間の見積り、DB の統合、window の再採番、thread の分離、予約の絶対 path 化は
   PR5b で行います。この計画はそれらの対象を数えるだけで、変換はしません。
+- WAL 以外の rollback journal（`-journal`）はコピーしません。実 Mail は WAL なので
+  通常は問題ありませんが、`--mail-db` に非 WAL の DB を渡す場合は対象外です。
 - dry-run は `blocked` でも終了コード 0 のままです。止めるのは PR5c で入ります。

@@ -968,3 +968,51 @@ def test_keep_explicit_is_ignored_when_the_mode_is_not_keep(tmp_path):
         assert plan["mail"]["mode_explicit"] is False
     finally:
         stack.close()
+
+
+def test_instance_scope_without_project_key_is_ready(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  project_key="", scope_mode="instance")
+    try:
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["database"]["scope_mode"] == "instance"
+        assert "PROTECTION_PROJECT_KEY_MISSING" not in {
+            reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
+def test_settings_only_in_install_state_block_instead_of_dropping(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  project_key="", extras="")
+    try:
+        extra = tmp_path / "extra-root"
+        extra.mkdir()
+        state = json.loads((stack.home / "install-state.json").read_text())
+        state["env"]["AGENTSTACK_PROJECT_KEY"] = str(stack.vault)
+        state["env"]["AGENTSTACK_EXTRA_PROTECTED_ROOTS"] = str(extra)
+        (stack.home / "install-state.json").write_text(json.dumps(state))
+        env = stack.home / "env.sh"
+        kept = [line for line in env.read_text().splitlines()
+                if "AGENTSTACK_PROJECT_KEY" not in line
+                and "AGENTSTACK_EXTRA_PROTECTED_ROOTS" not in line]
+        env.write_text("\n".join(kept) + "\n")
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        codes = {reason["code"] for reason in plan["reasons"]}
+        assert "PROTECTION_SETTINGS_INCOMPLETE" in codes
+        assert str(stack.vault) in plan["protected"]["keep"]
+    finally:
+        stack.close()
+
+
+def test_bridge_directory_without_record_is_unknown(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        (stack.home / "integrations/codex_app/install-state.json").unlink()
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown")
+        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()

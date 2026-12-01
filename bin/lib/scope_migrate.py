@@ -221,7 +221,7 @@ def _load_planning(home: Path, state: dict) -> types.ModuleType:
 
 
 def _copy_snapshot(source: Path, directory: Path) -> Path:
-    """Copy the database and WAL bytes; the source sidecars are never opened."""
+    """Copy the database and WAL bytes without opening SQLite on the source."""
     target = directory / "mail.sqlite3"
     shutil.copyfile(source, target)
     wal = Path(str(source) + "-wal")
@@ -478,6 +478,25 @@ def _plan_windows(windows, projects, report: dict, home: Path, state: dict) -> N
                 "blocked"))
     if plan.unresolved and any(not by_id[row_id].expired for row_id in plan.unresolved):
         report["namespace_plan"] = "blocked"
+
+
+def _installed_setting(settings: dict, state: dict, name: str) -> tuple[str, str, str]:
+    """Return (state, value, source) without silently preferring one file."""
+    env_state, env_value = settings.get(name, ("absent", ""))
+    saved = state.get("env") if isinstance(state.get("env"), dict) else {}
+    has_saved = isinstance(saved.get(name), str)
+    if env_state == "absent":
+        if not has_saved:
+            return "absent", "", "none"
+        stored = saved[name]
+        return (("present-empty" if stored == "" else "present-value"), stored,
+                "install-state")
+    if has_saved:
+        stored = saved[name]
+        expected = env_value if env_state == "present-value" else ""
+        if stored != expected:
+            return env_state, env_value, "conflict"
+    return env_state, env_value, "env.sh"
 
 
 def _env_value(settings: dict, state: dict, name: str, default: str = "") -> str:
@@ -835,6 +854,9 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         else:
             add("codex-app-bridge", "integration", "configured",
                 str(bridge_path), "Codex App bridge", "integration record")
+    elif (home / "integrations/codex_app").is_dir():
+        issues.append(_writer_issue(
+            "The Codex App bridge directory exists without an install record."))
 
     for session in sessions:
         if session["name"] == "mail-watcher":
@@ -860,7 +882,7 @@ def _ledger_module(home: Path):
     return None
 
 
-def inspect_protection(home: Path, settings: dict, sessions: list[dict],
+def inspect_protection(home: Path, settings: dict, state: dict, sessions: list[dict],
                        persistent: list[dict], keep_legacy: bool) -> dict:
     entries: dict[str, dict] = {}
     issues: list[dict] = []
@@ -881,7 +903,16 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
             entry["sources"].append(source)
         entry["default_keep"] = entry["default_keep"] or default_keep
 
-    extra_state, extra_value = settings.get("AGENTSTACK_EXTRA_PROTECTED_ROOTS", ("absent", ""))
+    extra_state, extra_value, extra_source = _installed_setting(
+        settings, state, "AGENTSTACK_EXTRA_PROTECTED_ROOTS")
+    if extra_source in {"install-state", "conflict"}:
+        issues.append(_issue(
+            "PROTECTION_SETTINGS_INCOMPLETE" if extra_source == "install-state"
+            else "PROTECTION_SETTINGS_CONFLICT",
+            "AGENTSTACK_EXTRA_PROTECTED_ROOTS is not consistently recorded in env.sh "
+            "and install-state.json.",
+            "Write the same value to env.sh and install-state.json before migrating.",
+            "blocked"))
     if extra_state != "absent":
         for raw in _split_roots(extra_value):
             root = _safe_root(raw)
@@ -895,7 +926,16 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
                 continue
             add(root, "extra", True)
 
-    legacy_state, legacy_value = settings.get("AGENTSTACK_PROTECTED_ROOTS", ("absent", ""))
+    legacy_state, legacy_value, legacy_source = _installed_setting(
+        settings, state, "AGENTSTACK_PROTECTED_ROOTS")
+    if legacy_source in {"install-state", "conflict"}:
+        issues.append(_issue(
+            "PROTECTION_SETTINGS_INCOMPLETE" if legacy_source == "install-state"
+            else "PROTECTION_SETTINGS_CONFLICT",
+            "AGENTSTACK_PROTECTED_ROOTS is not consistently recorded in env.sh "
+            "and install-state.json.",
+            "Write the same value to env.sh and install-state.json before migrating.",
+            "blocked"))
     if legacy_state != "absent":
         for raw in _split_roots(legacy_value):
             root = _safe_root(raw)
@@ -909,7 +949,16 @@ def inspect_protection(home: Path, settings: dict, sessions: list[dict],
                 continue
             add(root, "legacy", True)
 
-    project_key = _setting(settings, "AGENTSTACK_PROJECT_KEY")
+    project_state, project_key, project_source = _installed_setting(
+        settings, state, "AGENTSTACK_PROJECT_KEY")
+    if project_source in {"install-state", "conflict"}:
+        issues.append(_issue(
+            "PROTECTION_SETTINGS_INCOMPLETE" if project_source == "install-state"
+            else "PROTECTION_SETTINGS_CONFLICT",
+            "AGENTSTACK_PROJECT_KEY is not consistently recorded in env.sh "
+            "and install-state.json.",
+            "Write the same value to env.sh and install-state.json before migrating.",
+            "blocked"))
     if project_key:
         root = _safe_root(project_key)
         if root is None:
@@ -1024,13 +1073,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         issues.append(_issue(
             "MAIL_MODE_INVALID", f"Unknown Mail update mode {mode!r}.",
             "Use keep, auto or update.", "blocked"))
-    if (known_install and settings
-            and not _env_value(settings, state, "AGENTSTACK_PROJECT_KEY")):
-        issues.append(_issue(
-            "PROTECTION_PROJECT_KEY_MISSING",
-            "The installation has no project key to carry into protected folders.",
-            "Set AGENTSTACK_PROJECT_KEY to an absolute project folder before migrating.",
-            "blocked"))
+
 
     if settings:
         mail = inspect_mail(home, settings, state, mail_db, mode, explicit)
@@ -1108,6 +1151,16 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
             "namespace_plan": "unknown",
         }
 
+    if (known_install and settings and database.get("state") == "readable"
+            and database.get("scope_mode") != "instance"
+            and _installed_setting(settings, state, "AGENTSTACK_PROJECT_KEY")[0]
+            in {"absent", "present-empty"}):
+        issues.append(_issue(
+            "PROTECTION_PROJECT_KEY_MISSING",
+            "The installation has no project key to carry into protected folders.",
+            "Set AGENTSTACK_PROJECT_KEY to an absolute project folder before migrating.",
+            "blocked"))
+
     if known_install:
         sessions, session_notes, session_issues = inspect_sessions(settings)
         persistent, persistent_issues = inspect_persistent(settings)
@@ -1120,7 +1173,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     else:
         sessions, persistent, writers = [], [], []
         notes.append("Fresh installation: existing terminal sessions are not part of this install.")
-    protection = inspect_protection(home, settings, sessions, persistent, keep_legacy)
+    protection = inspect_protection(home, settings, state, sessions, persistent, keep_legacy)
     issues.extend(protection.pop("issues", []))
 
     if not database["projects"] and not issues and not known_install:
