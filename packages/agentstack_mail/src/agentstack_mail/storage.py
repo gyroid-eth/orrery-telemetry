@@ -996,9 +996,12 @@ class AsyncFileLock:
         if not is_stale:
             return False
 
-        # Clean up stale lock
-        with contextlib.suppress(Exception):
+        # Do not claim success or discard owner metadata if the lock could
+        # not be removed (for example, a Windows sharing violation).
+        try:
             self._path.unlink(missing_ok=True)
+        except OSError:
+            return False
         with contextlib.suppress(Exception):
             self._metadata_path.unlink(missing_ok=True)
         return True
