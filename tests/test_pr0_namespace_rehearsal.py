@@ -180,6 +180,107 @@ def test_legacy_dotted_project_requires_a_deliverable_contact(mail, projects, tm
     refused(address)
 
 
+def approve_contact(mail, source, destination, recipient):
+    call(mail, "request_contact", project_key=str(source), from_agent="ProbeSender",
+         to_agent=recipient, to_project=str(destination), register_if_missing=False)
+    call(mail, "respond_contact", project_key=str(destination), to_agent=recipient,
+         from_agent="ProbeSender", from_project=str(source), accept=True)
+
+
+def delivery_state(mail):
+    tables = ("projects", "agents", "messages", "message_recipients", "agent_links", "file_reservations")
+    with closing(sqlite3.connect(mail["db"])) as fixture_db:
+        rows = tuple(fixture_db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables)
+    root = mail["root"]
+    files = {path.relative_to(root): path.read_bytes()
+             for path in (root / "archive").rglob("*.md")}
+    files.update({path.relative_to(root): path.read_bytes()
+                  for path in (root / "signals").rglob("*") if path.is_file()})
+    return rows, files
+
+
+@pytest.mark.parametrize("field", ["to", "cc", "bcc"])
+def test_qualified_legacy_recipients_are_checked_before_any_delivery_or_contact_write(mail, projects, tmp_path, field):
+    source, _ = projects
+    destination = tmp_path / "approved.project"
+    destination.mkdir()
+    project_info = call(mail, "ensure_project", human_key=str(destination))
+    register(mail, destination, "DottedProbe")
+    register(mail, destination, "UnapprovedProbe")
+    approve_contact(mail, source, destination, "DottedProbe")
+    call(mail, "set_contact_policy", project_key=str(source), agent_name="ProbeTwin", policy="contacts_only")
+    known = f"DottedProbe@{destination}"
+
+    # The path and uppercased slug each slugify to an approved project, but
+    # neither identifies that project exactly. The project itself still exists.
+    collision = tmp_path / "approved-project"
+    collision.mkdir()
+    refusals = [
+        (f"DottedProbe@{collision}", "No unique project"),
+        (f"project:{collision}#DottedProbe", "No unique project"),
+        (f"DottedProbe@{project_info['slug'].upper()}", "No unique project"),
+        (f"UnapprovedProbe@{destination}", "No approved contact"),
+        ("reader@example.org", "looks like an email address"),
+        ("project:#DottedProbe", "A qualified recipient requires a project and an agent"),
+    ]
+    observed_failures = []
+    for invalid, expected in refusals:
+        arguments = {"to": ["ProbeTwin"], "cc": [], "bcc": []}
+        arguments[field].extend([known, invalid])
+        before = delivery_state(mail)
+        result = send(mail, source, "ProbeTwin", **arguments, auto_contact_if_blocked=True)
+        state_changed = delivery_state(mail) != before
+        if not result.get("isError") or expected not in str(result) or state_changed:
+            observed_failures.append((invalid, result.get("isError"), state_changed, result.get("content")))
+    assert not observed_failures
+
+    # Even with a valid explicit recipient, a different recipient's refusal
+    # leaves the local contact and every mailbox unchanged.
+    before = delivery_state(mail)
+    result = send(mail, source, "ProbeTwin", cc=[known], bcc=["MissingProbe"],
+                  auto_contact_if_blocked=True)
+    assert result.get("isError")
+    assert delivery_state(mail) == before
+
+    before = delivery_state(mail)
+    result = send(mail, source, "ProbeSender", cc=[known],
+                  bcc=[f"project:{project_info['slug']}#DottedProbe"])
+    assert result.get("isError"), result
+    assert "cannot appear in more than one" in str(result)
+    assert delivery_state(mail) == before
+
+
+def test_qualified_legacy_recipient_delivery_preserves_slug_symlink_and_recipient_kind(mail, projects, tmp_path):
+    source, undotted = projects
+    destination = tmp_path / "approved.project"
+    destination.mkdir()
+    link = tmp_path / "linked.project"
+    link.symlink_to(destination, target_is_directory=True)
+    project_info = call(mail, "ensure_project", human_key=str(destination))
+    for name in ("PrimaryProbe", "CopyProbe", "BlindProbe"):
+        register(mail, destination, name)
+        approve_contact(mail, source, destination, name)
+    approve_contact(mail, source, undotted, "ProbeTwin")
+
+    result = send(mail, source, f"PrimaryProbe@{link}",
+                  cc=[f"project:{project_info['slug']}#CopyProbe"],
+                  bcc=[f"BlindProbe@{destination}", f"ProbeTwin@{undotted}"])
+    assert not result.get("isError"), result
+    deliveries = result["structuredContent"]["deliveries"]
+    assert [delivery["project"] for delivery in deliveries] == [str(destination), str(undotted)]
+    for name, kind in (("PrimaryProbe", "to"), ("CopyProbe", "cc"), ("BlindProbe", "bcc")):
+        assert inbox(mail, destination, name)[0]["kind"] == kind
+    assert inbox(mail, undotted, "ProbeTwin")[0]["kind"] == "bcc"
+    assert inbox(mail, source, "ProbeTwin") == []
+
+    # A request consisting of ordinary local names still uses its legacy
+    # contact policy and automatic handshake setting.
+    call(mail, "set_contact_policy", project_key=str(source), agent_name="ProbeTwin", policy="contacts_only")
+    result = send(mail, source, "ProbeTwin", auto_contact_if_blocked=True)
+    assert not result.get("isError"), result
+    assert inbox(mail, source, "ProbeTwin")[0]["kind"] == "to"
+
+
 def hook_environment(mail, home, project, cwd):
     home.mkdir(exist_ok=True)
     runtime = home / "runtime"
