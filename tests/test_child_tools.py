@@ -1281,7 +1281,7 @@ def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path
     monkeypatch.setattr(child_tools.shutil, "which", lambda name: "/fixture/chromium" if name == "chromium" else None)
     unavailable = {}
     choices = child_tools.launch_browser_modes({}, home=tmp_path, unavailable=unavailable)
-    assert not unavailable and all("temporary" in modes for modes in choices.values())
+    assert set(unavailable) <= {"ego"} and all("temporary" in modes for modes in choices.values())
 
 
 @pytest.mark.parametrize(("mode", "option"), [("personal", "--autoConnect"), ("temporary", "--isolated")])

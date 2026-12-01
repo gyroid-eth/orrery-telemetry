@@ -31,20 +31,26 @@ def test_ego_prompt_carries_the_id_and_no_dont_use_line():
     assert "ego" not in other.lower()
 
 
-def test_claude_hides_the_ego_skill_unless_selected(monkeypatch):
+def test_claude_hides_the_ego_skill_unless_selected(monkeypatch, tmp_path):
     monkeypatch.setattr(child_tools.sys, "platform", "darwin")
     monkeypatch.setattr(child_tools, "claude_native_screen_flags", lambda platform=None: [])
+    (tmp_path / "skills/ego-browser").mkdir(parents=True)
+    cj = str(tmp_path / "claude.json")
     off = child_tools.claude_plan(child_tools.normalize(None, {"browser_mode": "off"}),
-                                  cwd="/tmp", chrome=False, claude_json="/none")
+                                  cwd="/tmp", chrome=False, claude_json=cj)
     settings = json.loads(off["flags"][off["flags"].index("--settings") + 1])
     assert settings["skillOverrides"] == {"ego-browser": "off"}
     assert "--no-chrome" in off["flags"]
     ego = child_tools.claude_plan(child_tools.normalize(
         None, {"browser_mode": "ego", "browser_auth": "public"}),
-        cwd="/tmp", chrome=False, claude_json="/none")
+        cwd="/tmp", chrome=False, claude_json=cj)
     assert "--no-chrome" in ego["flags"]
     ego_settings = json.loads(ego["flags"][ego["flags"].index("--settings") + 1])
     assert "skillOverrides" not in ego_settings
+    no_skill = child_tools.claude_plan(child_tools.normalize(None, {"browser_mode": "off"}),
+                                       cwd="/tmp", chrome=False, claude_json="/none")
+    no_skill_settings = json.loads(no_skill["flags"][no_skill["flags"].index("--settings") + 1])
+    assert "skillOverrides" not in no_skill_settings
 
 
 def test_launch_browser_modes_offers_ego_only_when_ready(monkeypatch):
