@@ -5,3 +5,4 @@
 - WSL は Linux 版が出るまで非表示。Go の既定は「ログインなし」。
 - spawn 時に live の `profiles()` で id を確かめ、消えた profile では起動しない。ego が使えない理由は catalog に載せる。
 - dsh は personal root が使えなくても空の farm を必ず作り、`~/.agents` への fallback を閉じる。`AGENTS.md` は farm に symlink する。
+- スマホの New agent にも ego が使えない理由を 1 行出し、選択中の sign-in に ✓ を付ける。

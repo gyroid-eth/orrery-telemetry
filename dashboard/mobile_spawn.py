@@ -302,7 +302,9 @@ class MobileSpawn:
                 del self._receipts[token]
 
     def catalog(self, epoch, *, configurable):
-        models, directories = _catalog_choices(self._fetch_catalog())
+        source = self._fetch_catalog()
+        models, directories = _catalog_choices(source)
+        reason = ((source.get('browser') or {}).get('ego') or {}).get('reason') or ''
         token = secrets.token_hex(16)
         with self._lock:
             self._prune()
@@ -316,6 +318,7 @@ class MobileSpawn:
                        if key in {'model','provider','provider_label','locality','default','harnesses',
                                   'url_index','workspace_restricted','relayed'}} for model in models],
             'directories':directories,
+            'browser_ego_reason':reason if isinstance(reason, str) else '',
         }
 
     def launch(self, epoch, value):

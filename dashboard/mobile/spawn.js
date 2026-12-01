@@ -15,6 +15,7 @@
   const browserTool = browser.closest('.spawn-tool');
   const computerMenu = $('spawn-computer-menu');
   const browserMenu = $('spawn-browser-menu');
+  const egoReason = $('spawn-ego-reason');
   const computerLabels = {off:'Off', view:'View', control:'Control'};
   const browserLabels = {off:'Off', temporary:'Temporary Chrome', personal:'My Chrome', ego:'ego lite'};
   let computerMode = 'off';
@@ -340,12 +341,20 @@
       ? next.browser_modes : null;
   }
 
+  function paintEgoReason() {
+    if (!egoReason) return;
+    const reason = catalog?.browser_ego_reason || '';
+    egoReason.hidden = !reason;
+    egoReason.textContent = reason;
+  }
+
   function personalBrowserNotice(next) {
     const why = browserModes(next)?.includes('personal') && next.personal_browser_status?.reason;
     return why ? 'My Chrome: ' + why : '';
   }
 
   function syncBrowser(next, reset = false) {
+    paintEgoReason();
     if (reset) { browserChosen = false; browserAuth = ''; }
     const modes = browserModes(next);
     if (modes) {
@@ -545,6 +554,7 @@
       const previousModel = selectedModel();
       const previousDir = catalog?.directories[Number(directory.value)]?.path;
       catalog = next;
+      paintEgoReason();
       fill(directory, catalog.directories.map((item, index) => [index, item.label]));
       for (const [index, option] of [...directory.options].entries()) {
         const path = catalog.directories[index].path;
