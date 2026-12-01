@@ -124,6 +124,14 @@ instance モードの `ensure_project` は、インスタンス全体を指す�
 変更先は `$AGENTSTACK_HOME/protected-roots.json` です。今回の版では台帳を
 予約フックから参照しないため、編集の保護設定には現在の起動・設定方法が適用されます。
 
+### 移行の事前検査
+
+`agentstack-scope-migrate plan [--json]` は、project → instance の切替が可能かを
+読むだけで調べます。Mail の管理形態、project の衝突、引き継ぐ保護、止める writer を
+出し、`ready` / `blocked` / `unknown` と終了コード 0 / 2 / 3 を返します。何も
+書き換えません。詳しくは [project → instance の事前検査](scope-migration-preflight.md)
+を参照してください。
+
 ## Install と lifecycle
 
 通常の installer は、bundled package を immutable な candidate virtual

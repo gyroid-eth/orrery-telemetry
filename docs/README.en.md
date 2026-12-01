@@ -26,6 +26,7 @@
 - [Isolated global reservations and contact welcome (S2c)](global-reservations.en.md)
 - [Global runtime client PR4a preparation](global-runtime-client.en.md)
 - [Global server S1 / S2a preparation](global-server.en.md)
+- [Preflight for the project → instance migration (PR5a)](scope-migration-preflight.en.md)
 - [Candidate migration of Mail and delivery state](namespace-state-migration.en.md)
 - [Project removal contract and migration plan (PR1)](project-removal-plan.en.md)
 - [R2-Tb v3: 起動・終了 lifecycle と red fixture (Japanese)](r2-tb-lifecycle-plan-v3.md)
