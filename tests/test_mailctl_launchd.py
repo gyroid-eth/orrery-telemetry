@@ -667,15 +667,23 @@ python3 - {port} {database} {health} <<'PY' &
 import http.server
 import json
 import sys
+import time
 
 port, database, health = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        if health != "ok":
-            self.send_response(503)
+        if health == "timeout":
+            time.sleep(1.5)
+            return
+        if health == "fail":
+            self.send_error(503, "fixture-response-canary")
+            return
+        if health == "mcp-error":
+            self.send_response(200)
             self.end_headers()
+            self.wfile.write(b'{{"error":{{"code":-32000,"message":"fixture-response-canary"}}}}')
             return
         body = json.dumps({{
             "jsonrpc": "2.0",
@@ -923,6 +931,28 @@ def test_health_grace_is_a_time_bound_not_a_probe_count(cold_boot) -> None:
     assert elapsed < 8, f"health wait ran {elapsed:.1f}s for a 2 s grace"
     assert pidfile.exists()
     assert _alive(_runner_pid(pidfile))
+
+
+@pytest.mark.parametrize(("health", "outcome"), [
+    ("timeout", "timeout"),
+    ("fail", "HTTP 503"),
+    ("mcp-error", "MCP error"),
+])
+def test_managed_runner_health_error_reports_probe_outcome(cold_boot, health, outcome):
+    env, pidfile = cold_boot(delay=0, health=health)
+    env.update(AGENTSTACK_MAIL_START_GRACE="10", AGENTSTACK_MAIL_HEALTH_GRACE="0")
+    assert _mailctl(env, "start").returncode == 1
+    pid = _runner_pid(pidfile)
+
+    for command in ("start", "status"):
+        result = _mailctl(env, command)
+        assert result.returncode == 1
+        assert "endpoint port open" in result.stderr
+        assert f"last probe: {outcome}" in result.stderr
+        assert "fixture-response-canary" not in result.stderr
+        assert result.stdout == ""
+        assert _runner_pid(pidfile) == pid
+        assert _alive(pid)
 
 
 def test_start_leaves_a_still_starting_runner_alive_when_grace_runs_out(

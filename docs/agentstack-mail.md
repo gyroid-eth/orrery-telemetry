@@ -218,7 +218,9 @@ pid が生きていることは正常な起動中の証明ではないので、�
 port がまだ閉じていれば **待たずに**そう報告して lock を手放します
 （sweep が lifecycle lock を長く握ると、operator の `stop` が
 「another lifecycle action is active」で拒否されるため）。port が開いて
-いれば health grace だけ待ちます。runner が exit した場合だけ pidfile を
+いれば health grace だけ待ちます。稼働中の legacy runner で `start` または
+`status` が health 失敗を報告するときは、最後の probe の結果
+（`timeout` や `HTTP 503` など）を添えます。runner が exit した場合だけ pidfile を
 消し、そう報告します。launchd が server を直接 supervise する経路では
 controller は runner を kill しないので、この変更の対象外です（health の
 待ちは同じ deadline を使います）。

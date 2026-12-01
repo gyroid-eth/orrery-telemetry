@@ -383,6 +383,7 @@ PY
 }
 
 health_ok() {
+  HEALTH_PROBE_FAILURE=""
   if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
     "$PYTHON_BIN" -m agentstack_mail.fresh_client startup-health --context "$AGENTSTACK_FRESH_CLIENT_CONTEXT" >/dev/null
     return $?
@@ -395,11 +396,20 @@ health_ok() {
     fi
     [[ "$_ags_health_rc" == 125 ]] || return "$_ags_health_rc"
   fi
-  "$PYTHON_BIN" - "$MCP_URL" "$MAIL_DB" <<'PY'
+  local failure
+  failure="$("$PYTHON_BIN" - "$MCP_URL" "$MAIL_DB" <<'PY'
 import json
 import pathlib
+import socket
 import sys
+import urllib.error
 import urllib.request
+
+
+def fail(reason):
+    print(reason)
+    raise SystemExit(1)
+
 
 url, expected_db = sys.argv[1:]
 payload = json.dumps({
@@ -420,30 +430,49 @@ request = urllib.request.Request(
 try:
     with urllib.request.urlopen(request, timeout=1) as response:
         raw = response.read().decode("utf-8", errors="replace")
+except urllib.error.HTTPError as exc:
+    fail(f"HTTP {exc.code}")
+except urllib.error.URLError as exc:
+    fail("timeout" if isinstance(exc.reason, (TimeoutError, socket.timeout)) else "transport error")
+except (TimeoutError, socket.timeout):
+    fail("timeout")
 except Exception:
-    raise SystemExit(1)
+    fail("transport error")
 for line in raw.splitlines():
     if line.startswith("data:"):
         raw = line[5:].strip()
         break
 try:
-    result = json.loads(raw).get("result", {})
+    envelope = json.loads(raw)
+    result = envelope.get("result", {})
     health = result.get("structuredContent", result)
 except (AttributeError, json.JSONDecodeError):
-    raise SystemExit(1)
+    fail("invalid response")
 if not isinstance(health, dict) or health.get("status") != "ok":
-    raise SystemExit(1)
+    if "error" in envelope or result.get("isError") is True:
+        fail("MCP error")
+    fail("non-ok health")
 if expected_db:
     database_url = str(health.get("database_url", ""))
-    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
-        if database_url.startswith(prefix):
-            actual = pathlib.Path(database_url[len(prefix):]).resolve()
-            break
-    else:
-        raise SystemExit(1)
-    if actual != pathlib.Path(expected_db).resolve():
-        raise SystemExit(1)
+    try:
+        for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
+            if database_url.startswith(prefix):
+                actual = pathlib.Path(database_url[len(prefix):]).resolve()
+                break
+        else:
+            fail("database mismatch")
+        if actual != pathlib.Path(expected_db).resolve():
+            fail("database mismatch")
+    except (OSError, RuntimeError, ValueError):
+        fail("database mismatch")
 PY
+  )" && return 0
+  case "$failure" in
+    timeout|"HTTP "[1-5][0-9][0-9]|"transport error"|"invalid response"|"MCP error"|"non-ok health"|"database mismatch")
+      HEALTH_PROBE_FAILURE="$failure"
+      ;;
+  esac
+  return 1
 }
 
 release_lock() {
@@ -636,7 +665,9 @@ start_service() {
           die "managed runner pid $pid exited without answering health; inspect $LOGFILE"
           ;;
         *)
-          die "managed runner pid $pid is alive but health is failing (endpoint port open) after ${HEALTH_GRACE}s"
+          local port_state=closed
+          endpoint_port_open && port_state=open
+          die "managed runner pid $pid is alive but health is failing (endpoint port $port_state) after ${HEALTH_GRACE}s${HEALTH_PROBE_FAILURE:+ (last probe: $HEALTH_PROBE_FAILURE)}"
           ;;
       esac
     fi
@@ -793,7 +824,7 @@ status_service() {
       die "pidfile points to a foreign process (pid $pid)"
     if ! health_ok; then
       if endpoint_port_open; then
-        die "managed runner pid $pid is alive but health is failing (endpoint port open)"
+        die "managed runner pid $pid is alive but health is failing (endpoint port open)${HEALTH_PROBE_FAILURE:+ (last probe: $HEALTH_PROBE_FAILURE)}"
       fi
       die "managed runner pid $pid is alive but not listening yet (endpoint port closed); a start is in progress or stuck"
     fi
