@@ -523,7 +523,7 @@ def _port_open(url: str, timeout: float = 0.4) -> bool:
 
 
 def inspect_mail(home: Path, settings: dict, state: dict, db_override: str | None,
-                 mode: str, explicit: bool) -> dict:
+                 mode: str, explicit: bool, fresh_mcp_url: str | None = None) -> dict:
     agent_mail = state.get("agent_mail") if isinstance(state.get("agent_mail"), dict) else {}
     service_root = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                                    str(home / "mail-service")))
@@ -531,8 +531,8 @@ def inspect_mail(home: Path, settings: dict, state: dict, db_override: str | Non
                                 str(agent_mail.get("state_root") or home / "mail")))
     configured_db = Path(db_override or _env_value(
         settings, state, "AGENTSTACK_MAIL_DB", str(mail_home / "storage.sqlite3")))
-    mcp_url = _env_value(settings, state, "AGENTSTACK_MCP_URL",
-                         "http://127.0.0.1:18765/mcp")
+    mcp_url = fresh_mcp_url or _env_value(settings, state, "AGENTSTACK_MCP_URL",
+                                         "http://127.0.0.1:18765/mcp")
     pidfile = service_root / "runtime/agentstack-mail.pid"
     pid_info = _read_pidfile(pidfile)
     deployment_path: Path | None = None
@@ -1042,7 +1042,8 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
 
 
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
-               keep_explicit: bool = False, keep_legacy: bool = False) -> dict:
+               keep_explicit: bool = False, keep_legacy: bool = False,
+               fresh_mcp_url: str | None = None) -> dict:
     home = home.expanduser().resolve()
     issues: list[dict] = []
     notes: list[str] = []
@@ -1076,7 +1077,10 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
 
 
     if settings:
-        mail = inspect_mail(home, settings, state, mail_db, mode, explicit)
+        # An existing installation must be inspected at its installed endpoint.
+        # Only a genuinely fresh target uses the installer's resolved endpoint.
+        mail = inspect_mail(home, settings, state, mail_db, mode, explicit,
+                            fresh_mcp_url if not known_install else None)
         repo_root = state.get("repo_root")
         candidate = (_git_head(Path(repo_root)) if isinstance(repo_root, str) and repo_root
                      else _git_head(_source_root()))
@@ -1265,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser.add_argument("--home", default=os.environ.get("AGENTSTACK_HOME")
                              or str(Path.home() / ".agentstack"))
     plan_parser.add_argument("--mail-db")
+    plan_parser.add_argument("--fresh-mcp-url", help="resolved Mail endpoint for a fresh installation only")
     plan_parser.add_argument("--mail-mode", choices=MAIL_MODES)
     plan_parser.add_argument("--keep-explicit", action="store_true",
                              help="the caller explicitly asked to keep the running Mail")
@@ -1273,7 +1278,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         plan = build_plan(Path(args.home), args.mail_db, args.mail_mode,
-                          args.keep_explicit, getattr(args, "keep_legacy_project_protected"))
+                          args.keep_explicit, getattr(args, "keep_legacy_project_protected"),
+                          args.fresh_mcp_url)
     except Exception as exc:  # fail closed: a crash is never evidence of ready
         plan = {
             "schema_version": 1, "result": "unknown", "exit_code": EXIT_UNKNOWN,

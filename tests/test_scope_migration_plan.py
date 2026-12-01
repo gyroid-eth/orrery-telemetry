@@ -300,8 +300,13 @@ def test_fresh_home_is_ready_and_writes_nothing(tmp_path):
         stack.home.joinpath("install-state.json").unlink()
         stack.db.unlink()
         before = _snapshot(stack)
-        rc, plan, _ = run(stack)
-        assert (rc, plan["result"]) == (0, "ready")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{probe.getsockname()[1]}/mcp"
+            rc, plan, _ = run(stack, "--fresh-mcp-url", url)
+        assert plan["mail"]["mcp_url"] == url
+        assert plan["mail"]["reachable"] is False
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
         assert plan["fresh_install"] is True
         assert plan["database"]["projects"] == []
         assert plan["writers"] == []
@@ -564,6 +569,22 @@ def test_git_project_is_optional_and_the_flag_keeps_it(tmp_path):
         assert (rc, kept["result"]) == (0, "ready")
         assert str(repository) in kept["protected"]["keep"]
         assert str(repository) not in kept["protected"]["drop"]
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_fresh_endpoint_override_does_not_hide_installed_mail(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+    try:
+        before = _snapshot(stack)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{probe.getsockname()[1]}/mcp"
+            rc, plan, _ = run(stack, "--fresh-mcp-url", url)
+        assert plan["mail"]["mcp_url"] == f"http://127.0.0.1:{stack.port}/mcp"
+        assert plan["mail"]["reachable"] is True
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
         _assert_read_only(stack, before)
     finally:
         stack.close()

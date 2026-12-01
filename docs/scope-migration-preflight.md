@@ -31,6 +31,8 @@ install に含まれるため、checkout を消しても動きます。
 checkout からは `bin/agentstack-scope-migrate` をそのまま実行できます。install 済み
 なら `~/.agentstack/bin/agentstack-scope-migrate` です。`install.sh --dry-run` と
 Cockpit の `scripts/update.sh --dry-run` も、この計画をそのまま表示します。
+新規導入の場合だけ installer の解決済み Mail 接続先を参照します。既存導入は
+現在の保存済み接続先を確認し、別の接続先で既存 Mail の観測を隠しません。
 
 ## 終了コードと結果
 

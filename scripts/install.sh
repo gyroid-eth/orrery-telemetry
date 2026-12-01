@@ -5969,6 +5969,7 @@ report_scope_migration_plan() {
     args+=(--keep-explicit)
   fi
   [[ -z "${MAIL_DB:-}" ]] || args+=(--mail-db "$MAIL_DB")
+  [[ -z "${MCP_URL:-}" ]] || args+=(--fresh-mcp-url "$MCP_URL")
   say ""
   say "Scope migration preflight (read-only):"
   local rc=0
