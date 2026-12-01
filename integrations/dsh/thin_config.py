@@ -158,9 +158,14 @@ def validate_input(document):
             base = SERVER_MODELS['api_base'](selected_url)
             if context < 16:
                 raise ValueError('invalid_compaction_context')
+            output_cap = document.get('server_output')
+            if output_cap is not None and (type(output_cap) is not int or not 1 <= output_cap <= 10000000):
+                raise ValueError('invalid_server_output')
+            output = min(SERVER_MODELS['DEFAULT_OUTPUT'], context // 4,
+                         output_cap if output_cap is not None else SERVER_MODELS['DEFAULT_OUTPUT'])
             backend = {**backend, 'base_url': base.removesuffix('/v1'), 'model': document['model'],
                 'model_definition': {'id': document['model'], 'contextWindow': context,
-                                     'maxTokens': min(SERVER_MODELS['DEFAULT_OUTPUT'], context // 4)}}
+                                     'maxTokens': output}}
             inputs = SERVER_MODELS['input_modalities'](document.get('server_input_modalities'))
             if inputs is not None:
                 backend['model_definition']['inputModalities'] = inputs
