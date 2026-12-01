@@ -2174,27 +2174,50 @@ def _card_private_mapping(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _effort_applied(state: dict) -> dict:
-    """The value dsh's plugin actually put on the last request, when recorded.
-
-    This is evidence of what was sent, not proof that the server honoured it.
-    Missing/unreadable evidence stays None so the card never guesses.
-    """
+def _effort_record(state: dict, name: str) -> dict:
+    """One validated effort record (evidence, pending or capability)."""
     directory = state.get("harness_state_dir")
     if not isinstance(directory, str) or not os.path.isabs(directory):
         return {}
     try:
-        raw = _read_private_regular(os.path.join(directory, "effort-applied.json"),
-                                    "effort evidence", 4096)
+        raw = _read_private_regular(os.path.join(directory, name), "effort evidence", 4096)
         data = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return {}
-    value, at = data.get("value"), data.get("at")
-    if (not isinstance(data, dict) or (value is not None and
-            (not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value)))
-            or not isinstance(at, (int, float))):
+    if not isinstance(data, dict):
         return {}
-    return {"value": value, "at": float(at)}
+    return data
+
+
+def _effort_value(data: dict):
+    value = data.get("value")
+    if value is not None and (not isinstance(value, str)
+                              or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value)):
+        return None, False
+    return value, True
+
+
+def _effort_evidence(state: dict) -> dict:
+    """The newest of pending/applied, with its revision and freshness."""
+    applied = _effort_record(state, "effort-applied.json")
+    pending = _effort_record(state, "effort-pending.json")
+    capability = _effort_record(state, "effort-capability.json")
+    defence = {"live": capability.get("version") == 1}
+    records = []
+    for kind, data in (("applied", applied), ("pending", pending)):
+        value, valid = _effort_value(data)
+        at, revision = data.get("at"), data.get("revision")
+        if valid and isinstance(at, (int, float)) and now_ts() - float(at) < 300:
+            records.append({"kind": kind, "value": value, "at": float(at),
+                            "revision": revision if isinstance(revision, int) else 0})
+    if not records:
+        return {**defence, "kind": "", "value": None, "at": None}
+    newest = max(records, key=lambda row: (row["revision"], row["at"]))
+    return {**defence, **newest}
+
+
+def now_ts() -> float:
+    return time.time()
 
 
 @functools.lru_cache(maxsize=8)
@@ -2203,7 +2226,7 @@ def _effort_manifest(path, mtime_ns, size):
 
 
 def _agent_effort_meta(state: dict, backend_id, model):
-    """Declared levels for this model plus dsh's last sent value."""
+    """Declared levels for this model plus the plugin's evidence."""
     levels = default = None
     path = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
     if path and isinstance(backend_id, str) and isinstance(model, str) and model:
@@ -2214,7 +2237,7 @@ def _agent_effort_meta(state: dict, backend_id, model):
             levels, default = _standard_catalog_module().declared_efforts(spec, model)
         except (OSError, ValueError, KeyError, TypeError):
             levels = default = None
-    return levels, default, _effort_applied(state)
+    return levels, default, _effort_evidence(state)
 
 
 def _card_child_state(directory: Path, name: str, registration: dict) -> dict:
@@ -2554,18 +2577,18 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             if launch.get("resume_session_id") == row.get("history_session_id") and launch:
                 cwd = cwd or agent_card.absolute_cwd(launch.get("cwd"))
                 model = agent_card.native_model_id(launch.get("model") or registration.get("model"))
-                levels, default, applied = _agent_effort_meta(
+                levels, default, evidence = _agent_effort_meta(
                     state, launch.get("backend_id"), model)
                 if levels:
                     effort_extra = {"efforts": levels, "effort_default": default,
                                     "effort_source": "observed" if effort else "config"}
-                if applied and (effort is None or (applied.get("value") is not None
-                        and time.time() - applied["at"] < 300)):
-                    # A live change is newer evidence than a footer that may lag.
-                    effort = applied.get("value")
-                    effort_extra.update({"effort_source": "sent",
-                                         "effort_sent_at": applied["at"]})
-                if kind == "dsh" and levels:
+                if evidence.get("kind"):
+                    # Pending means the file is written but no request has used
+                    # it yet. Applied is the plugin's proof of the value it sent.
+                    effort = evidence.get("value")
+                    effort_extra.update({"effort_source": evidence["kind"],
+                                         "effort_sent_at": evidence["at"]})
+                if kind == "dsh" and levels and evidence.get("live"):
                     effort_extra["effort_live"] = True
                 if launch.get("parent_agent", state_parent) == state_parent and (not parent or parent == state_parent):
                     parent = state_parent
@@ -9418,21 +9441,27 @@ _EFFORT_TOKEN = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 
 
 def _write_effort_state(directory: str, value, revision: int) -> dict:
-    """Write the per-child override the dsh plugin reads on every request."""
-    target = os.path.join(directory, "effort.json")
+    """Write the override plus its pending marker; the plugin acks the applied one."""
     payload = {"value": value, "revision": revision,
-               "updated_at": datetime.now(timezone.utc).isoformat()}
-    temporary = target + ".tmp"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-        os.replace(temporary, target)
-    finally:
+               "updated_at": datetime.now(timezone.utc).isoformat(),
+               "at": time.time()}
+    for name in ("effort.json", "effort-pending.json"):
+        target = os.path.join(directory, name)
+        temporary = target + ".tmp"
         try:
             os.unlink(temporary)
         except FileNotFoundError:
             pass
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            os.replace(temporary, target)
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
     return payload
 
 
@@ -9456,6 +9485,12 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This harness applies effort at launch"}
     directory = state.get("harness_state_dir")
+    if not isinstance(directory, str):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This agent has no saved native configuration"}
+    if _effort_record({"harness_state_dir": directory}, "effort-capability.json").get("version") != 1:
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This agent was launched before live effort support"}
     owned = Path(RUNTIME_DIR) / "child-agents" / (session + ".harness")
     if (not isinstance(directory, str) or not os.path.isabs(directory)
             or not os.path.isdir(directory) or Path(directory).is_symlink()
@@ -9485,7 +9520,7 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     except OSError:
         return {"ok": False, "error": "Could not save the effort change"}
     return {"ok": True, "session": session, "action": "effort",
-            "applied": "next_request", "value": value, "revision": written["revision"]}
+            "pending": True, "value": value, "revision": written["revision"]}
 
 
 def do_jump(session: str, *, open_terminal: bool | None = None,
@@ -13584,7 +13619,7 @@ class Handler(BaseHTTPRequestHandler):
             elif (path == "/api/jump" and ("permission" in body or "check_only" in body)
                     or path == "/api/jump" and "effort" in body
                     or path == "/api/exit" and "history_session_id" in body):
-                result = {"ok": False, "error": "Permission changes require a legacy CLI agent"}
+                result = {"ok": False, "error": "This change requires a legacy CLI agent"}
             elif path in {'/api/jump','/api/exit','/api/kill'}:
                 try:
                     result=asyncio.run(_fresh_backend().target_action(path,body,opener=_open_terminal_tmux,

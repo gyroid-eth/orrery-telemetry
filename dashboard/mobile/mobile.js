@@ -1661,8 +1661,9 @@ function wireRuntime(runtime,detail,toast){
   // same track/fill/capsule shape, its 150ms cubic-bezier and 250ms spring.
   const track=make('span','reader-scrubber');
   track.setAttribute('role','slider');track.setAttribute('aria-label','Effort');
+  // Claude / Codex publish only a count; draw their detents from it.
   const levels=Array.isArray(agentRow.efforts)&&agentRow.efforts.length?agentRow.efforts:
-    (count&&effort?[effort]:[]);
+    (count?Array.from({length:count},(_,i)=>String(i)):[]);
   if(count&&levels.length>1){
    track.setAttribute('aria-valuemin','1');track.setAttribute('aria-valuemax',String(levels.length));
    const ticks=make('span','reader-scrubber-ticks');
@@ -1676,7 +1677,11 @@ function wireRuntime(runtime,detail,toast){
     scrubberInput(track,{levels,index,onCommit:value=>applyEffort(value,track)});
    }else{
     track.setAttribute('aria-disabled','true');
-    track.title='This harness applies effort at launch. Restart the agent to change it.';
+    track.title='This harness uses its launch effort only.';
+    if(index!==null){
+      track.setAttribute('aria-valuenow',String(index+1));
+      track.setAttribute('aria-valuetext',effort);
+    }
     const position=index===null?0:index/(levels.length-1)*100;
     track.style.setProperty('--scrubber-pos',position+'%');
     fill.style.width=position+'%';

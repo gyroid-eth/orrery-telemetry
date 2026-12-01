@@ -76,6 +76,10 @@ def test_connection_view_and_save_patch_only_the_effort_keys(tmp_path, monkeypat
         connection_efforts.save(str(path), 'maya', {
             'efforts': ['low'], 'default_effort': 'high', 'model_efforts': {},
             'model_effort_defaults': {}})
+    with pytest.raises(ValueError):
+        connection_efforts.save(str(path), 'maya', {
+            'efforts': ['hgih'], 'default_effort': None, 'model_efforts': {},
+            'model_effort_defaults': {}})
 
 
 def test_apply_effort_change_writes_the_next_request_file(tmp_path, monkeypatch):
@@ -91,14 +95,41 @@ def test_apply_effort_change_writes_the_next_request_file(tmp_path, monkeypatch)
     (child / 'Worker.json').write_text(json.dumps(state))
     (state_dir / 'input.json').write_text(json.dumps({'backend_id': 'maya', 'model': 'm1'}))
     os.chmod(state_dir / 'input.json', 0o600)
+    (state_dir / 'effort-capability.json').write_text(json.dumps({'version': 1}))
+    os.chmod(state_dir / 'effort-capability.json', 0o600)
     monkeypatch.setattr(server, '_card_private_mapping', lambda p: state if Path(p).name == 'Worker.json' else {})
     monkeypatch.setattr(server, '_has_session', lambda name: True)
     monkeypatch.setattr(server, 'lookup_agent', lambda name: {'name': name, 'session_action_revision': 'rev1'})
 
     result = server.apply_effort_change('Worker', 'high', 'rev1')
-    assert result['ok'] and result['applied'] == 'next_request'
+    assert result['ok'] and result['pending'] is True
     assert json.loads((state_dir / 'effort.json').read_text())['value'] == 'high'
     assert server.apply_effort_change('Worker', 'max', 'rev1')['error_code'] == 'effort_not_declared'
     assert server.apply_effort_change('Worker', 'high', 'other')['ok'] is False
     reset = server.apply_effort_change('Worker', None, 'rev1')
     assert reset['ok'] and json.loads((state_dir / 'effort.json').read_text())['value'] is None
+
+
+def test_evidence_requires_a_fresh_record_and_ignores_broken_shapes(tmp_path, monkeypatch):
+    state = {'harness_state_dir': str(tmp_path)}
+    (tmp_path / 'effort-capability.json').write_text(json.dumps({'version': 1}))
+    os.chmod(tmp_path / 'effort-capability.json', 0o600)
+    (tmp_path / 'effort-applied.json').write_text(json.dumps([]))
+    os.chmod(tmp_path / 'effort-applied.json', 0o600)
+    assert server._effort_evidence(state)['kind'] == ''
+    (tmp_path / 'effort-applied.json').write_text(json.dumps(
+        {'value': 'high', 'at': 1.0, 'revision': 2}))
+    old = server._effort_evidence(state)
+    assert old['kind'] == '' and old['live'] is True
+    (tmp_path / 'effort-pending.json').write_text(json.dumps(
+        {'value': 'max', 'at': 'bad', 'revision': 3}))
+    os.chmod(tmp_path / 'effort-pending.json', 0o600)
+    assert server._effort_evidence(state)['kind'] == ''
+    (tmp_path / 'effort-pending.json').write_text(json.dumps(
+        {'value': 'max', 'at': server.time.time(), 'revision': 3}))
+    pending = server._effort_evidence(state)
+    assert pending['kind'] == 'pending' and pending['value'] == 'max'
+    (tmp_path / 'effort-applied.json').write_text(json.dumps(
+        {'value': 'max', 'at': server.time.time(), 'revision': 3}))
+    os.chmod(tmp_path / 'effort-applied.json', 0o600)
+    assert server._effort_evidence(state)['kind'] == 'applied'

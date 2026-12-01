@@ -160,11 +160,13 @@ export function apply(ctx, config, runHook = callHook) {
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
   // One small file per child holds the effort the next request should use.
-  // The dashboard writes it; this listener only reads and applies. A missing
-  // or malformed file leaves the launch's own reasoningEffort untouched.
+  // The agent loop builds the request config in the `agent/request` waterfall
+  // and deep-freezes it right after; `llm/stream` only ever sees that frozen
+  // object. So the override is applied here, before prepareCall(), and the
+  // stream listener only records what was actually sent.
   const effortFile = config.state_dir ? path.join(config.state_dir, 'effort.json') : null;
+  const appliedFile = config.state_dir ? path.join(config.state_dir, 'effort-applied.json') : null;
   let effortSeen = {mtimeMs: -1, value: undefined, revision: 0};
-  let effortRecorded = {revision: -1, value: undefined};
   const currentEffort = () => {
     if (!effortFile) return undefined;
     try {
@@ -182,31 +184,39 @@ export function apply(ctx, config, runHook = callHook) {
       return undefined;
     }
   };
-  const recordApplied = (value, revision) => {
-    if (!config.state_dir) return;
-    if (effortRecorded.revision === revision && effortRecorded.value === value) return;
-    const target = path.join(config.state_dir, 'effort-applied.json');
-    const temporary = target + '.tmp';
+  if (config.state_dir) {
     try {
-      fs.writeFileSync(temporary, JSON.stringify({value, at: Date.now() / 1000, revision}),
-                       {mode: 0o600});
-      fs.renameSync(temporary, target);
-      effortRecorded = {revision, value};
+      fs.writeFileSync(path.join(config.state_dir, 'effort-capability.json'),
+                       JSON.stringify({version: 1}), {mode: 0o600});
     } catch {
-      // Evidence is best-effort; the request itself must still proceed.
+      // A child without a marker stays read-only in the dashboard.
     }
-  };
-  ctx.on('llm/stream', (options, next) => {
+  }
+  ctx.on('agent/request', (payload, next) => {
     const value = currentEffort();
     if (value === undefined) return next();
-    let applied = true;
-    try {
-      if (value === null) delete options.reasoningEffort;
-      else options.reasoningEffort = value;
-    } catch {
-      applied = false;
+    return Promise.resolve(next()).then(config => {
+      if (!config || typeof config !== 'object') return config;
+      const answer = {...config};
+      if (value === null) delete answer.reasoningEffort;
+      else answer.reasoningEffort = value;
+      return answer;
+    });
+  });
+  ctx.on('llm/stream', (options, next) => {
+    // Read-only evidence: the frozen request is what prepareCall() accepted.
+    const value = currentEffort();
+    const matches = value === null ? !(options && 'reasoningEffort' in options)
+      : value !== undefined && options && options.reasoningEffort === value;
+    if (matches && appliedFile) {
+      const target = appliedFile;
+      const temporary = target + '.tmp';
+      try {
+        fs.writeFileSync(temporary, JSON.stringify({value, at: Date.now() / 1000,
+          revision: effortSeen.revision}), {mode: 0o600});
+        fs.renameSync(temporary, target);
+      } catch {}
     }
-    if (applied) recordApplied(value, effortSeen.revision);
     return next();
   });
   ctx.on('agent/created', ({agent}) => saveSession(agent, config, runHook));

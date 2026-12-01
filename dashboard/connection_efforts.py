@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
+import time
 from datetime import datetime, timezone
 
 try:
@@ -21,12 +23,16 @@ except ImportError:  # pragma: no cover - executable dashboard path
 LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 MODEL = re.compile(r'[^\0-\x20\x7f]{1,256}\Z')
 EFFORT_KEYS = ('efforts', 'default_effort', 'model_efforts', 'model_effort_defaults')
+# The levels the pinned servers document. A typo must fail here, not in a
+# launch after the user has left the settings screen.
+EFFORT_WORDS = frozenset({'none', 'off', 'minimal', 'low', 'medium', 'high',
+                          'xhigh', 'max', 'ultra'})
 
 
 def _levels(value):
     if not isinstance(value, list) or len(value) > 32:
         raise ValueError('invalid_effort_levels')
-    if not all(isinstance(level, str) and LEVEL.fullmatch(level) for level in value):
+    if not all(isinstance(level, str) and level in EFFORT_WORDS for level in value):
         raise ValueError('invalid_effort_levels')
     if len(set(value)) != len(value):
         raise ValueError('invalid_effort_levels')
@@ -51,7 +57,7 @@ def _defaults(value):
     for model, level in value.items():
         if not isinstance(model, str) or not MODEL.fullmatch(model):
             raise ValueError('invalid_model_effort_defaults')
-        if level is not None and (not isinstance(level, str) or not LEVEL.fullmatch(level)):
+        if level is not None and (not isinstance(level, str) or level not in EFFORT_WORDS):
             raise ValueError('invalid_model_effort_defaults')
         result[model] = level
     return result
@@ -142,16 +148,26 @@ def save(config_file, connection, payload):
     spec['model_efforts'] = model_efforts
     spec['model_effort_defaults'] = model_defaults
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    backup = path.with_name(path.name + '.bak-effort-' + stamp)
+    unique = f'{time.time_ns()}-{secrets.token_hex(4)}'
+    backup = path.with_name(f'{path.name}.bak-effort-{stamp}-{unique}')
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}.{unique}.tmp')
     try:
         descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'wb') as handle:
             handle.write(path.read_bytes())
-        temporary = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
             handle.write(json.dumps(manifest, indent=2) + '\n')
         os.replace(temporary, path)
+        # Keep the three most recent rollbacks, not one per save forever.
+        backups = sorted(path.parent.glob(path.name + '.bak-effort-*'),
+                         key=lambda item: item.stat().st_mtime_ns, reverse=True)
+        for stale in backups[3:]:
+            stale.unlink(missing_ok=True)
     except OSError:
         raise ValueError('manifest_write_failed') from None
     return {'id': connection, 'efforts': levels, 'default_effort': default,

@@ -64,8 +64,11 @@ def declared_efforts(spec, model):
     if not levels:
         return None, None
     defaults = spec.get('model_effort_defaults')
-    default = defaults.get(model) if isinstance(defaults, dict) else None
-    if default is None:
+    # An explicit model-level null means "this model has no default"; it must
+    # not fall through to the connection-wide value.
+    if isinstance(defaults, dict) and model in defaults:
+        default = defaults[model]
+    else:
         default = spec.get('default_effort')
     if default not in levels:
         default = None

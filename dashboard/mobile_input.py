@@ -218,8 +218,8 @@ def _session_response(value, action):
                     return value
         if action == 'exit' and set(value) == base | {'result', 'stopped'} and value['result'] == 'exited' and value['stopped'] is True:
             return value
-        if (action == 'effort' and set(value) == base | {'result', 'value', 'applied'}
-                and value['result'] == 'effort' and value.get('applied') == 'next_request'
+        if (action == 'effort' and set(value) == base | {'result', 'value', 'pending'}
+                and value['result'] == 'effort' and type(value.get('pending')) is bool
                 and (value.get('value') is None or _matches(EFFORT, value.get('value')))):
             return value
         if (action in {'computer_use', 'browser_mode', 'permissions', 'resume'} and set(value) == base | {'result', 'warning'}
