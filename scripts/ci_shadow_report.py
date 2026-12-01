@@ -9,14 +9,18 @@ def read_report(path: Path) -> tuple[dict[tuple[str, str, str], bool], float]:
     root = ElementTree.parse(path).getroot()
     suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
     results = {}
+    recorded_case = False
     seconds = 0.0
     for suite in suites:
         seconds += float(suite.attrib["time"])
         for case in suite.findall("testcase"):
-            key = (case.get("file", ""), case.attrib["classname"], case.attrib["name"])
+            recorded_case = True
             failed = case.find("failure") is not None or case.find("error") is not None
+            if not failed and case.find("skipped") is not None:
+                continue
+            key = (case.get("file", ""), case.attrib["classname"], case.attrib["name"])
             results[key] = results.get(key, False) or failed
-    if not results:
+    if not recorded_case:
         raise ValueError("empty pytest report")
     return results, seconds
 
