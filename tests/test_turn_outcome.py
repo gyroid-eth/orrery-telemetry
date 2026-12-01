@@ -401,11 +401,14 @@ def test_active_states_are_never_stalled(monkeypatch, activity):
     assert server._stalled_turn_fields(_row(act_state=activity), NOW) == {}
 
 
-def test_waiting_child_is_stalled_until_mail_activity(monkeypatch):
+def test_waiting_child_is_stalled_until_a_new_instruction(monkeypatch):
     monkeypatch.setattr(turn_outcome, "observe",
                         lambda *_a, **_k: {"state": "stalled", "reason": "max_tokens", "at": NOW - 10})
     assert server._stalled_turn_fields(_row(), NOW)["act_state"] == "stalled"
-    assert server._stalled_turn_fields(_row(mail_active=NOW - 5), NOW) == {}
+    # The dashboard sends the notice as the child; its own send is not movement.
+    assert server._stalled_turn_fields(_row(mail_active=NOW - 5), NOW)["act_state"] == "stalled"
+    assert server._stalled_turn_fields(
+        _row(instruction={"ts": NOW - 5, "subject": "continue"}), NOW) == {}
 
 
 def test_finished_rows_are_never_stalled(monkeypatch):

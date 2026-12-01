@@ -2591,13 +2591,13 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
 
 
 def _stalled_turn_fields(row: dict, now: float) -> dict:
-    """Mark a turn that ended abnormally and was not followed by Mail activity.
+    """Mark a turn that ended abnormally and was not followed by a new instruction.
 
     Only a running child at its prompt is considered: a finished child is not
-    marked.  A bound transcript is required, and the existing Mail activity
-    timestamp is the only "reported afterwards" evidence: a send (or any other
-    Mail activity) after the turn suppresses the marker.  Missing evidence stays
-    unknown.
+    marked.  A bound transcript is required, and the newest *received* Mail is
+    the only "restarted afterwards" evidence.  A send is deliberately not used:
+    the dashboard sends this notice as the child, so a send cannot prove that
+    the child moved.  Missing evidence stays unknown.
     """
     activity = row.get("act_state")
     if activity != "wait" or row.get("running") is not True:
@@ -2617,8 +2617,9 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
         return {}
     if type(created) in (int, float) and created and at < created - 5:
         return {}
-    mail_active = row.get("mail_active")
-    if type(mail_active) in (int, float) and mail_active > at:
+    instruction = row.get("instruction")
+    instructed = instruction.get("ts") if isinstance(instruction, dict) else None
+    if type(instructed) in (int, float) and instructed > at:
         return {}
     code = outcome.get("reason") or "unknown"
     return {"act_state": "stalled",
