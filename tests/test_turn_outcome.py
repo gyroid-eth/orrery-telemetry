@@ -284,11 +284,21 @@ def test_agy_terminal_is_read_when_input_falls_out_of_tail(tmp_path):
     assert turn_outcome.observe("agy", path, now=NOW)["reason"] == "max_tokens"
 
 
-def test_claude_meta_input_after_max_tokens_is_not_stalled(tmp_path):
-    path = _write(tmp_path / "meta.jsonl", [
+def test_claude_meta_line_after_max_tokens_does_not_hide_the_stall(tmp_path):
+    path = _write(tmp_path / "meta-after.jsonl", [
         {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens"},
          "timestamp": _iso(NOW - 30)},
-        {"type": "user", "isMeta": True, "message": {"content": "continue"},
+        {"type": "user", "isMeta": True, "message": {"content": "system reminder"},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW)["reason"] == "max_tokens"
+
+
+def test_claude_hook_input_after_max_tokens_is_not_stalled(tmp_path):
+    path = _write(tmp_path / "hook.jsonl", [
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens"},
+         "timestamp": _iso(NOW - 30)},
+        {"type": "user", "origin": {"kind": "hook"}, "message": {"content": "continue"},
          "timestamp": _iso(NOW - 10)},
     ])
     assert turn_outcome.observe("claude", path, now=NOW) is None

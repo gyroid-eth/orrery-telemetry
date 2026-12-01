@@ -168,11 +168,13 @@ def _zstd_rows(path, limit=TAIL_BYTES):
 def _claude_input(row):
     """A user-side row that can start or continue a turn.
 
-    Human prompts are the common case, but hooks and meta prompts also start
-    turns.  Tool results are part of the assistant's current turn, not a new
-    one.
+    Human and hook prompts are the common case.  A meta user row is a system
+    reminder inside the current turn, not a new turn; treating it as a start
+    would hide a terminal row immediately before it.  Tool results are part of
+    the assistant's current turn, not a new one.
     """
-    if row.get("type") != "user" or row.get("isSidechain") is True:
+    if (row.get("type") != "user" or row.get("isSidechain") is True
+            or row.get("isMeta")):
         return False
     content = (row.get("message") or {}).get("content")
     if isinstance(content, list):
