@@ -65,14 +65,14 @@ def test_dsh_personal_farm_hides_ego_unless_selected(tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools, "ego_state",
                         lambda home=None, refresh=False: {"state": "ready", "version": "v", "binary": "/x"})
     state = tmp_path / "state"
-    home, reason = harness_child.personal_skill_home(
-        "dsh", tools={"browser_mode": "off"}, state_dir=state)
-    assert reason is None
-    assert (Path(home) / "skills" / "other-skill").is_symlink()
-    assert not (Path(home) / "skills" / "ego-browser").exists()
-    home, reason = harness_child.personal_skill_home(
-        "dsh", tools={"browser_mode": "ego"}, state_dir=state)
-    assert reason is None and (Path(home) / "skills" / "ego-browser").is_symlink()
+    home, reason = harness_child.personal_skill_home("dsh")
+    assert reason is None and Path(home) == tmp_path / "claude"
+    from integrations.dsh import thin_config
+    farm = thin_config.build_personal_farm(source, state / "farm", include_ego=False)
+    assert (farm / "skills" / "other-skill").is_dir()
+    assert not (farm / "skills" / "ego-browser").exists()
+    farm = thin_config.build_personal_farm(source, state / "farm", include_ego=True)
+    assert (farm / "skills" / "ego-browser").is_dir()
 
 
 def test_browser_prefs_round_trip_and_permissions(tmp_path, monkeypatch):

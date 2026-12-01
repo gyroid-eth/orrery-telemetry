@@ -230,6 +230,23 @@ def skill_root_stamp(root):
     return info.st_dev, info.st_ino, info.st_mtime_ns
 
 
+def build_personal_farm(source_root, target_home, *, include_ego):
+    """Copy the personal skills into a private root, minus ego unless chosen."""
+    if target_home.exists():
+        shutil.rmtree(target_home)
+    target_skills = target_home / 'skills'
+    target_skills.mkdir(parents=True, mode=0o700)
+    for entry in sorted(source_root.iterdir(), key=lambda item: item.name):
+        if entry.name == 'ego-browser' and not include_ego:
+            continue
+        if entry.is_dir():
+            shutil.copytree(entry, target_skills / entry.name, symlinks=True)
+        else:
+            shutil.copy2(entry, target_skills / entry.name)
+    os.chmod(target_home, 0o700)
+    return target_home
+
+
 def personal_skills(document, facts, product_root):
     """Read the optional root before changing any product skill links."""
     personal = document.get('personal_skills_home')
@@ -237,7 +254,24 @@ def personal_skills(document, facts, product_root):
         return None, document.get('personal_skills_reason'), set()
     if not isinstance(personal, str) or '\0' in personal or not Path(personal).is_absolute():
         return None, 'claude_config_dir_unresolved', set()
-    root = Path(personal) / 'skills'
+    source_root = Path(personal) / 'skills'
+    farm = document.get('personal_skills_farm')
+    agents_home = personal
+    if farm is not None:
+        # The farm is built here, inside the generator: a personal root that
+        # vanished before this process started keeps the old contract (no
+        # personal skills, product links only).
+        if not isinstance(farm, str) or '\0' in farm or not Path(farm).is_absolute():
+            return None, 'personal_skills_root_unavailable', set()
+        include_ego = (document.get('tools') or {}).get('browser_mode') == 'ego'
+        try:
+            target_home = build_personal_farm(source_root, Path(farm), include_ego=include_ego)
+        except OSError:
+            return None, 'personal_skills_root_unavailable', set()
+        root = target_home / 'skills'
+        agents_home = str(target_home)
+    else:
+        root = source_root
     try:
         before = skill_root_stamp(root)
     except OSError:
@@ -261,7 +295,7 @@ def personal_skills(document, facts, product_root):
             return None, 'personal_skills_root_changed', set()
     except OSError:
         return None, 'personal_skills_root_unavailable', set()
-    return personal, None, set(shadowed)
+    return agents_home, None, set(shadowed)
 
 
 def generate(document):

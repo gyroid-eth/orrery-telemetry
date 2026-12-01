@@ -271,7 +271,12 @@ def personal_skill_home(program):
     if not home.is_absolute():
         return None, 'claude_config_dir_unresolved'
     if not (home / 'skills').is_dir():
-        return None, None
+        # dsh falls back to ~/.agents/skills when no Claude config exists.
+        fallback = Path.home() / '.agents'
+        if (fallback / 'skills').is_dir():
+            home = fallback
+        else:
+            return None, None
     problem = _unreadable_skill_entry(home / 'skills')
     return (None, 'unreadable_skill: ' + problem) if problem else (str(home), None)
 
@@ -291,6 +296,10 @@ def generate_plan(document, runner, *, tools=None):
     # children get it; Hermes keeps its product skill links unchanged.
     home, reason = personal_skill_home(document.get('program'))
     document['personal_skills_home'], document['personal_skills_reason'] = home, reason
+    if document.get('program') == 'dsh' and home:
+        document['personal_skills_farm'] = str(state_dir / 'dsh-agents-home')
+    else:
+        document.pop('personal_skills_farm', None)
     if document.get('parent_agent'):
         document['child_sandbox'] = os.environ.get('AGENTSTACK_CHILD_SANDBOX') == 'on'
     managed_screen = None
