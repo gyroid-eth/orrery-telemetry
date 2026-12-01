@@ -333,3 +333,25 @@ def test_native_archive_commit_burst_does_not_spawn_implicit_maintenance(
 
     asyncio.run(run())
     assert not automatic_gc(trace)
+
+def test_stale_lock_removal_failure_keeps_owner_and_does_not_claim_success(monkeypatch, tmp_path):
+    lock_path = tmp_path / "sample.lock"
+    lock_path.write_text("stale")
+    lock = storage.AsyncFileLock(lock_path, timeout_seconds=0, stale_timeout_seconds=0)
+    lock._metadata_path.write_text('{"pid": 99999999, "created_ts": 0}')
+    monkeypatch.setattr(lock, "_pid_alive", lambda _pid: False)
+    original = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == lock_path:
+            raise PermissionError("simulated Windows sharing violation")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        assert lock._cleanup_if_stale() is False
+        assert lock_path.exists()
+        assert lock._metadata_path.exists()
+    assert lock._cleanup_if_stale() is True
+    assert not lock_path.exists()
+    assert not lock._metadata_path.exists()
