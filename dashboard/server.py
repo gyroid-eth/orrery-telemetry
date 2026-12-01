@@ -8394,7 +8394,7 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
 def _provider_stall_send(row: dict, event: dict) -> str:
     claim = turn_stalls.claimed(Path(RUNTIME_DIR) / "turn-stalls.json",
                                 row["name"], event["since"], window=25)
-    if claim and claim.get("notification_status") in ("sent", "delivery_unknown"):
+    if claim and claim.get("notification_status") == "sent":
         return "sent"
     return _child_observation_mail(row, f"{row['name']} が model の容量エラーで停止",
                                    provider_stalls.message(event))

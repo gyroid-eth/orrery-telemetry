@@ -150,15 +150,20 @@ def test_samples_skip_a_pane_that_still_shows_capacity(monkeypatch):
     assert server._stalled_turn_samples() == []
 
 
-def test_capacity_send_defers_to_an_existing_turn_claim(monkeypatch):
+def test_capacity_send_defers_only_to_a_sent_turn_claim(monkeypatch):
     calls = []
-    monkeypatch.setattr(turn_stalls, "claimed",
-                        lambda path, name, at, window: {"notification_status": "sent"})
     monkeypatch.setattr(server, "_child_observation_mail",
                         lambda *args, **kwargs: calls.append(args) or "sent")
     row = {"name": "ChildCurie"}
-    assert server._provider_stall_send(row, {"since": NOW - 5}) == "sent"
+    monkeypatch.setattr(turn_stalls, "claimed",
+                        lambda path, name, at, window: {"notification_status": "sent"})
+    assert server._provider_stall_send(row, {"since": NOW - 5, "error": "capacity", "event_id": "e"}) == "sent"
     assert calls == []
+    # An unknown delivery may have been lost; the capacity notice must still try.
+    monkeypatch.setattr(turn_stalls, "claimed",
+                        lambda path, name, at, window: {"notification_status": "delivery_unknown"})
+    assert server._provider_stall_send(row, {"since": NOW - 5, "error": "capacity", "event_id": "e"}) == "sent"
+    assert len(calls) == 1
 
 
 def test_samples_skip_a_capacity_mail_for_the_same_stop(monkeypatch):
