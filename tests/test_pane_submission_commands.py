@@ -1813,3 +1813,71 @@ def test_claude_short_forms_keep_the_message_id_and_old_receipts_still_work():
     assert submission['_notice_paste_digest'](
         submission['Frame'](Path('/tmp/fixture.sock'), 100, '%1', 200, '', False,
                             editor='claude'), notice)
+
+
+@pytest.mark.parametrize('delayed', ['paste', 'enter'])
+def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, tmp_path, delayed):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    adapter = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    submit = submission['submit']
+    scope = submit.__globals__
+    monkeypatch.setitem(scope, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    monkeypatch.setenv('AGENTSTACK_RUNTIME_DIR', str(tmp_path))
+    text = 'ORRERY Mail notification: message #747 from Fixture [normal]: ' + '長い通知です。' * 300
+    capsule = f'\x1b[36m[Pasted Content {len(text)} chars]\x1b[39m'
+    effects, waits = [], []
+    draft = ''
+    hold_key = delayed == 'enter'
+
+    def notice(message_id):
+        path = tmp_path / f'{message_id}.signal'
+        path.write_text('{}')
+        info = path.stat()
+        identity = f'{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}'
+        return adapter['_NotificationHandoff'](path, identity, f'Fixture:{message_id}')
+
+    old = notice(747)
+    later = notice(748)
+
+    def command(*args, input=None):
+        nonlocal draft
+        op = args[0]
+        if op == 'display-message':
+            width = 2 + len(submission['SGR'].sub('', draft))
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t0\t0\t{width}\t1\tcodex\t82\t24'
+            return subprocess.CompletedProcess(args, 0, f'{metadata}\n› {draft}\n\n  ? for shortcuts\n', '')
+        if op == 'paste-buffer':
+            effects.append(op)
+            if delayed != 'paste':
+                draft = capsule
+        if op == 'send-keys':
+            effects.append(args[-1])
+            if not hold_key:
+                draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    def attempt(handoff, body, *, retry=False, received='unread'):
+        return submit(command, handoff.current, '%1', body, on_wait=waits.append,
+                      claim_handoff=handoff.claim, enter_handoff=handoff,
+                      retry_pending=retry, message_read=lambda: received)
+
+    assert attempt(old, text) == 'unknown'
+    if delayed == 'paste':
+        assert waits == ['draft_not_confirmed']
+        assert attempt(old, text, retry=True) == 'unknown'
+        assert waits[-1] == 'prior_delivery_unconfirmed'
+        assert effects == ['paste-buffer']
+        draft = capsule  # The original paste is now visible.
+        assert attempt(old, text, retry=True) == 'accepted'
+    else:
+        assert waits == ['enter_not_confirmed']
+        assert attempt(old, text, retry=True) == 'unknown'
+        assert waits[-1] == 'enter_not_confirmed'
+        assert attempt(later, text.replace('#747', '#748')) == 'refused'
+        assert waits[-1] == 'editor_not_empty'
+        assert attempt(old, text, received='read') == 'accepted'
+    assert effects == ['paste-buffer', 'C-m']

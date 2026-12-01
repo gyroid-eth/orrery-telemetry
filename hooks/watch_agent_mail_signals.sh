@@ -247,24 +247,55 @@ PY
 }
 
 state_should_attempt() {
-    python3 - "$STATE_FILE" "$1" "$2" "$RETRY_COOLDOWN" <<'PY'
-import json, sys, time
-path, agent, msg_key, cooldown = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+    python3 - "$STATE_FILE" "$1" "$2" "$RETRY_COOLDOWN" "${3:-}" <<'PY'
+import json, re, stat, sys, time
+from pathlib import Path
+
+path, agent, msg_key, seconds, signal_file = sys.argv[1:]
+cooldown = int(seconds)
 compound = f"{agent}:{msg_key}"
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
 except Exception:
     data = {}
-entry = data.get(compound)
-if not entry:
-    sys.exit(0)
+entry = data.get(compound) or {}
 if entry.get("last_result") == "success" or entry.get("terminal") is True:
     sys.exit(1)
+now = int(time.time())
 last_attempt = int(entry.get("last_attempt_epoch", 0) or 0)
-if int(time.time()) - last_attempt >= cooldown:
-    sys.exit(0)
-sys.exit(1)
+if now - last_attempt < cooldown:
+    sys.exit(1)
+
+# The oldest notice with a verified draft probes the pane on the normal
+# schedule. Later notices stay pending until that owner settles or its
+# evidence changes. Limit this to the per-message layout with known IDs.
+signal = Path(signal_file)
+message_id = re.compile(r"[1-9][0-9]{0,18}")
+if (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
+        and signal.parent.name == agent and signal.parent.parent.name == "agents"):
+    for previous in data.values():
+        if (not isinstance(previous, dict) or previous.get("agent") != agent
+                or previous.get("terminal") or previous.get("last_result") == "success"
+                or not previous.get("editor_handoff_epoch")):
+            continue
+        previous_key = previous.get("msg_key")
+        if (not isinstance(previous_key, str) or not message_id.fullmatch(previous_key)
+                or int(previous_key) >= int(msg_key)):
+            continue
+        episode = previous.get("owned_draft")
+        observed = previous.get("last_attempt_epoch")
+        ttl = episode.get("observation_ttl", 120) if isinstance(episode, dict) else None
+        if type(observed) is not int or type(ttl) is not int or not 0 <= now - observed <= ttl:
+            continue
+        try:
+            info = signal.with_name(f"{previous_key}.signal").lstat()
+        except OSError:
+            continue
+        identity = f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}"
+        if stat.S_ISREG(info.st_mode) and episode.get("signal") == identity:
+            sys.exit(1)
+sys.exit(0)
 PY
 }
 
@@ -779,7 +810,7 @@ handle_signal_file() {
     # `set -e` 下で `|| return` だと return が直前の exit code を継承して
     # 関数が non-zero で抜け、呼び出し元の while ループが止まる。
     # 早期スキップは `return 0` を明示してスクリプト継続を保証する。
-    state_should_attempt "$agent_name" "$msg_key" || return 0
+    state_should_attempt "$agent_name" "$msg_key" "$signal_file" || return 0
 
     # 割り込みの閾値。既定は low = 従来どおり全部通す。
     #
@@ -805,13 +836,13 @@ handle_signal_file() {
         sleep 0.1
     done
     # 枠待ちの間に別配送経路が成功していれば二重配送しない。
-    state_should_attempt "$agent_name" "$msg_key" || return 0
+    state_should_attempt "$agent_name" "$msg_key" "$signal_file" || return 0
     local lease_owner
     lease_owner=$(acquire_delivery_lease "$agent_name" "$msg_key") || return 0
     # 直前の確認から lease 取得までの間に、前の worker が success を書いて lease を
     # 手放していることがある。その lease を取ると同じ msg の worker がもう1つ走るので、
     # 取った後にもう一度確かめ、不要なら自分の lease を返して終える。
-    if ! state_should_attempt "$agent_name" "$msg_key"; then
+    if ! state_should_attempt "$agent_name" "$msg_key" "$signal_file"; then
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
