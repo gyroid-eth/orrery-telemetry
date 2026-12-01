@@ -297,8 +297,11 @@ timestamps.
 ## Archive commit latency and startup repair
 
 Archive-writing tools durably update SQLite and write their audit files before
-returning. The Git commit for those files is queued asynchronously by default,
-so Git history construction is not part of request latency. Set
+returning. The Git commit for those files is queued asynchronously by default.
+If the 100-entry queue fills, the same worker drains the excess commit
+requests from memory in arrival order. Asynchronous requests still return
+after enqueueing, and the excess can grow while demand exceeds Git throughput.
+Set
 `AGENTSTACK_MAIL_ARCHIVE_COMMIT_ASYNC=false` to restore the old synchronous
 behavior; this kill switch remains available if a deployment observes queue or
 commit failures.

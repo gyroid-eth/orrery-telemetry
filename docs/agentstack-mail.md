@@ -336,8 +336,10 @@ timestamp を除外します。
 ## Archive commit の latency と startup 時の修復
 
 archive を書く tool は、返る前に SQLite を確実に更新し、audit file を
-書き込みます。それら file の Git commit は既定で非同期に queue される
-ため、Git history の構築は request の latency には含まれません。
+書き込みます。それら file の Git commit は既定で非同期に queue されます。
+queue が上限の100件に達すると、超過分をメモリに保持し、同じワーカーが
+投入順に処理します。非同期モードでは投入後に応答を返し、要求が Git の
+処理能力を上回る間はメモリ上の超過分が増えることがあります。
 `AGENTSTACK_MAIL_ARCHIVE_COMMIT_ASYNC=false` を設定すると旧来の同期的な
 挙動に戻せます。この kill switch は、deployment で queue や commit の
 失敗が観測された場合に備えて残してあります。
