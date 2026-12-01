@@ -220,7 +220,6 @@ def test_settings_json_survives_the_tmux_shell_and_child_shell():
 def _expected_child_settings_flags(*, sandbox=False):
     flags = child_tools.claude_native_screen_flags(sys.platform)
     settings = json.loads(flags[1]) if flags else {}
-    settings["skillOverrides"] = {"ego-browser": "off"}
     settings["sandbox"] = {"enabled": sandbox}
     return ["--settings", json.dumps(settings, separators=(",", ":")), *flags[2:]]
 
