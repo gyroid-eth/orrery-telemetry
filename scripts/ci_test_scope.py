@@ -26,6 +26,8 @@ def classify(raw_diff: bytes) -> tuple[str, str]:
 
     quota = False
     for change, path in zip(records[::2], records[1::2]):
+        if path == b"docs/api.md":
+            return "all", "public API documentation is covered by contract tests"
         regular = REGULAR_CHANGE.fullmatch(change)
         doc = (path in DOCUMENTS or path == b"changelog.d/README.txt"
                or path.startswith((b"docs/", b"changelog.d/")) and path.endswith(DOC_SUFFIXES))
