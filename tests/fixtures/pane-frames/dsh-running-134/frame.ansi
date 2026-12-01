@@ -1,0 +1,33 @@
+{"pane": "%1", "width": 134, "height": 32, "cursor_x": 6, "cursor_y": 26, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "dsh", "expected": "refuse"}
+
+        xxxx(x,'x').xxxxx(x)
+        xxxxx('xx')
+        xx
+        xxxx --xxxxx xxxxxxxxxxx && xxxx xxxxxxxxxxx xxxxxx; xxxx "xxxxx$?")
+  [38;5;145m x [39mxx
+  [38;5;145m   [39mxxxxxx xxxx
+  [38;5;145m   [39mxxxxxx
+                                                                                                                                    [38;5;145m ▴
+[39m  [38;5;151m•[39m [1m[38;5;110mxxxx xxxxx [0;4m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[0m[38;5;145m · xx[39m                               [38;5;230m━━
+[39m  [38;5;145m x [39m<xxxx>/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</xxxx>                                 [38;5;102m ─
+[39m  [38;5;145m   [39m<xxxx>xxxxx</xxxx>                                                                                                             [38;5;102m ─
+[39m  [38;5;145m   [39m<xxxxxxx>                                                                                                                      [38;5;102m ─
+[39m  [38;5;145m   … +2 xxxxx (xxxx+x to xxxxxx)[39m                                                                                                  [38;5;102m ─
+[39m                                                                                                                                    [38;5;102m ▾
+[39m
+
+      [38;5;145m[xxxxx · xxxxxxxxxxxxxx][39m
+
+
+
+
+
+  [38;5;131m●[39m [38;5;174mxxxxxxxxx… [38;5;145m(xxx xxx · ↑[39m [38;5;145m↑ xxxxxx · ↓ 0 xxxxxx)[39m
+
+  [38;5;102m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮[39m
+  [38;5;145m⌸ ❯ [39m                                                                                                                             [38;5;145m⛶[39m
+  [38;5;102m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯[39m
+   [48;5;60m  [48;5;61m        [48;5;105m                                [38;5;145m[48;5;59m                                                                       xxxxxxxxx xxxx%[39m[49m
+   [38;5;146mxxxxxxxxxxxxxxxxxxx[38;5;145m · [38;5;146mhigh[38;5;145m · xxxxx [38;5;146mxxxx%[38;5;145m · [38;5;146mx xxxxxxxx xxxxx xxx[38;5;145m · [38;5;146mxxxxxxxxxxxx[39m                               [38;5;145mxxx [38;5;146m33% (xxxxxxxxx)[39m
+   [38;5;146mesc to interrupt[39m
+

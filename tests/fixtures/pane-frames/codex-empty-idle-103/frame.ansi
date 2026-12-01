@@ -1,0 +1,31 @@
+{"pane": "%1", "width": 103, "height": 30, "cursor_x": 2, "cursor_y": 26, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "codex", "expected": "accept"}
+[48;5;8m  xxx xxxxxxxxxx; do xxx xxxxxxxx xxxxxxx xxxxxxxx, do xxx xxxxxxxxxxx xxxxxxxx (no xxxxxxxxxxx
+  xxxxxxxxxx), xxx do xxx xxxxx xxx xxxxx xx x xxxxxxx xxxxxxx xxxxxxxx xxxxx agents xx xxxx xxx xxxxx
+  xx xxxxxxxx xxxx xxxxxx xx xxx xxxxxxxxx xxxxx xxxxx xx xxxxxxxxxxxx
+
+  xxxxxxxxxxx xxxxx xxxx xxx xx xxxx to xxxxxxxxxxxxxx xxxxxxxxxxx xxxx xxxx xxxxxxx xxxxxxx xxxxx
+  xxxxx xxx xxxxxxx xxxxx
+
+  xxxxxx xx xxxxxxxx to xxx xxxxxxx xxxx, xxxx xxxxx xxx xxxxx xxxxxxxx xxx, xxxxxxx (MCP xxxxxx
+  xxxxxxxxxxxxx). xxx xxxxxxx xxxxxxx xx xxxxxxxxx xxxxxxx xxx xxxxxxxx xxx xxxxxx xxx xxxxxxxxxxxxx
+  xxxxxxxxxx xxxxx xxxx xxxxx xx xxxxxxxx xx x xxxx xxx xxxx xx xxxxxxx, xxxxxx xx to xxx xxxxxxxx
+  xxxxxxx xx working xxxxxx xxx xxxx xx xx xxxxxxxxxxx, xxx x xxxxxxxxx xxxxx
+
+[49m
+[2m• [0mxxxxxxxxxx xxxxxxxxx xxxx xxxx xxx xxxxxxxxxxxxxx to xxxxxxxxxxxxx xx xxxxxx xxxx xxx xxxxx xxxx
+  xxxxxxx xxxxx
+
+[1m[38;5;2m•[0m [1mxxxxxx[0m [38;2;99;168;248mxxxxxxxxxxxxxxxxxxxxxxxx[39m
+[2m  └ {"xxxxxxxxxx":[{"xxxxxxx":"/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","xxxxxxx":{"xx":42471,"x…
+    + xxxx xxxxxxx
+[0m
+[2m• [0mxxxxxxxxxx xxxxxxxxxxxxx xxxxxx xxxx xxxxxxxxx xxx xxxxxxxxxxxxxx to xxxxxxxxxxxxx (xxxxxxx 42471).
+  xxx xxxxxxx xxxxxxx xxxxx
+
+[2m  xxxxxx for xxx • xxxxx
+[0m
+
+[1m[38;2;186;130;255m»[0m [2mAsk Codex to do anything[0m
+
+  [38;2;246;226;183mxxxxxxxxxxx xxxxx[39m · [38;2;242;181;144mxxxxxxx 97% xxxx[39m · [38;2;171;223;167m~/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m · [38;2;233;144;169mxxxxxx 77% xxxx[39m
+  [1m←[0m for agents · [1m?[0m for shortcuts                                             x [38;2;196;167;103m2 xxxxxxxx[39m · [1mxx[0m to xxxx

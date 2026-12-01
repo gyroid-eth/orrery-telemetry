@@ -90,6 +90,29 @@ jobs:
       - name: Check the dsh credential adapter with synthetic helpers
         run: node --test --test-name-pattern='one memory lookup|secret service reader' tests/test_dsh_thin_credentials.mjs
 
+  pane-frame-replay:
+    needs: docs
+    if: needs.docs.outputs.docs_only != 'true'
+    # Real dashboard refusal frames, redacted to geometry, plus the mutation
+    # matrix. No harness, node, tmux or provider account is needed: this lane
+    # replays the captured frames through the production parser and must run
+    # on every pull request.
+    runs-on: ubuntu-latest
+    name: pane frame replay (Ubuntu)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test tools
+        run: python -m pip install pytest pytest-timeout
+      - name: Replay real frames and the mutation matrix
+        env:
+          PYTHONPATH: .
+        run: >-
+          python -m pytest -q
+          tests/test_pane_frame_replay.py tests/test_pane_frame_mutations.py
+
   portable-startup:
     needs: docs
     if: needs.docs.outputs.docs_only != 'true'

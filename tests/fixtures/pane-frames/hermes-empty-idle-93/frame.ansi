@@ -1,0 +1,33 @@
+{"pane": "%1", "width": 93, "height": 32, "cursor_x": 4, "cursor_y": 30, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "hermes", "expected": "accept"}
+/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (xxxxxx xx ~xx xx)
+   xx xxxxx xxxxxx xxxx xxxx xxxxxxxx xx xxxxx xxxxx xxxxxxx (xxxxxx, xxxxxx xx xx xx). To xx
+xx xxxxx xxx, xxxx xx xxxxx xxxxx xx xxxxxxx to xx xxxx xx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+[38;5;220m ─ [1m ☤ xxxxxx [0m[38;5;220m ──────────────────────────────────────────────────────────────────────────────
+ [38;5;230m                                                                                           [38;5;220m
+ [38;5;230mxxxxxx xxxxxxxxxxxx xxxxx xxx xx 3 xxxxxxxx — xxx xxxxx xxxxx xxxxxx xx ~xxx xxxx /xxxxx   [38;5;220m
+ [38;5;230mxxxxx xxxx, xx xxxxxx xxxxxx xxxx /xxxxxx To xxxxx xxxx xx xxxxxx, xxx x xxxxxx xxxxxxxx   [38;5;220m
+ [38;5;230mxxxx xxxxxx xxxxxxxx xxxx                                                                  [38;5;220m
+ [38;5;230m                                                                                           [38;5;220m
+ [38;5;230mxxxxxxxx xxxxx xxxx xxxx xxxxxxxx xx xxxxx xxxxx xxxxxxx (xxxxxx, xxxxxx xx xx xx). To xxxx[38;5;220m
+ [38;5;230mxxxxx xxx, xxxx xx xxxxx xxxxx xx xxxxxxx to xx xxxx xx                                    [38;5;220m
+ [38;5;230mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                             [38;5;220m
+ [38;5;230m                                                                                           [38;5;220m
+ [38;5;230mxxxxx xxxxxx xx xxxxx (xx xx xxx).                                                         [38;5;220m
+ [38;5;230m                                                                                           [38;5;220m
+ ───────────────────────────────────────────────────────────────────────────────────────────
+
+[38;5;214m────────────────────────────────────────[39m
+[1m[38;5;214m●[0m [1mxxxxxx xxxx xxxxxxxxxxxxx xxxxxxx xxxx xxxxxxx [xxxxxx]: xxxxxxxx: #671xx#334 [0m
+[1mxxxxxxxxxxxxxxxxxxxxxxxx. xxxx (xxxxxxxx; no xxxxx xxxxx xxxxxx): xxxxxxxx xx xx xx [0m
+[1mxxxxxxxxxxxxxxxx#671 xx #334 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 2 [0m
+[1mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[0m
+[2;3mxxxxxxxxxxxx xxxxxxxx[0m
+[38;5;214m────────────────────────────────────────[39m
+
+[3m[38;5;136m  ⏳ xxxx xxxxxxx — xxxxxx xx ~xx xx, xxxxxxxx xx xxxx (xxxxxxx xxx)[0m
+
+[38;5;250m[48;5;234m ☤ [1m[38;5;220mxxxxxxxxxxxxxxx[0m[38;5;101m[48;5;234m │ ~xxxxxxxx xxxxxx │ [1m[38;5;108m[█░░░░░░░░░][0m[38;5;101m[48;5;234m [1m[38;5;108m~7%[0m[38;5;101m[48;5;234m │ ... ─[1m[38;5;234m[48;5;220m xxxx xxxxxx xxxx xxxxx xxxx
+[0m[38;5;173m─────────────────────────────────────────────────────────────────────────────────────────────
+[3m[38;5;136m☤ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel[0m
+[38;5;173m─────────────────────────────────────────────────────────────────────────────────────────────

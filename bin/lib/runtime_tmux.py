@@ -626,7 +626,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                 result = subprocess.CompletedProcess(result.args, 0, metadata + '\n' + screen, result.stderr)
                 if fields[2] == pane and all(value.isdigit() for value in (width, height, fields[4], fields[6])):
                     last_capture = dict(pane=pane, width=int(width), height=int(height),
-                                        cursor_x=int(fields[6]), cursor_y=int(fields[4]), ansi=screen)
+                                        cursor_x=int(fields[6]), cursor_y=int(fields[4]),
+                                        pane_in_mode=int(fields[5]), ansi=screen)
             lines = screen.splitlines()
             view = submission['frame'](metadata, lines, pane)
             plain = [submission['SGR'].sub('', line) for line in lines]

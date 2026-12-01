@@ -1,0 +1,25 @@
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 11, "cursor_y": 18, "reason": "completion_unverified", "truncated": false, "redaction": "geometry-public", "harness": "dsh", "expected": "accept"}
+
+
+    [1mxxxxx[0m ([38;5;153mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m): xxxxx xxxxxxxxxx xxxxx xxxxx
+    — xxxxx xxxxxx / xxxxx / xxx xxxxxxxx xxxxxxx xxxxx xxx xxxx xxx no xxxxxx
+    [38;5;153mxxx[39m (xxxxxxxx xxxx xxxx xx xxx xxxxxxxx xxxx), xxxxx x xxxx xxxxxx xx xxx
+    xxx xxxxx xxx
+
+    [1mxxxxxxxxxxxx[0m: [38;5;153mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m 7 xxxxxx;
+    [38;5;153mxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m + xxxxxxx xxxxx 12 xxxxxx;
+    [38;5;153mxxxxxxxxxxxxxxxxxxxxxxxxxx[39m 3 xxxxxxx xxx xxxxxxxxx xxxx xxxx xxxxxxxxxxxx
+    (xxxx xxxxx xxxx), xxx xxx xxxxxxx xxxxxx xxxxxxxx (x xxxxx xxxxxx xxxxxx
+    xxx xxxx 12 xxxxx xxxxx xxxxx [38;5;153mxxx[39m, xxxx xx xxx xxxxxxxx xxxxxxxxxxxxxxx
+    xxxxxxxxx).
+
+  [38;5;102m╭─ commands · 1 items ─────────────────────────────────────────────────────╮[39me
+  [38;5;102m│[39m [1m[38;5;153m❯ exit     [0m[38;5;153mExit xxxxxxx[39m                                                  [38;5;102m│[39m
+  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+  [38;5;102m╭──────────────────────────────────────────────────────────────────────────╮[39m
+  [38;5;145m⌸ [39m❯ /exit                                                                  [38;5;145m⛶[39m
+  [38;5;102m╰──────────────────────────────────────────────────────────────────────────╯[39m
+   [48;5;60m  [48;5;61m  [48;5;105m                   [38;5;145m[48;5;59m                                     xxxxxxxx xxxx%[39m[49m
+   [38;5;146mxxxxxxxxx…[38;5;145m · [38;5;146mxx…[38;5;145m · xxxxx [38;5;146m9…[38;5;145m · [38;5;146mx xxxxxxxx xx…[38;5;145m · [38;5;146mxxxxxx…[39m  [38;5;145mxxx [38;5;146m30% (xxxxxxxx)[39m
+
+
