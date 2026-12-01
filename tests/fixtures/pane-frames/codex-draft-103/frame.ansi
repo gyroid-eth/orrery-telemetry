@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 103, "height": 30, "cursor_x": 1, "cursor_y": 27, "reason": "editor_not_empty", "truncated": false, "redaction": "geometry-public", "harness": "codex", "expected": "refuse"}
+{"pane": "%1", "width": 103, "height": 30, "cursor_x": 1, "cursor_y": 27, "reason": "editor_not_empty", "harness": "codex", "expected": "refuse", "redaction": "geometry-public"}
 [48;2;30;30;30m
 [1m  xxxxxx xxxxxx[0m[48;2;30;30;30m
   [2m/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                                   [0m[48;2;30;30;30m

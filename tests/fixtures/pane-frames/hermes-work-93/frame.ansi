@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 93, "height": 32, "cursor_x": 4, "cursor_y": 30, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "hermes", "expected": "accept"}
+{"pane": "%1", "width": 93, "height": 32, "cursor_x": 4, "cursor_y": 30, "reason": "input_not_found", "harness": "hermes", "expected": "refuse", "redaction": "geometry-public"}
 /xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (xxxxxx xx ~xx xx)
    xx xxxxx xxxxxx xxxx xxxx xxxxxxxx xx xxxxx xxxxx xxxxxxx (xxxxxx, xxxxxx xx xx xx). To xx
 xx xxxxx xxx, xxxx xx xxxxx xxxxx xx xxxxxxx to xx xxxx xx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 134, "height": 32, "cursor_x": 6, "cursor_y": 26, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "dsh", "expected": "refuse"}
+{"pane": "%1", "width": 134, "height": 32, "cursor_x": 6, "cursor_y": 26, "reason": "input_not_found", "harness": "dsh", "expected": "refuse", "redaction": "geometry-public"}
 
         xxxx(x,'x').xxxxx(x)
         xxxxx('xx')

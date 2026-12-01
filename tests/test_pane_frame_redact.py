@@ -56,14 +56,68 @@ def test_one_stale_cell_beyond_a_corner_survives_even_after_a_color_reset():
     assert redacted.endswith("╮\x1b[39me")
 
 
-def test_check_reports_prose_and_accepts_a_redacted_row(tmp_path, capsys):
+def test_check_reports_counts_only_and_accepts_a_redacted_row(tmp_path, capsys):
     original = tmp_path / "original.ansi"
     original.write_text(json.dumps({"pane": "%1"}) + "\n  private draft\n", encoding="utf-8")
     assert redactor.main([str(original), "--check"]) == 1
-    assert "private" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "private" not in output
+    report = json.loads(output)
+    assert report["unfiltered_count"] == 2 and report["metadata_error_count"] > 0
     assert redactor.unfiltered_tokens("  private draft", set()) == ["private", "draft"]
     redacted, _ = redact("  private draft")
     assert redactor.unfiltered_tokens(redacted, set()) == []
+
+
+def test_four_digit_identifiers_are_redacted_and_counted(tmp_path, capsys):
+    line = "ORRERY Mail delivered the acknowledgment (message 42471) at 2026-12-01."
+    redacted, _ = redact(line)
+    assert "42471" not in redacted and "2026" not in redacted
+    assert redactor.width(redactor.plain(line)) == redactor.width(redactor.plain(redacted))
+    original = tmp_path / "original.ansi"
+    original.write_text(json.dumps({"pane": "%1"}) + "\n  id 42471\n", encoding="utf-8")
+    assert redactor.main([str(original), "--check"]) == 1
+    output = capsys.readouterr().out
+    assert "42471" not in output
+    assert json.loads(output)["digit_id_count"] == 1
+
+
+def test_write_drops_private_metadata_to_the_public_allowlist(tmp_path):
+    frame = tmp_path / "frame.ansi"
+    frame.write_text(json.dumps({
+        "pane": "%428", "width": 20, "height": 3, "cursor_x": 2, "cursor_y": 1,
+        "reason": "completion_unverified", "harness": "dsh", "expected": "accept",
+        "pane_in_mode": 0, "reviewer": "A Person", "label_reason": "free text",
+        "harness_version": "1.2.3", "redaction": "full-private",
+    }) + "\n  hello\n", encoding="utf-8")
+    out = tmp_path / "redacted.ansi"
+    assert redactor.main([str(frame), "--write", str(out)]) == 0
+    metadata = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert metadata == {"pane": "%1", "width": 20, "height": 3, "cursor_x": 2,
+                        "cursor_y": 1, "reason": "completion_unverified", "harness": "dsh",
+                        "expected": "accept", "pane_in_mode": 0,
+                        "redaction": "geometry-public"}
+
+
+def test_check_rejects_private_metadata_even_when_the_body_is_redacted(tmp_path, capsys):
+    frame = tmp_path / "frame.ansi"
+    frame.write_text(json.dumps({"pane": "%1", "width": 20, "height": 3,
+                                 "cursor_x": 2, "cursor_y": 1,
+                                 "reviewer": "A Person", "redaction": "geometry-public"})
+                     + "\n  xxxxx\n", encoding="utf-8")
+    assert redactor.main([str(frame), "--check"]) == 1
+    output = capsys.readouterr().out
+    assert "A Person" not in output
+    assert json.loads(output)["metadata_error_count"] == 1
+
+
+def test_width_change_fails_the_write(tmp_path, monkeypatch):
+    frame = tmp_path / "frame.ansi"
+    frame.write_text(json.dumps({"pane": "%1", "width": 20, "height": 3, "cursor_x": 2,
+                                 "cursor_y": 1, "redaction": "geometry-public"}) + "\n  hello\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(redactor, "redact_line", lambda line, keep, counts: "x")
+    assert redactor.main([str(frame), "--write", str(tmp_path / "out.ansi")]) == 1
 
 
 def test_a_frame_round_trip_keeps_metadata_and_line_count(tmp_path):
@@ -74,5 +128,6 @@ def test_a_frame_round_trip_keeps_metadata_and_line_count(tmp_path):
     assert redactor.main([str(frame), "--write", str(out), "--keep", "commands,items"]) == 0
     metadata, _, body = out.read_text(encoding="utf-8").partition("\n")
     assert json.loads(metadata)["pane"] == "%1"
+    assert json.loads(metadata)["redaction"] == "geometry-public"
     assert len(body.splitlines()) == 2
     assert "hello" not in body and "commands" in body

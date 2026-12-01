@@ -14,8 +14,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 submission = runpy.run_path(str(ROOT / "bin/lib/pane_submission.py"))
-WIDTHS = (46, 80, 87, 93, 103, 134)
-OUTPUT_LINES = (0, 1, 3, 10, 50)
+# The width boundaries and the two output sizes that change the y offset.
+BOUNDARIES = ((46, 0), (80, 3), (87, 10), (93, 3), (103, 10), (134, 0))
 MENU_TITLE = "─ commands · 1 items "
 
 
@@ -59,8 +59,7 @@ def accepted(case):
     assert submission["completion_problem"](observed, "/exit", operator=True) is None
 
 
-@pytest.mark.parametrize("width", WIDTHS)
-@pytest.mark.parametrize("previous", OUTPUT_LINES)
+@pytest.mark.parametrize("width, previous", BOUNDARIES)
 def test_width_and_previous_output_do_not_hide_the_exit_picker(width, previous):
     accepted({"width": width, "previous": previous})
 

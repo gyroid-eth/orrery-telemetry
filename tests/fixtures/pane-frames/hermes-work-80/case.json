@@ -1,14 +1,13 @@
 {
-  "id": "hermes-empty-idle-93",
+  "id": "hermes-work-80",
   "harness": "hermes",
-  "expected": "accept",
-  "expected_reason": "empty-idle-composer",
+  "expected": "refuse",
+  "expected_reason": "agent-working",
   "pane": "%1",
-  "width": 93,
-  "height": 32,
+  "width": 80,
+  "height": 24,
   "cursor_x": 4,
-  "cursor_y": 30,
-  "previous_output_lines": 23,
+  "cursor_y": 22,
   "parser_version": "e2065947e940",
   "redaction": "geometry-public",
   "keep": [
@@ -64,6 +63,8 @@
     "menu": true,
     "clipped": false,
     "scrolled": false,
-    "mcp": false
+    "mcp": false,
+    "draft_continues": false,
+    "modal": false
   }
 }

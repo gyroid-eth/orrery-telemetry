@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 103, "height": 30, "cursor_x": 2, "cursor_y": 26, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "codex", "expected": "accept"}
+{"pane": "%1", "width": 103, "height": 30, "cursor_x": 2, "cursor_y": 26, "reason": "input_not_found", "harness": "codex", "expected": "accept", "redaction": "geometry-public"}
 [48;5;8m  xxx xxxxxxxxxx; do xxx xxxxxxxx xxxxxxx xxxxxxxx, do xxx xxxxxxxxxxx xxxxxxxx (no xxxxxxxxxxx
   xxxxxxxxxx), xxx do xxx xxxxx xxx xxxxx xx x xxxxxxx xxxxxxx xxxxxxxx xxxxx agents xx xxxx xxx xxxxx
   xx xxxxxxxx xxxx xxxxxx xx xxx xxxxxxxxx xxxxx xxxxx xx xxxxxxxxxxxx
@@ -16,10 +16,10 @@
   xxxxxxx xxxxx
 
 [1m[38;5;2m•[0m [1mxxxxxx[0m [38;2;99;168;248mxxxxxxxxxxxxxxxxxxxxxxxx[39m
-[2m  └ {"xxxxxxxxxx":[{"xxxxxxx":"/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","xxxxxxx":{"xx":42471,"x…
+[2m  └ {"xxxxxxxxxx":[{"xxxxxxx":"/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","xxxxxxx":{"xx":xxxxx,"x…
     + xxxx xxxxxxx
 [0m
-[2m• [0mxxxxxxxxxx xxxxxxxxxxxxx xxxxxx xxxx xxxxxxxxx xxx xxxxxxxxxxxxxx to xxxxxxxxxxxxx (xxxxxxx 42471).
+[2m• [0mxxxxxxxxxx xxxxxxxxxxxxx xxxxxx xxxx xxxxxxxxx xxx xxxxxxxxxxxxxx to xxxxxxxxxxxxx (xxxxxxx xxxxx).
   xxx xxxxxxx xxxxxxx xxxxx
 
 [2m  xxxxxx for xxx • xxxxx

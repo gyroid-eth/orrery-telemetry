@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 80, "height": 24, "cursor_x": 11, "cursor_y": 18, "reason": "completion_unverified", "truncated": false, "redaction": "geometry-public", "harness": "dsh", "expected": "accept"}
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 11, "cursor_y": 18, "reason": "completion_unverified", "harness": "dsh", "expected": "accept", "redaction": "geometry-public"}
 
   [1m[38;5;174m  xxxxxxxxxxxxxxxx → **xxxxxxxxxxxxxxxxxxxxxx** x - xxxxxxxxxx x→x→x xx[0m     [38;5;145m ▴
 [39m  [1m[38;5;174m  1xx10 xxxxxx x  x xxxxxxxxxxxxxxxxxxxxxxxxxx: xxxxxxxxxxxxxxxxxxxxxxxx[0m    [38;5;102m ─

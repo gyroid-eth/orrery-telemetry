@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 80, "height": 24, "cursor_x": 4, "cursor_y": 22, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "hermes", "expected": "accept"}
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 4, "cursor_y": 22, "reason": "input_not_found", "harness": "hermes", "expected": "refuse", "redaction": "geometry-public"}
 [38;5;220m [38;5;230m                                                                              [38;5;220m
  [38;5;230mxxxxx xxxxxx xx xxxxx (xx xxx).                                               [38;5;220m
  [38;5;230m                                                                              [38;5;220m

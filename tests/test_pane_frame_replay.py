@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,9 +19,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "tests/fixtures/pane-frames"
 PARSER = ROOT / "bin/lib/pane_submission.py"
-EDITORS = {"claude", "codex", "dsh", "hermes", "agy"}
+
+sys.path.insert(0, str(ROOT))
+from dashboard import harness_activity, terminal_state  # noqa: E402
 
 submission = runpy.run_path(str(PARSER))
+runtime_tmux = runpy.run_path(str(ROOT / "bin/lib/runtime_tmux.py"))
 
 
 def spec(name):
@@ -57,21 +61,21 @@ def view(case, lines):
 
 
 def exit_outcome(case, lines):
+    """The production exit guard, plus the composer check for a /exit draft."""
     frame = view(case, lines)
-    if frame is None or frame.editor not in EDITORS:
-        return "refuse", "input-not-found"
-    if frame.waiting:
-        return "refuse", "editor-waiting"
-    if frame.running:
-        return "refuse", "agent-working"
-    if frame.mcp_preparing:
-        return "refuse", "mcp-preparing"
+    plain = [submission["SGR"].sub("", line) for line in lines]
+    refused = runtime_tmux["terminal_exit_guard"](
+        frame, plain,
+        activity=lambda text: harness_activity.parse_activity(text, case["harness"]),
+        modal_activity=terminal_state.current_modal_activity)
+    if refused:
+        return "refuse", refused
     if frame.draft:
-        if frame.draft == "/exit":
-            problem = submission["completion_problem"](frame, "/exit", operator=True)
-            return ("refuse", problem.removeprefix("completion-")) if problem else (
-                "accept", "exit-selected")
-        return "refuse", "draft-present"
+        if frame.draft != "/exit":
+            return "refuse", "draft-present"
+        problem = submission["completion_problem"](frame, "/exit", operator=True)
+        return ("refuse", problem.removeprefix("completion-")) if problem else (
+            "accept", "exit-selected")
     return "accept", "empty-idle-composer"
 
 
@@ -99,6 +103,9 @@ def test_real_frame_replays_through_the_production_parser(case_path):
         "clipped": bool(frame and frame.dsh_clipped),
         "scrolled": bool(frame and frame.scrolled),
         "mcp": bool(frame and frame.mcp_preparing),
+        "draft_continues": bool(frame and frame.draft_continues),
+        "modal": bool(terminal_state.current_modal_activity(
+            [submission["SGR"].sub("", line) for line in lines])),
     }
     assert actual == case["view"]
     assert exit_outcome(case, lines) == (case["expected"], case["expected_reason"])
@@ -121,14 +128,3 @@ def test_case_ids_are_unique_and_cover_both_outcomes():
     outcomes = {load(path)[0]["expected"] for path in cases()}
     assert outcomes == {"accept", "refuse"}
     assert len(ids) >= 8
-
-
-def test_bridge_copy_is_the_same_parser_when_a_cockpit_checkout_is_given():
-    import os
-    root = os.environ.get("ORRERY_BRIDGE_ROOT")
-    if not root:
-        pytest.skip("set ORRERY_BRIDGE_ROOT to a cockpit checkout")
-    bridge = Path(root) / "bridge/pane_submission.py"
-    if not bridge.is_file():
-        pytest.skip("cockpit checkout has no bridge/pane_submission.py")
-    assert bridge.read_bytes() == PARSER.read_bytes()

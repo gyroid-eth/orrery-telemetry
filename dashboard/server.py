@@ -12222,51 +12222,13 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
 _EXIT_REFUSAL_LOCK = threading.Lock()
 _EXIT_REFUSAL_HISTORY = 3
 _EXIT_REFUSAL_FRAME_BYTES = 512 * 1024
-_HARNESS_VERSION_CACHE = {}
 
 
-def _harness_version(program):
-    """Best-effort native CLI version for a failure frame. Cached per process."""
-    if not program:
-        return None
-    binary = shutil.which(str(program))
-    if binary is None:
-        return None
-    if binary not in _HARNESS_VERSION_CACHE:
-        value = None
-        try:
-            result = subprocess.run([binary, "--version"], timeout=2, capture_output=True, text=True)
-            text = (result.stdout or result.stderr).strip().splitlines()
-            value = text[0][:120] if text else None
-        except (OSError, subprocess.SubprocessError):
-            value = None
-        _HARNESS_VERSION_CACHE[binary] = value
-    return _HARNESS_VERSION_CACHE[binary]
-
-
-_SGR = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def _previous_output_lines(frame):
-    """Non-empty rows above the composer/picker block, for replay geometry."""
-    ansi = frame.get("ansi")
-    cursor_y = frame.get("cursor_y")
-    if not isinstance(ansi, str) or type(cursor_y) is not int or cursor_y < 0:
-        return None
-    rows = [_SGR.sub("", row) for row in ansi.splitlines()[:cursor_y]]
-    while rows and (not rows[-1].strip() or any(char in rows[-1] for char in "╭╮╰╯│⌸❯›»")):
-        rows.pop()
-    return sum(1 for row in rows if row.strip())
-
-
-def _write_pane_failure_frame(session, reason, frame, *, harness=None, request_source="unknown",
-                              expected="unknown", label_reason="", reviewer="",
-                              pane_current_command=None, log_label="Pane failure"):
+def _write_pane_failure_frame(session, reason, frame, *, harness=None, log_label="Pane failure"):
     """Retain only local, private diagnostic frames beside the child state.
 
-    The metadata carries enough geometry and harness identity for a redacted
-    replay fixture, while ``expected``/``reviewer`` stay empty until a person
-    labels the refused frame.
+    The metadata stays small: the geometry a redacted replay fixture needs and
+    the harness name. Free-text review fields do not go into this file.
     """
     if frame is None:
         logging.warning("%s session=%s reason=%s frame unavailable", log_label, session, reason)
@@ -12282,15 +12244,8 @@ def _write_pane_failure_frame(session, reason, frame, *, harness=None, request_s
                     raise OSError("Exit diagnostic directory is not private")
             captured = frame["ansi"].encode("utf-8", "replace")
             metadata = {key: value for key, value in frame.items() if key != "ansi"}
-            metadata.update(
-                reason=reason, truncated=len(captured) > _EXIT_REFUSAL_FRAME_BYTES,
-                harness=harness, harness_version=_harness_version(harness),
-                request_source=request_source,
-                previous_output_lines=_previous_output_lines(frame),
-                pane_current_command=pane_current_command,
-                pane_in_mode=frame.get("pane_in_mode"),
-                expected=expected, label_reason=label_reason, reviewer=reviewer,
-                redaction="full-private")
+            metadata.update(reason=reason, truncated=len(captured) > _EXIT_REFUSAL_FRAME_BYTES,
+                            harness=harness, redaction="full-private")
             with tempfile.NamedTemporaryFile(dir=directory, prefix=f"{time.time_ns():020d}-",
                                              suffix=".ansi", delete=False) as evidence:
                 evidence.write(json.dumps(metadata).encode("utf-8") + b"\n")
@@ -12306,11 +12261,8 @@ def _write_pane_failure_frame(session, reason, frame, *, harness=None, request_s
 
 
 # The historical name stays as the exit-specific entry point.
-def _write_exit_refusal_frame(session, reason, frame, *, harness=None, request_source="api-exit",
-                              pane_current_command=None):
+def _write_exit_refusal_frame(session, reason, frame, *, harness=None):
     return _write_pane_failure_frame(session, reason, frame, harness=harness,
-                                     request_source=request_source,
-                                     pane_current_command=pane_current_command,
                                      log_label="Exit refused")
 
 
@@ -12434,7 +12386,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
         activity=lambda screen: harness_activity.parse_activity(screen, program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
-            session, reason, frame, harness=program, pane_current_command=pane_cmd))
+            session, reason, frame, harness=program))
     if error:
         return {"ok": False, "error": error}
     if interrupted:

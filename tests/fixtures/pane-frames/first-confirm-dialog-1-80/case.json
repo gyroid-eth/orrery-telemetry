@@ -8,7 +8,6 @@
   "height": 24,
   "cursor_x": 4,
   "cursor_y": 3,
-  "previous_output_lines": 3,
   "parser_version": "e2065947e940",
   "redaction": "geometry-public",
   "keep": [
@@ -59,6 +58,8 @@
     "menu": false,
     "clipped": false,
     "scrolled": false,
-    "mcp": false
+    "mcp": false,
+    "draft_continues": false,
+    "modal": false
   }
 }

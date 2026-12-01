@@ -140,42 +140,25 @@ def test_refused_exit_diagnostics_are_private_and_keep_three_frames(monkeypatch,
     assert json.loads(metadata) == dict(
         pane="%41", width=80, height=24, cursor_x=6, cursor_y=17,
         reason="completion_unverified", truncated=False,
-        harness=None, harness_version=None, request_source="api-exit",
-        previous_output_lines=1, pane_current_command=None, pane_in_mode=None,
-        expected="unknown", label_reason="", reviewer="", redaction="full-private")
+        harness=None, redaction="full-private")
     assert ansi == b"\x1b[31mfixture private draft 3\x1b[0m"
     assert f"reason=completion_unverified frame={files[-1]}" in caplog.text
     assert "fixture private draft" not in caplog.text
 
 
-def test_pane_failure_metadata_records_geometry_for_replay(monkeypatch, tmp_path):
+def test_pane_failure_metadata_keeps_geometry_and_harness(monkeypatch, tmp_path):
     server = _load_server()
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
-    ansi = "\n".join([
-        "    output one", "    output two", "    output three",
-        "  ╭────────────────────────────╮",
-        "  ⌸ ❯ /exit",
-        "  ╰────────────────────────────╯",
-    ])
     server._write_pane_failure_frame(
         "ExitProbe", "completion_unverified",
         {"pane": "%41", "width": 30, "height": 24, "cursor_x": 11, "cursor_y": 4,
-         "pane_in_mode": 0, "ansi": ansi},
-        harness="dsh", request_source="api-exit", expected="should_exit",
-        label_reason="idle composer with /exit", reviewer="fixture",
-        pane_current_command="node")
+         "pane_in_mode": 0, "ansi": "  ⌸ ❯ /exit"},
+        harness="dsh")
     evidence = next((tmp_path / "child-agents/ExitProbe.exit-refusals").glob("*.ansi"))
     metadata = json.loads(evidence.read_bytes().split(b"\n", 1)[0])
-    assert metadata["previous_output_lines"] == 3
-    assert metadata["harness"] == "dsh"
-    assert metadata["request_source"] == "api-exit"
-    assert metadata["pane_current_command"] == "node"
-    assert metadata["pane_in_mode"] == 0
-    assert metadata["expected"] == "should_exit"
-    assert metadata["label_reason"] == "idle composer with /exit"
-    assert metadata["reviewer"] == "fixture"
-    assert metadata["redaction"] == "full-private"
-    assert isinstance(metadata["harness_version"], (str, type(None)))
+    assert metadata == {"pane": "%41", "width": 30, "height": 24, "cursor_x": 11,
+                        "cursor_y": 4, "pane_in_mode": 0, "reason": "completion_unverified",
+                        "truncated": False, "harness": "dsh", "redaction": "full-private"}
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="requires tmux")

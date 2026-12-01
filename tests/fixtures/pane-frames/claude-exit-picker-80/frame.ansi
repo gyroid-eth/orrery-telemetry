@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 80, "height": 24, "cursor_x": 7, "cursor_y": 20, "reason": "submission_deadline", "truncated": false, "redaction": "geometry-public", "harness": "claude", "expected": "accept"}
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 7, "cursor_y": 20, "reason": "submission_deadline", "harness": "claude", "expected": "accept", "redaction": "geometry-public"}
   └─────────────┴─────────────────┴──────────────────────────────────────────┘
 
   [1mxxxxxx xxxxxxxxxxxx:[0m xxxxxxxxxxxxxx xxxx xx xxxx

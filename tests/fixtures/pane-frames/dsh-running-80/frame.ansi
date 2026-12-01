@@ -1,4 +1,4 @@
-{"pane": "%1", "width": 80, "height": 24, "cursor_x": 6, "cursor_y": 19, "reason": "input_not_found", "truncated": false, "redaction": "geometry-public", "harness": "dsh", "expected": "refuse"}
+{"pane": "%1", "width": 80, "height": 24, "cursor_x": 6, "cursor_y": 19, "reason": "input_not_found", "harness": "dsh", "expected": "refuse", "redaction": "geometry-public"}
 
   [1m[38;5;174m  xxxxx xxxxxxxx xxxxxxxxxxxx xxxxx xx xxx xxxxxxx xxxxxxxxxxxxx For x[0m
   [1m[38;5;174m  xxxxx xxxxxx xxxxx, xxxx xxxxxxxxxxx xxxx {"xxxxxxxxxxxxxx": true} to[0m

@@ -98,6 +98,7 @@ jobs:
     # replays the captured frames through the production parser and must run
     # on every pull request.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: pane frame replay (Ubuntu)
     steps:
       - uses: actions/checkout@v4
@@ -112,7 +113,7 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_pane_frame_replay.py tests/test_pane_frame_mutations.py
-          tests/test_pane_frame_redact.py
+          tests/test_pane_frame_redact.py tests/test_terminal_exit_guard.py
 
   portable-startup:
     needs: docs
