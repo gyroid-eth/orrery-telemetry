@@ -47,7 +47,8 @@ def _harness_key(value):
 
 _NATIVE_HARNESSES = {'dsh', 'hermes'}
 _TOOLS_HARNESSES = {'claude-code', 'codex'} | _NATIVE_HARNESSES
-_BROWSER_MODES = ('off', 'temporary', 'personal')
+_BROWSER_MODES = ('off', 'temporary', 'personal', 'ego')
+_BROWSER_AUTHS = ('public', 'login')
 _COMPUTER_MODES = ('off', 'view', 'control')
 
 
@@ -165,7 +166,7 @@ def _catalog_choices(value):
     return models, dirs
 
 
-def _options(model, route, directory, task, role, effort, computer, browser, configurable, *, browser_mode=None):
+def _options(model, route, directory, task, role, effort, computer, browser, configurable, *, browser_mode=None, browser_auth=None):
     payload = {'task':task, 'model':model['model'], 'provider':model['provider'],
                'dir':directory['path'], 'standalone':True, 'headless':True, 'async':True}
     legacy = {'claude':'claude-code', 'codex':'codex', 'gemini':'antigravity'}
@@ -195,6 +196,8 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
         tools['screen_off'] = True
     if browser_mode is not None:
         tools['browser_mode'] = browser_mode
+        if browser_mode == 'ego' and browser_auth in _BROWSER_AUTHS:
+            tools['browser_auth'] = browser_auth
     elif browser:
         if native:
             mcp.append('chrome-devtools')
@@ -299,7 +302,9 @@ class MobileSpawn:
                 del self._receipts[token]
 
     def catalog(self, epoch, *, configurable):
-        models, directories = _catalog_choices(self._fetch_catalog())
+        source = self._fetch_catalog()
+        models, directories = _catalog_choices(source)
+        reason = ((source.get('browser') or {}).get('ego') or {}).get('reason') or ''
         token = secrets.token_hex(16)
         with self._lock:
             self._prune()
@@ -313,15 +318,19 @@ class MobileSpawn:
                        if key in {'model','provider','provider_label','locality','default','harnesses',
                                   'url_index','workspace_restricted','relayed'}} for model in models],
             'directories':directories,
+            'browser_ego_reason':reason if isinstance(reason, str) else '',
         }
 
     def launch(self, epoch, value):
-        if (set(value) - {'browser', 'browser_mode'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        if (set(value) - {'browser', 'browser_mode', 'browser_auth'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
         mode = value.get('browser_mode')
+        auth = value.get('browser_auth')
         if 'browser_mode' in value and mode not in _BROWSER_MODES:
+            raise SpawnError('invalid_launch', 400)
+        if auth is not None and (mode != 'ego' or auth not in _BROWSER_AUTHS):
             raise SpawnError('invalid_launch', 400)
         receipt_id, catalog_id = value['receipt'], value['catalog']
         if (not isinstance(receipt_id, str) or not RECEIPT.fullmatch(receipt_id)
@@ -370,7 +379,8 @@ class MobileSpawn:
         try:
             result = self._launch(_options(model, route, directory, task.strip(), role.strip(),
                                            effort or route['default_effort'],
-                                           computer, browser, configurable, browser_mode=mode))
+                                           computer, browser, configurable, browser_mode=mode,
+                                           browser_auth=auth))
             if result.get('ok') is False:
                 state, name = 'failed', None
                 failure = result

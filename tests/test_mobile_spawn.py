@@ -438,3 +438,11 @@ def test_mobile_failure_text_never_carries_launcher_values(asynchronous, structu
     flat = json.dumps(result)
     for fragment in ('fixture-user', 'private-folder', 'key.pem', 'fixture-short', 'fixture-value', 'Bearer'):
         assert fragment not in flat
+
+
+def test_catalog_carries_the_ego_unavailable_reason():
+    source = {**local_catalog(), 'browser': {'ego': {'state': 'platform_unsupported',
+                                                      'reason': 'ego lite is waiting for its Linux build; WSL children cannot use it yet.'}}}
+    store = MobileSpawn(lambda: source, lambda _: {'ok': True}, lambda _: {})
+    catalog = store.catalog('a' * 32, configurable=True)
+    assert catalog['browser_ego_reason'].startswith('ego lite is waiting')

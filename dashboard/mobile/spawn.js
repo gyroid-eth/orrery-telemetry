@@ -15,10 +15,12 @@
   const browserTool = browser.closest('.spawn-tool');
   const computerMenu = $('spawn-computer-menu');
   const browserMenu = $('spawn-browser-menu');
+  const egoReason = $('spawn-ego-reason');
   const computerLabels = {off:'Off', view:'View', control:'Control'};
-  const browserLabels = {off:'Off', temporary:'Temporary Chrome', personal:'My Chrome'};
+  const browserLabels = {off:'Off', temporary:'Temporary Chrome', personal:'My Chrome', ego:'ego lite'};
   let computerMode = 'off';
   let browserMode = 'off';
+  let browserAuth = '';
   let browserChosen = false;
   function modeChoices(menu, control, labels, select) {
     return Object.entries(labels).map(([mode, label]) => {
@@ -38,12 +40,53 @@
     computerMode = mode;
     syncComputer(chosenRoute());
   });
-  const browserChoices = modeChoices(browserMenu, browser, browserLabels, mode => {
-    browserMode = mode;
-    browserChosen = true;
-    syncBrowser(chosenRoute());
-    canReview();
+  const browserChoices = Object.entries(browserLabels).map(([mode, label]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.onclick = () => {
+      browserMode = mode;
+      browserChosen = true;
+      if (mode === 'ego') {
+        if (!browserAuth && selectedModel()?.provider === 'opencode-go') browserAuth = 'public';
+        syncBrowser(chosenRoute());
+        paintEgoAuth();
+        canReview();
+        return;
+      }
+      browserAuth = '';
+      browserMenu.hidePopover();
+      browser.focus({preventScroll:true});
+      syncBrowser(chosenRoute());
+      canReview();
+    };
+    browserMenu.append(button);
+    return [mode, button];
   });
+  const egoAuth = $('spawn-ego-auth');
+  if (egoAuth) browserMenu.append(egoAuth);
+  for (const button of egoAuth?.querySelectorAll('[data-ego-auth]') || []) {
+    button.onclick = () => {
+      browserAuth = button.dataset.egoAuth;
+      paintEgoAuth();
+      canReview();
+    };
+  }
+  function paintEgoAuth() {
+    if (!egoAuth) return;
+    egoAuth.hidden = browserMode !== 'ego';
+    for (const button of egoAuth.querySelectorAll('[data-ego-auth]')) {
+      const selected = button.dataset.egoAuth === browserAuth;
+      button.setAttribute('aria-pressed', String(selected));
+      button.style.background = selected ? 'var(--control-active)' : '';
+      button.style.boxShadow = selected ? 'inset 0 0 0 1px var(--amber)' : '';
+      const label = button.querySelector('b');
+      if (label) {
+        if (button.dataset.label === undefined) button.dataset.label = label.textContent;
+        label.textContent = button.dataset.label + (selected ? ' ✓' : '');
+      }
+    }
+  }
   const mobileControls = window.OrrerySpawnControls;
   const selects = new Map([
     [harness, mobileControls?.mountDropdown(harness, {inline:true})],
@@ -298,13 +341,21 @@
       ? next.browser_modes : null;
   }
 
+  function paintEgoReason() {
+    if (!egoReason) return;
+    const reason = catalog?.browser_ego_reason || '';
+    egoReason.hidden = !reason;
+    egoReason.textContent = reason;
+  }
+
   function personalBrowserNotice(next) {
     const why = browserModes(next)?.includes('personal') && next.personal_browser_status?.reason;
     return why ? 'My Chrome: ' + why : '';
   }
 
   function syncBrowser(next, reset = false) {
-    if (reset) browserChosen = false;
+    paintEgoReason();
+    if (reset) { browserChosen = false; browserAuth = ''; }
     const modes = browserModes(next);
     if (modes) {
       const status = next.personal_browser_status;
@@ -337,6 +388,7 @@
         button.title = mode === 'personal' ? status?.reason || '' : '';
         button.setAttribute('aria-pressed', String(mode === browserMode));
       }
+      paintEgoAuth();
       if (!modes.length && browserMenu.matches(':popover-open')) browserMenu.hidePopover();
       return;
     }
@@ -385,7 +437,8 @@
     }
     reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !catalog?.directories.length
       || (next.effort_required && !effort.value)
-      || (browserMode === 'personal' && next.personal_browser_status?.unavailable === true);
+      || (browserMode === 'personal' && next.personal_browser_status?.unavailable === true)
+      || (browserMode === 'ego' && !browserAuth);
   }
 
   function updateRoute() {
@@ -501,6 +554,7 @@
       const previousModel = selectedModel();
       const previousDir = catalog?.directories[Number(directory.value)]?.path;
       catalog = next;
+      paintEgoReason();
       fill(directory, catalog.directories.map((item, index) => [index, item.label]));
       for (const [index, option] of [...directory.options].entries()) {
         const path = catalog.directories[index].path;
@@ -560,7 +614,8 @@
       task:task.value.trim(), role:catalog.configurable ? role.value.trim() : '',
       effort:effort.value || null,
       computer:!tools.hidden && (screens?.includes(computerMode) ? computerMode : !screens && checked(computer)),
-      ...(modes ? (modes.includes(browserMode) ? {browser_mode:browserMode} : {})
+      ...(modes ? (modes.includes(browserMode) ? {browser_mode:browserMode,
+          ...(browserMode === 'ego' && browserAuth ? {browser_auth:browserAuth} : {})} : {})
         : canUseBrowser || (!catalog.configurable && route.key !== 'antigravity')
           ? {browser:Boolean(canUseBrowser) && checked(browser)} : {}),
     };

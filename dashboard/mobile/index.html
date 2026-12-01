@@ -229,6 +229,7 @@
         </div>
       </div>
     </div>
+    <p id="spawn-ego-reason" class="spawn-ego-reason" role="status" hidden></p>
     <div class="spawn-actions">
       <button class="spawn-primary" id="spawn-review-button" type="submit" disabled>Review launch</button>
     </div>
@@ -243,7 +244,12 @@
   </section>
   <div class="spawn-body" id="spawn-result" hidden></div>
   <div id="spawn-computer-menu" class="spawn-browser-menu" popover aria-label="Computer use" role="group"></div>
-  <div id="spawn-browser-menu" class="spawn-browser-menu" popover aria-label="Browser" role="group"></div>
+  <div id="spawn-browser-menu" class="spawn-browser-menu" popover aria-label="Browser" role="group">
+    <div id="spawn-ego-auth" class="spawn-ego-auth" hidden>
+      <button type="button" data-ego-auth="public"><b>No sign-in</b><small>public profile</small></button>
+      <button type="button" data-ego-auth="login"><b>Sign in</b><small>acts as you</small></button>
+    </div>
+  </div>
 </dialog>
 <dialog id="spawn-settings" class="spawn-sheet spawn-model-sheet" aria-labelledby="spawn-settings-title">
   <header class="spawn-head">

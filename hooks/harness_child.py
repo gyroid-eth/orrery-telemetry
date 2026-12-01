@@ -271,7 +271,12 @@ def personal_skill_home(program):
     if not home.is_absolute():
         return None, 'claude_config_dir_unresolved'
     if not (home / 'skills').is_dir():
-        return None, None
+        # dsh falls back to ~/.agents/skills when no Claude config exists.
+        fallback = Path.home() / '.agents'
+        if (fallback / 'skills').is_dir():
+            home = fallback
+        else:
+            return None, None
     problem = _unreadable_skill_entry(home / 'skills')
     return (None, 'unreadable_skill: ' + problem) if problem else (str(home), None)
 
