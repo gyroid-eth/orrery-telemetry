@@ -56,7 +56,7 @@ def claimed(path, name: str, at: int, *, window: int = 60):
 
 
 class Monitor:
-    """One durable claim per (child generation, stopped turn)."""
+    """One durable claim per (child, stopped turn)."""
 
     def __init__(self, path: Path, send):
         self.path = Path(path)
@@ -68,8 +68,10 @@ class Monitor:
 
     @staticmethod
     def _key(sample: dict) -> str:
-        return json.dumps([sample["project_key"], sample["agent_id"], sample["generation"],
-                           int(sample["stall_at"]), sample.get("reason_code") or "unknown"])
+        # A harness restart changes the process generation without creating a
+        # new stop.  The name and the turn's own end time identify the episode.
+        return json.dumps([sample["project_key"], sample["name"], int(sample["stall_at"]),
+                           sample.get("reason_code") or "unknown"])
 
     def tick(self, samples, *, now=None) -> None:
         now = time.time() if now is None else now

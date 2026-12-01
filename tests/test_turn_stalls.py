@@ -35,6 +35,18 @@ def test_same_stall_is_sent_once_and_a_new_stall_rearms(tmp_path):
     assert len(sent) == 2
 
 
+def test_a_new_generation_does_not_reannounce_the_same_stop(tmp_path):
+    sent = []
+    watcher = monitor(tmp_path / "turn-stalls.json", sent)
+    watcher.tick([sample()], now=NOW)
+    watcher.tick([sample()], now=NOW + 10)
+    assert len(sent) == 1
+    # Same turn end, new harness process and new registration id.
+    watcher.tick([sample(generation="202:$2:99", agent_id=7)], now=NOW + 20)
+    watcher.tick([sample(generation="202:$2:99", agent_id=7)], now=NOW + 30)
+    assert len(sent) == 1
+
+
 def test_one_observation_does_not_send(tmp_path):
     sent = []
     watcher = monitor(tmp_path / "turn-stalls.json", sent)
