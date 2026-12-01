@@ -74,6 +74,16 @@ def stats(lines: list[str]) -> dict:
     }
 
 
+def redact_escape(escape: str, counts: dict) -> str:
+    """Keep an OSC 8 link's shape but not its id or target."""
+    match = re.fullmatch(r"\x1b\]8;([^;]*);(.*?)(\x07|\x1b\\)", escape, re.S)
+    if match is None:
+        return escape
+    params, target, terminator = match.groups()
+    counts["redacted"] += bool(params) + bool(target)
+    return "\x1b]8;" + "x" * width(params) + ";" + "x" * width(target) + terminator
+
+
 def redact_line(line: str, keep: set[str], counts: dict) -> str:
     output: list[str] = []
     position = 0
@@ -83,7 +93,7 @@ def redact_line(line: str, keep: set[str], counts: dict) -> str:
         output.append(redact_text(chunk, keep, counts, previous))
         if chunk:
             previous = chunk[-1]
-        output.append(escape.group(0))
+        output.append(redact_escape(escape.group(0), counts))
         position = escape.end()
     output.append(redact_text(line[position:], keep, counts, previous))
     return "".join(output)

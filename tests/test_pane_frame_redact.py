@@ -40,11 +40,12 @@ def test_wide_text_is_measured_as_two_cells():
     assert redactor.width(redactor.plain(line)) == redactor.width(redacted)
 
 
-def test_escape_sequences_and_osc8_run_through_unchanged():
+def test_escape_sequences_survive_and_osc8_targets_are_redacted():
     line = ("\x1b[38;5;102m前\x1b[39m  \x1b]8;;https://example.invalid/a\x1b\\click\x1b]8;;\x1b\\")
     redacted, _ = redact(line)
     assert "\x1b[38;5;102m" in redacted and "\x1b[39m" in redacted
-    assert "\x1b]8;;https://example.invalid/a\x1b\\" in redacted
+    assert "\x1b]8;" in redacted and redacted.endswith("\x1b]8;;\x1b\\")
+    assert "https://example.invalid" not in redacted
     assert "click" not in redacted
     assert redactor.width(redactor.plain(line)) == redactor.width(redactor.plain(redacted))
 
