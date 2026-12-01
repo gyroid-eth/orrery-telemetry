@@ -165,12 +165,15 @@ def _zstd_rows(path, limit=TAIL_BYTES):
     return _rows(data.decode("utf-8", "replace"))
 
 
-def _claude_human(row):
-    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") is True:
+def _claude_input(row):
+    """A user-side row that can start or continue a turn.
+
+    Human prompts are the common case, but hooks and meta prompts also start
+    turns.  Tool results are part of the assistant's current turn, not a new
+    one.
+    """
+    if row.get("type") != "user" or row.get("isSidechain") is True:
         return False
-    origin = row.get("origin")
-    if isinstance(origin, dict) and origin.get("kind"):
-        return origin.get("kind") == "human"
     content = (row.get("message") or {}).get("content")
     if isinstance(content, list):
         return not any(isinstance(block, dict) and block.get("type") == "tool_result"
@@ -180,7 +183,7 @@ def _claude_human(row):
 
 def _claude(rows):
     start = next((index for index in range(len(rows) - 1, -1, -1)
-                  if _claude_human(rows[index])), None)
+                  if _claude_input(rows[index])), None)
     # A long turn can push its human prompt out of the bounded tail.  A
     # terminal assistant row after the tail start is still evidence.
     if start is None:
@@ -222,7 +225,8 @@ def _codex(rows):
     if start is None:
         start = -1
     complete = abort = trailing_error = None
-    for row in rows[start + 1:]:
+    trailing_index = -1
+    for index, row in enumerate(rows[start + 1:], start + 1):
         if row.get("type") != "event_msg":
             continue
         payload = row.get("payload") or {}
@@ -231,8 +235,8 @@ def _codex(rows):
             complete = row
         elif kind == "turn_aborted":
             abort = row
-        elif kind == "error" and trailing_error is None:
-            trailing_error = row
+        elif kind == "error":
+            trailing_error, trailing_index = row, index
     if complete is not None:
         payload = complete.get("payload") or {}
         failure = payload.get("error")
@@ -250,7 +254,9 @@ def _codex(rows):
         at = _epoch(payload.get("completed_at") or abort.get("timestamp"))
         return (_result("stalled", _failure_kind(failure), at) if failure
                 else _result("ok", "", at))
-    if trailing_error is not None:
+    # An error followed by any later record is not a terminal stop: the turn
+    # may have continued after a transient stream error.
+    if trailing_error is not None and trailing_index == len(rows) - 1:
         return _result("stalled", "api_error", _epoch(trailing_error.get("timestamp")))
     return None
 
@@ -320,19 +326,24 @@ def _agy(rows):
     if start is None:
         start = -1
     normal = failure = None
-    for row in rows[start + 1:]:
+    for index, row in enumerate(rows[start + 1:], start + 1):
         kind, status = row.get("type"), row.get("status")
         if (kind == "PLANNER_RESPONSE" and status == "DONE"
                 and not row.get("tool_calls")):
-            normal = row
+            normal = (index, row)
         elif kind == "ERROR_MESSAGE" or (kind == "PLANNER_RESPONSE" and status == "ERROR"):
-            failure = row
-    if normal is not None:
-        return _result("ok", "", _epoch(normal.get("created_at")))
+            failure = (index, row)
+    if normal is not None and (failure is None or normal[0] > failure[0]):
+        return _result("ok", "", _epoch(normal[1].get("created_at")))
     if failure is not None:
-        text = " ".join(_text(failure.get("error") or failure.get("content")).lower().split())
+        row = failure[1]
+        text = " ".join(_text(row.get("error") or row.get("content")).lower().split())
         reason = "max_tokens" if any(marker in text for marker in _AGY_OUTPUT_LIMIT) else "api_error"
-        return _result("stalled", reason, _epoch(failure.get("created_at")))
+        terminal = row.get("type") == "PLANNER_RESPONSE" or reason == "max_tokens"
+        if normal is None or terminal:
+            return _result("stalled", reason, _epoch(row.get("created_at")))
+        # A generic ERROR_MESSAGE after a normal response is a tool failure.
+        return _result("ok", "", _epoch(normal[1].get("created_at")))
     return None
 
 

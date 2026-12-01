@@ -284,6 +284,64 @@ def test_agy_terminal_is_read_when_input_falls_out_of_tail(tmp_path):
     assert turn_outcome.observe("agy", path, now=NOW)["reason"] == "max_tokens"
 
 
+def test_claude_meta_input_after_max_tokens_is_not_stalled(tmp_path):
+    path = _write(tmp_path / "meta.jsonl", [
+        {"type": "assistant", "message": {"id": "m1", "stop_reason": "max_tokens"},
+         "timestamp": _iso(NOW - 30)},
+        {"type": "user", "isMeta": True, "message": {"content": "continue"},
+         "timestamp": _iso(NOW - 10)},
+    ])
+    assert turn_outcome.observe("claude", path, now=NOW) is None
+
+
+def test_codex_error_followed_by_progress_is_not_stalled(tmp_path):
+    path = _write(tmp_path / "retry.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "error", "message": "stream disconnected, retrying"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "token_count"}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW) is None
+
+
+def test_codex_mid_turn_error_with_start_outside_tail_is_not_stalled(tmp_path):
+    path = _padded(
+        tmp_path, "codex-mid-error.jsonl",
+        {"type": "event_msg", "timestamp": _iso(NOW - 600),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        lambda index: {"type": "event_msg", "timestamp": _iso(NOW - 500),
+                       "payload": {"type": "token_count", "text": "x" * 120}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 20),
+         "payload": {"type": "error", "message": "stream disconnected, retrying"}})
+    rows = path and (tmp_path / "codex-mid-error.jsonl").read_text().splitlines()
+    rows.append(json.dumps({"type": "event_msg", "timestamp": _iso(NOW - 10),
+                            "payload": {"type": "token_count"}}))
+    (tmp_path / "codex-mid-error.jsonl").write_text("\n".join(rows) + "\n")
+    assert turn_outcome.observe("codex", path, now=NOW) is None
+
+
+def test_codex_error_is_stalled_only_as_the_last_record(tmp_path):
+    path = _write(tmp_path / "error-last.jsonl", [
+        {"type": "event_msg", "timestamp": _iso(NOW - 30),
+         "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "timestamp": _iso(NOW - 10),
+         "payload": {"type": "error", "message": "stream disconnected"}},
+    ])
+    assert turn_outcome.observe("codex", path, now=NOW)["reason"] == "api_error"
+
+
+def test_agy_terminal_limit_after_a_normal_line_is_stalled(tmp_path):
+    path = _write(tmp_path / "limit-after-normal.jsonl", [
+        {"type": "USER_INPUT", "status": "DONE", "created_at": _iso(NOW - 30)},
+        {"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": _iso(NOW - 20)},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "created_at": _iso(NOW - 10),
+         "error": "Your previous response was cut off because it exceeded the output token limit"},
+    ])
+    assert turn_outcome.observe("agy", path, now=NOW)["reason"] == "max_tokens"
+
+
 def _hermes_db(path, rows):
     connection = sqlite3.connect(path)
     connection.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT,"
