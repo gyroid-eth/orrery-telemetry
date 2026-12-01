@@ -8424,12 +8424,12 @@ def _stalled_turn_samples() -> list[dict]:
             continue
         capacity = _provider_stall_state(name, session)
         if capacity:
-            seen = capacity.get("since") or capacity.get("first_seen") or 0
-            if seen >= row["stall_at"] - 60:
+            seen = capacity.get("since") or capacity.get("first_seen")
+            # Only the same stop can suppress the turn notice.  A wider window
+            # would drop a different stop that happened soon afterwards.
+            if (type(seen) in (int, float)
+                    and row["stall_at"] - 10 <= seen <= row["stall_at"] + 30):
                 continue
-        view = _provider_stall_view(name, session)
-        if view and (view.get("since") or 0) >= row["stall_at"] - 60:
-            continue
         samples.append(dict(name=name, parent=row.get("parent_agent") or "",
                             generation=_provider_generation(session), program=program,
                             agent_id=registration["agent_id"],

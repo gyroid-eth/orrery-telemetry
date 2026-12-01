@@ -139,8 +139,8 @@ def test_samples_skip_a_capacity_mail_for_the_same_stop(monkeypatch):
     monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row()])
     monkeypatch.setattr(server, "_resume_registration",
                         lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
-    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
-    monkeypatch.setattr(server, "_provider_stall_view",
+    monkeypatch.setattr(server, "_provider_capacity_now", lambda name, session: False)
+    monkeypatch.setattr(server, "_provider_stall_state",
                         lambda name, session: {"since": NOW - 5, "notification_status": "sent"})
     assert server._stalled_turn_samples() == []
 
@@ -150,9 +150,9 @@ def test_samples_keep_a_new_stall_after_an_older_capacity_mail(monkeypatch):
     monkeypatch.setattr(server, "build_agents", lambda *a, **k: [_row()])
     monkeypatch.setattr(server, "_resume_registration",
                         lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
-    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
-    monkeypatch.setattr(server, "_provider_stall_view",
-                        lambda name, session: {"since": NOW - 600, "notification_status": "sent"})
+    monkeypatch.setattr(server, "_provider_capacity_now", lambda name, session: False)
+    monkeypatch.setattr(server, "_provider_stall_state",
+                        lambda name, session: {"since": NOW - 30, "notification_status": "sent"})
     [found] = server._stalled_turn_samples()
     assert found["parent"] == "ParentNewton" and found["stall_at"] == NOW - 10
 
