@@ -24,7 +24,7 @@ class Stack:
                  project_key: str | None = None, sessions=(), persistent=(),
                  services="launchd", windows=None, scope_mode="project",
                  ledger=None, deployment_db=None, vault_path=None,
-                 source_id="fixture-source"):
+                 source_id="fixture-source", wal=False, keep_writer=False):
         self.tmp_path = tmp_path
         self.home = tmp_path / "stack"
         self.user_home = tmp_path / "user"
@@ -37,6 +37,8 @@ class Stack:
         self.sock = None
         self.mail = mail
         self.source_id = source_id
+        self.wal = wal
+        self.writer = None
         self.sessions = list(sessions)
         self.services = services
         port = 1
@@ -46,7 +48,7 @@ class Stack:
             self.sock.listen(8)
             port = self.sock.getsockname()[1]
         self.port = port
-        self._write_stack(projects, windows or {}, scope_mode, deployment_db)
+        self._write_stack(projects, windows or {}, scope_mode, deployment_db, keep_writer)
         self._write_env(extras, mail)
         if ledger is not None:
             self._write_ledger(ledger)
@@ -56,13 +58,16 @@ class Stack:
     def close(self):
         if self.sock is not None:
             self.sock.close()
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
 
-    def _write_stack(self, projects, windows, scope_mode, deployment_db):
+    def _write_stack(self, projects, windows, scope_mode, deployment_db, keep_writer):
         db = self.home / "mail/storage.sqlite3"
         db.parent.mkdir(parents=True)
         connection = sqlite3.connect(db)
         connection.executescript(
-            "PRAGMA journal_mode=DELETE;"
+            ("PRAGMA journal_mode=WAL;" if self.wal else "PRAGMA journal_mode=DELETE;") +
             "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
             " created_at TEXT, archived_at TEXT);"
             "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
@@ -92,7 +97,10 @@ class Stack:
             connection.execute("CREATE TABLE namespace_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             connection.execute("INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance')")
         connection.commit()
-        connection.close()
+        if keep_writer:
+            self.writer = connection
+        else:
+            connection.close()
         self.db = db
 
         render = self.home / "mail-service/renders/fixture-run"
@@ -612,5 +620,40 @@ def test_invalid_protected_roots_ledger_blocks(tmp_path):
         assert (rc, plan["result"]) == (2, "blocked")
         assert "PROTECTED_ROOTS_STATE_INVALID" in {reason["code"] for reason in plan["reasons"]}
         _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_live_wal_is_snapshotted_without_touching_sidecars(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  wal=True, keep_writer=True)
+    try:
+        stack.writer.execute("INSERT INTO agents VALUES (2, 1, 'Beta', 'fixture', 'fixture', NULL)")
+        stack.writer.commit()
+        wal = Path(str(stack.db) + "-wal")
+        shm = Path(str(stack.db) + "-shm")
+        assert wal.is_file() and shm.is_file()
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["database"]["agent_count"] == 2
+        _assert_read_only(stack, before)
+        assert wal.is_file() and shm.is_file()
+    finally:
+        stack.close()
+
+
+def test_closed_wal_database_gains_no_sidecars(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  wal=True)
+    try:
+        assert not Path(str(stack.db) + "-wal").exists()
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["database"]["agent_count"] == 1
+        _assert_read_only(stack, before)
+        assert not Path(str(stack.db) + "-wal").exists()
+        assert not Path(str(stack.db) + "-shm").exists()
     finally:
         stack.close()

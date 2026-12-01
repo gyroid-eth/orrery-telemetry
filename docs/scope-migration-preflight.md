@@ -79,7 +79,7 @@ Cockpit の `scripts/update.sh --dry-run` も、この計画をそのまま表�
 
 計画は次のものを書き換えません。
 
-- Mail DB（`mode=ro` と `PRAGMA query_only=ON` で開く）
+- Mail DB（本体と `-wal` を一時ディレクトリへコピーし、`quick_check` と `query_only` で読む。元の `-wal`/`-shm` は開かない）
 - `env.sh`、`install-state.json`、`protected-roots.json`、`connections/local.json`
 - launchd / systemd の unit、pidfile、tmux の状態
 

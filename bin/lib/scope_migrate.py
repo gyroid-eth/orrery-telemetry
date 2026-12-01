@@ -16,12 +16,14 @@ import os
 from pathlib import Path
 import socket
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import types
 import unicodedata
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 # Reading the plan must not leave bytecode caches in the installation or repo.
 sys.dont_write_bytecode = True
@@ -209,13 +211,34 @@ def _load_planning(home: Path, state: dict) -> types.ModuleType:
     raise PlannerUnavailable("The namespace planner is not available in this checkout.")
 
 
-def _connect_readonly(path: Path):
-    import sqlite3
+def _copy_snapshot(source: Path, directory: Path) -> Path:
+    """Copy the database and WAL bytes; the source sidecars are never opened."""
+    target = directory / "mail.sqlite3"
+    shutil.copyfile(source, target)
+    wal = Path(str(source) + "-wal")
+    if wal.is_file():
+        shutil.copyfile(wal, Path(str(target) + "-wal"))
+    return target
 
-    uri = "file:" + quote(str(path), safe="/") + "?mode=ro"
-    connection = sqlite3.connect(uri, uri=True, timeout=2.0)
-    connection.execute("PRAGMA query_only=ON")
-    return connection
+
+def _open_read_snapshot(path: Path):
+    """Open an isolated copy so SQLite cannot create or change -wal/-shm."""
+    last = None
+    for _attempt in range(2):
+        directory = tempfile.TemporaryDirectory(prefix="agentstack-scope-")
+        try:
+            snapshot = _copy_snapshot(path, Path(directory.name))
+            connection = sqlite3.connect(str(snapshot), timeout=5.0)
+            connection.execute("PRAGMA query_only=ON")
+            check = connection.execute("PRAGMA quick_check").fetchone()
+            if not check or check[0] != "ok":
+                connection.close()
+                raise PlanUnavailable("The Mail database snapshot is not consistent.")
+            return connection, directory
+        except (OSError, sqlite3.Error, PlanUnavailable) as exc:
+            directory.cleanup()
+            last = exc
+    raise PlanUnavailable("The Mail database could not be snapshotted safely.") from last
 
 
 def _table_names(connection) -> set[str]:
@@ -257,8 +280,9 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
     if not path.exists():
         return report
     connection = None
+    snapshot_dir = None
     try:
-        connection = _connect_readonly(path)
+        connection, snapshot_dir = _open_read_snapshot(path)
         with connection:
             tables = _table_names(connection)
             if not {"projects", "agents"}.issubset(tables):
@@ -311,6 +335,8 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
     finally:
         if connection is not None:
             connection.close()
+        if snapshot_dir is not None:
+            snapshot_dir.cleanup()
     return report
 
 

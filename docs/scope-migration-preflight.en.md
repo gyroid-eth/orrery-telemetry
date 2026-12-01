@@ -84,7 +84,7 @@ They exist so an unreadable input is never read as "empty" or "nothing to do".
 
 The plan writes none of the following:
 
-- the Mail database (opened with `mode=ro` and `PRAGMA query_only=ON`)
+- the Mail database (the main file and `-wal` are copied to a temporary directory, then read with `quick_check` and `query_only`; the original `-wal`/`-shm` are never opened)
 - `env.sh`, `install-state.json`, `protected-roots.json`, `connections/local.json`
 - launchd / systemd units, pidfiles, or tmux state
 
