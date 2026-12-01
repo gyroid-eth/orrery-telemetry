@@ -780,6 +780,7 @@ def test_broken_bridge_and_persistent_records_are_unknown(tmp_path):
 def test_service_list_failure_is_unknown(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
+        stack.service_manager = "launchd"
         stack.launchctl_rc = 1
         rc, plan, _ = run(stack)
         assert (rc, plan["result"]) == (3, "unknown")
@@ -804,6 +805,7 @@ def test_systemd_list_failure_is_unknown(tmp_path):
 def test_service_list_adds_a_writer_outside_unit_files(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
+        stack.service_manager = "launchd"
         stack.launchctl_output = "123\t0\t%s.extra-service" % PREFIX
         rc, plan, _ = run(stack)
         assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
