@@ -27,11 +27,44 @@ note that `tests/conftest.py` strips `AGENTSTACK_*` from the environment for
 the whole session, so a shell started by an installed stack runs the suite
 the way CI does.
 
-Pull requests that change only documentation run the documentation, release-note
-and publication checks on Ubuntu. Markdown used as runtime instructions goes
-through the full workflow. Other pull requests run the macOS suite on Python
-3.12, and pushes to master run it on 3.11, 3.12 and 3.14. A failure specific to
-3.11 or 3.14 appears on master.
+With `ORRERY_CI_SHADOW=off`, pull requests limited to release-note fragments
+run the documentation, anchor, release-note and publication checks on Ubuntu.
+The default shadow mode runs those checks and the full workflow on all
+platforms.
+The exact paths and test suites in
+`scripts/ci_test_scope.py` cover reviewed changes in one area at a time.
+Each area includes macOS startup and publication smoke tests and the Windows
+portable suite. New area scopes also keep the existing Ubuntu and Mail package
+checks.
+
+| Area | Reviewed paths | Examples of reverse dependencies covered by tests |
+| --- | --- | --- |
+| Quotas | Dashboard quota adapters | Dashboard quota HTTP and provider credential reasons |
+| Mail | Archive CLI | Fresh installer payload and Mail runtime contract |
+| Dashboard | Chrome readiness probe | Chrome readiness, agent cards, child launch, resume and mobile spawn |
+| MCP | Codex App MCP server tests | Native child resume, proxy config, fresh installer payload and integration protocol |
+| Hooks | macOS consent guard | LLM-key guard, Gemini hooks and the fresh guard |
+| Provider | Human wait, provider/turn stall, and turn outcome readers | Dashboard tmux observation, runtime HTTP and operator confirmation |
+| Installer | Claude settings and MCP config mergers | Install, uninstall, runtime defaults and permissions |
+| OS contracts | Windows process and spawn catalog helpers | Portable startup on Windows, dashboard and mobile spawn |
+
+The full workflow covers mixed areas, additions other than documentation,
+renames or deletions, changed file types, runtime instructions, shared code,
+and unavailable or ambiguous diffs or test paths. README files, contributor
+instructions and `docs/` run the full workflow because they contain commands
+and contracts. The WSL anchor and configuration helpers, the Codex App MCP
+server and its launcher also use the full workflow because they support
+multiple components.
+The `selected tests passed` check reports whether each planned job passed.
+PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
+all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
+
+Shadow verification is on by default. For a scoped code change, the macOS
+runner records both pytest timings and failures outside the selection in the
+workflow summary. Cases recorded only as skipped are excluded. The
+aggregate check records the results of the other platform jobs. After reviewing
+those comparisons, maintainers can set the repository Actions variable
+`ORRERY_CI_SHADOW` to `off` to use the selected scope for PRs.
 
 Caveats learned by measurement:
 
