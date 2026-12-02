@@ -2443,11 +2443,13 @@ def _session_context_fields(row, session, registration, provenance):
     program, created = row.get("program"), session.get("created")
     if program in ("claude", "claude-code"):
         return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created)
-    if program in _CODEX_PROGRAMS and provenance and type(created) in (int, float):
+    if program in _CODEX_PROGRAMS and provenance:
         expected_at = provenance.get("expected_at")
-        if type(expected_at) in (int, float) and created < expected_at <= time.time():
-            created = expected_at
-        return context_observation.codex_context(sid, transcript, created)
+        now = time.time()
+        if (type(expected_at) in (int, float) and 0 < expected_at <= now
+                and type(created) in (int, float) and 0 < created <= now):
+            # Resume can temporarily retain the preceding history receipt.
+            return context_observation.codex_context(sid, transcript, max(created, expected_at))
     return {}
 
 

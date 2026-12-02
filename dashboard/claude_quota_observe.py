@@ -16,6 +16,7 @@ the wrapped command's stdin and its output is passed through verbatim.
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import math
 import os
@@ -32,14 +33,22 @@ except ModuleNotFoundError:  # direct statusLine command
     import context_observation
 
 
-def _snapshot_path() -> pathlib.Path:
-    explicit = os.environ.get("AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT", "").strip()
-    if explicit:
-        return pathlib.Path(explicit).expanduser()
+def _runtime_dir() -> pathlib.Path:
     runtime = os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip()
     if runtime:
-        return pathlib.Path(runtime).expanduser() / "claude-quota.json"
-    return pathlib.Path("~/.agentstack/runtime/claude-quota.json").expanduser()
+        return pathlib.Path(runtime).expanduser()
+    home = os.environ.get("AGENTSTACK_HOME", "").strip()
+    if home:
+        return pathlib.Path(home).expanduser() / "runtime"
+    installed = pathlib.Path(__file__).resolve().parent.parent
+    if (installed / "install-state.json").is_file():
+        return installed / "runtime"
+    return pathlib.Path("~/.agentstack/runtime").expanduser()
+
+
+def _snapshot_path() -> pathlib.Path:
+    explicit = os.environ.get("AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT", "").strip()
+    return pathlib.Path(explicit).expanduser() if explicit else _runtime_dir() / "claude-quota.json"
 
 
 def _replace_snapshot(temporary: pathlib.Path, target: pathlib.Path) -> None:
@@ -197,12 +206,10 @@ def main(argv: list[str] | None = None) -> int:
         return _delegate(delegate, raw) if delegate else 0
 
     rate_limits = payload.get("rate_limits")
-    _write_snapshot(rate_limits)
-
-    runtime = pathlib.Path(
-        os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip() or "~/.agentstack/runtime"
-    ).expanduser()
-    context_observation.observe_claude(runtime, payload)
+    with suppress(OSError, RuntimeError, ValueError):
+        _write_snapshot(rate_limits)
+    with suppress(OSError, RuntimeError, ValueError):
+        context_observation.observe_claude(_runtime_dir(), payload)
 
     if delegate:
         return _delegate(delegate, raw)

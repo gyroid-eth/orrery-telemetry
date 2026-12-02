@@ -12,7 +12,7 @@ Start with the ORRERY cockpit in your browser. [Quick start and guides](https://
 
 ## Claude Code context bar and USAGE
 
-Point Claude Code's `statusLine` at the bundled helper with one line to show the context bar in the cockpit and on the phone, plus the 5h and 7d USAGE windows. The helper is optional.
+Point Claude Code's `statusLine` at the bundled helper with one line to show the context bar in the ORRERY dashboard and on the phone, plus the 5h and 7d USAGE windows. The helper is optional.
 
 Add this to `~/.claude/settings.json`:
 

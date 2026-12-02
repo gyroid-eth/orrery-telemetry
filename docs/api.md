@@ -389,7 +389,7 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 
 legacy の各エージェント行に以下の表示用フィールドを追加します。`scope=live` にも含まれます。根拠のない値は `null` です。既存の担当ラベルは `annot.role`、使用率は `ctx_used` を使います。
 
-稼働中の Claude Code と Codex CLI では、現在の起動に紐づく会話を確認できた場合、Claude の同梱 statusLine helper が記録した使用率、または Codex の rollout にある直近の有効な `token_count` を優先します。取得できない場合はペインの表示を使います。`/api/graph` でも同じ情報源を使います。
+稼働中の Claude Code と Codex CLI では、現在の起動に紐づく会話を確認できた場合、Claude の同梱 statusLine helper が現行 transcript に対して記録した使用率、または Codex の現在の起動・compact・rollback 以降にある直近の有効な `token_count` を優先します。取得できない場合はペインの表示を使います。`/api/graph` でも同じ情報源を使います。
 
 | フィールド | 値 | 取得元 |
 |---|---|---|

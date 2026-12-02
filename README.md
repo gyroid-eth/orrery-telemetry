@@ -12,7 +12,7 @@ ORRERY Telemetry は installer、agent の状態と履歴、ORRERY Mail を受�
 
 ## Claude Code の context バーと USAGE
 
-Claude Code の `statusLine` に同梱の helper を 1 行設定すると、cockpit とスマホの context バー、および USAGE の 5h・7d が表示されます。設定は任意です。
+Claude Code の `statusLine` に同梱の helper を 1 行設定すると、ORRERY のダッシュボードとスマホの context バー、および USAGE の 5h・7d が表示されます。設定は任意です。
 
 `~/.claude/settings.json` に次を足します。
 
