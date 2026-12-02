@@ -7,12 +7,6 @@ unresolved, never permission to register a different identity. Without any
 identity/binding, skip Mail registration and notifications. Editing guards
 still enforce the configured unmanaged-session policy (default block).
 
-If there is no ORRERY identity, registration, or session binding,
-an ORRERY hook can report this diagnostic:
-
-> `__ORRERY_IDENTITY_UNAVAILABLE__`
-
-
 # Global preparation context
 
 When `AGENTSTACK_CLIENT_CONFIG` selects global mode, use the fixed client context and stable IDs. Do not apply the legacy project/name/raw-token registration procedure below. Child preparation uses `agentstack-preregister-child --child-client-name child_01 --name ChildAlpha --program codex --model explicit-model --task-description "Task summary" --prepare-only`; repeat the same command to recover its saved registration intent. Registration dispatch remains in `bin/lib/agentstack-register.sh`. Global child execution/proxy/wake uses the fixed launch handoff in `docs/global-delivery-client.md` / `docs/global-delivery-client.en.md`. Prepare-only never means a running child. Normal spawn/resume uses the common client; unknown execution requires explicit operator resolution. Never switch launchers to bypass a refusal. Codex hook trust requires prior human review; ordinary launch cannot approve it. Message writes use typed JSON through `agentstack-runtime-client call-json send_message` with `to_agent_ids`; replay saved message bytes with `replay-pending`. Follow the actual bound proxy schema when proxy tools are provided. See `docs/global-child-client.md` / `docs/global-child-client.en.md`.
@@ -112,11 +106,6 @@ not enough to select this procedure.
 Do not create an identity from a bare raw session. Ask the operator to use the
 coordinated launcher. An unresolved existing registration needs recovery of
 that same identity; do not substitute a new name.
-
-If an existing ORRERY registration has an unresolved identity binding,
-an ORRERY hook can report this diagnostic:
-
-> `__ORRERY_IDENTITY_BINDING_UNRESOLVED__`
 
 ### Shared boundaries
 

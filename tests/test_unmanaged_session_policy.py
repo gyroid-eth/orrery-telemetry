@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -2166,6 +2167,7 @@ def test_a_real_exact_session_is_still_an_identity_source(
 @pytest.mark.parametrize('flag',[False,True])
 def test_instruction_catalog_preserves_block_and_never_requests_raw_signup(tmp_path,answering_endpoint,guard,flag):
     import uuid
+    messages = runpy.run_path(str(REPO_ROOT / 'bin/lib/instruction_blocks.py'))['MESSAGES']
     session='pr5-'+uuid.uuid4().hex
     marker=Path('/tmp')/('.claude-agent-registered-'+session)
     project=tmp_path/'project';project.mkdir()
@@ -2178,13 +2180,12 @@ def test_instruction_catalog_preserves_block_and_never_requests_raw_signup(tmp_p
         # The registration flag already exempts the registration-only guard.
         if flag and guard==REGISTRATION_GUARD:
             assert result.returncode==0
+            assert all(message not in result.stderr for message in messages.values())
         else:
             assert result.returncode==2,result.stdout+result.stderr
             assert 'register_agent' not in result.stderr and 'ensure_project' not in result.stderr
-            if flag:
-                assert 'identity binding is unresolved' in result.stderr
-                assert 'not participating in ORRERY' not in result.stderr
-            else:assert 'not participating in ORRERY' in result.stderr
+            expected = 'identity-binding-unresolved' if flag else 'identity-unavailable'
+            assert [key for key, message in messages.items() if message in result.stderr] == [expected]
         assert target.read_text()=='reserved by another owner'
     finally:marker.unlink(missing_ok=True)
 

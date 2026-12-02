@@ -8,8 +8,10 @@ doctor reported the block healthy.
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
+import runpy
 import shutil
 import subprocess
 
@@ -63,11 +65,7 @@ def _run(home, script, env, *args):
 
 
 def _render(template: pathlib.Path, home: pathlib.Path, begin: str, project=PROJECT) -> str:
-    import runpy
-    catalog=runpy.run_path(str(ROOT/"bin/lib/instruction_blocks.py"))["MESSAGES"]
-    body = template.read_text(encoding="utf-8")
-    for key,value in catalog.items():body=body.replace("__ORRERY_"+key.upper().replace("-","_")+"__",value)
-    body = body.replace("__AGENTSTACK_HOME__", str(home)).replace(
+    body = template.read_text(encoding="utf-8").replace("__AGENTSTACK_HOME__", str(home)).replace(
         "__AGENTSTACK_PROJECT_KEY__", project)
     return f"{begin}\n{body}{END}\n"
 
@@ -89,6 +87,58 @@ def test_setup_output_is_current(tmp_path, install):
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.startswith("ok: Codex AGENTS.md managed block in ")
     assert "matches the installed template" in result.stdout
+
+
+@pytest.mark.parametrize("provider,filename", [("claude", "CLAUDE.md"), ("codex", "AGENTS.md")])
+@pytest.mark.parametrize("scope", ["project", "instance"])
+def test_apply_replaces_archived_block_without_receipt_or_personal_text_changes(
+    tmp_path, install, provider, filename, scope,
+):
+    if scope == "instance":
+        descriptor = install / "connections/local.json"
+        descriptor.parent.mkdir()
+        descriptor.write_text(json.dumps({
+            "scope_mode": scope,
+            "canonical_project_key": PROJECT,
+            "expected_server_instance_id": "fixture-instance",
+        }))
+    lib = install / "bin/lib"
+    renderer = runpy.run_path(str(lib / "instruction_blocks.py"))
+    catalog = json.loads((lib / "instruction_templates.json").read_bytes())
+    archived = next(
+        item for item in catalog
+        if item["provider"] == provider and item["renderer_id"] == "literal-v2"
+        and item.get("scope_mode", "project") == scope
+    )
+    project = PROJECT if scope == "project" else ""
+    old_block = renderer["render"](provider, archived["template"].encode(),
+                                   str(install), project, archived["renderer_id"])
+    messages = [message.encode() for message in renderer["MESSAGES"].values()]
+    assert all(message in old_block for message in messages)
+
+    env = _env(tmp_path, install, CLAUDE_CONFIG_DIR=str(tmp_path / "claude"))
+    target = tmp_path / provider / filename
+    target.parent.mkdir()
+    prefix, suffix = b"\xef\xbb\xbf# personal rules\r\n\r\n", b"\r\n# more notes\r\n"
+    target.write_bytes(prefix + old_block + suffix)
+    script = f"agentstack-{provider}-setup"
+
+    stale = _run(install, script, env, "--check", "--json")
+    assert stale.returncode == 1, stale.stdout + stale.stderr
+    state = json.loads(stale.stdout)
+    assert state["stage"] is None
+    finding = next(item for item in state["findings"] if item["source_path"] == str(target))
+    assert finding["kind"] == "legacy"
+    assert finding["template_id"] == archived["template_id"]
+    applied = _run(install, script, env, "--apply", "--assume-yes")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    printed = _run(install, script, env, "--print")
+    assert printed.returncode == 0, printed.stderr
+    block = printed.stdout.encode()
+    assert all(message not in block for message in messages)
+    assert b"__ORRERY_IDENTITY_" not in block
+    assert target.read_bytes() == prefix + block + suffix
+    assert _run(install, script, env, "--check").returncode == 0
 
 
 def test_the_old_helper_first_block_is_reported_with_the_update_command(tmp_path, install):

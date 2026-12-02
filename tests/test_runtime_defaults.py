@@ -324,7 +324,7 @@ def test_runtime_code_has_no_legacy_claude_fallback():
                         offenders.append(str(path.relative_to(ROOT)))
                 else:
                     assert set(item) == base_fields
-                    assert item["renderer_id"] == "legacy-sed-v1"
+                    assert item["renderer_id"] in {"legacy-sed-v1", "literal-v2"}
             continue
         if path.is_file() and path.suffix not in {".png", ".pyc"}:
             try:
