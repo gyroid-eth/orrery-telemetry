@@ -9,8 +9,16 @@ import re
 import subprocess
 
 LOG = logging.getLogger(__name__)
+_MAC_APPLICATIONS = Path("/Applications")
 APPROVAL_REASON = ('Chrome requires approval for this debugging connection. '
                    'In Chrome, choose Allow when “Allow remote debugging?” appears.')
+
+# A closed Windows loopback port can take ~2,075ms to report ConnectFailure.
+# The HttpWebRequest timeout must outlast that verdict, or the probe reports a
+# generic reply timeout for a port that is simply not listening.  The process
+# budget then leaves room for PowerShell startup on top of the request itself.
+_WINDOWS_REQUEST_TIMEOUT_MS = 4000
+_WINDOWS_PROCESS_TIMEOUT_SECONDS = 8
 
 
 _WINDOWS_CHECK = r"""
@@ -33,8 +41,8 @@ if ($markerLines.Count -lt 1 -or -not [int]::TryParse($markerLines[0], [ref]$por
 $request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$port/json/version")
 $request.Proxy = $null
 $request.AllowAutoRedirect = $false
-$request.Timeout = 700
-$request.ReadWriteTimeout = 700
+$request.Timeout = __REQUEST_TIMEOUT_MS__
+$request.ReadWriteTimeout = __REQUEST_TIMEOUT_MS__
 $reply = $null
 try {
     $reply = $request.GetResponse()
@@ -56,7 +64,7 @@ try {
 } catch {
     'unknown'
 } finally { if ($reply) { $reply.Close() } }
-"""
+""".replace("__REQUEST_TIMEOUT_MS__", str(_WINDOWS_REQUEST_TIMEOUT_MS))
 
 
 def _windows_failure(reason, env=None):
@@ -101,7 +109,8 @@ def _windows_chrome_state(powershell, env):
     try:
         result = subprocess.run(
             [powershell, "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_CHECK],
-            env=env, capture_output=True, text=True, timeout=3, check=True,
+            env=env, capture_output=True, text=True,
+            timeout=_WINDOWS_PROCESS_TIMEOUT_SECONDS, check=True,
         )
     except subprocess.TimeoutExpired:
         return _windows_failure("powershell_timeout", env)
@@ -150,6 +159,13 @@ def _mac_state():
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if chrome.returncode == 1:
+        try:
+            applications = (_MAC_APPLICATIONS, Path.home() / "Applications")
+            if not any((directory / "Google Chrome.app").is_dir() for directory in applications):
+                return "not_found"
+        except (OSError, RuntimeError):
+            # Chrome is stopped even when its installation cannot be checked.
+            pass
         return "stopped"
     if chrome.returncode != 0:
         return "unknown"
@@ -175,10 +191,12 @@ def personal_browser_reason(*, wsl):
     setup = "Open chrome://inspect/#remote-debugging in Chrome and enable remote debugging."
     return {
         "stopped": f"Chrome is not running on {host}. Start Google Chrome, then enable remote debugging in chrome://inspect/#remote-debugging.",
+        "not_found": ("Google Chrome was not found in the usual Applications folders. Install Google Chrome "
+                      f"or open it if installed elsewhere. {setup}"),
         "debugging": f"Chrome's remote debugging is unavailable on {host}. {setup}",
         "approval": APPROVAL_REASON,
         "reply_timeout": f"Chrome's DevTools did not respond in time on {host}. Try again with Chrome open.",
         "permission": "ORRERY cannot read Chrome's debugging status. Allow access to Chrome's data in macOS Privacy & Security.",
         "interop": f"ORRERY cannot check Windows Chrome from WSL. Check Windows interop. {setup}",
         "unknown": f"ORRERY could not check Chrome on {host}. {setup}",
-    }.get(state, ""), state in {"stopped", "debugging", "reply_timeout"}
+    }.get(state, ""), state in {"stopped", "not_found", "debugging", "reply_timeout"}
