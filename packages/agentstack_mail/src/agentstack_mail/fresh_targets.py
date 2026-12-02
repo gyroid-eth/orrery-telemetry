@@ -316,28 +316,54 @@ class Targets:
         transport,row=self.pane(selected)
         await self.again(selected)
         marker=selected.run/'pc-exit.json'
-        if marker.exists():
+
+        def has_prior_attempt():
+            if not marker.exists() and not marker.is_symlink():
+                return False
             saved=_read_private(marker)
             if saved.get('revision')!=selected.signature:raise B1Error('FRESH_TMUX_TARGET_CHANGED')
-            return dict(ok=False,execution='unknown',error='FRESH_EXIT_OUTCOME_UNKNOWN',**selected.public())
+            return True
+
+        unknown_attempt = dict(ok=False,execution='unknown',error='FRESH_EXIT_OUTCOME_UNKNOWN',**selected.public())
+        if has_prior_attempt():
+            return unknown_attempt
         loop=asyncio.get_running_loop()
         tmux,_,_=delivery.helpers(self.root)
         recorded=False
+        checked_under_lock = prior_attempt = False
 
         def admit():
+            nonlocal checked_under_lock, prior_attempt
+            # The first admission happens under the pane lock, before paste.
+            # Later checks also authorize restoring this request's own draft.
+            if not checked_under_lock:
+                prior_attempt = has_prior_attempt()
+                if prior_attempt:
+                    return False
+                checked_under_lock = True
             asyncio.run_coroutine_threadsafe(self.again(selected),loop).result(timeout=5)
             self.pane(selected)
             return True
 
-        def command(*args, **kwargs):
-            nonlocal recorded
-            if args[0]=='send-keys':
+        def note_submission_key(attempted):
+            nonlocal recorded, prior_attempt
+            if attempted:
                 record=dict(operation='exit',revision=selected.signature,execution='unknown',**selected.public())
-                _write_private(marker,record)
-                recorded=True
-            return transport.command(*args, **kwargs)
+                try:
+                    _write_private(marker,record)
+                except FileExistsError:
+                    prior_attempt = has_prior_attempt()
+                    return False
+            elif recorded:
+                # A successful tmux guard refusal proves the key was never sent.
+                marker.unlink(missing_ok=True)
+            recorded=attempted
+            return True
 
-        error,_=await asyncio.to_thread(tmux['submit_terminal_exit'],command,admit,row['pane']['pane_id'])
+        error,_=await asyncio.to_thread(tmux['submit_terminal_exit'],transport.command,admit,
+                                       row['pane']['pane_id'],on_submit_key=note_submission_key)
+        if prior_attempt:
+            return unknown_attempt
         if error:
             return dict(ok=False,execution='unknown' if recorded else 'refused',error=error,**selected.public())
         return dict(ok=True,actions=['exit-command-accepted'],execution='accepted',**selected.public())

@@ -623,8 +623,9 @@ def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
     return None
 
 
-def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None):
-    """Send Enter only when the shared input protocol confirms /exit."""
+def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None,
+                         on_submit_key=None):
+    """Authorize the submission key before dispatch and report a proven guard refusal."""
     submission = module_api('pane_submission')
     modal_activity = module_api('terminal_state')['current_modal_activity']
     entered = interrupted = prepared = running = False
@@ -635,11 +636,20 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         nonlocal entered, running, last_capture
         if on_refusal and args[0] == 'display-message':
             last_capture = None
+        key = None
+        if len(args) == 4 and args[:3] == ('send-keys', '-t', pane):
+            key = args[3]
+        elif (len(args) == 7 and args[:4] == ('if-shell', '-F', '-t', pane)
+              and args[6] == f"display-message -p {submission['KEY_REFUSED']}"):
+            if args[5] in (f'send-keys -t {pane} C-m', f'send-keys -t {pane} Tab'):
+                key = args[5].rsplit(' ', 1)[1]
         result = command(*args, **kwargs)
-        sends_enter = (args[0] == 'send-keys' and args[-1] == 'C-m'
-                       or args[0] == 'if-shell' and args[5] == f'send-keys -t {pane} C-m')
-        if sends_enter and not result.returncode and (result.stdout or '').strip() != submission['KEY_REFUSED']:
-            entered = True
+        if not result.returncode and key in ('C-m', 'Tab'):
+            if (result.stdout or '').strip() == submission['KEY_REFUSED']:
+                if on_submit_key is not None and args[0] == 'if-shell':
+                    on_submit_key(False)
+            elif key == 'C-m':
+                entered = True
         if args[0] == 'display-message' and not result.returncode:
             capture = submission['capture_text'](result.stdout or '', verify=args.count(';') == 2)
             if capture is None:
@@ -692,8 +702,12 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         reason = value
         refused_capture = last_capture
 
+    def prepare_submit_key():
+        return on_submit_key(True)
+
     status = submission['submit'](guarded_command, admitted, pane, '/exit', on_wait=on_wait,
-                                  discard_unsubmitted=True)
+                                  discard_unsubmitted=True,
+                                  before_submit_key=prepare_submit_key if on_submit_key is not None else None)
     if entered:
         return None, interrupted
     if on_refusal:

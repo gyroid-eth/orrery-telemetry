@@ -1,31 +1,33 @@
 """Synthetic terminal observations for the actual exit submission protocol."""
 import os
+import re
 import subprocess
 
 
-class ExitTerminal:
-    def __init__(self, monkeypatch, server, name, *, editor="codex", pane_command=None,
-                 screen=None, after_paste=None, after_interrupt=None, created=17, pid=19,
-                 legacy_metadata=False, fail_capture=False):
-        self.name = name
+class ExitPane:
+    """Model the capture and key effects used by the shared exit protocol."""
+
+    def __init__(self, submission, *, pane="%41", pane_pid=400, socket_path="/tmp/fixture-tmux",
+                 editor="codex", pane_command=None, screen=None, after_paste=None,
+                 after_interrupt=None, pid=19, legacy_metadata=False, fail_capture=False):
+        self.pane = pane
+        self.pane_pid = pane_pid
+        self.socket_path = socket_path
         self.editor = editor
         self.pane_command = pane_command or editor
         self.input = ""
         self.screen = screen
         self.after_paste = after_paste
         self.after_interrupt = after_interrupt
-        self.created = created
         self.pid = pid
         self.legacy_metadata = legacy_metadata
         self.fail_capture = fail_capture
         self.mutations = []
         self.loaded = None
-        tmux = server._MODE_API["runtime_tmux_api"]()
-        submission = tmux["module_api"]("pane_submission")
-        monkeypatch.setitem(submission["submit"].__globals__, "try_lock", lambda _: os.open(os.devnull, os.O_RDONLY))
-        monkeypatch.setattr(server, "_has_session", lambda _: True)
-        monkeypatch.setattr(server, "_tmux_run", self.command)
         self.metadata = submission["METADATA"]
+        self.key_state = submission["KEY_STATE"]
+        self.key_refused = submission["KEY_REFUSED"]
+        self.generation = 1
 
     def render(self):
         if self.screen is not None:
@@ -42,41 +44,84 @@ class ExitTerminal:
             return f"☤ Hermes\n{border}\nHermes ❯ {draft}\n{border}\n", 2, 9 + len(draft)
         return f"› {draft}\n? for shortcuts\n", 0, 2 + len(draft)
 
+    def expand(self, template, row, col):
+        values = {
+            "socket_path": self.socket_path, "pid": self.pid, "pane_id": self.pane,
+            "pane_pid": self.pane_pid, "cursor_y": row, "pane_in_mode": 0, "cursor_x": col,
+            "bracket_paste_flag": 1, "pane_current_command": self.pane_command,
+            "@orrery-agy-mcp-preparing": "", "pane_width": 80, "pane_height": 24,
+            "pane_output_generation": self.generation, "pane_dead": 0, "alternate_on": 0,
+        }
+        return re.sub(r"#\{([^{}]+)\}", lambda match: str(values[match[1]]), template)
+
     def command(self, args, **kwargs):
         stdout = ""
-        if args[0] == "display-message":
-            if len(args) > 4 and args[4].startswith(self.metadata):
-                if self.fail_capture:
-                    return subprocess.CompletedProcess(args, 1, "", "")
-                screen, row, col = self.render()
-                values = {
-                    "socket_path": "/tmp/synthetic-tmux", "pid": self.pid, "pane_id": "%41", "pane_pid": 400,
-                    "cursor_y": row, "pane_in_mode": 0, "cursor_x": col, "bracket_paste_flag": 1,
-                    "pane_current_command": self.pane_command, "@orrery-agy-mcp-preparing": "",
-                    "pane_width": 80, "pane_height": 24,
-                }
-                keys = [field.removeprefix("#{").removesuffix("}") for field in args[4].split("\t")]
-                if self.legacy_metadata:
-                    keys.remove("@orrery-agy-mcp-preparing")
-                stdout = "\t".join(str(values[key]) for key in keys) + "\n" + screen
-            elif args[-1] == "#{pane_current_command}":
-                stdout = self.pane_command
-            elif args[-1] == "#{pane_pid}":
-                stdout = "400"
-            else:
-                stdout = f"{self.name}|{self.created}|{self.pid}|%41"
+        if args[0] == "display-message" and len(args) > 4 and args[4] == self.metadata:
+            if self.fail_capture:
+                return subprocess.CompletedProcess(args, 1, "", "")
+            screen, row, col = self.render()
+            template = self.metadata
+            if self.legacy_metadata:
+                template = template.replace("\t#{@orrery-agy-mcp-preparing}", "")
+                template = template.removesuffix("\t" + self.key_state)
+            metadata = self.expand(template, row, col) + "\n"
+            stdout = metadata + screen
+            if args.count(";") == 2:
+                stdout += metadata
+        elif args[0] == "if-shell":
+            _, row, col = self.render()
+            prefix = "#{==:" + self.key_state + ","
+            assert tuple(args[:4]) == ("if-shell", "-F", "-t", self.pane)
+            assert args[4].startswith(prefix) and args[4].endswith("}")
+            assert args[6] == "display-message -p " + self.key_refused
+            keys = args[5].split()
+            assert tuple(keys[:3]) == ("send-keys", "-t", self.pane) and len(keys) >= 4
+            assert len(keys) == 4 or all(key == "BSpace" for key in keys[3:])
+            if self.expand(self.key_state, row, col) != args[4][len(prefix):-1]:
+                return subprocess.CompletedProcess(args, 0, self.key_refused + "\n", "")
+            result = self.command(keys, **kwargs)
+            return subprocess.CompletedProcess(args, result.returncode, result.stdout, result.stderr)
         elif args[0] == "load-buffer":
             self.loaded = kwargs["input"]
         elif args[0] == "paste-buffer":
             self.input = self.loaded
             self.screen = self.after_paste
             self.mutations.append(("paste", self.input))
+            self.generation += 1
         elif args[0] == "send-keys":
             self.mutations.append(tuple(args))
-            if args[-1] == "C-m":
+            if args[-1] in {"C-m", "Tab"}:
                 self.input = ""
             elif args[-1] in {"C-c", "Escape"}:
                 self.screen = self.after_interrupt
+            elif args[-1] == "BSpace":
+                self.input = self.input[:-(len(args) - 3)]
+            self.generation += 1
         elif args[0] != "delete-buffer":
-            raise AssertionError(args)
+            return None
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+
+class ExitTerminal(ExitPane):
+    def __init__(self, monkeypatch, server, name, *, created=17, **options):
+        tmux = server._MODE_API["runtime_tmux_api"]()
+        submission = tmux["module_api"]("pane_submission")
+        super().__init__(submission, **options)
+        self.name = name
+        self.created = created
+        monkeypatch.setitem(submission["submit"].__globals__, "try_lock", lambda _: os.open(os.devnull, os.O_RDONLY))
+        monkeypatch.setattr(server, "_has_session", lambda _: True)
+        monkeypatch.setattr(server, "_tmux_run", self.command)
+
+    def command(self, args, **kwargs):
+        result = super().command(args, **kwargs)
+        if result is not None:
+            return result
+        assert args[0] == "display-message", args
+        if args[-1] == "#{pane_current_command}":
+            stdout = self.pane_command
+        elif args[-1] == "#{pane_pid}":
+            stdout = str(self.pane_pid)
+        else:
+            stdout = f"{self.name}|{self.created}|{self.pid}|{self.pane}"
         return subprocess.CompletedProcess(args, 0, stdout, "")

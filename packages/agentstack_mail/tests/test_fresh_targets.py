@@ -1,20 +1,23 @@
 """Current owner/launch/pane controls over real ORM and Handler, mocked OS."""
 import asyncio
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, ExitStack
 import json
 import os
 from pathlib import Path
 import runpy
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
+from _exit_terminal import ExitPane
 from agentstack_mail.fresh_client import FreshBoundClient
 from agentstack_mail.fresh_launch import identity, record_session
 from agentstack_mail.fresh_runtime import _read_private, _write_private
@@ -249,7 +252,7 @@ def test_real_handler_capture_history_jump_exit_are_current_and_finite(tmp_path,
     async def run_test():
         async with live(tmp_path) as (runtime,people,parent,_):
             run,row,commands,tmux,_=await setup(parent,tmp_path,monkeypatch)
-            mock_exit_composer(monkeypatch, row, tmux)
+            terminal = mock_exit_composer(monkeypatch, row, tmux, run)
             receipt=_read_private(run/'session.json');transcript=Path(receipt['transcript_path'])
             binding=_read_private(Path(parent.context['binding_path']))
             transcript.write_text(json.dumps(dict(type='assistant',message=dict(role='assistant',content=[
@@ -273,10 +276,11 @@ def test_real_handler_capture_history_jump_exit_are_current_and_finite(tmp_path,
                 assert not any(c[0][0]=='respawn-pane' for c in commands)
                 code,exited=await asyncio.to_thread(request,'/api/exit',dict(session='Alpha'))
                 assert code==200 and exited['execution']=='accepted'
-                sent=sum(c[0][0]=='send-keys' for c in commands)
+                assert terminal.mutations == [('paste', '/exit'), ('send-keys', '-t', '%2', 'C-m')]
                 code,repeated=await asyncio.to_thread(request,'/api/exit',dict(session='Alpha'))
                 assert code==409 and repeated['execution']=='unknown'
-                assert sum(c[0][0]=='send-keys' for c in commands)==sent==1
+                assert sum(args[0] == 'if-shell' for args, _ in commands) == 1
+                assert sum(change[0] == 'send-keys' for change in terminal.mutations) == 1
                 for payload in (dict(session='Alpha',socket_path='/other'),dict(session='Alpha',open='true'),
                                 dict(session='Alpha',mail_instance_id='0'*32,mail_agent_id=people[0]['agent_id'])):
                     code,error=await asyncio.to_thread(request,'/api/jump',payload)
@@ -472,31 +476,156 @@ def test_ended_husk_capture_and_single_resume_are_distinct_from_delivery(tmp_pat
     asyncio.run(run_test())
 
 
-def mock_exit_composer(monkeypatch, row, tmux, when=None):
+def mock_exit_composer(monkeypatch, row, tmux, run, *, when=None, effect=None, before_lock=None):
     runtime = runpy.run_path(str(ROOT / "bin/lib/runtime_tmux.py"))
     tmux["submit_terminal_exit"] = runtime["submit_terminal_exit"]
     submission = runtime["module_api"]("pane_submission")
-    monkeypatch.setitem(submission["submit"].__globals__, "try_lock",
-                        lambda _: os.open(os.devnull, os.O_RDONLY))
+    try_lock = submission["try_lock"]
+
+    def acquire(view):
+        if before_lock is None:
+            return os.open(os.devnull, os.O_RDONLY)
+        before_lock()
+        return try_lock(view)
+
+    monkeypatch.setitem(submission["submit"].__globals__, "try_lock", acquire)
     previous_command = tmux["Transport"].command
-    draft = ""
+    modal = ("Do you want to make this edit to test.txt?\n❯ 1. Yes\n  2. No\nEsc to cancel\n", 1, 2)
+    terminal = ExitPane(submission, pane=row["pane"]["pane_id"], pane_pid=row["pane"]["pid"],
+                        socket_path=row["socket_path"], pid=17,
+                        screen=modal if when == "before" else None,
+                        after_paste=modal if when == "after-paste" else None)
 
     def command(self, *args, **kwargs):
-        nonlocal draft
-        if args[0] == "display-message" and submission["METADATA"] in args:
-            modal = when == "before" or when == "after-paste" and draft
-            screen = ("Do you want to make this edit to test.txt?\n❯ 1. Yes\n  2. No\nEsc to cancel\n"
-                      if modal else f"› {draft}\n? for shortcuts\n")
-            cursor_y, cursor_x = (1, 2) if modal else (0, 2 + len(draft))
-            metadata = f"{self.path}\t17\t{row['pane']['pane_id']}\t100\t{cursor_y}\t0\t{cursor_x}\t1\tcodex"
-            return subprocess.CompletedProcess(args, 0, f"{metadata}\n{screen}", "")
-        if args[0] == "paste-buffer":
-            draft = "/exit"
-        elif args[0] == "send-keys":
-            draft = ""
-        return previous_command(self, *args, **kwargs)
+        result = previous_command(self, *args, **kwargs)
+        submits = args[0] == "if-shell" and args[5].split()[-1] in {"C-m", "Tab"}
+        if submits:
+            # The durable attempt must exist before tmux can act on the key.
+            assert (run / "pc-exit.json").exists()
+            if effect == "transport_error":
+                return subprocess.CompletedProcess(args, 1, "", "fixture transport error")
+            if effect == "generation_changed":
+                terminal.generation += 1
+        simulated = terminal.command(args, **kwargs)
+        if submits and effect == "timeout_after_enter":
+            assert not simulated.returncode and not simulated.stdout
+            raise subprocess.TimeoutExpired(args, 5)
+        return result if simulated is None else simulated
 
     tmux["Transport"].command = command
+    return terminal
+
+
+@pytest.mark.parametrize("effect", ["generation_changed", "transport_error"])
+def test_guarded_exit_distinguishes_proven_refusal_from_unknown_dispatch(tmp_path, monkeypatch, effect):
+    async def scenario():
+        async with live(tmp_path) as (_, _, parent, _):
+            run, row, calls, tmux, _ = await setup(parent, tmp_path, monkeypatch)
+            terminal = mock_exit_composer(monkeypatch, row, tmux, run, effect=effect)
+            target = Targets(parent, ROOT)
+            result = await target.exit({"session": "Alpha"})
+            unknown = effect == "transport_error"
+            assert not result["ok"]
+            assert result["execution"] == ("unknown" if unknown else "refused")
+            assert terminal.mutations == [("paste", "/exit")]
+            assert (run / "pc-exit.json").exists() is unknown
+            if unknown:
+                repeated = await target.exit({"session": "Alpha"})
+                assert repeated["error"] == "FRESH_EXIT_OUTCOME_UNKNOWN"
+                assert sum(args[0] == "if-shell" for args, _ in calls) == 1
+    asyncio.run(scenario())
+
+
+def test_concurrent_exit_rechecks_unknown_attempt_under_pane_lock(tmp_path, monkeypatch):
+    async def scenario():
+        async with live(tmp_path) as (_, _, parent, _):
+            run, row, calls, tmux, _ = await setup(parent, tmp_path, monkeypatch)
+            socket_dir = tmp_path / "tmux"
+            socket_dir.mkdir(mode=0o700)
+            socket_path = socket_dir / "terminal.sock"
+            row["socket_path"] = str(socket_path)
+            replace(run / "tmux.json", row)
+            marker = run / "pc-exit.json"
+            waiting, resume = Event(), Event()
+
+            def pause_first_request():
+                if not waiting.is_set():
+                    waiting.set()
+                    assert resume.wait(timeout=10)
+
+            with ExitStack() as resources:
+                endpoint = resources.enter_context(socket.socket(socket.AF_UNIX))
+                endpoint.bind(row["socket_path"])
+                resources.callback(socket_path.unlink)
+                terminal = mock_exit_composer(monkeypatch, row, tmux, run,
+                                              effect="timeout_after_enter", before_lock=pause_first_request)
+                target = Targets(parent, ROOT)
+                async with asyncio.TaskGroup() as group:
+                    delayed = group.create_task(target.exit({"session": "Alpha"}))
+                    try:
+                        assert await asyncio.to_thread(waiting.wait, 5)
+                        assert not marker.exists()
+                        winner = await target.exit({"session": "Alpha"})
+                        assert winner["execution"] == "unknown"
+                        assert marker.is_file() and terminal.input == ""
+                        sent = list(calls)
+                        mutations = list(terminal.mutations)
+                    finally:
+                        resume.set()
+
+                assert terminal.input == "", terminal.mutations
+                assert calls == sent and terminal.mutations == mutations
+                assert mutations == [("paste", "/exit"), ("send-keys", "-t", "%2", "C-m")]
+                assert delayed.result()["error"] == "FRESH_EXIT_OUTCOME_UNKNOWN"
+                assert marker.is_file()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operator_edited", [False, True])
+def test_exit_marker_collision_restores_only_its_unsubmitted_draft(tmp_path, monkeypatch, operator_edited):
+    from agentstack_mail import fresh_targets
+
+    async def scenario():
+        async with live(tmp_path) as (_, _, parent, _):
+            run, row, calls, tmux, _ = await setup(parent, tmp_path, monkeypatch)
+            terminal = mock_exit_composer(monkeypatch, row, tmux, run)
+            marker = run / "pc-exit.json"
+            existing = []
+
+            def collide(path, value):
+                if path == marker:
+                    _write_private(path, value)
+                    existing.append(value)
+                _write_private(path, value)
+
+            monkeypatch.setattr(fresh_targets, "_write_private", collide)
+            if operator_edited:
+                previous = tmux["Transport"].command
+
+                def edit_before_restore(self, *args, **kwargs):
+                    keys = args[5].split() if args[0] == "if-shell" else args
+                    if keys[0] == "send-keys" and keys[-1] == "BSpace":
+                        _, cursor_y, cursor_x = terminal.render()
+                        terminal.input = "abcdef"
+                        terminal.screen = ("› abcdef\n? for shortcuts\n", cursor_y, cursor_x)
+                        terminal.generation += 1
+                    return previous(self, *args, **kwargs)
+
+                monkeypatch.setattr(tmux["Transport"], "command", edit_before_restore)
+
+            result = await Targets(parent, ROOT).exit({"session": "Alpha"})
+            assert terminal.input == ("abcdef" if operator_edited else ""), terminal.mutations
+            backspaces = ("send-keys", "-t", "%2", *("BSpace",) * len("/exit"))
+            guarded, = [args for args, _ in calls if args[0] == "if-shell"]
+            assert tuple(guarded[5].split()) == backspaces
+            assert not any(args[0] == "send-keys" for args, _ in calls)
+            expected = [("paste", "/exit")]
+            if not operator_edited:
+                expected.append(backspaces)
+            assert terminal.mutations == expected
+            assert result["execution"] == "unknown" and result["error"] == "FRESH_EXIT_OUTCOME_UNKNOWN"
+            assert existing == [_read_private(marker)]
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("when", ["before", "after-paste"])
@@ -504,13 +633,13 @@ def test_exit_on_approval_does_not_confirm_or_record_a_submission(tmp_path, monk
     async def scenario():
         async with live(tmp_path) as (_, _, parent, _):
             run, row, calls, tmux, _ = await setup(parent, tmp_path, monkeypatch)
-            mock_exit_composer(monkeypatch, row, tmux, when)
+            mock_exit_composer(monkeypatch, row, tmux, run, when=when)
             result = await Targets(parent, ROOT).exit({"session": "Alpha"})
             assert result["ok"] is False
             expected = "Cannot confirm /exit" if when == "after-paste" else "Close any selection or approval"
             assert expected in result["error"]
             assert any(args[0] == "paste-buffer" for args, _ in calls) is (when == "after-paste")
-            assert not any(args[0] == "send-keys" for args, _ in calls)
+            assert not any(args[0] in {"if-shell", "send-keys"} for args, _ in calls)
             assert not (run / "pc-exit.json").exists()
     asyncio.run(scenario())
 

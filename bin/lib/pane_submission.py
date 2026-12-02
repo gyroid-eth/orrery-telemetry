@@ -1257,13 +1257,13 @@ def screen_command(pane):
     return ['capture-pane','-e','-p','-t',pane]
 
 
-def observed_key_command(pane, view, key):
+def observed_key_command(pane, view, key, *, repeat=1):
     """Build a key command only when tmux can guard the observed effect."""
     confirms_picker = view.selected and key in ('C-m', 'Tab')
-    if (confirms_picker or key in ('Up', 'Down')) and not view.has_output_generation:
-        # Changing only the highlighted row can leave all other metadata intact.
+    if (confirms_picker or key in ('Up', 'Down', 'BSpace')) and not view.has_output_generation:
+        # A new selection or draft can leave all other metadata intact.
         return None
-    args = ['send-keys', '-t', pane, key]
+    args = ['send-keys', '-t', pane, *([key] * repeat)]
     if view.key_state is None:
         return args
     # Format-mode if-shell checks the captured state inside the tmux server.
@@ -1491,13 +1491,17 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
     """Remove an owned slash draft whose full text and caret are still visible."""
     if not SLASH_NAME.fullmatch(text) or not admit():
         return
-    view = capture(command, pane)
+    view = capture(command, pane, verify=True)
     if (view is None or view.identity != before.identity or view.editor != before.editor
             or view.draft != text or not view.command_ends_at_cursor or view.waiting
             or view.redrawing or view.running or view.scrolled or view.draft_continues
             or not view.allows_paste(text) or not admit()):
         return
-    if command('send-keys', '-t', pane, *('BSpace',) * len(text)).returncode:
+    keys = observed_key_command(pane, view, 'BSpace', repeat=len(text))
+    if keys is None:
+        return
+    result = command(*keys)
+    if result.returncode or (result.stdout or '').strip() == KEY_REFUSED:
         return
     deadline = time.monotonic() + SUBMISSION_CLEAR_GRACE
     while time.monotonic() < deadline:
@@ -1509,7 +1513,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None,message_read=None):
+           enter_handoff=None,message_read=None,before_submit_key=None):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1808,6 +1812,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 return defer('unknown', 'completion_generation_unavailable')
                             if enter_handoff is not None and not enter_handoff.mark_enter_attempted():
                                 return incomplete('prior_delivery_unconfirmed', view)
+                            if before_submit_key is not None and not before_submit_key():
+                                return incomplete('submit_key_refused', view)
                             submit_key_attempted=True
                             trace('submit', f'{key}:attempted')
                             result = command(*args)
