@@ -1095,6 +1095,17 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 
 本文と対応metadataは一緒に24h期限/LRU/byte予算で破棄します。scope変更で全失効、tapのcache hitも現在のcanonical revisionを再照合し、失敗時は古い本文を返しません。24hはcache範囲だけで、30d/全履歴の公開済eventも単件取得でき、古い本文はcache外です。reader停止でworkerをstop/joinして全内容を消します。新loopback APIもglobalでは501で、旧DBにfallbackしません。通常の閲覧ではターミナルや成果物は読みません。Terminalは下記の別opt-inです。本人認証と指定端末の制限は別で、配備時にはguideの実端末確認が必要です。
 
+## スマホの起動フォルダ選択（API 67）
+
+「Send from phone」が有効な場合、`GET /view/spawn` は `folder_picker: true` を返します。所有者認証付きのフォルダ取得経路は、どちらも同じ応答の32文字の `catalog` トークンと、現在のモバイルセッションの世代を照合します。
+
+- `GET /view/spawn/dirs?catalog=<token>&directory=<index>` は `roots`、ルートから現在地までの `breadcrumbs`、直下の `directories` を返します。`directory` の省略時は先頭の認可済みルートを開きます。
+- `GET /view/spawn/dir-search?catalog=<token>&directory=<index>&q=<name>` は発行済みフォルダの配下を検索します。検索語は255文字以内の空でないフォルダ名の一部を UTF-8 の URL クエリとして渡します。
+
+フォルダ行は `index` と `label` を持ち、Demo モードが無効と確認できた場合は `path` も返します。それ以外では `Folder 1` などの仮名を返し、`path` を省略します。同じ正規化済みフォルダはカタログの番号と `native_browser: true` の許可を引き継ぎます。ルート32件、パンくず64件、直下500件、検索30件、カタログ内の追加登録2,048件を上限とし、切り詰め時は `truncated` を返します。不正なクエリや未発行の番号は400、カタログの失効や世代不一致は409、利用できないフォルダは404、上流の障害は503です。relay は手元の Dashboard のフォルダ API を使用します。`/api/fs/dirs` は `mode=browse` で認可済み `roots` を追加し、`mode=scope` で子フォルダを列挙せずにパスを解決して `roots` を返します。`mode` を省略した場合の応答項目は従来どおりです。
+
+`POST /view/spawn` の `directory` は従来どおり整数です。既定候補の順番を維持し、新しい番号は発行元のカタログでのみ使用できます。relay は起動前にセッションと、既定候補を含むすべてのフォルダの現在の許可済みルート・正規化パスを確かめます。`remember_directory: true` を指定した起動が受理され、Demo モードが無効と確認できた場合、relay はフォルダ1件をメモリに保持します。同じセッション世代の次のカタログは再確認済みの `last_directory` を返し、世代の変更や失効で記録を消します。Demo モードでは `last_directory` を省略します。ブラウザのストレージには実パスを保存しません。最初の既定候補が初期選択です。
+
 ## スマホのTerminal（API 31）
 
 通常の閲覧契約は維持し、別opt-inのpane adapterを追加します。previewとwriteは既定オフで、readerの有効化と`--phone-policy-reviewed`による運用者の申告が必要です（端末限定は複数可の推奨で、製品によるpolicy検証ではありません）。`GET /view/terminal`はcapability、POSTは固定`/view/terminal/{targets,preview,prepare,commit,cancel,status}`だけです。targets/previewを含む全POSTに本人・固定外側Host・単一の一致Origin・有限JSONを要求し、queryや任意proxyは受けません。本文へowner/reader identityを渡せません。readerが固定loopback `/_mobile/terminal/<operation>`へcontract `orrery-mobile-pane-v1`、owner、reader epochを付与し、両側capability/API31を照合します。起動epochが変われば旧handle/intentは失効します。

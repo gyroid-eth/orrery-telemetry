@@ -10862,9 +10862,10 @@ def _is_within_root(path: str, root: str) -> bool:
 _SPAWN_DIR_SUGGESTION_CAP = 500
 
 
-def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
+def _resolve_spawn_directory(raw_path: str, *, roots: list[str] | None = None) -> tuple[str, str] | None:
     """Return the canonical path and its most specific configured root."""
-    roots = _spawn_roots()
+    if roots is None:
+        roots = _spawn_roots()
     raw_path = (raw_path or "").strip()
     if not roots or "\0" in raw_path or ".." in raw_path.split(os.sep):
         return None
@@ -10875,12 +10876,16 @@ def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
     return target, max(allowed_roots, key=len)
 
 
-def spawn_directory_suggestions(raw_path: str) -> dict:
+def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
     """List visible child directories without allowing traversal outside configured roots."""
-    resolved = _resolve_spawn_directory(raw_path)
+    roots = _spawn_roots()
+    resolved = _resolve_spawn_directory(raw_path, roots=roots)
+    scope = {"roots": roots} if mode else {}
     if resolved is None:
-        return {"path": None, "dirs": []}
+        return {"path": None, "dirs": [], **scope}
     target, root = resolved
+    if mode == 'scope':
+        return {"path": target, "dirs": [], **scope}
     dirs: list[dict[str, str]] = []
     try:
         with os.scandir(target) as entries:
@@ -10894,12 +10899,26 @@ def spawn_directory_suggestions(raw_path: str) -> dict:
                 except OSError:
                     continue
     except OSError:
-        return {"path": target, "dirs": []}
+        return {"path": target, "dirs": [], **scope}
     dirs.sort(key=lambda item: item["name"].lower())
     # The page filters these by the typed prefix, so the cap must be large
     # enough to hold a whole directory listing: capped at 20, a vault with
     # 25 top-level folders could never suggest the last five, whatever was typed.
-    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP}
+    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP, **scope}
+
+
+def _spawn_directory_suggestions_query(raw_query: str, *, strict: bool = False) -> dict:
+    fields = parse_qs(raw_query, keep_blank_values=True)
+    mode = (fields.get('mode') or [''])[0]
+    if (strict or 'mode' in fields) and (set(fields) - {'path', 'mode'}
+            or any(len(values) != 1 for values in fields.values())
+            or 'mode' in fields and (mode not in {'scope', 'browse'}
+                or len((fields.get('path') or [''])[0]) > 4096)):
+        raise ValueError('QUERY_INVALID')
+    if not strict and 'mode' not in fields:
+        path = next((value for value in fields.get('path', []) if value), '')
+        return spawn_directory_suggestions(path)
+    return spawn_directory_suggestions((fields.get('path') or [''])[0], mode=mode)
 
 
 def _spawn_directory_presets() -> list[str]:
@@ -13835,10 +13854,7 @@ class Handler(BaseHTTPRequestHandler):
                 name=(query.get('name') or [''])[0]
                 self._serve_portrait(name,(query.get('hi') or [''])[0] in ('1','true'));return
             elif path == '/api/fs/dirs':
-                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
-                if set(query)-{'path'} or len(query.get('path',[]))>1:
-                    raise ValueError('QUERY_INVALID')
-                payload={'ok':True,'runtime_mode':'global',**spawn_directory_suggestions((query.get('path') or [''])[0])}
+                payload={'ok':True,'runtime_mode':'global',**_spawn_directory_suggestions_query(urlparse(self.path).query, strict=True)}
             elif path == '/api/fs/dir-search':
                 payload={'ok':True,'runtime_mode':'global',**_spawn_directory_search_query(urlparse(self.path).query)}
             elif path == '/api/deliverables':
@@ -14037,9 +14053,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"name": name} if ok else {"error": "no available name found"}
             self._send(200 if ok else 409, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dirs":
-            query = parse_qs(urlparse(self.path).query)
-            payload = spawn_directory_suggestions((query.get("path") or [""])[0])
-            self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
+            try:
+                payload = _spawn_directory_suggestions_query(urlparse(self.path).query)
+            except ValueError:
+                self._send(400, b'{"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
+            else:
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dir-search":
             try:
                 payload = _spawn_directory_search_query(urlparse(self.path).query)

@@ -133,6 +133,14 @@ def serve_reader(session=None):
                 return self.send(payload or {}, status=200 if payload else 503)
             if path == '/view/spawn' and state.get('spawn_catalog'):
                 return self.send(state['spawn_catalog'])
+            if path in {'/view/spawn/dirs', '/view/spawn/dir-search'}:
+                query = parse_qs(urlsplit(self.path).query)
+                directory = int(query.get('directory', ['0'])[0])
+                if path == '/view/spawn/dirs':
+                    listing = state.get('spawn_dirs', {}).get(directory)
+                else:
+                    listing = state.get('spawn_search', {}).get((directory, query['q'][0]))
+                return self.send(listing or {'error': 'folder_unavailable'}, status=200 if listing else 404)
             if path == '/view/snapshot':
                 return self.send(snapshot)
             if path == '/view/conversation':

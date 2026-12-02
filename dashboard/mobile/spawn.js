@@ -8,6 +8,12 @@
   const providerTabs = $('spawn-provider-tabs'), modelSearch = $('spawn-model-search'), modelList = $('spawn-model-list');
   const modelNotice = $('spawn-model-notice'), modelEmpty = $('spawn-model-empty');
   const directory = $('spawn-directory'), effort = $('spawn-effort'), reviewButton = $('spawn-review-button');
+  const folderChip = $('spawn-folder-chip'), folderName = $('spawn-folder-name'), folderQuick = $('spawn-folder-quick');
+  const folderPicker = $('spawn-folder-picker'), folderSearch = $('spawn-folder-search');
+  const folderRoots = $('spawn-folder-roots'), folderCrumbs = $('spawn-folder-crumbs'), folderList = $('spawn-folder-list');
+  const folderStatus = $('spawn-folder-status'), folderUse = $('spawn-folder-use'), folderRetry = $('spawn-folder-retry');
+  const folderLocations = $('spawn-folder-locations'), folderTrail = $('spawn-folder-trail');
+  const folderSearchField = $('spawn-folder-search-field');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
   const modelName = $('spawn-model-name'), effortMark = $('spawn-model-effort');
   const computer = $('spawn-computer'), browser = $('spawn-browser');
@@ -90,7 +96,6 @@
   const mobileControls = window.OrrerySpawnControls;
   const selects = new Map([
     [harness, mobileControls?.mountDropdown(harness, {inline:true})],
-    [directory, mobileControls?.mountDropdown(directory, {selectedLabel:option => option?.dataset.shortLabel})],
   ]);
   const effortRange = $('spawn-effort-range'), effortControl = $('spawn-effort-control');
   const tools = $('spawn-tools');
@@ -141,8 +146,11 @@
     ['launcher', 'Launcher'],
   ]);
   const modelGroups = new Map();
+  const folderChoices = new Map();
   let modelIndex = -1;
   let catalog, route, selection, receipt = '', submitting = false, timer = 0, catalogRequest;
+  let folderBrowse, folderMatches, folderRequest, folderTimer, folderRetryAction;
+  let folderRootsOpen = false;
 
   try {
     const saved = sessionStorage.getItem(receiptKey);
@@ -167,6 +175,7 @@
     if (view === 'editor') {
       canReview();
     } else {
+      closeFolderPicker();
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
       if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
       if (settings.open) settings.close();
@@ -289,7 +298,7 @@
 
   function browserAvailable(next = chosenRoute()) {
     return catalog?.configurable && next && next.key !== 'antigravity' &&
-      (!['dsh', 'hermes'].includes(next.key) || catalog.directories[Number(directory.value)]?.native_browser === true);
+      (!['dsh', 'hermes'].includes(next.key) || chosenFolder()?.native_browser === true);
   }
 
   function computerModes(next = chosenRoute()) {
@@ -435,7 +444,7 @@
         destination.hidden = !message;
       }
     }
-    reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !catalog?.directories.length
+    reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !chosenFolder()
       || (next.effort_required && !effort.value)
       || (browserMode === 'personal' && next.personal_browser_status?.unavailable === true)
       || (browserMode === 'ego' && !browserAuth);
@@ -537,6 +546,244 @@
     }
   }
 
+  function chosenFolder() {
+    return folderChoices.get(directory.selectedIndex === -1 ? -1 : Number(directory.value));
+  }
+
+  function demoFolders() {
+    return window.OrreryMobileDemo?.on === true || window.OrreryDemo?.on === true;
+  }
+
+  function folderOpen() {
+    return folderChip.getAttribute('aria-expanded') === 'true';
+  }
+
+  function folderLabel(item, leaf = false) {
+    if (demoFolders()) return 'Folder ' + (item.index + 1);
+    if (!item.path) return item.label;
+    const name = item.path.split('/').filter(Boolean).at(-1) || item.path;
+    return leaf ? name : item.label || name;
+  }
+
+  function folderPath(item) {
+    return demoFolders() ? folderLabel(item) : item.path || item.label;
+  }
+
+  function folderParent(item) {
+    if (demoFolders() || !item.path?.includes('/')) return '';
+    const path = item.path.replace(/\/+$/, '');
+    return path ? path.slice(0, path.lastIndexOf('/')) || '/' : '';
+  }
+
+  function folderButton(className, label, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.onclick = action;
+    return button;
+  }
+
+  function folderText(tag, value) {
+    const node = document.createElement(tag);
+    node.textContent = value;
+    return node;
+  }
+
+  function paintFolderSelection() {
+    const current = chosenFolder();
+    if (!current) return;
+    folderName.textContent = folderLabel(current, true);
+    folderChip.title = folderPath(current);
+    folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
+    for (const option of directory.options) option.textContent = folderLabel(folderChoices.get(Number(option.value)));
+
+    const quick = [];
+    const last = demoFolders() ? null : catalog.last_directory;
+    const first = folderChoices.get(0);
+    if (last) quick.push([last, last.index === first?.index ? 'Last used and default' : 'Last used', 'waiting']);
+    if (first && first.index !== last?.index) quick.push([first, 'Default', 'launch-home']);
+    folderQuick.replaceChildren(...quick.map(([item, shortcut, icon]) => {
+      const button = folderButton('spawn-folder-quick-choice', shortcut + ': ' + folderPath(item),
+        () => chooseFolder(item));
+      button.dataset.folderIndex = item.index;
+      button.setAttribute('aria-pressed', String(current.index === item.index));
+      button.append(spawnIcon(icon), folderText('span', folderLabel(item)));
+      return button;
+    }));
+    folderQuick.hidden = folderRootsOpen || !quick.length;
+  }
+
+  function chooseFolder(item) {
+    const wasBrowsing = folderOpen();
+    closeFolderPicker();
+    if (!folderChoices.has(item.index)) directory.add(new Option('', item.index));
+    folderChoices.set(item.index, item);
+    directory.value = String(item.index);
+    directory.onchange();
+    if (wasBrowsing) folderChip.focus({preventScroll:true});
+  }
+
+  function folderRow(item, action, {current, showParent = false, select = false} = {}) {
+    const button = folderButton('spawn-folder-row', (select ? 'Use ' : 'Browse ') + folderPath(item), action);
+    button.dataset.folderIndex = item.index;
+    if (current !== undefined) button.setAttribute('aria-pressed', String(current));
+    const name = folderText('span', folderLabel(item));
+    name.className = 'spawn-folder-row-label';
+    const parent = showParent && folderParent(item);
+    if (parent) name.append(folderText('small', parent));
+    button.append(spawnIcon('launch-folder'), name, spawnIcon(current || select ? 'finished' : 'chevron'));
+    return button;
+  }
+
+  function paintFolderBrowser() {
+    const crumbs = folderBrowse?.breadcrumbs || [];
+    const roots = folderBrowse?.roots || [];
+    const hasQuery = Boolean(folderSearch.value.trim());
+    const rows = hasQuery ? folderMatches?.directories : folderBrowse?.directories;
+    folderRoots.replaceChildren(...(folderRootsOpen ? roots : []).map(item =>
+      folderRow(item, () => browseFolders(item.index), {current:crumbs[0]?.index === item.index})));
+    folderCrumbs.replaceChildren();
+    for (const [index, item] of crumbs.entries()) {
+      folderCrumbs.append(spawnIcon('chevron'));
+      const label = folderLabel(item, true);
+      if (index === crumbs.length - 1) {
+        const current = folderText('span', label);
+        current.setAttribute('aria-current', 'location');
+        current.tabIndex = -1;
+        folderCrumbs.append(current);
+      } else {
+        const crumb = folderButton('spawn-folder-crumb', 'Browse ' + folderPath(item), () => browseFolders(item.index));
+        crumb.textContent = label;
+        folderCrumbs.append(crumb);
+      }
+    }
+    const legacyPreset = item => folderRow(item, () => chooseFolder(item), {select:true});
+    const browseRow = item => folderRow(item, () => browseFolders(item.index), {showParent:hasQuery});
+    const choices = catalog.folder_picker ? [...(rows || [])].map(browseRow)
+      : [...folderChoices.values()].filter(item => item.index !== 0 && item.index !== catalog.last_directory?.index)
+        .map(legacyPreset);
+    folderList.replaceChildren(...choices);
+    folderTrail.hidden = !catalog.folder_picker;
+    folderLocations.disabled = !roots.length;
+    folderLocations.setAttribute('aria-expanded', String(folderRootsOpen));
+    folderRoots.hidden = !folderRootsOpen;
+    folderQuick.hidden = folderRootsOpen || !folderQuick.childElementCount;
+    folderCrumbs.scrollLeft = folderCrumbs.scrollWidth;
+    folderSearchField.hidden = !catalog.folder_picker || folderRootsOpen;
+    folderList.hidden = folderRootsOpen || !folderList.childElementCount;
+    folderSearch.disabled = !crumbs.length;
+    folderUse.disabled = !crumbs.length || folderRootsOpen || Boolean(folderRequest);
+  }
+
+  function folderStatusMessage(message, retry = null) {
+    folderStatus.textContent = message;
+    folderRetryAction = retry;
+    folderRetry.textContent = message === 'Folder choices expired.' ? 'Reload folders' : 'Retry';
+    folderRetry.hidden = !retry;
+  }
+
+  function stopFolderRequest() {
+    clearTimeout(folderTimer);
+    folderRequest?.abort();
+    folderRequest = null;
+  }
+
+  function setFolderOpen(open) {
+    folderPicker.toggleAttribute('inert', !open);
+    folderChip.setAttribute('aria-expanded', String(open));
+    folderUse.hidden = !open || !catalog?.folder_picker;
+    reviewButton.hidden = open;
+  }
+
+  function closeFolderPicker() {
+    stopFolderRequest();
+    setFolderOpen(false);
+  }
+
+  async function readFolders(index, query, focusTrail = false) {
+    const searching = query !== undefined;
+    const params = new URLSearchParams({catalog:catalog.catalog});
+    if (index !== undefined) params.set('directory', index);
+    if (searching) params.set('q', query);
+    const controller = new AbortController();
+    folderRequest = controller;
+    folderUse.disabled = true;
+    try {
+      const data = await request('/view/spawn/' + (searching ? 'dir-search?' : 'dirs?') + params,
+        {signal:controller.signal});
+      if (folderRequest !== controller) return;
+      folderRequest = null;
+      if (searching) folderMatches = data;
+      else folderBrowse = data;
+      paintFolderBrowser();
+      const empty = searching ? 'No matching folders.' : data.breadcrumbs.length
+        ? 'No subfolders.' : data.roots.length ? 'Choose a root folder.' : 'No launch roots available.';
+      folderStatusMessage(data.truncated ? 'Only some folders are shown. Try narrowing the folder or search.'
+        : data.directories.length ? '' : empty);
+      if (focusTrail) folderCrumbs.lastElementChild?.focus({preventScroll:true});
+    } catch (error) {
+      if (folderRequest !== controller) return;
+      folderRequest = null;
+      paintFolderBrowser();
+      if (error.message === 'catalog_expired') {
+        folderStatusMessage('Folder choices expired.', async () => {
+          await loadCatalog();
+          if (sheet.open && !editor.hidden) openFolderPicker();
+        });
+      } else {
+        const message = error.message === 'folder_unavailable' ? 'That folder is unavailable.'
+          : error.message === 'invalid_folder_query' ? 'Enter a folder name.' : 'Could not load folders.';
+        const retry = error.message === 'invalid_folder_query' ? null
+          : error.message === 'folder_unavailable' ? () => browseFolders() : () => searching ? searchFolders() : browseFolders(index);
+        folderStatusMessage(message, retry);
+      }
+    }
+  }
+
+  function browseFolders(index) {
+    const focusTrail = folderPicker.contains(document.activeElement);
+    stopFolderRequest();
+    folderSearch.value = '';
+    folderMatches = null;
+    folderRootsOpen = false;
+    if (folderBrowse) folderBrowse = {...folderBrowse, breadcrumbs:[], directories:[]};
+    paintFolderBrowser();
+    folderStatusMessage('Loading folders…');
+    readFolders(index, undefined, focusTrail);
+  }
+
+  function searchFolders() {
+    stopFolderRequest();
+    const query = folderSearch.value.trim(), folder = folderBrowse?.breadcrumbs.at(-1);
+    folderMatches = null;
+    paintFolderBrowser();
+    if (!query) {
+      folderStatusMessage(folderBrowse?.truncated ? 'Only some folders are shown.'
+        : folderBrowse?.directories.length ? '' : folder ? 'No subfolders.' : 'Choose a root folder.');
+    } else if (!folder) {
+      folderStatusMessage('Choose a root folder to search.');
+    } else {
+      folderStatusMessage('Searching folders…');
+      folderTimer = setTimeout(() => readFolders(folder.index, query), 220);
+    }
+  }
+
+  function openFolderPicker() {
+    dismissToolHelp();
+    folderBrowse = null;
+    folderRootsOpen = false;
+    setFolderOpen(true);
+    if (catalog.folder_picker) {
+      browseFolders(chosenFolder()?.index);
+    } else {
+      folderSearch.value = '';
+      folderStatusMessage('');
+      paintFolderBrowser();
+    }
+  }
+
   async function loadCatalog() {
     catalogRequest?.abort();
     const controller = new AbortController();
@@ -552,22 +799,21 @@
         return;
       }
       const previousModel = selectedModel();
-      const previousDir = catalog?.directories[Number(directory.value)]?.path;
+      const previousDir = chosenFolder()?.path;
       catalog = next;
       paintEgoReason();
-      fill(directory, catalog.directories.map((item, index) => [index, item.label]));
-      for (const [index, option] of [...directory.options].entries()) {
-        const path = catalog.directories[index].path;
-        option.dataset.shortLabel = path.split('/').filter(Boolean).at(-1) || path;
-      }
+      folderChoices.clear();
+      for (const [index, item] of catalog.directories.entries()) folderChoices.set(index, {...item, index});
+      if (catalog.last_directory) folderChoices.set(catalog.last_directory.index, catalog.last_directory);
+      fill(directory, [...folderChoices.keys()].map(index => [index, '']));
       const restoreModel = catalog.models.findIndex(item => item.provider === previousModel?.provider
         && item.model === previousModel.model && item.url_index === previousModel.url_index);
-      const restoreDir = catalog.directories.findIndex(item => item.path === previousDir);
+      const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
       const defaultModel = catalog.models.findIndex(item => item.default);
       modelIndex = restoreModel >= 0 ? restoreModel : Math.max(0, defaultModel);
-      if (restoreDir >= 0) directory.value = String(restoreDir);
+      if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
-      selects.get(directory)?.refresh(false);
+      paintFolderSelection();
       $('spawn-tools').hidden = !catalog.configurable;
       $('spawn-role-field').hidden = !catalog.configurable;
       updateModel();
@@ -600,17 +846,27 @@
     return chip;
   }
 
+  function directorySummary(item) {
+    const chip = summaryValue('Launch directory', 'launch-folder', folderPath(item));
+    chip.classList.add('spawn-summary-folder');
+    const name = folderText('span', folderLabel(item, true));
+    const parent = folderParent(item);
+    if (parent) name.append(folderText('small', parent));
+    chip.replaceChildren(spawnIcon('launch-folder'), name);
+    return chip;
+  }
+
   function reviewSelection(event) {
     event.preventDefault();
-    if (reviewButton.disabled) return;
+    if (reviewButton.disabled || folderOpen()) return;
     const route = chosenRoute();
-    const selectedDirectory = catalog.directories[Number(directory.value)];
+    const selectedDirectory = chosenFolder();
     const checked = control => control.getAttribute('aria-checked') === 'true';
     const canUseBrowser = browserAvailable(route);
     const modes = browserModes(route);
     const screens = computerModes(route);
     selection = {
-      catalog:catalog.catalog, model:modelIndex, harness:harness.value, directory:Number(directory.value),
+      catalog:catalog.catalog, model:modelIndex, harness:harness.value, directory:selectedDirectory.index,
       task:task.value.trim(), role:catalog.configurable ? role.value.trim() : '',
       effort:effort.value || null,
       computer:!tools.hidden && (screens?.includes(computerMode) ? computerMode : !screens && checked(computer)),
@@ -623,7 +879,7 @@
     const name = modelLabel(item) + (source ? ' on ' + source : '');
     const labels = [
       summaryValue('Model and harness', 'launch-model', name + ' with ' + route.label),
-      summaryValue('Launch directory', 'launch-folder', selectedDirectory.path),
+      directorySummary(selectedDirectory),
     ];
     if (route.efforts.length) labels.push(summaryValue('Effort', 'working', effortLabel(selection.effort || route.default_effort)));
     if (selection.role) labels.push(summaryValue('Role', 'agents', selection.role));
@@ -648,7 +904,11 @@
     let state;
     try {
       state = await request('/view/spawn', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({...selection, receipt:id}),
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...selection, receipt:id,
+          ...(catalog.folder_picker && document.documentElement.dataset.demoSync === 'ready' && !demoFolders()
+            ? {remember_directory:true} : {}),
+        }),
       });
     } catch (error) {
       if (error.message === 'catalog_expired' || error.message === 'invalid_task' || error.message === 'invalid_launch') {
@@ -673,7 +933,18 @@
     else loadCatalog();
   };
   $('spawn-close').onclick = () => sheet.close();
+  function dismissFolderPicker(event) {
+    if (!folderOpen() || event.defaultPrevented) return;
+    event.preventDefault();
+    closeFolderPicker();
+    folderChip.focus({preventScroll:true});
+  }
+  sheet.addEventListener('cancel', dismissFolderPicker);
+  sheet.addEventListener('keydown', event => {
+    if (event.key === 'Escape') dismissFolderPicker(event);
+  });
   sheet.addEventListener('close', () => {
+    closeFolderPicker();
     if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
     if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
     if (settings.open) settings.close();
@@ -793,7 +1064,52 @@
   }
   modelSearch.oninput = renderModels;
   harness.onchange = updateRoute;
-  directory.onchange = () => syncBrowser(chosenRoute());
+  directory.onchange = () => {
+    paintFolderSelection();
+    syncBrowser(chosenRoute());
+    canReview();
+  };
+  folderChip.onclick = () => folderOpen() ? closeFolderPicker() : openFolderPicker();
+  folderLocations.onclick = () => {
+    folderRootsOpen = !folderRootsOpen;
+    if (folderRootsOpen) {
+      stopFolderRequest();
+      folderSearch.value = '';
+      folderMatches = null;
+    }
+    paintFolderBrowser();
+    folderStatusMessage(folderRootsOpen || folderBrowse?.directories.length ? '' : 'No subfolders.');
+  };
+  folderSearch.oninput = searchFolders;
+  folderSearch.onkeydown = event => {
+    if (event.isComposing || !['ArrowDown', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const first = folderList.firstElementChild;
+    if (event.key === 'Enter') first?.click();
+    else first?.focus();
+  };
+  folderUse.onclick = () => chooseFolder(folderBrowse.breadcrumbs.at(-1));
+  folderRetry.onclick = () => folderRetryAction?.();
+  document.addEventListener('orrery-mobile-demo-changed', () => {
+    if (!catalog) return;
+    paintFolderSelection();
+    if (folderOpen()) {
+      if (folderSearch.value) {
+        folderSearch.value = '';
+        searchFolders();
+      } else {
+        paintFolderBrowser();
+      }
+    }
+    if (!demoFolders() && !editor.hidden && catalog.directories.some(item => !item.path)) {
+      const reopen = folderOpen();
+      loadCatalog().then(() => {
+        if (reopen && sheet.open && !editor.hidden) openFolderPicker();
+      });
+    }
+    const summary = review.querySelector('.spawn-summary-folder');
+    if (summary && chosenFolder()) summary.replaceWith(directorySummary(chosenFolder()));
+  });
   effort.onchange = () => {syncEffort();canReview();};
   task.oninput = canReview;
   editor.onsubmit = reviewSelection;

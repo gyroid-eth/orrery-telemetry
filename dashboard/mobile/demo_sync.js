@@ -60,6 +60,7 @@
       confirmedSupport=true;wasOn=state.on;
       try{if(wasOn)localStorage.setItem('orrery.mobile.demo-active.v1','1');else localStorage.removeItem('orrery.mobile.demo-active.v1');}catch(_){}
     }
+    document.dispatchEvent(new Event('orrery-mobile-demo-changed'));
     last=key;html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();
   }
   function refresh(){
@@ -71,7 +72,7 @@
       .finally(()=>{clearTimeout(timer);running=null;});
     return running;
   }
-  window.OrreryMobileDemo=Object.freeze({refresh});
+  window.OrreryMobileDemo=Object.freeze({refresh,get on(){return wasOn;}});
   refresh();setInterval(()=>{if(!document.hidden)refresh();},POLL_MS);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 })();

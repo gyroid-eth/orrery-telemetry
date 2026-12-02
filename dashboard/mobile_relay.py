@@ -44,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
 USAGE_TIMEOUT = 30
+SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -154,6 +155,19 @@ class Upstream:
         if not NAME.fullmatch(name):raise ValueError('invalid_name')
         data=self._read('/api/spawn-status?name='+name,'application/json',65536)
         return mobile_input.decode_json(data,max_bytes=65536)
+
+    def spawn_directories(self,path,mode):
+        query = {'mode': mode}
+        if path is not None:
+            query['path'] = path
+        return self._spawn_folder_read('/api/fs/dirs', query)
+
+    def spawn_directory_search(self,query,scope):
+        return self._spawn_folder_read('/api/fs/dir-search', {'q': query, 'under': scope})
+
+    def _spawn_folder_read(self,path,query):
+        data = self._read(path+'?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES)
+        return mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES)
 
     def _read(self,path,mime,limit,*,expired=False,missing=False,timeout=None,payload=None,statuses=(200,),decode=None):
         timeout = UPSTREAM_TIMEOUT if timeout is None else timeout
@@ -399,13 +413,17 @@ class Handler(BaseHTTPRequestHandler):
                     or self.headers.get_all('Content-Type',[])!=['application/json']
                     or any(self.headers.get_all(h,[]) for h in ('Content-Encoding','Expect'))):return False
         elif len(lengths)>1 or (lengths and lengths[0]!='0'):return False
-        return target == self.path and target.startswith('/') and not target.startswith('//') and '#' not in target and '%' not in target and '\\' not in target
+        path, _, query = target.partition('?')
+        encoded_query = self.command in {'GET', 'HEAD'} and path in SPAWN_FOLDER_ROUTES
+        return (target == self.path and target.startswith('/') and not target.startswith('//')
+                and '#' not in target and '\\' not in target and '%' not in path
+                and (encoded_query or '%' not in query))
 
     def do_GET(self):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
         parts=urlsplit(self.path)
-        if parts.path in {'/view/spawn','/view/spawn/status'}:
+        if parts.path in SPAWN_FOLDER_ROUTES or parts.path in {'/view/spawn','/view/spawn/status'}:
             self._spawn_get(parts);return
         if self.path=='/view/push':
             self._send(200,self.server.mobile_push.capability());return
@@ -701,21 +719,41 @@ class Handler(BaseHTTPRequestHandler):
             return mobile_input.decode_json(data,max_bytes=limit)
         finally:timer.cancel()
 
-    def _spawn_capability(self):
-        if self.server.mobile_can_send():
-            try:capability=self.server.mobile_input.call('capability')
-            except (OSError,ValueError):raise mobile_spawn.SpawnError('launch_unavailable',503) from None
-            if capability.get('enabled') is True and capability.get('contract')==mobile_input.CONTRACT:
-                return capability
-        raise mobile_spawn.SpawnError('launch_disabled',404)
+    def _spawn_folder_query(self, parts):
+        invalid = mobile_spawn.SpawnError('invalid_folder_query', 400)
+        raw = parts.query
+        if len(raw) > 3200 or not raw.isascii() or re.search(r'%(?![a-fA-F0-9]{2})', raw):
+            raise invalid
+        try:
+            fields = parse_qs(raw, keep_blank_values=True, strict_parsing=True, errors='strict', max_num_fields=3)
+        except ValueError:
+            raise invalid from None
+        searching = parts.path == '/view/spawn/dir-search'
+        expected = {'catalog', 'directory', 'q'} if searching else {'catalog', 'directory'}
+        if (set(fields) - expected or 'catalog' not in fields or searching and set(fields) != expected
+                or any(len(values) != 1 for values in fields.values())):
+            raise invalid
+        token = fields['catalog'][0]
+        index = fields.get('directory', [None])[0]
+        query = fields.get('q', [None])[0]
+        if (not mobile_spawn.RECEIPT.fullmatch(token)
+                or index is not None and re.fullmatch(r'0|[1-9][0-9]{0,8}', index) is None
+                or query is not None and (not 0 < len(query) <= 255 or not query.strip()
+                    or query.strip() in {'.', '..'} or re.search(r'[/\\\x00-\x1f\x7f]', query))):
+            raise invalid
+        return token, int(index) if index is not None else None, query
 
     def _spawn_get(self, parts):
         try:
-            capability=self._spawn_capability()
+            capability=self.server.mobile_spawn.capability()
             if parts.path=='/view/spawn':
                 if parts.query:raise mobile_spawn.SpawnError('invalid_launch',400)
                 if self.command=='HEAD':self._send(200,b'');return
                 result=self.server.mobile_spawn.catalog(capability['epoch'],configurable=capability['api']==31)
+            elif parts.path in SPAWN_FOLDER_ROUTES:
+                token, index, query = self._spawn_folder_query(parts)
+                result = self.server.mobile_spawn.folders(capability['epoch'], token, index, query=query,
+                                                          validate_only=self.command == 'HEAD')
             else:
                 query=parse_qs(parts.query,keep_blank_values=True)
                 if set(query)!={'receipt'} or len(query['receipt'])!=1:
@@ -725,10 +763,11 @@ class Handler(BaseHTTPRequestHandler):
         except mobile_spawn.SpawnError as error:
             self._send(error.status,{'error':str(error)})
         except (OSError,ValueError):
-            self._send(503,{'error':'launch_unavailable'})
+            self._send(503,{'error':'folders_unavailable' if parts.path in SPAWN_FOLDER_ROUTES else 'launch_unavailable'})
 
     def _spawn_post(self):
         if not self.server.mobile_can_send():
+            self.server.mobile_spawn.revoke()
             self._no_method();return
         self.close_connection=True
         if not self._admitted(write=True):
@@ -737,7 +776,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError,ValueError):
             self._send(400,{'error':'invalid_launch'});return
         try:
-            capability=self._spawn_capability()
+            capability=self.server.mobile_spawn.capability()
             self._send(200,self.server.mobile_spawn.launch(capability['epoch'],payload))
         except mobile_spawn.SpawnError as error:
             self._send(error.status,{'error':str(error)})
@@ -788,8 +827,22 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_input=(input_client if input_client is not None else
                          mobile_input.InputClient(config.cockpit_port,config.owner_login,managed_send=can_send is not None)
                          if config.input_enabled else None)
+
+    def spawn_capability():
+        if server.mobile_input is not None and server.mobile_can_send():
+            try:
+                capability = server.mobile_input.call('capability')
+            except (OSError, ValueError):
+                raise mobile_spawn.SpawnError('launch_unavailable', 503) from None
+            if capability.get('enabled') is True and capability.get('contract') == mobile_input.CONTRACT:
+                return capability
+        raise mobile_spawn.SpawnError('launch_disabled', 404)
+
     server.mobile_spawn=mobile_spawn.MobileSpawn(Upstream(config.cockpit_port,cockpit_reads=True).spawn_catalog,
-                                                upstream.spawn_agent,upstream.spawn_status)
+                                                upstream.spawn_agent,upstream.spawn_status,
+                                                directories=upstream.spawn_directories,
+                                                search=upstream.spawn_directory_search,
+                                                capability=spawn_capability, demo_status=server.mobile_demo.status)
     server.mobile_history=(history_client if history_client is not None else
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'

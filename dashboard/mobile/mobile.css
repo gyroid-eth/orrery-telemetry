@@ -424,7 +424,13 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 }
 .mobile #spawn-task:focus{outline:2px solid var(--amber);outline-offset:-2px}
 .spawn-context{gap:6px}
-.spawn-context .spawn-folder{flex:1;min-width:0;border-radius:22px}
+.mobile .spawn-context .spawn-folder{
+  flex:1;min-width:0;min-height:46px;padding-right:9px;border-radius:22px;color:var(--ink);text-align:start
+}
+.mobile .spawn-context .spawn-folder[aria-expanded=true]{color:var(--amber);border-color:var(--amber);background:var(--control-active)}
+#spawn-folder-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.spawn-folder>.spawn-folder-chevron{width:12px;height:12px;margin-inline-start:auto;transform:rotate(90deg);transition:transform 200ms ease-out}
+.spawn-folder[aria-expanded=true]>.spawn-folder-chevron{transform:rotate(-90deg)}
 .mobile .spawn-context .spawn-model-chip{
   display:flex;align-items:center;gap:6px;flex:1.45;min-width:0;min-height:46px;padding:0 9px;border:1px solid var(--hair);
   border-radius:22px;color:var(--ink);background:var(--bg);text-align:start
@@ -438,9 +444,6 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 #spawn-model-effort :nth-child(4){--pip-height:11px}
 #spawn-model-effort :nth-child(5){--pip-height:13px}
 #spawn-model-effort i.active{background:var(--amber)}
-.mobile .spawn-folder .om-select-trigger{padding-right:7px;gap:3px}
-.mobile .spawn-folder .om-select-chevron{width:14px;height:14px}
-
 .spawn-field{
   display:flex;align-items:center;min-width:0;gap:8px;padding-left:10px;
   color:var(--ink-dim);background:var(--bg);border:1px solid var(--hair);border-radius:8px
@@ -448,6 +451,76 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .spawn-field>.mobile-icon{width:16px;height:16px;flex:none}
 .mobile .spawn-field :is(select,input){width:100%;min-width:0;min-height:44px;padding:0 5px 0 0;border:0;background:none;color:var(--ink);font:inherit}
 .mobile .spawn-field input{font-size:16px}
+/* The folder control opens into the form and leaves the footer in place. */
+.spawn-folder-area,.spawn-folder-picker,.spawn-folder-inner{min-width:0}
+.spawn-folder-picker{
+  display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;
+  transition:grid-template-rows 295ms cubic-bezier(.22,.86,.23,1),opacity 170ms ease,visibility 0s
+}
+.spawn-folder-picker[inert]{
+  grid-template-rows:0fr;opacity:0;visibility:hidden;
+  transition:grid-template-rows 230ms cubic-bezier(.2,.82,.23,1),opacity 150ms ease,visibility 0s linear 230ms
+}
+.spawn-folder-clip{min-height:0;overflow:hidden}
+.spawn-folder-inner{padding-top:10px;font:14px/1.3 'IBM Plex Sans',system-ui,sans-serif}
+.spawn-folder-quick{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border-bottom:1px solid var(--hair)
+}
+.mobile .spawn-folder-quick-choice,.mobile .spawn-folder-row{
+  display:flex;align-items:center;gap:8px;min-width:0;min-height:44px;padding:4px 5px;
+  border:0;border-radius:7px;color:var(--ink);background:none;text-align:start;
+}
+.spawn-folder-quick-choice span,.spawn-folder-crumbs :is(button,[aria-current]){
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+:is(.spawn-folder-quick-choice,.spawn-folder-row) .mobile-icon{width:16px;height:16px;color:var(--ink-dim)}
+.spawn-folder-quick-choice[aria-pressed=true] .mobile-icon,.spawn-folder-row[aria-pressed=true]>.mobile-icon:last-child{color:var(--amber)}
+.spawn-folder-trail,.spawn-folder-crumbs{display:flex;align-items:center;min-width:0}
+.spawn-folder-trail{min-height:48px}
+.spawn-folder-trail>.icon-button{margin-inline-start:-4px}
+.spawn-folder-trail .mobile-icon{width:16px;height:16px}
+.spawn-folder-crumbs{gap:2px;overflow-x:auto;scrollbar-width:none}
+.spawn-folder-crumbs::-webkit-scrollbar{display:none}
+.spawn-folder-crumbs>.mobile-icon{width:12px;color:var(--ink-dim)}
+.mobile .spawn-folder-crumb,.spawn-folder-crumbs>[aria-current]{
+  flex:none;max-width:100%;min-height:44px;padding:0 5px;
+  color:var(--ink-dim);border:0;border-radius:7px;background:none;
+}
+.spawn-folder-crumbs>[aria-current]{display:flex;align-items:center;color:var(--ink);font-weight:600}
+.spawn-folder-search{
+  display:flex;align-items:center;gap:8px;min-width:0;min-height:44px;padding-inline:10px;
+  color:var(--ink-dim);background:var(--bg);border-radius:8px
+}
+.spawn-folder-search>.mobile-icon{width:16px;height:16px}
+.mobile .spawn-folder-search input{
+  min-width:0;min-height:44px;width:100%;padding:0;border:0;color:var(--ink);background:none;font:16px 'IBM Plex Sans',system-ui,sans-serif
+}
+.spawn-folder-search input::placeholder{color:var(--ink-dim);opacity:1}
+.spawn-folder-search:focus-within{outline:2px solid var(--amber);outline-offset:-2px}
+.mobile .spawn-folder-search input:focus-visible{outline:none}
+.spawn-folder-list{
+  max-height:min(176px,30dvh);padding-top:4px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
+}
+.mobile .spawn-folder-row{width:100%}
+.spawn-folder-row-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.spawn-folder-row-label small,.spawn-summary-folder small{display:block;margin-top:2px;color:var(--ink-dim);font:12px/1.3 'IBM Plex Sans',system-ui,sans-serif}
+.spawn-folder-status{padding:5px;margin:0;color:var(--ink-dim);font:13px/1.4 'IBM Plex Sans',system-ui,sans-serif}
+.spawn-folder-status:empty{display:none}
+.mobile .spawn-folder-commit{
+  display:flex;align-items:center;gap:7px;min-height:44px;margin-inline-start:auto;padding:0;
+  color:var(--amber);border:0;border-radius:7px;background:none;font-weight:600
+}
+.spawn-folder-commit>.mobile-icon{width:15px;height:15px}
+.mobile .spawn-folder-commit:disabled{color:var(--ink-dim)}
+@media(hover:hover){
+  .mobile :is(.spawn-folder-quick-choice,.spawn-folder-crumb,.spawn-folder-row):hover{
+    background:var(--control-active);color:var(--amber)
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  .spawn-folder-picker,.spawn-folder-picker[inert],.spawn-folder>.spawn-folder-chevron{transition:none}
+}
+.spawn-summary-folder>.mobile-icon{flex:none}
 #spawn-tools{position:relative;flex:none;gap:6px}
 .mobile #spawn-tools .icon-button{
   position:relative;display:grid;place-items:center;width:44px;height:44px;padding:0;
@@ -496,14 +569,14 @@ html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 }
 @media (max-width:450px){
   .mobile .spawn-context .spawn-model-chip{flex:1.1}
-  .spawn-model-chip>.mobile-icon,.mobile .spawn-folder .om-select-chevron{display:none}
+  .spawn-model-chip>.mobile-icon{display:none}
   .spawn-folder{padding-left:7px;gap:4px}
   .spawn-folder>.mobile-icon{width:14px;height:14px}
-  .mobile .spawn-folder .om-select-trigger{padding-right:5px}
   .spawn-context .spawn-folder,.mobile .spawn-context .spawn-model-chip{font-size:13px}
 }
 @media (max-width:365px){
   .mobile .spawn-context .spawn-model-chip{padding-inline:7px;gap:4px}
+  .mobile .spawn-folder .spawn-folder-chevron{display:none}
 }
 #spawn-role-field:focus-within{outline:2px solid var(--amber);outline-offset:-2px}
 .mobile #spawn-role:focus-visible{outline:none}
