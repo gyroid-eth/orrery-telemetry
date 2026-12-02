@@ -5,7 +5,7 @@
 
 ## 起点（2026-09-30 時点）
 
-- 再実行した installer は、endpoint に応答する ORRERY Mail があれば `health_check` で共有 database を確かめて**採用**し、build には触れません（`resolve_native_mail_connection` → `adopt_running_native_mail_render`）。build が切り替わるのは、何も応答していないときの provision 経路だけでした。
+- 再実行した installer は、endpoint に応答する ORRERY Mail があれば `health_check` の成功（`status: ok`、`isError: true` でないこと）と共有 database を確かめて**採用**し、build には触れません（`resolve_native_mail_connection` → `adopt_running_native_mail_render`）。MCP エラーや非 `ok` の status は、database が一致しても採用しません。build が切り替わるのは、何も応答していないときの provision 経路だけでした。
 - そのため Mail の変更（例: 2026.09.30.4 の `register_agent(existing_agent_id=…)`）は、普通の update ではユーザーに届きません。手で「unit を押さえる → 止める → installer」を行う runbook だけが経路でした。
 - 実害: 旧形式の Claude の子が `mail_schema_unsupported` になり、会話だけの resume に落ちる（HumbleLavoisier）。
 - 差し替えに使える部品はそろっていました。candidate（`candidates/<commit>/venv`）と render（`renders/<commit>-<hash>/`）は不変で、前のものは disk に残る。`agentstack-mailctl stop` は自分が起動した runner だけを止め、stop marker で autostart の sweep を押さえ、`start` がそれを外す。`server_instance_id` は database の `mail_instances` にある。server は stateless HTTP。

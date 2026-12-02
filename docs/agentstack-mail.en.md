@@ -189,6 +189,8 @@ or the operator's — finds that runner; if the port is still closed it reports
 so **without waiting** and releases the lifecycle lock (a sweep that held the
 lock for a full grace would refuse an operator's `stop` with "another lifecycle
 action is active"), and if the port is open it waits the health grace only.
+For an existing managed legacy runner, a failing `start` or `status` reports
+a short classification of the last probe, such as `timeout` or `HTTP 503`.
 Only a runner that has exited loses its pidfile, and the message says that it
 exited. Where launchd supervises the server directly the controller never
 killed the runner, so that path is unchanged apart from sharing the same

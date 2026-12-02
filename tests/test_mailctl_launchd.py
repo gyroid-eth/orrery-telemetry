@@ -667,15 +667,78 @@ python3 - {port} {database} {health} <<'PY' &
 import http.server
 import json
 import sys
+import time
 
 port, database, health = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        if health != "ok":
-            self.send_response(503)
+        if health == "timeout":
+            time.sleep(1.5)
+            return
+        if health == "fail":
+            self.send_error(503, "fixture-response-canary")
+            return
+        if health == "mcp-error":
+            body = b'{{"error":{{"code":-32000,"message":"fixture-response-canary"}}}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
+            return
+        if health == "contradictory":
+            body = json.dumps({{
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {{
+                    "isError": True,
+                    "structuredContent": {{
+                        "status": "ok",
+                        "database_url": "sqlite+aiosqlite:///" + database,
+                    }},
+                }},
+            }}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if health in ("empty-list", "empty-object"):
+            health_value = {{
+                "status": "ok",
+                "database_url": "sqlite+aiosqlite:///" + database,
+            }}
+            structured = [] if health == "empty-list" else {{}}
+            body = json.dumps({{
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {{
+                    "structuredContent": structured,
+                    "content": [{{"type": "text", "text": json.dumps(health_value)}}],
+                }},
+            }}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if health in ("text-only", "direct"):
+            health_value = {{
+                "status": "ok",
+                "database_url": "sqlite+aiosqlite:///" + database,
+            }}
+            result = ({{"content": [{{"type": "text", "text": json.dumps(health_value)}}]}}
+                      if health == "text-only" else health_value)
+            body = json.dumps({{"jsonrpc": "2.0", "id": 1, "result": result}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         body = json.dumps({{
             "jsonrpc": "2.0",
@@ -922,6 +985,40 @@ def test_health_grace_is_a_time_bound_not_a_probe_count(cold_boot) -> None:
     assert "endpoint port open" in result.stderr, result.stderr
     assert elapsed < 8, f"health wait ran {elapsed:.1f}s for a 2 s grace"
     assert pidfile.exists()
+    assert _alive(_runner_pid(pidfile))
+
+
+@pytest.mark.parametrize(("health", "outcome"), [
+    ("timeout", "timeout"),
+    ("fail", "HTTP 503"),
+    ("mcp-error", "MCP error"),
+    ("contradictory", "MCP error"),
+    ("empty-list", "non-ok health"),
+    ("empty-object", "non-ok health"),
+])
+def test_managed_runner_health_error_reports_probe_outcome(cold_boot, health, outcome):
+    env, pidfile = cold_boot(delay=0, health=health)
+    env.update(AGENTSTACK_MAIL_START_GRACE="10", AGENTSTACK_MAIL_HEALTH_GRACE="0")
+    assert _mailctl(env, "start").returncode == 1
+    pid = _runner_pid(pidfile)
+
+    for command in ("start", "status"):
+        result = _mailctl(env, command)
+        assert result.returncode == 1
+        assert "endpoint port open" in result.stderr
+        assert f"last probe: {outcome}" in result.stderr
+        assert "fixture-response-canary" not in result.stderr
+        assert result.stdout == ""
+        assert _runner_pid(pidfile) == pid
+        assert _alive(pid)
+
+
+@pytest.mark.parametrize("health", ["text-only", "direct"])
+def test_health_accepts_the_shared_compatibility_shapes(cold_boot, health):
+    env, pidfile = cold_boot(delay=0, health=health)
+    for command in ("start", "status"):
+        result = _mailctl(env, command)
+        assert result.returncode == 0, result.stderr
     assert _alive(_runner_pid(pidfile))
 
 

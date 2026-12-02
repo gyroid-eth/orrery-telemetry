@@ -1809,6 +1809,27 @@ import sys
 import urllib.error
 import urllib.request
 
+
+def health_payload(result):
+    # An explicit structuredContent is authoritative even when empty or not a
+    # dict: never smuggle health fields in through content[0].text after it.
+    if "structuredContent" in result and result["structuredContent"] is not None:
+        value = result["structuredContent"]
+        return value if isinstance(value, dict) else None
+    if "status" in result:
+        return result
+    blocks = result.get("content")
+    if isinstance(blocks, list) and blocks:
+        block = blocks[0]
+        if isinstance(block, dict) and block.get("type") == "text":
+            try:
+                value = json.loads(block.get("text") or "{}")
+            except (TypeError, ValueError):
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
 url = sys.argv[1]
 tokens = [None]
 for raw_path in sys.argv[2:]:
@@ -1850,13 +1871,14 @@ for token in tokens:
             break
     try:
         data = json.loads(raw)
-        result = data.get("result") or {}
-        health = result.get("structuredContent") or {}
-        if not health:
-            for block in result.get("content") or []:
-                if block.get("type") == "text":
-                    health = json.loads(block.get("text") or "{}")
-                    break
+        if not isinstance(data, dict) or "error" in data:
+            continue
+        result = data.get("result")
+        if not isinstance(result, dict) or result.get("isError") is True:
+            continue
+        health = health_payload(result)
+        if not isinstance(health, dict) or health.get("status") != "ok":
+            continue
         database_url = health.get("database_url")
     except (TypeError, ValueError, AttributeError):
         continue
