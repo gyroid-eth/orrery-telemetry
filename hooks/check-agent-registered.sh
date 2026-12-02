@@ -21,9 +21,9 @@ fi
 
 INPUT=$(cat)
 
-HOOKS_DIR_FOR_RESOLVER="${AGENTSTACK_HOOKS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-POLICY_LIB="$HOOKS_DIR_FOR_RESOLVER/session-identity-policy.sh"
-PROJECT_CONTEXT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/project-context.sh"
+HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+POLICY_LIB="${AGENTSTACK_HOOKS_DIR:-$HOOKS_DIR}/session-identity-policy.sh"
+PROJECT_CONTEXT_LIB="$HOOKS_DIR/project-context.sh"
 # shellcheck disable=SC1090
 . "$PROJECT_CONTEXT_LIB"
 
@@ -31,21 +31,44 @@ PROJECT_CONTEXT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/project-conte
 # evidence a client started without the launcher carries: without it the
 # identity lookup ranges over every project's bindings, and two unrelated
 # sessions in different projects look like one ambiguous session.
-SESSION_ID=$(printf '%s' "$INPUT" | python3 -c "
-import sys, json
+# NUL separators preserve spaces and embedded newlines between the two fields.
+{
+    IFS= read -r -d '' SESSION_ID
+    IFS= read -r -d '' HOOK_CWD
+} < <(python3 -c '
+import io
+import json
+import sys
+
+class PipeBuffer(io.BytesIO):
+    def seekable(self):
+        return False
+
+def shell_value(value):
+    # Each old print used a fresh stdout pipe. A non-seekable buffer keeps
+    # its encoding behavior, including the absence of a UTF-16/UTF-32 BOM.
+    buffer = PipeBuffer()
+    with io.TextIOWrapper(buffer, encoding=sys.stdout.encoding, errors=sys.stdout.errors) as stream:
+        try:
+            print(value, file=stream)
+        except (UnicodeError, RecursionError):
+            print(file=stream)
+        stream.flush()
+        raw = buffer.getvalue()
+    # Match the original command substitutions.
+    return raw.replace(b"\0", b"").rstrip(b"\n")
+
 try:
-    print(json.loads(sys.stdin.read()).get('session_id', ''))
-except:
-    print('')
-" 2>/dev/null)
-HOOK_CWD=$(printf '%s' "$INPUT" | python3 -c "
-import sys, json
-try:
-    value = json.loads(sys.stdin.read()).get('cwd', '')
-    print(value if isinstance(value, str) else '')
-except:
-    print('')
-" 2>/dev/null)
+    data = json.load(sys.stdin)
+except (OSError, ValueError, RecursionError):
+    data = {}
+if not isinstance(data, dict):
+    data = {}
+cwd = data.get("cwd", "")
+session_id = shell_value(data.get("session_id", ""))
+hook_cwd = shell_value(cwd if isinstance(cwd, str) else "")
+sys.stdout.buffer.write(b"\0".join((session_id, hook_cwd, b"")))
+' <<< "$INPUT" 2>/dev/null)
 
 LOOKUP_PROJECT="$(agentstack_resolve_project_key "${HOOK_CWD:-$(pwd -P)}")"
 

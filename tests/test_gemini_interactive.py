@@ -267,6 +267,37 @@ def test_edit_uses_shared_reservation_and_shell_stays_in_the_worktree(managed, m
     assert agy.guard(event, cwd, runtime=runtime)["decision"] == "deny"
 
 
+GUARD_CHECKS = (
+    "deny-llm-key-read.py",
+    "check-agent-registered.sh",
+    "check-file-reservation.sh",
+)
+
+
+@pytest.mark.parametrize("timed_out_hook", GUARD_CHECKS)
+def test_guard_timeout_names_the_failed_check_and_stops(managed, monkeypatch, timed_out_hook):
+    runtime, cwd, _ = managed
+    calls = []
+
+    def run(argv, *, timeout, **kwargs):
+        name = Path(argv[1]).name
+        calls.append(name)
+        assert timeout == 10
+        if name == timed_out_hook:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.subprocess, "run", run)
+    event = {"conversationId": SID,
+             "toolCall": {"name": "write_file", "args": {"Path": "notes.md"}}}
+    assert agy.guard(event, cwd, runtime=runtime) == {
+        "decision": "deny", "reason": f"ORRERY hook timed out ({timed_out_hook})",
+    }
+    assert calls == list(GUARD_CHECKS[:GUARD_CHECKS.index(timed_out_hook) + 1])
+    config = json.loads((cwd / ".agents/hooks.json").read_text())
+    assert config["orrery-child"]["PreToolUse"][0]["hooks"][0]["timeout"] == 35
+
+
 @pytest.mark.parametrize(("name", "mode", "args"), [
     ("write_file", "Write", {"Content": "fixture", "Overwrite": False}),
     ("edit_file", "Edit", {"Target": "before", "Replacement": "after"}),
@@ -349,12 +380,16 @@ def test_project_edit_decisions_match_the_previous_guard(tmp_path, monkeypatch, 
     assert agy.guard(raw, cwd, runtime=tmp_path / "runtime")["decision"] == decision
 
 
-def test_user_hook_suppression_requires_both_launch_and_managed_hooks(managed, monkeypatch):
+@pytest.mark.parametrize("pre_timeout", [12, 35])
+def test_user_hook_suppression_requires_both_launch_and_managed_hooks(
+        managed, monkeypatch, pre_timeout):
     runtime, cwd, state = managed
     monkeypatch.setattr(agy, "_instance_active", lambda: True)
     monkeypatch.setattr(agy, "history_helper", lambda: Path(agy_history.__file__))
     hooks = cwd / ".agents/hooks.json"
-    child_resume._atomic_json(hooks, agy._configured_hooks(state["gemini_launch"]["python"]))
+    config = agy._configured_hooks(state["gemini_launch"]["python"])
+    config["orrery-child"]["PreToolUse"][0]["hooks"][0]["timeout"] = pre_timeout
+    child_resume._atomic_json(hooks, config)
     nonce = agy_history.prepare(runtime, cwd.parent, NAME, state["agent_id"], PROJECT, cwd, IDENTITY)
     monkeypatch.setenv("AGENTSTACK_GEMINI_LAUNCH_HOOK", "1")
     monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", "wrong")
@@ -388,23 +423,27 @@ def test_user_instructions_are_instance_only_and_preserve_existing_bytes(tmp_pat
     assert config.read_bytes() == outside
 
 
-def test_managed_worktree_updates_only_the_previous_guard_config(managed):
+@pytest.mark.parametrize(("matcher", "post"), [
+    (agy.PREVIOUS_GUARD_MATCHER, False),
+    (agy.GUARD_MATCHER, False),
+    (agy.GUARD_MATCHER, True),
+])
+def test_managed_worktree_updates_only_the_previous_guard_config(
+        managed, monkeypatch, matcher, post):
     _, cwd, state = managed
     path = cwd / ".agents/hooks.json"
-    config = json.loads(path.read_text())
-    assert set(config["orrery-child"]) == {"PreToolUse"}
-    config["orrery-child"]["PreToolUse"][0]["matcher"] = (
-        "view_file|write_to_file|replace_file_content|multi_replace_file_content|run_command"
-    )
-    child_resume._atomic_json(path, config)
     plan = state["gemini_launch"]
+    monkeypatch.setattr(agy, "_instance_active", lambda: post)
+    config = agy._configured_hooks(plan["python"], matcher=matcher)
+    config["orrery-child"]["PreToolUse"][0]["hooks"][0]["timeout"] = 12
+    child_resume._atomic_json(path, config)
 
     assert agy.validate_plan(plan) == cwd
     assert json.loads(path.read_text()) == config
     assert agy.validate_plan(plan, refresh_hooks=True) == cwd
     current = json.loads(path.read_text())
-    assert current == agy._configured_hooks(plan["python"], post=False)
-    assert set(current["orrery-child"]) == {"PreToolUse"}
+    assert current == agy._configured_hooks(plan["python"])
+    assert current["orrery-child"]["PreToolUse"][0]["hooks"][0]["timeout"] == 35
 
     config["orrery-child"]["PreToolUse"][0]["hooks"][0]["command"] = "/bin/true"
     child_resume._atomic_json(path, config)
