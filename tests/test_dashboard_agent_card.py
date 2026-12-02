@@ -428,14 +428,16 @@ def test_roster_exposes_card_fields_from_the_batched_active_pane(monkeypatch, tm
     }
     calls = []
     monkeypatch.setattr(server, "_tmux", lambda args: calls.append(args[0]) or replies[args[0]])
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
+    pane = "›\n\n  gpt-5.6-terra high · Context 80% left\n  ? for shortcuts"
+    monkeypatch.setattr(server, "_roster_tmux_observations", lambda *_: ({"Worker": pane}, {}))
+    monkeypatch.setattr(server, "_rt_cache", {})
     monkeypatch.setattr(server, "_project_key", lambda: None)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(server, "DB_PATH", str(tmp_path / "absent.sqlite3"))
     monkeypatch.setattr(server, "agentmail_state", lambda: ({"Worker": {
         "program": "codex-cli", "model": "GPT-5.6-Terra", "last_active": 100}}, {}))
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
-    monkeypatch.setattr(server, "_agent_runtime", lambda *_: server._parse_runtime(
-        "›\n\n  gpt-5.6-terra high · Context 80% left\n  ? for shortcuts"))
     monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {})
     monkeypatch.setattr(server, "_deliverables_index", lambda: {})
     monkeypatch.setattr(server, "_name_substitutions", lambda: {})
@@ -450,6 +452,7 @@ def test_roster_exposes_card_fields_from_the_batched_active_pane(monkeypatch, tm
     (row,) = json.loads(full.body(""))["agents"]
     assert json.loads(full.body("live"))["agents"] == [row]
     assert row["cwd"] == str(tmp_path)
+    assert (row["model_raw"], row["provider"]) == ("gpt-5.6-terra", "openai")
     assert (row["model_id"], row["effort"], row["harness_kind"], row["ctx_used"]) == (
         "gpt-5.6-terra", "high", "codex", 20)
     assert row["annot"] == {"role": "Reviewer"}

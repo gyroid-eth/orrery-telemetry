@@ -20,9 +20,11 @@ def test_runtime_keeps_attributes_but_not_live_state_across_failed_scrape(
         SimpleNamespace(
             returncode=0,
             stdout=(
-                "Model: Default (Opus 5 with 1M context enabled)\n"
-                "ctx: 42% used\n"
                 "✽ Stewing… (7s · ↓ 1.2k tokens)\n"
+                "────────────────────────────────────────\n"
+                "❯\n"
+                "────────────────────────────────────────\n"
+                "fixture | Opus 5 (1M context) | ctx: 42% used\n"
             ),
         ),
         SimpleNamespace(returncode=1, stdout=""),
@@ -72,7 +74,7 @@ def test_truncated_model_status_has_bounded_context_window_match():
         "header\nModel: Default (Opus 5 with 1M con…)\nfooter"
     )
 
-    assert parsed["pane_model"] == "Opus 5"
+    assert parsed["pane_model"] is None
     assert parsed["ctx_window"] == "1M"
 
     prose = server._parse_runtime("Please test this code with 2M context later")
@@ -84,7 +86,9 @@ def test_fable_statusline_wins_over_model_names_in_conversation():
     # "Fable 5.1" を読めずに gpt を実モデルと誤読し、cockpit で Codex 表示になった。
     parsed = server._parse_runtime(
         "⏺ 英語 docs は gpt-5.6-sol の子に委任した\n"
+        "────────────────────────────────────────\n"
         "❯ \n"
+        "────────────────────────────────────────\n"
         "  Agents & Obsidian | Fable 5.1 | ctx: 13% used\n"
     )
     assert parsed["pane_model"] == "Fable 5.1"
@@ -99,7 +103,7 @@ def test_fable_statusline_wins_over_model_names_in_conversation():
 
     codex = server._parse_runtime(
         "• Opus 4.6 との比較を書いた\n"
-        "gpt-5.6 xhigh · Context 46% left · ~/OSS\n"
+        "›\n  gpt-5.6 xhigh · Context 46% left · ~/workspace\n"
     )
     assert codex["pane_model"] == "gpt-5.6"
 
@@ -125,8 +129,8 @@ def test_pane_model_comes_only_from_a_statusline():
     )
     assert fresh["pane_model"] == "gpt-5.6-terra"
 
-    # Claude's Model: line does too
-    assert server._parse_runtime("Model: Default (Sonnet 5)")["pane_model"] == "Sonnet 5"
+    # A standalone Model: line is ambiguous without the input box.
+    assert server._parse_runtime("Model: Default (Sonnet 5)")["pane_model"] is None
 
     # A pane reading that contradicts the registered program's vendor is dropped;
     # one that agrees, or has no registered vendor to compare with, is kept.
@@ -142,7 +146,7 @@ def test_codex_statusline_preserves_model_variant_without_effort(variant, footer
     raw = "GPT-6.1" + ("-" + variant if variant else "")
     footer = (raw + " high · /workspace" if footer_style == "workdir"
               else raw + " xhigh · Context 70% left")
-    parsed = server._parse_runtime("Compare with gpt-5.6-sol later.\n› \n" + footer + "\n")
+    parsed = server._parse_runtime("Compare with gpt-5.6-sol later.\n› \n  " + footer + "\n")
 
     assert parsed["pane_model"] == raw
     assert server._pane_model_for(parsed["pane_model"], "codex") == raw
@@ -488,11 +492,15 @@ _CODEX_WRAPPED_WEEKLY_INPUT = (
     ("• Working (11s • esc to interrupt)", 11, "11s"),
     ("• Working (10m 58s • esc to interrupt) · 1 background terminal running · /ps to…", 658, "10m58s"),
 ])
-def test_codex_work_above_wrapped_weekly_footer(status, seconds, display):
-    screen = status + "\n  └ Tip: A synthetic tip.\n\n" + _CODEX_WRAPPED_WEEKLY_INPUT
+@pytest.mark.parametrize("separator", ["\n", "\n\n"])
+def test_codex_work_above_wrapped_weekly_footer(status, seconds, display, separator):
+    footer = _CODEX_WRAPPED_WEEKLY_INPUT.replace("anything\n\n", "anything" + separator)
+    screen = status + "\n  └ Tip: A synthetic tip.\n\n" + footer
     parsed = server._parse_runtime(screen)
     assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == ("work", seconds, display)
     assert parsed["ctx_used"] == 26
+    assert parsed["pane_model"] == "GPT-6.2-Sol"
+    assert parsed["codex_card_effort"] == "high"
 
 
 def test_wrapped_weekly_footer_without_current_codex_work_is_idle():
@@ -512,6 +520,7 @@ def test_codex_work_above_three_row_footer_preserves_minutes():
     parsed = server._parse_runtime(screen)
     assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == ("work", 92, "1m32s")
     assert parsed["ctx_used"] == 54
+    assert parsed["pane_model"] == "GPT-6.2-Sol"
 
 
 @pytest.mark.parametrize("footer", [
@@ -523,6 +532,7 @@ def test_codex_work_above_three_row_footer_preserves_minutes():
 def test_unverified_codex_weekly_footer_does_not_admit_truncated_work(footer):
     screen = "• Working (10m 58s • esc to…\n\n" + footer
     assert server._runtime_activity(screen, unknown=None) == (None, "")
+    assert server._parse_runtime(screen)["pane_model"] is None
 
 
 _CODEX_PASTED_INPUT = "› [Pasted Content 2217 chars]\n\n"
@@ -545,6 +555,8 @@ def test_codex_work_above_task_and_startup_footers(extra_rows):
     screen = _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + extra_rows
     parsed = server._parse_runtime(_CODEX_STARTUP_WORK + screen)
     assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == ("work", 319, "5m19s")
+    assert parsed["pane_model"] == "GPT-6.2-Sol"
+    assert parsed["codex_card_effort"] == "xhigh"
     assert server._runtime_activity(screen, unknown=None) == ("wait", "")
 
 
@@ -1078,7 +1090,7 @@ def test_current_work_after_claude_edit_approval_remains_work():
 ])
 def test_gpt_model_keeps_future_suffixes_and_full_display(raw, expected):
     footer=raw+" xhigh · Context 72% left"
-    parsed=server._parse_runtime(footer)
+    parsed=server._parse_runtime("›\n  " + footer)
     assert parsed["pane_model"] == raw
     assert server._normalize_model(raw) == raw.lower()
     assert server._display_model(raw) == expected

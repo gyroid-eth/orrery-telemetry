@@ -3052,7 +3052,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             reader_fields["reader_phase"] = "compacting"
             if phase[1]:
                 reader_fields["reader_phase_elapsed"] = phase[1]
-        pane_model = _pane_model_for(rt.get("pane_model"), (m or {}).get("program"))
         rows.append(
             {
                 "name": name,
@@ -3075,17 +3074,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 "requested_name": substitutions.get(name, ""),
                 "cmd": s["cmd"],
                 "live": live,
-                # pane のステータスバー由来を優先（warm pool claim で DB
-                # の model が実 model と乖離するケースを救う）。
-                "model": _display_model(pane_model) or
-                         (m or {}).get("model", ""),
-                "model_raw": pane_model or (m or {}).get("model_raw", ""),
+                **_agent_model_fields(rt.get("pane_model"), (m or {}).get("model_raw"), program,
+                                      registered_display=(m or {}).get("model")),
                 "program": program,
-                "provider": _provider_of(
-                    pane_model
-                    or (m or {}).get("model_raw")
-                    or (m or {}).get("model")
-                    or (m or {}).get("program")),
                 "ctx_window": (rt.get("ctx_window") if program in harness_runtime.HARNESSES else
                                rt.get("ctx_window") or _ctx_window(
                                    (m or {}).get("model_raw") or (m or {}).get("model"))),
@@ -3159,9 +3150,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     "category": "retired" if r["retired"] else "gone",
                     "running": False, "attached": False, "mail_linked": False,
                     "cmd": "", "live": "",
-                    "model": _display_model(r["model"]), "model_raw": r["model"],
+                    **_agent_model_fields(None, r["model"], r["program"]),
                     "program": r["program"] or "",
-                    "provider": _provider_of(r["model"]),
                     "ctx_window": None if r["program"] in harness_runtime.HARNESSES else _ctx_window(r["model"]),
                     "ctx_used": None, "act_state": None,
                     "work_disp": None, "last_disp": None,
@@ -3218,8 +3208,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     annotations = _annotations()
     observed_now = time.time()
     codex_catalog = ()
-    if any(rt.get("codex_card_model") and not codex_models.is_model_id(rt["codex_card_model"])
-           for rt in runtime_by_name.values()):
+    if any(row.get("program") in _CODEX_PROGRAMS
+           and (model := runtime_by_name.get(row["name"], {}).get("codex_card_model"))
+           and not codex_models.is_model_id(model) for row in rows):
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
     permission_browser_modes = None
     permission_browser_unavailable = {}
@@ -4220,7 +4211,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "work_disp": rt.get("work_disp"),    # work 中の経過（live）
             "work_secs": rt.get("work_secs"),
             "last_disp": rt.get("last_disp"),    # wait 中の直前ターン尺
-            "pane_model": rt.get("pane_model"),  # ステータスバー由来モデル
+            "pane_model": _pane_model_for(rt.get("pane_model"), program),
         }
 
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
@@ -4242,14 +4233,8 @@ def graph_payload(days: float, show_all: bool) -> dict:
          # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
                         else lv.get("ctx_window") or _ctx_window(n.get("model"))),
-         # モデル: pane 由来を優先 (warm pool claim で DB が乖離するケース)
-         #   display 形式に揃える (build_agents と同じ正規化)
-         "model": _display_model(_pane_model_for(lv.get("pane_model"), n.get("program")))
-                  or _display_gpt_model(n.get("model")) or n.get("model"),
-         "model_raw": _pane_model_for(lv.get("pane_model"), n.get("program")) or n.get("model") or "",
-         # provider: family ベースで anthropic / openai 等を判定（logo 用）
-         "provider": _provider_of(_pane_model_for(lv.get("pane_model"), n.get("program"))
-                                  or n.get("model") or n.get("program"))}
+         **_agent_model_fields(lv.get("pane_model"), n.get("model"), n.get("program"),
+                               registered_display=_display_gpt_model(n.get("model")) or n.get("model"))}
         for n in nodes
         if n["name"] in keep
     ]
@@ -8570,15 +8555,19 @@ try:
     from dashboard.terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, reader_compaction,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
+        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
 except ModuleNotFoundError:
     from terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, reader_compaction,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
+        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
 # --------------------------------------------------------------------------- #
 # Agent runtime probe — コンテキスト残量(HP) + 動作状態を tmux ペインから読む
@@ -8635,48 +8624,8 @@ _WIN_TRUNC_RE = re.compile(
     r"(?im)^\s*Model:\s*[^\n]*\bwith\s+([\d.]+\s*[MK])\s+"
     r"con(?:t(?:e(?:x(?:t)?)?)?)?(?:[.…]{1,3})?\)?\s*$"
 )
-# 実モデル: pane のステータスバーに出る文字列を直読み。
-#   Claude Code: "| Opus 4.6 | ctx: 59% used"
-#   Codex:       "gpt-5.4 xhigh · Context 46% left"
-# 登録時 model 文字列は warm pool claim 等で書き換わるため信用しない。
-#   2026-09-04: Fable/Mythos を追加。未知の Claude family だと statusline を
-#   素通りし、末尾10行の会話中に出た "gpt-5.6" を実モデルと誤読して provider
-#   まで openai に化けた（ProOpus が cockpit で Codex 表示になった実害）。
-#   同時に、ctx 表示と同じ行（= statusline）を最優先で読むようにし、会話中の
-#   モデル名（"gpt-5.6-sol に委任"）を statusline より先に拾わないようにする。
-_CODEX_EFFORT = r"(?:low|medium|high|xhigh|max|ultra)"
-# Codex shows an ID ("gpt-5.6-terra medium · ~/dir") or a display name
-# ("GPT-6.1 Terra max · ~/dir"); an effort word must never be the variant.
-_CODEX_MODEL_FOOTER_RE = re.compile(
-    rf"^\s*gpt-\S+(?: (?!{_CODEX_EFFORT}\b)[a-z0-9_]+(?:-[a-z0-9_]+)*)?"
-    rf"\s+{_CODEX_EFFORT}\s+[·•]", re.IGNORECASE)
-_CODEX_WEEKLY_FIELD = r"weekly (?:100|[1-9]?\d)% left"
-_CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY_FIELD)
-_CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
-_CODEX_WRAPPED_FOOTER_RE = re.compile(
-    rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY_FIELD}")
-_CODEX_WEEKLY_CONTINUATION_RE = re.compile(rf"·\s*{_CODEX_WEEKLY_FIELD}")
-_CODEX_CONTEXT_FIELD = r"Context (?:100|[1-9]?\d)% (?:left|used)"
-_CODEX_CWD_FIELD = r"(?:~|(?:~?[/\\]|[A-Za-z]:[/\\])[^·]*)"
-_CODEX_STARTUP_MODEL_FIELDS_RE = re.compile(
-    rf" (?:{_CODEX_CONTEXT_FIELD}|(?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD}"
-    rf"(?: · (?:{_CODEX_WEEKLY_FIELD}|(?!weekly\b)\S.*))?)")
-_CODEX_TASK_FOOTER_FIELDS_RE = re.compile(
-    rf" (?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD} ·(?: (?!weekly\b)\S.*)?")
-_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?: +\d+%|$)")
-_CODEX_SHORTCUT_ROW_RE = re.compile(
-    r"  (?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
-    r"(?: +⚠ \d+ warnings? · f2 to view)?|⚠ \d+ warnings? · f2 to view)")
-_CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
 _CODEX_USAGE_WARNING_RE = re.compile(r" +⚠ weekly limit: only (?:100|[1-9]?\d)% left · /status")
 _NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
-_PANE_CODE_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_MODEL_PANE_RE = re.compile(
-    r"\b(Opus|Sonnet|Haiku|Fable|Mythos)\s+(\d+(?:\.\d+)?)\b"
-    r"|\b(gpt-\d+(?:\.\d+)?)(?:-([a-z0-9_]+(?:-[a-z0-9_]+)*)"
-    rf"| (?!{_CODEX_EFFORT}\b)([a-z0-9_]+(?:-[a-z0-9_]+)*)(?=\s+{_CODEX_EFFORT}\s+[·•]))?\b",
-    re.IGNORECASE,
-)
 _STATUSLINE_HINT_RE = re.compile(
     r"ctx:\s*\d+%\s*used|Context\s+\d+%\s*(?:left|used)"
     # Codex footer before any context is used: "gpt-5.6-terra medium · ~/dir"
@@ -8693,41 +8642,71 @@ _CLIPPED_CTX_STATUS_RE = re.compile(
     re.IGNORECASE)
 
 
-def _pane_model_from(tail: str) -> str | None:
-    """末尾行群から実モデル名を読む。statusline（ctx 表示・Codex footer・
-    ``Model:`` 行）だけを見る。会話本文は読まない。
+_MODEL_RULE = re.compile(r"[─━]{8,}(?: +[^─━\s][^\n]*? +[─━]+)?")
+_CLAUDE_MODEL_FIELD = re.compile(
+    r"(?:Claude )?(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)"
+    r"(?: \([\d.]+\s*[MK] context\))?", re.IGNORECASE)
+_CLAUDE_MODEL_MODE = re.compile(r"(?:⏵⏵ (?:auto mode|accept edits) on|⏸ manual mode on)(?:\s.*)?")
+_AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
+_AGY_MODEL_ID = r"gemini[- ]\d+(?:\.\d+)?(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
+_AGY_MODEL_FOOTER = re.compile(
+    r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
+    r"(?:(?:auto|plan|accept[- ]edits)\s+·\s+)?"
+    rf"(?P<model>{_AGY_MODEL_ID})(?: \((?P<label_effort>{_AGY_MODEL_EFFORT})\))?"
+    rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?", re.IGNORECASE)
+_HARNESS_MODEL_PROVIDER = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 
-    2026-09-07 WSL2 実害: statusline 未設定の Claude Code 親が「gpt-5.6-terra
-    の子に委任」と話しただけで、末尾全体フォールバックが gpt-5.6 を実モデルと
-    誤読し、cockpit で Codex 表示になった。statusline が無いペインは None を
-    返し、ORRERY Mail の登録（program / model）に判断を委ねる。"""
-    # Prefer the actual footer below the unindented Codex composer. Quoted
-    # footer-shaped text in an unsent draft must not override the real model.
-    for src in reversed(tail.splitlines()):
-        if re.fullmatch(r"›(?:\s+.*)?", src):
-            break
-        if not _STATUSLINE_HINT_RE.search(src):
-            continue
-        mm = _MODEL_PANE_RE.search(src)
-        if not mm:
-            continue
-        if mm.group(1):  # Claude family
-            return f"{mm.group(1).title()} {mm.group(2)}"
-        base, variant = mm.group(3), mm.group(4) or mm.group(5)
-        return f"{base}-{variant}" if variant else base
+
+def _model_composer(rows, glyph):
+    """A current input box immediately before its status, including wrapped drafts."""
+    if len(rows) < 3 or not _MODEL_RULE.fullmatch(rows[-1].strip()):
+        return False
+    for index in range(len(rows) - 3, -1, -1):
+        if _MODEL_RULE.fullmatch(rows[index].strip()):
+            prompt = re.fullmatch(rf"{glyph}(?:[ \t]+(.*))?", rows[index + 1])
+            return bool(prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""))
+    return False
+
+
+def _pane_model_from(rows):
+    """Read model fields from the current native status, outside the conversation."""
+    rows = [row.rstrip() for row in rows if row.strip()]
+    if rows and _CLAUDE_MODEL_MODE.fullmatch(rows[-1].strip()):
+        rows.pop()
+    if not rows:
+        return None
+    status = rows[-1].strip()
+    if _model_composer(rows[:-1], "❯"):
+        fields = [field.strip() for field in status.split("|")]
+        for model, metric in zip(fields, fields[1:]):
+            name = _CLAUDE_MODEL_FIELD.fullmatch(model.removeprefix("[").removesuffix("]"))
+            if name and (_CTX_RE.fullmatch(metric) or re.fullmatch(r"5h \d+% left", metric)):
+                return f"{name[1].title()} {name[2]}"
+    if (footer := _AGY_MODEL_FOOTER.fullmatch(status)) and _model_composer(rows[:-1], ">"):
+        model = footer["model"].lower().replace(" ", "-")
+        effort = (footer["effort"] or footer["label_effort"] or "").lower()
+        return model + "-" + effort if effort and not model.endswith("-" + effort) else model
     return None
 
 
 def _pane_model_for(pane_model: str | None, program: str | None) -> str | None:
-    """pane 由来モデルを採用してよいか。登録 program が示す vendor と食い違う
-    読み（claude-code の pane から gpt-*）は捨てて登録側に任せる。"""
-    if not pane_model:
-        return None
-    registered = _provider_of(program)
-    observed = _provider_of(pane_model)
-    if registered and observed and registered != observed:
-        return None
-    return pane_model
+    expected = _HARNESS_MODEL_PROVIDER.get(agent_card.HARNESS_KIND.get(program))
+    return pane_model if not expected or _provider_of(pane_model) == expected else None
+
+
+def _agent_model_fields(pane_model, registered_model, program, *, registered_display=None):
+    kind = agent_card.HARNESS_KIND.get(program)
+    expected = _HARNESS_MODEL_PROVIDER.get(kind)
+    model = _pane_model_for(pane_model, program)
+    if expected and _provider_of(registered_model) not in ("", expected):
+        registered_model = registered_display = None
+    raw = model or registered_model or ""
+    display = (_display_model(model) if model else registered_display or _display_model(raw))
+    if kind == "antigravity" and re.fullmatch(_AGY_MODEL_ID, raw, re.IGNORECASE):
+        label = re.sub(rf"[- ](?:{_AGY_MODEL_EFFORT})$", "", raw, flags=re.IGNORECASE)
+        display = label.replace("-", " ").title()
+    provider = "" if kind in harness_runtime.HARNESSES else expected or _provider_of(raw or registered_display or program)
+    return {"model": display, "model_raw": raw, "provider": provider}
 
 # 稼働経過時間。work 中: スピナー行の先頭尺。
 #   Claude: "(2m 24s · ↓ … tokens …)"（区切り · = U+00B7）
@@ -9219,6 +9198,12 @@ def _stop_turn_stall_monitor():
         _turn_stall_thread.join(timeout=4)
 
 
+def _model_screen_rows(text):
+    rows = normalize_terminal(text).splitlines()[-45:]
+    fenced_rows = _pane_fenced_rows(rows)
+    return rows[max(fenced_rows, default=-1) + 1:]
+
+
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     """Read the current control block; historical controls never outrank it.
 
@@ -9228,24 +9213,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     This is display observation only; compact admission uses terminal_state.
     """
     lines = text.splitlines()
-    fenced_rows = set()
-    fence = ""
-    opening = 0
-    explicit_opening = False
-    for index, line in enumerate(lines):
-        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
-        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
-            continue
-        delimiter, info = marker[1], marker[2].strip()
-        if fence and delimiter.startswith(fence) and not info:
-            fenced_rows.update(range(opening, index + 1))
-            fence = ""
-        elif not fence or (info and not explicit_opening):
-            opening, fence, explicit_opening = index, delimiter, bool(info)
-    # A clipped pane can start inside a fence. A lone, untagged delimiter
-    # may close that block. An info string identifies an unmatched opener.
-    if fence and explicit_opening:
-        fenced_rows.update(range(opening, len(lines)))
+    fenced_rows = _pane_fenced_rows(lines)
 
     def rule(line):
         # Newer Claude Code may label the input border with the session name
@@ -9287,120 +9255,49 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
-    def valid_inline_weekly_fields(row):
-        return all(_CODEX_WEEKLY_FIELD_RE.fullmatch(field.rstrip())
-                   for field in _CODEX_INLINE_WEEKLY_RE.findall(row))
-
     def chrome(line):
         row = line.strip()
-        if _CODEX_MODEL_FOOTER_RE.match(row) and not valid_inline_weekly_fields(row):
+        if _CODEX_MODEL_FOOTER_RE.match(row) and not codex_inline_weekly_valid(row):
             return False
         return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
                 or clipped_status(row) or usage_footer(row) or mode_footer(row)
                 or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
-    def codex_wrapped_chrome(suffix, *, allow_trailing_controls=True):
-        # Narrow panes can wrap the working directory and weekly usage across
-        # two extra rows. Join only indented rows after a model field separator.
-        rows = [row for row in suffix if row.strip()]
-        if (not rows or not _CODEX_MODEL_FOOTER_RE.match(rows[0]) or not rows[0].rstrip().endswith(" ·")
-                or not valid_inline_weekly_fields(rows[0])):
-            return False
-        for end in range(2, min(4, len(rows) + 1)):
-            continuation = rows[1:end]
-            if (all(row.startswith("  ") for row in continuation)
-                    and _CODEX_WRAPPED_FOOTER_RE.fullmatch(" ".join(row.strip() for row in continuation))):
-                return end == len(rows) or (allow_trailing_controls and all(chrome(row) for row in rows[end:]))
-        return False
-
-    def codex_task_continuation(row):
-        # Match the footer's two-column inset and exclude terminal controls,
-        # quoted lines, fences, and numbered options from free-form task text.
-        value = row[2:]
-        return (row.startswith("  ") and value and value[0].isalnum()
-                and not _NUMBERED_OPTION_RE.match(value)
-                and "·" not in value
-                and not value.lower().startswith(("waiting for startup", "would you like to ", "hooks need review"))
-                and not _CODEX_WEEKLY_FRAGMENT_RE.search(value.rstrip())
-                and not (_ASK_Q_RE.match(value) or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value)))
-
-    def terminal_columns(row):
-        return sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
-                   for char in row if unicodedata.category(char) not in {"Cf", "Me", "Mn"})
-
-    def plausible_task_wrap(rows, control_width):
-        # The status and control rows share the footer width. Wrapping the
-        # next word is plausible only if adding it exceeds that lower bound.
-        widths = [terminal_columns(row.rstrip()) for row in rows]
-        minimum_width = max(control_width, *widths)
-        return all(width + 1 + terminal_columns(row.split()[0]) > minimum_width
-                   for width, row in zip(widths[:-1], rows[1:]))
-
-    def codex_task_or_startup_chrome(suffix):
-        # The composer has a blank separator before the model row. Keep the
-        # expanded footer contiguous so that a separate block stays visible.
-        start = next((i for i, row in enumerate(suffix) if row.strip()), 0)
-        if start == 0:
-            return False
-        rows = suffix[start:]
-        while not rows[-1].strip():
-            rows.pop()
-        model = _CODEX_MODEL_FOOTER_RE.match(rows[0])
-        if (model is None or not rows[0].startswith("  ") or rows[0][2].isspace()
-                or any(not row.strip() for row in rows) or not valid_inline_weekly_fields(rows[0])):
-            return False
-
-        startup = shortcut = False
-        control_width = 0
-        for _ in range(2):
-            control = rows[-1].rstrip()
-            if control == _CODEX_STARTUP_ROW and not startup:
-                startup = True
-            elif _CODEX_SHORTCUT_ROW_RE.fullmatch(control) and not shortcut:
-                shortcut = True
-            else:
-                break
-            control_width = max(control_width, terminal_columns(control))
-            rows.pop()
-        fields = rows[0][model.end():].rstrip()
-        complete_model = _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(fields) is not None
-        if len(rows) == 1:
-            return startup and complete_model
-        if (startup and len(rows) == 2 and rows[1].startswith("  ·")
-                and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(rows[1].strip())):
-            return complete_model
-        if startup and codex_wrapped_chrome(rows, allow_trailing_controls=False):
-            head = fields.removesuffix(" ·")
-            return not head or _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(head) is not None
-        return ((startup or shortcut) and 2 <= len(rows) <= 3
-                and _CODEX_TASK_FOOTER_FIELDS_RE.fullmatch(fields) is not None
-                and all(codex_task_continuation(row) for row in rows[1:])
-                and plausible_task_wrap(rows, control_width))
-
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
     composer = None
-    extended_codex_footer = False
-    for index in range(len(lines) - 1, max(-1, len(lines) - 17), -1):
-        # Draft lines are indented, even when they quote a Claude or Codex prompt.
+    verified_codex = None
+    for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
+        # Draft lines are indented, even when they quote a terminal prompt.
         prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
         if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
+        is_codex = lines[index].startswith("›")
+        if is_codex:
+            verified_codex = codex_composer_footer(suffix, prompt[1])
+            if verified_codex:
+                composer = index
+                break
+            # A model-shaped rejection cannot become an activity footer via
+            # the looser context-only and control-only display rules below.
+            if any(_CODEX_MODEL_FOOTER_RE.match(row) for row in suffix):
+                continue
+        if len(lines) - index > 16:
+            continue
         if not any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
                    or usage_footer(row) or mode_footer(row)
                    or row.strip().startswith("? for shortcuts") for row in suffix):
             continue
-        extended_codex_footer = lines[index].startswith("›") and (
-            codex_task_or_startup_chrome(suffix) or codex_wrapped_chrome(suffix))
-        if extended_codex_footer or all(chrome(row) for row in suffix):
+        if all(chrome(row) for row in suffix):
             composer = index
             break
-    codex_composer = (composer is not None and lines[composer].startswith('›')
-        and any(_CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
-            or _CODEX_MODEL_FOOTER_RE.match(row)
-            for row in lines[composer + 1:]))
+    extended_codex_footer = verified_codex is not None and verified_codex.extended
+    codex_composer = (composer is not None and lines[composer].startswith("›")
+                      and (verified_codex is not None or any(
+                          _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
+                          for row in lines[composer + 1:])))
     current = lines[:composer] if composer is not None else lines[:]
     while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
         current.pop()
@@ -9523,9 +9420,9 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
         or _WIN_TRUNC_RE.search(tail_for_model)
     )
     ctx_window = re.sub(r"\s+", "", w.group(1)).upper() if w else None
-    # ペイン由来の実モデル (steruslineから抽出。末尾10行に限定して
-    # スクロールバッファ内のコード片やテキスト中の誤マッチを避ける)
-    pane_model = _pane_model_from(tail_for_model)
+    model_rows = _model_screen_rows(text)
+    card_model, card_effort = codex_model_effort(text)
+    pane_model = card_model.replace(" ", "-") if card_model else _pane_model_from(model_rows)
     act, work_block = current_activity or _runtime_activity(text)
     act = act or "wait"
     work_secs = work_disp = last_disp = None
@@ -9544,7 +9441,6 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
         if ms:
             h, m, s = ms[-1]
             _, last_disp = _dur(int(h or 0), int(m or 0), int(s))
-    card_model, card_effort = codex_model_effort(tail_for_model)
     result = {"ctx_used": ctx_used, "act_state": act,
               "ctx_window": ctx_window, "work_secs": work_secs,
               "work_disp": work_disp, "last_disp": last_disp, "pane_model": pane_model}
@@ -9574,6 +9470,9 @@ def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
             if generations.get(name) != generation:
                 _rt_cache.pop(name, None)
                 _provider_captures.pop(name, None)
+        for name, (_, (_, generation), _) in list(_NATIVE_CONTEXT_CACHE.items()):
+            if generations.get(name) != generation:
+                _NATIVE_CONTEXT_CACHE.pop(name, None)
         for name, (generation, _, _) in list(_human_wait_captures.items()):
             if generations.get(name) != generation:
                 _human_wait_captures.pop(name, None)
@@ -9636,7 +9535,7 @@ def _runtime_screen(target, program=None):
 
 
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
-    """Native context/activity from one capture; missing evidence stays unknown."""
+    """Capture current context and activity, retaining only a verified model within its generation."""
     generation = (program, _runtime_generation(created, session_id))
     now = time.monotonic()
     with _rt_lock:
@@ -9652,6 +9551,9 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 screen = _runtime_screen(f'={session}:', program)
             if screen is not None:
                 result = harness_context.parse_context(screen, program)
+                model = harness_context.parse_model(_model_screen_rows(screen), program)
+                if model:
+                    result['pane_model'] = model
                 result['act_state'] = harness_activity.parse_activity(screen, program)
                 evidence = human_wait.observe(screen, program, result['act_state'])
                 phase = reader_compaction(screen, (program,))
@@ -9662,6 +9564,12 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
         except (OSError, subprocess.SubprocessError):
             pass
     with _rt_lock:
+        previous = _NATIVE_CONTEXT_CACHE.get(session)
+        if previous and previous[0] > now:
+            return previous[2] if previous[1] == generation else result
+        if (created and session_id and previous and previous[1] == generation
+                and not result.get('pane_model') and previous[2].get('pane_model')):
+            result['pane_model'] = previous[2]['pane_model']
         if len(_NATIVE_CONTEXT_CACHE) > 512:
             _NATIVE_CONTEXT_CACHE.clear()
         _NATIVE_CONTEXT_CACHE[session] = (now, generation, result)
