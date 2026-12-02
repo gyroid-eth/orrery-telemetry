@@ -423,13 +423,40 @@ def test_refresh_plugin_only_replaces_same_version_cache_without_bridge_side_eff
         assert all(before[key][0] == after[key][0] and before[key][1] != after[key][1] for key in before)
         assert all(hook["trustStatus"] == "modified" for hook in updated_hooks)
         assert "ORRERY Codex hooks need review." in refreshed.stdout
+        paired_env = {**environment, "ORRERY_UPDATE_REPORT_HOOK_STATUS": "1"}
+        before_review = config.read_bytes()
+        pending = subprocess.run(refresh_args, env=paired_env, capture_output=True, text=True)
+        assert pending.returncode == 20, (pending.stdout, pending.stderr)
+        assert config.read_bytes() == before_review
         fixture_approvals(original_config, updated_hooks)
         approved_config = config.read_bytes()
-        unchanged = subprocess.run(refresh_args, env=environment, capture_output=True, text=True)
+        unchanged = subprocess.run(refresh_args, env=paired_env, capture_output=True, text=True)
         assert unchanged.returncode == 0, unchanged.stderr
         assert "Current ORRERY Codex hook approval verified." in unchanged.stdout
         assert "review/approve" not in unchanged.stdout
         assert config.read_bytes() == approved_config
+
+
+@needs_codex_cli
+def test_refresh_plugin_only_reports_unobservable_status(tmp_path: Path) -> None:
+    home = _prepare_home(tmp_path)
+    install_dir = home / ".agentstack" / "integrations" / "codex_app"
+    _seed_old_local_plugin(home, install_dir)
+    _deploy_current_plugin_payload(install_dir)
+    codex = shutil.which("codex")
+    assert codex is not None
+    wrapper = tmp_path / "codex-without-hook-discovery"
+    wrapper.write_text(f'#!/bin/sh\n[ "$1" != app-server ] || exit 1\nexec {shlex.quote(codex)} "$@"\n')
+    wrapper.chmod(0o700)
+    before = (home / ".codex/config.toml").read_bytes()
+    result = subprocess.run(
+        _refresh_args(home, install_dir, str(wrapper)),
+        env={**_environment(home), "ORRERY_UPDATE_REPORT_HOOK_STATUS": "1"},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 21, (result.stdout, result.stderr)
+    assert "Inspect /hooks" in result.stdout and "review/approve" not in result.stdout
+    assert (home / ".codex/config.toml").read_bytes() == before
 
 
 @pytest.mark.parametrize(

@@ -161,7 +161,26 @@ def plugin_hooks(server, cwd: Path, plugin_id: str | None) -> list[dict]:
     return [h for h in hooks if h.get('pluginId') == plugin_id]
 
 
-def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None) -> int:
+def cached_hook_root(home: Path, plugin_id: str, hooks: list[dict]) -> Path:
+    """Find the selected cache version from this home and this RPC response."""
+    plugin, _, marketplace = plugin_id.partition('@')
+    if not re.fullmatch(r'agentstack-codex-app@[a-z0-9-]+', plugin_id) or not hooks:
+        raise TrustUnavailable('installed plugin hooks are unavailable')
+    value = hooks[0].get('sourcePath')
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise TrustUnavailable('plugin hook source is unavailable')
+    source = Path(value).resolve(strict=True)
+    root = source.parent.parent
+    # The generated child HOME inherits plugins through a symlink. Resolve
+    # that cache once, but keep the marketplace and plugin boundaries exact.
+    cache = (home / 'plugins/cache').resolve(strict=True)
+    if source != root / 'hooks/hooks.json' or root.parent != cache / marketplace / plugin:
+        raise TrustUnavailable('plugin hooks are outside the selected home cache')
+    return root
+
+
+def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | None,
+                        plugin_root: Path | None = None) -> int:
     """Return 20 for review required, 21 for an unverifiable approval state."""
     try:
         if plugin_id is None:
@@ -176,30 +195,43 @@ def check_hook_approval(binary: str, home: Path, cwd: Path, plugin_id: str | Non
                 return 0
         else:
             required = {plugin_id}
-        cwd = cwd.resolve()
-        with AppServer(binary, home.resolve(), cwd, timeout=5) as server:
-            hooks = [hook for hook in plugin_hooks(server, cwd, plugin_id)
-                     if hook.get('pluginId') in required and hook.get('source') == 'plugin']
+        home, cwd = home.resolve(), cwd.resolve()
+        with AppServer(binary, home, cwd, timeout=5) as server:
+            reported = plugin_hooks(server, cwd, plugin_id)
+        verify_payload = plugin_root is not None or plugin_id is None
+        if not verify_payload:
+            hooks = [hook for hook in reported if hook.get('source') == 'plugin']
+        else:
+            hooks = []
+            for selected in sorted(required):
+                rows = [hook for hook in reported if hook.get('pluginId') == selected]
+                root = plugin_root.resolve() if plugin_root is not None else cached_hook_root(home, selected, rows)
+                hooks.extend(scoped_hook_rows(rows, selected, root))
         states = [hook.get('trustStatus') for hook in hooks]
         if any(state in ('untrusted', 'modified') for state in states):
             print('ORRERY Codex hooks need review. Open Codex /hooks and review and approve the current hooks.')
             return 20
-        if {hook['pluginId'] for hook in hooks} == required and all(state == 'trusted' for state in states):
+        enabled = not verify_payload or all(hook.get('enabled') is True for hook in hooks)
+        if enabled and {hook['pluginId'] for hook in hooks} == required and all(state == 'trusted' for state in states):
             print('Current ORRERY Codex hook approval verified.')
             return 0
-    except (TrustUnavailable, OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
         pass
     print('Current ORRERY Codex hook approval could not be verified. Check Codex /hooks.')
     return 21
 
 
 def scoped_hooks(server, cwd: Path, plugin_id: str, root: Path):
+    return scoped_hook_rows(plugin_hooks(server, cwd, plugin_id), plugin_id, root)
+
+
+def scoped_hook_rows(hooks: list[dict], plugin_id: str, root: Path):
+    """Validate every installed hook in a single hooks/list snapshot."""
     if not re.fullmatch(r'agentstack-codex-app@[a-z0-9-]+', plugin_id):
         raise TrustUnavailable('plugin is not owned by ORRERY')
     manifest = json.loads((root/'.codex-plugin/plugin.json').read_text())
     if manifest.get('name') != 'agentstack-codex-app':
         raise TrustUnavailable('plugin manifest ownership mismatch')
-    hooks = plugin_hooks(server, cwd, plugin_id)
     definition = json.loads((root/'hooks/hooks.json').read_text())['hooks']
     expected = {''.join(c for c in event.lower() if c.isalnum()):
                     [handler for group in groups for handler in group['hooks']]
@@ -350,9 +382,12 @@ def main():
     check.add_argument('--shared-codex-home', required=True, type=Path)
     check.add_argument('--cwd', required=True, type=Path)
     check.add_argument('--plugin-id')
+    check.add_argument('--plugin-root', type=Path, help='verify all hooks in the selected plugin payload')
     args = parser.parse_args()
     if args.operation == 'check':
-        return check_hook_approval(args.codex_binary, args.shared_codex_home, args.cwd, args.plugin_id)
+        if args.plugin_root is not None and args.plugin_id is None:
+            parser.error('--plugin-root requires --plugin-id')
+        return check_hook_approval(args.codex_binary, args.shared_codex_home, args.cwd, args.plugin_id, args.plugin_root)
     try:
         if args.operation == 'plan':
             atomic_json(Path(args.output), capture_plan(args.codex_binary, Path(args.shared_codex_home).resolve(),
