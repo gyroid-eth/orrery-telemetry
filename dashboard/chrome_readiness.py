@@ -9,6 +9,7 @@ import re
 import subprocess
 
 LOG = logging.getLogger(__name__)
+_MAC_APPLICATIONS = Path("/Applications")
 APPROVAL_REASON = ('Chrome requires approval for this debugging connection. '
                    'In Chrome, choose Allow when “Allow remote debugging?” appears.')
 
@@ -150,6 +151,13 @@ def _mac_state():
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     if chrome.returncode == 1:
+        try:
+            applications = (_MAC_APPLICATIONS, Path.home() / "Applications")
+            if not any((directory / "Google Chrome.app").is_dir() for directory in applications):
+                return "not_found"
+        except (OSError, RuntimeError):
+            # Chrome is stopped even when its installation cannot be checked.
+            pass
         return "stopped"
     if chrome.returncode != 0:
         return "unknown"
@@ -175,10 +183,12 @@ def personal_browser_reason(*, wsl):
     setup = "Open chrome://inspect/#remote-debugging in Chrome and enable remote debugging."
     return {
         "stopped": f"Chrome is not running on {host}. Start Google Chrome, then enable remote debugging in chrome://inspect/#remote-debugging.",
+        "not_found": ("Google Chrome was not found in the usual Applications folders. Install Google Chrome "
+                      f"or open it if installed elsewhere. {setup}"),
         "debugging": f"Chrome's remote debugging is unavailable on {host}. {setup}",
         "approval": APPROVAL_REASON,
         "reply_timeout": f"Chrome's DevTools did not respond in time on {host}. Try again with Chrome open.",
         "permission": "ORRERY cannot read Chrome's debugging status. Allow access to Chrome's data in macOS Privacy & Security.",
         "interop": f"ORRERY cannot check Windows Chrome from WSL. Check Windows interop. {setup}",
         "unknown": f"ORRERY could not check Chrome on {host}. {setup}",
-    }.get(state, ""), state in {"stopped", "debugging", "reply_timeout"}
+    }.get(state, ""), state in {"stopped", "not_found", "debugging", "reply_timeout"}
