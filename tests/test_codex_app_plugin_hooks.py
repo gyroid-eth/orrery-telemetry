@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +40,10 @@ def test_plugin_hooks_wire_every_p1_telemetry_event():
 
 def test_plugin_shell_hook_is_synchronous_and_uses_the_core_key_guard():
     group = json.loads(HOOKS.read_text())["hooks"]["PreToolUse"][1]
-    assert group["matcher"] == "^(exec_command|shell_command|shell)$"
+    for name in ("Bash", "exec_command", "shell_command", "shell"):
+        assert re.fullmatch(group["matcher"], name), name
+    for name in ("apply_patch", "mcp__fixture__shell"):
+        assert re.fullmatch(group["matcher"], name) is None, name
     assert group["hooks"] == [{"type": "command", "command": '\"$PLUGIN_ROOT/scripts/run-key-read-guard.sh\"',
                                "async": False, "timeoutSec": 5, "timeout": 5}]
     assert (PLUGIN / "scripts/run-key-read-guard.sh").stat().st_mode & 0o111
