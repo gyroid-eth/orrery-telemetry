@@ -211,6 +211,8 @@ def test_codex_plugin_executes_same_installed_guard(tmp_path):
     done = hook(['/bin/bash', '-lc', 'security find-generic-password -w -s fixture-model-key'], e,
                 tool='shell_command', entry=PLUGIN)
     assert done.returncode == 2
+    assert hook('security find-generic-password -w -s fixture-model-key', e, tool='Bash', entry=PLUGIN).returncode == 2
+    assert hook('git status', e, tool='Bash', entry=PLUGIN).returncode == 0
     (core_hooks / 'deny-llm-key-read.sh').unlink()
     assert hook('git status', e, tool='exec_command', entry=PLUGIN).returncode == 0
     assert hook('secret-tool lookup service fixture-local', e, tool='exec_command', entry=PLUGIN).returncode == 2

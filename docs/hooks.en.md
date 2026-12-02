@@ -243,10 +243,9 @@ For new isolated-global launches, SessionEnd does not prove provider exit. The w
 
 ## Keep model credential reads out of the agent shell
 
-Claude Bash, dsh, and Hermes use the shared `deny-llm-key-read.py` decision.
-Codex CLI exposes shell hooks as `Bash`, while the current ORRERY plugin matcher
-contains the older tool names. The generated exec policy below covers the
-listed command prefixes independently of that plugin.
+Claude Bash, Codex, dsh, and Hermes use the shared `deny-llm-key-read.py` decision.
+The Codex plugin matches the `Bash` shell hook name and the older shell tool names.
+The updated hook definition takes effect after the user reviews and approves it in `/hooks`.
 
 On macOS and WSL, ORRERY writes `rules/orrery-child-shell-guard.rules` into the
 generated Codex home on launch and resume. macOS rules forbid direct

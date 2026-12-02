@@ -262,9 +262,9 @@ ORRERY に参加する Claude Code の SessionStart は、指示ファイルの�
 
 ## ローカルモデルの鍵をagentのshellから読まない
 
-Claude の Bash、dsh、Hermes は共通の `deny-llm-key-read.py` を使います。
-Codex CLI は shell hook に `Bash` という名前を使います。既存の ORRERY plugin の
-matcher は旧来のツール名で定義されているため、次の exec policy が指定のコマンドを止めます。
+Claude の Bash、Codex、dsh、Hermes は共通の `deny-llm-key-read.py` を使います。
+Codex の plugin は、shell hook の `Bash` と従来の shell ツール名に一致します。
+更新した hook 定義は、利用者が `/hooks` で確認・承認すると有効になります。
 
 macOS と WSL では、ORRERY が Codex の起動・再開用 HOME に
 `rules/orrery-child-shell-guard.rules` を生成します。Mac では

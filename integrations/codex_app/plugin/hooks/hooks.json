@@ -87,7 +87,7 @@
         ]
       },
       {
-        "matcher": "^(exec_command|shell_command|shell)$",
+        "matcher": "^(Bash|exec_command|shell_command|shell)$",
         "hooks": [
           {
             "type": "command",
