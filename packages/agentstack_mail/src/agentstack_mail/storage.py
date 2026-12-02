@@ -31,12 +31,14 @@ import stat
 import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, AsyncIterator, Iterable, Sequence, TypeVar, cast
 
+import anyio
 from filelock import FileLock, SoftFileLock, Timeout
 from git import Actor, Repo
 from git.index.fun import run_commit_hook
@@ -97,6 +99,28 @@ def _windows_git_path(path: Path) -> Path:
 # Commit Queue - Batches multiple commits to reduce lock contention
 # =============================================================================
 
+async def _wait_for_cleanup(task: asyncio.Task[Any]) -> Any:
+    """Preserve cancellation after the operation is safe to leave."""
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with anyio.CancelScope(shield=True):
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
+class _CommitQueueUnavailable(RuntimeError):
+    pass
+
+
 @dataclass
 class _CommitRequest:
     """A pending commit request in the queue."""
@@ -136,12 +160,15 @@ class _CommitQueue:
         max_queue_size: int = 100,
     ) -> None:
         self._queue: asyncio.Queue[_CommitRequest] = asyncio.Queue(maxsize=max_queue_size)
+        # The same worker also handles overflow in FIFO order. The archive
+        # bytes are already on disk, so only commit requests wait here.
+        self._overflow: deque[_CommitRequest] = deque()
+        self._accepting = False
         self._max_batch_size = max_batch_size
         self._max_wait_ms = max_wait_ms
-        self._max_queue_size = max_queue_size
         self._task: asyncio.Task[None] | None = None
+        self._stop_task: asyncio.Task[None] | None = None
         self._stopped = False
-        self._lock = asyncio.Lock()
         self._enqueued = 0
         self._batched = 0
         self._commits = 0
@@ -158,6 +185,7 @@ class _CommitQueue:
             "commits": self._commits,
             "avg_batch_size": round(avg_batch, 2),
             "queue_size": self._queue.qsize(),
+            "overflow_size": len(self._overflow),
             "running": self._task is not None and not self._task.done(),
         }
 
@@ -166,26 +194,44 @@ class _CommitQueue:
         if self._task is not None:
             return
         self._stopped = False
+        self._accepting = True
+        self._stop_task = None
         self._task = asyncio.create_task(self._process_loop())
 
     async def stop(self, timeout_seconds: float = 5.0) -> None:
         """Stop the queue processor, draining pending commits."""
-        if self._task is None:
-            return
+        if self._stop_task is None:
+            if self._task is None:
+                return
+            self._accepting = False
+            self._stop_task = asyncio.create_task(self._stop_worker(self._task, timeout_seconds))
+        await _wait_for_cleanup(self._stop_task)
+
+    async def _stop_worker(self, worker: asyncio.Task[None], timeout_seconds: float) -> None:
         try:
             async with asyncio.timeout(timeout_seconds):
                 await self._queue.join()
         except TimeoutError:
             _logger.warning(
                 "commit_queue.drain_timeout",
-                extra={"queue_size": self._queue.qsize()},
+                extra={"queue_size": self._queue.qsize(), "overflow_size": len(self._overflow)},
             )
         finally:
             self._stopped = True
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
+            worker.cancel()
+            try:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker
+            finally:
+                self._task = None
+                # Resolve every caller whose commit did not start.
+                while not self._queue.empty():
+                    request = self._queue.get_nowait()
+                    request.future.set_exception(RuntimeError("archive commit queue stopped before commit"))
+                    self._queue.task_done()
+                while self._overflow:
+                    request = self._overflow.popleft()
+                    request.future.set_exception(RuntimeError("archive commit queue stopped before commit"))
 
     async def enqueue(
         self,
@@ -208,11 +254,14 @@ class _CommitQueue:
                 instead of raised.
 
         Raises:
-            asyncio.QueueFull: If queue is at capacity
+            RuntimeError: If the commit queue is closing or unavailable.
             Exception: Any exception from the actual commit operation (wait=True only)
         """
         if not rel_paths:
             return
+
+        if not self._accepting or self._task is None or self._task.done():
+            raise _CommitQueueUnavailable("archive commit queue is not accepting requests")
 
         request = _CommitRequest(
             repo_root=repo_root,
@@ -220,57 +269,48 @@ class _CommitQueue:
             message=message,
             rel_paths=list(rel_paths),
         )
-        self._enqueued += 1
-
-        # If queue processor isn't running, fall back to direct commit
-        if self._task is None or self._task.done():
-            if wait:
-                await _commit_direct(repo_root, settings, message, rel_paths)
-            else:
-                _spawn_background_commit(repo_root, settings, message, rel_paths)
-            return
-
-        try:
+        if self._overflow or self._queue.full():
+            self._overflow.append(request)
+        else:
             self._queue.put_nowait(request)
-        except asyncio.QueueFull:
-            # Queue is full - fall back to direct commit
-            _logger.warning("commit_queue.full", extra={"queue_size": self._queue.qsize()})
-            if wait:
-                await _commit_direct(repo_root, settings, message, rel_paths)
-            else:
-                _spawn_background_commit(repo_root, settings, message, rel_paths)
-            return
+        self._enqueued += 1
 
         if wait:
             # Wait for the commit to complete
-            await request.future
+            try:
+                await asyncio.shield(request.future)
+            except asyncio.CancelledError:
+                # A cancelled caller does not cancel the pending audit write.
+                request.future.add_done_callback(_log_unawaited_commit_result)
+                raise
         else:
             # Consume the future so failures are logged, not "never retrieved"
             request.future.add_done_callback(_log_unawaited_commit_result)
+
+    def _refill_queue(self) -> None:
+        # Refill before yielding so Queue.join() also covers overflow.
+        while self._overflow and not self._queue.full():
+            self._queue.put_nowait(self._overflow.popleft())
 
     async def _process_loop(self) -> None:
         """Background loop that processes queued commits."""
         while not self._stopped:
             batch: list[_CommitRequest] = []
             try:
-                # Wait for first request with timeout
-                try:
-                    first = await asyncio.wait_for(
-                        self._queue.get(),
-                        timeout=self._max_wait_ms / 1000.0,
-                    )
-                except asyncio.TimeoutError:
-                    continue
+                # No periodic idle wakeup is necessary; stop() cancels this
+                # await after draining the queue.
+                first = await self._queue.get()
+                batch = [first]
+                self._refill_queue()
 
                 # Collect more requests if available (non-blocking)
-                batch = [first]
                 deadline = time.monotonic() + (self._max_wait_ms / 1000.0)
 
                 while len(batch) < self._max_batch_size and time.monotonic() < deadline:
                     try:
                         request = self._queue.get_nowait()
-                        if request.settings is not None:  # Skip sentinels
-                            batch.append(request)
+                        batch.append(request)
+                        self._refill_queue()
                     except asyncio.QueueEmpty:
                         # Brief wait to allow more requests to arrive
                         await asyncio.sleep(0.005)
@@ -279,7 +319,15 @@ class _CommitQueue:
                 # Process the batch
                 await self._process_batch(batch)
 
+            except asyncio.CancelledError:
+                for request in batch:
+                    if not request.future.done():
+                        request.future.set_exception(RuntimeError("archive commit interrupted during shutdown"))
+                raise
             except Exception as e:
+                for request in batch:
+                    if not request.future.done():
+                        request.future.set_exception(e)
                 _logger.exception("commit_queue.error", extra={"error": str(e)})
                 await asyncio.sleep(0.1)  # Back off on errors
             finally:
@@ -421,10 +469,13 @@ async def shutdown_commit_queue(timeout_seconds: float = 5.0) -> None:
 
     global _COMMIT_QUEUE, _COMMIT_QUEUE_LOCK
     queue = _COMMIT_QUEUE
-    _COMMIT_QUEUE = None
-    _COMMIT_QUEUE_LOCK = None
-    if queue is not None:
-        await queue.stop(timeout_seconds=timeout_seconds)
+    try:
+        if queue is not None:
+            await queue.stop(timeout_seconds=timeout_seconds)
+    finally:
+        if _COMMIT_QUEUE is queue:
+            _COMMIT_QUEUE = None
+            _COMMIT_QUEUE_LOCK = None
 
     tasks = list(_BACKGROUND_COMMIT_TASKS)
     if not tasks:
@@ -802,6 +853,16 @@ class AsyncFileLock:
         self._process_lock: asyncio.Lock | None = None
         self._process_lock_held = False
 
+    async def _acquire(self, *args: float) -> None:
+        def acquire_and_record() -> None:
+            self._lock.acquire(*args)
+            self._held = True
+            self._write_metadata()
+
+        # The executor can take ownership even after its caller is cancelled.
+        # Wait for that result so the cancellation path can release the lock.
+        await _wait_for_cleanup(asyncio.create_task(_to_thread(acquire_and_record)))
+
     async def __aenter__(self) -> None:
         """Acquire the file lock with adaptive retry and stale lock detection.
 
@@ -855,11 +916,9 @@ class AsyncFileLock:
 
                 try:
                     if self._timeout <= 0:
-                        await _to_thread(self._lock.acquire)
+                        await self._acquire()
                     else:
-                        await _to_thread(self._lock.acquire, per_attempt_timeout)
-                    self._held = True
-                    await _to_thread(self._write_metadata)
+                        await self._acquire(per_attempt_timeout)
 
                     # Log successful acquisition if it took retries
                     if attempt > 0:
@@ -884,9 +943,7 @@ class AsyncFileLock:
                         if cleaned:
                             # Stale lock was cleaned - try once more with short timeout
                             try:
-                                await _to_thread(self._lock.acquire, 1.0)
-                                self._held = True
-                                await _to_thread(self._write_metadata)
+                                await self._acquire(1.0)
                                 _logger.info(
                                     "file_lock.acquired_after_stale_cleanup",
                                     extra={"path": str(self._path)},
@@ -2127,7 +2184,9 @@ async def _commit_direct(
             # +2 to allow: normal retries + 1 potential EMFILE recovery + 1 last resort after stale lock clean
             for attempt in range(max(2, max_index_lock_retries + 2)):
                 try:
-                    await _to_thread(_perform_commit, attempt_repo)
+                    commit_task = asyncio.create_task(_to_thread(_perform_commit, attempt_repo))
+                    # Native Git keeps running after the awaiting task is cancelled.
+                    await _wait_for_cleanup(commit_task)
                     break
                 except OSError as exc:
                     # Handle EMFILE (too many open files)
@@ -2247,7 +2306,14 @@ async def _commit(
     if use_queue:
         # Use commit queue for batching under high load
         queue = await _get_commit_queue()
-        await queue.enqueue(repo_root, settings, message, rel_paths, wait=wait)
+        try:
+            await queue.enqueue(repo_root, settings, message, rel_paths, wait=wait)
+        except _CommitQueueUnavailable:
+            if wait:
+                raise
+            # Audit files already exist. Let startup repair them without
+            # making a completed asynchronous archive write look like a failure.
+            _logger.warning("commit_async.deferred_until_startup")
     elif wait:
         # Direct commit without queue
         await _commit_direct(repo_root, settings, message, rel_paths)

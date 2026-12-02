@@ -228,7 +228,7 @@ def test_graph_payload_and_spawn_only_preserve_timestamp_health(monkeypatch):
         },
         "degraded": True,
     }
-    monkeypatch.setattr(server, "_raw_graph", lambda: unhealthy)
+    monkeypatch.setattr(server, "_raw_graph", lambda **kwargs: unhealthy)
     server.invalidate_display_reuse()  # an answer another test left must not stand in
     payload = server.graph_payload(4, True)
     assert payload["degraded"] is True
@@ -262,6 +262,79 @@ def test_graph_payload_and_spawn_only_preserve_timestamp_health(monkeypatch):
         thread.join()
     assert spawn_only["error"] == "RuntimeError: timestamp fixture failed"
     assert spawn_only["degraded"] is True and spawn_only["spawn_only"] is True
+
+
+def test_lineage_only_skips_aggregation_and_preserves_mixed_timestamp_health(monkeypatch, tmp_path):
+    database = _make_db(tmp_path / "lineage.sqlite3", "mixed", retired_at=True)
+    monkeypatch.setattr(graph_data, "PROJECT_HUMAN_KEY", PROJECT)
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+    statements = []
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE agents SET retired_at = 'retired' WHERE id = 4")
+        connection.execute("INSERT INTO messages VALUES (3, 1, 1, 'malformed', 'normal')")
+        connection.execute("INSERT INTO message_recipients VALUES (3, 2, 'to')")
+        full = graph_data.build_graph(connection=connection)
+        connection.set_trace_callback(statements.append)
+        lineage = graph_data.build_graph(connection=connection, lineage_only=True)
+
+    assert full["edges"] and lineage["edges"] == []
+    assert lineage["spawn"] == full["spawn"]
+    assert lineage["degraded"] is full["degraded"] is True
+    assert lineage["timestamp_diagnostics"] == full["timestamp_diagnostics"]
+    projection = lambda data: [
+        (node["name"], node["program"], node["last_active"], node["retired"])
+        for node in data["nodes"]
+    ]
+    assert projection(lineage) == projection(full)
+    assert all("GROUP BY" not in sql for sql in statements)
+
+
+@pytest.mark.parametrize("change", [None, "contents", "during_upgrade", "no_mark"])
+def test_cold_mixed_mode_reuses_lineage_only_with_a_verified_snapshot(monkeypatch, tmp_path, change):
+    import os
+
+    database = _make_db(tmp_path / "mixed-cache.sqlite3", "mixed", retired_at=True)
+    monkeypatch.setattr(graph_data, "PROJECT_HUMAN_KEY", PROJECT)
+    monkeypatch.setattr(graph_data, "DB_PATH", str(database))
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+    monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
+    os.utime(database, (1, 1))
+    build = graph_data.build_graph
+    connect = sqlite3.connect
+    statements = []
+
+    def read_connection(*args, **kwargs):
+        con = connect(*args, **kwargs)
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(graph_data.sqlite3, "connect", read_connection)
+    def update_mail():
+        with connect(database) as con:
+            con.execute("UPDATE messages SET importance='normal' WHERE id=1")
+
+    partial = server._cached_raw_graph(graph_data, lineage_only=True)
+    if change == "contents":
+        update_mail()
+    if change == "during_upgrade":
+        def build_while_mail_changes(**kwargs):
+            if "lineage" in kwargs:
+                update_mail()
+            return build(**kwargs)
+
+        monkeypatch.setattr(graph_data, "build_graph", build_while_mail_changes)
+    if change == "no_mark":
+        monkeypatch.setattr(graph_data, "mail_mark", lambda **_: None)
+    full = server._cached_raw_graph(graph_data)
+
+    history_queries = [sql for sql in statements if "WITH inbound AS" in sql]
+    assert len(history_queries) == (1 if change is None else 2)
+    assert full == build()
+    if change in ("contents", "during_upgrade"):
+        assert full["spawn"] != partial["spawn"]
+    else:
+        assert full["spawn"] == partial["spawn"]
+        assert full["timestamp_diagnostics"] == partial["timestamp_diagnostics"]
 
 
 def test_dashboard_startup_never_analyzes_the_foreign_mail_database():
@@ -332,7 +405,7 @@ def test_project_resolution_errors_survive_graph_http_wrapper(
         if failure == "sqlite-error" else "Mail project not found"
     )
     assert data["error"] == expected_error
-    monkeypatch.setattr(server, "_raw_graph", lambda: data)
+    monkeypatch.setattr(server, "_raw_graph", lambda **kwargs: data)
     payload = server._graph_response(4, True, spawn_only)
     assert payload["nodes"] == payload["edges"] == payload["spawn"] == []
     assert payload["degraded"] is True

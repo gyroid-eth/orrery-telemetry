@@ -463,7 +463,7 @@ Codex の `history_binding` が `bound` のときは、照合済みの `history_
 
 #### Antigravity（API 48）
 
-legacy の管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。同じ起動の複数の UUID を受領した場合は `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
+legacy の管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。top-level TUI の statusLine は authoritative で、`/new`・再ログイン・`/resume` などで top-level の UUID が変わると receipt を新しい会話へ rebind します。subagent の SessionStart/PreInvocation が別 UUID を送っても、statusLine が bound した receipt を置き換えたり `session_conflict` にしたりしません。statusLine による binding がまだ無い hook-only の起動で複数の UUID を受けた場合は、従来どおり `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
 
 ### その他の agent 表示 field
 

@@ -1378,7 +1378,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('unknown', 'prior_delivery_unconfirmed' if before.empty else 'enter_not_confirmed',
                          owned=before if same_draft(before) else None)
         if retry_pending and before.empty:
-            if delivery != 'unread':
+            if before.editor == 'codex' or delivery != 'unread':
+                # A queued Codex paste can still be waiting for its first
+                # redraw. An unread message and an empty frame do not prove
+                # the bytes were discarded, so wait for the owned draft.
                 return defer('unknown', 'prior_delivery_unconfirmed')
             # The Mail is still unread and no draft is visible: a fresh paste
             # cannot deliver it twice. Clear the handoff's old failure marker
@@ -1425,8 +1428,13 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'editor_changed')
                 if sized_notice and (current.claude_notice_size is None or not _claude_notice_fits(current, text)):
                     return defer('refused', 'notice_layout_changed')
-                if claim_handoff is not None and not claim_handoff(resuming=False):
-                    return defer('unknown', 'prior_delivery_unconfirmed')
+                if claim_handoff is not None:
+                    claim_codex = getattr(enter_handoff, 'claim_codex', None)
+                    claimed = (claim_codex(current, text)
+                               if current.editor == 'codex' and claim_codex is not None
+                               else claim_handoff(resuming=False))
+                    if not claimed:
+                        return defer('unknown', 'prior_delivery_unconfirmed')
                 if digest:
                     try:
                         os.ftruncate(fd, 0)
