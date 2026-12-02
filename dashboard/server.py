@@ -3370,6 +3370,43 @@ def _deliverable_signature(info):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _deliverable_stat(path):
+    try:
+        return os.stat(path)
+    except OSError:
+        return None
+
+
+def _deliverable_header(path, previous):
+    info = _deliverable_stat(path)
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        return None
+    signature = _deliverable_signature(info) if info is not None else None
+    if signature is not None and previous is not None and previous[0] == signature:
+        return signature, previous[1], int(info.st_mtime)
+
+    observed = None
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(800)
+            if signature is not None:
+                try:
+                    observed = _deliverable_signature(os.fstat(fh.fileno()))
+                except OSError:
+                    pass
+    except OSError:
+        return None
+
+    match = _AGENT_FM_RE.search(head)
+    agent = match.group(1).strip().strip('"').strip("'") if match else ""
+    info = _deliverable_stat(path)
+    # A readable log still has an entry when its mtime is unavailable. Only
+    # reuse headers verified against the file version before and after the read.
+    if info is None or signature != observed or signature != _deliverable_signature(info):
+        signature = None
+    return signature, agent, int(info.st_mtime) if info is not None else 0
+
+
 _DELIV_FULL_SCAN_SECONDS = 600
 
 
@@ -3404,7 +3441,11 @@ def _deliverable_directory_entries(root, previous, current, *, force=False):
                             files.append(entry.name)
                 # Do not reuse an enumeration concurrent with a rename/write.
                 # The next refresh retries even if no further changes occur.
-                if _deliverable_signature(os.stat(directory, follow_symlinks=False)) == signature:
+                try:
+                    observed = _deliverable_signature(os.stat(directory, follow_symlinks=False))
+                except OSError:
+                    observed = None
+                if observed == signature:
                     current[directory] = (signature, tuple(dirs), tuple(files))
             yield directory, files
             pending.extend(reversed(dirs))
@@ -3451,37 +3492,22 @@ def _deliverables_index() -> dict:
                     if real_fp in seen_files:
                         continue
                     seen_files.add(real_fp)
-                    try:
-                        info = os.stat(fp)
-                        if not stat.S_ISREG(info.st_mode):
-                            continue
-                        signature = _deliverable_signature(info)
-                        old = previous.get(real_fp)
-                        if old is not None and old[0] == signature:
-                            ag = old[1]
-                        else:
-                            with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
-                                head = fh.read(800)
-                                # A concurrently changed file is not a reusable
-                                # observation. A subsequent refresh retries it.
-                                observed = _deliverable_signature(os.fstat(fh.fileno()))
-                            if observed != signature or _deliverable_signature(os.stat(fp)) != signature:
-                                continue
-                            m = _AGENT_FM_RE.search(head)
-                            ag = m.group(1).strip().strip('"').strip("'") if m else ""
-                    except OSError:
+                    header = _deliverable_header(fp, previous.get(real_fp))
+                    if header is None:
                         continue
-                    current[real_fp] = (signature, ag)
+                    signature, ag, mtime = header
+                    if signature is not None:
+                        current[real_fp] = (signature, ag)
                     if not ag:
                         continue
                     rel, vault_name = _deliverable_location(fp, real_fp, root, vault_root)
                     idx.setdefault(ag, []).append(
                         {"title": fn[:-3], "rel": rel, "vault": vault_name,
-                         "mtime": int(info.st_mtime)}
+                         "mtime": mtime}
                     )
         for v in idx.values():
             v.sort(key=lambda x: -x["mtime"])
-        _DELIV_CACHE.update(ts=now, key=cache_key, map=idx, files=current,
+        _DELIV_CACHE.update(ts=time.time(), key=cache_key, map=idx, files=current,
                             directories=current_dirs,
                             full_scan_ts=now if force_scan else last_full_scan)
         return idx

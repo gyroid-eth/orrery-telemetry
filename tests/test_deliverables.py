@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import threading
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
 
 import dashboard.server as server
 
@@ -215,3 +220,123 @@ def test_global_refresh_rechecks_symlink_targets_and_configured_roots(monkeypatc
 
     monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(other_root))
     assert set(server._deliverables_index()) == {"Outside"}
+
+
+@pytest.fixture
+def refresh_index(monkeypatch):
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "VAULT", "")
+    _reset_cache(monkeypatch)
+
+    def refresh():
+        server._DELIV_CACHE["ts"] = 0.0
+        return server._deliverables_index()
+
+    return refresh
+
+
+def test_file_stat_error_keeps_readable_log_and_failed_open_retries(monkeypatch, tmp_path, refresh_index):
+    first = tmp_path / "LOG_stat.md"
+    second = tmp_path / "LOG_open.md"
+    _write_log(tmp_path, first.name, "StatAgent")
+    _write_log(tmp_path, second.name, "OpenAgent")
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(tmp_path))
+    assert set(refresh_index()) == {"StatAgent", "OpenAgent"}
+    _write_log(tmp_path, second.name, "OtherAgent")
+    fail = True
+    real_stat = os.stat
+    opened = []
+
+    def failing_stat(path, *args, **kwargs):
+        if fail and path == str(first):
+            raise OSError("fixture stat failure")
+        return real_stat(path, *args, **kwargs)
+
+    def failing_open(path, *args, **kwargs):
+        opened.append(path)
+        if fail and path == str(second):
+            raise PermissionError("fixture open failure")
+        return builtins.open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+    monkeypatch.setattr(server, "open", failing_open, raising=False)
+    assert refresh_index() == {
+        "StatAgent": [{"title": "LOG_stat", "rel": first.name, "vault": "", "mtime": 0}]
+    }
+    assert set(opened) == {str(first), str(second)}
+    fail = False
+    opened.clear()
+    restored = refresh_index()
+    assert set(restored) == {"StatAgent", "OtherAgent"}
+    assert restored["StatAgent"][0]["mtime"] == int(real_stat(first).st_mtime)
+    assert set(opened) == {str(first), str(second)}
+
+
+def test_directory_post_stat_error_keeps_current_listing(monkeypatch, tmp_path, refresh_index):
+    _write_log(tmp_path / "nested", "LOG_inside.md", "Inside")
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(tmp_path))
+    original = os.stat
+    checked = 0
+
+    def failing_stat(path, *args, **kwargs):
+        nonlocal checked
+        if path == str(tmp_path) and kwargs.get("follow_symlinks") is False:
+            checked += 1
+            if checked == 2:
+                raise OSError("fixture directory post-scan stat failure")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+    expected = {"Inside": [{"title": "LOG_inside", "rel": os.path.join("nested", "LOG_inside.md"),
+                            "vault": "", "mtime": int(original(tmp_path / "nested/LOG_inside.md").st_mtime)}]}
+    assert refresh_index() == expected
+    assert refresh_index() == expected
+
+
+def test_refresh_rechecks_overlap_and_ties_after_root_order_changes(monkeypatch, tmp_path, refresh_index):
+    parent = tmp_path / "a"
+    nested = parent / "nested"
+    second = tmp_path / "b"
+    _write_log(nested, "LOG_1.md", "Agent")
+    _write_log(second, "LOG_2.md", "Agent")
+    for path in (nested / "LOG_1.md", second / "LOG_2.md"):
+        os.utime(path, (100, 100))
+    alias = parent / "LOG_alias.md"
+    alias.symlink_to(nested / "LOG_1.md")
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", os.pathsep.join(map(str, (nested, parent, second))))
+    assert [entry["rel"] for entry in refresh_index()["Agent"]] == ["LOG_1.md", "LOG_2.md"]
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", os.pathsep.join(map(str, (second, parent, nested))))
+    assert [entry["rel"] for entry in server._deliverables_index()["Agent"]] == ["LOG_2.md", "LOG_alias.md"]
+
+
+def test_concurrent_callers_share_slow_finished_refresh(monkeypatch, tmp_path, refresh_index):
+    _write_log(tmp_path, "LOG_item.md", "Agent")
+    monkeypatch.setenv("AGENTSTACK_DELIVERABLE_ROOTS", str(tmp_path))
+    now = 1000.0
+    monkeypatch.setattr(server, "time", SimpleNamespace(time=lambda: now))
+    original = os.scandir
+    entered = threading.Event()
+    release = threading.Event()
+    start = threading.Barrier(4)
+
+    def controlled_scan(path):
+        if path == str(tmp_path):
+            entered.set()
+            assert release.wait(5)
+        return original(path)
+
+    def read():
+        start.wait(timeout=5)
+        return server._deliverables_index()
+
+    monkeypatch.setattr(os, "scandir", controlled_scan)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(read) for _ in range(4)]
+        try:
+            assert entered.wait(5)
+            now += 61
+        finally:
+            release.set()
+        results = [future.result(timeout=5) for future in futures]
+    assert all(result is results[0] for result in results)
+    assert set(results[0]) == {"Agent"}
