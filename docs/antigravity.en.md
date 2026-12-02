@@ -37,6 +37,12 @@ Explicit CLI defaults in `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` 
 The shared effort default can be `low`, `medium`, or `high`. If you already saved `xhigh`, rerun the installer with a supported value or with `AGENTSTACK_GEMINI_EFFORT=` to clear just this setting. An empty value lets the ordinary CLI use its default of `high`. `--reset-settings` clears saved defaults together.
 A supported value set on the launch command takes precedence over the saved value. The preregistered adapter still accepts an explicit `xhigh` for a compatible model.
 
+## Current-turn input proof
+
+The managed launcher clears the pane-local `@orrery-agy-steer-state` option on entry and exit. The status hook also clears it when it cannot verify the delivery state. The host accepts `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` only for a live editor with no queued messages and an expiry at most five seconds ahead.
+
+The documented [status-line payload](https://antigravity.google/docs/cli/statusline) reports activity and the presence of queued messages. It does not report the effective delivery mode or submit keybindings. A managed launch does not issue this proof from settings files. Antigravity current-turn input remains unavailable until a live source can attest both facts.
+
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>

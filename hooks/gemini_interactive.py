@@ -32,7 +32,9 @@ if "child_tools" not in globals():
 
 PROGRAM = "antigravity"
 TMUX_FORMAT = "#{session_name}|#{session_id}|#{session_created}|#{pid}"
+TMUX_PANE_OWNER_FORMAT = "#{pane_id}|#{pane_pid}"
 MCP_PREPARING = "@orrery-agy-mcp-preparing"
+AGY_STEER_STATE = "@orrery-agy-steer-state"
 STARTUP_TIMEOUT = 22
 GUARD_HOOK_TIMEOUT = 10
 # A write runs up to three checks serially. Leave time for the wrapper too.
@@ -106,6 +108,27 @@ def read_status(runtime, name, identity):
     except (OSError, ValueError, child_resume.ResumeStateError):
         return {}
     return record if record.get("tmux") == identity else {}
+
+
+def _withdraw_steer_proof(env):
+    """Clear the option only on the pane still owned by this managed launch."""
+    pane = env.get("TMUX_PANE", "")
+    identity = env.get("AGENTSTACK_GEMINI_TMUX_IDENTITY", "")
+    owner = re.fullmatch(r"(%[0-9]+)\|[1-9][0-9]*", env.get("AGENTSTACK_GEMINI_TMUX_PANE_OWNER", ""))
+    connection = env.get("TMUX", "").rsplit(",", 2)
+    if (not owner or owner[1] != pane
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*\|\$[0-9]+\|[0-9]+\|[0-9]+", identity)
+            or len(connection) != 3 or not Path(connection[0]).is_absolute()
+            or connection[1] != identity.rsplit("|", 1)[1]):
+        return
+    condition = f"#{{==:{TMUX_FORMAT}|{TMUX_PANE_OWNER_FORMAT},{identity}|{owner[0]}}}"
+    unset = f"set-option -p -u -q -t {pane} {AGY_STEER_STATE}"
+    # A dead control socket may prevent withdrawal. The proof still expires
+    # independently at the point where the host executes the effect.
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["tmux", "-N", "-S", connection[0], "if-shell", "-F", "-t", pane,
+                        condition, unset], env=env, timeout=.4, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _guard_events(python, *, user=False, matcher=GUARD_MATCHER, post=False,
@@ -644,9 +667,10 @@ def run(runtime, name, task_file=None, conversation=None):
         raise ValueError("Antigravity child identity changed")
     plan = state["gemini_launch"]
     cwd = validate_plan(plan, refresh_hooks=True)
-    identity = subprocess.check_output(
-        ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], TMUX_FORMAT],
+    observation = subprocess.check_output(
+        ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], f"{TMUX_FORMAT}\t{TMUX_PANE_OWNER_FORMAT}"],
         text=True, timeout=5).strip()
+    identity, _, pane_owner = observation.partition("\t")
     if identity.split("|", 1)[0] != name:
         raise ValueError("Antigravity child is in a different tmux session")
 
@@ -662,7 +686,8 @@ def run(runtime, name, task_file=None, conversation=None):
             raise ValueError("Antigravity resume was not prepared")
 
     env = dict(os.environ, AGENT_NAME=name, AGENTSTACK_RESERVED_IDENTITY="1",
-               AGENTSTACK_GEMINI_TMUX_IDENTITY=identity)
+               AGENTSTACK_GEMINI_TMUX_IDENTITY=identity, AGENTSTACK_GEMINI_TMUX_PANE_OWNER=pane_owner)
+    _withdraw_steer_proof(env)
     parent = launch_parent(state)
     if parent:
         env["PARENT_AGENT"] = parent
@@ -744,6 +769,7 @@ def run(runtime, name, task_file=None, conversation=None):
                                        servers=mcp["mcpServers"], previous_history=previous_history)
         return subprocess.run(argv, env=env).returncode
     finally:
+        _withdraw_steer_proof(env)
         try:
             if workspace_mcp and written_mcp is not None:
                 mcp_path, previous = workspace_mcp
@@ -773,6 +799,9 @@ def _status_context(window):
 def status(runtime, name, payload):
     if not os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH"):
         return
+    # StatusLineData identifies activity and queued input, but it does not
+    # attest the active delivery mode or effective submit bindings.
+    _withdraw_steer_proof(os.environ)
     model = payload.get("model") or {}
     label = model.get("display_name") or model.get("id") or ""
     effort = model.get("effort") or ""
@@ -1124,7 +1153,13 @@ def main():
     elif args.action == "run":
         return run(runtime, name, args.task_file, args.conversation)
     elif args.action == "status":
-        status(runtime, name, json.loads(sys.stdin.buffer.read(256 * 1024)))
+        try:
+            payload = json.loads(sys.stdin.buffer.read(256 * 1024))
+        except (ValueError, OSError):
+            if os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH"):
+                _withdraw_steer_proof(os.environ)
+            return 1
+        status(runtime, name, payload)
     else:
         try:
             post = args.action == "post-guard"

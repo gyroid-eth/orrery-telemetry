@@ -71,6 +71,87 @@ def test_input_policy_is_an_explicit_gate_and_normal_reader_stays_read_only():
     assert relay.Config('owner@example.test','https://viewer.example.ts.net').input_enabled is False
 
 
+@pytest.mark.parametrize('supports_steer', [False, True])
+def test_input_steer_negotiation_and_refusal_preserve_the_intent(supports_steer):
+    from dashboard.mobile_input import CONTRACT, STEER_HEADER, InputClient
+
+    calls = []
+    epoch, choice, revision, intent, confirmation = 'a'*32, 'b'*64, 'c'*64, 'd'*64, 'e'*64
+    target = dict(name='FixtureCurie', pane_label='Main', choice=choice, revision=revision)
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            operation = self.path.rsplit('/', 1)[-1]
+            opted_in = self.headers.get_all(STEER_HEADER, []) == ['1']
+            calls.append((operation, opted_in, payload))
+            value = dict(contract=CONTRACT, epoch=epoch)
+            if operation == 'capability':
+                value.update(api=31, supported='legacy-managed-pane', enabled=True, ack='tmux-command-accepted')
+                if opted_in and supports_steer:
+                    value['steer'] = True
+            else:
+                value.update(target=target, intent=intent, state='refused')
+                if opted_in and supports_steer:
+                    value['mode'] = 'steer'
+                if operation == 'prepare':
+                    value.update(state='prepared', expires_in=30, confirmation=confirmation, text=payload['text'])
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Adapter)) as adapter:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              input_enabled=True, phone_policy_reviewed=True)
+        client = InputClient(adapter, config.owner_login)
+        server = relay.make_server(config, store=Store(), input_client=client, test_port=0)
+        with serving(server) as port:
+            base = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                    'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+
+            def interact(operation='', value=None, *, steer=True):
+                headers = {**base, **({STEER_HEADER: '1'} if steer else {})}
+                connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+                try:
+                    path = '/view/terminal' + ('/' + operation if operation else '')
+                    connection.request('POST' if operation else 'GET', path,
+                                       body=json.dumps(value) if operation else None, headers=headers)
+                    response = connection.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    connection.close()
+
+            assert 'steer' not in interact(steer=False)[1]
+            assert interact()[1].get('steer', False) is supports_steer
+            prepare = dict(epoch=epoch, choice=choice, revision=revision, text='Review timeout', mode='steer')
+            assert interact('prepare', prepare, steer=False)[0] == 400
+            for text in ('/status', '!pwd', '$skill', '> quote', 'two\nlines', ' padded', 'a\u202eb'):
+                assert interact('prepare', dict(prepare, text=text))[0] == 400
+            assert interact('preview', dict(epoch=epoch, choice=choice))[0] == 400
+            assert [operation for operation, _, _ in calls] == ['capability', 'capability']
+            status, body = interact('prepare', prepare)
+            if not supports_steer:
+                assert status == 503
+            else:
+                assert status == 200 and body['mode'] == 'steer'
+                for operation in ('commit', 'status', 'cancel'):
+                    request_body = dict(epoch=epoch, intent=intent)
+                    if operation == 'commit':
+                        request_body['confirmation'] = confirmation
+                    assert interact(operation, request_body) == (200, dict(contract=CONTRACT, epoch=epoch,
+                        target=target, intent=intent, state='refused', mode='steer'))
+                assert [operation for operation, _, _ in calls[2:]] == ['prepare', 'commit', 'status', 'cancel']
+            assert not calls[0][1] and all(opted_in for _, opted_in, _ in calls[1:])
+            assert calls[2][2]['mode'] == 'steer'
+
+
 @pytest.fixture
 def reader():
     config=relay.Config('owner@example.test','https://viewer.example.ts.net:9443')

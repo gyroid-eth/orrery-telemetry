@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 from urllib.parse import quote
+from unicodedata import category
 
 try:
     from .question_screen import valid_choice
@@ -21,6 +22,8 @@ except ImportError:
     from question_screen import valid_choice
 
 CONTRACT='orrery-mobile-pane-v1'
+STEER_HEADER='X-ORRERY-Mobile-Steer'
+STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
 MAX_JSON_BYTES=16384
 MAX_IMAGE_BYTES=10*1024*1024
 MAX_IMAGE_JSON=4*((MAX_IMAGE_BYTES+2)//3)+MAX_JSON_BYTES
@@ -45,7 +48,14 @@ SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'},'effort':{'ticket','value'}}
 
-def request_fields(operation,payload,*,fresh=None):
+def plain_steer_text(value):
+    return (isinstance(value,str) and bool(value) and value==value.strip()
+            and value[0] not in '/!$>'
+            and not any(category(char) in {'Cc','Cf','Cs','Zl','Zp'} for char in value)
+            and len(value.encode('utf-8'))<=4096)
+
+
+def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
@@ -89,6 +99,10 @@ def request_fields(operation,payload,*,fresh=None):
         if (not isinstance(question,dict) or set(question)!={'token','choice'}
                 or not _matches(QUESTION_TOKEN,question['token']) or not valid_choice(question['choice'])):return False
         fields.add('question')
+    if operation=='prepare' and 'mode' in payload:
+        if not steer or payload['mode']!='steer' or 'question' in payload or not plain_steer_text(payload.get('text')):
+            return False
+        fields.add('mode')
     if set(payload)!=fields:return False
     if operation=='file' and payload['file'] is not None:
         file=payload['file']
@@ -238,10 +252,11 @@ class InputClient:
         self.fresh=False
         self.managed_send=managed_send
 
-    def call(self,operation,payload=None):
+    def call(self,operation,payload=None,*,steer=False):
         payload={} if payload is None else payload
         fresh=self.fresh
-        if not request_fields(operation,payload,fresh=fresh):
+        if ((steer and operation not in STEER_OPERATIONS)
+                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
             raise InputUnavailable('input_request_invalid')
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
@@ -250,17 +265,20 @@ class InputClient:
             label=quote(name,safe='') if name is not None else None
         except (ValueError,UnicodeError): raise InputUnavailable('input_request_invalid') from None
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
-        # The request JSON is unchanged for older Cockpit versions.
-        value=self._post(operation,data,attachment_label=label) if label else self._post(operation,data)
+        options={'attachment_label':label} if label else {}
+        if steer:options['steer']=True
+        value=self._post(operation,data,**options)
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
             required={'contract','api','epoch','enabled','supported','ack'}
-            if (not required<=set(value)<=required|{'session_controls','session_resume'} or type(value['api']) is not int
+            optional={'session_controls','session_resume'}|({'steer'} if steer else set())
+            if (not required<=set(value)<=required|optional or type(value['api']) is not int
                     or (value['api'],value['supported']) not in {(31,'legacy-managed-pane'),(34,'fresh-managed-pane')}
                     or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
                     or 'session_controls' in value and value['session_controls'] is not True
-                    or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)):
+                    or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
+                    or 'steer' in value and value['steer'] is not True):
                 raise InputUnavailable('input_capability_incompatible')
             self.fresh=value['api']==34
             return value
@@ -328,7 +346,10 @@ class InputClient:
                 raise InputUnavailable('input_response_invalid')
             return value
         expected={'contract','epoch','target','state','intent'}
-        if operation=='prepare':expected|={'confirmation','expires_in','text'}
+        if operation=='prepare':
+            expected|={'confirmation','expires_in','text'}
+            if value.get('mode')!=payload.get('mode'):raise InputUnavailable('input_response_invalid')
+        if 'mode' in value and steer and value['mode']=='steer':expected.add('mode')
         if set(value)!=expected:raise InputUnavailable('input_response_invalid')
         value['target']=_public_target(value['target'],fresh=fresh)
         if (not _matches(HEX,value['intent']) or value['state'] not in {'prepared','pending','accepted','refused','unknown','cancelled','expired'}
@@ -340,7 +361,7 @@ class InputClient:
                 raise InputUnavailable('input_response_invalid')
         return value
 
-    def _post(self,operation,data,*,attachment_label=None):
+    def _post(self,operation,data,*,attachment_label=None,steer=False):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -353,6 +374,7 @@ class InputClient:
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
+            if steer:headers[STEER_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'

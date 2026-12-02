@@ -418,10 +418,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path=='/view/terminal':
             if self.command=='HEAD':self._send(200,b'');return
+            steer=self.headers.get_all(mobile_input.STEER_HEADER,[])
+            if steer and steer!=['1']:
+                self._send(400,{'error':'input_request_invalid'});return
             if not self.server.mobile_can_send():
                 self._send(200,{'contract':mobile_input.CONTRACT,'enabled':False});return
             try:
-                capability=self.server.mobile_input.call('capability')
+                capability=self.server.mobile_input.call('capability',steer=True) if steer else self.server.mobile_input.call('capability')
                 if not self.server.mobile_session_controls:
                     capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume'}}
                 self._send(200,capability)
@@ -598,12 +601,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self._admitted(write=True):
             self._send(403,{'error':'input_request_denied'});return
         try:
+            steer=self.headers.get_all(mobile_input.STEER_HEADER,[])
+            if steer and (steer!=['1'] or operation not in mobile_input.STEER_OPERATIONS):
+                raise ValueError('input_header_invalid')
             timeout={'file':60,'image':20}.get(operation,5)
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
-            if not mobile_input.request_fields(operation,payload):raise ValueError('input_json_invalid')
+            if not mobile_input.request_fields(operation,payload,steer=bool(steer)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
-        try:self._send(200,self.server.mobile_input.call(operation,payload),utf8=operation in {'preview','session'})
+        try:
+            result=(self.server.mobile_input.call(operation,payload,steer=True) if steer
+                    else self.server.mobile_input.call(operation,payload))
+            self._send(200,result,utf8=operation in {'preview','session'})
         except Exception as error:
             # A lost response cannot establish whether a commit reached tmux.
             # The UI retains only the operation ID, offers status, and never
