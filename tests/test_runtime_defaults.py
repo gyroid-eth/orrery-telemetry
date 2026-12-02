@@ -607,6 +607,118 @@ def test_noninteractive_assume_yes_is_explicit_audited_approval(tmp_path):
     assert json.loads(claude_json.read_text()) == original_claude_json
 
 
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_uninstall_recovers_settings_after_reinstall(tmp_path, preexisting):
+    home = tmp_path / "home"
+    install_dir = home / ".agentstack"
+    project = tmp_path / "project"
+    project.mkdir()
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    original = {}
+    if preexisting:
+        template = json.loads(
+            (ROOT / "hooks" / "settings.template.json").read_text(encoding="utf-8")
+            .replace("__AGENTSTACK_HOOKS_DIR__", str(install_dir / "hooks"))
+        )
+        original = {
+            "hooks": {"SessionStart": [template["hooks"]["SessionStart"][0]]},
+            "permissions": {
+                "allow": ["mcp__orrery-mail__register_agent", "Bash(git status:*)"],
+                "deny": ["mcp__orrery-mail__hard_delete_agent", "Bash(rm:*)"],
+                "additionalDirectories": [str(install_dir / "skills"), str(project)],
+            },
+        }
+    settings.write_text(json.dumps(original), encoding="utf-8")
+
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    for name, body in {
+        "systemctl": _fake_systemctl(start_dashboard=False),
+        "busctl": DASHBOARD_BUSCTL,
+        "tmux": "#!/bin/sh\nexit 0\n",
+        "uname": "#!/bin/sh\necho Linux\n",
+        "uv": "#!/bin/sh\nexit 1\n",
+    }.items():
+        command = fake_bin / name
+        command.write_text(body, encoding="utf-8")
+        command.chmod(0o755)
+    with socket.socket() as dashboard, socket.socket() as mail:
+        dashboard.bind(("127.0.0.1", 0))
+        mail.bind(("127.0.0.1", 0))
+        port = dashboard.getsockname()[1]
+        mail_port = mail.getsockname()[1]
+    env = {
+        "HOME": str(home),
+        "CODEX_HOME": str(home / ".codex"),
+        "PATH": os.pathsep.join((str(fake_bin), str(pathlib.Path(sys.executable).parent), os.defpath)),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "AGENTSTACK_HOME": str(install_dir),
+        "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX,
+        "AGENTSTACK_MAIL_STATE_ROOT": str(install_dir / "mail"),
+        "AGENTSTACK_MAIL_SERVICE_VENV": str(pathlib.Path(sys.executable).parent.parent),
+        "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{mail_port}/mcp",
+        "AGENTSTACK_PORT": str(port),
+        "AGENTSTACK_PROJECT_KEY": str(project),
+        "AGENTSTACK_PYTHON": stub_dashboard_readiness(fake_bin),
+        "AGENTSTACK_TERMINAL": "none",
+    }
+
+    def run(*command):
+        done = subprocess.run(
+            ["bash", *map(str, command)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+            text=True, capture_output=True, timeout=120, umask=0o077,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+
+    manifest = install_dir / "install-state.json"
+    install = (ROOT / "scripts" / "install.sh", "--assume-yes")
+    run(*install)
+    first = json.loads(manifest.read_text())["settings_merge"]
+    assert first["changed"] and first["added_entries"]
+    assert all(first["permissions"]["added"].values())
+    installed = settings.read_bytes()
+
+    run(*install)
+    second = json.loads(manifest.read_text())["settings_merge"]
+    assert not second["changed"]
+    assert not second["added_entries"]
+    assert not any(second["permissions"]["added"].values())
+    assert settings.read_bytes() == installed
+
+    if preexisting:
+        alternate = settings.with_name("other-settings.json")
+        alternate_original = {"theme": "dark"}
+        alternate.write_text(json.dumps(alternate_original), encoding="utf-8")
+        env["AGENTSTACK_CLAUDE_SETTINGS"] = str(alternate)
+        run(*install)
+        alternate_installed = json.loads(alternate.read_text())
+        assert alternate_installed["hooks"] == json.loads(installed)["hooks"]
+        assert settings.read_bytes() == installed
+
+    uninstall = (install_dir / "bin" / "agentstack-uninstall", "--install-dir", install_dir)
+    preview = run(*uninstall, "--dry-run")
+    assert f"{settings.resolve()} (proposed)" in preview
+    assert settings.read_bytes() == installed
+    assert not (install_dir / "runtime" / "settings-remove-result.json").exists()
+    if preexisting:
+        assert f"{alternate.resolve()} (proposed)" in preview
+        assert json.loads(alternate.read_text()) == alternate_installed
+
+    # The manifest must carry the ownership even without the runtime result.
+    (install_dir / "runtime" / "settings-merge-result.json").unlink()
+    run(*uninstall)
+    assert json.loads(settings.read_text()) == original
+
+    if preexisting:
+        assert json.loads(alternate.read_text()) == alternate_original
+        run(*install)
+        assert json.loads(alternate.read_text()) == alternate_installed
+        run(*uninstall)
+        assert json.loads(alternate.read_text()) == alternate_original
+
+
 @pytest.fixture(autouse=True)
 def _stop_any_dashboard_this_module_started(tmp_path):
     """Every install in this module leaves a supervised dashboard running.
@@ -1145,7 +1257,7 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
 
 def test_install_state_sample_settings_merge_matches_generator(tmp_path):
     sample = json.loads(INSTALL_STATE_SAMPLE.read_text(encoding="utf-8"))
-    home = tmp_path / "home"
+    home = (tmp_path / "home").resolve()
     settings_path = home / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text("{}\n", encoding="utf-8")

@@ -54,7 +54,7 @@ if [[ ! -f "$MANIFEST" ]]; then
   exit 1
 fi
 
-if [[ ! -x "$MERGE_TOOL" && -f "$SCRIPT_DIR/lib/merge_settings.py" ]]; then
+if [[ -f "$SCRIPT_DIR/lib/merge_settings.py" ]]; then
   MERGE_TOOL="$SCRIPT_DIR/lib/merge_settings.py"
 fi
 if [[ ! -x "$MCP_MERGE_TOOL" && -f "$SCRIPT_DIR/lib/merge_claude_mcp.py" ]]; then
@@ -104,49 +104,53 @@ def safe_path(path):
         raise RuntimeError(f"refusing unsafe path from manifest: {s!r}")
     return p
 
-def settings_merge_data():
-    merge = data.get("settings_merge")
-    if isinstance(merge, dict):
-        return merge
-    install_dir = pathlib.Path(data.get("install_dir", "")).expanduser()
-    fallback = install_dir / "runtime" / "settings-merge-result.json"
-    if fallback.exists():
-        loaded = json.loads(fallback.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            return loaded
-    return None
-
-def remove_settings_hooks():
-    merge = settings_merge_data()
-    if not merge or not merge.get("changed") or merge.get("operation") != "merge":
-        return
-    settings_path = merge.get("settings_path")
-    hooks_dir = merge.get("hooks_dir")
-    if not isinstance(settings_path, str) or not isinstance(hooks_dir, str):
-        raise RuntimeError("manifest settings_merge is missing settings_path/hooks_dir")
+def remove_claude_settings():
+    install_dir = manifest_path.parent
+    runtime = install_dir / "runtime"
+    merge_result = runtime / "settings-merge-result.json"
+    if not data.get("settings_merge") and not merge_result.is_file():
+        return None
     if not merge_tool.exists():
         raise RuntimeError(f"missing settings merge helper: {merge_tool}")
-    install_dir = pathlib.Path(data.get("install_dir", "")).expanduser()
-    backup_dir = install_dir / "backups"
-    result_json = install_dir / "runtime" / "settings-remove-result.json"
-    argv = [
-        sys.executable,
-        str(merge_tool),
-        "--remove",
-        "--settings",
-        settings_path,
-        "--hooks-dir",
-        hooks_dir,
-        "--backup-dir",
-        str(backup_dir),
-        "--manifest",
-        str(manifest_path),
-        "--result-json",
-        str(result_json),
-    ]
-    if dry_run:
-        argv.append("--dry-run")
-    subprocess.run(argv, check=True)
+    import runpy
+    helper = runpy.run_path(str(merge_tool))
+    read_records = helper["read_merge_records"]
+    manifest_records = read_records(str(manifest_path), manifest=True)
+    runtime_records = read_records(str(merge_result), missing_ok=True)
+    records = manifest_records + runtime_records
+    targets = helper["records_by_target"](records)
+    if any(helper["settings_target"](record) is None for record in records):
+        raise RuntimeError("manifest or runtime settings record is missing settings_path/hooks_dir")
+    try:
+        for settings_path, _ in targets:
+            helper["require_physical_settings_path"](settings_path)
+    except helper["MergeError"] as exc:
+        raise SystemExit(str(exc)) from exc
+    for settings_path, hooks_dir in targets:
+        argv = [
+            sys.executable,
+            str(merge_tool),
+            "--remove",
+            "--pinned-settings",
+            "--settings",
+            str(settings_path),
+            "--hooks-dir",
+            str(hooks_dir),
+            "--backup-dir",
+            str(install_dir / "backups"),
+            "--manifest",
+            str(manifest_path),
+            "--existing-result",
+            str(merge_result),
+            "--installed-entries",
+            str(runtime / "settings-installed-entries.json"),
+            "--result-json",
+            str(runtime / "settings-remove-result.json"),
+        ]
+        if dry_run:
+            argv.append("--dry-run")
+        subprocess.run(argv, check=True)
+    return merge_result if runtime_records else None
 
 def remove_claude_mcp():
     merge = data.get("claude_mcp_merge")
@@ -311,7 +315,7 @@ if sys.platform == "linux":
         runpy.run_path(str(mobile_systemd))["uninstall"](manifest_path.parent, dry_run=dry_run)
 
 remove_claude_mcp()
-remove_settings_hooks()
+settings_result = remove_claude_settings()
 
 # Examples have separate content ownership. Run before the library itself is
 # removed with the ordinary bin payload; never recursively purge this subtree.
@@ -327,6 +331,8 @@ if data.get("example_files") or data.get("example_dirs"):
 owned_files = [safe_path(p) for p in data.get("owned_files", [])]
 if manifest_path not in owned_files:
     owned_files.append(manifest_path)
+if settings_result is not None and settings_result not in owned_files:
+    owned_files.append(settings_result)
 
 skills = runpy.run_path(sys.argv[8])
 skill_link_paths = {alias for raw in data.get("protected_skill_paths", [])
