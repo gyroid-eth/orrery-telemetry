@@ -261,6 +261,7 @@ def test_codex_child_checks_effective_home_before_opening_tmux(tmp_path, scenari
                 rows.append(dict(
                     source="plugin", sourcePath=str(definition.resolve()), isManaged=False,
                     pluginId=plugin, eventName=event, key=f"{plugin}:{len(rows)}",
+                    matcher=group.get("matcher"),
                     currentHash="sha256:fixture", handler=handler, timeoutSec=handler["timeoutSec"],
                     trustStatus="trusted", enabled=True,
                 ))

@@ -378,7 +378,7 @@ if args == ['app-server']:
                             key = 'fixture-owned:'+str(len(hooks))
                             digest = 'sha256:'+hashlib.sha256(handler['command'].encode()).hexdigest()
                             approved = states.get(key) == dict(trusted_hash=digest, enabled=True)
-                            hooks.append(dict(key=key, eventName=event,
+                            hooks.append(dict(key=key, eventName=event, matcher=group.get('matcher'),
                                 handler={k: handler[k] for k in ('type', 'command', 'async')},
                                 isManaged=False, source='plugin', sourcePath=str(root / 'hooks/hooks.json'),
                                 pluginId=selected['pluginId'], timeoutSec=handler['timeoutSec'],

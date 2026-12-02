@@ -257,7 +257,8 @@ def test_unmanaged_shell_keeps_working(sandbox):
 def test_older_core_has_actionable_shell_warning(sandbox):
     with Mail() as mail:
         result = run(sandbox, 'rg text draft.md', mail, shell=True,
-                     changes={'AGENTSTACK_HOME': str(sandbox[0] / 'old-core')})
+                     changes={'AGENTSTACK_HOME': str(sandbox[0] / 'old-core'),
+                              'AGENTSTACK_LABEL_PREFIX': 'org.agentstack.test.codex-reservation'})
     assert result.returncode == 0
     assert 'Refresh the core installation and plugin' in json.loads(result.stdout)['systemMessage']
     assert not mail.requests
