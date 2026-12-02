@@ -9679,7 +9679,9 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 model = harness_context.parse_model(_model_screen_rows(screen), program)
                 if model:
                     result['pane_model'] = model
-                result['act_state'] = harness_activity.parse_activity(screen, program)
+                result['act_state'], elapsed = harness_activity.observe_activity(screen, program)
+                if elapsed is not None:
+                    result['work_secs'], result['work_disp'] = _dur(*elapsed)
                 evidence = human_wait.observe(screen, program, result['act_state'])
                 phase = reader_compaction(screen, (program,))
                 if phase:

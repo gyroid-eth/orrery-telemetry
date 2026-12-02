@@ -13,10 +13,13 @@ _DSH = re.compile(
     rf'\bctx\s+(?:(?P<pct>\d+(?:\.\d+)?)%\s+\({_PAIR}\)'
     rf'|(?P<used2>{_COUNT})/(?P<window2>{_COUNT})\s+\((?P<pct2>\d+(?:\.\d+)?)%\))')
 _HERMES = re.compile(rf'☤\s+.+?\s+[·│]\s+(?P<estimated>~?){_PAIR}(?:\s+pinned)?\s+[·│]\s+(?:\[[█░]*\]\s+)?~?(?P<pct>\d+)%')
-_HERMES_READY_PREFIX = r'^\s*[─━]+\s*ready\s*│'
-_HERMES_READY = re.compile(
-    rf'{_HERMES_READY_PREFIX}\s*[^│]+│\s*~?{_PAIR}\s*│\s*\[[█░]+\]\s*'
-    r'(?:│[^─━]*)?[─━]+')
+_HERMES_INK_PROMPT = re.compile(
+    r'(?:[a-z0-9][a-z0-9_-]{0,63} +)?❯(?P<interrupt> +Ctrl\+C to interrupt(?:…|\.\.\.))?')
+_HERMES_INK_STATUS = re.compile(
+    r'─ +(?:(?:🔋|⚡) [0-9]{1,3}% +│ +)?(?P<phase>[^│]+?) +│ +(?P<details>[^\s│─].*)')
+_HERMES_INK_CONTEXT = re.compile(
+    rf'[^│─━]+│\s*~?{_PAIR}\s*│\s*\[[█░]+\]'
+    r'(?:\s*~?(?P<pct>[0-9]{1,3})%)?(?=\s*(?:[│─━]|$))')
 _DSH_EFFORT = re.compile(
     r'^[a-zA-Z0-9][a-zA-Z0-9._/-]*…?'
     r'(?:\s+·\s+| {2,})(none|minimal|low|medium|high|xhigh|max|ultra|default)'
@@ -77,6 +80,33 @@ def window_tokens(label, *, allow_zero=False):
     return int(value) if (value > 0 or allow_zero) and value == int(value) else None
 
 
+def hermes_ink_footer(lines):
+    """Match the current Ink composer and its adjacent status in cleaned pane lines."""
+    # Both Ink renderers share this layout when the status bar is above input.
+    # tmux -J joins terminal soft wraps. Skip only trailing blank pane rows.
+    tail = iter(reversed(lines))
+    prompt = next((row.strip() for row in tail if row.strip()), '')
+    composer = _HERMES_INK_PROMPT.fullmatch(prompt)
+    status = _HERMES_INK_STATUS.fullmatch(next(tail, '').strip())
+    if composer and status:
+        return composer, status
+    return None
+
+
+def _hermes_ink_context(details):
+    match = _HERMES_INK_CONTEXT.match(details)
+    if not match:
+        return None
+    window = window_tokens(match['window'])
+    used = window_tokens(match['used'], allow_zero=True)
+    if not window or used is None or used * 100 > window * 999:
+        return None
+    percent = match['pct']
+    if percent is None:
+        percent = (used * 200 + window) // (window * 2)
+    return {'ctx_used': int(percent), 'ctx_window': match['window'].upper()}
+
+
 def dsh_effort(text):
     """Read an untruncated effort in the native footer after the composer."""
     lines = _ANSI.sub('', text).splitlines()[-12:]
@@ -102,18 +132,14 @@ def parse_context(text, program):
     unknown = {'ctx_used': None, 'ctx_window': None}
     if program not in ('dsh', 'hermes') or not isinstance(text, str):
         return unknown
-    lines = _ANSI.sub('', text).splitlines()[-12:]
-    # The newest footer wins; old captures above the current one are ignored.
-    for line in reversed(lines):
-        if program == 'hermes' and re.match(_HERMES_READY_PREFIX, line):
-            ready = _HERMES_READY.match(line)
-            if ready:
-                window = window_tokens(ready['window'])
-                used = window_tokens(ready['used'], allow_zero=True)
-                if window and used is not None and used * 100 <= window * 999:
-                    return {'ctx_used': (used * 200 + window) // (window * 2),
-                            'ctx_window': ready['window'].upper()}
+    lines = _ANSI.sub('', text).replace('\r', '').splitlines()
+    if program == 'hermes' and (footer := hermes_ink_footer(lines[-45:])):
+        composer, status = footer
+        if composer['interrupt'] or status['phase'] != 'ready':
             return unknown
+        return _hermes_ink_context(status['details']) or unknown
+    # Classic status formats can appear above their input frames.
+    for line in reversed(lines[-12:]):
         match = (_DSH.search(line) if program == 'dsh' else _HERMES.search(line))
         if not match:
             continue
