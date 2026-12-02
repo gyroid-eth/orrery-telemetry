@@ -133,16 +133,27 @@ def _transcript(home, sid, value):
 def _resolve_status_transcript(home, sid, value):
     """Resolve the statusLine's optional transcript path to a readable file.
 
-    ``agy 1.5.21`` omits ``transcript_path`` from StatusLineData. An explicit
-    path keeps its existing validation; an omitted one may only name one of
-    the two official transcript files for this conversation.
+    ``agy 1.5.21`` either omits ``transcript_path`` from StatusLineData or
+    reports the IDE sibling directory (``.gemini/antigravity/brain/<sid>/...``)
+    while writing transcripts under ``.gemini/antigravity-cli/brain/<sid>/...``.
+    An explicit CLI path keeps its existing validation; an omitted path or the
+    exact IDE sibling path may only resolve to the two official CLI transcript
+    files for this conversation.
     """
-    if value not in (None, ""):
-        path = _transcript(home, sid, value)
-        return path if _read(path, metadata=False).st_size else None
     if not isinstance(sid, str) or not UUID.fullmatch(sid):
+        if value not in (None, ""):
+            raise ValueError("invalid conversation UUID")
         return None
     folder = Path(home) / ".gemini/antigravity-cli/brain" / sid / ".system_generated/logs"
+    if value not in (None, ""):
+        if not isinstance(value, str):
+            raise ValueError("unexpected transcript path")
+        path = Path(value).expanduser()
+        if path.parent == folder and path.name in TRANSCRIPTS:
+            return path if _read(path, metadata=False).st_size else None
+        sibling = Path(home) / ".gemini/antigravity/brain" / sid / ".system_generated/logs"
+        if path.parent != sibling or path.name not in TRANSCRIPTS:
+            raise ValueError("unexpected transcript path")
     for name in STATUS_TRANSCRIPTS:
         candidate = folder / name
         try:

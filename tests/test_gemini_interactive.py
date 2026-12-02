@@ -580,6 +580,49 @@ def test_status_waits_for_an_omitted_transcript_then_binds_it(tmp_path, monkeypa
     assert len(calls) == 2
 
 
+def test_status_recovers_with_agy_1_5_21_sibling_transcript_path(tmp_path, monkeypatch):
+    runtime, home, workspace, nonce = _agy_status_fixture(tmp_path, monkeypatch)
+    other = "75cea738-579c-4531-bebb-61dca40ab5a0"
+    transcript = (home / ".gemini/antigravity-cli/brain" / SID
+                  / ".system_generated/logs/transcript.jsonl")
+    other_transcript = (home / ".gemini/antigravity-cli/brain" / other
+                        / ".system_generated/logs/transcript.jsonl")
+    for path in (transcript, other_transcript):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n")
+    full = transcript.with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    agy_history.record(runtime, NAME, nonce, {
+        "conversationId": SID, "transcriptPath": str(transcript),
+        "workspacePaths": [str(workspace)],
+    })
+    agy_history.record(runtime, NAME, nonce, {
+        "conversationId": other, "transcriptPath": str(other_transcript),
+        "workspacePaths": [str(workspace)],
+    })
+    session = {"session_id": "$8", "created": 1000, "tmux_pid": 123}
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["history_binding_reason_code"] == "session_conflict"
+
+    sibling = home / ".gemini/antigravity/brain" / SID / ".system_generated/logs/transcript.jsonl"
+    assert not sibling.exists()
+    payload = {"agent_state": "working", "model": {"id": "gemini-current"},
+               "conversation_id": SID, "transcript_path": str(sibling), "cwd": str(workspace)}
+    calls = []
+    original = subprocess.run
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kwargs: (
+        calls.append(list(args[0])), original(*args, **kwargs))[1])
+    agy.status(runtime, NAME, payload)
+    state = agy.read_status(runtime, NAME, IDENTITY)
+    assert (state["conversation"], state["conversation_source"], state["conversation_transcript"]) == (
+        SID, "status", str(sibling))
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, session)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(full))
+    assert len(calls) == 1
+    agy.status(runtime, NAME, payload)
+    assert len(calls) == 1
+
+
 def test_status_rebinds_after_a_top_level_conversation_switch(tmp_path, monkeypatch):
     """The statusLine moves the receipt A -> B, even before B's transcript exists."""
     runtime = (tmp_path / "runtime").resolve()

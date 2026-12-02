@@ -198,6 +198,35 @@ def test_status_resolves_an_omitted_transcript_from_the_official_files(launch):
     assert agy_history._resolve_status_transcript(home, OTHER_SID, None) is None
 
 
+def test_status_resolves_agy_1_5_21_sibling_antigravity_transcript_path_and_rejects_foreign(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    agy_history.record(runtime, NAME, nonce, payload)
+    agy_history.record(runtime, NAME, nonce, other_payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+
+    full = transcript.with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    sibling = home / ".gemini/antigravity/brain" / SID / ".system_generated/logs/transcript.jsonl"
+    assert agy_history._resolve_status_transcript(home, SID, str(sibling)) == full
+    assert agy_history.record(runtime, NAME, nonce, dict(payload, transcriptPath=str(sibling)),
+                              authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(full))
+
+    wrong_sid = home / ".gemini/antigravity/brain" / OTHER_SID / ".system_generated/logs/transcript.jsonl"
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(home, SID, str(wrong_sid))
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(home, SID, "/etc/passwd")
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(
+            home, SID, str(sibling.with_name("other.jsonl")))
+
+
 def test_status_can_bind_an_omitted_transcript_and_recover_a_hook_conflict(launch):
     runtime, generation, _, nonce, transcript, payload = launch
     home = transcript.parents[6]

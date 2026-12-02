@@ -786,7 +786,9 @@ def status(runtime, name, payload):
             continue
         candidates = [value]
         try:
-            candidates.append(str(Path(value).resolve()))
+            expanded = str(Path(value).expanduser())
+            candidates.append(expanded)
+            candidates.append(str(Path(expanded).resolve()))
         except OSError:
             pass
         for candidate in candidates:
@@ -795,11 +797,26 @@ def status(runtime, name, payload):
     if isinstance(sid, str) and sid and CONVERSATION_UUID.fullmatch(sid):
         if transcript:
             try:
-                transcript_ready = Path(transcript).is_file()
+                path = Path(transcript).expanduser()
+                transcript_ready = path.is_file()
+                if (not transcript_ready
+                        and path.name in ("transcript.jsonl", "transcript_full.jsonl")
+                        and len(path.parent.parts) >= 6
+                        and path.parent.parts[-6:] == (
+                            ".gemini", "antigravity", "brain", sid, ".system_generated", "logs"
+                        )):
+                    # agy 1.5.21 statusLine reports .gemini/antigravity/brain/<sid>/...
+                    # while writing transcripts under .gemini/antigravity-cli/brain/<sid>/...
+                    cli_dir = (path.parents[5] / "antigravity-cli" / "brain" / sid
+                               / ".system_generated" / "logs")
+                    transcript_ready = any(
+                        (cli_dir / fname).is_file()
+                        for fname in ("transcript_full.jsonl", "transcript.jsonl")
+                    )
             except OSError:
                 transcript_ready = False
         else:
-            # agy 1.5.21 omits transcript_path from StatusLineData; the
+            # agy 1.5.21 may also omit transcript_path from StatusLineData; the
             # authoritative helper probes the two official files itself.
             transcript_ready = True
         if (transcript_ready
