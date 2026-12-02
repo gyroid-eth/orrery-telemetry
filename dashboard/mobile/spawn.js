@@ -550,27 +550,27 @@
     return folderChoices.get(directory.selectedIndex === -1 ? -1 : Number(directory.value));
   }
 
-  function demoFolders() {
-    return window.OrreryMobileDemo?.on === true || window.OrreryDemo?.on === true;
-  }
-
   function folderOpen() {
     return folderChip.getAttribute('aria-expanded') === 'true';
   }
 
+  function homeFolder(item) {
+    return item.home === true;
+  }
+
   function folderLabel(item, leaf = false) {
-    if (demoFolders()) return 'Folder ' + (item.index + 1);
+    if (homeFolder(item)) return '~';
     if (!item.path) return item.label;
     const name = item.path.split('/').filter(Boolean).at(-1) || item.path;
     return leaf ? name : item.label || name;
   }
 
   function folderPath(item) {
-    return demoFolders() ? folderLabel(item) : item.path || item.label;
+    return homeFolder(item) ? '~' : item.path || item.label;
   }
 
   function folderParent(item) {
-    if (demoFolders() || !item.path?.includes('/')) return '';
+    if (homeFolder(item) || !item.path?.includes('/')) return '';
     const path = item.path.replace(/\/+$/, '');
     return path ? path.slice(0, path.lastIndexOf('/')) || '/' : '';
   }
@@ -600,7 +600,7 @@
     for (const option of directory.options) option.textContent = folderLabel(folderChoices.get(Number(option.value)));
 
     const quick = [];
-    const last = demoFolders() ? null : catalog.last_directory;
+    const last = catalog.last_directory;
     const first = folderChoices.get(0);
     if (last) quick.push([last, last.index === first?.index ? 'Last used and default' : 'Last used', 'waiting']);
     if (first && first.index !== last?.index) quick.push([first, 'Default', 'launch-home']);
@@ -906,8 +906,7 @@
       state = await request('/view/spawn', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({...selection, receipt:id,
-          ...(catalog.folder_picker && document.documentElement.dataset.demoSync === 'ready' && !demoFolders()
-            ? {remember_directory:true} : {}),
+          ...(catalog.folder_picker ? {remember_directory:true} : {}),
         }),
       });
     } catch (error) {
@@ -1090,26 +1089,6 @@
   };
   folderUse.onclick = () => chooseFolder(folderBrowse.breadcrumbs.at(-1));
   folderRetry.onclick = () => folderRetryAction?.();
-  document.addEventListener('orrery-mobile-demo-changed', () => {
-    if (!catalog) return;
-    paintFolderSelection();
-    if (folderOpen()) {
-      if (folderSearch.value) {
-        folderSearch.value = '';
-        searchFolders();
-      } else {
-        paintFolderBrowser();
-      }
-    }
-    if (!demoFolders() && !editor.hidden && catalog.directories.some(item => !item.path)) {
-      const reopen = folderOpen();
-      loadCatalog().then(() => {
-        if (reopen && sheet.open && !editor.hidden) openFolderPicker();
-      });
-    }
-    const summary = review.querySelector('.spawn-summary-folder');
-    if (summary && chosenFolder()) summary.replaceWith(directorySummary(chosenFolder()));
-  });
   effort.onchange = () => {syncEffort();canReview();};
   task.oninput = canReview;
   editor.onsubmit = reviewSelection;

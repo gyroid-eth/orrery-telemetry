@@ -99,24 +99,26 @@ def test_inline_folder_picker_quick_choices_search_and_demo(phone):
     assert js("$folder('spawn-folder-list').querySelector('small').textContent") == package['path']
     assert js("!$folder('spawn-folder-use').hidden && $folder('spawn-review-button').hidden")
 
-    js("window.OrreryDemo={on:true};document.dispatchEvent(new Event('orrery-mobile-demo-changed'))")
-    assert js("$folder('spawn-editor').innerHTML.includes('/workspaces')") is False
-    assert js("searchFolder.value === '' && $folder('spawn-folder-quick').children.length === 1")
-    state['spawn_search'][(0, 'cache')]['directories'] = [dict(index=4, label='Folder 5')]
-    state['spawn_dirs'][4]['breadcrumbs'] = [dict(index=0, label='Folder 1'), dict(index=3, label='Folder 4'),
-                                            dict(index=4, label='Folder 5')]
-    js("searchFolder.value='cache';searchFolder.dispatchEvent(new Event('input'))")
-    wait("$folder('spawn-folder-list').textContent === 'Folder 5'")
+    js("""window.OrreryDemoMask={};
+      window.OrreryDemo={on:false,ready:Promise.resolve(),refresh(state){this.on=state.on;}};""")
+    state['demo'] = dict(version=1, supported=True, on=True, words=[], identity={'users': ['fixture-user'], 'hosts': []})
+    js("window.OrreryMobileDemo.refresh().then(()=>true)")
+    wait("window.OrreryDemo.on && document.documentElement.dataset.demoSync === 'ready'")
+    assert js("searchFolder.value === 'cache' && $folder('spawn-folder-quick').children.length === 2")
+    assert js("$folder('spawn-folder-list').querySelector('small').textContent") == package['path']
     js("$folder('spawn-folder-list').firstElementChild.click()")
-    wait("currentFolder()==='Folder 5'")
+    wait("currentFolder()==='cache-bench'")
+    assert js("[...$folder('spawn-folder-crumbs').querySelectorAll('button, span')].map(item=>item.textContent)") == [
+        'projects', 'packages', 'cache-bench',
+    ]
     js("$folder('spawn-folder-use').click();$folder('spawn-editor').requestSubmit()")
-    assert js("$folder('spawn-summary').querySelector('.spawn-summary-folder').textContent") == 'Folder 5'
-    assert js("$folder('spawn-summary').innerHTML.includes('/workspaces')") is False
+    assert js("$folder('spawn-summary').querySelector('.spawn-summary-folder span').firstChild.textContent") == 'cache-bench'
+    assert js("$folder('spawn-summary').querySelector('.spawn-summary-folder').title") == 'Launch directory: ' + match['path']
     state['spawn_receipt'] = {'state':'ready','name':'FixtureCurie'}
     js("$folder('spawn-confirm').click()")
     wait("$folder('spawn-notice').textContent.includes('is ready')")
     [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
-    assert posted['directory'] == 4 and 'remember_directory' not in posted
+    assert posted['directory'] == 4 and posted['remember_directory'] is True
 
 
 def test_open_code_go_icon_and_provider_order(phone):

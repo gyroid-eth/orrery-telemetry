@@ -223,9 +223,10 @@ class Backend:
     def validate(payload, roots):
         allowed = {'parent','parent_ref','standalone','task','name','dir','provider','model','harness',
                    'url_index','url_key','effort','helper_model','web_search','async','role','group','emoji','resources',
-                   'headless','worktree','worktree_base','claude_chrome','claude_chrome_device','base','tools','dry_run'}
+                   'headless','worktree','worktree_base','claude_chrome','claude_chrome_device','base','tools','dry_run',
+                   'require_spawn_root'}
         if not isinstance(payload, dict) or set(payload) - allowed:raise B1Error('FRESH_SPAWN_FIELDS_INVALID')
-        for key in ('standalone','async','headless','worktree','claude_chrome','dry_run'):
+        for key in ('standalone','async','headless','worktree','claude_chrome','dry_run','require_spawn_root'):
             if key in payload and type(payload[key]) is not bool:raise B1Error('FRESH_SPAWN_ARGUMENTS_INVALID')
         for key in ('task','name','dir','provider','model','parent','role','group','emoji','effort','harness','helper_model','web_search'):
             if key in payload and not isinstance(payload[key],str):raise B1Error('FRESH_SPAWN_ARGUMENTS_INVALID')
@@ -257,8 +258,14 @@ class Backend:
             raise B1Error('FRESH_CHILD_RESOURCES_REQUIRED')
         return dict(cwd=str(cwd),resources=resources)
 
-    async def spawn(self, payload, spec, roots):
+    async def spawn(self, payload, spec, roots, *, cwd_allowed=None):
         request=self.validate(payload,roots)
+        if payload.get('require_spawn_root'):
+            if cwd_allowed is None:
+                raise B1Error('FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS')
+            cwd = payload['dir']
+        else:
+            cwd, cwd_allowed = request['cwd'], None
         # Resolve first, including retired same-name candidates. Never replace
         # an explicitly requested parent with the preparation root.
         parent=self.client if payload.get('standalone') else self.context_for(await self.resolve(
@@ -278,6 +285,8 @@ class Backend:
             if spec.effort:selected['effort']=spec.effort
             _,_,pins=selection(self.root,spec.program,spec.model,selected)
             managed=dict(selection=selected,pins=pins)
+        if cwd_allowed is not None and not cwd_allowed(cwd):
+            raise B1Error('FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS')
         job=str(uuid4());slot='dashboard_'+job.replace('-','')
         ready=await prepare(parent,slot,name,'codex' if spec.provider=='codex' else spec.program,spec.model,
             payload['task'][:2048],managed=managed,standalone=payload.get('standalone',False),
@@ -287,12 +296,28 @@ class Backend:
         record=dict(job_id=job,slot=slot,name=name,parent_context=str(parent.path),
             parent_digest=parent.context_digest,child_context=str(child.path),child_digest=child.context_digest,
             logical_parent=None if payload.get('standalone') else identity(parent),created=time.time(),**identity(child))
-        _write_private(self.jobs/(job+'.json'),record)
+        job_path = self.jobs / (job + '.json')
+        _write_private(job_path, record)
         try:
+            if cwd_allowed is not None and not cwd_allowed(cwd):
+                raise B1Error('FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS')
             transport=self.transport() if self.transport else self._transport()
-            await handoff(parent,self.root,slot=slot,cwd=request['cwd'],task=payload['task'],resources=request['resources'],
-                          unsafe_no_resources=not request['resources'],transport=transport)
-        except (B1Error,OSError,ValueError):
+            await handoff(parent,self.root,slot=slot,cwd=cwd,task=payload['task'],resources=request['resources'],
+                          unsafe_no_resources=not request['resources'],transport=transport,cwd_allowed=cwd_allowed)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, B1Error) and exc.code == 'FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS':
+                # The guard refused before any tmux command. Drop the launch
+                # job and tell the caller which prepared identity still exists.
+                result = dict(ok=False,error=exc.code,error_code=exc.code,child_name=name,
+                              registration_retained=True,mail_instance_id=record['mail_instance_id'],
+                              mail_agent_id=record['mail_agent_id'])
+                if exc.details.get('cleanup_incomplete'):
+                    result['cleanup_incomplete'] = True
+                try:
+                    job_path.unlink(missing_ok=True)
+                except OSError:
+                    result.update(cleanup_incomplete=True, job_id=job)
+                return result
             # Preparation may have committed: retain this exact job/identity.
             # Status reads do not retry an unknown external launch.
             raise B1Error('FRESH_SPAWN_PREPARED_NOT_CONFIRMED',job_id=job,

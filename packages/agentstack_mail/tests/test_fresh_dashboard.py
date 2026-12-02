@@ -163,6 +163,91 @@ def test_handler_new_agent_native_common_handoff_and_roster(tmp_path,monkeypatch
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('change', ['none', 'prepare_directory', 'prepare_roots', 'handoff', 'reservation'])
+def test_mobile_fresh_spawn_rechecks_the_current_root_before_tmux(tmp_path, monkeypatch, change):
+    from dashboard import fresh_backend
+    from agentstack_mail import fresh_child
+    from test_fresh_reservations import lease_rows
+
+    async def run():
+        async with live(tmp_path) as (runtime, _, parent, _):
+            allowed = tmp_path / 'allowed'
+            work = allowed / 'selected'
+            outside = tmp_path / 'outside'
+            work.mkdir(parents=True)
+            outside.mkdir()
+            _, binary = binary_for_child(parent, 'claude', tmp_path)
+            monkeypatch.setenv('AGENTSTACK_CLAUDE_BIN', str(binary))
+            transport = Transport(tmp_path)
+            backend = Backend(parent.path, ROOT, transport=lambda: transport)
+
+            def replace_directory():
+                work.rename(work.with_name('original'))
+                work.symlink_to(outside, target_is_directory=True)
+
+            if change in ('prepare_directory', 'prepare_roots'):
+                prepare_child = fresh_backend.prepare
+
+                async def prepare_then_change(*args, **kwargs):
+                    ready = await prepare_child(*args, **kwargs)
+                    if change == 'prepare_directory':
+                        replace_directory()
+                    else:
+                        monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(outside))
+                    return ready
+
+                monkeypatch.setattr(fresh_backend, 'prepare', prepare_then_change)
+            elif change == 'handoff':
+                selected_child = fresh_child.selected_child
+
+                async def select_then_replace(*args, **kwargs):
+                    selected = await selected_child(*args, **kwargs)
+                    replace_directory()
+                    return selected
+
+                monkeypatch.setattr(fresh_child, 'selected_child', select_then_replace)
+            elif change == 'reservation':
+                call = FreshBoundClient.call
+
+                async def reserve_then_replace(self, tool, arguments, **kwargs):
+                    result = await call(self, tool, arguments, **kwargs)
+                    if tool == 'reserve_files':
+                        replace_directory()
+                    return result
+
+                monkeypatch.setattr(FreshBoundClient, 'call', reserve_then_replace)
+
+            payload = dict(name='MobileFresh', task='Check the selected workspace', dir=str(work),
+                           provider='claude', model='claude-sonnet-4-6', standalone=True,
+                           resources=['note.py'], require_spawn_root=True)
+            with dashboard(parent, backend, monkeypatch, tmp_path) as (module, _):
+                monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(allowed))
+                result = await asyncio.to_thread(module.do_spawn, payload)
+
+                if change == 'none':
+                    assert result['ok'] and result['pending'], result
+                    command, = transport.calls
+                    assert command[0] == 'new-session'
+                    assert command[command.index('-c') + 1] == str(work)
+                    return
+
+                assert not result['ok'], (result, transport.calls)
+                assert result['error_code'] == 'FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS'
+                assert result['registration_retained'] is True
+                assert result['child_name'] == payload['name']
+                assert transport.calls == []
+                assert not list(backend.jobs.glob('*.json'))
+                child = backend.context_for(await backend.resolve(name=payload['name']))
+                _, base, _ = family(child)
+                assert not (base / 'task.json').exists()
+                assert not (base / 'handoff.json').exists()
+                leases = await lease_rows(runtime)
+                assert len(leases) == int(change == 'reservation')
+                assert all(lease.released_ts is not None for lease in leases)
+
+    asyncio.run(run())
+
+
 def test_real_handler_security_input_and_unconnected_routes_do_not_mutate(tmp_path,monkeypatch):
     async def run():
         async with live(tmp_path) as (runtime,_,parent,_):

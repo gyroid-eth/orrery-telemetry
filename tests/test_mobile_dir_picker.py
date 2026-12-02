@@ -1,11 +1,17 @@
 """Mobile browsing against the Dashboard's directory rules and ephemeral relay."""
 import http.client
 import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode
 
 import pytest
 
 from dashboard import mobile_relay as relay, mobile_spawn, server as dashboard
+from _dashboard_http_fixture import dashboard_http_fixture
 from test_mobile_relay import Store, serving
 from test_mobile_spawn import CATALOG, HEADERS, OWNER, ORIGIN, Input, fixture, local_catalog, payload, request
 
@@ -63,6 +69,213 @@ def browse(port, catalog, directory=None):
     return request(port, 'GET', '/view/spawn/dirs?' + urlencode(params))
 
 
+def folder_smoke(catalog, browse_result, *, account=None, demo_mask='', literal_tilde=None):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js is unavailable')
+    root = Path(__file__).resolve().parents[1]
+    fixture = root / 'tests/fixtures/mobile_spawn_smoke.cjs'
+    result = subprocess.run(
+        [node, str(fixture), str(root / 'dashboard/mobile/spawn.js'), str(demo_mask)],
+        input=json.dumps(dict(catalog=catalog, browse=browse_result, account=account, literalTilde=literal_tilde)),
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_folder_editor_opens_when_all_presets_are_outside_allowed_roots(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    project, home, allowed, second = [root / name for name in ('project', 'home', 'allowed', 'second')]
+    for directory in (project, home, allowed, second):
+        directory.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', f'{allowed}:{second}')
+    source = {**CATALOG, 'dirs': [{'path': str(project)}, {'path': '~'}]}
+    app = mobile_spawn.MobileSpawn(lambda: source, None, None,
+                                   directories=lambda path, mode: dashboard.spawn_directory_suggestions(path, mode=mode),
+                                   search=dashboard.spawn_directory_search)
+    catalog = app.catalog('epoch', configurable=True)
+    assert [item['path'] for item in catalog['directories']] == [str(allowed), str(second)]
+    folder_smoke(catalog, app.folders('epoch', catalog['catalog'], 0))
+
+
+def test_demo_mode_masks_home_without_hiding_subfolder_names():
+    bridge = os.environ.get('ORRERY_DEMO_BRIDGE_ROOT')
+    if not bridge or not (demo_mask := Path(bridge).resolve() / 'demo_mask.js').is_file():
+        pytest.skip('paired Demo mask script required')
+    account = 'fixture-account'
+    home_path = '/' + '/'.join(('Users', account))
+    home = {'index': 0, 'path': home_path, 'label': '~', 'home': True}
+    child = {'index': 1, 'path': home_path + '/Field notes', 'label': 'Field notes'}
+    models, _ = mobile_spawn._catalog_choices(CATALOG)
+    catalog = dict(catalog='fixture', configurable=True, folder_picker=True, models=models, directories=[home])
+    folder_smoke(catalog, dict(roots=[home], breadcrumbs=[home], directories=[child]),
+                 account=account, demo_mask=demo_mask)
+
+
+def test_browse_marks_home_even_when_it_is_not_a_preset(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    home = root / 'user-home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(root))
+    source = {**CATALOG, 'dirs': [{'path': str(root), 'label': 'Root'}]}
+    app = mobile_spawn.MobileSpawn(lambda: source, None, None,
+                                   directories=lambda path, mode: dashboard.spawn_directory_suggestions(path, mode=mode),
+                                   search=dashboard.spawn_directory_search)
+    catalog = app.catalog('epoch', configurable=True)
+    [entry] = app.folders('epoch', catalog['catalog'], 0)['directories']
+    assert entry['label'] == '~' and entry['path'] == str(home) and entry['home'] is True
+    crumbs = app.folders('epoch', catalog['catalog'], entry['index'])['breadcrumbs']
+    assert crumbs[-1] == entry
+    source['dirs'].append({'path': '~'})
+    assert app.catalog('epoch', configurable=True)['directories'][1] == {
+        'path': str(home), 'label': '~', 'home': True,
+    }
+
+
+def test_literal_tilde_folder_keeps_its_path_and_parent(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    target = root / '~'
+    target.mkdir()
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(root))
+    source = {**CATALOG, 'dirs': [{'path': str(root), 'label': 'Workspace'}]}
+    app = mobile_spawn.MobileSpawn(lambda: source, None, None,
+                                   directories=lambda path, mode: dashboard.spawn_directory_suggestions(path, mode=mode),
+                                   search=dashboard.spawn_directory_search)
+    catalog = app.catalog('epoch', configurable=True)
+    listing = app.folders('epoch', catalog['catalog'], 0)
+    [entry] = listing['directories']
+    assert entry['label'] == '~' and entry.get('home') is not True
+    folder_smoke(catalog, listing, literal_tilde={'path': str(target), 'parent': str(root)})
+
+
+def test_launch_rechecks_directory_after_capability_read(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    allowed, outside = root / 'allowed', root / 'outside'
+    target = allowed / 'selected'
+    target.mkdir(parents=True)
+    outside.mkdir()
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(allowed))
+    source = {**CATALOG, 'dirs': [{'path': str(target)}]}
+    replace = False
+    launched = []
+
+    def capability():
+        if replace and not target.is_symlink():
+            target.rmdir()
+            target.symlink_to(outside, target_is_directory=True)
+        return {'epoch': 'epoch'}
+
+    app = mobile_spawn.MobileSpawn(lambda: source, lambda body: launched.append(body) or {'ok': False},
+                                   None, directories=lambda path, mode: dashboard.spawn_directory_suggestions(path, mode=mode),
+                                   capability=capability)
+    app.capability()
+    catalog = app.catalog('epoch', configurable=True)
+    replace = True
+    result = app.launch('epoch', payload(catalog))
+    assert launched == []
+    assert result['state'] == 'failed' and result['failure_reason'] == 'launch_directory'
+
+
+def test_dashboard_spawn_rejects_directory_replaced_after_relay_scope(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    allowed, outside = root / 'allowed', root / 'outside'
+    target = allowed / 'selected'
+    target.mkdir(parents=True)
+    outside.mkdir()
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(allowed))
+    monkeypatch.setattr(dashboard, '_project_key', lambda: '/fixture/project')
+    monkeypatch.setattr(dashboard, 'SPAWN_SCRIPT', str(Path(__file__).resolve().parents[1] / 'hooks/spawn_child.sh'))
+    monkeypatch.setattr(dashboard, '_claude_catalog', lambda: SimpleNamespace(error=None, source='fixture'))
+    monkeypatch.setattr(dashboard, '_claude_spawn_default_model', lambda: 'claude-sonnet-5')
+    model = {'id': 'claude-sonnet-5', 'default': True}
+    provider = {'id': 'claude', 'models': [model], 'harnesses': [{'id': 'claude-code', 'available': True}]}
+    source = {'providers': [provider], 'dirs': [{'path': str(target)}]}
+    responses = []
+
+    with serving(dashboard_http_fixture(dashboard)) as port:
+        upstream = relay.Upstream(port)
+        desktop = {'standalone': True, 'provider': 'claude', 'model': model['id'],
+                   'task': 'Fixture', 'dir': str(outside), 'dry_run': True}
+        scoped_preview = upstream.spawn_agent({**desktop, 'dir': str(target)})
+        assert scoped_preview['ok'] is True and scoped_preview['argv'][-1] == str(target)
+
+        def preview_after_replacement(body):
+            target.rmdir()
+            target.symlink_to(outside, target_is_directory=True)
+            result = upstream.spawn_agent({**body, 'dry_run': True})
+            responses.append(result)
+            return result
+
+        app = mobile_spawn.MobileSpawn(lambda: source, preview_after_replacement, None,
+                                       directories=upstream.spawn_directories)
+        catalog = app.catalog('epoch', configurable=False)
+        value = dict(payload(catalog, configurable=False), harness='claude-code', effort=None)
+        result = app.launch('epoch', value)
+        assert result['state'] == 'failed' and result['failure_reason'] == 'launch_directory', responses
+        assert responses[0]['ok'] is False and 'argv' not in responses[0]
+
+        # The regular Dashboard endpoint keeps its existing outside-root behavior.
+        status, preview = request(port, 'POST', '/api/spawn', desktop,
+                                  headers={'Content-Type': 'application/json'})
+        assert status == 200 and preview['argv'][-1] == str(outside)
+
+
+def test_scoped_dashboard_launch_rechecks_directory_after_registration(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    allowed, outside = root / 'allowed', root / 'outside'
+    target = allowed / 'selected'
+    target.mkdir(parents=True)
+    outside.mkdir()
+    monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(allowed))
+    monkeypatch.setattr(dashboard, '_project_key', lambda: '/fixture/project')
+    monkeypatch.setattr(dashboard, '_suggest_any_spawn_name', lambda: 'Fixture-Curie')
+    monkeypatch.setattr(dashboard, 'HERE', str(root))
+    runtime = root / 'runtime'
+    monkeypatch.setattr(dashboard, 'RUNTIME_DIR', str(runtime))
+
+    def mail(tool, _payload):
+        if tool == 'register_agent':
+            return {'ok': True, 'data': {'name': 'Fixture-Curie', 'id': 1}}
+        assert tool == 'set_contact_policy'
+        target.rmdir()
+        target.symlink_to(outside, target_is_directory=True)
+        return {'ok': True}
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail('Dashboard prepared a launcher for a folder outside its roots')
+
+    monkeypatch.setattr(dashboard, '_mcp_call', mail)
+    monkeypatch.setattr(dashboard, '_spawn_argv', unexpected)
+    monkeypatch.setattr(dashboard.subprocess, 'Popen', unexpected)
+    spec = dashboard.SpawnLaunchSpec('claude', 'claude-code', 'claude-sonnet-5',
+                                     str(Path(__file__).resolve().parents[1] / 'hooks/spawn_child.sh'))
+    result = dashboard.spawn_with_launch_spec(
+        {'standalone': True, 'task': 'Fixture', 'dir': str(target), 'require_spawn_root': True}, spec)
+    assert result['ok'] is False and result['error_code'] == 'launch_directory'
+    assert result['registration_retained'] is True
+    assert not list((runtime / 'spawn-tokens').iterdir())
+
+
+@pytest.mark.parametrize('name', ['Release ', ' Leading'])
+def test_browse_and_launch_preserve_spaces_in_authorized_directory_names(picker, name):
+    port, paths, calls, _, _ = picker
+    target = paths['root'] / name
+    target.mkdir()
+    _, catalog = request(port, 'GET', '/view/spawn')
+    status, listing = browse(port, catalog, 0)
+    assert status == 200
+    item = next(item for item in listing['directories'] if item['label'] == name)
+    assert item['path'] == str(target)
+    status, opened = browse(port, catalog, item['index'])
+    assert status == 200 and opened['breadcrumbs'][-1] == item
+    assert request(port, 'POST', '/view/spawn', dict(payload(catalog), directory=item['index']))[1]['state'] == 'launching'
+    assert next(call[1]['dir'] for call in calls if isinstance(call, tuple)) == str(target)
+    parsed, error = dashboard._spawn_request({'standalone': True, 'dir': str(target), 'task': 'fixture'})
+    assert error is None and parsed['work_dir'] == str(target)
+
+
 def test_browse_search_launch_and_restore_recent_folder(picker):
     port, paths, calls, _, demo = picker
     status, catalog = request(port, 'GET', '/view/spawn')
@@ -96,26 +309,31 @@ def test_browse_search_launch_and_restore_recent_folder(picker):
     assert request(port, 'POST', '/view/spawn', dict(payload(refreshed), directory=build['index'], receipt='2'*32))[0] == 400
 
     demo['on'] = True
-    _, private = request(port, 'GET', '/view/spawn')
-    assert 'last_directory' not in private
-    assert private['directories'] == [
-        {'label': 'Folder 1', 'native_browser': True}, {'label': 'Folder 2'},
-    ]
-    for body in [private, browse(port, catalog, 0)[1], browse(port, private, 0)[1],
-                 request(port, 'GET', '/view/spawn/dir-search?' + params)[1]]:
-        serialized = json.dumps(body)
-        assert not any(str(path) in serialized for path in paths.values())
-        assert 'path' not in serialized
-        assert 'Build café' not in serialized
-    demo_browse = browse(port, private, 0)[1]
-    assert demo_browse['roots'][0] == {'label': 'Folder 1', 'index': 0, 'native_browser': True}
-    assert demo_browse['directories'][0]['label'] == 'Folder 3'
-    assert request(port, 'POST', '/view/spawn', dict(payload(refreshed), receipt='3'*32, remember_directory=True))[0] == 200
+    assert request(port, 'GET', '/view/demo')[1]['on'] is True
+    _, demo_catalog = request(port, 'GET', '/view/spawn')
+    assert demo_catalog['directories'] == refreshed['directories']
+    assert demo_catalog['last_directory'] == refreshed['last_directory']
+    status, demo_root = browse(port, demo_catalog, 0)
+    assert status == 200
+    assert demo_root['roots'] == root['roots'] and demo_root['breadcrumbs'] == root['breadcrumbs']
+    [demo_child] = demo_root['directories']
+    assert demo_child == dict(child, index=demo_child['index'])
+    status, demo_children = browse(port, demo_catalog, demo_child['index'])
+    assert status == 200
+    assert demo_children['breadcrumbs'] == [root['breadcrumbs'][0], demo_child]
+    demo_build = dict(build, index=demo_catalog['last_directory']['index'])
+    assert demo_children['directories'] == [demo_build]
+    params = urlencode({'catalog': demo_catalog['catalog'], 'directory': 0, 'q': 'build café'})
+    assert request(port, 'GET', '/view/spawn/dir-search?' + params) == (200, {
+        'directories': [demo_build], 'truncated': False,
+    })
+    demo_launch = dict(payload(demo_catalog), receipt='3'*32, remember_directory=True)
+    assert request(port, 'POST', '/view/spawn', demo_launch)[1]['state'] == 'launching'
+    assert request(port, 'GET', '/view/spawn')[1]['last_directory']['path'] == str(paths['root'])
     demo['on'] = False
-    assert request(port, 'GET', '/view/spawn')[1]['last_directory']['path'] == str(paths['match'])
+    assert request(port, 'GET', '/view/spawn')[1]['last_directory']['path'] == str(paths['root'])
     paths['match'].rmdir()
     paths['match'].symlink_to(paths['outside'], target_is_directory=True)
-    assert 'last_directory' not in request(port, 'GET', '/view/spawn')[1]
     assert browse(port, catalog, build['index']) == (404, {'error': 'folder_unavailable'})
     blocked = request(port, 'POST', '/view/spawn', dict(value, receipt='4'*32))
     assert blocked[1]['state'] == 'failed' and blocked[1]['failure_reason'] == 'launch_directory'
@@ -186,7 +404,7 @@ def test_registry_caps_and_rejects_invalid_upstream_rows_and_expired_requests(mo
         app.folders('epoch', token, 0)
 
 
-@pytest.mark.parametrize('operation', ['browse', 'search', 'launch', 'remember'])
+@pytest.mark.parametrize('operation', ['browse', 'search', 'launch', 'launch_final_scope', 'remember'])
 def test_epoch_rechecked_after_directory_validation(picker, monkeypatch, operation):
     port, _, calls, entitlement, _ = picker
     _, catalog = request(port, 'GET', '/view/spawn')
@@ -197,13 +415,17 @@ def test_epoch_rechecked_after_directory_validation(picker, monkeypatch, operati
     start = len([call for call in calls if isinstance(call, tuple)])
     original_dirs = dashboard._spawn_directory_suggestions_query
     original_search = dashboard._spawn_directory_search_query
+    scopes = 0
 
     def change_epoch_after_scope(query, **options):
+        nonlocal scopes
         result = original_dirs(query, **options)
         mode = parse_qs(query)['mode'][0]
+        scopes += mode == 'scope'
         count = len([call for call in calls if isinstance(call, tuple)])
         if ((operation == 'browse' and mode == 'browse')
                 or (operation == 'launch' and mode == 'scope')
+                or (operation == 'launch_final_scope' and scopes == 2)
                 or (operation == 'remember' and mode == 'scope' and count > start)):
             entitlement.epoch = 'd'*32
         return result
@@ -255,69 +477,24 @@ def test_observed_revocation_does_not_restore_earlier_catalog_or_receipt(picker,
     assert len([call for call in calls if isinstance(call, tuple)]) == 1
 
 
-@pytest.mark.parametrize('operation', ['catalog', 'browse', 'search', 'remember'])
-@pytest.mark.parametrize('next_demo', ['on', 'unavailable', 'invalid'])
-def test_demo_state_rechecked_after_epoch_validation(operation, next_demo):
-    epoch = 'a'*32
-    demo = 'off'
-    change_during_validation = False
-    workspace = '/workspace'
-    child = {'path': workspace + '/reports', 'name': 'reports'}
-
-    def capability():
-        nonlocal demo
-        if change_during_validation:
-            demo = next_demo
-        return {'epoch': epoch}
-
-    def demo_status():
-        if demo == 'unavailable':
-            raise OSError('Demo state unavailable')
-        return {'supported': True, 'on': None if demo == 'invalid' else demo == 'on'}
-
-    def directories(path, mode):
-        return {'path': path or workspace, 'roots': [workspace],
-                'dirs': [child] if mode == 'browse' else []}
-
-    app = mobile_spawn.MobileSpawn(
-        lambda: CATALOG, lambda _: {'ok': True, 'child_name': 'FixtureAgent'}, None,
-        directories=directories, search=lambda *_: {'dirs': [child]}, capability=capability, demo_status=demo_status)
-    catalog = app.catalog(epoch, configurable=True)
-    assert app.launch(epoch, dict(payload(catalog), remember_directory=True))['state'] == 'ready'
-    assert app.catalog(epoch, configurable=True)['last_directory']['path'] == workspace
-
-    change_during_validation = True
-    if operation == 'remember':
-        app._remember(epoch, catalog['catalog'], child, app._clock())
-        change_during_validation = False
-        demo = 'off'
-        assert app.catalog(epoch, configurable=True)['last_directory']['path'] == workspace
-        return
-
-    if operation == 'catalog':
-        body = app.catalog(epoch, configurable=True)
-        assert 'last_directory' not in body
-        assert body['directories'] == [{'label': 'Folder 1'}]
-    else:
-        body = app.folders(epoch, catalog['catalog'], 0, query='reports' if operation == 'search' else None)
-        assert body['directories'] == [{'index': 1, 'label': 'Folder 2'}]
-        if operation == 'browse':
-            assert body['breadcrumbs'] == body['roots'] == [{'index': 0, 'label': 'Folder 1'}]
-    assert workspace not in json.dumps(body)
-
-
 @pytest.mark.parametrize('scope_change', ['removed', 'replaced'])
 def test_preset_launch_revalidates_canonical_roots(picker, monkeypatch, scope_change):
-    port, paths, calls, _, _ = picker
+    port, paths, calls, _, demo = picker
     _, catalog = request(port, 'GET', '/view/spawn')
+    assert request(port, 'POST', '/view/spawn', dict(payload(catalog), remember_directory=True))[1]['state'] == 'launching'
     if scope_change == 'removed':
         monkeypatch.setenv('AGENTSTACK_SPAWN_ROOTS', str(paths['other']))
     else:
         paths['root'].rename(paths['root'].with_name('renamed-projects'))
         paths['root'].symlink_to(paths['outside'], target_is_directory=True)
-    _, result = request(port, 'POST', '/view/spawn', payload(catalog))
+    demo['on'] = True
+    _, refreshed = request(port, 'GET', '/view/spawn')
+    if scope_change == 'removed':
+        assert refreshed['directories'] == [catalog['directories'][1]]
+    assert 'last_directory' not in refreshed
+    _, result = request(port, 'POST', '/view/spawn', dict(payload(catalog), receipt='3'*32))
     assert result['state'] == 'failed' and result['failure_reason'] == 'launch_directory'
-    assert not any(isinstance(call, tuple) for call in calls)
+    assert [call[1]['dir'] for call in calls if isinstance(call, tuple)] == [str(paths['root'])]
 
 
 def test_browse_search_and_last_used_keep_preset_index_and_permission(tmp_path, monkeypatch):
@@ -342,6 +519,7 @@ def test_browse_search_and_last_used_keep_preset_index_and_permission(tmp_path, 
         search=lambda query, under: dashboard.spawn_directory_search(query, under=under))
     epoch = 'a'*32
     catalog = app.catalog(epoch, configurable=True)
+    assert catalog['directories'][1] == {'path': str(target), 'label': str(target), 'native_browser': True}
     browse_result = app.folders(epoch, catalog['catalog'], 0)['directories']
     search_result = app.folders(epoch, catalog['catalog'], 0, query='browser-workspace')['directories']
     for results in [browse_result, search_result]:

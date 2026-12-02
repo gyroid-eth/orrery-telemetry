@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–67, and fresh generations 34–50, 52, 53 and 55–67. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–68, and fresh generations 34–50, 52, 53 and 55–68. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -1094,16 +1094,18 @@ The loopback metadata page route is `/api/mobile-mail-page`. The internal fixed 
 
 Bodies and their metadata expire together under 24 h/LRU/byte limits. Scope changes invalidate everything. Every cache hit rechecks the current canonical revision; failure never returns stale content. 24 h limits caching, not detail viewing: published 30 d/all-history events remain readable one at a time, outside the cache. Reader shutdown stops/joins the worker and clears all content. All new loopback APIs return 501 in global mode, without legacy DB fallback. The ordinary viewing relay does not read terminals or deliverables. Terminal access is the separate opt-in below. Browser polling pauses in the background. Authentication and phone restriction remain separate; deployment requires the real-device checks in the guide.
 
-## Mobile launch folder picker (API 67)
+## Mobile launch folder picker (API 68)
 
 With Send from phone enabled, `GET /view/spawn` advertises `folder_picker: true`. Both owner-authenticated folder reads require the 32-character `catalog` token from that response and the current mobile session epoch.
 
 - `GET /view/spawn/dirs?catalog=<token>&directory=<index>` lists `roots`, `breadcrumbs` from the selected root through the current folder, and child `directories`. Omit `directory` to browse the first allowed root.
 - `GET /view/spawn/dir-search?catalog=<token>&directory=<index>&q=<name>` searches beneath an issued directory. The search term is a nonempty folder name fragment of up to 255 characters, encoded as a UTF-8 URL query value.
 
-Folder rows contain `index` and `label`, plus `path` when Demo mode is confirmed off. Otherwise they use labels such as `Folder 1` and omit `path`. An authorized canonical folder retains its catalog index and `native_browser: true` wherever it appears. The limits are 32 roots, 64 breadcrumbs, 500 browse results, 30 search matches and 2,048 discovered folders per catalog. The response sets `truncated` when a limit cuts the list short. Malformed queries and unknown indices return 400, expired or mismatched catalogs 409, unavailable folders 404 and upstream failure 503. The relay reads only the local Dashboard folder APIs. `/api/fs/dirs` optionally accepts `mode=browse` to include the authorized `roots`, or `mode=scope` to resolve a path and read those roots without listing children. Requests without `mode` retain their existing response fields.
+Folder rows contain `index`, `label` and the canonical `path` inside an allowed root, including when Demo mode is on. The phone displays these folder names and breadcrumbs while applying the usual Demo screen masking to usernames, hostnames and custom terms. An authorized canonical folder retains its catalog index and `native_browser: true` wherever it appears. The limits are 32 roots, 64 breadcrumbs, 500 browse results, 30 search matches and 2,048 discovered folders per catalog. The response sets `truncated` when a limit cuts the list short. Malformed queries and unknown indices return 400, expired or mismatched catalogs 409, unavailable folders 404 and upstream failure 503. The relay reads only the local Dashboard folder APIs. `/api/fs/dirs` optionally accepts `mode=browse` to include the authorized `roots`, or `mode=scope` to resolve a path and read those roots without listing children. Requests without `mode` retain their existing response fields.
 
-`POST /view/spawn` continues to accept an integer `directory`. Catalog preset indices keep their original order, and newly discovered indices are catalog-scoped. Before forwarding launch, the relay revalidates the session and every directory, including presets, against the current spawn roots and canonical path. A launch may opt in to `remember_directory: true`. Only when Demo mode is confirmed off and the desktop accepts launch does the relay remember a folder in memory. The next catalog in the same session epoch offers the revalidated folder as `last_directory`. Session rotation or revocation clears it. Demo mode omits `last_directory`, and the phone saves no paths to browser storage. The first preset remains the initial selection.
+Only entries for the actual home directory include `home: true` in presets, roots, breadcrumbs, browse and search results, and `last_directory`. The phone displays those entries as `~`. A folder named `~` has the usual path and tooltip.
+
+`POST /view/spawn` continues to accept an integer `directory`. The catalog lists available presets in their original order, and all indices are scoped to the catalog. The relay revalidates the selected canonical directory and then checks the session epoch before forwarding the launch. It sets `require_spawn_root: true` on its local `POST /api/spawn` call. That option requires a canonical absolute directory within the Dashboard's current spawn roots, including in dry runs. When the desktop accepts a launch with `remember_directory: true`, the relay remembers one folder in memory. The next catalog in the same session epoch offers the revalidated folder as `last_directory`, including in Demo mode. Session rotation or revocation clears it. The phone saves no paths to browser storage. The first available preset is selected initially.
 
 ## Mobile Terminal (API 31)
 

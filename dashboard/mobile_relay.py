@@ -148,7 +148,7 @@ class Upstream:
 
     def spawn_agent(self,payload):
         data=self._read('/api/spawn','application/json',65536,timeout=90,
-                        payload=payload,statuses=(200,202,400,403,409,422))
+                        payload={**payload, 'require_spawn_root': True},statuses=(200,202,400,403,409,422))
         return mobile_input.decode_json(data,max_bytes=65536)
 
     def spawn_status(self,name):
@@ -842,7 +842,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
                                                 upstream.spawn_agent,upstream.spawn_status,
                                                 directories=upstream.spawn_directories,
                                                 search=upstream.spawn_directory_search,
-                                                capability=spawn_capability, demo_status=server.mobile_demo.status)
+                                                capability=spawn_capability)
     server.mobile_history=(history_client if history_client is not None else
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'

@@ -120,11 +120,11 @@ def test_mobile_launch_reuses_catalog_and_dashboard_and_checks_receipt_once(api)
                 assert request(port,'POST','/view/spawn',value) == (200,{'state':'launching','name':'FixtureCurie'})
             expected = {'task':value['task'],'model':'fixture-model','provider':'codex','dir':'/workspace',
                         'standalone':True,'headless':True,'async':True,'effort':'high',
-                        'url_index':2,'url_key':'catalog-key'}
+                        'url_index':2,'url_key':'catalog-key','require_spawn_root':True}
             if configurable:
                 expected.update(role='Review',tools={'mcp':['cua-driver'],'browser':{}})
             scope = '/api/fs/dirs?mode=scope&path=%2Fworkspace'
-            assert calls == ['/telemetry/spawn-catalog', scope, '/telemetry/demo', scope, ('/api/spawn',expected)]
+            assert calls == ['/telemetry/spawn-catalog', scope, scope, scope, ('/api/spawn',expected)]
             query = '/view/spawn/status?receipt=' + RECEIPT
             assert request(port,'GET',query) == (200,{'state':'ready','name':'FixtureCurie'})
             assert calls[-1] == '/api/spawn-status?name=FixtureCurie'

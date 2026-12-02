@@ -57,7 +57,10 @@ def _directory_scope(result):
     path = result.get('path')
     if path is not None and (not _directory_path(path) or not any(_within(path, root) for root in roots)):
         raise SpawnError('folders_unavailable', 503)
-    return path, list(dict.fromkeys(roots))
+    home = result.get('home')
+    if not _directory_path(home) or not any(_within(home, root) for root in roots):
+        home = None
+    return path, list(dict.fromkeys(roots)), home
 
 
 @dataclass
@@ -68,6 +71,7 @@ class Catalog:
     models: list
     presets: list
     preset_paths: list
+    home: str | None
     discovered: list = field(default_factory=list)
     indices: dict = field(init=False)
 
@@ -96,16 +100,12 @@ class Catalog:
             index = self.indices[path] = len(self.presets) + len(self.discovered)
             self.discovered.append({'path': path, 'label': posixpath.basename(path) or path})
         item = self.directory(index)
+        if path == self.home:
+            return {**item, 'path': path, 'index': index, 'label': '~', 'home': True}
         return {**item, 'path': path, 'index': index, **({'label': label} if label else {})}
 
     def canonical_path(self, index):
         return self.preset_paths[index] if index < len(self.presets) else self.directory(index)['path']
-
-
-def _demo_directory(item, index):
-    return {'label': f'Folder {index + 1}',
-            **({'index': index} if 'index' in item else {}),
-            **({'native_browser': True} if item.get('native_browser') else {})}
 
 
 def _matches_name(value):
@@ -358,7 +358,7 @@ class Receipt:
 
 
 class MobileSpawn:
-    def __init__(self, catalog, launch, status, *, directories=None, search=None, capability=None, demo_status=None,
+    def __init__(self, catalog, launch, status, *, directories=None, search=None, capability=None,
                  clock=time.monotonic):
         self._fetch_catalog = catalog
         self._launch = launch
@@ -366,7 +366,6 @@ class MobileSpawn:
         self._directories = directories
         self._search = search
         self._capability = capability
-        self._demo_status = demo_status
         self._epoch = None
         self._last_directory = None
         self._last_launch = 0
@@ -409,15 +408,6 @@ class MobileSpawn:
         if self._capability is not None and self._epoch != epoch:
             raise SpawnError('catalog_expired', 409)
 
-    def _folder_names_visible(self):
-        if self._demo_status is None:
-            return True
-        try:
-            demo = self._demo_status()
-        except (OSError, ValueError):
-            return False
-        return isinstance(demo, dict) and demo.get('supported') is True and demo.get('on') is False
-
     def _prune(self):
         now = self._clock()
         for token, catalog in list(self._catalogs.items()):
@@ -437,31 +427,49 @@ class MobileSpawn:
     def _scope(self, path):
         return _directory_scope(self._directories(path, 'scope'))[0]
 
+    def _launch_scope(self, path):
+        try:
+            return self._scope(path) if self._directories is not None else path
+        except (OSError, ValueError, TypeError):
+            return None
+
     def catalog(self, epoch, *, configurable):
         source = self._fetch_catalog()
         models, directories = _catalog_choices(source)
-        preset_paths = [self._scope(item['path']) if self._directories is not None else item['path']
-                        for item in directories]
+        # Keep the original preset for launch-time revalidation and publish its canonical path.
+        presets, preset_paths = [], []
+        roots, home = [], None
+        for item in directories:
+            path = item['path']
+            if self._directories is not None:
+                path, roots, home = _directory_scope(self._directories(path, 'scope'))
+            if path is not None:
+                presets.append(item)
+                preset_paths.append(path)
+        if self._directories is not None and not presets:
+            if not directories:
+                _, roots, home = _directory_scope(self._directories(None, 'scope'))
+            presets = [{'path': root, 'label': posixpath.basename(root) or root} for root in roots]
+            preset_paths = roots
         reason = ((source.get('browser') or {}).get('ego') or {}).get('reason') or ''
         token = secrets.token_hex(16)
         with self._lock:
             last_path = self._last_directory
         try:
-            if last_path is not None and (not self._folder_names_visible() or self._scope(last_path) != last_path):
+            if last_path is not None and self._scope(last_path) != last_path:
                 last_path = None
         except (OSError, ValueError):
             last_path = None
         self._revalidate(epoch)
-        visible = self._folder_names_visible()
         with self._lock:
             self._check_generation(epoch)
             self._prune()
             if len(self._catalogs) >= CATALOG_LIMIT:
                 self._catalogs.popitem(last=False)
-            catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, directories, preset_paths)
+            catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, presets, preset_paths, home)
             self._catalogs[token] = catalog
             last = None
-            if visible and last_path is not None and last_path == self._last_directory:
+            if last_path is not None and last_path == self._last_directory:
                 last = catalog.register(last_path)
         return {
             'catalog':token,
@@ -469,8 +477,11 @@ class MobileSpawn:
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
                                   'url_index','workspace_restricted','relayed'}} for model in models],
-            'directories':directories if visible else [_demo_directory(item, index)
-                                                        for index, item in enumerate(directories)],
+            'directories':[
+                {**item, 'path': path, **({'label': '~', 'home': True} if path == home else
+                 {'label': path if item['label'] == item['path'] else item['label']})}
+                for item, path in zip(presets, preset_paths)
+            ],
             **({'folder_picker': True} if self._directories is not None and self._search is not None else {}),
             **({'last_directory': last} if last is not None else {}),
             'browser_ego_reason':reason if isinstance(reason, str) else '',
@@ -496,7 +507,7 @@ class MobileSpawn:
             root, limit = scope, SEARCH_LIMIT
         else:
             result = self._directories(path, 'browse')
-            current, roots = _directory_scope(result)
+            current, roots, _ = _directory_scope(result)
             if index is not None and (current is None or current != expected):
                 raise SpawnError('folder_unavailable', 404)
             root = max((root for root in roots if current is not None and _within(current, root)),
@@ -508,8 +519,6 @@ class MobileSpawn:
             raise SpawnError('folders_unavailable', 503)
         truncated = result.get('truncated') is True or len(rows) > limit
         self._revalidate(epoch)
-        visible = self._folder_names_visible()
-
         with self._lock:
             self._prune()
             self._active_catalog(epoch, token)
@@ -543,9 +552,6 @@ class MobileSpawn:
                     truncated = True
                 else:
                     entries.append(entry)
-            if not visible:
-                response = {key: [_demo_directory(item, item['index']) for item in items]
-                            for key, items in response.items()}
             return {**response, 'truncated': truncated}
 
     def _remember(self, epoch, catalog_id, directory, accepted_at):
@@ -553,8 +559,6 @@ class MobileSpawn:
             if self._scope(directory['path']) != directory['path']:
                 return
             self._revalidate(epoch)
-            if not self._folder_names_visible():
-                return
             with self._lock:
                 self._prune()
                 self._active_catalog(epoch, catalog_id)
@@ -621,15 +625,17 @@ class MobileSpawn:
             receipt = Receipt(epoch, self._clock() + RECEIPT_TTL)
             self._receipts[receipt_id] = receipt
 
-        remember = remember and self._directories is not None and self._folder_names_visible()
-        canonical = directory['path']
-        try:
-            if self._directories is not None:
-                canonical = self._scope(canonical)
-        except (OSError, ValueError, TypeError):
-            canonical = None
+        remember = remember and self._directories is not None
+        canonical = self._launch_scope(directory['path'])
         try:
             self._revalidate(epoch)
+            # Capability verification can wait for I/O. Recheck the exact
+            # path we will forward before admitting the launch.
+            if (self._directories is not None and canonical is not None
+                    and canonical == catalog.canonical_path(dir_index)):
+                if self._launch_scope(canonical) != canonical:
+                    canonical = None
+                self._revalidate(epoch)
             with self._lock:
                 self._prune()
                 self._active_catalog(epoch, catalog_id)
