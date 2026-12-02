@@ -27,10 +27,12 @@ def _window_size(value):
     return value if type(value) is int and 0 < value <= 10**12 else None
 
 
-def _fields(used, size):
+def _fields(used, size, observed_at=None):
     result = {"ctx_used": used}
     if size is not None:
         result.update(ctx_window=str(size), ctx_window_tokens=size)
+    if observed_at is not None:
+        result["_context_observed_at"] = observed_at
     return result
 
 
@@ -119,7 +121,7 @@ def _open_regular(path):
         raise
 
 
-def claude_context(runtime, sid, transcript, created, *, now=None):
+def claude_context(runtime, sid, transcript, created, *, now=None, include_observed_at=False):
     """A sample is usable only for the same verified conversation and launch."""
     if not _session_id(sid) or not isinstance(transcript, str) or not os.path.isabs(transcript):
         return {}
@@ -150,7 +152,8 @@ def claude_context(runtime, sid, transcript, created, *, now=None):
         used = record.get("ctx_used")
         if type(used) is not int or not 0 <= used <= 100:
             return {}
-        return _fields(used, _window_size(record.get("ctx_window_tokens")))
+        return _fields(used, _window_size(record.get("ctx_window_tokens")),
+                       observed if include_observed_at else None)
     except (OSError, ValueError, RecursionError):
         return {}
 
@@ -234,7 +237,7 @@ def _codex_tail(path, sid, identity):
     return None
 
 
-def codex_context(sid, transcript, created):
+def codex_context(sid, transcript, created, *, include_observed_at=False):
     """Read a bounded, verified rollout tail and ignore pre-launch samples."""
     if (not _session_id(sid) or not isinstance(transcript, str) or not os.path.isabs(transcript)
             or type(created) not in (int, float) or not 0 < created < 10**12):
@@ -250,4 +253,6 @@ def codex_context(sid, transcript, created):
     except (OSError, ValueError):
         return {}
     observed, counts = sample
-    return _fields(*counts) if created <= observed <= time.time() + 1 else {}
+    if not created <= observed <= time.time() + 1:
+        return {}
+    return _fields(*counts, observed_at=observed if include_observed_at else None)
