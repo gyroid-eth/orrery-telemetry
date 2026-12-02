@@ -101,6 +101,7 @@ ACT_WINDOW_SEC = 6 * 3600
 
 _LIVE_PARENT_CACHE: dict[str, object] = {"ts": 0.0, "value": None}
 _LIVE_PARENT_TTL = 10.0
+_LIVE_PARENT_LOCK = threading.Lock()
 # PARENT_AGENT is read once per session generation (name, id, creation time, server pid)
 # rather than on every refresh, and asked again after this long, whether it was
 # found or not: a variable set just after the session appeared, or set again
@@ -110,7 +111,10 @@ _PARENT_BY_SESSION: dict[str, tuple[tuple[str, ...], str, float]] = {}
 
 
 def forget_parents() -> None:
-    _PARENT_BY_SESSION.clear()
+    global _LIVE_PARENT_CACHE, _PARENT_BY_SESSION
+    with _LIVE_PARENT_LOCK:
+        _LIVE_PARENT_CACHE = {"ts": 0.0, "value": None}
+        _PARENT_BY_SESSION = {}
 
 
 def _live_parents() -> dict[str, str]:
@@ -129,13 +133,15 @@ def _live_parents() -> dict[str, str]:
     only changes when something is spawned, and the node itself appears without
     waiting for this.
     """
+    with _LIVE_PARENT_LOCK:
+        cache, by_session = _LIVE_PARENT_CACHE, _PARENT_BY_SESSION
     now = time.monotonic()
-    cached = _LIVE_PARENT_CACHE["value"]
-    if cached is not None and now - float(_LIVE_PARENT_CACHE["ts"]) < _LIVE_PARENT_TTL:
+    cached = cache["value"]
+    if cached is not None and now - float(cache["ts"]) < _LIVE_PARENT_TTL:
         return dict(cached)  # type: ignore[arg-type]
     tmux = shutil.which("tmux")
     if not tmux:
-        _LIVE_PARENT_CACHE.update(ts=now, value={})
+        cache.update(ts=now, value={})
         return {}
     try:
         listing = subprocess.run(
@@ -163,7 +169,7 @@ def _live_parents() -> dict[str, str]:
         if not session:
             continue
         seen.add(session)
-        known = _PARENT_BY_SESSION.get(session)
+        known = by_session.get(session)
         if (generation is not None and known is not None and known[0] == generation
                 and now - known[2] < _PARENT_MISS_TTL):
             if known[1]:
@@ -185,10 +191,10 @@ def _live_parents() -> dict[str, str]:
         if parent:
             parents[session] = parent
         if generation is not None and (shown.returncode == 0 or shown.returncode == 1):
-            _PARENT_BY_SESSION[session] = (generation, parent, now)
-    for gone in set(_PARENT_BY_SESSION) - seen:
-        _PARENT_BY_SESSION.pop(gone, None)  # a POST may have cleared it meanwhile
-    _LIVE_PARENT_CACHE.update(ts=now, value=dict(parents))
+            by_session[session] = (generation, parent, now)
+    for gone in set(by_session) - seen:
+        by_session.pop(gone, None)  # a POST may have cleared it meanwhile
+    cache.update(ts=now, value=dict(parents))
     return parents
 
 
@@ -555,7 +561,9 @@ def mail_mark(*, connection: sqlite3.Connection | None = None):
             con.close()
 
 
-def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
+def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: bool = False,
+                lineage: dict | None = None) -> dict:
+    """Build Mail graph data, or complete lineage from the same verified snapshot."""
     diagnostics = _TimestampDiagnostics()
     owned = connection is None
     con = connection
@@ -589,19 +597,19 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
         # MAX/filter する。raw MAX は mixed DB で TEXT を必ず勝たせてしまう。
         act_map: dict[str, int] = {}
         created_epoch = _sql_epoch("created_ts")
-        created_invalid = _sql_invalid("created_ts")
+        latest_select = "NULL" if lineage_only else f"MAX({created_epoch})"
+        diagnostics_select = (
+            f", SUM({_sql_invalid('created_ts')}) AS invalid_cnt" if lineage is None else ""
+        )
         cur.execute(
-            f"""SELECT MAX({created_epoch}) AS mx,
-                       SUM({created_invalid}) AS invalid_cnt
+            f"""SELECT {latest_select} AS mx{diagnostics_select}
                 FROM messages WHERE project_id = ?""",
             (PROJECT_ID,),
         )
         mx_row = cur.fetchone()
-        latest = mx_row["mx"] if mx_row and mx_row["mx"] is not None else None
-        diagnostics.invalid(
-            "messages.created_ts",
-            int(mx_row["invalid_cnt"] or 0) if mx_row else 0,
-        )
+        latest = mx_row["mx"]
+        if lineage is None:
+            diagnostics.invalid("messages.created_ts", int(mx_row["invalid_cnt"] or 0))
         if latest is not None:
             cutoff = latest - ACT_WINDOW_SEC
             message_epoch = _sql_epoch("m.created_ts")
@@ -631,82 +639,90 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
             )
             act_map = {r["nm"]: r["c"] for r in cur.fetchall()}
 
-        # nodes
-        retired_select = (
-            "retired_at" if _has_column(con, "agents", "retired_at")
-            else "NULL AS retired_at"
-        )
-        cur.execute(
-            f"""
-            SELECT name, model, program, task_description,
-                   {retired_select}, last_active_ts, inception_ts
-            FROM agents
-            WHERE project_id = ?
-            """,
-            (PROJECT_ID,),
-        )
-        nodes = []
-        for r in cur.fetchall():
-            last_active = _to_epoch(
-                r["last_active_ts"],
-                field="agents.last_active_ts",
-                diagnostics=diagnostics,
+        if lineage is not None:
+            nodes = [dict(node, act=act_map.get(node["name"], 0)) for node in lineage["nodes"]]
+        else:
+            # nodes
+            retired_select = (
+                "retired_at" if _has_column(con, "agents", "retired_at")
+                else "NULL AS retired_at"
             )
-            # Spawn uses SQL-normalized inception values below. Parse each agent
-            # once here solely so a malformed value remains observable rather
-            # than disappearing from the lineage without explanation.
-            _to_epoch(
-                r["inception_ts"],
-                field="agents.inception_ts",
-                diagnostics=diagnostics,
+            cur.execute(
+                f"""
+                SELECT name, program, model, task_description,
+                       {retired_select}, last_active_ts, inception_ts
+                FROM agents
+                WHERE project_id = ?
+                """,
+                (PROJECT_ID,),
             )
-            nodes.append({
-                "name": r["name"],
-                "model": r["model"],
-                "program": r["program"],
-                "task": r["task_description"] or "",
-                "retired": r["retired_at"] is not None,
-                "last_active": last_active,
-                "act": act_map.get(r["name"], 0),
-            })
+            nodes = []
+            for r in cur.fetchall():
+                last_active = _to_epoch(
+                    r["last_active_ts"],
+                    field="agents.last_active_ts",
+                    diagnostics=diagnostics,
+                )
+                # Spawn uses SQL-normalized inception values below. Parse each agent
+                # once here solely so a malformed value remains observable rather
+                # than disappearing from the lineage without explanation.
+                _to_epoch(
+                    r["inception_ts"],
+                    field="agents.inception_ts",
+                    diagnostics=diagnostics,
+                )
+                nodes.append({
+                    "name": r["name"],
+                    "model": r["model"],
+                    "program": r["program"],
+                    "task": r["task_description"] or "",
+                    "retired": r["retired_at"] is not None,
+                    "last_active": last_active,
+                    "act": act_map.get(r["name"], 0),
+                })
 
         # edges: first aggregate by identity ids, then re-aggregate by displayed
         # names. This retains the existing identity semantics without the slow
         # four-table name join on every message/recipient row.
-        edge_epoch = _sql_epoch("m.created_ts")
-        edge_invalid = _sql_invalid("m.created_ts")
-        cur.execute(
-            f"""
-            WITH pair AS (
-                SELECT m.sender_id AS s, mr.agent_id AS r, mr.kind AS kind,
-                       COUNT(*) AS cnt,
-                       MAX({edge_epoch}) AS last_ts,
-                       SUM({edge_invalid}) AS invalid_cnt
-                FROM messages m
-                JOIN message_recipients mr ON mr.message_id = m.id
-                WHERE m.project_id = ?
-                GROUP BY m.sender_id, mr.agent_id, mr.kind
+        edges = []
+        if not lineage_only:
+            edge_epoch = _sql_epoch("m.created_ts")
+            edge_invalid = _sql_invalid("m.created_ts")
+            cur.execute(
+                f"""
+                WITH pair AS (
+                    SELECT m.sender_id AS s, mr.agent_id AS r, mr.kind AS kind,
+                           COUNT(*) AS cnt,
+                           MAX({edge_epoch}) AS last_ts,
+                           SUM({edge_invalid}) AS invalid_cnt
+                    FROM messages m
+                    JOIN message_recipients mr ON mr.message_id = m.id
+                    WHERE m.project_id = ?
+                    GROUP BY m.sender_id, mr.agent_id, mr.kind
+                )
+                SELECT sa.name AS source, ra.name AS target,
+                       SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind,
+                       SUM(p.invalid_cnt) AS invalid_cnt
+                FROM pair p
+                JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
+                JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
+                GROUP BY sa.name, ra.name, p.kind
+                """,
+                (PROJECT_ID, PROJECT_ID, PROJECT_ID),
             )
-            SELECT sa.name AS source, ra.name AS target,
-                   SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind,
-                   SUM(p.invalid_cnt) AS invalid_cnt
-            FROM pair p
-            JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
-            JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
-            GROUP BY sa.name, ra.name, p.kind
-            """,
-            (PROJECT_ID, PROJECT_ID, PROJECT_ID),
-        )
-        edges = [
-            {
-                "source": r["source"],
-                "target": r["target"],
-                "count": r["cnt"],
-                "last_ts": r["last_ts"],
-                "kind": r["kind"],
-            }
-            for r in cur.fetchall()
-        ]
+            edges = [
+                {
+                    "source": r["source"],
+                    "target": r["target"],
+                    "count": r["cnt"],
+                    "last_ts": r["last_ts"],
+                    "kind": r["kind"],
+                }
+                for r in cur.fetchall()
+            ]
+
+        if lineage is not None:
+            return {**lineage, "nodes": nodes, "edges": edges}
 
         # spawn(親子): 各エージェントの「最古の inbound メッセージ」を見て、
         # それが high/urgent かつ 送信者が自分より古い(inception_ts が前)
@@ -750,7 +766,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None) -> dict:
                 spawn.append(
                     {"source": parent, "target": child, "type": "spawn"}
                 )
-        for r in cur.fetchall():
+        for r in cur:
             child = r["child"]
             if child in seen:
                 continue            # ASC なので最初=最古 inbound

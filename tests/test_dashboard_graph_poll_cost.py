@@ -69,7 +69,7 @@ def roster(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "CLAUDE_PROJECTS", str(tmp_path / "claude-projects"))
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(tmp_path / "session-index"))
     monkeypatch.setattr(server, "ABS_CLAUDE", str(claude))
-    monkeypatch.setattr(server, "_raw_graph", lambda: graph)
+    monkeypatch.setattr(server, "_raw_graph", lambda **kwargs: graph)
     for name, value in (("tmux_state", {}), ("_codex_app_runtimes", {}), ("_deliverables_index", {}),
                         ("_name_substitutions", {}), ("_persistent_profiles", {}), ("_annotations", {})):
         monkeypatch.setattr(server, name, lambda value=value: value)
