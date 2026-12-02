@@ -301,6 +301,9 @@ returning. The Git commit for those files is queued asynchronously by default.
 If the 100-entry queue fills, the same worker drains the excess commit
 requests from memory in arrival order. Asynchronous requests still return
 after enqueueing, and the excess can grow while demand exceeds Git throughput.
+If shutdown has already closed the queue, a completed asynchronous archive
+write leaves its audit files for startup repair and logs the deferral.
+Synchronous commits still report a closed queue as an error.
 Set
 `AGENTSTACK_MAIL_ARCHIVE_COMMIT_ASYNC=false` to restore the old synchronous
 behavior; this kill switch remains available if a deployment observes queue or
