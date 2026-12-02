@@ -423,6 +423,25 @@ def test_phone_approval_terminal_shows_reason_and_open_terminal(phone):
 
 
 
+def test_phone_approval_card_clears_after_each_request(phone):
+    _, js, wait, state = phone
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelector('#terminal-output')?.textContent.includes('Generated terminal tail')")
+    js("window.questionHost = document.querySelector('.reader-question')")
+    for number in (1, 2):
+        state['approval'] = dict(state='terminal', title='dsh approval', body='', reason='',
+                                 message='Approval needs terminal review')
+        wait("document.querySelector('.reader-question:not([hidden])')?.textContent.includes('dsh approval')",
+             timeout=10)
+        state['approval'] = None
+        state['preview_text'] = f'Ready after request {number}'
+        wait("document.querySelector('#terminal-output')?.textContent===" + json.dumps(state['preview_text']),
+             timeout=10)
+        wait("document.querySelector('.reader-question')===window.questionHost && window.questionHost.hidden",
+             timeout=10)
+    assert not [operation for operation, _ in state['calls'] if operation in ('prepare', 'commit', 'keys')]
+
+
 def test_phone_approval_screenshots(phone):
     import base64
     shot = os.environ.get('ORRERY_SHOT_DIR')
