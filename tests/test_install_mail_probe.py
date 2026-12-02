@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import plistlib
+import pytest
 import shlex
 import socket
 import subprocess
@@ -36,6 +37,11 @@ class _ForeignDatabaseListener(http.server.BaseHTTPRequestHandler):
     """A healthy endpoint whose database is outside native isolated state."""
 
     database: pathlib.Path
+    status = "ok"
+    is_error = False
+    structured = "object"
+    text_health = False
+    direct = False
 
     def log_message(self, *_args):
         pass
@@ -43,23 +49,61 @@ class _ForeignDatabaseListener(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         self.rfile.read(length)
+        health = {
+            "status": self.status,
+            "database_url": f"sqlite+aiosqlite:///{self.database}",
+        }
+        result = {"isError": self.is_error}
+        if self.structured != "omit":
+            result["structuredContent"] = (
+                [] if self.structured == "empty-list"
+                else {} if self.structured == "empty-object"
+                else health
+            )
+        if self.text_health:
+            result["content"] = [{"type": "text", "text": json.dumps(health)}]
+        else:
+            result["content"] = []
+        if self.direct:
+            result.update(health)
         body = json.dumps({
             "jsonrpc": "2.0",
             "id": "agentstack-installer-probe",
-            "result": {
-                "content": [],
-                "structuredContent": {
-                    "status": "ok",
-                    "database_url": f"sqlite+aiosqlite:///{self.database}",
-                },
-                "isError": False,
-            },
+            "result": result,
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class _DegradedDatabaseListener(_ForeignDatabaseListener):
+    status = "degraded"
+
+
+class _ContradictoryDatabaseListener(_ForeignDatabaseListener):
+    is_error = True
+
+
+class _EmptyListStructuredListener(_ForeignDatabaseListener):
+    structured = "empty-list"
+    text_health = True
+
+
+class _EmptyObjectStructuredListener(_ForeignDatabaseListener):
+    structured = "empty-object"
+    text_health = True
+
+
+class _TextOnlyListener(_ForeignDatabaseListener):
+    structured = "omit"
+    text_health = True
+
+
+class _DirectStatusListener(_ForeignDatabaseListener):
+    structured = "omit"
+    direct = True
 
 
 class _RelativeDatabaseListener(http.server.BaseHTTPRequestHandler):
@@ -146,6 +190,7 @@ def _run_legacy_dry_run(
     loaded_legacy: bool,
     retire: bool,
     pin_native_venv: bool | None = None,
+    keep: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
     home = tmp_path / "home"
     home.mkdir()
@@ -222,6 +267,8 @@ esac
     ]
     if retire:
         args.append("--retire-legacy-mail")
+    if keep:
+        args.append("--keep-mail")
     return subprocess.run(
         args,
         cwd=ROOT,
@@ -405,6 +452,56 @@ def test_normal_reinstall_without_legacy_target_still_reuses_native_listener(tmp
     assert f"existing ORRERY Mail database: {expected_db}" in result.stdout
     assert "retire legacy mail service" not in result.stdout
     assert "installer will provision ORRERY Mail" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "listener",
+    [_DegradedDatabaseListener, _ContradictoryDatabaseListener,
+     _EmptyListStructuredListener, _EmptyObjectStructuredListener],
+    ids=["non-ok health", "mcp error with health fields",
+         "empty structured list", "empty structured object"],
+)
+def test_installer_rejects_health_that_mailctl_would_reject(tmp_path, listener):
+    """The keep probe must use the same status/error precedence as mailctl."""
+    state_root = tmp_path / "native-state"
+    state_root.mkdir()
+    expected_db = state_root / "storage.sqlite3"
+    expected_db.touch()
+    listener.database = expected_db
+    server = _serve(listener)
+    try:
+        result, _state_root = _run_legacy_dry_run(
+            tmp_path, server.server_port, loaded_legacy=False, retire=False, keep=True
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode != 0
+    assert "did not answer an ORRERY Mail health check" in result.stderr
+    assert f"existing ORRERY Mail database: {expected_db}" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "listener",
+    [_TextOnlyListener, _DirectStatusListener],
+    ids=["legacy text-only", "direct status"],
+)
+def test_installer_accepts_the_shared_compatibility_shapes(tmp_path, listener):
+    state_root = tmp_path / "native-state"
+    state_root.mkdir()
+    expected_db = state_root / "storage.sqlite3"
+    expected_db.touch()
+    listener.database = expected_db
+    server = _serve(listener)
+    try:
+        result, _state_root = _run_legacy_dry_run(
+            tmp_path, server.server_port, loaded_legacy=False, retire=False, keep=True
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"existing ORRERY Mail database: {expected_db}" in result.stdout
 
 
 def test_unknown_listener_with_explicit_candidate_pin_fails_without_stopping_it(tmp_path):

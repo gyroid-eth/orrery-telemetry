@@ -5,7 +5,7 @@
 
 ## Starting point (as of 2026-09-30)
 
-- A re-run installer that finds ORRERY Mail answering the endpoint checks the shared database with `health_check` and **adopts** it, leaving the build alone (`resolve_native_mail_connection` → `adopt_running_native_mail_render`). The build only changed on the provisioning path, when nothing answered.
+- A re-run installer that finds ORRERY Mail answering the endpoint checks the shared database with `health_check` and **adopts** it only when the probe succeeded (`status: ok` and `isError` is not `true`), leaving the build alone (`resolve_native_mail_connection` → `adopt_running_native_mail_render`). An MCP error or non-`ok` status is not adopted even when the database matches. The build only changed on the provisioning path, when nothing answered.
 - Mail changes (for example `register_agent(existing_agent_id=…)` in 2026.09.30.4) therefore never reached users through an ordinary update. The only route was the manual runbook: hold the unit, stop, run the installer.
 - Real damage: older-format Claude children hit `mail_schema_unsupported` and fall back to a conversation-only resume (HumbleLavoisier).
 - The pieces for a switch already existed. Candidates (`candidates/<commit>/venv`) and renders (`renders/<commit>-<hash>/`) are immutable and the previous ones stay on disk. `agentstack-mailctl stop` stops only the runner it started, holds the autostart sweep back with its stop marker, and `start` clears it. `server_instance_id` lives in the database's `mail_instances`. The server uses stateless HTTP.

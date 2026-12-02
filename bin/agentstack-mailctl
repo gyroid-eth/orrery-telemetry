@@ -411,6 +411,26 @@ def fail(reason):
     raise SystemExit(1)
 
 
+def health_payload(result):
+    # An explicit structuredContent is authoritative even when empty or not a
+    # dict: never smuggle health fields in through content[0].text after it.
+    if "structuredContent" in result and result["structuredContent"] is not None:
+        value = result["structuredContent"]
+        return value if isinstance(value, dict) else None
+    if "status" in result:
+        return result
+    blocks = result.get("content")
+    if isinstance(blocks, list) and blocks:
+        block = blocks[0]
+        if isinstance(block, dict) and block.get("type") == "text":
+            try:
+                value = json.loads(block.get("text") or "{}")
+            except (TypeError, ValueError):
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
 url, expected_db = sys.argv[1:]
 payload = json.dumps({
     "jsonrpc": "2.0",
@@ -444,13 +464,19 @@ for line in raw.splitlines():
         break
 try:
     envelope = json.loads(raw)
+    if not isinstance(envelope, dict):
+        fail("invalid response")
     result = envelope.get("result", {})
-    health = result.get("structuredContent", result)
+    if not isinstance(result, dict):
+        fail("invalid response")
+    health = health_payload(result)
 except (AttributeError, json.JSONDecodeError):
     fail("invalid response")
+# A tool error is an error even when the response also carries healthy-looking
+# fields; check it before status so the two cannot contradict into success.
+if "error" in envelope or (isinstance(result, dict) and result.get("isError") is True):
+    fail("MCP error")
 if not isinstance(health, dict) or health.get("status") != "ok":
-    if "error" in envelope or result.get("isError") is True:
-        fail("MCP error")
     fail("non-ok health")
 if expected_db:
     database_url = str(health.get("database_url", ""))
