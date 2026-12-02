@@ -103,7 +103,7 @@ jobs:
     needs: docs
     if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # Real dashboard refusal frames, redacted to geometry, plus the mutation
-    # matrix. No harness, node, tmux or provider account is needed.
+    # matrix, plus real PTY submission tests using a fixture editor.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     name: pane frame replay (Ubuntu)
@@ -113,7 +113,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test tools
-        run: python -m pip install pytest pytest-timeout
+        run: python -m pip install pytest pytest-timeout pytest-xdist
       - name: Replay real frames and the mutation matrix
         env:
           PYTHONPATH: .
@@ -121,6 +121,12 @@ jobs:
           python -m pytest -q
           tests/test_pane_frame_replay.py tests/test_pane_frame_mutations.py
           tests/test_pane_frame_redact.py tests/test_terminal_exit_guard.py
+      - name: Install tmux for S1
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Run S1 terminal submission on Ubuntu
+        env:
+          PYTHONPATH: .
+        run: python -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
 
   portable-startup:
     needs: docs
@@ -220,6 +226,11 @@ jobs:
           TEST_SCOPE: ${{ needs.docs.outputs.scope }}
         run: |
           python3 scripts/ci_test_scope.py --run-selected "$TEST_SCOPE" "$RUNNER_TEMP/ci-selected.xml"
+      - name: Run S1 terminal submission on macOS
+        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' }}
+        env:
+          PYTHONPATH: .
+        run: python3 -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
       # `tests/` だけを指定していた間、integrations/codex_app/tests/ の 111 件は
       # 一度も CI で実行されていなかった。テストの置き場所が増えるたびに黙って
       # 対象から外れるので、ディレクトリは明示して数を数えられるようにする。
@@ -235,7 +246,8 @@ jobs:
           # share fixtures and fake homes.
           PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
             --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
-            tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
+            tests/ --ignore=tests/windows --ignore=tests/test_real_tui_s1.py \
+            integrations/ packages/agentstack_mail/tests/
       - name: Compare selected and full pytest reports
         if: ${{ !cancelled() && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
         run: |
