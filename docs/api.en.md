@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":66}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–66, and fresh generations 34–50, 52, 53 and 55–66. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–67, and fresh generations 34–50, 52, 53 and 55–67. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -411,6 +411,27 @@ In API 53, Antigravity reports permissions with `permission_source: "launch"`. F
 API 60 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible legacy rows. Supporting legacy and fresh versions advertise `session_action_revision: true` in `GET /api/version`. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a legacy permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For legacy permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
 
 In API 63, legacy roster rows advertise `permission_batch: true` when both settings can be changed. The legacy `POST /api/jump` accepts `computer_use` and `browser_mode` together with the `history_session_id` in `permission`. Telemetry validates the joint selection and applies it in one resume. Single-setting requests and the older `browser_use` field are still accepted.
+
+### Output throughput (legacy, API 67)
+
+A verified conversation with a recent reading returns `decode_tps`,
+`decode_avg_tps`, `decode_source` (`stream`, `engine`, or `request`),
+`decode_at` (UTC epoch seconds), `decode_active`, and `decode_estimated`.
+The roster omits all six fields when the reading is missing, unbound,
+non-finite, from the future, or older than 300 seconds. If only the
+average is unavailable, `decode_avg_tps` is `null`.
+
+- dsh measures the current session's output stream. It estimates from
+  character counts before usage arrives. A completed stream without usage
+  also carries `decode_estimated: true`. A reported engine rate takes
+  precedence. The average includes only streams with usage evidence in
+  the current launch and session.
+- Claude Code uses the span between the first and last assistant blocks and
+  discards spans under 0.5 seconds. For a single block, it measures from the
+  preceding user message or tool result. Codex CLI uses token count timestamps
+  and skips quota rebroadcasts whose cumulative usage has not advanced.
+  Both averages divide total output tokens by the total elapsed seconds of
+  usable requests in the last 64 KiB of the log. Their `decode_active` is `false`.
 
 ### Instance-scope reads (legacy, API 62)
 
@@ -1045,6 +1066,8 @@ See the [phone guide](https://github.com/gyroid-eth/orrery/blob/master/docs/en/m
 
 From API 39, snapshot agents optionally include `work_disp` only while running with `act_state: work` and a validated compact upstream duration such as `2m05s`. The field is omitted for stopped agents, other states, missing or invalid values. The viewer does not invent elapsed time.
 
+API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings.
+
 In legacy mode, API 47 adds optional `reader_phase: "compacting"` to `/api/agents` and the corresponding mobile snapshot row when the current tmux screen of a running Claude Code, Codex CLI, dsh, or Hermes agent shows a native compaction control. An observed timer is included as `reader_phase_elapsed` (for example, `2m 05s`). This uses existing screen sampling and sends only the phase and timer to the phone.
 
 `GET /api/mobile-mail?window=<period>` is a legacy, loopback-only metadata endpoint. The default is `day` (24h). Allowed values are `all`, `day`, `15m`, and `m<N>` for integer minutes from 15 to 43200 divisible by 15; leading zeros and fractions are rejected. It keeps the existing dashboard Host admission. Missing DB or project/schema/read failure returns 503; unsupported global mode is explicitly refused (501 after admission, or the existing global admission refusal). It never falls back to a legacy DB from global mode. Unknown or repeated query fields return 400.
@@ -1053,7 +1076,7 @@ A 200 response has `status: available`, `window`, `observed_at`, `edges`, `event
 
 The optional [mobile relay](https://github.com/gyroid-eth/orrery/blob/master/docs/en/mobile.md) exposes authenticated GET/HEAD only: `/`, its fixed bundled assets, `GET /view/snapshot?window=<period>`, the provider usage route, and the portrait route below. It starts only with `--enable`, requires an exact owner login and HTTPS .ts.net origin, and binds only on 127.0.0.1. It checks the outer Host, owner header and any supplied Origin for every asset, snapshot and portrait; normal GET may omit Origin. Other methods, unknown routes/query fields, duplicate authentication headers, cross-origin requests, upgrades and overrides are rejected. No arbitrary upstream URL, header forwarding, proxy environment or redirects are accepted. Upstream JSON is bounded to 4 MiB and normally has a two-second deadline. For Android home shortcuts, GET/HEAD navigation to the exact raw `/` without a query may load only the document shell when single `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` headers are present; owner, Host and any supplied Origin must still match, and this exception never covers `/view/*`, assets, POST or a mismatched Origin.
 
-The snapshot has `schema:1`, observation time, window, `period` (width in seconds and unknown-activity count), component `sources` (available/stale/unavailable with last observation and age), explicitly projected `agents`, graph Mail/spawn edges, timeline Mail and observed status changes, truncation flags, and a legacy quota placeholder. Agent projection includes only canonical name, provider/model/locality, nullable running/context, retired/state/act_state and last activity. The graph/agents union is filtered against current time using the greatest valid last-active timestamp from either source or canonical Mail time. Future/unknown activity is never replaced by now; unknowns are excluded from finite periods with a count. Recently active retired agents remain; running alone does not bypass the period. Graph edges retain only endpoints in that set. Status changes have `observed_at` and null `event_at`; the latest200 retained changes are filtered by period and agent set, with `states_truncated` on overflow. Context sampling time remains null. Failed polls retain stale observations without turning unavailable into healthy zero. At most4 metadata periods are cached, evicting parts and published snapshots together. The logarithmic15min–30d slider rounds to15minutes and debounces200ms; all-history is explicit. The PC period contract is unchanged.
+The snapshot has `schema:1`, observation time, window, `period` (width in seconds and unknown-activity count), component `sources` (available/stale/unavailable with last observation and age), explicitly projected `agents`, graph Mail/spawn edges, timeline Mail and observed status changes, truncation flags, and a legacy quota placeholder. Agent projection includes canonical name, provider/model/locality, nullable running/context, retired/state/act_state and last activity. The graph/agents union is filtered against current time using the greatest valid last-active timestamp from either source or canonical Mail time. Future/unknown activity is never replaced by now; unknowns are excluded from finite periods with a count. Recently active retired agents remain; running alone does not bypass the period. Graph edges retain only endpoints in that set. Status changes have `observed_at` and null `event_at`; the latest200 retained changes are filtered by period and agent set, with `states_truncated` on overflow. Context sampling time remains null. Failed polls retain stale observations without turning unavailable into healthy zero. At most4 metadata periods are cached, evicting parts and published snapshots together. The logarithmic15min–30d slider rounds to15minutes and debounces200ms; all-history is explicit. The PC period contract is unchanged.
 
 `GET /view/quotas` is a separate, owner-authenticated read using the same relay on macOS and WSL2. It takes no parameters and asks the local dashboard’s existing `GET /api/quotas` for usage with a 30-second deadline. The no-store response contains `server_time`, `fresh_seconds`, and `providers`. Provider records contain only a fixed provider key, status, and windows with a numeric duration, percentage, observation time, reset time, and status. DeepSeek may include a USD balance and observation time when its existing dashboard setting enables it. For each duration the relay prefers a current reading and the ordinary account window when available. Provider labels, account names, email, tokens, and upstream diagnostics stay out of the response, including in Demo. An upstream failure returns 503. The Reader labels previous, reset, or at least five-minute-old readings as stale. This route is bundled with the Reader and uses the existing dashboard API generation.
 

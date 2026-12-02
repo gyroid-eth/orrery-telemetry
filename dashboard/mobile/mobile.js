@@ -141,6 +141,7 @@ const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigr
 // Everything else (raw id, context, permissions) lives behind the press.
 function paintRuntime(box){
  const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
+ box.refreshDecode?.(a);
  const display=typeof a.model_display==='string'&&a.model_display?a.model_display:(typeof a.model==='string'?a.model:'');
  const harness=HARNESS_LABELS[a.harness]||'';
  const step=Number.isInteger(a.effort_step)&&a.effort_step>=0&&a.effort_step<=5?a.effort_step:null;
@@ -448,6 +449,14 @@ function markStale(message){
   for(const source of Object.values(retained.sources)){
    if(source.status!=='unavailable')source.status='stale';
    if(source.age_seconds!==null)source.age_seconds+=elapsed;
+  }
+  // The relay keeps measurement times private, so a retained snapshot cannot
+  // establish whether its decode readings are still fresh.
+  for(const agent of retained.agents){
+   delete agent.decode_tps;
+   delete agent.decode_avg_tps;
+   delete agent.decode_active;
+   delete agent.decode_estimated;
   }
   render(retained);
  }
@@ -1718,6 +1727,23 @@ function wireRuntime(runtime,detail,toast){
   const box=make('span','reader-detail-context');box.append(meter,make('b','',used+'% used'));
   return box;
  };
+ const decodeRow=agentRow=>{
+  const tps=agentRow.running===true&&typeof agentRow.decode_tps==='number'&&Number.isFinite(agentRow.decode_tps)&&agentRow.decode_tps>0?agentRow.decode_tps:null;
+  if(tps===null)return null;
+  const average=typeof agentRow.decode_avg_tps==='number'&&Number.isFinite(agentRow.decode_avg_tps)&&agentRow.decode_avg_tps>0?Math.round(agentRow.decode_avg_tps):null;
+  const body=make('span','reader-detail-value','~'+Math.round(tps)+' tok/s'+(average===null?'':' · avg '+average));
+  if(agentRow.decode_active!==true)body.classList.add('dim');
+  return row('working','Decode',body);
+ };
+ runtime.refreshDecode=agentRow=>{
+  if(!detail.hasAttribute('data-open'))return;
+  const rows=detail.querySelector('.reader-detail-rows');
+  const current=rows.querySelector('[aria-label="Decode"]');
+  const next=decodeRow(agentRow);
+  if(current?.isEqualNode(next))return;
+  current?.remove();
+  if(next)rows.insertBefore(next,rows.querySelector('[aria-label="Computer use"]'));
+ };
  const permissionRow=(label,iconId,current,reason)=>{
   const waiting=busy()||phase==='review'||phase==='unknown';
   const changeable=enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
@@ -1758,6 +1784,7 @@ function wireRuntime(runtime,detail,toast){
   if(harness)rows.append(row('terminal','Harness',make('span','reader-detail-value',harness)));
   if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('tune','Effort',effortRow(agentRow)));
   const context=contextRow(agentRow);if(context)rows.append(row('activity','Context',context));
+  const decode=decodeRow(agentRow);if(decode)rows.append(decode);
   if(agentRow.running===true||agentRow.computer_use_reason||agentRow.browser_use_reason){
    const computer=Object.hasOwn({off:1,view:1,control:1},agentRow.computer_use)?agentRow.computer_use:null;
    rows.append(permissionRow('Computer use','launch-computer',

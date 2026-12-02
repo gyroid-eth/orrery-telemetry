@@ -51,7 +51,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 66
+API_GENERATION = 67
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -80,9 +80,11 @@ if __name__ == '__main__':
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
+    from dashboard import decode_rate
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
+    import decode_rate
     import chrome_readiness
     import codex_models
     import mail_signals
@@ -2163,11 +2165,11 @@ def history_binding_row(name: str) -> dict | None:
     return {key: found.get(key) for key in HISTORY_BINDING_FIELDS}
 
 
-def _card_private_mapping(path: Path) -> dict:
+def _card_private_mapping(path: Path, *, limit: int = 65536) -> dict:
     try:
         if path.parent.is_symlink():
             return {}
-        raw = _read_private_regular(str(path), "Agent card metadata", 65536)
+        raw = _read_private_regular(str(path), "Agent card metadata", limit)
         data = tomllib.loads(raw.decode()) if path.suffix == ".toml" else json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return {}
@@ -2244,6 +2246,44 @@ def _agent_effort_meta(state: dict, backend_id, model):
         except (OSError, ValueError, KeyError, TypeError):
             levels = default = None
     return levels, default, _effort_evidence(state)
+
+
+@functools.lru_cache(maxsize=512)
+def _decode_cached(kind, path, session_id, file_version):
+    reader = decode_rate.claude if kind == "claude" else decode_rate.codex
+    return reader(path, session_id)
+
+
+def _decode_for(kind, path, session_id):
+    if not isinstance(path, str) or not path or not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except (OSError, ValueError):
+        return None
+    now = time.time()
+    if not stat.S_ISREG(info.st_mode) or now - info.st_mtime > decode_rate.FRESH_SECONDS:
+        return None
+    version = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    result = _decode_cached(kind, path, session_id, version)
+    return result if result and decode_rate.is_fresh(result["at"], now) else None
+
+
+def _decode_card(result, *, running):
+    if not result:
+        return {}
+    return {"decode_tps": result["tps"], "decode_avg_tps": result["avg_tps"],
+            "decode_source": result["source"], "decode_at": result["at"],
+            "decode_active": running is True and result["active"],
+            "decode_estimated": result["estimated"]}
+
+
+def _decode_dsh(state, session_id):
+    directory = state.get("harness_state_dir")
+    if not session_id or not isinstance(directory, str) or not os.path.isabs(directory):
+        return None
+    evidence = _card_private_mapping(Path(directory) / "decode.json", limit=4096)
+    return decode_rate.dsh(evidence, session_id)
 
 
 def _card_child_state(directory: Path, name: str, registration: dict) -> dict:
@@ -2485,6 +2525,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     model = effort = computer = browser = spec = None
     managed_screen = adoption = False
     effort_extra = {}
+    decode = None
     provenance = {}
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
@@ -2505,6 +2546,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         if kind == "claude":
             sid = row.get("history_session_id")
             model, effort, last_cwd = agent_card.claude_turn(transcript, sid)
+            decode = _decode_for(kind, transcript, sid)
             cwd = cwd or last_cwd
             launch = None
             if sid:
@@ -2543,6 +2585,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                 parent, parent_state = state_parent, "child"
         elif kind == "codex":
             provenance = _card_codex_provenance(row, session, registration)
+            decode = _decode_for(kind, transcript, row.get("history_session_id"))
             if not cwd and (provenance or not session):
                 cwd = agent_card.absolute_cwd(_codex_meta(transcript)[1])
             origin = provenance.get("launch_origin")
@@ -2596,6 +2639,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                                          "effort_sent_at": evidence["at"]})
                 if kind == "dsh" and levels and evidence.get("live"):
                     effort_extra["effort_live"] = True
+                if kind == "dsh":
+                    decode = _decode_dsh(state, row.get("history_session_id"))
                 if launch.get("parent_agent", state_parent) == state_parent and (not parent or parent == state_parent):
                     parent = state_parent
                     parent_state = "child" if parent else "top"
@@ -2669,6 +2714,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
            if permission_reason != _PERMISSION_UNSUPPORTED else {}),
         **({"permission_managed_launch": True} if adoption and not permission_reason else {}),
         "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
+        **_decode_card(decode, running=row.get("running")),
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,

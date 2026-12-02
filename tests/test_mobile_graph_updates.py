@@ -1,11 +1,14 @@
 """Metadata changes preserve graph geometry and unaffected portrait nodes."""
 import base64
+import json
 import os
 from pathlib import Path
 
 import pytest
 
-from mobile_reader_browser import phone
+from dashboard.mobile_projection import SnapshotStore
+from mobile_reader_browser import fail_snapshot_fetch, phone
+from test_mobile_projection import inputs
 
 
 def graph(js,wait,state,count=3):
@@ -138,3 +141,168 @@ def test_working_ring_preserves_phase_when_the_phone_graph_updates(phone):
       return drift;
     })()""")
     assert max(drift) < .07, drift
+
+
+def decode_sample(js, name='Agent0'):
+    return js(f"""(() => {{
+      const node=testNetwork.elements.node.get({name!r}).grp;
+      const ring=node.querySelector('.motion-ring');
+      const style=getComputedStyle(ring);
+      return {{duration:parseFloat(style.animationDuration),width:parseFloat(style.strokeWidth),
+        filter:style.filter,opacity:style.opacity,animation:style.animationName,
+        measured:node.hasAttribute('data-decode-active'),
+        spin:node.style.getPropertyValue('--decode-spin'),
+        glow:node.style.getPropertyValue('--decode-ring-glow'),
+        weight:node.style.getPropertyValue('--decode-ring-weight')}};
+    }})()""")
+
+
+def set_decode(js, tps=None, *, active=True, act_state='work'):
+    js(f"""(() => {{
+      const snapshot=structuredClone(testNetwork.snapshot);
+      const rate={'null' if tps is None else repr(tps)};
+      for(const agent of snapshot.agents){{
+        agent.act_state={act_state!r};agent.decode_active={'true' if active else 'false'};
+        if(rate===null)delete agent.decode_tps;
+        else agent.decode_tps=rate;
+      }}
+      testNetwork.update(snapshot);testNetwork.pause();
+    }})()""")
+
+
+def settle(js):
+    js('new Promise(resolve=>setTimeout(resolve,420))')
+
+
+def test_mobile_decode_ring_varies_spin_and_glow_at_a_fixed_stroke_width(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    samples={}
+    for tps in (4,16,100,800,1024):
+        set_decode(js,tps)
+        settle(js)
+        samples[tps]=decode_sample(js)
+    assert samples[16]['duration']>samples[100]['duration']>samples[800]['duration']
+    assert abs(samples[4]['duration']-5)<1e-6 and samples[4]['glow']=='0.040'
+    assert abs(samples[1024]['duration']-.45)<1e-6 and samples[1024]['glow']=='0.340'
+    assert float(samples[16]['glow'])<float(samples[100]['glow'])<float(samples[800]['glow'])
+    assert all(abs(sample['width']-1.6)<1e-6 and sample['weight']=='' for sample in samples.values())
+    assert samples[16]['animation']=='motion-spin' and samples[1024]['animation']=='motion-spin'
+
+
+def test_completed_decode_samples_update_working_rings_in_place(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    set_decode(js,16,active=False)
+    assert decode_sample(js)['spin']=='3.86s'
+    js("""window.decodeNodes=new Map([...testNetwork.elements.node].map(([name,entry])=>[name,entry.grp]));
+      window.decodePositions=JSON.stringify([...testNetwork.map].map(([name,g])=>[name,g.x,g.y]));
+      window.decodeView=document.querySelector('#gsvg').getAttribute('viewBox');""")
+    set_decode(js,800,active=False)
+    assert js("testNetwork.elements.node.get('Agent0').grp===decodeNodes.get('Agent0')")
+    assert js("testNetwork.elements.node.get('Agent1').grp===decodeNodes.get('Agent1')")
+    assert js("testNetwork.elements.node.get('Agent2').grp===decodeNodes.get('Agent2')")
+    assert js("JSON.stringify([...testNetwork.map].map(([name,g])=>[name,g.x,g.y]))===decodePositions")
+    assert js("document.querySelector('#gsvg').getAttribute('viewBox')===decodeView")
+    assert js('testNetwork.raf===0&&testNetwork.hot===0')
+    settle(js)
+    sample=decode_sample(js)
+    assert abs(sample['duration']-.65)<1e-6
+    assert sample['measured'] and sample['glow']=='0.327' and sample['filter']!='none'
+
+
+def test_missing_or_invalid_decode_rate_returns_working_rings_to_defaults(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    set_decode(js,800,active=False)
+    js("window.workingRing=testNetwork.elements.node.get('Agent0').grp")
+    for tps in (0,-10,'120',None):
+        set_decode(js,tps)
+        cleared=decode_sample(js)
+        assert not cleared['measured'] and cleared['spin']==cleared['glow']==''
+        set_decode(js,800,active=False)
+    set_decode(js,active=False)
+    settle(js)
+    assert js("testNetwork.elements.node.get('Agent0').grp===workingRing")
+    inactive=decode_sample(js)
+    assert abs(inactive['duration']-1.5)<1e-6 and abs(inactive['width']-1.6)<1e-6
+    assert inactive['filter']=='none'
+    set_decode(js,800,active=False)
+    set_decode(js,800,active=False,act_state='wait')
+    settle(js)
+    waiting=decode_sample(js)
+    assert not waiting['measured'] and waiting['spin']==waiting['glow']==''
+    assert waiting['opacity']=='0' and waiting['animation']=='none'
+
+
+def test_reduced_motion_keeps_the_decode_ring_static_but_visible(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    set_decode(js,800)
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='reduce')])
+    settle(js)
+    reduced=decode_sample(js)
+    assert reduced['animation']=='none' and reduced['filter']=='none'
+    assert reduced['opacity']=='0.9'
+    assert abs(reduced['width']-1.6)<1e-6 and reduced['weight']==''
+
+
+def test_expired_stale_snapshot_restores_default_spin_and_glow(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    graph(js, wait, state, count=1)
+    data = inputs()
+    clock = [140.0]
+    data['agents']['agents'][0].update(name='Agent0', decode_tps=800, decode_active=False, decode_at=100.0)
+
+    def fetch(key):
+        if clock[0] > 140 and key in {'agents', 'graph'}:
+            raise OSError('roster unavailable')
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    js(f'testNetwork.update({json.dumps(store.snapshot())});testNetwork.pause()')
+    settle(js)
+    measured = decode_sample(js)
+    assert measured['duration'] == pytest.approx(.65)
+    assert measured['filter'] != 'none' and measured['glow']
+
+    clock[0] = 801.0
+    expired = store.snapshot()
+    assert expired['sources']['agents']['status'] == 'stale'
+    js(f'testNetwork.update({json.dumps(expired)});testNetwork.pause()')
+    settle(js)
+    fallback = decode_sample(js)
+    assert fallback['duration'] == pytest.approx(1.5)
+    assert fallback['animation'] == 'motion-spin' and fallback['filter'] == 'none'
+    assert not fallback['measured'] and fallback['spin'] == fallback['glow'] == ''
+
+
+@pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
+def test_snapshot_fetch_failure_restores_the_working_ring(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    state['snapshot']['agents'][0].update(decode_tps=400, decode_avg_tps=600,
+                                         decode_active=False, decode_estimated=True)
+    graph(js, wait, state, count=1)
+    wait("testNetwork.map.has('Agent0') && testNetwork.agents[0]?.decode_tps===400")
+    js("window.measuredNode=testNetwork.elements.node.get('Agent0').grp;"
+       "window.measuredObservation=testNetwork.snapshot.observed_at")
+    settle(js)
+    measured = decode_sample(js)
+    assert measured['duration'] == pytest.approx(1.22) and measured['filter'] != 'none'
+
+    fail_snapshot_fetch(js, wait, elapsed_seconds=701)
+    assert js("testNetwork.snapshot.observed_at===measuredObservation")
+    assert js("testNetwork.elements.node.get('Agent0').grp===measuredNode")
+    assert js("testNetwork.agents[0].running && testNetwork.agents[0].act_state==='work'")
+    assert js("Object.keys(testNetwork.agents[0]).filter(key=>key.startsWith('decode_'))") == []
+    settle(js)
+    fallback = decode_sample(js)
+    assert fallback['duration'] == pytest.approx(1.5)
+    assert fallback['animation'] == 'motion-spin' and fallback['filter'] == 'none'
+    assert not fallback['measured'] and fallback['spin'] == fallback['glow'] == ''

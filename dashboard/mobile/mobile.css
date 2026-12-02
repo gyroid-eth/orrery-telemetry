@@ -677,6 +677,20 @@ html.graph-fullscreen #settings{z-index:40}
 #pair-directions{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 5px}#pair-directions button{font-size:10px}#pair-directions button[aria-pressed=true]{color:var(--amber);border-color:var(--amber)}
 #message-subject{font:500 23px/1.4 var(--serif);overflow-wrap:anywhere;margin:8px 0 18px}
 .mobile #message-body{font:12px/1.9 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;margin:0;padding:0;background:none;border:0;color:var(--ink);user-select:text}
+/* Measured mobile working rings adjust spin and glow. The shared network
+   stylesheet supplies the fixed 1.6 stroke and the default 1.5s spin. */
+@property --decode-spin{syntax:'<time>';inherits:true;initial-value:1.5s}
+.mobile #net .node.act-work[data-decode-active] .motion-ring{
+  animation-duration:var(--decode-spin,1.5s);
+  filter:drop-shadow(0 0 calc(var(--decode-ring-glow,0) * 14px) rgb(var(--theme-accent-rgb) / var(--decode-ring-glow,0)));
+  transition:filter .35s ease,--decode-spin .35s ease;
+}
+@media(prefers-reduced-motion:reduce){
+  .mobile #net .node.act-work[data-decode-active] .motion-ring{
+    animation:none!important;filter:none!important;transition:none!important;
+    opacity:.9;
+  }
+}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.mobile .node .motion-ring,.mobile .node .pulse,.mobile .node .askbub,.mobile .node .qbub,.mobile .node .askbub .bx,.mobile .node .qbub .bq{animation:none!important}}
 
 /* Common opt-in pane terminal. */

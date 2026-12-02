@@ -156,6 +156,211 @@ export async function saveSession(agent, config, runHook = callHook) {
   }
 }
 
+function decodeObserver(stateDir) {
+  const evidenceFile = path.join(stateDir, 'decode.json');
+  const totalsFile = path.join(stateDir, 'decode-totals.json');
+  const windowSeconds = 2, writeInterval = 500, minSpan = 0.2, defaultRatio = 1 / 3.5;
+  const minRatio = 0.1, maxRatio = 1;
+  let sessionId, timer, lastFinal;
+  let live = false;
+  let epoch = 0, chain = Promise.resolve();
+  let totals = {tokens: 0, seconds: 0, ratio: defaultRatio};
+  const positive = value => Number.isFinite(value) && value > 0;
+  const clampRatio = value => Math.min(maxRatio, Math.max(minRatio, value));
+
+  async function write(file, data) {
+    const temporary = file + '.' + process.pid + '.tmp';
+    try {
+      await fs.promises.writeFile(temporary, JSON.stringify(data), {mode: 0o600, flag: 'wx'});
+      await fs.promises.rename(temporary, file);
+    }
+    finally { await fs.promises.rm(temporary, {force: true}); }
+  }
+  function publish(stream, data, saved) {
+    chain = chain.then(async () => {
+      if (stream !== epoch) return;
+      if (data) await write(evidenceFile, data);
+      else await fs.promises.rm(evidenceFile, {force: true});
+      if (saved) await write(totalsFile, saved);
+    }).catch(() => {});
+    return chain;
+  }
+  function clearPending() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  function setSession(agent) {
+    const id = agent?.session?.id;
+    if (typeof id !== 'string' || !id || agent.session.header?.parentSession || id === sessionId)
+      return;
+    const first = sessionId === undefined;
+    sessionId = id;
+    lastFinal = undefined;
+    live = false;
+    clearPending();
+    epoch++;
+    totals = {tokens: 0, seconds: 0, ratio: defaultRatio};
+    if (!first) {
+      publish(epoch);
+      return;
+    }
+    try {
+      const saved = JSON.parse(fs.readFileSync(totalsFile, 'utf8'));
+      if (saved?.session_id === id && positive(saved.tokens) && positive(saved.seconds)
+          && positive(saved.ratio))
+        totals = {tokens: saved.tokens, seconds: saved.seconds, ratio: clampRatio(saved.ratio)};
+    } catch {}
+  }
+
+  const textOf = value => typeof value === 'string' ? value : '';
+  const serializedLength = value => {
+    if (typeof value === 'string') return value.length;
+    if (value === undefined || value === null) return 0;
+    try {
+      const text = JSON.stringify(value);
+      return typeof text === 'string' ? text.length : 0;
+    } catch {
+      return 0;
+    }
+  };
+  // The SDK uses `id` on tool deltas and blocks. Older final calls may use `toolCallId`.
+  const toolKey = chunk => {
+    const key = chunk?.toolCallId ?? chunk?.id ?? chunk?.tool_call_id;
+    return key === undefined ? undefined : String(key);
+  };
+
+  function observe(options, source) {
+    // The SDK tags compaction and title calls separately. The empty tools
+    // form is also used for auxiliary requests in the supported dsh build.
+    if (!sessionId || options?.sessionId !== sessionId || options.purpose
+        || (Array.isArray(options.tools) && options.tools.length === 0))
+      return source;
+    clearPending();
+    const id = sessionId, stream = ++epoch;
+    if (live) {
+      live = false;
+      publish(stream, lastFinal);
+    }
+    return (async function* () {
+      const marks = [];
+      const streamedCalls = new Set();
+      let start, last, lastWrite = -Infinity, chars = 0, output, engine;
+      let toolDeltaSeen = false;
+      let complete = false, failed = false;
+      // Every model-output delta advances the same span: text, reasoning and
+      // streamed tool arguments all consume decode time and output tokens.
+      const extend = (length, now) => {
+        if (!(length > 0)) return false;
+        start ??= now;
+        last = now;
+        chars += length;
+        marks.push({at: now, chars: length});
+        while (marks.length && now - marks[0].at > windowSeconds) marks.shift();
+        return true;
+      };
+      const ready = at => marks.length > 1 && start !== undefined && at - start >= minSpan;
+      const estimate = at => {
+        const span = Math.max(minSpan, at - marks[0].at);
+        const windowChars = marks.reduce((sum, mark) => sum + mark.chars, 0);
+        return {session_id: id, tps: engine ?? windowChars * totals.ratio / span,
+                avg_tps: totals.seconds ? totals.tokens / totals.seconds : null,
+                at: Date.now() / 1000, active: true,
+                source: engine === undefined ? 'stream' : 'engine', estimated: engine === undefined};
+      };
+      const flush = at => {
+        if (stream !== epoch || !ready(at)) return;
+        lastWrite = at;
+        live = true;
+        publish(stream, estimate(at));
+      };
+      // Leading edge when window and interval are both ready; otherwise keep
+      // the earliest trailing flush for the rest of the interval.
+      const plan = at => {
+        if (stream !== epoch) return;
+        const edge = writeInterval / 1000;
+        if (ready(at) && at - lastWrite >= edge) {
+          clearTimeout(timer);
+          timer = undefined;
+          flush(at);
+          return;
+        }
+        if (timer) return;
+        const wait = ready(at) ? Math.max(0, edge - (at - lastWrite))
+          : Math.max(0, minSpan - (at - start));
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (stream !== epoch) return;
+          const when = performance.now() / 1000;
+          if (ready(when)) flush(when);
+        }, wait * 1000);
+      };
+      try {
+        for await (const chunk of source) {
+          const now = performance.now() / 1000;
+          if (positive(chunk?.timings?.predicted_per_second))
+            engine = chunk.timings.predicted_per_second;
+          const type = chunk?.type;
+          if (type === 'text-delta' || type === 'reasoning-delta') {
+            const text = textOf(chunk.text) || textOf(chunk.delta);
+            if (extend(text.length, now)) plan(now);
+          } else if (type === 'tool-input-delta' || type === 'tool-call-delta') {
+            const text = [chunk.argumentsDelta, chunk.delta, chunk.argsTextDelta, chunk.text, chunk.input]
+              .map(textOf).find(Boolean) ?? '';
+            if (extend(text.length, now)) {
+              const key = toolKey(chunk);
+              if (key !== undefined) streamedCalls.add(key);
+              toolDeltaSeen = true;
+              plan(now);
+            }
+          } else if (type === 'tool-call' || (type === 'block-end' && chunk.block?.type === 'tool-call')) {
+            const call = type === 'block-end' ? chunk.block : chunk;
+            const key = toolKey(call);
+            // A completed block repeats streamed arguments and supplies the
+            // full arguments when no argument text was streamed.
+            if (!(key !== undefined ? streamedCalls.has(key) : toolDeltaSeen)) {
+              const length = serializedLength(call.arguments ?? call.input ?? call.args);
+              if (extend(length, now)) plan(now);
+            }
+          }
+          if (chunk?.type === 'usage' && Number.isSafeInteger(chunk.usage?.outputTokens)
+              && chunk.usage.outputTokens > 0)
+            output = chunk.usage.outputTokens;
+          if (chunk?.type === 'error' || chunk?.type === 'abort'
+              || (chunk?.type === 'finish'
+                  && ['error', 'abort', 'aborted', 'cancelled'].includes(chunk.reason?.kind)))
+            failed = true;
+          yield chunk;
+        }
+        complete = !failed;
+      } finally {
+        if (stream === epoch) {
+          clearPending();
+          if (complete && start !== undefined) {
+            const seconds = Math.max(0.2, last - start);
+            if (output !== undefined) {
+              totals.tokens += output;
+              totals.seconds += seconds;
+              if (chars >= 20 && output > 0) totals.ratio = clampRatio(output / chars);
+            }
+            lastFinal = {session_id: id, tps: engine ?? (output ?? chars * totals.ratio) / seconds,
+                         avg_tps: totals.seconds ? totals.tokens / totals.seconds : null,
+                         at: Date.now() / 1000, active: false,
+                         source: engine === undefined ? 'stream' : 'engine',
+                         estimated: engine === undefined && output === undefined,
+                         tokens: output ?? null, seconds};
+            const saved = output === undefined ? undefined : {session_id: id, ...totals};
+            await publish(stream, lastFinal, saved);
+          } else if (live) {
+            await publish(stream, lastFinal);
+          }
+          if (stream === epoch) live = false;
+        }
+      }
+    })();
+  }
+  return {setSession, observe};
+}
+
 export function apply(ctx, config, runHook = callHook) {
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
@@ -203,6 +408,7 @@ export function apply(ctx, config, runHook = callHook) {
       return answer;
     });
   });
+  const decode = config.state_dir ? decodeObserver(config.state_dir) : null;
   ctx.on('llm/stream', (options, next) => {
     // Read-only evidence: the frozen request is what prepareCall() accepted.
     const value = currentEffort();
@@ -217,9 +423,13 @@ export function apply(ctx, config, runHook = callHook) {
         fs.renameSync(temporary, target);
       } catch {}
     }
-    return next();
+    const source = next();
+    return decode ? decode.observe(options, source) : source;
   });
-  ctx.on('agent/created', ({agent}) => saveSession(agent, config, runHook));
+  ctx.on('agent/created', ({agent}) => {
+    decode?.setSession(agent);
+    return saveSession(agent, config, runHook);
+  });
   // Keep the original tools/guard dependency and all fresh callbacks unchanged.
   if (config.history_binding && env.AGENTSTACK_RUNTIME_MODE !== 'fresh'
       && env.AGENTSTACK_RUNTIME_MODE !== 'global' && !('AGENTSTACK_FRESH_CLIENT_CONTEXT' in env)) {

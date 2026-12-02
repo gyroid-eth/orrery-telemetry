@@ -221,6 +221,107 @@ def test_stopped_agent_cannot_keep_work_or_context():
     assert row['act_state']=='' and row['ctx_used'] is None and row['state']=='gone'
 
 
+def test_running_agent_projects_bounded_decode_fields():
+    from dashboard.mobile_projection import project_agent
+    raw=dict(name='Alpha',running=True,act_state='work',decode_tps=120,decode_avg_tps=95,
+             decode_active=True,decode_estimated=True,decode_source='stream',decode_at=123)
+    row=project_agent(raw)
+    assert row['decode_tps']==120 and row['decode_avg_tps']==95
+    assert row['decode_active'] is True and row['decode_estimated'] is True
+    assert 'decode_source' not in row and 'decode_at' not in row
+    # Optional average and estimate are omitted when not valid/public.
+    lean=project_agent(dict(raw,decode_avg_tps=None,decode_estimated=False,decode_active=False))
+    assert lean['decode_tps']==120 and lean['decode_active'] is False
+    assert 'decode_avg_tps' not in lean and 'decode_estimated' not in lean
+
+
+@pytest.mark.parametrize('value',[None,'120',True,False,float('nan'),float('inf'),0,-1,0.09,5000.1])
+def test_invalid_decode_speed_is_never_forwarded(value):
+    from dashboard.mobile_projection import project_agent
+    raw=dict(name='Alpha',running=True,act_state='work',decode_tps=value,decode_avg_tps=95,
+             decode_active=True,decode_estimated=True)
+    row=project_agent(raw)
+    assert not any(key.startswith('decode_') for key in row), row
+
+
+def test_oversized_decode_values_are_omitted():
+    from dashboard.mobile_projection import project_agent
+    raw = dict(name='Alpha', running=True, act_state='work',
+               decode_tps=10**400, decode_avg_tps=10**400, decode_active=True)
+    assert not any(key.startswith('decode_') for key in project_agent(raw))
+    row = project_agent(dict(raw, decode_tps=120))
+    assert row['decode_tps'] == 120 and row['decode_active'] is True
+    assert 'decode_avg_tps' not in row
+
+
+def test_decode_fields_are_absent_when_stopped_or_retired():
+    from dashboard.mobile_projection import project_agent
+    raw=dict(name='Alpha',running=True,act_state='work',decode_tps=120,decode_avg_tps=95,
+             decode_active=True,decode_estimated=True)
+    for stopped in (dict(raw,running=False), dict(raw,running=False,state='finished'),
+                    dict(raw,running=True,retired=True), dict(raw,running=True,category='retired')):
+        assert not any(key.startswith('decode_') for key in project_agent(stopped))
+
+
+def test_compose_carries_decode_fields_into_the_snapshot():
+    data=inputs();clock=[100.0]
+    data['agents']['agents'][0].update(decode_tps=64,decode_avg_tps=60,decode_active=True,
+                                      decode_estimated=True,decode_at=100.0)
+    data['graph']['nodes']=data['agents']['agents']
+    store=SnapshotStore(lambda key:data[key],clock=lambda:clock[0])
+    agent=store.snapshot()['agents'][0]
+    assert (agent['decode_tps'],agent['decode_avg_tps'])==(64,60)
+    assert agent['decode_active'] is True and agent['decode_estimated'] is True
+    assert 'decode_at' not in agent
+    clock[0]+=11
+    data['agents']['agents'][0].update(running=False,decode_tps=900)
+    stopped=store.snapshot()['agents'][0]
+    assert not any(key.startswith('decode_') for key in stopped)
+
+
+@pytest.mark.parametrize('source', ['agents', 'graph'])
+def test_stale_snapshot_expires_decode_without_dropping_the_working_agent(source):
+    data = inputs()
+    clock = [140.0]
+    row = data['agents']['agents'][0]
+    row.update(decode_tps=800, decode_avg_tps=700, decode_active=False,
+               decode_estimated=True, decode_at=100.0)
+    if source == 'graph':
+        data['agents']['agents'] = []
+
+    def fetch(key):
+        if clock[0] > 140 and key in {'agents', 'graph'}:
+            raise OSError('roster unavailable')
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    assert store.snapshot()['agents'][0]['decode_tps'] == 800
+
+    clock[0] = 400.0
+    boundary = store.snapshot()
+    assert boundary['sources'][source]['status'] == 'stale'
+    assert boundary['agents'][0]['decode_tps'] == 800
+    assert 'decode_at' not in boundary['agents'][0]
+
+    clock[0] = 400.001
+    with store._lock:
+        pending = store.snapshot()
+    assert pending['refreshing'] is True
+    for snapshot in (pending, store.snapshot()):
+        assert snapshot['sources'][source]['status'] == 'stale'
+        agent = snapshot['agents'][0]
+        assert agent['running'] is True and agent['act_state'] == 'work'
+        assert not any(key.startswith('decode_') for key in agent)
+
+
+@pytest.mark.parametrize('decode_at', [None, float('nan'), '99', 101])
+def test_snapshot_requires_a_valid_decode_measurement_time(decode_at):
+    data = inputs()
+    data['agents']['agents'][0].update(decode_tps=800, decode_at=decode_at)
+    agent = SnapshotStore(lambda key: data[key], clock=lambda: 100).snapshot()['agents'][0]
+    assert 'decode_tps' not in agent
+
+
 def test_real_roster_category_without_graph_state_remains_running():
     raw=inputs()['agents'];del raw['agents'][0]['state']
     assert project_agents(raw)[0]['state']=='run'
