@@ -18,9 +18,10 @@ import time
 from uuid import uuid4
 
 try:
-    from . import decode_sidecar
+    from . import decode_rate, decode_sidecar
     from .dsh_history import _read, same_registered_project, unbound
 except ImportError:  # Installed dashboard or CLI entry point.
+    import decode_rate
     import decode_sidecar
     from dsh_history import _read, same_registered_project, unbound
 
@@ -70,22 +71,6 @@ def _decode_binding(runtime, name, nonce, identity, sid):
             or any(receipt.get(key) != value for key, value in launch.items())):
         return None
     return launch, _transcript(launch["home"], sid, receipt["transcript_path"])
-
-
-def read_launch_decode(runtime, name, identity, sid, *, now=None):
-    """Read a sample for an already verified Antigravity roster identity."""
-    try:
-        nonce = _read(_index(runtime, name))["launch_id"]
-        bound = _decode_binding(runtime, name, nonce, identity, sid)
-        if bound is not None:
-            path = decode_directory(runtime, name, nonce)
-            result = decode_sidecar.read_decode_sidecar(
-                path, session_id=sid, launch_id=nonce, allowed_sources=decode_sidecar.REQUEST_SOURCES, now=now)
-            if result is not None and _decode_binding(runtime, name, nonce, identity, sid) == bound:
-                return result
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        pass
-    return None
 
 
 @contextmanager
@@ -483,7 +468,7 @@ def record(runtime, name, nonce, payload, *, authoritative=False):
         return True
 
 
-def binding(runtime, name, registration, session=None):
+def binding(runtime, name, registration, session=None, *, include_decode=False):
     if not registration or registration.get("program") not in PROGRAMS:
         return unbound("registration_missing")
     try:
@@ -519,12 +504,18 @@ def binding(runtime, name, registration, session=None):
         when = datetime.fromisoformat(timestamp)
         if when.tzinfo is None or when.timestamp() < launch["created"]:
             return unbound("invalid_receipt")
+        result = dict(history_binding="bound", history_binding_reason="",
+                      history_binding_reason_code="bound", transcript_path=str(transcript),
+                      history_session_id=sid, history_receipt_ts=timestamp,
+                      history_workspace=launch["workspace"])
+        if include_decode and session is not None:
+            nonce = launch["launch_id"]
+            sample = decode_rate.request_sidecar(decode_directory(runtime, name, nonce), sid, nonce)
+            if sample is not None:
+                result["_decode_sample"] = sample
         if _read(index) != launch or _read(path) != receipt:
             return unbound("launch_mismatch")
-        return dict(history_binding="bound", history_binding_reason="",
-                    history_binding_reason_code="bound", transcript_path=str(transcript),
-                    history_session_id=sid, history_receipt_ts=timestamp,
-                    history_workspace=launch["workspace"])
+        return result
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return unbound("receipt_unavailable")
 

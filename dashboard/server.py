@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 67
+API_GENERATION = 68
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2237,7 +2237,8 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
 
 
 def _history_binding_fields(row: dict, *, now: float, claude_index=None, session_state=None,
-                            reuse_stopped: bool = False, include_activity: bool = False) -> dict:
+                            reuse_stopped: bool = False, include_activity: bool = False,
+                            include_decode: bool = False) -> dict:
     """The conversation-record binding fields of one roster row.
 
     The single place build_agents() and history_binding_row() take them from,
@@ -2250,7 +2251,8 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
         if FRESH_MODE or GLOBAL_MODE:
             return agy_history.unbound("protected_history_required")
         return agy_history.binding(RUNTIME_DIR, row["name"],
-                                   _resume_registration(row["name"], agy_history.PROGRAMS), session_state)
+                                   _resume_registration(row["name"], agy_history.PROGRAMS), session_state,
+                                   include_decode=include_decode)
     if reuse_stopped and program and row.get("running") is False and not (FRESH_MODE or GLOBAL_MODE):
         # A new Mail registration may have the same display name, category
         # and created=0. Check the poll's registration before reusing a path.
@@ -2280,7 +2282,7 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
         return _dsh_history_binding(row["name"], session_created=row.get("created"))
     if program == "hermes":
         return _hermes_history_binding(row["name"], session_created=row.get("created"),
-                                       include_activity=include_activity)
+                                       include_activity=include_activity, include_decode=include_decode)
     return {}
 
 
@@ -2493,7 +2495,8 @@ def _card_session_env(name, session, key, candidate):
     return _card_local_tmux_value(name, key, candidate, generation, int(time.monotonic() // 10))
 
 
-def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, *, now, claude_index=None) -> dict | None:
+def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, *, now, claude_index=None,
+                           include_decode=False) -> dict | None:
     """Bind a pane to its canonical registration using the harness's launch evidence."""
     if type(mail_agent_id) is not int:
         return None
@@ -2507,7 +2510,8 @@ def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, 
     if not codex and (type(session.get("created")) is not int or session["created"] <= 0):
         return None
     binding = _history_binding_fields(row, now=now, claude_index=claude_index,
-                                      session_state=session, include_activity=row["running"])
+                                      session_state=session, include_activity=row["running"],
+                                      include_decode=include_decode and row["running"])
     # A Codex launch marker identifies the pane even before a transcript is
     # recorded. Other harnesses require their verified receipt for this pane.
     if codex or (binding.get("history_binding") == "bound" and binding.get("history_receipt_ts")):
@@ -3112,7 +3116,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 if program in {"claude", "claude-code"} and claude_history_index is None:
                     claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
                 binding = _instance_pane_binding(rows[-1], s, agent_id, now=time.time(),
-                                                 claude_index=claude_history_index)
+                                                 claude_index=claude_history_index, include_decode=True)
             if binding is not None:
                 pane_bindings[name] = binding
             _add_mail_observation(rows[-1], agent_id if binding is not None else None,
@@ -3250,14 +3254,16 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         if binding is None:
             binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
                                               session_state=session, reuse_stopped=not deferred,
-                                              include_activity=live_tmux)
+                                              include_activity=live_tmux, include_decode=live_tmux)
         if live_tmux:
             transcript_at = _transcript_active_at(row["program"], binding, observed_now)
             if transcript_at > row["last_active"]:
                 row["last_active"] = transcript_at
                 row["last_active_rel"] = _rel(transcript_at, int(observed_now))
         binding.pop("_transcript_activity", None)
+        sample = binding.pop("_decode_sample", None)
         row.update(binding)
+        row.update(_decode_card(sample, running=row["running"]))
         if not deferred:
             record_timing("transcripts")
         registration = None
@@ -6512,14 +6518,15 @@ def _native_resume_launcher_ready():
         return False
 
 
-def _hermes_history_binding(session, *, session_created=None, tools_generation=None, include_activity=False):
+def _hermes_history_binding(session, *, session_created=None, tools_generation=None, include_activity=False,
+                            include_decode=False):
     # Fresh history remains receipt-mediated; never expose legacy provider paths.
     if FRESH_MODE:
         return hermes_history.unbound('fresh_history_provider_unavailable')
     return hermes_history.history_binding(RUNTIME_DIR, Path(HOOKS_DIR).parent, session,
                                          _resume_registration(session, {'hermes'}),
                                          session_created=session_created, tools_generation=tools_generation,
-                                         include_activity=include_activity)
+                                         include_activity=include_activity, include_decode=include_decode)
 
 
 def _native_resume_material(session, program, *, allow_active=False):

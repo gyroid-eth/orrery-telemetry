@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from dashboard import server
+from dashboard import mobile_projection, server
 
 
 NAME = 'HistoryHermes'
@@ -19,9 +19,9 @@ def write(path, value):
 
 @pytest.fixture
 def binding(tmp_path, monkeypatch):
-    root = tmp_path / 'product'
+    root = tmp_path.resolve() / 'product'
     runtime = root / 'runtime'
-    project = str(tmp_path / 'project')
+    project = str(tmp_path.resolve() / 'project')
     directory = runtime / 'child-agents' / (NAME + '.harness') / ('a' * 32)
     directory.mkdir(parents=True)
     home = root / 'harnesses/hermes/profiles/children' / hashlib.sha256(project.encode()).hexdigest() / NAME
@@ -176,8 +176,48 @@ def test_agents_row_exposes_hermes_binding(binding, monkeypatch):
     monkeypatch.setattr(server, '_resume_capability_for_row', lambda *a, **k: 'not_required')
     monkeypatch.setattr(server, '_provider_stall_view', lambda *a: None)
     monkeypatch.setattr(server, '_card_screen_launches', lambda: {})
+    monkeypatch.setattr(server, '_roster_tmux_observations', lambda *a: ({}, {}))
+    monkeypatch.setattr(server, '_roster_runtime', lambda *a: {'act_state': 'work'})
     monkeypatch.setattr(server.time, 'time', lambda: 1_000)
-    row = server.build_agents()[0]
+    launch_id = 'b' * 32
+    binding['event']['decode_launch_id'] = launch_id
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = launch_id
+    directory = binding['directory']
+    write(directory / 'native-session.json', binding['event'])
+    write(directory / 'launch.json', binding['plan'])
+    sample = dict(session_id=SID, launch_id=launch_id, tps=24, avg_tps=18, at=900,
+                  source='request', active=False, estimated=False)
+    rate_path = directory / 'decode.json'
+    write(rate_path, sample)
+
+    def agents():
+        return json.loads(server._AgentsAnswer(None).body('live'))
+
+    roster = agents()
+    row = roster['agents'][0]
+    assert {key: value for key, value in row.items() if key.startswith('decode_')} == {
+        'decode_tps': 24, 'decode_avg_tps': 18, 'decode_at': 900,
+        'decode_source': 'request', 'decode_active': False, 'decode_estimated': False,
+    }
+    assert '_decode_sample' not in row and '_decode_sample' not in resolve()
+    projected = mobile_projection.project_agents(roster)[0]
+    assert (projected['act_state'], projected['decode_tps'], projected['decode_active']) == ('work', 24, False)
+    assert 'decode_at' not in projected and 'decode_source' not in projected
+
+    rate_path.chmod(0o644)
+    assert 'decode_tps' not in agents()['agents'][0]
+    rate_path.unlink()
+    assert 'decode_tps' not in agents()['agents'][0]
+    write(rate_path, sample)
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = 'c' * 32
+    write(directory / 'launch.json', binding['plan'])
+    stale = agents()['agents'][0]
+    assert stale['history_binding'] == 'bound' and 'decode_tps' not in stale
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = launch_id
+    write(directory / 'launch.json', binding['plan'])
+    monkeypatch.setattr(server.time, 'time', lambda: 1_201)
+    assert 'decode_tps' not in agents()['agents'][0]
+    monkeypatch.setattr(server.time, 'time', lambda: 1_000)
     assert row['history_binding'] == 'bound'
     assert row['history_session_id'] == SID
     assert row['last_active'] == 200

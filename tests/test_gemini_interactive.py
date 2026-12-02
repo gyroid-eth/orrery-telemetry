@@ -129,12 +129,15 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
         agy.validate_plan(plan)
 
 
-def test_resume_upgrades_the_exact_pre_observer_declaration(managed):
+@pytest.mark.parametrize("previous_timeout", [False, True])
+def test_resume_upgrades_the_exact_pre_observer_declaration(managed, previous_timeout):
     _, cwd, state = managed
     plan = state["gemini_launch"]
     path = cwd / ".agents/hooks.json"
     current = json.loads(path.read_text())
-    legacy = {key: value for key, value in current.items() if key != agy_history.DECODE_GROUP}
+    legacy = agy._configured_hooks(
+        plan["python"], pre_timeout=agy.PREVIOUS_PRE_TOOL_TIMEOUT if previous_timeout else agy.GUARD_PRE_TOOL_TIMEOUT)
+    legacy.pop(agy_history.DECODE_GROUP)
     child_resume._atomic_json(path, legacy)
     assert agy.validate_plan(plan) == cwd
     assert json.loads(path.read_text()) == legacy
@@ -1324,7 +1327,7 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
     monkeypatch.setattr(server, "tmux_state", lambda: {NAME: live})
     monkeypatch.setattr(server, "_child_session_live", lambda *args: True)
 
-    def bound(runtime_dir, name, registration, session):
+    def bound(runtime_dir, name, registration, session, *, include_decode=False):
         assert (Path(runtime_dir), name, registration) == (runtime, NAME, REGISTRATION)
         assert session["session_id"] == live["session_id"]
         return {"history_binding": "bound", "history_session_id": SID}

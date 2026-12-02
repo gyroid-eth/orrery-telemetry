@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–67, and fresh generations 34–50, 52, 53 and 55–67. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–68, and fresh generations 34–50, 52, 53 and 55–68. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -434,6 +434,15 @@ average is unavailable, `decode_avg_tps` is `null`.
   and skips quota rebroadcasts whose cumulative usage has not advanced.
   Both averages divide total output tokens by the total elapsed seconds of
   usable requests in the last 64 KiB of the log. Their `decode_active` is `false`.
+
+- API 68 also covers running Hermes and Antigravity agents. Hermes uses the
+  reported output tokens and duration of completed model requests. Interactive
+  Antigravity uses the observed model response's output tokens and elapsed
+  invocation time. Both read a sidecar bound to the verified conversation
+  and current launch and report `decode_source: "request"` and
+  `decode_active: false`. Antigravity reports `decode_estimated: true` because
+  its timing is observed. Headless samples are saved separately from the
+  legacy interactive roster.
 
 ### Instance-scope reads (legacy, API 62)
 
@@ -1068,7 +1077,7 @@ See the [phone guide](https://github.com/gyroid-eth/orrery/blob/master/docs/en/m
 
 From API 39, snapshot agents optionally include `work_disp` only while running with `act_state: work` and a validated compact upstream duration such as `2m05s`. The field is omitted for stopped agents, other states, missing or invalid values. The viewer does not invent elapsed time.
 
-API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings.
+API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings. API 68 applies the same projection to interactive Hermes and Antigravity sessions.
 
 In legacy mode, API 47 adds optional `reader_phase: "compacting"` to `/api/agents` and the corresponding mobile snapshot row when the current tmux screen of a running Claude Code, Codex CLI, dsh, or Hermes agent shows a native compaction control. An observed timer is included as `reader_phase_elapsed` (for example, `2m 05s`). This uses existing screen sampling and sends only the phase and timer to the phone.
 

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from dashboard import decode_rate, server
+from dashboard import decode_rate, mobile_projection, server
 
 
 def write(path, value):
@@ -67,6 +67,27 @@ assert server._decode_dsh({"harness_state_dir": sys.argv[3]}, "s")["tps"] == 42
                     rollout, str(tmp_path)], cwd=tmp_path, check=True)
 
 
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_transcript_decode_cards_project_as_mobile_work(tmp_path, monkeypatch, kind):
+    now = datetime.now(timezone.utc)
+    start, end = stamp(-5, now=now), stamp(-1, now=now)
+    records = ([user(start), assistant(end, output=60)] if kind == "claude"
+               else [session_meta(start), token_count(end, 60)])
+    transcript = write_rows(tmp_path / "bound.jsonl", records)
+    row = dict(name="FixtureAgent", program=kind, running=True, act_state="work",
+               history_binding="bound", history_session_id="s", transcript_path=transcript)
+    registration = dict(agent_id=1, program=kind, project_key="fixture-project")
+    monkeypatch.setattr(server, "_card_child_state", lambda *_: {})
+    monkeypatch.setattr(server, "_card_codex_provenance", lambda *_: {})
+    monkeypatch.setattr(server, "_claude_chrome_policy_module",
+                        lambda: type("Policy", (), {"session_record": lambda *_: None}))
+    monkeypatch.setattr(server, "_claude_live_default_tools", lambda *_: None)
+    row.update(server._agent_card_fields(row, {}, {}, registration, ()))
+    assert row["decode_source"] == "request" and row["decode_tps"] == 15
+    projected = mobile_projection.project_agent(row)
+    assert (projected["act_state"], projected["decode_tps"], projected["decode_active"]) == ("work", 15, False)
+
+
 def test_dsh_requires_current_session_and_can_publish_an_estimate(tmp_path):
     state = {"harness_state_dir": str(tmp_path)}
     path = tmp_path / "decode.json"
@@ -74,8 +95,13 @@ def test_dsh_requires_current_session_and_can_publish_an_estimate(tmp_path):
     value = {"session_id": "s", "tps": 42.5, "at": now, "active": True,
              "source": "stream", "estimated": True}
     write(path, value)
-    assert server._decode_dsh(state, "s") == {"tps": 42.5, "avg_tps": None, "at": now,
-                                             "active": True, "source": "stream", "estimated": True}
+    result = server._decode_dsh(state, "s")
+    assert result == {"tps": 42.5, "avg_tps": None, "at": now,
+                      "active": True, "source": "stream", "estimated": True}
+    card = server._decode_card(result, running=True)
+    mobile = mobile_projection.project_agent(dict(name="FixtureAgent", program="dsh",
+                                                  running=True, act_state="work", **card))
+    assert (mobile["act_state"], mobile["decode_tps"], mobile["decode_active"]) == ("work", 42.5, True)
     assert server._decode_dsh(state, "older") is None
     path.chmod(0o644)
     assert server._decode_dsh(state, "s") is None

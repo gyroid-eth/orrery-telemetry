@@ -14,8 +14,10 @@ import sqlite3
 import stat
 
 try:
+    from . import decode_rate
     from .dsh_history import same_registered_project
 except ImportError:
+    import decode_rate
     from dsh_history import same_registered_project
 
 
@@ -85,7 +87,7 @@ def _unchanged(snapshots):
 
 
 def history_binding(runtime_dir, install_home, name, registration, *, session_created=None,
-                    tools_generation=None, include_activity=False):
+                    tools_generation=None, include_activity=False, include_decode=False):
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', name):
         return unbound('invalid_binding')
     if not isinstance(registration, dict):
@@ -146,7 +148,7 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
             return unbound('invalid_binding')
         database = home / 'state.db'
         fd = _open_regular(database)
-        activity = None
+        activity = sample = None
         try:
             pinned = os.fstat(fd)
             # mode=ro sees committed WAL rows; immutable=1 would miss them.
@@ -172,6 +174,10 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
                 same_database = (pinned.st_dev, pinned.st_ino) == (now.st_dev, now.st_ino)
             finally:
                 os.close(current)
+            launch_id = event.get('decode_launch_id')
+            if (row is not None and same_database and include_decode and launch_id
+                    and plan['env'].get('AGENTSTACK_DECODE_LAUNCH_ID') == launch_id):
+                sample = decode_rate.request_sidecar(directory, sid, launch_id)
             if row is None or not same_database or not _unchanged(snapshots):
                 return unbound('history_unavailable')
         finally:
@@ -184,6 +190,8 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
             return dict(unbound('receipt_predates_session'), history_binding='stale', **evidence)
         if activity is not None:
             evidence['_transcript_activity'] = activity
+        if sample is not None:
+            evidence['_decode_sample'] = sample
         return dict(history_binding='bound', history_binding_reason='', history_binding_reason_code='bound',
                     transcript_path=str(database), **evidence)
     except sqlite3.Error:

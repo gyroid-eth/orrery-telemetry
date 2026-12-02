@@ -187,6 +187,9 @@ def test_api_docs_state_the_served_api_generation_and_when_it_changes() -> None:
     # enough from `api`, not from the release date, so the docs must show the
     # generation the server really serves and the rule for raising it.
     import ast
+
+    from integrations.chatgpt_mcp.src.orrery_chatgpt_mcp.model import SUPPORTED_APIS
+
     source = _read("dashboard/server.py")
     definitions = [node.value.value for node in ast.parse(source).body
                    if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "API_GENERATION" for target in node.targets)
@@ -194,6 +197,7 @@ def test_api_docs_state_the_served_api_generation_and_when_it_changes() -> None:
     assert len(definitions) == 1, "one API_GENERATION source is required"
     assert '"api": API_GENERATION' in source, "/api/version must use the shared generation"
     generation = definitions[0]
+    assert all(generation in versions for versions in SUPPORTED_APIS.values())
     for rel, rule in (("docs/api.md", "互換の世代"), ("docs/api.en.md", "compatibility generation")):
         doc = _read(rel)
         assert f'"api":{generation}}}' in doc, f"{rel} shows another api generation"

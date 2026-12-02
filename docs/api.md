@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–67 と、fresh の API 34–50、52、53、55–67 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–68 と、fresh の API 34–50、52、53、55–68 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -431,6 +431,14 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
   の時刻差を使い、累積使用量が増えていないクォータ情報の再通知は除外します。
   両方の平均はログ末尾 64 KiB に含まれる有効な要求の出力 token 合計を、
   それらの所要秒数の合計で割った値です。`decode_active` は `false` です。
+
+- API 68 は稼働中の Hermes と Antigravity も対象にします。Hermes は完了した
+  モデル要求の出力 token と所要時間、Antigravity の対話セッションは観測できた
+  モデル応答の出力 token と呼び出しの経過時間を使います。どちらも照合済みの
+  会話と現在の起動に属するサイドカーのみを読み、`decode_source: "request"` と
+  `decode_active: false` を返します。Antigravity の時間は観測値のため
+  `decode_estimated: true` です。ヘッドレスの記録は保存され、legacy の
+  対話 roster には含まれません。
 
 ### 単一スコープの読み取り（legacy、API 62）
 
@@ -1069,7 +1077,7 @@ API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止し�
 
 API 39から、snapshotのagentに任意の`work_disp`を含めます。稼働中かつ`act_state: work`で、上流の短い経過表示（例`2m05s`）を検証できたときだけです。停止・別状態・欠損・不正値では欄を付けず、表示側で経過を推測しません。
 
-API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。
+API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。API 68 では Hermes と Antigravity の対話セッションにも同じ投影を適用します。
 
 API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes の現在の tmux 画面に compact の操作表示を確認できた場合、`/api/agents` とスマホの snapshot の該当行に `reader_phase: "compacting"` を含めます。経過表示があれば `reader_phase_elapsed`（例 `2m 05s`）も含めます。既存の画面観測を使い、スマホには状態と経過表示だけを渡します。
 

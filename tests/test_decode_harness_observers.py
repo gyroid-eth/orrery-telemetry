@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dashboard import agy_history, decode_sidecar
+from dashboard import agy_history, decode_sidecar, mobile_projection, server
 from integrations.hermes import thin_guard
 
 
@@ -328,11 +328,67 @@ def test_tui_tool_steps_and_final_response_are_recorded_separately(tui):
     hook(tui, "PostInvocation", 9, a + 8, invocation=1, steps=5)
     assert tui_rate(tui) == dict(tps=30, avg_tps=26, at=a + 8, source="request",
                                  active=False, estimated=True)
-    assert agy_history.read_launch_decode(tui.runtime, NAME, tui.identity, SID) == tui_rate(tui)
-    assert agy_history.read_launch_decode(tui.runtime, NAME, tui.identity, OTHER) is None
     assert json.loads((path / agy_history.DECODE_PENDING).read_text()) == dict(session=SID, seen=[0, 1])
     hook(tui, "Stop", 10, a + 9)
     assert not (path / agy_history.DECODE_PENDING).exists()
+
+
+def test_antigravity_decode_flows_from_verified_launch_to_mobile(tui, monkeypatch):
+    hook(tui, "PreInvocation", 1, tui.at)
+    append(tui, planner(tui.at, step_index=1))
+    measured_at = tui.at + 2
+    hook(tui, "PostInvocation", 3, measured_at, steps=2)
+    program = "antigravity"
+    registration = dict(agent_id=5, program=program, project_key="fixture-project")
+    live = dict(name=NAME, session_id="$8", created=1000, tmux_pid=123,
+                pane_pid=12, activity=1000, attached=False, title="", cmd="agy")
+    mail = dict(model="", model_raw="", program=program, last_active=1000)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tui.runtime))
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_project_key", lambda: "")
+    monkeypatch.setattr(server, "_resume_registration", lambda *_: registration)
+    monkeypatch.setattr(server, "_display_tmux_state", lambda: {NAME: live})
+    monkeypatch.setattr(server, "agentmail_state", lambda **_: ({NAME: mail}, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: ({}, {}))
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: (program, "agent", True, None))
+    monkeypatch.setattr(server, "_roster_tmux_observations", lambda *_: ({}, {}))
+    monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": "work"})
+    monkeypatch.setattr(server, "_provider_stall_view", lambda *_: None)
+    monkeypatch.setattr(server, "_resume_capability_for_row", lambda *_, **__: "not_required")
+    for function in ("_codex_app_runtimes", "_deliverables_index", "_annotations",
+                     "_name_substitutions", "_persistent_profiles", "_card_screen_launches"):
+        monkeypatch.setattr(server, function, lambda *args: {})
+    monkeypatch.setattr(server, "_retired_names", lambda *_: set())
+
+    def agents():
+        return json.loads(server._AgentsAnswer(None).body("live"))
+
+    monkeypatch.setattr(server.time, "time", lambda: measured_at + 300)
+    roster = agents()
+    row = roster["agents"][0]
+    assert row["history_session_id"] == SID
+    assert "_decode_sample" not in row
+    assert {key: value for key, value in row.items() if key.startswith("decode_")} == {
+        "decode_tps": 20, "decode_avg_tps": 20, "decode_source": "request",
+        "decode_at": measured_at, "decode_active": False, "decode_estimated": True,
+    }
+    projected = mobile_projection.project_agents(roster)[0]
+    assert (projected["act_state"], projected["decode_tps"], projected["decode_active"]) == ("work", 20, False)
+    assert "decode_at" not in projected and "decode_source" not in projected
+
+    path = agy_history.decode_directory(tui.runtime, NAME, tui.nonce) / "decode.json"
+    path.chmod(0o644)
+    assert "decode_tps" not in agents()["agents"][0]
+    path.chmod(0o600)
+    live["tmux_pid"] += 1
+    assert "decode_tps" not in agents()["agents"][0]
+    live["tmux_pid"] -= 1
+    monkeypatch.setattr(server.time, "time", lambda: measured_at + 301)
+    projected = mobile_projection.project_agents(agents())[0]
+    assert projected["act_state"] == "work"
+    assert not any(key.startswith("decode_") for key in projected)
 
 
 def test_tui_bounded_flush_uses_original_post_time(tui, monkeypatch):
