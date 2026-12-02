@@ -14,6 +14,7 @@ import queue
 import re
 import runpy
 import secrets
+import signal
 import socket
 import stat
 import sys
@@ -782,7 +783,7 @@ class BridgeDaemon:
         self._stop.set()
         if self._worker is not None and self._worker.is_alive():
             self._events.put(None)
-            self._worker.join(timeout=2)
+            self._worker.join(timeout=3)
 
     def _handle_connection(self, connection: socket.socket) -> None:
         try:
@@ -876,6 +877,13 @@ class BridgeDaemon:
 
     def _worker_loop(self) -> None:
         try:
+            self._run_worker()
+        finally:
+            if self.wake_coordinator is not None:
+                self.wake_coordinator.close()
+
+    def _run_worker(self) -> None:
+        try:
             self.recover_stale_drains()
         except (OSError, ValueError):
             _diagnostic("drain_recovery_failed", reason="local_io")
@@ -912,7 +920,7 @@ class BridgeDaemon:
                     except (OSError, ValueError):
                         pass
                     next_retry = now + self.config.registration_retry_seconds
-                if self._wake_enabled and now >= next_wake:
+                if self._wake_enabled and not self._stop.is_set() and now >= next_wake:
                     self._tick_wake()
                     next_wake = now + self.config.wake_poll_seconds
                 continue
@@ -927,7 +935,7 @@ class BridgeDaemon:
                     session_id=str(event.get("session_id") or "unknown"),
                 )
             now = time.monotonic()
-            if self._wake_enabled and now >= next_wake:
+            if self._wake_enabled and not self._stop.is_set() and now >= next_wake:
                 self._tick_wake()
                 next_wake = now + self.config.wake_poll_seconds
 
@@ -1298,7 +1306,9 @@ def serve() -> None:
         GlobalBridge(*selected).serve_forever()
         return
     config = BridgeConfig.from_env()
-    BridgeDaemon(config, _new_agent_mail(config.agent_mail_endpoint, config.agent_mail_bearer)).serve_forever()
+    daemon = BridgeDaemon(config, _new_agent_mail(config.agent_mail_endpoint, config.agent_mail_bearer))
+    signal.signal(signal.SIGTERM, lambda *_: daemon._stop.set())
+    daemon.serve_forever()
 
 
 if __name__ == "__main__":

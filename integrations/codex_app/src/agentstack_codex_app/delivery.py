@@ -73,8 +73,10 @@ class DeliveryManager:
         project_key: str,
         agent_name: str,
         message_ids: Iterable[int],
+        *,
+        signal_generation: str | None = None,
     ) -> None:
-        """Insert newly observed message IDs without reopening terminal rows."""
+        """Record present messages and the signal directories they were observed in."""
 
         project_key = self._project(project_key)
         rows = [
@@ -88,11 +90,16 @@ class DeliveryManager:
         with self._connect() as connection:
             connection.executemany(
                 """
-                INSERT OR IGNORE INTO codex_app_delivery_state
-                    (project_key, agent_name, message_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO codex_app_delivery_state
+                    (project_key, agent_name, message_id, created_at, updated_at, signal_generation)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (project_key, agent_name, message_id) DO UPDATE
+                SET signal_generation = excluded.signal_generation
+                WHERE status IN ('pending', 'failed')
+                  AND excluded.signal_generation IS NOT NULL
+                  AND signal_generation IS NOT excluded.signal_generation
                 """,
-                [(*row, now, now) for row in rows],
+                [(*row, now, now, signal_generation) for row in rows],
             )
 
     def reconcile_absent(
@@ -100,8 +107,10 @@ class DeliveryManager:
         project_key: str,
         agent_name: str,
         present_message_ids: Iterable[int],
+        *,
+        signal_generation: str,
     ) -> list[int]:
-        """Mark formerly observed signals delivered after inbox consumption."""
+        """Reconcile absence in the same signal directories previously observed."""
 
         project_key = self._project(project_key)
         present = {item for item in present_message_ids if _positive_int(item)}
@@ -110,18 +119,35 @@ class DeliveryManager:
         lease_expiry = _timestamp(now_dt + timedelta(seconds=1))
         delivered: list[int] = []
         with self._connect() as connection:
+            if not connection.in_transaction:
+                connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
                 SELECT message_id, status
                 FROM codex_app_delivery_state
-                WHERE project_key = ? AND agent_name = ?
-                  AND status IN ('pending', 'failed')
+                WHERE project_key = ? AND agent_name = ? AND signal_generation = ?
+                  AND (status IN ('pending', 'failed')
+                       OR (status = 'leased' AND lease_expires_at <= ?))
                 """,
-                (project_key, agent_name),
+                (project_key, agent_name, signal_generation, now),
             ).fetchall()
             for row in rows:
                 message_id = int(row["message_id"])
                 if message_id in present:
+                    continue
+                if row["status"] == "leased":
+                    changed = connection.execute(
+                        """
+                        UPDATE codex_app_delivery_state
+                        SET status = 'delivered', lease_owner = NULL,
+                            lease_expires_at = NULL, delivered_at = ?, updated_at = ?
+                        WHERE project_key = ? AND agent_name = ? AND message_id = ?
+                          AND status = 'leased' AND lease_expires_at <= ?
+                        """,
+                        (now, now, project_key, agent_name, message_id, now),
+                    ).rowcount
+                    if changed:
+                        delivered.append(message_id)
                     continue
                 if row["status"] == "failed":
                     connection.execute(
@@ -175,18 +201,19 @@ class DeliveryManager:
         )
         if not present:
             return []
+        placeholders = ",".join("?" for _ in present)
         now_dt = self.clock()
         now = _timestamp(now_dt)
         with self._connect() as connection:
             connection.execute(
-                """
+                f"""
                 UPDATE codex_app_delivery_state
                 SET status = 'pending', lease_owner = NULL,
                     lease_expires_at = NULL, updated_at = ?
                 WHERE project_key = ? AND agent_name = ? AND status = 'leased'
-                  AND lease_expires_at <= ?
+                  AND lease_expires_at <= ? AND message_id IN ({placeholders})
                 """,
-                (now, project_key, agent_name, now),
+                (now, project_key, agent_name, now, *present),
             )
             failed = connection.execute(
                 """
@@ -214,7 +241,6 @@ class DeliveryManager:
                         """,
                         (now, project_key, agent_name, int(row["message_id"])),
                     )
-            placeholders = ",".join("?" for _ in present)
             rows = connection.execute(
                 f"""
                 SELECT message_id, created_at
@@ -240,6 +266,7 @@ class DeliveryManager:
         *,
         lease_owner: str,
         lease_seconds: float,
+        signal_generation: str | None = None,
     ) -> list[int]:
         """Acquire a batch lease and increment attempts exactly once."""
 
@@ -258,7 +285,7 @@ class DeliveryManager:
                     UPDATE codex_app_delivery_state
                     SET status = 'leased', lease_owner = ?, lease_expires_at = ?,
                         attempt_count = attempt_count + 1, last_error = NULL,
-                        updated_at = ?
+                        updated_at = ?, signal_generation = ?
                     WHERE project_key = ? AND agent_name = ? AND message_id = ?
                       AND status = 'pending'
                     """,
@@ -266,6 +293,7 @@ class DeliveryManager:
                         lease_owner,
                         expires,
                         now,
+                        signal_generation,
                         project_key,
                         agent_name,
                         message_id,
@@ -470,8 +498,12 @@ class DeliveryManager:
         migration = self.migration_path.read_text(encoding="utf-8")
         with self._connect(check_scope=False) as connection:
             connection.executescript(migration)
+            connection.execute("BEGIN IMMEDIATE")
+            # Existing rows have no evidence about which directory was scanned.
+            columns = connection.execute("PRAGMA table_info(codex_app_delivery_state)")
+            if not any(column["name"] == "signal_generation" for column in columns):
+                connection.execute("ALTER TABLE codex_app_delivery_state ADD COLUMN signal_generation TEXT")
             if self.scope is not None:
-                connection.execute("BEGIN IMMEDIATE")
                 connection.execute("CREATE TABLE IF NOT EXISTS codex_app_delivery_metadata "
                                    "(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 if not connection.execute("SELECT 1 FROM codex_app_delivery_state LIMIT 1").fetchone():

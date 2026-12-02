@@ -25,6 +25,7 @@ MAIL_UPDATE_MODE_FLAG=""
 UPDATE_MAIL=false
 PRINT_MAIL_PLAN=false
 PRINT_MAIL_ADVICE=false
+SCOPE_MIGRATION_PREFLIGHT=false
 MAIL_UPDATE_PLANNED=false
 MAIL_UPDATE_RESULT=""
 MAIL_UPDATE_REASON=""
@@ -145,6 +146,8 @@ only the managed marker block in project/global CLAUDE.md.
 
 Options:
   --dry-run              Print planned actions without writing files
+  --scope-migration-preflight
+                         Print JSON cutover admission and exit before installing
   -y, --assume-yes       Pre-approve MCP/settings/managed-block prompts only
   --dashboard-only       Tier0 footprint; install dashboard assets only
   --with-mobile-push     Prepare optional phone notification dependencies (no permission or delivery)
@@ -270,6 +273,10 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       MAIL_UPDATE_MODE_FLAG="$wanted"
+      shift
+      ;;
+    --scope-migration-preflight)
+      SCOPE_MIGRATION_PREFLIGHT=true
       shift
       ;;
     --print-mail-plan)
@@ -446,6 +453,17 @@ case "$MAIL_UPDATE_MODE" in
   update) UPDATE_MAIL=true ;;
   *) echo "error: AGENTSTACK_MAIL_UPDATE must be auto, update or keep (got: $MAIL_UPDATE_MODE)" >&2; exit 2 ;;
 esac
+
+# Updaters can check the scope boundary before any install or service action.
+if [[ "$SCOPE_MIGRATION_PREFLIGHT" == true ]]; then
+  scope_args=(plan --json --for-cutover --home "$INSTALL_DIR" --mail-mode "$MAIL_UPDATE_MODE")
+  if [[ -n "$MAIL_UPDATE_MODE_EXPLICIT" && "$MAIL_UPDATE_MODE" == keep ]]; then
+    scope_args+=(--keep-explicit)
+  fi
+  [[ -z "${AGENTSTACK_MAIL_DB:-}" ]] || scope_args+=(--mail-db "$AGENTSTACK_MAIL_DB")
+  [[ -z "${AGENTSTACK_MCP_URL:-}" ]] || scope_args+=(--fresh-mcp-url "$AGENTSTACK_MCP_URL")
+  exec "$REPO_ROOT/bin/agentstack-scope-migrate" "${scope_args[@]}"
+fi
 
 # --print-mail-plan: one line for setup.sh's plan, before anything else runs.
 # It reads the pidfile, the render it names and git; it never probes Codex,
@@ -661,7 +679,7 @@ esac
 #   equal to today's default remains a choice; removing a value or explicitly
 #   clearing it still returns that setting to its default.
 # - A value in the environment equal to what env.sh recorded is an echo of
-#   env.sh (cockpit's update.sh and some shell profiles source it), not a new
+#   env.sh (the updater and some shell profiles source it), not a new
 #   choice: normal inheritance or reset applies. An option is always a request. Only
 #   an env.sh with the record can be echoed; before it, the value is explicit.
 # - --reset-settings drops the previous choices. What names the data and the
@@ -2992,7 +3010,7 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-preregister-child" "$BIN_DIR/agentstack-preregister-child"
     cp "$REPO_ROOT/bin/agentstack-await-reply" "$BIN_DIR/agentstack-await-reply"
     # Phone access helper; it creates no launchd job until the person turns
-    # Phone access on (cockpit Settings or `agentstack-mobile apply`).
+    # Phone access on (in Settings or with `agentstack-mobile apply`).
     cp "$REPO_ROOT/bin/agentstack-mobile" "$BIN_DIR/agentstack-mobile"
     cp "$REPO_ROOT/bin/agentstack-codex-bootstrap" "$BIN_DIR/agentstack-codex-bootstrap"
     cp "$REPO_ROOT/bin/agentstack-resume" "$BIN_DIR/agentstack-resume"
@@ -4149,7 +4167,7 @@ mail_update_elapsed() {  # mail_update_elapsed <start from mail_update_clock>
 }
 
 # The text is scripts/lib/mail_update_notice.py, shared with doctor and the
-# cockpit's setup.sh so that the advice is worded once.
+# setup script so that the advice is worded once.
 # After any stop, whatever its length: this installer's health check and a
 # selftest prove that Mail answers, not that a session already running got its
 # connection back. Proxy-connected children and Codex reconnect on their next
@@ -6005,9 +6023,8 @@ print_mail_stale_notice() {
   echo
 }
 
-# PR5a: a dry run prints the read-only project -> instance migration plan.
-# Nothing is enabled here; a blocked plan is reported and the dry run still
-# exits 0 so this preview cannot become the gate before PR5c wires it.
+# An ordinary dry run previews the scope plan and preserves its install exit
+# policy. Updaters use --scope-migration-preflight for the strict exit code.
 report_scope_migration_plan() {
   [[ "$DRY_RUN" == true ]] || return 0
   [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]] || return 0

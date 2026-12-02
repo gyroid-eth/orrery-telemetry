@@ -28,6 +28,11 @@ The legacy implementation provides:
 - SQLite delivery leases with message-level idempotency, two-second
   coalescing, bounded exponential retry, an hourly wake limit, and
   dead-letter state;
+- graceful legacy Bridge shutdown stops its own cold-wake process groups and
+  preserves their delivery leases. After restart, an expired lease can be
+  acquired again if the signal remains. After expiry, a complete scan of the
+  same signal directories recorded at acquisition can confirm consumption
+  without another wake;
 - metadata-only cold wake through an argv-safe `codex exec resume` adapter,
   using the hook-reported workspace cwd, without message bodies or dangerous
   bypass flags;
