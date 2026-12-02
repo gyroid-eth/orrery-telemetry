@@ -21,6 +21,51 @@ _DSH_EFFORT = re.compile(
     r'^[a-zA-Z0-9][a-zA-Z0-9._/-]*…?'
     r'(?:\s+·\s+| {2,})(none|minimal|low|medium|high|xhigh|max|ultra|default)'
     r'(?:\s+·\s+| {2,})cach(?:e\b|…)')
+_MODEL_ID = r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}'
+_DSH_MODEL_STATUS = re.compile(
+    rf'(?P<model>{_MODEL_ID})\s+·\s+(?:none|minimal|low|medium|high|xhigh|max|ultra|default|standard)'
+    r'\s+·\s+(?:cache\b[^\n]*|Workspace (?:read/write|read-only))')
+_DSH_OCCUPANCY = re.compile(rf'{_COUNT}/{_COUNT} \d+(?:\.\d+)?%')
+_HERMES_MODEL_LABEL = rf'{_MODEL_ID}(?: {_MODEL_ID}){{0,3}}'
+_HERMES_MODEL_STATUS = re.compile(
+    rf'☤\s+(?P<model>{_HERMES_MODEL_LABEL})\s+│\s+'
+    rf'(?:~?{_COUNT}\s*/\s*{_COUNT}(?:\s+pinned)?|cli\.status_bar\.ctx_unknown)\s+│\s+\S.*')
+_HERMES_FLAT_MODEL_STATUS = re.compile(
+    rf'─+ (?:ready|working|busy) │ (?P<model>{_HERMES_MODEL_LABEL}) │ [^│]+ │ '
+    r'voice (?:on|off)(?: │ .*?)?\s+─+ \S.*')
+
+
+def parse_model(lines, program):
+    """Read the attached status of a current dsh or Hermes composer."""
+    rows = [_ANSI.sub('', line).strip() for line in lines]
+    rows = [row for row in rows if row][-20:]
+    if program == 'dsh':
+        controls = {'esc to interrupt', 'esc 中断', '? for shortcuts', '? 查看快捷键'}
+        while rows and (rows[-1] in controls or _DSH_OCCUPANCY.fullmatch(rows[-1])):
+            rows.pop()
+        status = _DSH_MODEL_STATUS.fullmatch(rows.pop()) if rows else None
+        if not status:
+            return None
+        if rows and _DSH_OCCUPANCY.fullmatch(rows[-1]):
+            rows.pop()
+        if len(rows) < 3 or not re.fullmatch(r'╰─{8,}╯', rows[-1]):
+            return None
+        top = '╭' + rows[-1][1:-1] + '╮'
+        for i in range(len(rows) - 3, -1, -1):
+            if rows[i] == top:
+                if re.match(r'(?:⌸|│)\s+❯(?:\s|$)', rows[i + 1]):
+                    return status['model']
+                break
+    elif program == 'hermes':
+        if len(rows) >= 2 and re.fullmatch(r'❯(?:\s.*)?', rows[-1]):
+            if status := _HERMES_FLAT_MODEL_STATUS.fullmatch(rows[-2]):
+                return status['model']
+        if (len(rows) >= 4 and rows[-3] == rows[-1]
+                and re.fullmatch(r'─{8,}', rows[-1])
+                and re.fullmatch(r'(?:(?:☤|⚠️?|[?✎]|[\w.-]+)\s+)?❯(?:\s.*)?', rows[-2])):
+            if status := _HERMES_MODEL_STATUS.fullmatch(rows[-4]):
+                return status['model']
+    return None
 
 
 def window_tokens(label, *, allow_zero=False):
