@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -178,9 +179,11 @@ def test_explicit_zero_fetch_clears_a_fresh_signal(
         AGENTSTACK_MAIL_SIGNAL_CLEAR_GRACE_SECONDS="0",
     )
     asyncio.run(_send(tmp_path, "fresh"))
-    assert _signal_files(tmp_path)
+    signal, = _signal_files(tmp_path)
+    directory = signal.parent.stat()
     asyncio.run(_fetch(tmp_path, "GreenCastle"))
     assert not _signal_files(tmp_path)
+    assert os.path.samestat(signal.parent.stat(), directory)
 
 
 def test_grace_window_lets_a_fresh_signal_survive_a_racing_fetch(

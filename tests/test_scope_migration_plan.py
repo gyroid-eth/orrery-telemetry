@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -246,15 +248,15 @@ class Stack:
             }))
 
 
-def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
+def stack_env(stack: Stack):
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items()
+           if not key.startswith(("AGENTSTACK_", "ORRERY_"))},
         "HOME": str(stack.user_home),
         "AGENTSTACK_HOME": str(stack.home),
         "AGENTSTACK_PYTHON": sys.executable,
         "AGENTSTACK_LABEL_PREFIX": PREFIX,
     }
-    env.pop("AGENTSTACK_MAIL_UPDATE", None)
     if stack.hide_tmux:
         env["PATH"] = str(stack.fake_bin)
     elif getattr(stack, "fake_bin", None):
@@ -266,6 +268,11 @@ def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
         env["FAKE_LAUNCHCTL_OUTPUT"] = stack.launchctl_output
         env["FAKE_SYSTEMCTL_RC"] = str(stack.systemctl_rc)
         env["FAKE_SYSTEMCTL_OUTPUT"] = stack.systemctl_output
+    return env
+
+
+def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
+    env = stack_env(stack)
     argv = [str(CLI), "plan", "--home", str(stack.home)]
     if json_output:
         argv.insert(2, "--json")
@@ -737,8 +744,10 @@ def test_missing_extra_root_blocks_before_it_is_dropped(tmp_path):
         stack.close()
 
 
-def test_invalid_protected_roots_ledger_blocks(tmp_path):
-    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
+@pytest.mark.parametrize("scope_mode", ["project", "instance"])
+def test_invalid_protected_roots_ledger_blocks(tmp_path, scope_mode):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  scope_mode=scope_mode)
     try:
         ledger = stack.home / "protected-roots.json"
         ledger.write_text('{"schema_version":1,"state":"migrating","roots":[]}')
@@ -896,6 +905,268 @@ def test_service_list_adds_a_writer_outside_unit_files(tmp_path):
         stack.close()
 
 
+def _mail_autostart_renderer():
+    installer = (ROOT / "scripts/install.sh").read_text()
+    functions = []
+    for name in ("mail_autostart_environment", "render_mail_autostart_unit"):
+        start = installer.index(f"\n{name}() {{")
+        end = installer.index(f"\n}} # end {name}", start)
+        functions.append(installer[start:end + 2])
+    return functions
+
+
+def _render_scope_service_units(stack, manager, bridge_label="org.agentstack.codex-app-bridge"):
+    """Run only the product renderers, with manager doubles for the planner."""
+    functions = _mail_autostart_renderer()
+    bridge = stack.home / "integrations/codex_app"
+    mail_label = f"{PREFIX}.mail"
+    user_launchd = stack.user_home / "Library/LaunchAgents"
+    user_systemd = stack.user_home / ".config/systemd/user"
+    mail_kind = "launchd" if manager == "launchd" else "systemd-user"
+    values = {
+        "HOME": stack.user_home, "INSTALL_DIR": stack.home, "BIN_DIR": stack.home / "bin",
+        "PYTHON_BIN": sys.executable, "PATH_VALUE": "/usr/bin:/bin", "DRY_RUN": "false",
+        "NATIVE_MAIL_SERVICE_ROOT": stack.home / "mail-service", "MAIL_AUTOSTART_LABEL": mail_label,
+    }
+    (stack.home / "bin").mkdir()
+    shutil.copy(ROOT / "bin/agentstack-mailctl", stack.home / "bin/agentstack-mailctl")
+    command = "render_mail_autostart_unit " + mail_kind
+    if manager == "launchd":
+        (bridge / "launchd").mkdir()
+        (bridge / "bin").mkdir()
+        shutil.copy(ROOT / "scripts/run-codex-app-bridge.sh", bridge / "bin/run-bridge")
+        template = "org.agentstack.codex-app-bridge.plist.template"
+        shutil.copy(ROOT / "integrations/codex_app/launchd" / template, bridge / "launchd" / template)
+        installer = (ROOT / "scripts/lib/codex-app-integration.sh").read_text()
+        start = installer.index("\nrender_plist() {")
+        end = installer.index("\n}\n\ninstall_plugin()", start)
+        functions.append(installer[start:end + 2])
+        values.update(PLIST_INSTALLED=user_launchd / f"{bridge_label}.plist", LABEL=bridge_label,
+                      RUNNER=bridge / "bin/run-bridge", RUNTIME_DIR=bridge / "runtime")
+        command += f"\nINSTALL_DIR={shlex.quote(str(bridge))}\nrender_plist"
+    script = "\n".join(["set -eu", "plan() { :; }", *functions,
+                        *(f"{key}={shlex.quote(str(value))}" for key, value in values.items()), command])
+    subprocess.run(["/bin/bash", "-s"], input=script, text=True, check=True, timeout=10,
+                   env={**os.environ, "HOME": str(stack.user_home), "PATH": f"{stack.fake_bin}:/usr/bin:/bin"})
+
+    state_path = stack.home / "install-state.json"
+    state = json.loads(state_path.read_text())
+    pidfile = stack.home / "mail-service/runtime/agentstack-mail.pid"
+    state["services"] = [{"kind": "nohup", "role": "ORRERY Mail", "pidfile": str(pidfile)}]
+    stack.service_manager = manager
+    details = {}
+    if manager == "launchd":
+        mail_path, bridge_path = [user_launchd / f"{label}.plist" for label in (mail_label, bridge_label)]
+        state["services"].append({"kind": mail_kind, "role": "agent-mail-autostart",
+                                  "label": mail_label, "path": str(mail_path)})
+        bridge_job = {"label": bridge_label, "path": str(bridge_path)}
+        (bridge / "install-state.json").write_text(json.dumps({
+            "tool": "agentstack-codex-app", "install_dir": str(bridge), "runtime_dir": str(bridge / "runtime"),
+            "launchd": {"enabled": True, **bridge_job}, "service": {"kind": "launchd", **bridge_job},
+        }))
+        stack.launchctl_output = f"-\t0\t{mail_label}\n12021\t0\t{bridge_label}\n"
+        for path, active in ((mail_path, "not running"), (bridge_path, "running")):
+            args = plistlib.loads(path.read_bytes())["ProgramArguments"]
+            details[path.stem] = (f"gui/{os.getuid()}/{path.stem} = {{\n\tpath = {path}\n\tstate = {active}\n"
+                                  "\targuments = {\n\t\t" + "\n\t\t".join(args) + "\n\t}\n"
+                                  + ("\tpid = 12021\n" if active == "running" else "") + "}\n")
+    else:
+        timer, service = [user_systemd / f"{mail_label}.{suffix}" for suffix in ("timer", "service")]
+        state["services"].append({"kind": mail_kind, "role": "agent-mail-autostart",
+                                  "unit": timer.name, "path": str(timer)})
+        stack.systemctl_output = (f"{service.name} loaded inactive dead Mail controller\n"
+                                  f"{timer.name} loaded active waiting Mail sweep\n")
+        for path, active, enabled in ((timer, "active", "enabled"), (service, "inactive", "static")):
+            details[path.name] = (f"Id={path.name}\nLoadState=loaded\nActiveState={active}\n"
+                                  f"FragmentPath={path}\nDropInPaths=\nNeedDaemonReload=no\n"
+                                  f"UnitFileState={enabled}\nTriggers={service.name if path == timer else ''}\n")
+    state_path.write_text(json.dumps(state))
+    return details, mail_label, bridge_label
+
+
+def _scope_manager_double(stack, details):
+    listed = stack.launchctl_output if stack.service_manager == "launchd" else stack.systemctl_output
+    command = "launchctl" if stack.service_manager == "launchd" else "systemctl"
+    path = stack.fake_bin / command
+    path.write_text(
+        f"#!{sys.executable}\nimport sys\nargs = sys.argv[1:]\n"
+        f"details = {details!r}\n"
+        f"if args == ['list'] or args[:2] == ['--user', 'list-units']:\n    print({listed!r}, end='')\n"
+        "elif (len(args) == 2 and args[0] == 'print' and args[1].startswith('gui/')) "
+        "or args[:2] == ['--user', 'show']:\n"
+        "    value = details.get(args[-1].rsplit('/', 1)[-1])\n"
+        "    if value is None: sys.exit(1)\n"
+        "    print(value, end='')\n"
+        "else:\n    print('Unexpected manager operation', args, file=sys.stderr)\n    sys.exit(98)\n")
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("manager,bridge_label", [
+    ("launchd", "org.agentstack.codex-app-bridge"),  # Independent of the core prefix.
+    ("launchd", f"{PREFIX}.codex-app-bridge"),
+    ("systemd", "org.agentstack.codex-app-bridge"),
+])
+def test_installer_writer_routes_are_counted_once_with_configuration(tmp_path, manager, bridge_label):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None)
+    try:
+        details, mail_label, bridge_label = _render_scope_service_units(stack, manager, bridge_label)
+        _scope_manager_double(stack, details)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        rows = {row["id"]: row for row in plan["writers"]}
+        assert set(rows) == {"mail-server", "mail-autostart", "codex-app-bridge"}, rows
+        assert rows["mail-server"]["state"] == "running"
+        assert rows["mail-autostart"]["state"] == "configured"
+        activation = rows["mail-autostart"]["supervision"]
+        assert activation["status"] == "matched"
+        assert "authority" not in rows["mail-autostart"]
+        if manager == "launchd":
+            assert [unit["name"] for unit in activation["units"]] == [mail_label]
+            policy = activation["units"][0]["file_policy"]
+            assert policy["start_interval_seconds"] == 300 and policy["keep_alive"] is False
+            bridge = rows["codex-app-bridge"]
+            assert bridge["state"] == "running" and bridge["kind"] == "launchd"
+            assert "authority" not in bridge
+            job, = bridge["supervision"]["units"]
+            assert job["name"] == bridge_label and job["file_policy"]["keep_alive"] is True
+        else:
+            timer, service = activation["units"]
+            assert timer["name"] == f"{mail_label}.timer" and timer["triggers"] == service["name"]
+            assert timer["unit_file_state"] == "enabled"
+            assert service["name"] == f"{mail_label}.service" and service["file_policy"]["type"] == "oneshot"
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+@pytest.mark.parametrize("manager", ["launchd", "systemd"])
+def test_existing_instance_accepts_a_mail_sweep_finishing_between_manager_reads(tmp_path, manager):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None, scope_mode="instance")
+    try:
+        details, mail_label, bridge_label = _render_scope_service_units(stack, manager)
+        if manager == "launchd":
+            stack.launchctl_output = stack.launchctl_output.replace(f"-\t0\t{mail_label}", f"12020\t0\t{mail_label}")
+            details[bridge_label] = details[bridge_label].removesuffix("}\n") + (
+                "\tresource coalition = {\n\t\tpath = unrelated\n\t\tpid = 1\n\t}\n}\n"
+            )
+        else:
+            stack.systemctl_output = stack.systemctl_output.replace(
+                "loaded inactive dead Mail controller", "loaded activating start Mail controller",
+            )
+        _scope_manager_double(stack, details)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["database"]["namespace_plan"] == "already-instance"
+        rows = {row["id"]: row for row in plan["writers"]}
+        activation = rows["mail-autostart"]
+        assert activation["state"] == "configured"
+        assert activation["supervision"]["status"] == "matched"
+        job = activation["supervision"]["units"][-1]
+        assert job["manager_state"] == ("loaded" if manager == "launchd" else "inactive")
+        assert "authority" not in activation
+        if manager == "launchd":
+            assert rows["codex-app-bridge"]["supervision"]["units"][0]["pid"] == 12021
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+@pytest.mark.parametrize("manager,defect", [
+    ("launchd", "mail-arguments"), ("launchd", "bridge-path"), ("launchd", "missing-details"),
+    ("systemd", "fragment"), ("systemd", "timer-target"), ("systemd", "drop-in"), ("systemd", "alternate-home"),
+])
+def test_installer_service_name_alone_does_not_bind_another_route(tmp_path, manager, defect):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None)
+    try:
+        details, mail_label, bridge_label = _render_scope_service_units(stack, manager)
+        if defect == "mail-arguments":
+            details[mail_label] = details[mail_label].replace(str(stack.home / "bin"), str(tmp_path / "other/bin"))
+        elif defect == "bridge-path":
+            details[bridge_label] = details[bridge_label].replace(
+                str(stack.user_home / "Library/LaunchAgents"), str(tmp_path / "other"))
+        elif defect == "missing-details":
+            details.pop(bridge_label)
+        elif defect == "fragment":
+            details[f"{mail_label}.service"] = details[f"{mail_label}.service"].replace(
+                str(stack.user_home / ".config/systemd/user"), str(tmp_path / "other"))
+        elif defect == "timer-target":
+            details[f"{mail_label}.timer"] = details[f"{mail_label}.timer"].replace(
+                f"Triggers={mail_label}.service", "Triggers=other.service")
+        elif defect == "alternate-home":
+            unit = stack.user_home / f".config/systemd/user/{mail_label}.service"
+            unit.write_text(unit.read_text() + f'Environment=AGENTSTACK_HOME="{tmp_path}/other"\n')
+        else:
+            details[f"{mail_label}.service"] = details[f"{mail_label}.service"].replace(
+                "DropInPaths=\n", f"DropInPaths={tmp_path}/override.conf\n")
+        _scope_manager_double(stack, details)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown"), plan["reasons"]
+        identifier = "codex-app-bridge" if defect in {"bridge-path", "missing-details"} else "mail-autostart"
+        row = next(row for row in plan["writers"] if row["id"] == identifier)
+        assert row["supervision"]["status"] == "unverified" and "authority" not in row
+        assert any(reason["code"] == "WRITER_STATE_UNVERIFIED" and identifier in reason["message"]
+                   for reason in plan["reasons"])
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+@pytest.mark.parametrize("recorded", ["launchd", "nohup"])
+def test_writer_plan_keeps_a_second_bridge_control_path_visible(tmp_path, recorded):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None)
+    try:
+        details, _, label = _render_scope_service_units(stack, "launchd")
+        _scope_manager_double(stack, details)
+        pidfile = stack.home / "integrations/codex_app/runtime/bridge-supervisor.pid"
+        pidfile.parent.mkdir()
+        pidfile.write_text(f"{os.getpid()}\n")
+        if recorded == "nohup":
+            record = pidfile.parents[1] / "install-state.json"
+            state = json.loads(record.read_text())
+            state["launchd"]["enabled"] = False
+            state["service"] = {"kind": "nohup", "pidfile": str(pidfile)}
+            record.write_text(json.dumps(state))
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (3, "unknown"), plan["reasons"]
+        rows = {row["id"]: row for row in plan["writers"]}
+        if recorded == "launchd":
+            assert rows["codex-app-bridge-background"]["path"] == str(pidfile)
+            conflict = "background receipt alongside launchd"
+        else:
+            assert rows[label]["state"] == "running"
+            conflict = "loaded launchd job alongside nohup"
+        assert "authority" not in rows["codex-app-bridge"]
+        assert any(conflict in reason["message"] for reason in plan["reasons"])
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_writer_plan_does_not_fold_unrelated_systemd_service_and_timer(tmp_path):
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": []}], services=None)
+    try:
+        details, _, _ = _render_scope_service_units(stack, "systemd")
+        directory = stack.user_home / ".config/systemd/user"
+        service, timer = [directory / f"{PREFIX}.other.{suffix}" for suffix in ("service", "timer")]
+        service.write_text("[Service]\nType=simple\nRestart=always\n")
+        timer.write_text(f"[Timer]\nUnit={service.name}\n")
+        stack.systemctl_output += f"{service.name} loaded active running\n{timer.name} loaded active waiting\n"
+        _scope_manager_double(stack, details)
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        rows = {row["id"]: row for row in plan["writers"]}
+        assert rows[service.name]["state"] == "running"
+        assert rows[timer.name]["state"] == "configured"
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
 def test_installed_cli_never_sources_env_sh(tmp_path):
     home = tmp_path / "home"
     (home / "bin/lib").mkdir(parents=True)
@@ -909,9 +1180,17 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
     marker = tmp_path / "pwned"
     (home / "env.sh").write_text(
         f'export AGENTSTACK_EXTRA_PROTECTED_ROOTS="$(touch {marker})"\n')
-    env = {**os.environ, "HOME": str(tmp_path / "user")}
-    env.pop("AGENTSTACK_HOME", None)
-    env.pop("AGENTSTACK_PYTHON", None)
+    fake_bin = tmp_path / "isolated-bin"
+    fake_bin.mkdir()
+    for tool in ("tmux", "launchctl", "systemctl"):
+        stub = fake_bin / tool
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o700)
+    env = {
+        "HOME": str(tmp_path / "user"),
+        "PATH": os.pathsep.join((str(fake_bin), "/usr/bin", "/bin")),
+        "TMPDIR": str(tmp_path),
+    }
     done = subprocess.run(
         [str(home / "bin/agentstack-scope-migrate"), "plan", "--json"],
         env=env, capture_output=True, text=True, timeout=30)
@@ -921,6 +1200,42 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
     assert "PROTECTION_SETTINGS_INVALID" in {reason["code"] for reason in plan["reasons"]}
     assert not marker.exists()
     assert not list(home.rglob("__pycache__"))
+
+
+@pytest.mark.parametrize("case", ["valid", "multiple-projects", "bad-aliases", "unknown-mode", "nontext-mode"])
+def test_strict_instance_preflight_matches_mail_without_tmux(tmp_path, case):
+    import asyncio
+
+    from agentstack_mail.single_scope import ScopeError
+    from test_scope_migrate_data import read_scope
+
+    projects = [{"slug": "one"}]
+    if case == "multiple-projects":
+        projects.append({"slug": "two"})
+    stack = Stack(tmp_path, projects=projects, services=None, scope_mode="instance")
+    try:
+        stack.tmux_rc = 1
+        with sqlite3.connect(stack.db) as connection:
+            if case == "bad-aliases":
+                connection.execute("INSERT INTO namespace_metadata VALUES ('legacy_project_keys_json','[1]')")
+            elif case == "unknown-mode":
+                connection.execute("UPDATE namespace_metadata SET value='unrecognized' WHERE key='scope_mode'")
+            elif case == "nontext-mode":
+                connection.execute("UPDATE namespace_metadata SET value=x'00' WHERE key='scope_mode'")
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack, "--for-cutover", mode="auto")
+        if case == "valid":
+            assert asyncio.run(read_scope(stack.db)).project.id == 1
+            assert rc == 0 and plan["cutover"]["reason"] == "ALREADY_INSTANCE"
+            assert any("No tmux server answered" in note for note in plan["notes"])
+        else:
+            with pytest.raises(ScopeError) as error:
+                asyncio.run(read_scope(stack.db))
+            assert error.value.code == "SCOPE_STATE_INVALID"
+            assert rc == 2 and plan["cutover"]["reason"] == error.value.code
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
 
 
 def test_extra_empty_and_unset_are_distinct(tmp_path):
@@ -1115,6 +1430,90 @@ def test_settings_only_in_install_state_block_instead_of_dropping(tmp_path):
         codes = {reason["code"] for reason in plan["reasons"]}
         assert "PROTECTION_SETTINGS_INCOMPLETE" in codes
         assert str(stack.vault) in plan["protected"]["keep"]
+    finally:
+        stack.close()
+
+
+def test_conflicting_protection_records_keep_both_sources(tmp_path):
+    shared = tmp_path / "extra-shared"
+    stack = Stack(tmp_path, projects=[{"slug": "one"}],
+                  extras=f"{tmp_path / 'extra'}:{shared}")
+    try:
+        other_vault = tmp_path / "other-vault"
+        other_extra = tmp_path / "other-extra"
+        legacy = tmp_path / "legacy"
+        other_legacy = tmp_path / "other-legacy"
+        for path in (other_vault, other_extra, legacy, other_legacy, shared):
+            path.mkdir()
+        subprocess.run(["git", "-C", str(other_vault), "init", "-q"], check=True)
+        env = stack.home / "env.sh"
+        with env.open("a") as file:
+            file.write(f"export AGENTSTACK_PROTECTED_ROOTS={json.dumps(str(legacy))}\n")
+        state_path = stack.home / "install-state.json"
+        state = json.loads(state_path.read_text())
+        state["env"].update(
+            AGENTSTACK_PROJECT_KEY=str(other_vault),
+            AGENTSTACK_EXTRA_PROTECTED_ROOTS=f"{other_extra}:{shared}",
+            AGENTSTACK_PROTECTED_ROOTS=str(other_legacy),
+        )
+        state_path.write_text(json.dumps(state))
+        before = _snapshot(stack)
+
+        rc, plan, _ = run(stack)
+
+        assert (rc, plan["result"]) == (2, "blocked")
+        assert [reason["code"] for reason in plan["reasons"]] == [
+            "PROTECTION_SETTINGS_CONFLICT"] * 3
+        roots = plan["protected"]
+        assert set(roots["keep"]) == {
+            str(path) for path in (stack.vault, stack.extra, legacy, other_vault,
+                                   other_extra, other_legacy, shared)
+        }
+        assert roots["drop"] == []
+        sources = {entry["path"]: entry["sources"] for entry in roots["current"]}
+        assert sources[str(stack.vault)] == ["project-key", "project-key:env.sh"]
+        assert sources[str(other_vault)] == ["project-key", "project-key:install-state.json"]
+        assert sources[str(shared)] == ["extra", "extra:env.sh", "extra:install-state.json"]
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+@pytest.mark.parametrize("record", ["install-state-only", "conflict"])
+def test_healthy_instance_reports_protection_discrepancy_without_stop(tmp_path, record):
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    stack = Stack(tmp_path, projects=[{"slug": "one"}], scope_mode="instance", source_id=source)
+    try:
+        other_vault = tmp_path / "other-vault"
+        other_vault.mkdir()
+        state_path = stack.home / "install-state.json"
+        state = json.loads(state_path.read_text())
+        state["env"]["AGENTSTACK_PROJECT_KEY"] = str(other_vault)
+        state_path.write_text(json.dumps(state))
+        if record == "install-state-only":
+            env = stack.home / "env.sh"
+            env.write_text("".join(line for line in env.read_text().splitlines(keepends=True)
+                                   if not line.startswith("export AGENTSTACK_PROJECT_KEY=")))
+        before = _snapshot(stack)
+
+        rc, plan, _ = run(stack, mode="keep", explicit=True)
+
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["database"]["namespace_plan"] == "already-instance"
+        assert plan["mail"]["switch_required"] is False
+        assert plan["reasons"] == []
+        code = ("PROTECTION_SETTINGS_INCOMPLETE" if record == "install-state-only"
+                else "PROTECTION_SETTINGS_CONFLICT")
+        assert any(code in note and "AGENTSTACK_PROJECT_KEY" in note for note in plan["notes"])
+        assert any("no migration is pending" in note for note in plan["notes"])
+        expected = {str(other_vault)}
+        if record == "conflict":
+            expected.add(str(stack.vault))
+        assert set(plan["protected"]["keep"]) == expected
+        assert plan["writers"]  # Retain the observed inventory for consumers of the JSON plan.
+        text_rc, output, _ = run(stack, mode="keep", explicit=True, json_output=False)
+        assert text_rc == 0 and "observed writers:" in output and "writers to stop:" not in output
+        _assert_read_only(stack, before)
     finally:
         stack.close()
 

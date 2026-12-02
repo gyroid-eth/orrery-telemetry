@@ -494,6 +494,143 @@ def test_working_turn_only_sets_pending_and_signal_consumption_completes(tmp_pat
     assert snapshots.get(binding["external_id"])["delivery"]["pending_count"] == 0
 
 
+@pytest.mark.parametrize(("consumed", "partial_scan"), [(False, False), (True, False), (True, True)])
+def test_stop_keeps_lease_and_reopened_coordinator_respects_expiry(tmp_path, consumed, partial_scan):
+    policy = WakePolicy(coalesce_seconds=0, lease_seconds=30)
+    timing, identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(
+        tmp_path, policy=policy,
+    )
+    incoming = _signal(tmp_path, 9)
+    if partial_scan:
+        malformed = incoming.with_name("broken.signal")
+        malformed.write_text("{")
+    coordinator.tick([binding])
+    if partial_scan:
+        malformed.unlink()
+    assert len(adapter.calls) == 1
+    leased, = delivery.rows()
+    assert leased["status"] == "leased"
+    if consumed:
+        incoming.unlink()
+
+    coordinator.close()
+    assert adapter.processes[0].terminated
+    assert delivery.rows() == [leased]
+    assert snapshots.get(binding["external_id"])["state"] == "waiting"
+
+    next_adapter = FakeAdapter()
+    reopened = WakeCoordinator(
+        delivery, identities, snapshots, next_adapter, signals_dir=tmp_path / "signals",
+        project_slug=lambda _: "example-project", policy=policy, monotonic=timing.now,
+    )
+    timing.advance(29)
+    reopened.tick([binding])
+    assert not next_adapter.calls and delivery.rows() == [leased]
+    timing.advance(1)
+    reopened.tick([binding])
+    if consumed:
+        assert not next_adapter.calls
+    else:
+        assert len(next_adapter.calls) == 1
+        retry, = delivery.rows()
+        assert retry["lease_owner"] != leased["lease_owner"]
+        next_adapter.processes[0].return_code = 0
+    reopened.tick([binding])
+    done, = delivery.rows()
+    assert done["status"] == "delivered" and done["lease_owner"] is None
+    assert done["attempt_count"] == (1 if consumed else 2)
+    assert len(next_adapter.calls) == (0 if consumed else 1)
+
+
+@pytest.mark.parametrize("failure", [
+    "tree-moved", "tree-replaced", "recipient-moved", "recipient-replaced",
+    "directory-unreadable", "file-unreadable", "file-disappeared",
+])
+def test_expired_lease_is_retried_after_signal_observation_recovers(tmp_path, monkeypatch, failure):
+    policy = WakePolicy(coalesce_seconds=0, lease_seconds=30)
+    timing, identities, binding, snapshots, delivery, adapter, coordinator = _coordinator(tmp_path, policy=policy)
+    incoming = _signal(tmp_path, 9)
+    coordinator.tick([binding])
+    coordinator.close()
+    assert len(adapter.calls) == 1
+    leased, = delivery.rows()
+    assert leased["status"] == "leased"
+
+    next_adapter = FakeAdapter()
+    signals = tmp_path / "signals"
+    reopened = WakeCoordinator(
+        DeliveryManager(delivery.database_path, clock=timing.clock),
+        identities, snapshots, next_adapter, signals_dir=signals,
+        project_slug=lambda _: "example-project", policy=policy, monotonic=timing.now,
+    )
+    timing.advance(30)
+    moved = None
+    saved = tmp_path / "saved-signals"
+    with monkeypatch.context() as patch:
+        if failure == "tree-moved":
+            moved = signals
+            moved.rename(saved)
+        elif failure == "tree-replaced":
+            moved = incoming.parent.parent
+            moved.rename(saved)
+            (moved / "OtherRecipient").mkdir(parents=True)
+        elif failure in {"recipient-moved", "recipient-replaced"}:
+            moved = incoming.parent
+            moved.rename(saved)
+            if failure == "recipient-replaced":
+                moved.mkdir()
+        elif failure == "directory-unreadable":
+            iterdir = Path.iterdir
+
+            def denied_directory(path):
+                if path == incoming.parent:
+                    raise PermissionError("fixture signal directory temporarily unreadable")
+                return iterdir(path)
+
+            patch.setattr(Path, "iterdir", denied_directory)
+        else:
+            read_text = Path.read_text
+            error = PermissionError if failure == "file-unreadable" else FileNotFoundError
+
+            def denied_file(path, *args, **kwargs):
+                if path == incoming:
+                    raise error("fixture signal temporarily unavailable")
+                return read_text(path, *args, **kwargs)
+
+            patch.setattr(Path, "read_text", denied_file)
+        reopened.tick([binding])
+        assert not next_adapter.calls
+        assert delivery.rows() == [leased]
+
+    if moved is not None:
+        if failure == "tree-replaced":
+            (moved / "OtherRecipient").rmdir()
+        if moved.exists():
+            moved.rmdir()
+        saved.rename(moved)
+    reopened.tick([binding])
+    assert len(next_adapter.calls) == 1
+    assert [message.message_id for message in next_adapter.calls[0][1]] == [9]
+    next_adapter.processes[0].return_code = 0
+    reopened.tick([binding])
+    done, = delivery.rows()
+    assert (done["status"], done["attempt_count"]) == ("delivered", 2)
+
+
+def test_stop_keeps_a_newer_lifecycle_state(tmp_path):
+    _, _, binding, snapshots, _, _, coordinator = _coordinator(
+        tmp_path, policy=WakePolicy(coalesce_seconds=0),
+    )
+    _signal(tmp_path, 9)
+    coordinator.tick([binding])
+    runtime = snapshots.get(binding["external_id"])
+    runtime["last_seen_at"] = "2026-01-01T00:01:00Z"
+    snapshots.upsert(runtime)
+
+    coordinator.close()
+    assert snapshots.get(binding["external_id"])["state"] == "working"
+
+
 def test_resume_failure_backs_off_then_dead_letters(tmp_path):
     policy = WakePolicy(
         coalesce_seconds=0,

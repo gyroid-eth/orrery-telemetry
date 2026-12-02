@@ -70,9 +70,13 @@ class FakeAgentMail:
 class FakeWakeCoordinator:
     def __init__(self):
         self.ticks = []
+        self.closed = False
 
     def tick(self, bindings):
         self.ticks.append(list(bindings))
+
+    def close(self):
+        self.closed = True
 
 
 class FakeResumeProcess:
@@ -742,6 +746,7 @@ def test_bridge_worker_ticks_cold_wake_coordinator():
             time.sleep(0.01)
         daemon.stop()
         thread.join(timeout=2)
+        assert wake.closed
         assert any(
             tick[0]["external_id"] == external_id_for("session-example")
             for tick in wake.ticks

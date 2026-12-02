@@ -66,7 +66,9 @@ from .search_query import (
     _quote_hyphenated_tokens as _quote_hyphenated_tokens,
     _sanitize_fts_query,
 )
-from .single_scope import InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope
+from .single_scope import (
+    InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope, read_legacy_attachment_paths,
+)
 from .model_normalize import display_model, normalize_model
 from .db import (
     dispose_database_for_shutdown,
@@ -4734,9 +4736,20 @@ async def _list_inbox(
             stmt = stmt.where(cast(Any, func.lower(Message.topic)) == topic.lower())
         result = await session.execute(stmt)
         rows = result.all()
+        mapped = {}
+        if project.__dict__.get("_instance_scope") is not None:
+            mapped = await read_legacy_attachment_paths(
+                session, [message.id for message, _, _ in rows if message.id is not None and message.attachments],
+            )
     messages: list[dict[str, Any]] = []
     for message, recipient_kind, sender_name in rows:
         payload = _message_to_dict(message, include_body=include_bodies)
+        if paths := mapped.get(message.id):
+            payload["attachments"] = [
+                {key: paths.get(value, value) if key in ("path", "original_path") and isinstance(value, str)
+                 else value for key, value in item.items()}
+                for item in message.attachments
+            ]
         payload["from"] = sender_name
         payload["kind"] = recipient_kind
         messages.append(payload)
