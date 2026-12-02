@@ -40,7 +40,7 @@ coverage は既知の witness があれば別行の規則が不明でも成功�
 | 項目 | 旧 mode | 隔離 schema5 |
 | --- | --- | --- |
 | 予約競合 | 競合以外を部分付与しconflicts/holdersを返す | 全件atomic RESERVATION_CONFLICT、conflicts配列無し |
-| 期限切れrenew | max(old expiry,now)から延長し復活する | 明示選択はLEASE_EXPIRED、省略選択はactiveだけ |
+| 期限切れrenew | 失効済みを除外し、有効な予約を更新した件数を返す | 明示選択はLEASE_EXPIRED、省略選択はactiveだけ |
 | cycle reason既定 | macro-file_reservation | 空文字。start_sessionのmacro-sessionは維持 |
 | auto_release | 今回指定した既存自己pathも解放 | 今回新規作成したleaseだけ解放 |
 | 期限・活動・回収 | 既存appのactivity/grace/stale sweep、expiry cleanup | 固定幅UTCの期限導出のみ。collectorも活動probeも無し |

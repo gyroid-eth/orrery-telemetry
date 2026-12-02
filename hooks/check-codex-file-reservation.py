@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt Codex apply_patch input to the shared Edit/Write reservation guard."""
+"""Adapt Codex file edits to the shared Edit/Write reservation guard."""
 from __future__ import annotations
 
 from contextlib import suppress
@@ -102,12 +102,22 @@ def main() -> int:
         if len(raw) > 1048576:
             raise ValueError('hook input exceeds 1 MiB')
         payload = json.loads(raw)
-        if payload.get('tool_name') != 'apply_patch':
-            raise ValueError('expected apply_patch hook input')
+        tool = payload.get('tool_name')
         command = payload['tool_input']['command']
         if not isinstance(command, str):
-            raise ValueError('tool_input.command must be patch text')
-        targets = patch_targets(command)
+            raise ValueError('tool_input.command must be text')
+        if tool == 'apply_patch':
+            targets = patch_targets(command)
+        elif tool in ('Bash', 'exec_command', 'shell_command', 'shell'):
+            from codex_shell_targets import shell_targets
+
+            targets = shell_targets(command)
+            if not targets:
+                return 0
+            if payload.get('tool_target_is_remote') is True:
+                raise ValueError('cannot check remote shell write reservations')
+        else:
+            raise ValueError('unsupported Codex reservation hook tool')
         cwd = payload.get('cwd')
         if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
             raise ValueError('absolute, existing payload cwd required')

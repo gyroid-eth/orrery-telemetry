@@ -74,6 +74,7 @@ def _run_doctor(tmp_path: pathlib.Path, plugin_list: dict) -> tuple[subprocess.C
         "AGENTSTACK_MAIL_DB": str(mail_db),
         "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "disabled",
         "AGENTSTACK_MCP_URL": "http://127.0.0.1:9/mcp",
+        "AGENTSTACK_PORT": "0",
         "AGENTSTACK_PROJECT_KEY": str(project),
         "AGENTSTACK_CODEX_BIN": str(codex),
     }
@@ -246,6 +247,7 @@ def _fake_reservation_diagnostic(tmp_path, exit_code=0):
         "import os, sys\n"
         "print('ok: reservation probe', os.environ.get('AGENTSTACK_RESERVED_IDENTITY'),"
         " os.environ.get('AGENTSTACK_CODEX_BIN'))\n"
+        "print('core probe', sys.argv[sys.argv.index('--core-home')+1])\n"
         f"raise SystemExit({exit_code})\n",
         encoding="utf-8",
     )
@@ -259,6 +261,7 @@ def test_reservation_diagnostic_runs_under_child_launch_context(tmp_path):
     result, _, _ = _probe(tmp_path, enabled, script_dir=scripts)
     codex = tmp_path / "fake-bin" / "codex"
     assert f"ok: reservation probe 1 {codex}" in result.stdout
+    assert f"core probe {tmp_path / '.agentstack'}" in result.stdout
 
 
 def test_failed_reservation_diagnostic_is_unknown_and_doctor_continues(tmp_path):
@@ -452,13 +455,13 @@ def test_read_only_reservation_guard_status(tmp_path, monkeypatch, capsys, state
                             '--cwd', str(tmp_path), '--plugin-id', PLUGIN_ID])
         diagnostic.main()
         output = capsys.readouterr()
-        assert 'warn: Codex apply_patch reservation guard is unknown;' in output.out
+        assert 'warn: Codex apply_patch reservation guard is unknown.' in output.out
         assert 'current hook definition is trusted' not in output.out
         assert not output.err
         hooks = None
     else:
         hooks = diagnostic.plugin_hooks(Server(), tmp_path, PLUGIN_ID)
-    assert diagnostic.reservation_status(hooks) == expected
+    assert diagnostic.reservation_status(hooks, core_home=ROOT) == expected
 
 
 @pytest.mark.parametrize('field,value', [('matcher', '^Bash$'), ('pluginId', 'other@local'),
@@ -479,4 +482,49 @@ def test_unrelated_or_changed_hook_cannot_claim_protection(tmp_path, monkeypatch
             assert method == 'hooks/list'
             return {'data': [{'cwd': str(tmp_path), 'hooks': [hook], 'errors': []}]}
     hooks = diagnostic.plugin_hooks(Server(), tmp_path, PLUGIN_ID)
-    assert diagnostic.reservation_status(hooks) in {'unknown', 'missing'}
+    assert diagnostic.reservation_status(hooks, core_home=ROOT) in {'unknown', 'missing'}
+
+
+@pytest.mark.parametrize('missing', [
+    'hooks/check-codex-file-reservation.py', 'hooks/codex_shell_targets.py',
+    'bin/lib/global-client-loader.sh', 'bin/lib/protected_roots.py', None,
+])
+def test_trusted_metadata_cannot_hide_missing_core_files(tmp_path, monkeypatch, capsys, missing):
+    import importlib.util
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    spec = importlib.util.spec_from_file_location('reservation_status', ROOT / 'scripts/codex-reservation-status.py')
+    diagnostic = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(diagnostic)
+    core = tmp_path / 'core'
+    for filename in (
+        'hooks/check-codex-file-reservation.py', 'hooks/check-file-reservation.sh',
+        'hooks/codex_shell_targets.py', 'bin/lib/global-client-loader.sh', 'bin/lib/protected_roots.py',
+    ):
+        if filename != missing:
+            path = core / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+    hook = dict(pluginId=PLUGIN_ID, eventName='preToolUse', matcher='^apply_patch$', enabled=True,
+                trustStatus='trusted', source='plugin', isManaged=False,
+                sourcePath=str(tmp_path / 'plugin/hooks/hooks.json'), handlerType='command',
+                command='"$PLUGIN_ROOT/scripts/run-reservation-guard.sh"')
+    shell = {**hook, 'matcher': '^(Bash|exec_command|shell_command|shell)$',
+             'command': '"$PLUGIN_ROOT/scripts/run-shell-reservation-guard.sh"'}
+
+    class Server:
+        def request(self, method, params):
+            assert method == 'hooks/list' and params == {'cwds': [str(tmp_path)]}
+            return {'data': [{'cwd': str(tmp_path), 'hooks': [hook, shell], 'errors': []}]}
+
+    monkeypatch.setattr(diagnostic, 'AppServer', lambda *args, **kwargs: nullcontext(Server()))
+    monkeypatch.setattr(sys, 'argv', ['codex-reservation-status.py', '--codex-binary', 'codex-fixture',
+                        '--codex-home', str(tmp_path), '--cwd', str(tmp_path), '--plugin-id', PLUGIN_ID,
+                        '--core-home', str(core)])
+    diagnostic.main()
+    output = capsys.readouterr().out
+    assert 'All 2 discovered ORRERY Codex hooks are trusted' in output
+    inactive = 'inactive (core update required)'
+    patch_state = inactive if missing and missing != 'hooks/codex_shell_targets.py' else 'enabled'
+    shell_state = 'inactive (core update required)' if missing else 'enabled'
+    assert f'Codex apply_patch reservation guard is {patch_state}' in output
+    assert f'Codex managed shell reservation guard is {shell_state}' in output

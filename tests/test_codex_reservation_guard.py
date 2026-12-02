@@ -1,10 +1,11 @@
-"""Codex patch reservations against isolated homes and a fake Mail endpoint."""
+"""Codex edit reservations against isolated homes and a fake Mail endpoint."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'hooks/check-codex-file-reservation.py'
 RUNNER = ROOT / 'integrations/codex_app/plugin/scripts/run-reservation-guard.sh'
+SHELL_RUNNER = RUNNER.with_name('run-shell-reservation-guard.sh')
 
 
 @pytest.fixture
@@ -24,6 +26,7 @@ def sandbox(tmp_path):
         directory.mkdir()
     env = {'HOME': str(home), 'PATH': os.environ['PATH'], 'LANG': 'C.UTF-8',
            'CODEX_HOME': str(home / '.codex'), 'AGENTSTACK_HOME': str(ROOT),
+           'PYTHONDONTWRITEBYTECODE': '1',
            'AGENTSTACK_LABEL_PREFIX': 'org.agentstack.test.codex-reservation',
            'AGENTSTACK_RUNTIME_DIR': str(runtime), 'AGENTSTACK_PROJECT_KEY': str(project),
            'AGENTSTACK_PROTECTED_ROOTS': str(project), 'AGENT_NAME': 'EditorAlpha',
@@ -69,14 +72,17 @@ def patch(*paths):
     return '*** Begin Patch\n' + ''.join(f'*** Add File: {p}\n+new\n' for p in paths) + '*** End Patch'
 
 
-def run(sandbox, command, mail, *, runner=False, changes=None, payload_changes=None):
+def run(sandbox, command, mail, *, runner=False, shell=False, changes=None, payload_changes=None):
     project, env = sandbox
+    if shell:
+        env = dict(env, AGENTSTACK_PROTECTION_CONTEXT='workspace-v1')
     env = dict(env, AGENTSTACK_MCP_URL=mail.url, **(changes or {}))
     payload = {'hook_event_name': 'PreToolUse', 'session_id': 'fixture-session',
-               'cwd': str(project), 'tool_name': 'apply_patch', 'tool_use_id': 'call-1',
+               'cwd': str(project), 'tool_name': 'Bash' if shell else 'apply_patch', 'tool_use_id': 'call-1',
                'tool_input': {'command': command}}
     payload.update(payload_changes or {})
-    return subprocess.run(['/bin/bash', str(RUNNER)] if runner else [sys.executable, str(ADAPTER)],
+    invocation = ['/bin/bash', str(SHELL_RUNNER if shell else RUNNER)] if runner or shell else [sys.executable, str(ADAPTER)]
+    return subprocess.run(invocation,
                           input=json.dumps(payload), capture_output=True, text=True,
                           env=env, cwd=project.parent, timeout=30)
 
@@ -102,6 +108,159 @@ def test_own_reservation_passes_through_plugin_runner(sandbox):
     assert result.returncode == 0, result.stderr
     assert mail.requests[0]['params']['arguments']['agent_name'] == 'EditorAlpha'
     assert not (sandbox[0] / 'note.md').exists()  # a hook only decides, never writes
+
+
+@pytest.mark.parametrize('form', [
+    'printf value > {path}', 'printf value >>{path}', 'printf value 2>|{path}',
+    'printf value &>>{path}', 'exec 4<>{path}', 'printf value >&{path}',
+    'printf value | tee -a -- {path} 2>&1',
+    'time -p tee -- {path}',
+    'if true; then tee {path}; fi',
+    "sed -n -i '' -e 's/old/new/p' {path}",
+    "sed -E -ni '' -e 's/old/new/p' {path}",
+    "sed --in-place -e 's/old/new/p' {path}",
+    "sed -i 's/old/new/p' {path}",
+])
+@pytest.mark.parametrize('owned', [True, False])
+def test_managed_shell_checks_direct_write(sandbox, form, owned):
+    path = sandbox[0] / 'draft [one].md'
+    with Mail(owned=[str(path)] if owned else []) as mail:
+        result = run(sandbox, form.format(path=shlex.quote(str(path))), mail, shell=True)
+    assert result.returncode == (0 if owned else 2), result.stderr
+    assert not path.exists()
+    if not owned:
+        assert 'FILE RESERVATION REQUIRED' in result.stderr and str(path) in result.stderr
+    assert {checked for request in mail.requests for checked in request['params']['arguments']['paths']} == {str(path)}
+
+
+def test_managed_shell_cannot_renew_around_foreign_exclusive(sandbox):
+    path = sandbox[0] / 'draft.md'
+    with Mail(owned=[str(path)], foreign=[{'agent': 'EditorBeta', 'path_pattern': str(path)}]) as mail:
+        result = run(sandbox, f'printf value > {shlex.quote(str(path))}', mail, shell=True)
+    assert result.returncode == 2 and 'EditorBeta' in result.stderr
+
+
+@pytest.mark.parametrize('format_command,missing', [
+    ('printf value > {first} 2> {second}', 'second.md'),
+    ('printf value | tee {first} {second}', 'second.md'),
+    ('sed -i.bak -e s/old/new/ {first}', 'first.md.bak'),
+    ('sed -i .bak /old/p {first}', 'first.md.bak'),
+])
+def test_managed_shell_checks_every_destination(sandbox, format_command, missing):
+    first, second = (sandbox[0] / name for name in ('first.md', 'second.md'))
+    command = format_command.format(first=shlex.quote(str(first)), second=shlex.quote(str(second)))
+    with Mail(owned=[str(first)]) as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 2 and missing in result.stderr
+
+
+def test_managed_in_place_sed_allows_owned_backup(sandbox):
+    path = sandbox[0] / 'draft.md'
+    with Mail(owned=[str(path), str(path) + '.bak']) as mail:
+        result = run(sandbox, f'sed -i .bak /old/p {shlex.quote(str(path))}', mail, shell=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_managed_in_place_sed_refuses_ambiguous_backup(sandbox):
+    path = sandbox[0] / 'draft.md'
+    with Mail(owned=[str(path)]) as mail:
+        result = run(sandbox, f'sed -i -e s/old/new/ {shlex.quote(str(path))}', mail, shell=True)
+    assert result.returncode == 2 and 'ambiguous sed -i' in result.stderr
+    assert not mail.requests
+
+
+@pytest.mark.parametrize('command', [
+    "rg 'a > b' draft.md 2>&1",
+    "sed -ne 's/old/new/p' draft.md < input",
+    "cat <<'EOF'\ntee draft.md > untouched.md\nEOF\nwc -c < draft.md",
+    "cat <<-EOF\n\t> ignored.md\n\tEOF\nrg -n text draft.md",
+    "command -v tee; printf '%s' 'tee' | tee >/dev/null",
+    "printf '%s' a > /dev/stdout; [[ a > b ]]; (( 3 > 2 ))",
+    "if [[ a > b ]]; then rg text draft.md; fi",
+])
+def test_managed_shell_reads_need_no_reservation(sandbox, command):
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 0, result.stderr
+    assert not mail.requests
+
+
+@pytest.mark.parametrize('command', [
+    'printf value > draft.md',
+    'printf value > "$OUTPUT"',
+    'printf value > /somewhere/draft-*.md',
+    'printf value > "/somewhere/\\\\$OUTPUT"',
+    'printf value | tee draft.md',
+])
+def test_managed_shell_does_not_guess_dynamic_or_relative_path(sandbox, command):
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True, payload_changes={
+            'tool_input': {'command': command, 'workdir': str(sandbox[0].parent)},
+        })
+    assert result.returncode == 2 and 'shell write target' in result.stderr
+    assert not mail.requests
+
+
+def test_managed_tee_does_not_skip_option_like_operand(sandbox):
+    path = sandbox[0] / 'draft.md'
+    with Mail(owned=[str(path)]) as mail:
+        result = run(sandbox, f'tee {shlex.quote(str(path))} -a', mail, shell=True)
+    assert result.returncode == 2 and 'absolute literal path' in result.stderr
+    assert not mail.requests
+
+
+def test_managed_shell_allows_writes_outside_protected_roots(sandbox):
+    with Mail() as mail:
+        result = run(sandbox, f'printf value > {shlex.quote(str(sandbox[0].parent / "outside.md"))}',
+                     mail, shell=True)
+    assert result.returncode == 0, result.stderr
+    assert not mail.requests
+
+
+def test_managed_shell_checks_symlink_target_for_redirect(sandbox):
+    real = sandbox[0] / 'draft.md'
+    alias = sandbox[0].parent / 'alias'
+    alias.symlink_to(real)
+    with Mail() as mail:
+        result = run(sandbox, f'printf value > {shlex.quote(str(alias))}', mail, shell=True)
+    assert result.returncode == 2 and str(real) in result.stderr
+
+
+def test_managed_in_place_sed_checks_symlink_directory_entry(sandbox):
+    project = sandbox[0]
+    outside = project.parent / 'outside.md'
+    outside.touch()
+    alias = project / 'alias'
+    alias.symlink_to(outside)
+    with Mail() as mail:
+        result = run(sandbox, f"sed -i '' -e s/old/new/ {shlex.quote(str(alias))}", mail, shell=True)
+    assert result.returncode == 2 and str(alias) in result.stderr
+
+
+def test_managed_shell_refuses_known_remote_write(sandbox):
+    path = sandbox[0] / 'draft.md'
+    with Mail(owned=[str(path)]) as mail:
+        result = run(sandbox, f'printf value > {shlex.quote(str(path))}', mail, shell=True,
+                     payload_changes={'tool_target_is_remote': True})
+    assert result.returncode == 2 and 'remote shell write' in result.stderr
+    assert not mail.requests
+
+
+def test_unmanaged_shell_keeps_working(sandbox):
+    with Mail() as mail:
+        result = run(sandbox, 'printf value > draft.md', mail, shell=True,
+                     changes={'AGENTSTACK_PROTECTION_CONTEXT': ''})
+    assert result.returncode == 0 and not result.stdout
+    assert not mail.requests
+
+
+def test_older_core_has_actionable_shell_warning(sandbox):
+    with Mail() as mail:
+        result = run(sandbox, 'rg text draft.md', mail, shell=True,
+                     changes={'AGENTSTACK_HOME': str(sandbox[0] / 'old-core')})
+    assert result.returncode == 0
+    assert 'Refresh the core installation and plugin' in json.loads(result.stdout)['systemMessage']
+    assert not mail.requests
 
 
 def test_every_patch_file_requires_ownership(sandbox):
@@ -256,6 +415,8 @@ for line in sys.stdin:
         assert 'reservation guard' not in result.stdout
     else:
         assert phrase in result.stdout
+        shell_state = 'unknown' if state == 'unknown' else 'missing'
+        assert f'Codex managed shell reservation guard is {shell_state}' in result.stdout
         if state != 'trusted':
             assert 'warn:' in result.stdout and '/hooks' in result.stdout and 'unguarded' in result.stdout
     calls = [json.loads(line)['method'] for line in log.read_text().splitlines()]
@@ -478,3 +639,120 @@ def test_r1_global_guard_does_not_borrow_symlink_target_coverage(sandbox, tmp_pa
 # ACTIVE filtering and every pattern vector previously tested through fake
 # resource rows now run against the real Mail HTTP server in
 # test_reservation_conflict_http.py. The hook only validates its certificate.
+
+
+@pytest.mark.parametrize('command', [
+    """printf '%s' "$(printf '%s' '>')" """,
+    """printf '%s' "$(printf '%s' "$(printf '%s' ">|<")")" """,
+    r"""printf '%s' "$(printf '%s' \>)" """,
+    "cat <<'EOF'\n$(printf '%s' '>' > /fixture/note.md)\nEOF\n",
+    'cat <<E"O"F\n$(printf "%s" ">" > /fixture/note.md)\nEOF\n',
+    'cat <<EOF\n\\$(printf "%s" ">" > /fixture/note.md)\nEOF\n',
+    'cat <<EOF\nLiteral > /fixture/note.md\nEOF\n',
+])
+def test_shell_nested_quotes_and_literal_heredocs_do_not_require_reservations(sandbox, command):
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 0, result.stderr
+    assert mail.requests == []
+
+
+@pytest.mark.parametrize('form', [
+    """printf '%s' "$(printf '%s' '>' > {path})" """,
+    'cat <<EOF\n$(printf "%s" ">" > {path})\nEOF\n',
+    """cat <<-EOF\n\t'$(printf '%s' '>' | tee {path})'\n\tEOF\n""",
+    'cat <<EOF\n$\\\n(printf "%s" ">" > {path})\nEOF\n',
+    'printf "%s" "$\\\n(printf value > {path})"',
+    'cat <<EOF\n$(printf "%s" "$(printf x > {path})")\nEOF\n',
+])
+def test_shell_checks_targets_in_expanded_heredocs_and_nested_commands(sandbox, form):
+    path = sandbox[0] / 'draft.md'
+    command = form.format(path=shlex.quote(str(path)))
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 2 and 'FILE RESERVATION REQUIRED' in result.stderr, result.stderr
+    assert {p for req in mail.requests for p in req['params']['arguments']['paths']} == {str(path)}
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('owned_key', ['relative', 'absolute', None])
+@pytest.mark.parametrize('shell', [False, True])
+def test_legacy_project_root_matches_filesystem_case_alias(sandbox, owned_key, shell):
+    project, _ = sandbox
+    alias = project.with_name(project.name.upper())
+    if not alias.exists() or not project.samefile(alias):
+        pytest.skip('test volume distinguishes directory spelling')
+    (project / 'nested').mkdir()
+    target = alias / 'nested' / 'draft.md'
+    command = f'printf value > {shlex.quote(str(target))}' if shell else patch(str(target))
+    expected = {'relative': 'nested/draft.md', 'absolute': str(project / 'nested/draft.md')}
+    with Mail(owned=[expected[owned_key]] if owned_key else []) as mail:
+        result = run(sandbox, command, mail, payload_changes={'tool_name': 'Bash'} if shell else None)
+    assert result.returncode == (0 if owned_key else 2), result.stderr
+    assert {p for req in mail.requests for p in req['params']['arguments']['paths']} == set(expected.values())
+    assert not target.exists()
+
+
+@pytest.mark.parametrize('command', [
+    """printf '%s' "$(case key in key) printf "%s > %s" left right ;; esac)" """,
+    """printf '%s' "$(case key in (other|key) case value in value)
+         printf "%s > %s" left right ; esac ;; esac)" """,
+    """printf '%s' "$(case key in other) printf '%s' nope ;;&
+         key) printf "%s > %s" left right ;; esac)" """,
+    """cat <<EOF
+$(case key in key) printf "%s > %s" left right ;; esac)
+EOF
+""",
+])
+def test_case_patterns_inside_substitutions_keep_their_own_parentheses(sandbox, command):
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 0, result.stderr
+    assert mail.requests == []
+
+
+@pytest.mark.parametrize('prefix', ['time', 'time -p', 'time --', '! time -p --', 'time -p !'])
+def test_time_prefixed_case_substitution_keeps_quoted_text_literal(sandbox, prefix):
+    command = f"""printf '%s' "$({prefix} case key in key) printf "%s > %s" left right ;; esac)" """
+    with Mail() as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == 0, result.stderr
+    assert mail.requests == []
+
+
+@pytest.mark.parametrize('owned', [False, True])
+@pytest.mark.parametrize('prefix', ['', '! time -p -- '])
+def test_case_body_inside_substitution_is_still_checked(sandbox, owned, prefix):
+    target = sandbox[0] / 'draft.md'
+    command = f"""printf '%s' "$({prefix}case x in x) case y in y)
+        printf "%s > %s" left right > {shlex.quote(str(target))} ;; esac ;; esac)" """
+    with Mail(owned=[str(target)] if owned else []) as mail:
+        result = run(sandbox, command, mail, shell=True)
+    assert result.returncode == (0 if owned else 2), result.stderr
+    assert {p for req in mail.requests for p in req['params']['arguments']['paths']} == {str(target)}
+    assert not target.exists()
+
+
+@pytest.mark.parametrize('existing_file', [False, True])
+@pytest.mark.parametrize('owns_absolute', [False, True])
+def test_project_keys_use_existing_directory_and_file_spelling(sandbox, existing_file, owns_absolute):
+    project, _ = sandbox
+    directory = project / 'Notes' / 'Deep'
+    directory.mkdir(parents=True)
+    alias = project / 'nOTES' / 'dEEP'
+    if not alias.exists() or not alias.samefile(directory):
+        pytest.skip('test volume distinguishes directory spelling')
+    if existing_file:
+        physical = directory / 'Draft.MD'
+        physical.write_text('fixture')
+        target = alias / 'dRAFT.md'
+    else:
+        physical = directory / 'NewFolder' / 'Draft.MD'
+        target = alias / 'NewFolder' / 'Draft.MD'
+    relative = str(physical.relative_to(project))
+    key = str(physical) if owns_absolute else relative
+    with Mail(owned=[key]) as mail:
+        result = run(sandbox, patch(str(target)), mail)
+    assert result.returncode == 0, result.stderr
+    assert {p for req in mail.requests for p in req['params']['arguments']['paths']} == {relative, str(physical)}
+    assert physical.exists() == existing_file

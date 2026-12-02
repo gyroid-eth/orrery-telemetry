@@ -183,6 +183,7 @@ def fresh_python_entry(tmp_path):
     for name in ('check-codex-file-reservation.py','deny-llm-key-read.py'):
         (core/'hooks'/name).write_text(
             'import json,sys\nv=json.load(sys.stdin)\nprint(sys.executable)\nsys.exit(2 if v.get("deny") else 0)\n')
+    (core/'hooks/codex_shell_targets.py').touch()
     (core/'hooks/deny-llm-key-read.sh').write_bytes((ROOT/'hooks/deny-llm-key-read.sh').read_bytes())
     old = tmp_path/'old-python'
     old.write_text('#!/bin/bash\nprintf old-python-used >&2\nexit 73\n');old.chmod(0o700)
@@ -203,11 +204,12 @@ def fresh_python_entry(tmp_path):
 
 def fresh_python_argv(entry):
     if entry == 'session-hook':return ['/bin/bash',str(ROOT/'bin/agentstack-runtime-client'),entry]
-    name = {'hook':'run-hook.sh','reservation':'run-reservation-guard.sh','key-read':'run-key-read-guard.sh'}[entry]
+    name = {'hook':'run-hook.sh','reservation':'run-reservation-guard.sh',
+            'shell-reservation':'run-shell-reservation-guard.sh','key-read':'run-key-read-guard.sh'}[entry]
     return ['/bin/bash',str(ROOT/'integrations/codex_app/plugin/scripts'/name)]
 
 
-@pytest.mark.parametrize('entry', ['hook','session-hook','reservation','key-read'])
+@pytest.mark.parametrize('entry', ['hook','session-hook','reservation','shell-reservation','key-read'])
 def test_fresh_codex_restores_owned_environment_after_login_override(fresh_python_entry, tmp_path, entry):
     login, env = fresh_python_entry
     fields = {'AGENTSTACK_PYTHON':env['AGENTSTACK_FRESH_PYTHON'],
@@ -220,7 +222,7 @@ def test_fresh_codex_restores_owned_environment_after_login_override(fresh_pytho
     probe = 'import os,json,sys\njson.load(sys.stdin)\nprint(json.dumps({k:os.environ.get(k) for k in '+repr(list(fields))+'}))\n'
     if entry in ('hook','session-hook'):(tmp_path/'agentstack_mail/fresh_client.py').write_text(probe)
     else:
-        name = 'check-codex-file-reservation.py' if entry == 'reservation' else 'deny-llm-key-read.py'
+        name = 'deny-llm-key-read.py' if entry == 'key-read' else 'check-codex-file-reservation.py'
         (Path(env['AGENTSTACK_HOME'])/'hooks'/name).write_text(probe)
     # Keep the test service label while overwriting only launch-owned values.
     overwritten = [k+'='+('/wrong' if k!='AGENTSTACK_RUNTIME_MODE' else 'legacy')
@@ -315,7 +317,7 @@ def test_fresh_codex_guard_import_failure_is_closed(fresh_python_entry, entry):
     assert 'FRESH_CODEX_GUARD_UNAVAILABLE' in result.stderr
 
 
-@pytest.mark.parametrize('entry', ['reservation','key-read'])
+@pytest.mark.parametrize('entry', ['reservation','shell-reservation','key-read'])
 def test_fresh_codex_guard_policy_denial_stays_closed(fresh_python_entry, entry):
     login, env = fresh_python_entry
     result = subprocess.run([str(login),'-lc',shlex.join(fresh_python_argv(entry))],env=env,
@@ -441,6 +443,7 @@ def runtime(tmp_path, monkeypatch):
             for handler in group['hooks']:
                 n = len(hooks)
                 hooks.append({'key': f'owned:{n}', 'eventName': event,
+                              'matcher': group.get('matcher'),
                               'handler': {'type': 'command', 'command': handler['command'],
                                           'async': handler['async']},
                               'isManaged': False, 'source': 'plugin',
@@ -1016,13 +1019,13 @@ def test_unstable_process_record_never_persists_unverified_identity(tmp_path, mo
     assert len(waits) == 19 and not Path(str(pidfile)+'.identity.json').exists()
 
 
-def test_both_pre_tool_use_hooks_are_in_the_reviewed_trust_write(runtime):
-    """同一イベントの予約guardと鍵読取guardを別々の所有hookとして確認する。"""
+def test_all_pre_tool_use_hooks_are_in_the_reviewed_trust_write(runtime):
     plan = plan_for(runtime)
     guards = [h for h in plan['hooks'] if h['eventName'] == 'PreToolUse']
-    assert len(guards) == 2
+    assert len(guards) == 3
     assert {h['handler']['command'] for h in guards} == {
         '"$PLUGIN_ROOT/scripts/run-reservation-guard.sh"',
+        '"$PLUGIN_ROOT/scripts/run-shell-reservation-guard.sh"',
         '"$PLUGIN_ROOT/scripts/run-key-read-guard.sh"',
     }
     assert plan['approved'] is False
@@ -1033,16 +1036,18 @@ def test_both_pre_tool_use_hooks_are_in_the_reviewed_trust_write(runtime):
                for h in guards)
 
 
-@pytest.mark.parametrize('damage', ['missing', 'duplicate', 'unowned-command'])
+@pytest.mark.parametrize('damage', ['missing', 'duplicate', 'unowned-command', 'wrong-matcher'])
 def test_new_pre_tool_use_guard_must_be_present_unique_and_owned(runtime, damage):
     """fixtureだけを増やして所有確認や重複拒否を弱めない。"""
     hooks = runtime[3]['hooks']
-    guard = next(h for h in hooks if 'run-key-read-guard.sh' in h['handler']['command'])
+    guard = next(h for h in hooks if 'run-shell-reservation-guard.sh' in h['handler']['command'])
     if damage == 'missing':
         hooks.remove(guard)
     elif damage == 'duplicate':
-        reservation = next(h for h in hooks if 'run-reservation-guard.sh' in h['handler']['command'])
-        guard['handler'] = copy.deepcopy(reservation['handler'])
+        key_read = next(h for h in hooks if 'run-key-read-guard.sh' in h['handler']['command'])
+        guard['handler'] = copy.deepcopy(key_read['handler'])
+    elif damage == 'wrong-matcher':
+        guard['matcher'] = '.*'
     else:
         guard['handler']['command'] = '"$PLUGIN_ROOT/scripts/unreviewed.sh"'
     with pytest.raises(trust.TrustUnavailable):
