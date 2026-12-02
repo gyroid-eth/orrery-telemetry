@@ -83,13 +83,21 @@ def _run_exit(monkeypatch, server, pane_cmd, tree, category, **terminal_options)
     return server.do_exit("SandyTuring"), terminal.mutations
 
 
-@pytest.mark.parametrize("legacy_metadata", [False, True])
-def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch, legacy_metadata):
+def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
     server = _load_server()
-    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", legacy_metadata=legacy_metadata)
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent")
     assert result["ok"], result
     assert "exit-sent" in result["actions"] and "shell-exit-sent" not in result["actions"], result
     assert sent == [("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")]
+
+
+def test_exit_refuses_unverified_codex_picker_with_legacy_metadata(monkeypatch, caplog):
+    server = _load_server()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", legacy_metadata=True)
+    assert not result["ok"]
+    assert "Cannot confirm /exit" in result["error"]
+    assert "reason=completion_unverified" in caplog.text
+    assert sent == [("paste", "/exit")]
 
 
 def test_unavailable_exit_capture_is_reported_without_sending_keys(monkeypatch, tmp_path, caplog):
@@ -228,6 +236,10 @@ while True:
         try:
             api = server._MODE_API["runtime_tmux_api"]()
             transport = api["Transport"](pathlib.Path(directory) / "s")
+            generation = transport.command("display-message", "-p", "-t", "ExitProbe",
+                                           "#{pane_output_generation}")
+            generation.check_returncode()
+            generation_available = bool(generation.stdout.strip())
             consumer = api["LegacyConsumer"](pathlib.Path(directory), transport=transport,
                                               proof_reader=lambda *a, **kw: [])
             monkeypatch.setattr(server, "_legacy_tmux_consumer", lambda: consumer)
@@ -246,18 +258,18 @@ while True:
                 assert observed["height"] == 27 and observed["width"] == (46 if screen.startswith("hermes") else 80)
                 if screen == "hermes-wrong":
                     assert b"/exit-other" in ansi and observed["reason"] == "completion_mismatch"
-            if screen in ("composer", "hermes"):
+            if screen in ("composer", "hermes") and generation_available:
                 assert result["ok"], result
                 assert received.read_bytes() == b"\x1b[200~/exit\x1b[201~\r"
-            elif screen in ("hermes-wrong", "hermes-edited"):
+            elif screen in ("composer", "hermes", "hermes-wrong", "hermes-edited"):
                 assert not result["ok"] and "Cannot confirm /exit" in result["error"], result
-                keys = b"\x7f" * 5 if screen == "hermes-wrong" else b""
+                restored = screen == "hermes-wrong" and generation_available
+                keys = b"\x7f" * 5 if restored else b""
                 assert received.read_bytes() == b"\x1b[200~/exit\x1b[201~" + keys
                 capture = subprocess.run([*tmux, "capture-pane", "-p", "-t", "ExitProbe"],
                                          env=env, check=True, capture_output=True, text=True, timeout=5)
                 assert ("❯ /exit user draft" in capture.stdout) is (screen == "hermes-edited")
-                if screen == "hermes-wrong":
-                    assert "/exit" not in capture.stdout
+                assert ("/exit" in capture.stdout) is not restored
             else:
                 assert "Close any selection or approval" in result["error"], result
                 assert received.read_bytes() == b""

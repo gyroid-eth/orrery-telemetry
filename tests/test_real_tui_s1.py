@@ -54,6 +54,14 @@ def capture(terminal):
     return SUBMISSION["capture"](terminal.command, terminal.pane)
 
 
+def has_output_generation(terminal):
+    result = terminal.command("display-message", "-p", "-t", terminal.pane, "#{pane_output_generation}")
+    result.check_returncode()
+    generation = result.stdout.strip()
+    assert not generation or generation.isdecimal(), result.stdout
+    return bool(generation)
+
+
 def composer(terminal, profile, draft=""):
     def ready():
         view = capture(terminal)
@@ -138,6 +146,7 @@ def test_uncertain_enter_preserves_owned_draft_without_resending(editor, monkeyp
 
 def test_slash_exit_respects_modal_and_the_selected_command(editor):
     terminal, profile = editor
+    generation_available = has_output_generation(terminal)
 
     def exit_terminal():
         refused = []
@@ -158,13 +167,24 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor):
     poll(lambda: "Press enter to confirm" not in terminal.screen(), description="dismissed approval")
     assert exit_terminal() == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"], ["completion_mismatch"])
     assert terminal.events() == [["paste", "/exit"]]
-    composer(terminal, profile)  # Only the protocol's own rejected draft was removed.
+    if generation_available:
+        composer(terminal, profile)
+    else:
+        composer(terminal, profile, "/exit")
+        terminal.send("C-u")  # Clear the retained draft as the operator would.
+        composer(terminal, profile)
 
     terminal.send("C-p")
-    assert exit_terminal() == (None, [])
-    assert terminal.events() == [["paste", "/exit"], ["paste", "/exit"],
-                                 ["enter", "/exit"], ["submit", "/exit"]]
-    composer(terminal, profile)
+    pasted = [["paste", "/exit"], ["paste", "/exit"]]
+    if generation_available:
+        assert exit_terminal() == (None, [])
+        assert terminal.events() == [*pasted, ["enter", "/exit"], ["submit", "/exit"]]
+        composer(terminal, profile)
+    else:
+        assert exit_terminal() == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"],
+                                   ["completion_generation_unavailable"])
+        assert terminal.events() == pasted
+        composer(terminal, profile, "/exit")
 
 
 @pytest.mark.parametrize("pid_source", ["pid-file", "list-panes"])
@@ -411,9 +431,16 @@ def test_native_cli_offline(terminal, profile, monkeypatch):
     with isolated_terminal(native_executable("tmux")) as slash:
         assert start_native(slash) == "composer"
         slash.command("set-option", "-w", "-t", slash.pane, "remain-on-exit", "on").check_returncode()
+        generation_available = has_output_generation(slash)
         refused = []
         result = RUNTIME["submit_terminal_exit"](slash.command, lambda: True, slash.pane,
                                                  on_refusal=lambda reason, _: refused.append(reason))
+        if not generation_available and refused == ["completion_generation_unavailable"]:
+            assert result == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"], False)
+            pane_state = slash.command("display-message", "-p", "-t", slash.pane, "#{pane_dead}")
+            pane_state.check_returncode()
+            assert pane_state.stdout.strip() == "0"
+            return
         assert result == (None, False), (result, refused, slash.screen())
 
         def interpreter_exited():

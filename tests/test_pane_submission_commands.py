@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from test_pane_submission_pickers import FIXTURE_SOCKET, capture_reply, effect_key
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -70,9 +72,11 @@ def test_dsh_exit_picker_ignores_stale_text_outside_the_box():
     assert submission['completion_problem'](view, '/exit', operator=True) == 'completion-mismatch'
 
 
-def test_dsh_exit_enter_is_sent_for_the_frame_that_used_to_refuse(tmp_path, monkeypatch):
+@pytest.mark.parametrize('guard_changed', [False, True])
+def test_dsh_exit_enter_is_sent_only_with_current_picker_generation(tmp_path, monkeypatch, guard_changed):
     """The first attempt pastes /exit, confirms the boxed picker, and sends Enter."""
-    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    runtime = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux.py'))
+    submission = runtime['module_api']('pane_submission')
     fixture = Path(__file__).with_name('fixtures') / 'dsh-exit-menu-outside-text.ansi'
     meta_line, _, body = fixture.read_text(encoding='utf-8').partition('\n')
     meta = json.loads(meta_line)
@@ -80,9 +84,9 @@ def test_dsh_exit_enter_is_sent_for_the_frame_that_used_to_refuse(tmp_path, monk
     with_picker = body.splitlines()
     empty = (Path(__file__).with_name('fixtures') / 'dsh-exit-after-refusal.txt').read_text(
         encoding='utf-8').splitlines()
-    picker_metadata = (f"/private/tmp/tmux-501/default\t1138\t{pane}\t19281\t{meta['cursor_y']}"
+    picker_metadata = (f"{FIXTURE_SOCKET}\t1138\t{pane}\t19281\t{meta['cursor_y']}"
                        f"\t0\t{meta['cursor_x']}\t1\tdsh")
-    empty_metadata = (f"/private/tmp/tmux-501/default\t1138\t{pane}\t19281\t18"
+    empty_metadata = (f"{FIXTURE_SOCKET}\t1138\t{pane}\t19281\t18"
                       f"\t0\t6\t1\tdsh")
     state = {'pasted': False, 'entered': False}
 
@@ -94,10 +98,12 @@ def test_dsh_exit_enter_is_sent_for_the_frame_that_used_to_refuse(tmp_path, monk
                 metadata, screen = picker_metadata, with_picker
             else:
                 metadata, screen = empty_metadata, empty
-            return subprocess.CompletedProcess(args, 0, metadata + '\n' + '\n'.join(screen) + '\n', '')
+            return subprocess.CompletedProcess(args, 0, capture_reply(args, metadata, screen), '')
         if args[0] == 'paste-buffer':
             state['pasted'] = True
-        elif args[0] == 'send-keys' and args[-1] == 'C-m':
+        elif args[0] == 'if-shell' and effect_key(args) == 'C-m':
+            if guard_changed:
+                return subprocess.CompletedProcess(args, 0, submission['KEY_REFUSED'] + '\n', '')
             state['entered'] = True
         return subprocess.CompletedProcess(args, 0, '', '')
 
@@ -105,10 +111,18 @@ def test_dsh_exit_enter_is_sent_for_the_frame_that_used_to_refuse(tmp_path, monk
     monkeypatch.setitem(submission['submit'].__globals__, 'try_lock',
                         lambda _view: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
     reasons = []
-    status = submission['submit'](command, lambda: True, pane, '/exit',
-                                  discard_unsubmitted=True, on_wait=reasons.append)
-    assert status == 'accepted', reasons
-    assert state['pasted'] and state['entered']
+    error, interrupted = runtime['submit_terminal_exit'](
+        command, lambda: True, pane, on_refusal=lambda reason, frame: reasons.append((reason, frame)))
+    assert not interrupted and state['pasted']
+    assert state['entered'] is not guard_changed
+    if guard_changed:
+        assert error == runtime['EXIT_COMMAND_UNCONFIRMED']
+        (reason, captured), = reasons
+        assert reason == 'screen_changed_before_key'
+        assert captured['ansi'].splitlines() == with_picker
+        assert captured['width'] == 120 and captured['cursor_y'] == int(meta['cursor_y'])
+    else:
+        assert error is None and reasons == []
 
 
 @pytest.mark.parametrize(("prompt", "footer"), [
@@ -603,14 +617,14 @@ def test_watcher_submits_matching_or_picker_free_slash_draft(monkeypatch, editor
                 lines = [*options, f'› {draft}', '  Context 100% left']
                 cursor = len(options)
             command_name = 'claude' if editor.startswith('claude') else editor
-            screen = (f'/tmp/fixture.sock\t11\t%1\t12\t{cursor}\t0\t{len(draft)+2}\t1\t{command_name}\n'
-                      + '\n'.join(lines) + '\n')
+            metadata = f'{FIXTURE_SOCKET}\t11\t%1\t12\t{cursor}\t0\t{len(draft)+2}\t1\t{command_name}'
+            screen = capture_reply(args, metadata, lines)
         elif args[0] == 'load-buffer':
             assert input == editor_text
         elif args[0] == 'paste-buffer':
             paste = True
-        elif args[0] == 'send-keys':
-            assert not sent and args[-1] == 'C-m'
+        elif args[0] in ('send-keys', 'if-shell'):
+            assert not sent and effect_key(args) == 'C-m'
             sent = True
         else:
             assert args[0] == 'delete-buffer'
@@ -1816,7 +1830,8 @@ def test_claude_short_forms_keep_the_message_id_and_old_receipts_still_work():
 
 
 @pytest.mark.parametrize('delayed', ['paste', 'enter'])
-def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, tmp_path, delayed):
+@pytest.mark.parametrize('output_generation', [None, '10', 'invalid'])
+def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, tmp_path, delayed, output_generation):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     adapter = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
     submit = submission['submit']
@@ -1848,8 +1863,11 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
         op = args[0]
         if op == 'display-message':
             width = 2 + len(submission['SGR'].sub('', draft))
-            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t0\t0\t{width}\t1\tcodex\t82\t24'
-            return subprocess.CompletedProcess(args, 0, f'{metadata}\n› {draft}\n\n  ? for shortcuts\n', '')
+            metadata = f'{FIXTURE_SOCKET}\t100\t%1\t200\t0\t0\t{width}\t1\tcodex'
+            screen = capture_reply(args, metadata, [f'› {draft}', '', '  ? for shortcuts'],
+                                   generation=output_generation)
+            return subprocess.CompletedProcess(args, 0, screen, '')
+        assert op != 'if-shell'  # A Mail notice keeps the existing submit and retry path.
         if op == 'paste-buffer':
             effects.append(op)
             if delayed != 'paste':
