@@ -1,6 +1,11 @@
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 from xml.etree import ElementTree
+
+import pytest
 
 from scripts import ci_shadow_report, ci_test_scope
 
@@ -88,3 +93,37 @@ def test_workflow_queue_and_classifier_share_shadow_mode():
     mode, = re.findall(r"CI_MODE: \$\{\{ (.*?) \}\}", jobs)
     assert mode == "vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow'"
     assert f"{mode}) }}}}" in concurrency
+
+
+@pytest.mark.parametrize(("scope", "shadow", "macos", "other", "expected"), [
+    ("all", "false", "success", "success", 0),
+    ("all", "false", "failure", "success", 1),
+    ("all", "false", "cancelled", "success", 1),
+    ("all", "false", "skipped", "success", 1),
+    ("docs", "false", "skipped", "skipped", 0),
+    ("docs", "true", "success", "success", 0),
+    ("docs", "true", "failure", "success", 1),
+])
+def test_required_check_uses_the_macos_matrix_result(scope, shadow, macos, other, expected, tmp_path):
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
+    plan = workflow.split("\n  test-plan:\n", 1)[1]
+    assert "    name: selected tests passed\n" in plan
+    assert "tests" in re.search(r"^    needs: \[([^]]+)\]", plan, re.MULTILINE)[1].split(", ")
+    assert "      MACOS: ${{ needs.tests.result }}\n" in plan
+    script = plan.split("        run: |\n", 1)[1]
+
+    result = subprocess.run(
+        ["bash", "-eu", "-o", "pipefail", "-c", textwrap.dedent(script)],
+        env={
+            **os.environ,
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "SCOPE": scope,
+            "SHADOW": shadow,
+            "DOCS": "success",
+            "MACOS": macos,
+            **dict.fromkeys(("WINDOWS", "SECRET", "PANE", "WATCHER"), other),
+        },
+        capture_output=True,
+    )
+    assert result.returncode == expected
+    assert f"macOS={macos}".encode() in result.stdout

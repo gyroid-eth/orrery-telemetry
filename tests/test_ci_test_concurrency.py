@@ -4,6 +4,24 @@ import re
 from pathlib import Path
 
 
+def test_daily_and_manual_runs_expand_the_macos_matrix():
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
+    triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+    assert re.findall(r"^  (\w+):$", triggers, re.MULTILINE) == [
+        "push", "pull_request", "schedule", "workflow_dispatch",
+    ]
+    assert "  push:\n    branches: [master]\n" in triggers
+    assert re.findall(r"^    - cron: '([^']+)'", triggers, re.MULTILINE) == ["17 18 * * *"]
+
+    macos = workflow.split("\n  tests:\n", 1)[1].split("\n  test-plan:\n", 1)[0]
+    matrix = macos.split("\n      matrix:\n", 1)[1].split("\n    name:", 1)[0]
+    version = matrix.split("python-version: >-", 1)[1]
+    assert " ".join(version.split()) == (
+        "${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& '[\"3.11\", \"3.12\", \"3.14\"]' || '[\"3.12\"]') }}"
+    )
+
+
 def test_queue_key_preserves_running_tests_and_distinguishes_revisions():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     block, jobs = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)
@@ -24,5 +42,4 @@ def test_queue_key_preserves_running_tests_and_distinguishes_revisions():
     assert set(re.findall(r"^    runs-on: (.+)$", jobs, re.MULTILINE)) == set(runner_labels)
     remaining_slots = [f"{{{index}}}" for index in range(1, len(inputs))]
     assert template == "-".join(("{0}", *runner_labels, *remaining_slots))
-    if "\n  schedule:\n" in workflow:
-        assert "github.event_name == 'schedule' && github.run_id || 'same-request'" in inputs
+    assert "github.event_name == 'schedule' && github.run_id || 'same-request'" in inputs
