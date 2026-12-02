@@ -321,6 +321,31 @@ def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_ros
             server._raw_graph()
 
 
+def test_instance_mixed_graph_promotes_one_verified_snapshot(instance_roster, monkeypatch):
+    import os
+    from dashboard import graph_data
+
+    monkeypatch.setitem(sys.modules, "graph_data", graph_data)
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+    statements = []
+    open_verified = server._db
+
+    def open_traced():
+        con = open_verified()
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(server, "_db", open_traced)
+    os.utime(instance_roster, (1, 1))
+    partial = server._raw_graph(lineage_only=True)
+    assert partial["edges"] == []
+    full = server._raw_graph()
+    assert full["edges"]
+    assert full["spawn"] == partial["spawn"]
+    assert [node["name"] for node in full["nodes"]] == [node["name"] for node in partial["nodes"]]
+    assert sum("WITH inbound AS" in sql for sql in statements) == 1
+
+
 @pytest.mark.parametrize("spawn_only", [False, True])
 def test_graph_rejects_a_mail_scope_change_between_verification_and_read(instance_roster, monkeypatch, spawn_only):
     from dashboard import graph_data

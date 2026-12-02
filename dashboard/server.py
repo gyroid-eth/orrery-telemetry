@@ -1503,8 +1503,8 @@ _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
 
 def invalidate_display_reuse() -> None:
     """Forget every reused display answer; call after any state change."""
+    global _GRAPH_CACHE
     _AGENTS_REUSE.invalidate()
-    _GRAPH_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
         _parent_env_memo.clear()
@@ -1512,6 +1512,8 @@ def invalidate_display_reuse() -> None:
         module = sys.modules.get(module_name)
         if module is not None and hasattr(module, "forget_parents"):
             module.forget_parents()
+    _GRAPH_CACHE = {}
+    _GRAPH_REUSE.invalidate()
     _STOPPED_BINDING_REUSE.invalidate()
 
 
@@ -1605,7 +1607,7 @@ def _retired_names(project_key: str) -> set[str]:
 _INSTRUCTION_MEMO: dict[tuple, dict] = {}
 
 
-def _mail_db_signature() -> tuple | None:
+def _mail_db_signature(path: str | None = None) -> tuple | None:
     """Identity of the Mail database's committed content, or None to not reuse.
 
     The last-instruction query is the heaviest read of a roster build and is a
@@ -1613,11 +1615,12 @@ def _mail_db_signature() -> tuple | None:
     unchanged and have been quiet for two seconds, so a fresh write (whose
     mtime may not have moved enough to tell) always recomputes.
     """
+    db_path = DB_PATH if path is None else path
     parts = []
     newest = 0.0
-    for path in (DB_PATH, DB_PATH + "-wal"):
+    for file in (db_path, db_path + "-wal"):
         try:
-            info = os.stat(path)
+            info = os.stat(file)
         except FileNotFoundError:
             parts.append(None)
             continue
@@ -1627,7 +1630,7 @@ def _mail_db_signature() -> tuple | None:
         newest = max(newest, info.st_mtime)
     if parts[0] is None or time.time() - newest < 2.0:
         return None
-    return (DB_PATH, *parts)
+    return (db_path, *parts)
 
 
 def agentmail_state() -> tuple[dict, dict]:
@@ -3167,7 +3170,7 @@ def _open_codex_app(name: str) -> dict:
     return {"ok": False, "error": "unknown Codex App runtime"}
 
 
-_GRAPH_CACHE: dict = {"ts": 0, "data": None, "mail": None}
+_GRAPH_CACHE: dict = {}
 _GRAPH_BUILD_LOCK = threading.Lock()
 
 
@@ -3186,47 +3189,76 @@ def _raw_graph(*, lineage_only: bool = False) -> dict:
     Mail の印（graph_data.mail_mark）は build の前に読み、その build の結果に
     結びつける。build の途中に着いた message は、次の要求で作り直す。作り直しは
     lock の中で1本だけ走らせ、待っていた要求はその結果を使う。"""
+    cache = _GRAPH_CACHE
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     import graph_data  # noqa: PLC0415  (lazy: 壊れても全体は落とさない)
 
     if _INSTANCE_SCOPE is not None:
+        signature = _mail_db_signature()
         try:
             con = _db()
         except sqlite3.Error as exc:
             raise _GraphMailScopeUnavailable(str(exc)) from exc
         with con:
-            return _cached_raw_graph(graph_data, con, lineage_only=lineage_only)
-    return _cached_raw_graph(graph_data, lineage_only=lineage_only)
+            return _cached_raw_graph(graph_data, con, lineage_only=lineage_only,
+                                     connection_signature=signature, cache=cache)
+    return _cached_raw_graph(graph_data, lineage_only=lineage_only, cache=cache)
 
 
-def _cached_raw_graph(graph_data, con=None, *, lineage_only: bool = False) -> dict:
+def _cached_raw_graph(graph_data, con=None, *, lineage_only: bool = False,
+                      connection_signature=None, cache=None) -> dict:
+    cache = _GRAPH_CACHE if cache is None else cache
     read_args = {"connection": con} if con is not None else {}
+    path = DB_PATH if con is not None else getattr(graph_data, "DB_PATH", DB_PATH)
+    scope = (("instance", path, _INSTANCE_SCOPE.mail_instance_id, con.mail_project_id)
+             if con is not None else ("project", path, getattr(graph_data, "PROJECT_HUMAN_KEY", "")))
 
-    def mail_mark():
-        mark = graph_data.mail_mark(**read_args)
-        if con is not None:
-            return (_INSTANCE_SCOPE.mail_instance_id, con.mail_project_id, mark)
-        return mark
+    def recent(entry):
+        return entry is not None and entry["scope"] == scope and time.time() - entry["ts"] < 8
 
-    def fresh(mark):
-        return (_GRAPH_CACHE["data"] is not None
-                and (lineage_only or not _GRAPH_CACHE.get("lineage_only", False))
-                and time.time() - _GRAPH_CACHE["ts"] < 8
-                and (mark is None or mark == _GRAPH_CACHE["mail"]))
+    def reusable(entry, mark):
+        return (recent(entry) and (lineage_only or not entry["lineage_only"])
+                and (mark is None or mark == entry["mail"]))
 
-    mark = mail_mark()
-    if fresh(mark):
-        return _GRAPH_CACHE["data"]
+    def signature():
+        value = _mail_db_signature(path)
+        # An instance read transaction was opened after this original mark.
+        return value if con is None or value == connection_signature else None
+
+    mark = graph_data.mail_mark(**read_args)
+    entry = cache.get("entry")
+    if reusable(entry, mark):
+        return entry["data"]
     with _GRAPH_BUILD_LOCK:
-        mark = mail_mark()
-        if fresh(mark):
-            return _GRAPH_CACHE["data"]
+        # A POST replaces the holder. An in-flight build can publish only
+        # to the holder it captured before opening the snapshot.
+        mark = graph_data.mail_mark(**read_args)
+        entry = cache.get("entry")
+        if reusable(entry, mark):
+            return entry["data"]
+
         now = time.time()
+        revision = signature() if lineage_only else None
         if lineage_only:
-            read_args['lineage_only'] = True
-        data = graph_data.build_graph(**read_args)
-        _GRAPH_CACHE.update(ts=now, data=data, mail=mark, lineage_only=lineage_only)
+            data = graph_data.build_graph(lineage_only=True, **read_args)
+            if revision is not None and signature() != revision:
+                revision = None
+        elif (mark is not None and recent(entry) and entry["lineage_only"]
+              and entry["mail"] == mark and entry["revision"] is not None
+              and entry["revision"] == signature()):
+            data = graph_data.build_graph(lineage=entry["data"], **read_args)
+            if signature() != entry["revision"]:
+                data = graph_data.build_graph(**read_args)
+        else:
+            data = graph_data.build_graph(**read_args)
+
+        # An unavailable full read must not erase a recent usable lineage.
+        unavailable = data.get("error") or (mark is None and not data.get("nodes"))
+        if unavailable and recent(entry):
+            return data
+        cache["entry"] = dict(ts=now, scope=scope, mail=mark, lineage_only=lineage_only,
+                              data=data, revision=revision if not unavailable else None)
         return data
 
 

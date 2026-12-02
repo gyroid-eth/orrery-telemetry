@@ -53,6 +53,36 @@ def test_a_post_drops_the_remembered_parents(monkeypatch):
     assert server._parent_env_memo == {} and graph_data._PARENT_BY_SESSION == {}
 
 
+def test_an_inflight_lineage_observation_cannot_restore_invalidated_parents(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    entered, release = threading.Event(), threading.Event()
+    parent = ["Before"]
+
+    def tmux(args, **kwargs):
+        if args[1] == "list-sessions":
+            return SimpleNamespace(returncode=0, stdout="Child\t$1\t1\t42")
+        snapshot = parent[0]
+        if snapshot == "Before":
+            entered.set()
+            assert release.wait(5)
+        return SimpleNamespace(returncode=0, stdout=f"PARENT_AGENT={snapshot}")
+
+    monkeypatch.setattr(graph_data.shutil, "which", lambda _: "fixture-tmux")
+    monkeypatch.setattr(graph_data.subprocess, "run", tmux)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(graph_data._live_parents)
+        try:
+            assert entered.wait(2)
+            parent[0] = "After"
+            server.invalidate_display_reuse()
+        finally:
+            release.set()
+        assert old.result(timeout=2) == {"Child": "Before"}
+    assert graph_data._live_parents() == {"Child": "After"}
+
+
 def _fake_tmux(tmp_path, sessions, pid="100"):
     log = tmp_path / "calls"
     script = tmp_path / "tmux"
