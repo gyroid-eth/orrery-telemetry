@@ -2953,6 +2953,7 @@ install_payload() {
     cp "$SCRIPT_DIR/lib/mail_required_features.json" "$BIN_DIR/lib/mail_required_features.json"
     cp "$SCRIPT_DIR/lib/mail_update_notice.py" "$BIN_DIR/lib/mail_update_notice.py"
     cp "$SCRIPT_DIR/lib/install_examples.py" "$BIN_DIR/lib/install_examples.py"
+    cp "$REPO_ROOT/bin/lib/bundled_skill_links.py" "$BIN_DIR/lib/bundled_skill_links.py"
     cp "$REPO_ROOT/bin/lib/agentstack-launch.sh" "$BIN_DIR/lib/agentstack-launch.sh"
     cp "$REPO_ROOT/bin/lib/agentstack-register.sh" "$BIN_DIR/lib/agentstack-register.sh"
     cp "$REPO_ROOT/bin/lib/runtime_client.py" "$BIN_DIR/lib/runtime_client.py"
@@ -3021,11 +3022,12 @@ link = pathlib.Path(sys.argv[1])
 expected = pathlib.Path(sys.argv[2])
 try:
     target = pathlib.Path(os.readlink(link))
-except OSError:
+    if not target.is_absolute():
+        target = link.parent / target
+    matches = target.resolve(strict=False) == expected.resolve(strict=False)
+except (OSError, RuntimeError):
     raise SystemExit(1)
-if not target.is_absolute():
-    target = link.parent / target
-raise SystemExit(0 if target.resolve(strict=False) == expected.resolve(strict=False) else 1)
+raise SystemExit(0 if matches else 1)
 PY
 }
 
@@ -3064,7 +3066,7 @@ install_skill_links_for() {
     fi
 
     plan "link $host skill $link_path -> $source_path"
-    run ln -s "$source_path" "$link_path"
+    run "$PYTHON_BIN" "$REPO_ROOT/bin/lib/bundled_skill_links.py" "$INSTALL_DIR" "$link_path" "$source_path"
   done < <(find "$discovery_root" -mindepth 2 -maxdepth 2 -name SKILL.md -type f -print0)
 }
 
@@ -5522,10 +5524,12 @@ import importlib.util
 import json
 import os
 import pathlib
+import runpy
 import time
 import sys
 
 out = pathlib.Path(sys.argv[1])
+manifest_path = pathlib.Path(sys.argv[22])
 service_kind = sys.argv[2]
 service_path = sys.argv[3]
 mail_service_kind = sys.argv[4]
@@ -5592,21 +5596,32 @@ if mcp_merge_result_path.exists():
         mcp_merge_result_path.read_text(encoding="utf-8")
     )
     owned_files.append(str(mcp_merge_result_path))
-skill_links = []
-skills_root = install_dir / "skills"
-if skills_root.is_dir():
-    for skill_dir in skill_dirs:
-        for skill_file in sorted(skills_root.glob("*/SKILL.md")):
-            source = skill_file.parent
-            link = skill_dir / source.name
-            if not link.is_symlink():
-                continue
-            raw_target = pathlib.Path(os.readlink(link))
-            target = raw_target if raw_target.is_absolute() else link.parent / raw_target
-            if target.resolve(strict=False) != source.resolve(strict=False):
-                continue
-            skill_links.append({"path": str(link), "target": str(source)})
-            owned_files.append(str(link))
+previous = (json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest_path.is_file() and not manifest_path.is_symlink() else {})
+skills = runpy.run_path(str(pathlib.Path(sys.argv[21]) / "bin/lib/bundled_skill_links.py"))
+previous_skill_records = previous.get("skill_links", [])
+skill_records = list(skills["records"](install_dir, previous_skill_records))
+skill_paths = set(previous.get("protected_skill_paths", []))
+# Existing discovery entries without receipts include user skills and links
+# replaced while being published. Keep them outside generic payload ownership.
+skill_names = [file.parent.name for file in (install_dir / "skills").glob("*/SKILL.md") if file.is_file()]
+for directory in skill_dirs:
+    for name in skill_names:
+        path = directory / name
+        if path.is_symlink() or path.exists():
+            skill_paths.add(str(path))
+skill_paths = {alias for path in skill_paths for alias in skills["path_aliases"](path)}
+for record in [*previous_skill_records, *skill_records]:
+    skill_paths.update(skills["record_paths"](record))
+owned_files = [raw for raw in owned_files if not skills["protected_path"](raw, skill_paths)]
+skill_links = [record for record in skill_records if skills["check"](install_dir, record) == "owned"]
+# Clear protection only for the current verified location of each link.
+verified = {alias for record in skill_links for alias in skills["path_aliases"](record["path"])}
+protected_skill_paths = sorted(str(path) for path in skill_paths - verified)
+discovery_order = {directory.absolute(): index for index, directory in enumerate(skill_dirs)}
+skill_links.sort(key=lambda row: (discovery_order.get(pathlib.Path(row["path"]).parent, len(skill_dirs)),
+                                  row["path"]))
+owned_files.extend(record["path"] for record in skill_links if not record.get("native"))
 owned_files = sorted(dict.fromkeys(owned_files))
 owned_dir_paths = {
     install_dir / rel
@@ -5725,6 +5740,7 @@ manifest = {
                               for p in (install_dir / "harnesses" / h).glob("*/.orrery-managed-install.json")
                               if json.loads(p.read_text()).get("complete") is True],
     "skill_links": skill_links,
+    "protected_skill_paths": protected_skill_paths,
     "services": services,
     "backups": [
         merge.get("backup")
@@ -5752,7 +5768,7 @@ manifest = {
     ],
     "notes": [
         "Tier1 user-settings merge is JSON-parser based, explicit-confirm only, and manifest recorded.",
-        "Claude and Codex skills use manifest-owned symlinks; existing conflicts are preserved.",
+        "Claude, Codex, and Antigravity skills use manifest-owned symlinks. Existing conflicts are preserved.",
         "Dashboard service logs persist under runtime with bounded rotation and crash restart diagnostics.",
         "Claude MCP user config uses an explicit-confirm, fixed-name structural merge.",
     ],
@@ -5787,7 +5803,7 @@ example_module = importlib.util.module_from_spec(example_spec)
 example_spec.loader.exec_module(example_module)
 if os.environ.get('AGENTSTACK_INSTALL_FRESH_ENV'):
     manifest['env'].update(json.loads(os.environ['AGENTSTACK_INSTALL_FRESH_ENV']))
-example_module.write_manifest(manifest, sys.argv[22], repo=sys.argv[21], python=sys.executable)
+example_module.write_manifest(manifest, manifest_path, repo=sys.argv[21], python=sys.executable)
 PY
 }
 

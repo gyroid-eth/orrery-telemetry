@@ -21,11 +21,11 @@ def native_section():
 
 
 def test_claude_codex_procedure_matches_reviewed_text():
-    # Protect the reviewed procedure, including show_files and the macOS screen options.
+    # Protect the reviewed procedure, including the role update when reusing a child.
     before, remainder = SKILL.read_bytes().split(START.encode(), 1)
     _, after = remainder.split(END.encode(), 1)
     assert hashlib.sha256(before + after).hexdigest() == (
-        '81dfff041df46f11e56ea2d0851d90df5a1f8e6250fc9c0abe8a9bed4d259337')
+        'b39f712a066d6d80678d21963d7e14cc730093069e460ef4d30ee27a3f6d43ce')
 
 
 def test_child_completion_instructions_agree_across_harnesses():
@@ -54,16 +54,16 @@ def test_documented_request_uses_current_public_api_contract():
                    and any(isinstance(target, ast.Name) and target.id == 'payload'
                            for target in node.targets))
     fields = {key.value for key in payload.keys}
-    assert fields == {'provider', 'harness', 'model', 'parent', 'dir', 'task', 'async'}
+    assert fields == {'provider', 'model', 'parent', 'dir', 'task', 'async'}
     api = (ROOT / 'docs/api.md').read_text()
     for field in fields:
         assert f'`{field}`' in api
-    # A dynamic Local row adds both of its fields to the same request.
-    for field in ('url_index', 'url_key'):
+    # Route-specific fields come from the documented inputs.
+    for field in ('url_index', 'url_key', 'harness', 'effort', 'resources'):
         assert f'DELEGATE_{field.upper()}' in body and f'`{field}`' in api
 
 
-@pytest.mark.parametrize('outcome', ['pending', 'dynamic', 'refused', 'transport'])
+@pytest.mark.parametrize('outcome', ['pending', 'dynamic', 'antigravity', 'fixed-effort', 'refused', 'transport'])
 def test_documented_curl_request_and_cleanup(tmp_path, outcome):
     tools = tmp_path / 'bin'
     tools.mkdir()
@@ -106,24 +106,32 @@ else:
            'DELEGATE_DIR': str(tmp_path), 'DELEGATE_TASK_FILE': str(task),
            'AGENTSTACK_PORT': '12345', 'TMPDIR': str(requests),
            'RECORD': str(record), 'OUTCOME': outcome}
-    dynamic = {'url_index': 0, 'url_key': 'opaque-key'} if outcome == 'dynamic' else {}
-    if dynamic:
+    route = {'harness': 'hermes'}
+    if outcome == 'dynamic':
         env.update(DELEGATE_PROVIDER='strata-epyc', DELEGATE_URL_INDEX='0',
                    DELEGATE_URL_KEY='opaque-key')
+        route.update(url_index=0, url_key='opaque-key')
+    if outcome in ('antigravity', 'fixed-effort'):
+        env.pop('DELEGATE_HARNESS')
+        env.update(DELEGATE_PROVIDER='gemini', DELEGATE_RESOURCES='src,tests')
+        route = {'resources': 'src,tests', 'worktree': True}
+    if outcome == 'antigravity':
+        env['DELEGATE_EFFORT'] = 'high'
+        route['effort'] = 'high'
     script = re.search(r'```bash\n(.*?)\n```', native_section(), re.S)[1]
     result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=tmp_path,
                             capture_output=True, text=True, timeout=10)
     events = [json.loads(line) for line in record.read_text().splitlines()]
     post = events[0]
     assert post['mode'] == 0o600
-    assert post['payload'] == {'provider': env['DELEGATE_PROVIDER'], 'harness': 'hermes',
-                               'model': 'formal-model-id', 'parent': 'ParentTesla',
+    assert post['payload'] == {'provider': env['DELEGATE_PROVIDER'],
+                               'model': env['DELEGATE_MODEL'], 'parent': env['AGENT_NAME'],
                                'dir': str(tmp_path), 'task': content, 'async': True,
-                               **dynamic}
+                               **route}
     assert 'http://127.0.0.1:12345/api/spawn' in post['args']
     assert not list(requests.iterdir())
     assert not (tmp_path / 'forbidden').exists()
-    if outcome in ('pending', 'dynamic'):
+    if outcome in ('pending', 'dynamic', 'antigravity', 'fixed-effort'):
         assert result.returncode == 0, result.stderr
         assert [event['kind'] for event in events] == ['post', 'status']
         assert 'name=BrightCurie' in events[1]['args']

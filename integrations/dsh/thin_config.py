@@ -21,6 +21,7 @@ THIN_CONFIG_CONTRACT = 1
 HELPER_MODEL_CONTRACT = 1
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_connections.py'))
 SERVER_MODELS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_server_models.py'))
+SKILL_LINKS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'bin/lib/bundled_skill_links.py'))
 
 
 def compaction_policy(model, context, output):
@@ -374,11 +375,11 @@ def generate(document):
                 if skill.name in personal_shadows:
                     # As the installer does for Claude, leave the name to the
                     # personal skill; drop only the link an earlier launch made.
-                    if target.is_symlink() and target.resolve() == skill.resolve():
+                    if SKILL_LINKS['points_to'](target, skill):
                         target.unlink()
                     shadowed.append(skill.name)
                     continue
-                link(skill, target)
+                SKILL_LINKS['ensure_native'](facts['root'], target, skill)
     if personal or personal_reason:
         save(state / 'personal-skills.json', {'agents_home': personal,
             'reason': personal_reason, 'shadowed_product_skills': sorted(shadowed)})

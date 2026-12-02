@@ -4,12 +4,15 @@ No services, user settings, or managed instruction files are changed.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pathlib
 import re
+import runpy
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -29,7 +32,7 @@ def _function(name):
     return match.group(0)
 
 
-def _install(home, *, codex_home=None, tier="tier1", dry_run=False):
+def _install(home, *, codex_home=None, gemini_skills_dir=None, tier="tier1", dry_run=False):
     install_dir = home / ".agentstack"
     (install_dir / "runtime").mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT / "skills", install_dir / "skills", dirs_exist_ok=True)
@@ -70,6 +73,8 @@ def _install(home, *, codex_home=None, tier="tier1", dry_run=False):
     env["HOME"] = str(home)
     if codex_home is not None:
         env["CODEX_HOME"] = str(codex_home)
+    if gemini_skills_dir is not None:
+        env["AGENTSTACK_GEMINI_SKILLS_DIR"] = str(gemini_skills_dir)
     result = subprocess.run(["/bin/bash", "-c", script], env=env,
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
@@ -80,11 +85,27 @@ def _manifest(install_dir):
     return json.loads((install_dir / "install-state.json").read_text())
 
 
-def _uninstall(home, install_dir):
+def _expected_record(link, target):
+    parent, info = link.parent.stat(), link.lstat()
+    return {"path": str(link), "target": str(target),
+            "parent_id": [parent.st_dev, parent.st_ino],
+            "link_id": [info.st_dev, info.st_ino, info.st_ctime_ns]}
+
+
+def _use_legacy_skill_records(install_dir):
+    manifest = _manifest(install_dir)
+    manifest["skill_links"] = [{key: row[key] for key in ("path", "target")}
+                               for row in manifest["skill_links"]]
+    (install_dir / "install-state.json").write_text(json.dumps(manifest))
+    shutil.rmtree(install_dir / "runtime/bundled-skill-links")
+
+
+def _uninstall(home, install_dir, *, dry_run=False):
     # No service records are created by this fixture; uninstall has no daemon
     # to stop and receives an explicit temporary install directory.
     return subprocess.run(
-        ["/bin/bash", str(ROOT / "scripts/uninstall.sh"), "--install-dir", str(install_dir)],
+        ["/bin/bash", str(ROOT / "scripts/uninstall.sh"), "--install-dir", str(install_dir),
+         *(["--dry-run"] if dry_run else [])],
         env={"HOME": str(home), "PATH": os.environ["PATH"]},
         capture_output=True, text=True, check=True,
     )
@@ -97,8 +118,7 @@ def test_install_reinstall_and_uninstall_codex_links(tmp_path, codex_home_name):
     skills_dir = (codex_home or home / ".codex") / "skills"
     _, install_dir = _install(home, codex_home=codex_home)
     manifest = _manifest(install_dir)
-    expected = [{"path": str(skills_dir / name),
-                 "target": str(install_dir / "skills" / name)}
+    expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
                 for name in ("delegate", "log")]
     assert manifest["skill_links"][-4:-2] == expected
     for record in expected:
@@ -165,8 +185,7 @@ def test_install_reinstall_and_uninstall_antigravity_links(tmp_path):
     skills_dir = home / ".gemini/config/skills"
     result, install_dir = _install(home)
     manifest = _manifest(install_dir)
-    expected = [{"path": str(skills_dir / name),
-                 "target": str(install_dir / "skills" / name)}
+    expected = [_expected_record(skills_dir / name, install_dir / "skills" / name)
                 for name in ("delegate", "log")]
     assert manifest["skill_links"][-2:] == expected
     for record in expected:
@@ -178,6 +197,334 @@ def test_install_reinstall_and_uninstall_antigravity_links(tmp_path):
     assert _manifest(install_dir)["skill_links"] == manifest["skill_links"]
     _uninstall(home, install_dir)
     assert all(not pathlib.Path(record["path"]).is_symlink() for record in expected)
+
+
+def test_uninstall_keeps_track_of_links_after_discovery_directories_change(tmp_path):
+    home = tmp_path / "home"
+    codex_home = tmp_path / "custom codex"
+    gemini_skills_dir = tmp_path / "custom gemini skills"
+    _, install_dir = _install(home, codex_home=codex_home, gemini_skills_dir=gemini_skills_dir)
+    assert not (home / ".codex/skills").exists()
+    assert not (home / ".gemini/config/skills").exists()
+    first_paths = {pathlib.Path(row["path"]) for row in _manifest(install_dir)["skill_links"]}
+    replaced = gemini_skills_dir / "log"
+    replaced.unlink()
+    replaced.symlink_to(tmp_path / "personal log")
+
+    _install(home)
+    updated = _manifest(install_dir)
+    expected = (first_paths - {replaced}) | {
+        home / directory / skill
+        for directory in (".codex/skills", ".gemini/config/skills")
+        for skill in ("delegate", "log")
+    }
+    paths = [pathlib.Path(row["path"]) for row in updated["skill_links"]]
+    assert set(paths) == expected and len(paths) == len(expected)
+    assert {str(path) for path in paths} <= set(updated["owned_files"])
+    dry_run = _uninstall(home, install_dir, dry_run=True)
+    for path in expected:
+        assert f"DRY-RUN would remove owned skill link: {path}" in dry_run.stdout
+        assert path.is_symlink()
+    _uninstall(home, install_dir)
+    assert all(not path.is_symlink() for path in expected)
+    assert replaced.is_symlink() and replaced.readlink() == tmp_path / "personal log"
+
+
+@pytest.mark.parametrize("reinstall", ["none", "default", "override"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_replaced_discovery_directory_never_adopts_same_target_links(tmp_path, reinstall, legacy):
+    home = tmp_path / "home"
+    discovery = tmp_path / "skills override"
+    _, install_dir = _install(home, gemini_skills_dir=discovery)
+    if legacy:
+        _use_legacy_skill_records(install_dir)
+    discovery.rename(tmp_path / "original skills")
+    personal = tmp_path / "personal skills"
+    personal.mkdir()
+    user_link = personal / "delegate"
+    user_link.symlink_to(install_dir / "skills/delegate")
+    discovery.symlink_to(personal, target_is_directory=True)
+
+    if reinstall != "none":
+        _install(home, gemini_skills_dir=discovery if reinstall == "override" else None)
+        assert str(discovery / "delegate") not in {row["path"] for row in _manifest(install_dir)["skill_links"]}
+    _uninstall(home, install_dir)
+    assert user_link.is_symlink()
+    assert discovery.is_symlink()
+    assert (home / ".claude/skills/delegate").is_symlink() is legacy
+
+
+@pytest.mark.parametrize("reinstall", [False, True])
+def test_legacy_record_does_not_own_same_target_in_replaced_regular_directory(tmp_path, reinstall):
+    home = tmp_path / "home"
+    discovery = tmp_path / "skills override"
+    _, install_dir = _install(home, gemini_skills_dir=discovery)
+    _use_legacy_skill_records(install_dir)
+    discovery.rename(tmp_path / "previous skills")
+    discovery.mkdir()
+    link = discovery / "delegate"
+    target = install_dir / "skills/delegate"
+    link.symlink_to(target)
+    if reinstall:
+        _install(home, gemini_skills_dir=discovery)
+        manifest = _manifest(install_dir)
+        assert str(link) not in manifest["owned_files"]
+        assert str(link) not in {row["path"] for row in manifest["skill_links"]}
+    _uninstall(home, install_dir)
+    assert link.readlink() == target
+
+
+@pytest.mark.parametrize("replacement", ["file", "directory"])
+def test_legacy_skill_payload_path_remains_protected_across_reinstalls(tmp_path, replacement):
+    home = tmp_path / "home"
+    discovery = home / ".agentstack/bin/custom-skills"
+    _, install_dir = _install(home, gemini_skills_dir=discovery)
+    _use_legacy_skill_records(install_dir)
+    link = discovery / "delegate"
+    link.unlink()
+    user_file = link
+    if replacement == "directory":
+        link.mkdir()
+        user_file = link / "SKILL.md"
+    user_file.write_text("preserve this skill")
+
+    for _ in range(2):
+        _install(home)
+        manifest = _manifest(install_dir)
+        assert str(link) in manifest["protected_skill_paths"]
+        assert str(user_file) not in manifest["owned_files"]
+        assert str(link) not in {row["path"] for row in manifest["skill_links"]}
+    # A stale generic file row must not override the dedicated exclusion.
+    manifest["owned_files"].append(str(user_file))
+    (install_dir / "install-state.json").write_text(json.dumps(manifest))
+    _uninstall(home, install_dir)
+    assert user_file.read_text() == "preserve this skill"
+    assert not (home / ".gemini/config/skills/delegate").is_symlink()
+
+
+def test_reinstall_protects_physical_skill_path_after_discovery_alias_is_removed(tmp_path):
+    home = tmp_path / "home"
+    discovery = home / ".agentstack/bin/custom skills"
+    discovery.mkdir(parents=True)
+    alias = home / "skills alias"
+    alias.symlink_to(discovery, target_is_directory=True)
+    _, install_dir = _install(home, gemini_skills_dir=alias)
+    skill = discovery / "delegate"
+    [record] = [row for row in _manifest(install_dir)["skill_links"]
+                if row["path"] == str(alias / "delegate")]
+    assert record["resolved_path"] == str(discovery.resolve() / skill.name)
+    skill.unlink()
+    skill.mkdir()
+    user_file = skill / "SKILL.md"
+    user_file.write_text("personal skill")
+    alias.unlink()
+
+    for _ in range(2):
+        _install(home)
+        manifest = _manifest(install_dir)
+        assert str(skill) in manifest["protected_skill_paths"]
+        assert str(user_file) not in manifest["owned_files"]
+    _uninstall(home, install_dir)
+    assert user_file.read_text() == "personal skill"
+    assert not (home / ".gemini/config/skills/delegate").is_symlink()
+
+
+@pytest.mark.parametrize("when", ["before-publication", "after-publication"])
+def test_create_does_not_register_concurrent_same_target_link(tmp_path, monkeypatch, when):
+    home = tmp_path / "home"
+    _, install_dir = _install(home)
+    discovery = install_dir / "bin/custom-skills"
+    discovery.mkdir(parents=True)
+    link = discovery / "delegate"
+    target = install_dir / "skills/delegate"
+    competing = tmp_path / "competing skill"
+    competing.symlink_to(target)
+    competing_inode = competing.lstat().st_ino
+    original_link = os.link
+
+    def publish_with_replacement(src, dst, *, src_dir_fd, dst_dir_fd, follow_symlinks):
+        assert stat.S_IMODE(os.fstat(src_dir_fd).st_mode) == 0o700
+        assert stat.S_ISLNK(os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_mode)
+        assert follow_symlinks is False
+        if when == "before-publication":
+            competing.replace(link)
+        original_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=False)
+        if when == "after-publication":
+            competing.replace(link)
+
+    helper = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", publish_with_replacement)
+        assert helper["create"](install_dir, link, target) is False
+    assert str(link) not in {row["path"] for row in helper["records"](install_dir, [])}
+    assert not list(discovery.glob(".orrery-skill-*"))
+
+    _install(home, gemini_skills_dir=discovery)
+    manifest = _manifest(install_dir)
+    assert str(link) in manifest["protected_skill_paths"]
+    assert str(link) not in manifest["owned_files"]
+    _uninstall(home, install_dir)
+    assert link.readlink() == target
+    assert link.lstat().st_ino == competing_inode
+
+
+def test_create_leaves_no_receipt_when_safe_publication_is_unsupported(tmp_path, monkeypatch):
+    install_dir = tmp_path / "install"
+    target = install_dir / "skills/delegate"
+    target.mkdir(parents=True)
+    link = tmp_path / "delegate"
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "hard links unsupported")
+
+    helper = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", unsupported)
+        assert helper["create"](install_dir, link, target) is False
+    assert not link.is_symlink()
+    assert not list(tmp_path.glob(".orrery-skill-*"))
+    assert not list(helper["records"](install_dir, []))
+
+
+def test_uninstall_keeps_regular_file_replaced_after_readlink(tmp_path, monkeypatch):
+    _, install_dir = _install(tmp_path / "home")
+    record = _manifest(install_dir)["skill_links"][0]
+    link = pathlib.Path(record["path"])
+    replacement = tmp_path / "replacement"
+    replacement.write_text("keep this file")
+    original_readlink = os.readlink
+
+    def readlink_then_replace(name, *, dir_fd=None):
+        raw = original_readlink(name, dir_fd=dir_fd)
+        if dir_fd is not None and name == link.name:
+            replacement.replace(link)
+        return raw
+
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "readlink", readlink_then_replace)
+        assert check(install_dir, record, remove=True) == "unverified"
+    assert link.read_text() == "keep this file"
+    assert not list(link.parent.glob(".orrery-skill-*"))
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_uninstall_preserves_file_captured_after_inode_verification(tmp_path, monkeypatch, capsys, occupied):
+    _, install_dir = _install(tmp_path / "home")
+    record = _manifest(install_dir)["skill_links"][0]
+    link = pathlib.Path(record["path"])
+    replacement = tmp_path / "replacement"
+    replacement.write_text("first replacement")
+    original_inode = replacement.stat().st_ino
+    original_rename = os.rename
+
+    def rename_replacement(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        assert src == link.name and src_dir_fd is not None and dst_dir_fd is not None
+        replacement.replace(link)
+        original_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if occupied:
+            link.write_text("second replacement")
+
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", rename_replacement)
+        assert check(install_dir, record, remove=True) == "unverified"
+    if occupied:
+        assert link.read_text() == "second replacement"
+        [retained] = link.parent.glob(f".orrery-skill-*/{link.name}")
+        assert f"kept staged skill item: {retained}" in capsys.readouterr().err
+    else:
+        retained = link
+        assert not list(link.parent.glob(".orrery-skill-*"))
+    assert retained.read_text() == "first replacement"
+    assert retained.stat().st_ino == original_inode
+
+
+@pytest.mark.parametrize("reinstall", [False, True])
+def test_self_referential_old_link_survives_uninstall(tmp_path, reinstall):
+    home = tmp_path / "home"
+    old_dir = tmp_path / "skills override"
+    _, install_dir = _install(home, gemini_skills_dir=old_dir)
+    old_link = old_dir / "delegate"
+    old_link.unlink()
+    old_link.symlink_to(old_link.name)
+    if reinstall:
+        _install(home)
+        paths = {row["path"] for row in _manifest(install_dir)["skill_links"]}
+        assert str(old_link) not in paths
+        assert str(home / ".gemini/config/skills/delegate") in paths
+    _uninstall(home, install_dir)
+    assert old_link.readlink() == pathlib.Path(old_link.name)
+    assert not (old_dir / "log").is_symlink()
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+def test_unresolvable_recorded_link_is_kept(tmp_path, monkeypatch, error):
+    home = tmp_path / "home"
+    _, install_dir = _install(home)
+    record = _manifest(install_dir)["skill_links"][0]
+    link = pathlib.Path(record["path"])
+    link.unlink()
+    link.symlink_to(link.name)
+    physical_link = link.parent.resolve() / link.name
+    resolve = pathlib.Path.resolve
+
+    def resolve_with_loop(path, *args, **kwargs):
+        if path == physical_link:
+            raise error("Symlink loop")
+        return resolve(path, *args, **kwargs)
+
+    check = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["check"]
+    with monkeypatch.context() as patch:
+        patch.setattr(pathlib.Path, "resolve", resolve_with_loop)
+        assert check(install_dir, record, remove=True) == "retargeted"
+    assert link.readlink() == pathlib.Path(link.name)
+
+
+def test_same_target_replacement_in_original_directory_survives_uninstall(tmp_path):
+    home = tmp_path / "home"
+    _, install_dir = _install(home)
+    link = home / ".codex/skills/delegate"
+    original = link.with_name("original")
+    link.rename(original)
+    link.symlink_to(original.readlink())
+    _install(home)
+    _uninstall(home, install_dir)
+    assert link.is_symlink() and original.is_symlink()
+    assert not (link.parent / "log").is_symlink()
+
+
+def test_uninstall_removes_only_recorded_native_skill_links(tmp_path):
+    home = tmp_path / "home"
+    _, install_dir = _install(home)
+    ensure_native = runpy.run_path(str(ROOT / "bin/lib/bundled_skill_links.py"))["ensure_native"]
+    dsh = install_dir / "runtime/native/dsh/child"
+    hermes = install_dir / "harnesses/hermes/profiles/children/project/child"
+    for profile in (dsh, hermes):
+        for name in ("delegate", "log"):
+            ensure_native(install_dir, profile / "skills" / name, install_dir / "skills" / name)
+        (profile / "memory.md").write_text("profile data")
+        (profile / "skills/personal").mkdir()
+    older_home = install_dir / "runtime/native/dsh/old-child/skills"
+    older_home.mkdir(parents=True)
+    preexisting = older_home / "delegate"
+    preexisting.symlink_to(install_dir / "skills/delegate")
+    ensure_native(install_dir, preexisting, install_dir / "skills/delegate")
+    loop = dsh / "skills/log"
+    loop.unlink()
+    loop.symlink_to(loop.name)
+
+    dry_run = _uninstall(home, install_dir, dry_run=True)
+    owned = [dsh / "skills/delegate", hermes / "skills/delegate", hermes / "skills/log"]
+    for link in owned:
+        assert f"DRY-RUN would remove owned skill link: {link}" in dry_run.stdout
+        assert link.is_symlink()
+    _uninstall(home, install_dir)
+    assert all(not link.is_symlink() for link in owned)
+    assert preexisting.is_symlink() and loop.is_symlink()
+    for profile in (dsh, hermes):
+        assert (profile / "memory.md").read_text() == "profile data"
+        assert (profile / "skills/personal").is_dir()
 
 
 @pytest.mark.parametrize("kind", ["directory", "file", "symlink", "dangling-symlink"])
@@ -223,6 +570,7 @@ def test_default_skill_links_match_manifest_sample(tmp_path):
     sample = json.loads((ROOT / "scripts/install-state.sample.json").read_text())
     sample_home = pathlib.Path(sample["install_dir"]).parent
     normalized = [{key: value.replace(str(home), str(sample_home))
+                        if isinstance(value, str) else [0] * len(value)
                    for key, value in record.items()}
                   for record in _manifest(install_dir)["skill_links"]]
     assert normalized == sample["skill_links"]

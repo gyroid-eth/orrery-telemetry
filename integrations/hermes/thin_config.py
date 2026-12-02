@@ -24,6 +24,7 @@ THIN_CONFIG_CONTRACT = 1
 HELPER_MODEL_CONTRACT = 1
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_connections.py'))
 SERVER_MODELS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_server_models.py'))
+SKILL_LINKS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'bin/lib/bundled_skill_links.py'))
 PLUGIN = 'orrery-thin-guard'
 EFFORTS = {'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
 
@@ -437,7 +438,7 @@ def generate(document):
                 _link(target / name, product / 'integrations/hermes/telegram' / name)
         skills = Path(document.get('skills_root') or product / 'skills').resolve()
         for source in skills.glob('*/SKILL.md'):
-            _link(profile / 'skills' / source.parent.name, source.parent)
+            SKILL_LINKS['ensure_native'](product, profile / 'skills' / source.parent.name, source.parent)
         auxiliary = existing.get('auxiliary')
         auxiliary = auxiliary if isinstance(auxiliary, dict) else {}
         tasks = list(dict.fromkeys([*_auxiliary_tasks(Path(facts['source'])),

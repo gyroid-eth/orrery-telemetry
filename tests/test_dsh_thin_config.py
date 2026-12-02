@@ -107,16 +107,20 @@ class ThinTests(unittest.TestCase):
         self.assertIs(rows['plugin-package-inventory-deepseek']['config']['enabled'], False)
         self.assertEqual(rows['llm-deepseek']['config']['baseURL'], 'https://opencode.ai/inference/go/anthropic')
 
-    def test_product_delegate_is_linked_into_native_skills(self):
-        source = self.product / 'skills/delegate'
-        source.mkdir(parents=True)
-        content = (ROOT / 'skills/delegate/SKILL.md').read_bytes()
-        (source / 'SKILL.md').write_bytes(content)
+    def test_bundled_skills_are_linked_into_native_skills(self):
+        shutil.copytree(ROOT / 'skills', self.product / 'skills')
+        thin.save(self.product / 'install-state.json', {})
         plan = thin.generate(self.doc)
-        linked = Path(plan['env']['DSH_HOME']) / 'skills/delegate'
-        self.assertTrue(linked.is_symlink())
-        self.assertEqual(linked.resolve(), source.resolve())
-        self.assertEqual((linked / 'SKILL.md').read_bytes(), content)
+        records = {r['path']: r for r in thin.SKILL_LINKS['records'](self.product, [])}
+        for name in ('delegate', 'log'):
+            with self.subTest(skill=name):
+                source = self.product / 'skills' / name
+                linked = Path(plan['env']['DSH_HOME']) / 'skills' / name
+                self.assertTrue(linked.is_symlink())
+                self.assertEqual(linked.resolve(), source.resolve())
+                self.assertEqual((linked / 'SKILL.md').read_bytes(), (ROOT / 'skills' / name / 'SKILL.md').read_bytes())
+                self.assertTrue(records[str(linked)]['native'])
+                self.assertEqual(thin.SKILL_LINKS['check'](self.product, records[str(linked)]), 'owned')
 
     def personal_fixture(self):
         for name, description in (('log', 'product'), ('delegate', 'product'), ('extra', 'product only')):

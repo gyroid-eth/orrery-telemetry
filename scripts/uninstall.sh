@@ -66,11 +66,13 @@ fi
 PROJECT_FOLDER="$({ sed -n 's/^export AGENTSTACK_PROJECT_KEY=//p' "$INSTALL_DIR/env.sh" 2>/dev/null | head -n 1 | tr -d "'\"" ; } || true)"
 
 python3 - "$MANIFEST" "$DRY_RUN" "$PURGE_DATA" "$MERGE_TOOL" \
-  "$MCP_MERGE_TOOL" "$SCRIPT_DIR/lib/install_examples.py" "$SCRIPT_DIR/../dashboard/systemd_dashboard.py" <<'PY'
+  "$MCP_MERGE_TOOL" "$SCRIPT_DIR/lib/install_examples.py" "$SCRIPT_DIR/../dashboard/systemd_dashboard.py" \
+  "$SCRIPT_DIR/../bin/lib/bundled_skill_links.py" <<'PY'
 import importlib.util
 import json
 import os
 import pathlib
+import runpy
 import shutil
 import signal
 import subprocess
@@ -306,7 +308,6 @@ if mobile_plist.is_file() and not mobile_plist.is_symlink() and mobile_job_belon
 if sys.platform == "linux":
     mobile_systemd = manifest_path.parent / "dashboard/mobile_systemd.py"
     if mobile_systemd.is_file():
-        import runpy
         runpy.run_path(str(mobile_systemd))["uninstall"](manifest_path.parent, dry_run=dry_run)
 
 remove_claude_mcp()
@@ -327,29 +328,21 @@ owned_files = [safe_path(p) for p in data.get("owned_files", [])]
 if manifest_path not in owned_files:
     owned_files.append(manifest_path)
 
-skill_link_paths = set()
-for record in data.get("skill_links", []):
-    if not isinstance(record, dict):
-        raise RuntimeError("manifest skill_links entries must be objects")
-    raw_path = record.get("path")
-    raw_target = record.get("target")
-    if not isinstance(raw_path, str) or not isinstance(raw_target, str):
-        raise RuntimeError("manifest skill_links entries require string path and target")
-    path = safe_path(raw_path)
-    target = pathlib.Path(raw_target).expanduser().resolve(strict=False)
-    skill_link_paths.add(path)
-    if not path.is_symlink():
-        if path.exists():
-            print(f"kept modified skill path: {path}", file=sys.stderr)
-        continue
-    raw_actual = pathlib.Path(os.readlink(path))
-    actual = raw_actual if raw_actual.is_absolute() else path.parent / raw_actual
-    if actual.resolve(strict=False) != target:
-        print(f"kept retargeted skill link: {path}", file=sys.stderr)
-        continue
-    say("remove owned skill link", path)
-    if not dry_run:
-        path.unlink()
+skills = runpy.run_path(sys.argv[8])
+skill_link_paths = {alias for raw in data.get("protected_skill_paths", [])
+                   for alias in skills["path_aliases"](safe_path(raw))}
+manifest_skill_links = data.get("skill_links", [])
+for record in manifest_skill_links:
+    skill_link_paths.update(skills["record_paths"](record))
+for record in skills["records"](manifest_path.parent, manifest_skill_links):
+    path = safe_path(record["path"])
+    skill_link_paths.update(skills["record_paths"](record))
+    state = skills["check"](manifest_path.parent, record, remove=not dry_run)
+    if state == "owned":
+        say("remove owned skill link", path)
+    elif state != "missing":
+        kind = "path" if state == "modified" else "link"
+        print(f"kept {state} skill {kind}: {path}", file=sys.stderr)
 
 for raw in data.get("managed_harness_roots", []):
     path = safe_path(raw)
@@ -387,7 +380,7 @@ for raw in data.get("managed_harness_roots", []):
                 pass
 
 for path in owned_files:
-    if path in skill_link_paths:
+    if skills["protected_path"](path, skill_link_paths):
         continue
     say("remove file", path)
     if not dry_run:
