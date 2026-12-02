@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 67
+API_GENERATION = 68
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10895,11 +10895,16 @@ def _is_within_root(path: str, root: str) -> bool:
 _SPAWN_DIR_SUGGESTION_CAP = 500
 
 
-def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
+def _valid_spawn_path_text(path):
+    return isinstance(path, str) and all(ord(char) >= 32 and ord(char) != 127 for char in path)
+
+
+def _resolve_spawn_directory(raw_path: str, *, roots: list[str] | None = None) -> tuple[str, str] | None:
     """Return the canonical path and its most specific configured root."""
-    roots = _spawn_roots()
-    raw_path = (raw_path or "").strip()
-    if not roots or "\0" in raw_path or ".." in raw_path.split(os.sep):
+    if roots is None:
+        roots = _spawn_roots()
+    raw_path = "" if raw_path is None else raw_path
+    if not roots or not _valid_spawn_path_text(raw_path) or ".." in raw_path.split(os.sep):
         return None
     target = os.path.realpath(os.path.expanduser(raw_path or roots[0]))
     allowed_roots = [root for root in roots if _is_within_root(target, root)]
@@ -10908,12 +10913,28 @@ def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
     return target, max(allowed_roots, key=len)
 
 
-def spawn_directory_suggestions(raw_path: str) -> dict:
+def _spawn_root_matches(path) -> bool:
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    resolved = _resolve_spawn_directory(path)
+    return resolved is not None and resolved[0] == path
+
+
+_SPAWN_ROOT_ERROR = "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"
+
+
+def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
     """List visible child directories without allowing traversal outside configured roots."""
-    resolved = _resolve_spawn_directory(raw_path)
+    roots = _spawn_roots()
+    resolved = _resolve_spawn_directory(raw_path, roots=roots)
+    scope = {"roots": roots} if mode else {}
+    if mode and (home := _resolve_spawn_directory("~", roots=roots)) is not None:
+        scope["home"] = home[0]
     if resolved is None:
-        return {"path": None, "dirs": []}
+        return {"path": None, "dirs": [], **scope}
     target, root = resolved
+    if mode == 'scope':
+        return {"path": target, "dirs": [], **scope}
     dirs: list[dict[str, str]] = []
     try:
         with os.scandir(target) as entries:
@@ -10927,12 +10948,26 @@ def spawn_directory_suggestions(raw_path: str) -> dict:
                 except OSError:
                     continue
     except OSError:
-        return {"path": target, "dirs": []}
+        return {"path": target, "dirs": [], **scope}
     dirs.sort(key=lambda item: item["name"].lower())
     # The page filters these by the typed prefix, so the cap must be large
     # enough to hold a whole directory listing: capped at 20, a vault with
     # 25 top-level folders could never suggest the last five, whatever was typed.
-    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP}
+    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP, **scope}
+
+
+def _spawn_directory_suggestions_query(raw_query: str, *, strict: bool = False) -> dict:
+    fields = parse_qs(raw_query, keep_blank_values=True)
+    mode = (fields.get('mode') or [''])[0]
+    if (strict or 'mode' in fields) and (set(fields) - {'path', 'mode'}
+            or any(len(values) != 1 for values in fields.values())
+            or 'mode' in fields and (mode not in {'scope', 'browse'}
+                or len((fields.get('path') or [''])[0]) > 4096)):
+        raise ValueError('QUERY_INVALID')
+    if not strict and 'mode' not in fields:
+        path = next((value for value in fields.get('path', []) if value), '')
+        return spawn_directory_suggestions(path)
+    return spawn_directory_suggestions((fields.get('path') or [''])[0], mode=mode)
 
 
 def _spawn_directory_presets() -> list[str]:
@@ -10990,7 +11025,7 @@ def spawn_directory_search(query: str, under: str | None = None) -> dict:
         return {"dirs": [], "truncated": False}
     target = None
     if under is not None:
-        resolved = _resolve_spawn_directory(under) if under.strip() else None
+        resolved = _resolve_spawn_directory(under) if under else None
         if resolved is None:
             raise ValueError("QUERY_INVALID")
         target, root = resolved
@@ -12016,6 +12051,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
+        "require_spawn_root",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -12031,6 +12067,16 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     if "emoji" in payload and not isinstance(payload["emoji"], str):
         return None, {"ok": False, "error": "emoji must be a string"}
     standalone = payload.get("standalone", False)
+    require_spawn_root = payload.get("require_spawn_root", False)
+    if type(require_spawn_root) is not bool:
+        return None, {"ok": False, "error": "require_spawn_root must be boolean"}
+    work_dir = payload.get("dir")
+    if require_spawn_root and (not isinstance(work_dir, str) or not os.path.isabs(work_dir)):
+        return None, {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+    if work_dir is None or work_dir == "":
+        work_dir = SOURCE_REPO
+    if not _valid_spawn_path_text(work_dir):
+        return None, {"ok": False, "error": "dir must be a path without control characters"}
     request = {
         "dry_run": payload.get("dry_run", False),
         "standalone": standalone,
@@ -12041,7 +12087,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree": bool(payload.get("worktree")),
         "worktree_base": (payload.get("worktree_base") or "").strip(),
         "requested_name": (payload.get("name") or "").strip(),
-        "work_dir": os.path.expanduser((payload.get("dir") or SOURCE_REPO).strip()),
+        "work_dir": os.path.expanduser(work_dir),
     }
     if not standalone and (
             not request["parent"]
@@ -12194,6 +12240,8 @@ def do_spawn(payload: dict) -> dict:
     if not isinstance(payload, dict):
         return {"ok": False, "error": "spawn payload must be an object"}
     if FRESH_MODE:
+        if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
+            return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
         try:
             _fresh_backend().validate(payload, _spawn_roots())
             if not payload.get('name'):
@@ -12411,7 +12459,9 @@ def spawn_with_launch_spec(payload: dict, spec: SpawnLaunchSpec) -> dict:
     if not isinstance(spec, SpawnLaunchSpec):
         raise TypeError("spawn_with_launch_spec requires a SpawnLaunchSpec")
     if FRESH_MODE:
-        try:return asyncio.run(_fresh_backend().spawn(payload, spec, _spawn_roots()))
+        try:
+            return asyncio.run(_fresh_backend().spawn(
+                payload, spec, _spawn_roots(), cwd_allowed=_spawn_root_matches))
         except Exception as exc:return _fresh_failure(exc)
     handoff = {"transferred": False}
 
@@ -12511,6 +12561,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     worktree_base = request["worktree_base"]
     requested_name = request["requested_name"]
     work_dir = request["work_dir"]
+    require_spawn_root = payload.get("require_spawn_root") is True
     provider = spec.provider
     program = spec.program
     model_str = spec.model
@@ -12525,10 +12576,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False,
                 "error": f"standalone not supported for provider {provider}"}
     wsl = _is_wsl()
-    if _INSTANCE_SCOPE is not None and wsl:
+    if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root:
         resolved = _resolve_spawn_directory(work_dir)
         if resolved is None:
-            return {"ok": False, "error": "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"}
+            return {"ok": False, "error": _SPAWN_ROOT_ERROR}
         work_dir = resolved[0]
         request = {**request, "work_dir": work_dir}
     if wsl and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
@@ -12541,7 +12592,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": "name invalid"}
     if requested_name and _spawn_name_status(requested_name) != "available":
         return {"ok": False, "error": "name is occupied or cannot be verified"}
-    if not os.path.isdir(work_dir):
+    if not require_spawn_root and not os.path.isdir(work_dir):
         return {"ok": False, "error": f"dir does not exist: {work_dir}"}
     if not os.path.exists(spec.script):
         return {"ok": False, "error": f"spawn script missing: {spec.script}"}
@@ -12549,6 +12600,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     if not project_key:
         return {"ok": False, "error": "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"}
 
+    if require_spawn_root and not _spawn_root_matches(work_dir):
+        return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
     if request["dry_run"]:
         return {
             "ok": True, "dry_run": True, "provider": provider,
@@ -12889,7 +12942,6 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         remove_spawn_credentials()
         return retained_registration_error(f"spawn token write failed: {e}")
 
-    args = _spawn_argv(request, spec, child_name, token_file)
     env = os.environ.copy()
     # Provider values first: the identity/context keys below always win.
     env.update(_spawn_env_overrides(payload, spec))
@@ -12951,6 +13003,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             log_fh.write(f"note: {spec.model_note}\n".encode())
         if "worktree_notice" in launch_notices:
             log_fh.write(f"note: {launch_notices['worktree_notice']}\n".encode())
+        if require_spawn_root and not _spawn_root_matches(work_dir):
+            remove_spawn_credentials(keep_owner_credential=True)
+            return retained_registration_error(_SPAWN_ROOT_ERROR, error_code="launch_directory")
+        args = _spawn_argv(request, spec, child_name, token_file)
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
 
@@ -13868,10 +13924,7 @@ class Handler(BaseHTTPRequestHandler):
                 name=(query.get('name') or [''])[0]
                 self._serve_portrait(name,(query.get('hi') or [''])[0] in ('1','true'));return
             elif path == '/api/fs/dirs':
-                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
-                if set(query)-{'path'} or len(query.get('path',[]))>1:
-                    raise ValueError('QUERY_INVALID')
-                payload={'ok':True,'runtime_mode':'global',**spawn_directory_suggestions((query.get('path') or [''])[0])}
+                payload={'ok':True,'runtime_mode':'global',**_spawn_directory_suggestions_query(urlparse(self.path).query, strict=True)}
             elif path == '/api/fs/dir-search':
                 payload={'ok':True,'runtime_mode':'global',**_spawn_directory_search_query(urlparse(self.path).query)}
             elif path == '/api/deliverables':
@@ -14070,9 +14123,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"name": name} if ok else {"error": "no available name found"}
             self._send(200 if ok else 409, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dirs":
-            query = parse_qs(urlparse(self.path).query)
-            payload = spawn_directory_suggestions((query.get("path") or [""])[0])
-            self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
+            try:
+                payload = _spawn_directory_suggestions_query(urlparse(self.path).query)
+            except ValueError:
+                self._send(400, b'{"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
+            else:
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dir-search":
             try:
                 payload = _spawn_directory_search_query(urlparse(self.path).query)

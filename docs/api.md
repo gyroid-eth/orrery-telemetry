@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–67 と、fresh の API 34–50、52、53、55–67 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–68 と、fresh の API 34–50、52、53、55–68 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -1125,6 +1125,19 @@ API 61 から、グラフの新着表示は同じ経路に `mode=subject` を指
 metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cache batchは`/api/mobile-cache-page?cursor=<token>`（初回cursorなし）です。後者は外部relayのroute mapには存在しません。認証済みsnapshot取得後にだけ単一workerを開始し、最大32通ずつ、実JSON応答4MiB未満、120秒のsweep予算、25ms yield、完了後60秒以上の再試行間隔で読みます。最大63非空page・2000 distinct message・32MiBのJSON論理byte量に制限し、全24hの収録が終わらない場合はpartial/unavailableです。JSON escapeで大きくなるbatchは縮小します。`mail_cache`には進捗status/messages/logical_bytes/上限/reasonだけを返し、cache辞書や本文は含めません。
 
 本文と対応metadataは一緒に24h期限/LRU/byte予算で破棄します。scope変更で全失効、tapのcache hitも現在のcanonical revisionを再照合し、失敗時は古い本文を返しません。24hはcache範囲だけで、30d/全履歴の公開済eventも単件取得でき、古い本文はcache外です。reader停止でworkerをstop/joinして全内容を消します。新loopback APIもglobalでは501で、旧DBにfallbackしません。通常の閲覧ではターミナルや成果物は読みません。Terminalは下記の別opt-inです。本人認証と指定端末の制限は別で、配備時にはguideの実端末確認が必要です。
+
+## スマホの起動フォルダ選択（API 68）
+
+「Send from phone」が有効な場合、`GET /view/spawn` は `folder_picker: true` を返します。所有者認証付きのフォルダ取得経路は、どちらも同じ応答の32文字の `catalog` トークンと、現在のモバイルセッションの世代を照合します。
+
+- `GET /view/spawn/dirs?catalog=<token>&directory=<index>` は `roots`、ルートから現在地までの `breadcrumbs`、直下の `directories` を返します。`directory` の省略時は先頭の認可済みルートを開きます。
+- `GET /view/spawn/dir-search?catalog=<token>&directory=<index>&q=<name>` は発行済みフォルダの配下を検索します。検索語は255文字以内の空でないフォルダ名の一部を UTF-8 の URL クエリとして渡します。
+
+フォルダ行は Demo モードでも `index`、`label`、許可ルート内の正規化済み `path` を返します。スマホにはフォルダ名とパンくずが表示され、ユーザー名・ホスト名・カスタム伏字語には通常の Demo モードの画面マスクが適用されます。同じ正規化済みフォルダはカタログの番号と `native_browser: true` の許可を引き継ぎます。ルート32件、パンくず64件、直下500件、検索30件、カタログ内の追加登録2,048件を上限とし、切り詰め時は `truncated` を返します。不正なクエリや未発行の番号は400、カタログの失効や世代不一致は409、利用できないフォルダは404、上流の障害は503です。relay は手元の Dashboard のフォルダ API を使用します。`/api/fs/dirs` は `mode=browse` で認可済み `roots` を追加し、`mode=scope` で子フォルダを列挙せずにパスを解決して `roots` を返します。`mode` を省略した場合の応答項目は従来どおりです。
+
+既定候補、ルート、パンくず、一覧・検索結果、`last_directory` では、実際のホームディレクトリを指す項目だけが `home: true` を含みます。スマホはその項目を `~` と表示し、名前が `~` のフォルダでは通常どおりパスとツールチップを表示します。
+
+`POST /view/spawn` の `directory` は従来どおり整数です。利用可能な既定候補は元の順番で並び、番号は発行元のカタログでのみ使用できます。relay は選択先の正規化パスを再検証し、その後でセッション世代を照合してから起動を転送します。ローカルの `POST /api/spawn` には `require_spawn_root: true` を付けます。この指定では dry-run を含め、Dashboard の現在の許可ルート内にある正規化済みの絶対パスが必要です。`remember_directory: true` を指定した起動が受理されると、relay はフォルダ1件をメモリに保持します。Demo モードでも、同じセッション世代の次のカタログは再確認済みの `last_directory` を返します。世代の変更や失効で記録を消します。ブラウザのストレージには実パスを保存しません。利用可能な先頭の既定候補が初期選択です。
 
 ## スマホのTerminal（API 31）
 

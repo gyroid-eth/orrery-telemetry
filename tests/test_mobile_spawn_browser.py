@@ -28,6 +28,104 @@ def browser_choice(label):
 NO_CAUSE = 'No cause was recorded. See dashboard/logs/spawn.log on the computer.\n'
 
 
+def test_inline_folder_picker_quick_choices_search_and_demo(phone):
+    client, js, wait, state = phone
+    project = dict(index=0, path='/workspaces/projects', label='Projects')
+    archive = dict(index=1, path='/workspaces/archive', label='Archive')
+    recent = dict(index=2, path='/workspaces/projects/reports', label='reports')
+    package = dict(index=3, path='/workspaces/projects/packages', label='packages')
+    match = dict(index=4, path='/workspaces/projects/packages/cache-bench', label='cache-bench')
+    state['spawn_dirs'] = {
+        0: dict(roots=[project, archive], breadcrumbs=[project], directories=[package, recent], truncated=False),
+        1: dict(roots=[project, archive], breadcrumbs=[archive], directories=[], truncated=False),
+        3: dict(roots=[project, archive], breadcrumbs=[project, package], directories=[match], truncated=False),
+        4: dict(roots=[project, archive], breadcrumbs=[project, package, match], directories=[], truncated=False),
+    }
+    state['spawn_search'] = {(0, 'cache'): dict(directories=[match], truncated=False)}
+    source = {**local_catalog(), 'dirs': [project, archive]}
+    state['spawn_catalog'] = dict(MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True),
+                                  folder_picker=True, last_directory=recent)
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("""const $folder=id=>document.getElementById(id);
+      const pickerClosed=()=>$folder('spawn-folder-picker').inert;
+      const currentFolder=()=>$folder('spawn-folder-crumbs').querySelector('[aria-current]')?.textContent;
+      $folder('spawn-task').value='Review the cache benchmark and summarize the result.';
+      $folder('spawn-task').dispatchEvent(new Event('input'));
+      $folder('spawn-folder-chip').click();""")
+    assert js("$folder('spawn-directory').value") == '0'
+    assert js("[...$folder('spawn-folder-quick').children].map(button=>[button.innerText,button.ariaLabel])") == [
+        ['reports', 'Last used: ' + recent['path']], ['Projects', 'Default: ' + project['path']],
+    ]
+    assert js("$folder('spawn-folder-roots').hidden && !$folder('spawn-folder-use').hidden && $folder('spawn-review-button').hidden")
+    assert js("getComputedStyle($folder('spawn-folder-picker')).transitionProperty.includes('grid-template-rows')")
+    js("$folder('spawn-folder-quick').firstElementChild.click()")
+    assert js("$folder('spawn-directory').value === '2' && pickerClosed()")
+    assert js("document.activeElement===$folder('spawn-folder-chip') && !$folder('spawn-review-button').hidden")
+    assert not any(operation == 'spawn' for operation, _ in state['calls'])
+
+    js("$folder('spawn-folder-chip').click();$folder('spawn-folder-quick').children[1].click();$folder('spawn-folder-chip').click()")
+    wait("$folder('spawn-folder-list').children.length===2")
+    js("$folder('spawn-folder-list').firstElementChild.click()")
+    wait("currentFolder()==='packages'")
+    assert js("""(() => {
+      const task = $folder('spawn-task').getBoundingClientRect();
+      const picker = $folder('spawn-folder-picker').getBoundingClientRect();
+      const action = $folder('spawn-folder-use').getBoundingClientRect();
+      return task.bottom < picker.top && task.left === picker.left && task.right === picker.right && action.right === task.right;
+    })()""")
+    client.call('Emulation.setEmulatedMedia', features=[{'name':'prefers-reduced-motion', 'value':'reduce'}])
+    assert js("getComputedStyle($folder('spawn-folder-picker')).transitionProperty === 'none'")
+    client.call('Emulation.setEmulatedMedia', features=[])
+    js("$folder('spawn-folder-use').click()")
+    assert js("$folder('spawn-directory').value === '3' && pickerClosed()")
+    js("$folder('spawn-folder-chip').click()")
+    wait("currentFolder()==='packages'")
+    js("$folder('spawn-folder-search').focus()")
+    client.call('Input.dispatchKeyEvent', type='rawKeyDown', key='Escape', code='Escape', windowsVirtualKeyCode=27)
+    client.call('Input.dispatchKeyEvent', type='keyUp', key='Escape', code='Escape', windowsVirtualKeyCode=27)
+    wait("$folder('spawn-sheet').open && pickerClosed()")
+    js("$folder('spawn-folder-chip').click()")
+    wait("currentFolder()==='packages'")
+    js("$folder('spawn-folder-locations').click()")
+    assert js("""$folder('spawn-folder-search-field').hidden && $folder('spawn-folder-quick').hidden
+      && !$folder('spawn-folder-roots').hidden""")
+    js("$folder('spawn-folder-roots').children[1].click()")
+    wait("currentFolder()==='archive' && $folder('spawn-folder-status').textContent==='No subfolders.'")
+    js("$folder('spawn-folder-locations').click();$folder('spawn-folder-roots').firstElementChild.click()")
+    wait("currentFolder()==='projects'")
+    js("$folder('spawn-folder-list').firstElementChild.click()")
+    wait("currentFolder()==='packages'")
+    js("$folder('spawn-folder-crumbs').querySelector('button').click()")
+    wait("$folder('spawn-folder-list').children.length===2")
+    js("""const searchFolder=$folder('spawn-folder-search');
+      searchFolder.value='cache';searchFolder.dispatchEvent(new Event('input'));""")
+    wait("$folder('spawn-folder-list').textContent.includes('cache-bench')")
+    assert js("$folder('spawn-folder-list').querySelector('small').textContent") == package['path']
+    assert js("!$folder('spawn-folder-use').hidden && $folder('spawn-review-button').hidden")
+
+    js("""window.OrreryDemoMask={};
+      window.OrreryDemo={on:false,ready:Promise.resolve(),refresh(state){this.on=state.on;}};""")
+    state['demo'] = dict(version=1, supported=True, on=True, words=[], identity={'users': ['fixture-user'], 'hosts': []})
+    js("window.OrreryMobileDemo.refresh().then(()=>true)")
+    wait("window.OrreryDemo.on && document.documentElement.dataset.demoSync === 'ready'")
+    assert js("searchFolder.value === 'cache' && $folder('spawn-folder-quick').children.length === 2")
+    assert js("$folder('spawn-folder-list').querySelector('small').textContent") == package['path']
+    js("$folder('spawn-folder-list').firstElementChild.click()")
+    wait("currentFolder()==='cache-bench'")
+    assert js("[...$folder('spawn-folder-crumbs').querySelectorAll('button, span')].map(item=>item.textContent)") == [
+        'projects', 'packages', 'cache-bench',
+    ]
+    js("$folder('spawn-folder-use').click();$folder('spawn-editor').requestSubmit()")
+    assert js("$folder('spawn-summary').querySelector('.spawn-summary-folder span').firstChild.textContent") == 'cache-bench'
+    assert js("$folder('spawn-summary').querySelector('.spawn-summary-folder').title") == 'Launch directory: ' + match['path']
+    state['spawn_receipt'] = {'state':'ready','name':'FixtureCurie'}
+    js("$folder('spawn-confirm').click()")
+    wait("$folder('spawn-notice').textContent.includes('is ready')")
+    [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert posted['directory'] == 4 and posted['remember_directory'] is True
+
+
 def test_open_code_go_icon_and_provider_order(phone):
     _, js, wait, state = phone
     models = [
