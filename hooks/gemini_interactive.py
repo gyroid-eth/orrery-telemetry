@@ -771,19 +771,29 @@ def status(runtime, name, payload):
               "activity": ACTIVITY.get(payload.get("agent_state")),
               "model_id": str(model.get("id") or "")[:128], "effort": str(effort)[:20],
               "conversation": old.get("conversation"),
+              "conversation_source": old.get("conversation_source"),
+              "conversation_transcript": old.get("conversation_transcript"),
               **_status_context(payload.get("context_window"))}
     sid, transcript = payload.get("conversation_id"), payload.get("transcript_path")
-    if sid and sid != old.get("conversation") and transcript and Path(transcript).is_file():
-        # A resumed conversation can paint its status before it invokes the model.
-        # The Reader validates the same native ID, path, workspace and launch nonce.
+    if (sid and transcript and Path(transcript).is_file()
+            and (sid != old.get("conversation") or old.get("conversation_source") != "status"
+                 or transcript != old.get("conversation_transcript"))):
+        # The top-level statusLine is authoritative for the active conversation.
+        # A resumed conversation can paint its status before it invokes the model;
+        # the Reader validates the same native ID, path, workspace and launch nonce.
         binding = {"conversationId": payload["conversation_id"],
                    "transcriptPath": payload["transcript_path"],
                    "workspacePaths": [payload.get("cwd")]}
-        saved = subprocess.run([sys.executable, str(history_helper()), "hook"],
-                       input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
-                       timeout=2, check=False)
-        if saved.returncode == 0:
+        try:
+            saved = subprocess.run([sys.executable, str(history_helper()), "status"],
+                           input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
+                           timeout=2, check=False)
+        except (OSError, subprocess.SubprocessError):
+            saved = None
+        if saved is not None and saved.returncode == 0:
             record["conversation"] = sid
+            record["conversation_source"] = "status"
+            record["conversation_transcript"] = transcript
     if record != old:
         child_resume._atomic_json(_status_path(runtime, name), record)
     print(" · ".join(details))

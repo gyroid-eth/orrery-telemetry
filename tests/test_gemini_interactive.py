@@ -499,6 +499,66 @@ def test_roster_status_is_bound_to_this_tmux_generation(managed, monkeypatch, ca
     assert cleared["ctx_used"] is None and cleared["ctx_window_tokens"] is None
 
 
+def test_status_rebinds_after_a_top_level_conversation_switch(tmp_path, monkeypatch):
+    """The statusLine moves the receipt A -> B, even before B's transcript exists."""
+    runtime = (tmp_path / "runtime").resolve()
+    home = (tmp_path / "home").resolve()
+    workspace = (tmp_path / "work").resolve()
+    workspace.mkdir()
+    switched = "75cea738-579c-4531-bebb-61dca40ab5a0"
+    nonce = agy_history.prepare(runtime, home, NAME, 52, PROJECT, workspace,
+                                f"{NAME}|$8|1000|123")
+    helper = Path(agy.__file__).resolve().parents[1] / "dashboard" / "agy_history.py"
+    monkeypatch.setattr(agy, "history_helper", lambda: helper)
+    monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", nonce)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_TMUX_IDENTITY", IDENTITY)
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("AGENT_NAME", NAME)
+
+    def transcript(sid):
+        return (home / ".gemini/antigravity-cli/brain" / sid
+                / ".system_generated/logs/transcript.jsonl")
+
+    def payload(sid, *, create):
+        path = transcript(sid)
+        if create:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n")
+        return {"agent_state": "idle", "model": {"id": "gemini-current"},
+                "conversation_id": sid, "transcript_path": str(path), "cwd": str(workspace)}
+
+    session = {"session_id": "$8", "created": 1000, "tmux_pid": 123}
+    agy.status(runtime, NAME, payload(SID, create=True))
+    state = agy.read_status(runtime, NAME, IDENTITY)
+    assert (state["conversation"], state["conversation_source"]) == (SID, "status")
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["history_session_id"] == SID
+
+    full = transcript(SID).with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    agy.status(runtime, NAME, {**payload(SID, create=False), "transcript_path": str(full)})
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["transcript_path"] == str(full)
+
+    # B paints before its transcript exists: A must stay cached so the next
+    # paint retries instead of believing B is already bound.
+    agy.status(runtime, NAME, payload(switched, create=False))
+    assert agy.read_status(runtime, NAME, IDENTITY)["conversation"] == SID
+
+    transcript(switched).parent.mkdir(parents=True, exist_ok=True)
+    transcript(switched).write_text("{}\n")
+    wrong = payload(switched, create=False)
+    wrong["cwd"] = str(tmp_path / "not-the-workspace")
+    agy.status(runtime, NAME, wrong)
+    assert agy.read_status(runtime, NAME, IDENTITY)["conversation"] == SID
+    agy.status(runtime, NAME, payload(switched, create=False))
+    state = agy.read_status(runtime, NAME, IDENTITY)
+    assert (state["conversation"], state["conversation_source"]) == (switched, "status")
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["history_session_id"] == switched
+
+    agy.status(runtime, NAME, payload(SID, create=False))
+    assert agy.read_status(runtime, NAME, IDENTITY)["conversation"] == SID
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["history_session_id"] == SID
+
+
 @pytest.mark.parametrize(("size", "usage", "used", "expected"), [
     (0, {}, 50, {}),
     (1048576, None, 0, {"ctx_window_tokens": 1048576}),
