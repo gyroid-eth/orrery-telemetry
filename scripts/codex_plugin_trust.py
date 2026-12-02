@@ -234,7 +234,7 @@ def scoped_hook_rows(hooks: list[dict], plugin_id: str, root: Path):
         raise TrustUnavailable('plugin manifest ownership mismatch')
     definition = json.loads((root/'hooks/hooks.json').read_text())['hooks']
     expected = {''.join(c for c in event.lower() if c.isalnum()):
-                    [handler for group in groups for handler in group['hooks']]
+                    [(group.get('matcher'), handler) for group in groups for handler in group['hooks']]
                 for event, groups in definition.items()}
     if len(hooks) != sum(len(handlers) for handlers in expected.values()):
         raise TrustUnavailable('expected plugin hooks are missing or duplicated')
@@ -257,9 +257,10 @@ def scoped_hook_rows(hooks: list[dict], plugin_id: str, root: Path):
                                           'command': hook.get('command'),
                                           'async': hook.get('async', False)}
         candidates = []
-        for index, configured in enumerate(expected[event]):
+        for index, (matcher, configured) in enumerate(expected[event]):
             allowed_commands = {configured['command'], configured['command'].replace('$PLUGIN_ROOT', str(root))}
-            if (handler.get('command') in allowed_commands and handler.get('type') == 'command'
+            if (hook.get('matcher') == matcher and handler.get('command') in allowed_commands
+                    and handler.get('type') == 'command'
                     and handler.get('async', False) == configured.get('async', False)):
                 candidates.append(index)
         if (len(candidates) != 1 or not isinstance(hook.get('timeoutSec'), int)

@@ -90,22 +90,49 @@ def provider_setup(client, root, provider, *, persistent=None):
         raise B1Error('INSTRUCTION_PROVIDER_CONFIG_REQUIRED') from None
     plan = None
     if provider == 'codex':
-        plan = _read_private(home / 'hook-plan.json')
         trust = runpy.run_path(str(root / 'scripts/codex_plugin_trust.py'))
         try:
+            plan = _read_private(home / 'hook-plan.json')
             if (plan.get('shared_codex_home') != str(home) or plan.get('cwd') != client.context['root']
                     or plan.get('codex_binary') != binary):raise ValueError
             trust['verify_approved_plan'](plan)
             # A stale installed hook payload cannot silently keep the old route.
-            if ((Path(plan['plugin_root']) / 'scripts/run-hook.sh').read_bytes()
-                    != (root / 'integrations/codex_app/plugin/scripts/run-hook.sh').read_bytes()
-                    or (Path(plan['plugin_root']) / 'scripts/run-reservation-guard.sh').read_bytes()
-                    != (root / 'integrations/codex_app/plugin/scripts/run-reservation-guard.sh').read_bytes()
-                    or (Path(plan['plugin_root']) / 'scripts/fresh-cli-env.sh').read_bytes()
-                    != (root / 'integrations/codex_app/plugin/scripts/fresh-cli-env.sh').read_bytes()
-                    or (Path(plan['plugin_root']) / 'hooks/hooks.json').read_bytes()
-                    != (root / 'integrations/codex_app/plugin/hooks/hooks.json').read_bytes()):
+            installed = Path(plan['plugin_root'])
+            current = root / 'integrations/codex_app/plugin'
+            shell_runners = (
+                'scripts/run-shell-reservation-guard.sh',
+                'scripts/run-key-read-guard.sh',
+            )
+            for path in shell_runners:
+                runner = installed / path
+                mode = runner.lstat().st_mode
+                if not stat.S_ISREG(mode) or not mode & 0o111 or not os.access(runner, os.X_OK):
+                    raise ValueError
+            required = (
+                'hooks/hooks.json',
+                'scripts/fresh-cli-env.sh',
+                'scripts/run-hook.sh',
+                'scripts/run-reservation-guard.sh',
+                *shell_runners,
+            )
+            if any((installed / path).read_bytes() != (current / path).read_bytes()
+                   for path in required):
                 raise ValueError
+
+            # These core files are imported, sourced, or invoked via an interpreter.
+            for path in (
+                'hooks/check-codex-file-reservation.py',
+                'hooks/check-file-reservation.sh',
+                'hooks/reservation-common.sh',
+                'hooks/codex_shell_targets.py',
+                'hooks/deny-llm-key-read.py',
+                'bin/lib/global-client-loader.sh',
+                'bin/lib/protected_roots.py',
+            ):
+                core_file = root / path
+                mode = core_file.lstat().st_mode
+                if not stat.S_ISREG(mode) or not mode & 0o444 or not os.access(core_file, os.R_OK):
+                    raise ValueError
         except (OSError, ValueError, KeyError, TypeError, trust['TrustUnavailable']):
             raise B1Error('CODEX_HOOK_CONFIGURE_REQUIRED') from None
     return home, binary, plan

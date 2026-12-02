@@ -72,7 +72,7 @@ legacy の Claude 子はインストール済みの Bash hook を継承します
 
 単一スコープの Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。再開でも使う管理指示は `~/.gemini/config/AGENTS.md` に置きます。
 
-Codex は有効かつ人がレビュー済みの ORRERY shell hook を使います。既存の plugin 定義と同梱スクリプトはそのままで、更新内容は core の共通判定に入ります。
+Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
 
 ### `check-agent-registered.sh`
 
@@ -180,7 +180,7 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 子の My Chrome と一時ブラウザー用に自動生成する Chrome DevTools MCP は `1.10.1` に固定し、リリース時に `tools/list` と分類表を確認して固定版を更新します。
 
-Claude in Chrome の起動時の質問は、子の端末を開いたまま cockpit の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
+Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 
 Claude が `AskUserQuestion` で選択肢つきの質問をした場合も、端末を開いたまま待ちます。回答するまで初回タスクの未開始通知は送らず、回答後に続きを確認します。transcript の行が改行される前に書き出された場合も、その行が完全な JSON ならすぐ読みます。
 
@@ -216,7 +216,7 @@ guard方式の変更を反映する更新では、旧watcherと配送workerを�
 
 Claude Code の会話圧縮中は貼り付けと送信を待機します。貼り付け済みの通知を入力欄で照合できる場合は、次の試行で送信を再開します。編集中の下書きはそのまま残ります。更新前から残った折りたたみ通知や、画面がスクロールして末尾しか見えない通知は、`mail delayed` で宛先を確認し、端末で本文を確かめてから手動で送信してください。
 
-照合できた通知が3分以上滞留すると、dashboard と cockpit に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。
+照合できた通知が3分以上滞留すると、dashboard と デスクトップクライアント に宛先が表示され、親エージェントへの Mail またはデスクトップ通知を試みます。どちらにも届かなかったと確認できた場合は、1分以上あけて再試行します。
 
 端末への送信試行ごとに、同じ `attempt` を持つ3行の `Submission` を watcher log に記録します。`paste` は tmux への貼り付け、`submit` は送信キー、`confirm` は入力欄の確認結果です。`sent` は tmux がキー送信を受理したことを示します。`empty_stable` は入力欄が空になったことを確認できた状態で、`empty_unconfirmed` は一時的に空に見えた状態です。記録項目は宛先、メッセージ ID、試行 ID と各段の結果です。
 
@@ -224,15 +224,23 @@ Claude Code の会話圧縮中は貼り付けと送信を待機します。貼�
 
 Codex CLI の optional ORRERY plugin に、`PreToolUse` / `^apply_patch$` の予約 guard があります。Codex の `tool_input.command` に入る patch 本文から、Add / Update / Delete の全 path と Move の移動元・移動先を取り出し、payload の絶対 cwd で解決して [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) に渡します。header と filename は Codex 0.159.2 の状態別規則に合わせ、先頭空白名を保持し、Add/Delete のインデント付き header と Update の context を区別します。Environment 選択 header は拒否します。Delete と Move 元は親 directory を解決した entry、書き込みは参照先の物理 path を確認します。global mode は server が最終 symlink を参照先に正規化するため、その entry の削除を拒否します。
 
-専用 adapter は path の取り出しだけを行い、identity・保護 root・自己予約の renew-only 確認・zero の1回 retry・unmanaged/outage policy は Claude と同じ実装です。legacy mode では `renew_file_reservations` の同じ応答で自己予約と他者の ACTIVE exclusive 衝突を確認し、重なれば予約者を理由に示して拒否します。Mail は renew と衝突照合を同じ transaction で行い、`conflict_check` に version・project・検査した paths・衝突を返します。
+専用 adapter は path の取り出しだけを行い、identity・保護 root・自己予約の renew-only 確認・zero の1回 retry・unmanaged/outage policy は Claude と同じ実装です。legacy mode では `renew_file_reservations` の同じ応答で自己予約と他者の ACTIVE exclusive 衝突を確認し、重なれば予約者を理由に示して拒否します。Mail は有効期限内の予約だけを更新し、同じ transaction で衝突を照合します。失効した予約は取得し直してください。project mode の保護ルートは、綴りが異なる場合も既存ディレクトリの同一性で照合します。`conflict_check` に version・project・検査した paths・衝突を返します。
 
 pattern の正本は Mail の `_patterns_overlap` だけです。hook に照合実装を複製せず、directory pattern・double star・slash 正規化・文字 class・Unicode を実 Mail HTTP と両 guard で確認します。到達した Mail の照会拒否・不正応答・scope 不一致は fail-closed です。renew は redirect を追わず、最初の HTTP 応答を受けた後の本文読取失敗も拒否します。応答前の通信不能は identity の有無を問わず既存の `AGENTSTACK_MAIL_OUTAGE_POLICY` に従います。`warn-open` は可視警告つきで許可し、`block` は拒否します。definitive zero 後の retry 失敗は引き続き拒否します。unmanaged policy と global mode の既存 policy は変更しません。共有 context 解析は指定時の `AGENTSTACK_PYTHON` を使い、起動や解析の失敗を「対象なし」の許可に変えません。global mode は既存の共通 client と server の coverage / 排他制約を使います。
 
 **配備順序:** この hook には更新済みの Mail が必要です。Mail の更新を先に行い、その後に hook を配備してください。新 hook × 旧 Mail は `conflict_check` 欠落として拒否し、Mail の更新を案内します。旧 hook（#269 より前）× 新 Mail は追加 field を無視して従来どおり動きます。resource は引き続き非公開で、予約の一覧を hook 用に公開しません。
 
-Codex が guard の exit 2 と stderr を編集前の拒否として扱うため、対象のうち1つでも予約が無ければ patch 全体を実行しません。複数 path の照会は25秒で打ち切り、失敗を拒否にします。shell 経由の書き込みは両 CLI ともこの予約 guard の対象外です。Codex での予約 release は従来どおり model が明示的に行い、自動 release は足しません。
+Codex は guard の exit 2 と stderr を編集前の拒否として扱います。対象のうち1つでも必要な予約が無ければ tool call 全体を実行しません。予約照会の上限は25秒です。作業が終わったら Codex の予約を明示的に解放します。
 
-保護が有効になるのは plugin が導入・有効で、**現在の hook 定義を人が `/hooks` で review・承認した新しい Codex process**だけです。core 更新後の [plugin-only refresh](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#core-更新後の既存-plugin-refresh) と承認を行ってください。起動や更新は hook を自動承認しません。`agentstack-doctor` は guard の未導入・無効・未承認・不明を警告し、`hooks/list` で現在の定義が trusted / enabled と確認できた場合だけその状態を報告します。古い plugin に guard が無い場合も missing と報告します。警告時は `apply_patch` が保護されていると考えず、予約取得を必ず明示的に確認してください。
+### 管理された Codex CLI の shell 書き込み
+
+shell hook は、ファイルへの直接の出力リダイレクト、`tee` の出力先、`sed` のインプレース編集とバックアップを確認します。コマンド置換の中も確認し、未引用のヒアドキュメントで展開されるコマンドも対象です。保護 root 内の各ファイルを物理 path で予約し、コマンドに絶対 path をリテラルで指定してください。Codex 0.159.2 はコマンドの作業ディレクトリを hook に渡さないため、相対 path や展開が必要な出力先は拒否します。相対 path でパッチを適用する場合は native `apply_patch` を使えます。対象形式のリモート書き込みと分かる場合、ローカル予約で検証できないため拒否します。
+
+バックアップを作る場合は `sed -i.bak` のように接尾辞を明示してください。バックアップが不要な場合は macOS で `sed -i ''`、GNU sed で `sed --in-place` を使えます。BSD sed と GNU sed で次の引数の解釈が分かれる曖昧な `-i` 構文は拒否します。
+
+読み取り、入力リダイレクト、ファイル記述子の複製、標準ストリームや `/dev/null` への出力に予約は不要です。スクリプト、インタープリター、上記以外の shell 操作で書き込む場合は明示的に予約してください。shell hook は管理された CLI 起動に適用されます。管理外の shell はそのまま利用でき、古い core と組み合わせた場合は更新案内を表示します。モデルの鍵読取 guard は別の hook として承認します。
+
+保護が有効になるのは plugin が導入・有効で、**現在の hook 定義を人が `/hooks` でレビュー・承認した新しい Codex process**だけです。core を更新し、[plugin-only refresh](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md#core-更新後の既存-plugin-refresh) 後に現在の hook 定義を確認してください。起動や更新は hook を自動承認しません。`agentstack-doctor` は読み取り専用の `hooks/list` で、`apply_patch` と管理された shell の hook の承認状態を個別に報告します。警告時は編集前に予約を明示的に確認してください。 必須の core ファイルが未配備なら、信頼済みの hook も非稼働として表示します。
 
 公式 `SessionStart` hook は引き続き履歴 receipt に使います。Claude Code の registration `PostToolUse` とは別で、`mark-agent-registered.sh` は走りません。`agent-start-codex` は bootstrap で identity 登録、tmux rename、launch expectation を済ませ、予約済み child/resume と reregister は応答名不一致で停止します。direct spawn は警告後に応答名を採用し、raw MCP 登録は自動検出されません。managed `~/.codex/AGENTS.md` の reserve / renew / release 指示は引き続き必要です。mail watcher と ORRERY Mail registry は両 CLI 共通です。
 
