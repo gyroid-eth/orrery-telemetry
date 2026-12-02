@@ -12,6 +12,13 @@ LOG = logging.getLogger(__name__)
 APPROVAL_REASON = ('Chrome requires approval for this debugging connection. '
                    'In Chrome, choose Allow when “Allow remote debugging?” appears.')
 
+# A closed Windows loopback port can take ~2,075ms to report ConnectFailure.
+# The HttpWebRequest timeout must outlast that verdict, or the probe reports a
+# generic reply timeout for a port that is simply not listening.  The process
+# budget then leaves room for PowerShell startup on top of the request itself.
+_WINDOWS_REQUEST_TIMEOUT_MS = 4000
+_WINDOWS_PROCESS_TIMEOUT_SECONDS = 8
+
 
 _WINDOWS_CHECK = r"""
 $ErrorActionPreference = 'Stop'
@@ -33,8 +40,8 @@ if ($markerLines.Count -lt 1 -or -not [int]::TryParse($markerLines[0], [ref]$por
 $request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$port/json/version")
 $request.Proxy = $null
 $request.AllowAutoRedirect = $false
-$request.Timeout = 700
-$request.ReadWriteTimeout = 700
+$request.Timeout = __REQUEST_TIMEOUT_MS__
+$request.ReadWriteTimeout = __REQUEST_TIMEOUT_MS__
 $reply = $null
 try {
     $reply = $request.GetResponse()
@@ -56,7 +63,7 @@ try {
 } catch {
     'unknown'
 } finally { if ($reply) { $reply.Close() } }
-"""
+""".replace("__REQUEST_TIMEOUT_MS__", str(_WINDOWS_REQUEST_TIMEOUT_MS))
 
 
 def _windows_failure(reason, env=None):
@@ -101,7 +108,8 @@ def _windows_chrome_state(powershell, env):
     try:
         result = subprocess.run(
             [powershell, "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_CHECK],
-            env=env, capture_output=True, text=True, timeout=3, check=True,
+            env=env, capture_output=True, text=True,
+            timeout=_WINDOWS_PROCESS_TIMEOUT_SECONDS, check=True,
         )
     except subprocess.TimeoutExpired:
         return _windows_failure("powershell_timeout", env)

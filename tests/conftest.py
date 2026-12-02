@@ -122,8 +122,12 @@ def _checkout_dashboard_helpers(monkeypatch):
     monkeypatch.setattr(server, "HOOKS_DIR", str(Path(__file__).resolve().parents[1] / "hooks"))
     # A tmux consumer kept by an earlier test would carry that test's doubles.
     server._reset_tmux_consumer_cache()
+    # Chrome readiness is cached across display polls in production; a test's
+    # probe doubles must not leak into the next one.
+    server._reset_personal_browser_cache()
     yield
     server._reset_tmux_consumer_cache()
+    server._reset_personal_browser_cache()
 
 
 @pytest.fixture(autouse=True)

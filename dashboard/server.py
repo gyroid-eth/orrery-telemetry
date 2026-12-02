@@ -2982,6 +2982,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
     permission_browser_modes = None
     permission_browser_unavailable = {}
+    permission_browser_personal = {}
     record_timing("inputs")
     for row in rows:
         name = row["name"]
@@ -3042,13 +3043,16 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
         if row["permission_resume_supported"] and permission_browser_modes is None:
             try:
-                permission_browser_modes = _spawn_browser_modes(unavailable=permission_browser_unavailable)
+                (permission_browser_modes, permission_browser_unavailable,
+                 permission_browser_personal) = _permission_browser_catalog()
             except (OSError, RuntimeError, ValueError):
                 permission_browser_modes = {}
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
-        browser_options = (permission_browser_modes or {}).get(browser_kind, ("off",))
+        browser_options, browser_unavailable = _browser_control_options(
+            browser_kind, permission_browser_modes, permission_browser_unavailable,
+            permission_browser_personal)
         controls = agent_card.permission_controls(
-            row, browser_options, browser_unavailable=permission_browser_unavailable,
+            row, browser_options, browser_unavailable=browser_unavailable,
             computer_unavailable=_computer_use_unavailable(row))
         if controls is not None:
             row["permission_controls"] = controls
@@ -9745,8 +9749,10 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         spec = selection.normalize(old["base"], selection.change_permission(
             old["tools"], permission, servers, managed_screen=wsl_agy))
         if (permission.get("browser_mode") == "personal"
-                and provider in {"codex", "dsh", "hermes", "antigravity"}):
-            status = _personal_browser_status({provider}, selection, config if provider == "codex" else {})
+                and provider in _PERSONAL_BROWSER_HARNESSES):
+            status = _personal_browser_status(
+                {provider}, selection, config if provider == "codex" else {},
+                allow_cached=False)
             if provider in status:
                 browser_warning = status[provider]["reason"]
                 if browser_warning != chrome_readiness.APPROVAL_REASON:
@@ -10538,12 +10544,6 @@ def _native_browser_directories(dirs):
     return available
 
 
-def _spawn_browser_modes(*, unavailable=None):
-    tools = _child_tools_module()
-    config = tools.native_codex_config(resume=_child_resume_module())
-    return tools.launch_browser_modes(config, unavailable=unavailable)
-
-
 BROWSER_PREFS_PATH = Path(RUNTIME_DIR) / "browser-prefs.json"
 _BROWSER_PROFILES_CACHE: tuple[float, list] = (0.0, [])
 _BROWSER_PROFILE_ID = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
@@ -10626,6 +10626,33 @@ def _browser_ego_state():
     return {**state, "reason": _ego_reason(state.get("state"))}
 
 
+_PERSONAL_BROWSER_HARNESSES = ("codex", "dsh", "hermes", "antigravity")
+_PERSONAL_BROWSER_CACHE_TTL = 15.0
+_PERSONAL_BROWSER_CACHE: dict[tuple[bool, object], tuple[float, tuple[str, bool]]] = {}
+_PERSONAL_BROWSER_CACHE_LOCK = threading.Lock()
+
+
+def _reset_personal_browser_cache():
+    with _PERSONAL_BROWSER_CACHE_LOCK:
+        _PERSONAL_BROWSER_CACHE.clear()
+
+
+def _personal_browser_readiness(wsl, *, allow_cached):
+    """The platform probe result, reused briefly by display polling."""
+    key = (wsl, chrome_readiness.personal_browser_reason)
+    if allow_cached:
+        with _PERSONAL_BROWSER_CACHE_LOCK:
+            hit = _PERSONAL_BROWSER_CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
+            return hit[1]
+    # Spawn, Restart, and preflight always take this live path and refresh the
+    # display cache, so a Chrome setting change is visible immediately.
+    result = chrome_readiness.personal_browser_reason(wsl=wsl)
+    with _PERSONAL_BROWSER_CACHE_LOCK:
+        _PERSONAL_BROWSER_CACHE[key] = (time.monotonic(), result)
+    return result
+
+
 def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
@@ -10639,13 +10666,13 @@ def _spawn_browser_catalog():
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
-    harnesses = {key for key in ("codex", "dsh", "hermes", "antigravity") if "personal" in modes.get(key, ())}
-    if status := _personal_browser_status(harnesses, tools, config):
+    harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES if "personal" in modes.get(key, ())}
+    if status := _personal_browser_status(harnesses, tools, config, allow_cached=False):
         catalog["personal_browser_status"] = status
     return catalog
 
 
-def _personal_browser_status(harnesses, tools, config):
+def _personal_browser_status(harnesses, tools, config, *, allow_cached=False):
     wsl = _is_wsl()
     if sys.platform != "darwin" and not wsl:
         return {}
@@ -10657,8 +10684,34 @@ def _personal_browser_status(harnesses, tools, config):
             harnesses = harnesses - {"codex"}
     if not harnesses:
         return {}
-    reason, unavailable = chrome_readiness.personal_browser_reason(wsl=wsl)
+    reason, unavailable = _personal_browser_readiness(wsl, allow_cached=allow_cached)
     return {key: {"reason": reason, "unavailable": unavailable} for key in sorted(harnesses)} if reason else {}
+
+
+def _permission_browser_catalog():
+    """Browser modes for an existing session, plus live My Chrome health."""
+    tools = _child_tools_module()
+    config = tools.native_codex_config(resume=_child_resume_module())
+    unavailable = {}
+    modes = tools.launch_browser_modes(config, unavailable=unavailable)
+    harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES
+                 if "personal" in modes.get(key, ())}
+    return modes, unavailable, _personal_browser_status(
+        harnesses, tools, config, allow_cached=True)
+
+
+def _browser_control_options(browser_kind, modes, unavailable, personal_status):
+    """Keep an unready My Chrome out of a card's selectable Browser modes."""
+    options = tuple((modes or {}).get(browser_kind, ("off",)))
+    reasons = dict(unavailable or {})
+    status = (personal_status or {}).get(browser_kind)
+    # Restart's check_only rejects every readiness reason except the approval
+    # prompt, so the card must not offer the mode in those cases.
+    if (status and "personal" in options and status.get("reason")
+            and status["reason"] != chrome_readiness.APPROVAL_REASON):
+        options = tuple(option for option in options if option != "personal")
+        reasons["personal"] = status["reason"]
+    return options, reasons
 
 
 def _spawn_computer_catalog():
