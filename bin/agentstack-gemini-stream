@@ -2,9 +2,14 @@
 """Persist Antigravity NDJSON while rendering useful progress in a tmux pane."""
 from __future__ import annotations
 
+from collections import deque
 import json
+import os
 import pathlib
+import re
+import runpy
 import sys
+import time
 from typing import Any
 
 
@@ -25,12 +30,85 @@ def main() -> int:
     if len(sys.argv) != 2:
         print("usage: agentstack-gemini-stream RESULT_LOG", file=sys.stderr)
         return 2
-    return consume(pathlib.Path(sys.argv[1]), sys.stdin)
+    return consume(pathlib.Path(sys.argv[1]), sys.stdin,
+                   decode_launch_id=os.environ.get("AGENTSTACK_AGY_HEADLESS_DECODE_LAUNCH"))
 
 
-def consume(log_path: pathlib.Path, input_stream, on_event=None) -> int:
+def decode_directory(log_path, launch_id):
+    return log_path.with_name(f"{log_path.stem}-{launch_id}.decode")
+
+
+class HeadlessDecode:
+    def __init__(self, log_path, launch_id):
+        api = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / "dashboard/decode_sidecar.py"))
+        self.valid_ids = api["valid_ids"]
+        if not self.valid_ids("headless", launch_id):
+            raise ValueError("invalid decode launch")
+        self.path = decode_directory(log_path, launch_id)
+        self.publish = api["publish_request"]
+        self.launch_id = launch_id
+        self.session_id = None
+        self.conflicted = False
+        self.last_step = -1
+        self.pending = deque(maxlen=64)
+
+    def event(self, event):
+        kind = event.get("event")
+        if kind == "init":
+            sid = event.get("conversation_id")
+            if not self.valid_ids(sid, self.launch_id):
+                return
+            if self.session_id is None:
+                self.session_id = sid
+            elif sid != self.session_id:
+                self.conflicted = True
+                self.pending.clear()
+            return
+        if self.conflicted or self.session_id is None:
+            return
+        if kind == "step_update":
+            self.step(event.get("step_update"))
+        elif kind == "result":
+            self.finish(event.get("result"))
+
+    def step(self, step):
+        if (not isinstance(step, dict) or step.get("step_type") != "agent_response"
+                or step.get("state") != "DONE" or step.get("conversation_id") != self.session_id):
+            return
+        index = step.get("step_index")
+        if type(index) is not int or not self.last_step < index < 2**53:
+            return
+        self.last_step = index
+        usage = step.get("usage")
+        if (isinstance(usage, dict) and not step.get("error") and not step.get("finished_reason")
+                and not step.get("subagent_info")):
+            tokens, seconds = usage.get("output_tokens"), step.get("duration_seconds")
+            if (type(tokens) is int and 0 < tokens <= 2**53
+                    and type(seconds) in (int, float) and 0.000001 <= seconds <= 2**53):
+                self.pending.append((index, tokens, seconds, time.time()))
+
+    def finish(self, result):
+        try:
+            if (isinstance(result, dict) and result.get("conversation_id") == self.session_id
+                    and result.get("status") == "SUCCESS" and not result.get("finished_reason")
+                    and not result.get("error")):
+                for index, tokens, seconds, at in self.pending:
+                    self.publish(self.path, session_id=self.session_id, launch_id=self.launch_id,
+                                 request_id=str(index), tokens=tokens, seconds=seconds,
+                                 at=at, estimated=False)
+        finally:
+            self.pending.clear()
+
+
+def consume(log_path: pathlib.Path, input_stream, on_event=None, *, decode_launch_id=None) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     final_result: dict[str, Any] | None = None
+    observer = None
+    if decode_launch_id:
+        try:
+            observer = HeadlessDecode(log_path, decode_launch_id)
+        except Exception:
+            pass
     with log_path.open("w", encoding="utf-8") as log:
         for raw in input_stream:
             log.write(raw)
@@ -43,6 +121,11 @@ def consume(log_path: pathlib.Path, input_stream, on_event=None) -> int:
                 continue
             if on_event is not None:
                 on_event(event)
+            if observer is not None:
+                try:
+                    observer.event(event)
+                except Exception:
+                    observer = None
             kind = event.get("event")
             if kind == "init":
                 conversation = event.get("conversation_id") or "unknown"

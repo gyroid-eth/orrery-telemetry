@@ -131,11 +131,14 @@ def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER, post=None,
     history = _history()
     reader = {"type": "command", "command": shlex.join([python, str(history_helper()), "hook"]),
               "timeout": 2}
-    return {
+    groups = {
         history["GROUP"] + suffix: {event: [reader] for event in history["HOOKS"]},
         "orrery-child" + suffix: _guard_events(
             python, matcher=matcher, post=post, pre_timeout=pre_timeout),
     }
+    if "decode_hooks" in history:
+        groups[history["DECODE_GROUP"] + suffix] = history["decode_hooks"](python, history_helper(), "managed")
+    return groups
 
 
 def _guard_config(cwd):
@@ -193,6 +196,10 @@ def validate_plan(plan, *, refresh_hooks=False):
         python = plan["python"]
         current = _configured_hooks(python)
         if saved != current:
+            # An older exact declaration can lack the independent observer.
+            key = _history().get("DECODE_GROUP")
+            if key in current and key not in saved:
+                saved = {**saved, key: current[key]}
             # Only upgrade declarations that a managed launcher wrote.
             if saved not in (
                 _configured_hooks(python, post=False),
@@ -662,7 +669,7 @@ def run(runtime, name, task_file=None, conversation=None):
             raise ValueError("Antigravity resume was not prepared")
 
     env = dict(os.environ, AGENT_NAME=name, AGENTSTACK_RESERVED_IDENTITY="1",
-               AGENTSTACK_GEMINI_TMUX_IDENTITY=identity)
+               AGENTSTACK_GEMINI_TMUX_IDENTITY=identity, AGENTSTACK_GEMINI_DECODE_MODE="managed")
     parent = launch_parent(state)
     if parent:
         env["PARENT_AGENT"] = parent

@@ -31,7 +31,9 @@ def managed(tmp_path, monkeypatch, request):
     cwd.mkdir()
     history = cwd.parent / "history.py"
     (cwd.parent / "agy_fixture_sibling.py").write_text("GROUP = 'orrery-reader'\n")
-    history.write_text("from agy_fixture_sibling import GROUP\nHOOKS = ('SessionStart', 'PreInvocation')\n"
+    history.write_text("from agy_fixture_sibling import GROUP\n"
+                       "from dashboard.agy_history import DECODE_GROUP, decode_hooks\n"
+                       "HOOKS = ('SessionStart', 'PreInvocation')\n"
                        "def binding(*args): return {}\n")
     monkeypatch.setattr(agy, "history_helper", lambda: history)
     runtime = cwd.parent / "runtime"
@@ -118,11 +120,30 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
     assert resume[-2:] == ["--conversation", SID]
     assert json.loads(resume[resume.index("--settings") + 1])["permissions"] == overlay["permissions"]
     hook = (cwd / ".agents/hooks.json")
-    assert set(json.loads(hook.read_text())["orrery-reader"]) == {"SessionStart", "PreInvocation"}
+    declarations = json.loads(hook.read_text())
+    assert set(declarations["orrery-reader"]) == {"SessionStart", "PreInvocation"}
+    assert set(declarations[agy_history.DECODE_GROUP]) == set(agy_history.DECODE_EVENTS)
     assert hook.stat().st_mode & 0o777 == 0o600
     hook.write_text("{}")
     with pytest.raises(ValueError, match="reservation hook"):
         agy.validate_plan(plan)
+
+
+def test_resume_upgrades_the_exact_pre_observer_declaration(managed):
+    _, cwd, state = managed
+    plan = state["gemini_launch"]
+    path = cwd / ".agents/hooks.json"
+    current = json.loads(path.read_text())
+    legacy = {key: value for key, value in current.items() if key != agy_history.DECODE_GROUP}
+    child_resume._atomic_json(path, legacy)
+    assert agy.validate_plan(plan) == cwd
+    assert json.loads(path.read_text()) == legacy
+    assert agy.validate_plan(plan, refresh_hooks=True) == cwd
+    assert json.loads(path.read_text()) == current
+    current[agy_history.DECODE_GROUP]["PreInvocation"][0]["timeout"] = 1
+    child_resume._atomic_json(path, current)
+    with pytest.raises(ValueError, match="reservation hook"):
+        agy.validate_plan(plan, refresh_hooks=True)
 
 
 @pytest.mark.parametrize("sandbox", [False, True])

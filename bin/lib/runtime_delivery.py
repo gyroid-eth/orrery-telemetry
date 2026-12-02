@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import errno
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -1169,7 +1170,13 @@ class RuntimeDelivery(RuntimeFiles):
                     self.session_start({'session_id':sid,'provider_pid':process.pid,'cwd':row['cwd']},
                         trusted_receipt=(row['launch_id'],row['receipt_nonce']))
                     session=sid
-            rendered=renderer['consume'](log,process.stdout,event)
+            consume = renderer['consume']
+            decode_options = {'decode_launch_id': row['launch_id']}
+            try:
+                inspect.signature(consume).bind_partial(**decode_options)
+            except (TypeError, ValueError):
+                decode_options = {}
+            rendered = consume(log, process.stdout, event, **decode_options)
             status=process.wait(timeout=15)
             with c.operation_mutex():
                 current=self.launch()

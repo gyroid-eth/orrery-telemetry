@@ -366,6 +366,10 @@ TASK_EVENT_FILE="$RUNTIME_DIR/gemini-task-$CHILD_NAME.ndjson"
 RUNNER_FILE="$RUNTIME_DIR/gemini-runner-$CHILD_NAME.sh"
 RESULT_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.ndjson"
 STDERR_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.stderr.log"
+DECODE_LAUNCH_ID=""
+if [[ "$INTERACTIVE" != 1 ]]; then
+  DECODE_LAUNCH_ID="$("$PYTHON_BIN" -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null || true)"
+fi
 LAUNCH_NOTE=""
 
 discard_launch_note() {
@@ -678,6 +682,7 @@ chmod 700 "$RUNNER_FILE"
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKSPACE_DIR" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_AGENT" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \
+  -e "AGENTSTACK_AGY_HEADLESS_DECODE_LAUNCH=$DECODE_LAUNCH_ID" \
   -e "AGENTSTACK_GEMINI_INTERACTIVE=$INTERACTIVE" \
   /bin/bash "$RUNNER_FILE"
 TMUX_STARTED=true
