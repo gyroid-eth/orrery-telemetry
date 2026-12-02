@@ -167,6 +167,8 @@ Generated Chrome DevTools MCP configurations for My Chrome and Temporary Chrome 
 
 When a Claude child opens the one-time Chrome extension question, the terminal stays open and the cockpit shows it under **need you**. Answer in that terminal and Claude continues with the task supplied at launch.
 
+The same wait applies when Claude asks a question with `AskUserQuestion`: no "task not started" notice is sent while the question is waiting for an answer, and the first turn is checked again after the answer. A transcript row flushed before its newline is read as soon as it is complete.
+
 ### `cleanup-child-agent.sh`
 
 This helper is chained after the child's Claude / Codex command and runs only when the REPL returns. It releases all reservations and retires the identity with the child's owner token. Remote release / retirement and managed-list updates remain best-effort and run before local child state is handled.

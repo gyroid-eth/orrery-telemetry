@@ -182,6 +182,8 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 Claude in Chrome の起動時の質問は、子の端末を開いたまま cockpit の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 
+Claude が `AskUserQuestion` で選択肢つきの質問をした場合も、端末を開いたまま待ちます。回答するまで初回タスクの未開始通知は送らず、回答後に続きを確認します。transcript の行が改行される前に書き出された場合も、その行が完全な JSON ならすぐ読みます。
+
 ### `cleanup-child-agent.sh`
 
 child の Claude / Codex command の後段へ連結され、REPL が戻った時だけ実行されます。全 reservation を release し、child owner token で identity を retire します。remote release / retire と managed-list 更新は従来どおり best-effort で試し、その後に local child state を片付けます。
