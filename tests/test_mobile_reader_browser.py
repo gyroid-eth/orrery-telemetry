@@ -822,6 +822,43 @@ def test_markdown_copy_safe_links_and_shell(phone):
     assert js("document.querySelectorAll('.conversation-shell').length===1&&document.querySelector('.conversation-shell').innerText.includes('SHELL')&&document.querySelector('.conversation-shell').innerText.includes('done')")
 
 
+def test_markdown_table_copy_status_leaves_the_line_and_border_uncovered(phone):
+    _, js, wait, state = phone
+    state['events'].append(dict(id='table-status', kind='text', role='assistant', ts='',
+                                text='**Before the table**\n\n| Name | Value |\n|---|---|\n| Cache | 512 |'))
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!!document.querySelector('.reader-fullscreen [data-id=table-status] th')")
+    js("""document.querySelector('[data-id=table-status] strong').scrollIntoView({block:'center'});
+        Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}});""")
+    layout = """(() => {
+        const row = document.querySelector('[data-id=table-status]');
+        const line = row.querySelector('strong');
+        const cell = row.querySelector('th');
+        const status = row.querySelector('.conversation-table > .conversation-status');
+        const style = getComputedStyle(status);
+        const label = line.getBoundingClientRect(), corner = cell.getBoundingClientRect();
+        const cellStyle = getComputedStyle(cell);
+        return {
+            paddingTop: style.paddingTop,
+            position: style.position,
+            clip: style.clipPath,
+            lineUncovered: document.elementFromPoint(label.left + 1, (label.top + label.bottom) / 2) === line,
+            borderUncovered: cellStyle.borderTopWidth === '1px' && cellStyle.borderLeftWidth === '1px' &&
+                document.elementFromPoint(corner.left + 1, corner.top + 1) === cell,
+        };
+    })()"""
+    expected = dict(paddingTop='0px', position='absolute', clip='inset(50%)',
+                    lineUncovered=True, borderUncovered=True)
+    assert js(layout) == expected
+
+    js("document.querySelector('[data-id=table-status] .conversation-table-copy').click()")
+    wait("document.querySelector('[data-id=table-status] [role=status]').textContent==='Markdown copied'")
+    assert js(layout) == expected
+
+    js("document.querySelector('#terminal-sheet > .terminal-message').textContent='Terminal notice'")
+    assert js(layout)['paddingTop'] == '0px'
+
+
 def test_errors_remain_visible_without_opening_composer(phone):
     _, js, wait, state = phone
     state['error'] = 'history_unconfirmed'
