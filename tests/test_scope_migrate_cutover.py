@@ -481,13 +481,14 @@ def test_native_cutover_before_and_after_work_ownership(boundary):
 def test_native_cutover_resumes_after_coordinator_sigkill_without_rewake(boundary):
     with migration.isolated_backup_runner() as successor:
         root = successor.root
-        env = dict(os.environ, TMPDIR=str(root))
+        env = dict(os.environ, TMPDIR=str(root),
+                   PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / "tests"))))
         with (root / "coordinator.log").open("w+") as log, subprocess.Popen(
             [sys.executable, "-c", "import sys; from pathlib import Path;"
              "from test_scope_migrate_cutover import migration, run_native_cutover;"
              "run_native_cutover(migration._IsolatedBackupRunner(Path(sys.argv[1])), sys.argv[2])",
              str(root), boundary],
-            env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
+            cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
         ) as child:
             checkpoint = root / "checkpoint.json"
 

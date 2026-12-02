@@ -1102,7 +1102,12 @@ class _IsolatedBackupRunner:
 @contextmanager
 def isolated_backup_runner() -> Iterator[_IsolatedBackupRunner]:
     """Allocate a private workspace and reap any surviving fixture children."""
-    with tempfile.TemporaryDirectory(prefix="scope-migrate-") as temporary:
+    base = Path(tempfile.gettempdir()).resolve()
+    # Leave space in the 100-byte portable Unix socket limit for the generated
+    # fixture name and sockets in nested handoff directories.
+    if len(os.fsencode(base)) > 56 and Path("/tmp").is_dir():
+        base = Path("/tmp").resolve()
+    with tempfile.TemporaryDirectory(prefix="sm-", dir=base) as temporary:
         runner = _IsolatedBackupRunner(Path(temporary).resolve())
         try:
             yield runner

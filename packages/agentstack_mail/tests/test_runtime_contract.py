@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import os
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -342,6 +343,7 @@ def test_signals_are_per_message_debounced_by_message_id_and_fully_cleared(
         assert (per_message_dir / "101.signal").is_file()
         assert (per_message_dir / "102.signal").is_file()
         assert legacy_path.is_file()
+        directory_identity = per_message_dir.stat()
 
         settings.notifications.clear_grace_seconds = 60.0
         assert asyncio.run(clear_notification_signal(settings, project_slug, agent_name, message_id=101))
@@ -355,7 +357,8 @@ def test_signals_are_per_message_debounced_by_message_id_and_fully_cleared(
         assert cleared is True
         assert not (per_message_dir / "101.signal").exists()
         assert not (per_message_dir / "102.signal").exists()
-        assert not per_message_dir.exists()
+        assert not list(per_message_dir.iterdir())
+        assert os.path.samestat(directory_identity, per_message_dir.stat())
         assert not legacy_path.exists()
     finally:
         signal_debounce.clear()
