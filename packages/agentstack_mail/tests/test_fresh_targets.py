@@ -11,6 +11,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
@@ -540,11 +541,6 @@ def test_concurrent_exit_rechecks_unknown_attempt_under_pane_lock(tmp_path, monk
     async def scenario():
         async with live(tmp_path) as (_, _, parent, _):
             run, row, calls, tmux, _ = await setup(parent, tmp_path, monkeypatch)
-            socket_dir = tmp_path / "tmux"
-            socket_dir.mkdir(mode=0o700)
-            socket_path = socket_dir / "terminal.sock"
-            row["socket_path"] = str(socket_path)
-            replace(run / "tmux.json", row)
             marker = run / "pc-exit.json"
             waiting, resume = Event(), Event()
 
@@ -554,9 +550,12 @@ def test_concurrent_exit_rechecks_unknown_attempt_under_pane_lock(tmp_path, monk
                     assert resume.wait(timeout=10)
 
             with ExitStack() as resources:
+                # Keep the socket path short even under pytest's macOS workers.
+                socket_dir = resources.enter_context(TemporaryDirectory(prefix="ot-", dir=Path("/tmp").resolve()))
+                row["socket_path"] = str(Path(socket_dir) / "terminal.sock")
+                replace(run / "tmux.json", row)
                 endpoint = resources.enter_context(socket.socket(socket.AF_UNIX))
                 endpoint.bind(row["socket_path"])
-                resources.callback(socket_path.unlink)
                 terminal = mock_exit_composer(monkeypatch, row, tmux, run,
                                               effect="timeout_after_enter", before_lock=pause_first_request)
                 target = Targets(parent, ROOT)
