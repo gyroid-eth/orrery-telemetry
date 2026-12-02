@@ -26,7 +26,7 @@ window.OrreryMobileAgent={forName(name){
  const rows=(snapshot?.agents||[]).filter(a=>a.name===name);
  if(rows.length!==1)return null;
  const [a]=rows;
- return {state:a.act_state,running:a.running,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
+ return {state:a.act_state,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
   readerPhase:a.reader_phase,readerPhaseElapsed:a.reader_phase_elapsed,
   stale:snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
    snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30};
@@ -782,6 +782,7 @@ const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visu
 const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
+const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes']);
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
@@ -799,6 +800,7 @@ const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let keyBusy='',keyOperation=0,stopBusy=false;
+let sendOptions=null;
 /* The same roster signal the cockpit uses: a verified, fresh observation of a
    running turn. A stale snapshot never turns the send button into a stop. */
 function agentWorking(){
@@ -859,11 +861,11 @@ function restoreSavedView(){
  const view=restoreView;restoreView=null;open(view.agent,identity,view.tab);
 }
 const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label);b.type='button';b.onclick=fn;return b;};
-async function request(operation,payload,controller,timeout=8000){
+async function request(operation,payload,controller,timeout=8000,steer=false){
  const timer=setTimeout(()=>controller.abort(),timeout);
  try{
   const response=await fetch('/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
-   headers:operation?{'Content-Type':'application/json'}:{},body:operation?JSON.stringify(payload):undefined,
+   headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>16384)throw Error('unavailable');
   const value=JSON.parse(raw);
@@ -872,7 +874,7 @@ async function request(operation,payload,controller,timeout=8000){
  }finally{clearTimeout(timer);}
 }
 async function readCapability(controller){
- const value=await request('',null,controller);
+ const value=await request('',null,controller,8000,true);
  if(!((value.api===31&&value.supported==='legacy-managed-pane')||(value.api===34&&value.supported==='fresh-managed-pane'))||
     value.enabled!==true||value.ack!=='tmux-command-accepted'||typeof value.epoch!=='string'||!value.epoch)throw Error('unavailable');
  return Object.freeze({...value});
@@ -891,9 +893,9 @@ function cancelIntent(){
  if(!old||!enabled)return;
  const controller=new AbortController();
  // Best effort cancellation never retries commit, and keeps no text or preview.
- request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000).catch(()=>{});
+ request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
 function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
@@ -1095,6 +1097,7 @@ function refreshOutput(){
  }
  refreshKeys();
  q('.reader-input-bar')?.refreshPrimary?.();
+ sendOptions?.refresh();
 }
 function schedulePoll(reconnect=false){
  clearTimeout(pollTimer);
@@ -1139,8 +1142,8 @@ async function poll(reconnect=false){
    // Only its read-only status can carry the old review across this recheck.
    if(opened.epoch===data.epoch){
     try{
-     const result=await request('status',{epoch:opened.epoch,intent:opened.intent},controller,3000);
-     valid=result.state==='prepared'&&result.intent===opened.intent&&result.target?.choice===opened.target.choice&&
+     const result=await request('status',{epoch:opened.epoch,intent:opened.intent},controller,3000,opened.mode==='steer');
+     valid=result.state==='prepared'&&result.mode===opened.mode&&result.intent===opened.intent&&result.target?.choice===opened.target.choice&&
        result.target?.revision===data.target.revision&&sameTarget(result.target);
     }catch(_){}
     if(!current())return;
@@ -1407,7 +1410,62 @@ async function uploadAttachments(files,source){
   }
  }finally{if(g===generation&&attachmentController===controller){attachmentController=null;render();}}
 }
-async function reviewInput(option,fromApproval=false){
+function currentSteerTarget(){
+ const agent=window.OrreryMobileAgent?.forName(name);
+ if(capability?.steer!==true||!sheet.open||document.hidden||!previewOK||failures||!choice||target?.choice!==choice.choice||
+    !sameTarget(target)||!agent||agent.running!==true||agent.state!=='work'||agent.stale||!steerHarnesses.has(agent.harness)||
+    preview?.question||preview?.approval||replyReference||attachments.length||attachmentController||pendingAttachmentSelection||
+    !text||text!==text.trim()||/^[\/!$>]|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)||
+    new TextEncoder().encode(text).length>4096)return '';
+ return JSON.stringify([generation,capability.epoch,name,choice.choice,selector]);
+}
+function makeSendOptions(primary){
+ const host=make('div','terminal-send-options'),menu=make('div','terminal-send-menu');
+ const toggle=action('','terminal-options-toggle',()=>{
+  if(state.close(true))return;
+  if(sendOptions!==state||!host.isConnected||!(pinned=currentSteerTarget())||!canReview())return;
+  menu.hidden=false;toggle.setAttribute('aria-expanded','true');
+  host.closest('.reader-input-bar')?.classList.add('terminal-options-open');
+  queue.focus({preventScroll:true});
+ });
+ const glyph=make('span','terminal-options-chevron');glyph.setAttribute('aria-hidden','true');toggle.append(glyph);
+ toggle.title='Send options';toggle.setAttribute('aria-label','Send options');toggle.setAttribute('aria-expanded','false');
+ toggle.setAttribute('aria-controls','terminal-send-menu');
+ menu.id='terminal-send-menu';menu.hidden=true;menu.setAttribute('role','group');menu.setAttribute('aria-label','Send options');
+ let pinned='';
+ const select=mode=>{
+  const valid=sendOptions===state&&host.isConnected&&canReview()&&pinned&&pinned===currentSteerTarget();
+  state.close();if(valid)reviewInput(undefined,false,mode);
+ };
+ const queue=action('Queue','',()=>select(null)),current=action('Current turn','',()=>select('steer'));
+ menu.append(queue,current);host.append(toggle,primary,menu);
+ const state={
+  host,
+  close(restore=false){
+   pinned='';if(menu.hidden)return false;
+   menu.hidden=true;toggle.setAttribute('aria-expanded','false');
+   host.closest('.reader-input-bar')?.classList.remove('terminal-options-open');
+   if(restore&&!toggle.hidden)toggle.focus({preventScroll:true});
+   return true;
+  },
+  refresh(){
+   const next=canReview()?currentSteerTarget():'';
+   toggle.hidden=!next;
+   if(pinned&&pinned!==next)state.close();
+  },
+ };
+ host.onkeydown=event=>{
+  if(event.key==='Escape'&&state.close(true)){event.preventDefault();event.stopPropagation();}
+  else if(!menu.hidden&&['ArrowDown','ArrowUp'].includes(event.key)){
+   event.preventDefault();(document.activeElement===queue?current:queue).focus({preventScroll:true});
+  }
+ };
+ sendOptions=state;state.refresh();return host;
+}
+sheet.addEventListener('pointerdown',event=>{if(!sendOptions?.host.contains(event.target))sendOptions?.close();});
+async function reviewInput(option,fromApproval=false,mode=null){
+ const steer=mode==='steer';
+ if(steer&&!currentSteerTarget())return;
  if(preview?.approval&&!fromApproval)return;
  if(preview?.approval?.state==='terminal')return;
  const question=preview?.question||preview?.approval;
@@ -1426,9 +1484,9 @@ async function reviewInput(option,fromApproval=false){
  let reconnect=false;
  try{
   const data=await request('prepare',{epoch:capability.epoch,choice:t.choice,revision:t.revision,text:draft,
-   ...(answer?{question:answer}:{})},controller);
+   ...(answer?{question:answer}:{}),...(steer?{mode}:{})},controller,8000,steer);
   if(g!==generation||!sheet.open||document.hidden)return;
-  if(data.state!=='prepared'||data.text!==draft||data.expires_in!==30||data.target?.revision!==t.revision||data.target?.choice!==t.choice||data.target?.name!==name||!sameTarget(data.target))throw Error('unavailable');
+  if(data.state!=='prepared'||data.text!==draft||data.mode!==(steer?mode:undefined)||data.expires_in!==30||data.target?.revision!==t.revision||data.target?.choice!==t.choice||data.target?.name!==name||!sameTarget(data.target))throw Error('unavailable');
   if(!referenceCurrent(reference))throw Error('reference_changed');
   preparedReference=reference;prepared=Object.freeze({...data,question:Boolean(answer),target:Object.freeze({...data.target})});reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';render();
   const identity=prepared;expiryTimer=setTimeout(()=>{if(prepared!==identity||document.hidden)return;cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();},data.expires_in*1000);
@@ -1437,6 +1495,9 @@ async function reviewInput(option,fromApproval=false){
 }
 async function send(){
  if(phase!=='review'||!prepared||!previewOK)return;
+ if(prepared.mode==='steer'&&!currentSteerTarget()){
+  cancelIntent();phase='editing';message='Current turn is no longer available.';render();return;
+ }
  if(!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
@@ -1444,15 +1505,15 @@ async function send(){
  const display={text:inputText(text.replace(/[\r\n]+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
-  text:prepared.text,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
+  text:prepared.text,mode:prepared.mode,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:approvalTell&&Boolean(prepared.question)};
  prepared=null;preparedReference=replyReference=null;receipt=p;text='';clearAttachments();clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
  const g=generation,controller=new AbortController();operationController=controller;phase='sending';message='';render();
  if(history&&tab==='conversation'&&!p.question)p.pending=conversation()?.beginPending(p.text,origin,p.display);
  try{
-  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000);
+  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
-  if(result.intent!==p.intent||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
+  if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase='unknown';showSendReceipt(p);}}
@@ -1489,9 +1550,9 @@ function scheduleReceiptDismissal(){
 }
 async function status(){
  if(!receipt||operationController)return;const g=generation,p=receipt,controller=new AbortController();operationController=controller;
- try{const result=await request('status',{epoch:p.epoch,intent:p.intent},controller);
+ try{const result=await request('status',{epoch:p.epoch,intent:p.intent},controller,8000,p.mode==='steer');
   if(g!==generation||!sheet.open)return;
-  if(result.intent!==p.intent||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
+  if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision||!sameTarget(result.target))throw Error('unavailable');
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
@@ -1552,6 +1613,7 @@ window.visualViewport?.addEventListener('resize',resizeSheetFromViewport);
 window.visualViewport?.addEventListener('scroll',resizeSheetFromViewport);
 window.addEventListener('resize',resizeSheetFromViewport);
 function dismissLayer(){
+ if(sendOptions?.close(true))return true;
  if(closeDetailAtRest?.())return true;
  if(sessionControls?.close())return true;
  if(conversation()?.dismissPreview?.())return true;
@@ -2077,11 +2139,12 @@ function readerInputBar(){
   card.append(remove);panel.append(card);
  }
  if(phase==='review'){
-  panel.append(make('h3','',prepared.question?'Answer this question?':prepared.target.name+' — send this input?'),
+  panel.append(make('h3','',prepared.question?'Answer this question?':prepared.mode==='steer'?'Send to current turn?':prepared.target.name+' — send this input?'),
    make('p','reader-not-sent','Not sent yet'),make('pre','terminal-exact',prepared.text));
   renderAttachments(panel,false);
   const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));
-  if(!prepared.question)panel.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));
+  if(prepared.mode==='steer')panel.append(make('p','terminal-help','Sends once to the current turn in '+prepared.target.name+'.'));
+  else if(!prepared.question)panel.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));
   const actions=make('div','terminal-actions'),confirm=action('Send once','terminal-primary terminal-confirm',send);
   if(sendFeedback)confirm.classList.add('reader-send-confirm');
   actions.append(action('Edit','',()=>{cancelIntent();phase='editing';composer=true;render();queueMicrotask(()=>q('#terminal-text')?.focus({preventScroll:true}));}),confirm);panel.append(actions);
@@ -2105,7 +2168,7 @@ function readerInputBar(){
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
    review.disabled=!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;refreshReference();layoutInputBar(panel);
-   panel.refreshPrimary();
+   panel.refreshPrimary();sendOptions?.refresh();
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
@@ -2115,7 +2178,7 @@ function readerInputBar(){
    fitInput(field,!!inputObserver);panel.refreshInput();
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
-  renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,review,stop);panel.append(label,row,count,error);
+  renderAttachments(panel,true);attachmentPicker(panel,row,available);row.append(field,makeSendOptions(review),stop);panel.append(label,row,count,error);
   panel.refreshPrimary();
  }
  sheet.append(panel);
@@ -2132,6 +2195,7 @@ function readerReceipt(host){
  host.append(box);return box;
 }
 function render({restoreFocus=true}={}){
+ sendOptions?.close();sendOptions=null;
  conversation()?.dismissReferenceSelection?.();
  rememberView();
  inputObserver?.disconnect();inputObserver=null;
@@ -2215,9 +2279,10 @@ function render({restoreFocus=true}={}){
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   scroll.append(label,field,meta,error,make('p','terminal-help','Check the terminal above before sending.'));
   const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Preparing…':'Review input','terminal-primary',reviewInput);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!inputValid()||!!preview?.approval;
-  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||!!preview?.approval;error.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),review);actionsHost.append(actions);
+  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||!!preview?.approval;error.refresh();sendOptions?.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),makeSendOptions(review));actionsHost.append(actions);
  }else if(phase==='review'){
-  scroll.append(make('p','terminal-compose-label','Exact text to '+prepared.target.name),make('pre','terminal-exact',prepared.text));const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));
+  scroll.append(make('p','terminal-compose-label',(prepared.mode==='steer'?'Current turn in ':'Exact text to ')+prepared.target.name),make('pre','terminal-exact',prepared.text));
+  if(prepared.mode!=='steer'){const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));}
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send once','terminal-primary terminal-confirm',send));actionsHost.append(actions);
  }else{
   const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',accepted?'Received by terminal':unknown?'Outcome unknown':phase==='sending'?'Sending once…':'Input not sent'),make('p','terminal-receipt',accepted?'Input and Enter received. This does not confirm the task is complete.':unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':'The input was refused or its confirmation expired.'));
@@ -2240,6 +2305,7 @@ function pauseView(){
  if(phase==='sending'){phase='unknown';showSendReceipt(receipt);}
  else if(phase==='preparing'){phase='editing';message='Input was not sent. Review again.';render();}
  previewOK=false;
+ sendOptions?.refresh();
  const review=q('#terminal-review');if(review)review.disabled=true;
  const stop=q('#terminal-stop');if(stop)stop.disabled=true;
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=true;
@@ -2253,7 +2319,7 @@ function resumeView(){
 function startPane(){if(startupReady&&!sheet.open&&!document.hidden&&(enabled||history))open(pane.name,pane.identity,'conversation');}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView();else if(paused){paused=false;resumeView();}else if(pane)startPane();else restoreSavedView();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>q('.reader-input-bar')?.refreshPrimary?.(),canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});

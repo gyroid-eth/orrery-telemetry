@@ -35,6 +35,12 @@ CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で�
 共有の effort に保存できるのは `low`、`medium`、`high` です。従来の `xhigh` が保存されている場合は、有効な値を指定するか、installer を `AGENTSTACK_GEMINI_EFFORT=` 付きで再実行してこの設定だけをクリアできます。空欄なら通常の CLI は既定の `high` を使います。`--reset-settings` は保存済みの既定値をまとめて初期化します。
 起動コマンドで指定した有効な値は保存値より優先します。対応モデルで事前登録済み adapter に明示的に渡す `xhigh` は利用できます。
 
+## 稼働中のターンへの入力証明
+
+管理ランチャーは起動・終了時にペイン固有の `@orrery-agy-steer-state` を削除します。状態フックでも配送状態を確認できないときに削除します。ホストが受け付ける形式は `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` です。対象エディタが稼働していてキューが空であり、期限が最大 5 秒先であることを要求します。
+
+公開されている [ステータスラインの入力](https://antigravity.google/docs/cli/statusline) からは稼働状態とキューの有無を確認できます。実効配送モードと送信キー割り当ては公開されていません。設定ファイルの値から証明を発行することはありません。この 2 点を確認できる入力源が得られるまで、Antigravity の Current turn 送信は利用できません。
+
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
 <a id="prerequisites"></a><a id="gemini-を使うための設定"></a><a id="usage-left-に利用枠を表示"></a><a id="top-level-launcher"></a>

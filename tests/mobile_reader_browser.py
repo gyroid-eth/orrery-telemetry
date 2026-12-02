@@ -158,6 +158,7 @@ def serve_reader(session=None):
             if path == '/view/terminal':
                 features = {'session_controls':True} if state.get('session') else {}
                 if state.get('resume'):features['session_resume']=True
+                if state.get('steer') and self.headers.get('X-ORRERY-Mobile-Steer')=='1':features['steer']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
             if path == '/view/conversation/preview':
@@ -270,11 +271,19 @@ def serve_reader(session=None):
             if operation == 'prepare':
                 state['draft'] = payload['text']
                 state['prepared_target'] = selected
-                return self.send(dict(contract, state='prepared', target=selected, text=payload['text'], expires_in=30, intent='fixture-intent', confirmation='fixture-confirmation'))
+                state['prepared_mode'] = {'mode':'steer'} if payload.get('mode')=='steer' else {}
+                if state['prepared_mode']:
+                    assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
+                return self.send(dict(contract, state='prepared', target=selected, text=payload['text'], expires_in=30,
+                                      intent='fixture-intent', confirmation='fixture-confirmation', **state['prepared_mode']))
             if operation == 'commit':
-                return self.send(dict(contract, state=state.get('commit_state','accepted'), target=state.get('prepared_target',choice), intent='fixture-intent'))
+                mode=state.get('prepared_mode',{})
+                if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
+                return self.send(dict(contract, state=state.get('commit_state','accepted'), target=state.get('prepared_target',choice), intent='fixture-intent', **mode))
             if operation == 'status' and state.get('receipt_state'):
-                return self.send(dict(contract, state=state['receipt_state'], target=state.get('prepared_target',choice), intent='fixture-intent'))
+                mode=state.get('prepared_mode',{})
+                if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
+                return self.send(dict(contract, state=state['receipt_state'], target=state.get('prepared_target',choice), intent='fixture-intent', **mode))
             return self.send(dict(contract, state='cancelled'))
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

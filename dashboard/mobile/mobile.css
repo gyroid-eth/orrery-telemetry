@@ -1233,9 +1233,24 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .reader-attachment-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reader-image-remove{margin-left:auto}
 .reader-input-label{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.mobile .reader-input-bar .terminal-text{flex:1;min-width:0;height:44px;min-height:44px;padding:10px 9px;border:0;border-radius:15px;background:none;font:16px/1.4 var(--mono)}
+.mobile .reader-input-bar .terminal-text{box-sizing:border-box;flex:1;min-width:0;height:44px;min-height:44px;padding:11px 9px;border:0;border-radius:15px;background:none;font:16px/22px var(--mono)}
 .mobile .reader-input-send{flex:none;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;font-size:23px}
 .mobile .reader-input-row [hidden]{display:none}
+.mobile .reader-input-bar.terminal-options-open{overflow:visible}
+.terminal-send-options{position:relative;display:flex;align-items:center;gap:4px;flex:none}
+.mobile .reader-input-row>.terminal-send-options{align-self:stretch}
+.mobile .terminal-options-toggle{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-radius:50%;color:var(--ink)}
+.terminal-options-chevron{width:9px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+.terminal-options-toggle[aria-expanded=true]{background:var(--panel-2);border-color:var(--amber)}
+.terminal-send-menu{position:absolute;z-index:2;right:0;bottom:calc(100% + 8px);display:grid;min-width:148px;padding:4px;gap:2px;border:1px solid var(--hair);border-radius:16px;background:var(--panel);box-shadow:0 8px 24px color-mix(in srgb,var(--shade) 28%,transparent);transform-origin:bottom right;animation:terminal-options-open 220ms ease-out both}
+.terminal-send-options [hidden]{display:none}
+.terminal-send-menu .terminal-button{min-height:44px;padding:0 12px;text-align:left;color:var(--ink);background:var(--panel);border-color:transparent;border-radius:12px;white-space:nowrap}
+.terminal-send-menu .terminal-button:hover,.terminal-send-menu .terminal-button:focus-visible{background:var(--panel-2)}
+.terminal-send-menu .terminal-button:focus-visible,.terminal-options-toggle:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+html[data-color-theme=light] .mobile .terminal-options-toggle,
+html[data-color-theme=light] .mobile .terminal-send-menu{border-color:var(--theme-border-control)}
+@keyframes terminal-options-open{0%{opacity:0;transform:translateY(4px) scale(.95)}65%{opacity:1;transform:translateY(-1px) scale(1.015)}100%{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.terminal-send-menu{animation:none}}
 .reader-stop-square{display:block;width:13px;height:13px;border-radius:2px;background:currentColor}
 .mobile .reader-input-bar .terminal-primary{flex:none;color:var(--amber);border-color:color-mix(in srgb,var(--amber) 50%,transparent);background:color-mix(in srgb,var(--amber) 18%,transparent)}
 html[data-color-theme=light] .mobile .terminal-primary{
