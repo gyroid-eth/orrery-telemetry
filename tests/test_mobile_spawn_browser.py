@@ -20,6 +20,11 @@ def open_local_editor(phone, source=local_catalog):
         task.dispatchEvent(new Event('input'));""")
 
 
+def browser_choice(label):
+    return ("[...document.querySelectorAll('#spawn-browser-menu > button:not([hidden])')]"
+            f".find(button => button.textContent === {json.dumps(label)})")
+
+
 NO_CAUSE = 'No cause was recorded. See dashboard/logs/spawn.log on the computer.\n'
 
 
@@ -84,23 +89,35 @@ def test_local_tool_selection_and_launch_failure(phone, reason, message):
     assert js("document.querySelector('#spawn-task').value") == posted[0]['task']
 
 
-def test_browser_icon_opens_three_modes_and_posts_the_choice(phone):
+@pytest.mark.parametrize('offer_ego', [False, True], ids=['three-modes', 'four-modes'])
+def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego):
     _, js, wait, state = phone
-    open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':['off','temporary','personal']}})
-    assert js("document.querySelector('#spawn-browser').getAttribute('aria-label')") == 'Browser: My Chrome'
+    modes = ['off', 'temporary', 'personal']
+    labels = ['Off', 'Temporary Chrome', 'My Chrome']
+    if offer_ego:
+        modes.append('ego')
+        labels.append('ego lite')
+    open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes}})
+    hint = '' if offer_ego else '. Other modes need a compatible Chrome setup.'
+    assert js("document.querySelector('#spawn-browser').ariaLabel") == 'Browser: My Chrome' + hint
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
-    assert js("[...document.querySelectorAll('#spawn-browser-menu button:not([hidden])')].map(b=>b.textContent)") == [
-        'Off','Temporary Chrome','My Chrome']
-    js("document.querySelectorAll('#spawn-browser-menu button')[1].click()")
+    assert js("[...document.querySelectorAll('#spawn-browser-menu > button:not([hidden])')].map(b=>b.textContent)") == labels
+    assert js("document.querySelector('#spawn-ego-auth').hidden")
+    if offer_ego:
+        js(f"{browser_choice('ego lite')}.click()")
+        assert not js("document.querySelector('#spawn-ego-auth').hidden")
+        js("document.querySelector('#spawn-ego-auth [data-ego-auth=public]').click()")
+    js(f"{browser_choice('Temporary Chrome')}.click()")
     assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'temporary'
+    assert js("document.querySelector('#spawn-ego-auth').hidden")
     js("document.querySelector('#spawn-editor').requestSubmit()")
     assert js("document.querySelector('#spawn-summary').textContent.includes('Temporary Chrome')")
     state['spawn_receipt'] = {'state':'ready','name':'FixtureCurie'}
     js("document.querySelector('#spawn-confirm').click()")
     wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
-    posted = [body for operation, body in state['calls'] if operation == 'spawn']
-    assert posted[0]['browser_mode'] == 'temporary' and 'browser' not in posted[0]
+    [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert posted['browser_mode'] == 'temporary' and 'browser' not in posted and 'browser_auth' not in posted
 
 
 @pytest.mark.parametrize(('modes', 'fallback'), [
@@ -118,9 +135,10 @@ def test_my_chrome_diagnosis_controls_default_and_manual_choice(phone, modes, fa
     assert js("document.querySelector('#spawn-notice').textContent") == 'My Chrome: ' + reason
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
-    assert js("document.querySelector('#spawn-browser-menu button:last-child').disabled") is unavailable
+    personal = browser_choice('My Chrome')
+    assert js(f"{personal}.disabled") is unavailable
     if not unavailable:
-        js("document.querySelector('#spawn-browser-menu button:last-child').click()")
+        js(f"{personal}.click()")
         assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'personal'
     js("document.querySelector('#spawn-editor').requestSubmit()")
     assert js("document.querySelector('#spawn-notice').textContent") == 'My Chrome: ' + reason
@@ -137,8 +155,8 @@ def test_switching_to_antigravity_hides_tools_and_clears_the_launch_selection(ph
         'harnesses':[{'id':'antigravity', 'available':True, 'default':True}],
     })
     open_local_editor(phone, lambda: catalog)
-    js("""document.querySelector('#spawn-browser').click();
-        document.querySelectorAll('#spawn-browser-menu button')[1].click();
+    js(f"""document.querySelector('#spawn-browser').click();
+        {browser_choice('Temporary Chrome')}.click();
         document.querySelector('#spawn-model-chip').click();
         document.querySelector('#spawn-provider-tabs [aria-label=Antigravity]').click();""")
     assert js("document.querySelector('#spawn-tools').hidden")
@@ -181,8 +199,8 @@ def test_five_harnesses_offer_the_three_computer_use_modes(phone, provider, harn
             'Off','View','Control']
         js("([...document.querySelectorAll('#spawn-computer-menu button')].find(b=>b.textContent==="+json.dumps(label)+")).click()")
         assert js("document.querySelector('#spawn-computer').dataset.computerMode") == mode
-    js("""document.querySelector('#spawn-browser').click();
-        document.querySelectorAll('#spawn-browser-menu button')[1].click();
+    js(f"""document.querySelector('#spawn-browser').click();
+        {browser_choice('Temporary Chrome')}.click();
         const task=document.querySelector('#spawn-task');task.value='Review the workspace.';
         task.dispatchEvent(new Event('input'));document.querySelector('#spawn-editor').requestSubmit();""")
     assert js("document.querySelector('#spawn-summary').textContent.includes('View')")
