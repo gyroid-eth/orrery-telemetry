@@ -1881,3 +1881,76 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
         assert waits[-1] == 'editor_not_empty'
         assert attempt(old, text, received='read') == 'accepted'
     assert effects == ['paste-buffer', 'C-m']
+
+
+def test_codex_hidden_paste_cannot_be_counted_as_the_next_notice(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    adapter = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    submit = submission['submit']
+    scope = submit.__globals__
+    monkeypatch.setitem(scope, 'try_lock',
+                        lambda view: os.open(tmp_path / 'pane.lock', os.O_RDWR | os.O_CREAT, 0o600))
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .05, sleep=lambda _: None))
+    monkeypatch.setenv('AGENTSTACK_RUNTIME_DIR', str(tmp_path))
+    signals = tmp_path / 'agents' / 'Fixture'
+    signals.mkdir(parents=True)
+    notices = {}
+    for key in (747, 748):
+        signal = signals / f'{key}.signal'
+        signal.write_text('{}')
+        identity = adapter['_signal_identity'](signal)
+        handoff = adapter['_NotificationHandoff'](signal, identity, f'Fixture:{key}')
+        text = f'ORRERY Mail notification: message #{key} from Fixture [normal]: ' + 'x' * 300
+        notices[key] = handoff, text
+
+    active = 747
+    draft = ''
+    echo = False
+    queued, accepted, effects = [], [], []
+
+    def capsule(key):
+        return f"\x1b[36m[Pasted Content {len(notices[key][1])} chars]\x1b[39m"
+
+    def command(*args, input=None):
+        nonlocal draft
+        op = args[0]
+        if op == 'display-message':
+            width = 2 + len(submission['SGR'].sub('', draft))
+            metadata = f'/tmp/fixture.sock\t100\t%1\t200\t0\t0\t{width}\t1\tcodex\t82\t24'
+            return subprocess.CompletedProcess(args, 0, f'{metadata}\n› {draft}\n\n  ? for shortcuts\n', '')
+        if op == 'paste-buffer':
+            effects.append(('paste', active))
+            queued.append(active)
+            if echo:
+                draft = capsule(queued[0])
+        if op == 'send-keys':
+            effects.append(('enter', active))
+            accepted.append(queued.pop(0))
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    def attempt(key, *, retry=False):
+        nonlocal active
+        active = key
+        handoff, text = notices[key]
+        return submit(command, handoff.current, '%1', text, claim_handoff=handoff.claim,
+                      enter_handoff=handoff, retry_pending=retry, message_read=lambda: 'unread')
+
+    assert attempt(747) == 'unknown'
+    echo = True
+    assert attempt(748) == 'unknown'
+    assert effects == [('paste', 747)]
+    state_path = tmp_path / 'notify-state.json'
+    state = json.loads(state_path.read_text())
+    state['Fixture:747']['codex_paste']['observed'] -= 121
+    state_path.write_text(json.dumps(state))
+    assert attempt(748) == 'unknown'  # Expired, but the equal-sized capsule is ambiguous.
+    draft = capsule(747)
+    assert attempt(747, retry=True) == 'accepted'
+    state['Fixture:747']['last_result'] = 'success'
+    state_path.write_text(json.dumps(state))
+    assert attempt(748) == 'accepted'
+    assert accepted == [747, 748]
+    assert effects == [('paste', 747), ('enter', 747), ('paste', 748), ('enter', 748)]

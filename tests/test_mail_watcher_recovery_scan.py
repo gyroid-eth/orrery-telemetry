@@ -612,7 +612,8 @@ SHAPE=legacy deliver_worker "$1/4.signal" ProbeAgent mtime-1 Sender "fixture" no
     assert legacy.startswith('ORRERY Mail notification: message from Sender [normal]: fixture. Body (complete; ')
 
 
-def test_newer_notice_waits_only_for_a_live_owned_draft(tmp_path):
+@pytest.mark.parametrize("evidence", ["owned_draft", "codex_paste"])
+def test_newer_notice_waits_only_for_current_paste_evidence(tmp_path, evidence):
     scripts = _function(WATCHER.read_text(encoding="utf-8"), "state_should_attempt")
     signals = tmp_path / "agents" / "ProbeAgent"
     signals.mkdir(parents=True)
@@ -627,8 +628,10 @@ def test_newer_notice_waits_only_for_a_live_owned_draft(tmp_path):
         "agent": "ProbeAgent", "msg_key": "747", "last_result": "submit_failed",
         "last_attempt_epoch": now - 40, "editor_handoff_epoch": now - 45,
         "wait_reason": "enter_not_confirmed",
-        "owned_draft": {"pane_owner": "100:200", "signal": identity, "observation_ttl": 120},
+        evidence: {"signal": identity, "observation_ttl": 120},
     }
+    if evidence == "codex_paste":
+        observed[evidence]["observed"] = now - 40
     state = tmp_path / "state.json"
 
     def allowed(path):
@@ -639,7 +642,11 @@ def test_newer_notice_waits_only_for_a_live_owned_draft(tmp_path):
     state.write_text(json.dumps({"ProbeAgent:747": observed}))
     assert allowed(owner)  # Only the existing owner needs to reprobe this pane.
     assert not allowed(later)
-    state.write_text(json.dumps({"ProbeAgent:747": {**observed, "owned_draft": None}}))
+    expired = {**observed, "last_attempt_epoch": now - 140,
+               evidence: {**observed[evidence], "observed": now - 140}}
+    state.write_text(json.dumps({"ProbeAgent:747": expired}))
+    assert allowed(later)
+    state.write_text(json.dumps({"ProbeAgent:747": {**observed, evidence: None}}))
     assert allowed(later)  # The owner saw the pane change.
     state.write_text(json.dumps({"ProbeAgent:747": observed}))
     owner.unlink()

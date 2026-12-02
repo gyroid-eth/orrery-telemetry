@@ -267,9 +267,8 @@ last_attempt = int(entry.get("last_attempt_epoch", 0) or 0)
 if now - last_attempt < cooldown:
     sys.exit(1)
 
-# The oldest notice with a verified draft probes the pane on the normal
-# schedule. Later notices stay pending until that owner settles or its
-# evidence changes. Limit this to the per-message layout with known IDs.
+# The oldest notice with a queued Codex paste or a verified draft probes
+# on the normal schedule. Later notices wait while the evidence is current.
 signal = Path(signal_file)
 message_id = re.compile(r"[1-9][0-9]{0,18}")
 if (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
@@ -283,18 +282,23 @@ if (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
         if (not isinstance(previous_key, str) or not message_id.fullmatch(previous_key)
                 or int(previous_key) >= int(msg_key)):
             continue
-        episode = previous.get("owned_draft")
-        observed = previous.get("last_attempt_epoch")
-        ttl = episode.get("observation_ttl", 120) if isinstance(episode, dict) else None
-        if type(observed) is not int or type(ttl) is not int or not 0 <= now - observed <= ttl:
-            continue
         try:
             info = signal.with_name(f"{previous_key}.signal").lstat()
         except OSError:
             continue
         identity = f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}"
-        if stat.S_ISREG(info.st_mode) and episode.get("signal") == identity:
-            sys.exit(1)
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        for episode, observed in (
+            (previous.get("owned_draft"), previous.get("last_attempt_epoch")),
+            (previous.get("codex_paste"), None),
+        ):
+            if not isinstance(episode, dict) or episode.get("signal") != identity:
+                continue
+            observed = episode.get("observed", observed)
+            ttl = episode.get("observation_ttl", 120)
+            if type(observed) is int and type(ttl) is int and 0 <= now - observed <= ttl:
+                sys.exit(1)
 sys.exit(0)
 PY
 }
@@ -490,6 +494,7 @@ try:
     if result == "success" or entry.get("terminal"):
         entry.pop("editor_handoff_epoch", None)
         entry.pop("editor_submit_attempted", None)
+        entry.pop("codex_paste", None)
     if pane_owner and signal_identity and entry.get("editor_handoff_epoch"):
         episode = entry.get("owned_draft") or {}
         if (episode.get("pane_owner"), episode.get("signal")) != (pane_owner, signal_identity):
