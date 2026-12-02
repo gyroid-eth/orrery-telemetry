@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Capture Claude Code status-line quota fields into ORRERY runtime state.
+"""Capture Claude Code status-line quota and context into ORRERY runtime state.
 
 This helper is intentionally opt-in. ORRERY does not overwrite an existing
 Claude statusLine command. Operators who choose this helper receive a compact
 status line, including the context percentage Claude Code reports, while the
-quota fields are copied into dashboard runtime state.
+quota and context fields are copied into dashboard runtime state.
 
 An operator who already has a status line keeps it by wrapping it::
 
@@ -16,6 +16,7 @@ the wrapped command's stdin and its output is passed through verbatim.
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import math
 import os
@@ -26,15 +27,28 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
+try:
+    from dashboard import context_observation
+except ModuleNotFoundError:  # direct statusLine command
+    import context_observation
+
+
+def _runtime_dir() -> pathlib.Path:
+    runtime = os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip()
+    if runtime:
+        return pathlib.Path(runtime).expanduser()
+    home = os.environ.get("AGENTSTACK_HOME", "").strip()
+    if home:
+        return pathlib.Path(home).expanduser() / "runtime"
+    installed = pathlib.Path(__file__).resolve().parent.parent
+    if (installed / "install-state.json").is_file():
+        return installed / "runtime"
+    return pathlib.Path("~/.agentstack/runtime").expanduser()
+
 
 def _snapshot_path() -> pathlib.Path:
     explicit = os.environ.get("AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT", "").strip()
-    if explicit:
-        return pathlib.Path(explicit).expanduser()
-    runtime = os.environ.get("AGENTSTACK_RUNTIME_DIR", "").strip()
-    if runtime:
-        return pathlib.Path(runtime).expanduser() / "claude-quota.json"
-    return pathlib.Path("~/.agentstack/runtime/claude-quota.json").expanduser()
+    return pathlib.Path(explicit).expanduser() if explicit else _runtime_dir() / "claude-quota.json"
 
 
 def _replace_snapshot(temporary: pathlib.Path, target: pathlib.Path) -> None:
@@ -158,19 +172,6 @@ def _remaining(window: object) -> float | None:
     return max(0.0, min(100.0, 100.0 - used))
 
 
-def _context_used(payload: dict) -> int | None:
-    """The payload's context reading, or None when it is not a usable number."""
-    window = payload.get("context_window")
-    if not isinstance(window, dict):
-        return None
-    value = window.get("used_percentage")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if not math.isfinite(value) or not 0 <= value <= 100:
-        return None
-    return int(value + 0.5)
-
-
 def _delegate(command: list[str], raw: str) -> int:
     """Run the operator's own status line with the untouched payload."""
     try:
@@ -205,7 +206,10 @@ def main(argv: list[str] | None = None) -> int:
         return _delegate(delegate, raw) if delegate else 0
 
     rate_limits = payload.get("rate_limits")
-    _write_snapshot(rate_limits)
+    with suppress(OSError, RuntimeError, ValueError):
+        _write_snapshot(rate_limits)
+    with suppress(OSError, RuntimeError, ValueError):
+        context_observation.observe_claude(_runtime_dir(), payload)
 
     if delegate:
         return _delegate(delegate, raw)
@@ -216,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         model_name = "Claude"
     parts = [f"[{model_name}]"]
-    ctx = _context_used(payload)
+    ctx = context_observation.claude_used_percentage(payload.get("context_window"))
     if ctx is not None:
         parts.append(f"ctx: {ctx}% used")
     if isinstance(rate_limits, dict):

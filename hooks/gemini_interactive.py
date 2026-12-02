@@ -34,6 +34,10 @@ PROGRAM = "antigravity"
 TMUX_FORMAT = "#{session_name}|#{session_id}|#{session_created}|#{pid}"
 MCP_PREPARING = "@orrery-agy-mcp-preparing"
 STARTUP_TIMEOUT = 22
+GUARD_HOOK_TIMEOUT = 10
+# A write runs up to three checks serially. Leave time for the wrapper too.
+GUARD_PRE_TOOL_TIMEOUT = 35
+PREVIOUS_PRE_TOOL_TIMEOUT = 12
 TOOL_REFUSAL_RULE = Path(".agents/rules/orrery-tool-refusals.md")
 RULE_HEADER = b"---\ntrigger: always_on\n---\n\n<!-- ORRERY: tool refusal rule -->\n\n"
 WRITE_TOOLS = {
@@ -104,12 +108,13 @@ def read_status(runtime, name, identity):
     return record if record.get("tmux") == identity else {}
 
 
-def _guard_events(python, *, user=False, matcher=GUARD_MATCHER, post=False):
+def _guard_events(python, *, user=False, matcher=GUARD_MATCHER, post=False,
+                  pre_timeout=GUARD_PRE_TOOL_TIMEOUT):
     script = str(Path(__file__).resolve())
     writes = "|".join(WRITE_TOOLS)
     command = shlex.join([python, script, "user-guard" if user else "guard"])
     events = {"PreToolUse": [{"matcher": writes if user else matcher, "hooks": [
-        {"type": "command", "command": command, "timeout": 12},
+        {"type": "command", "command": command, "timeout": 12 if user else pre_timeout},
     ]}]}
     if post:
         command = shlex.join([python, script, "post-guard", *(["--user"] if user else [])])
@@ -119,7 +124,8 @@ def _guard_events(python, *, user=False, matcher=GUARD_MATCHER, post=False):
     return events
 
 
-def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER, post=None):
+def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER, post=None,
+                      pre_timeout=GUARD_PRE_TOOL_TIMEOUT):
     if post is None:
         post = _instance_active()
     history = _history()
@@ -127,7 +133,8 @@ def _configured_hooks(python, *, suffix="", matcher=GUARD_MATCHER, post=None):
               "timeout": 2}
     return {
         history["GROUP"] + suffix: {event: [reader] for event in history["HOOKS"]},
-        "orrery-child" + suffix: _guard_events(python, matcher=matcher, post=post),
+        "orrery-child" + suffix: _guard_events(
+            python, matcher=matcher, post=post, pre_timeout=pre_timeout),
     }
 
 
@@ -183,11 +190,17 @@ def validate_plan(plan, *, refresh_hooks=False):
         if path.is_symlink():
             raise ValueError("Antigravity child reservation hook is unavailable")
         saved = child_resume._load_state(path)
-        current = _configured_hooks(plan["python"])
+        python = plan["python"]
+        current = _configured_hooks(python)
         if saved != current:
-            # Only upgrade the exact declaration written by the previous launcher.
-            if saved not in (_configured_hooks(plan["python"], post=False),
-                             _configured_hooks(plan["python"], matcher=PREVIOUS_GUARD_MATCHER, post=False)):
+            # Only upgrade declarations that a managed launcher wrote.
+            if saved not in (
+                _configured_hooks(python, post=False),
+                _configured_hooks(python, pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),
+                _configured_hooks(python, post=False, pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),
+                _configured_hooks(python, matcher=PREVIOUS_GUARD_MATCHER, post=False,
+                                  pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),
+            ):
                 raise ValueError("Antigravity child reservation hook is unavailable")
             if refresh_hooks:
                 child_resume._atomic_json(path, current)
@@ -884,8 +897,11 @@ def _managed_hook_is_loaded(runtime, name, cwd):
             return False
         config_dir = state_path.with_suffix(".agy-config") if uses_launch_config(plan) else cwd
         groups = history["_read"](_guard_config(config_dir))
-        expected = _guard_events(plan["python"], post=True)
-        return any(re.fullmatch(r"orrery-child(?:-[a-f0-9]{32})?", group) and events == expected
+        expected = (
+            _guard_events(plan["python"], post=True),
+            _guard_events(plan["python"], post=True, pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),
+        )
+        return any(re.fullmatch(r"orrery-child(?:-[a-f0-9]{32})?", group) and events in expected
                    for group, events in groups.items())
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -959,11 +975,15 @@ def _hook_document(event, cwd, mode, inputs, *, reservation_target=None):
     return json.dumps(document)
 
 
-def _run_guard_hooks(checks, payload, cwd, *, overwrite=None, timeout=3):
+def _run_guard_hooks(checks, payload, cwd, *, overwrite=None):
     for hook in checks:
         interpreter = sys.executable if hook.endswith(".py") else "/bin/bash"
-        result = subprocess.run([interpreter, str(_home() / "hooks" / hook)],
-                                input=payload, text=True, capture_output=True, cwd=cwd, timeout=timeout)
+        try:
+            result = subprocess.run([interpreter, str(_home() / "hooks" / hook)],
+                                    input=payload, text=True, capture_output=True,
+                                    cwd=cwd, timeout=GUARD_HOOK_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return {"decision": "deny", "reason": f"ORRERY hook timed out ({hook})"}
         if result.returncode:
             reason = getattr(result, "stderr", "").strip()
             if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
@@ -980,7 +1000,7 @@ def user_guard(event, cwd, *, post=False):
     target = tool["args"][path_key]
     payload = _hook_document(event, cwd, mode, {"file_path": target}, reservation_target=target)
     hook = "release-file-reservation.sh" if post else "check-file-reservation.sh"
-    return _run_guard_hooks([hook], payload, cwd, timeout=10)
+    return _run_guard_hooks([hook], payload, cwd)
 
 
 def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
@@ -1031,7 +1051,7 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, post=False):
         checks.append("check-file-reservation.sh")
     if post:
         checks = ["release-file-reservation.sh"]
-    return _run_guard_hooks(checks, payload, cwd, overwrite=overwrite, timeout=10 if instance else 3)
+    return _run_guard_hooks(checks, payload, cwd, overwrite=overwrite)
 
 
 def main():

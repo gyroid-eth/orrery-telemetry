@@ -47,6 +47,7 @@ from socketserver import TCPServer
 import urllib.parse
 import urllib.request
 from collections import defaultdict, deque, OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
@@ -83,6 +84,7 @@ try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
+    from dashboard import context_observation
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
     import codex_models
@@ -93,6 +95,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_runtime
     import harness_helpers
     import harness_context
+    import context_observation
     import harness_activity
     import dsh_history
     import hermes_history
@@ -103,8 +106,10 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
 
 try:
     from dashboard.providers.codex_app import CodexAppRuntimeProvider
+    from dashboard.display_observation import SessionObservation
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from providers.codex_app import CodexAppRuntimeProvider
+    from display_observation import SessionObservation
 
 try:
     from dashboard.quotas import build_default_service as _build_quota_service
@@ -831,7 +836,7 @@ def _tmux_run(args,**kwargs):
     if consumer is None:return subprocess.run(['tmux',*args],**kwargs)
     return consumer.command(args,**kwargs)
 
-def _tmux(args: list[str]) -> str:
+def _tmux_stdout(args: list[str]) -> str | None:
     try:
         out = _tmux_run(
             args,
@@ -839,16 +844,93 @@ def _tmux(args: list[str]) -> str:
             text=True,
             timeout=5,
         )
-        return out.stdout if out.returncode == 0 else ""
+        return out.stdout if out.returncode == 0 else None
     except Exception:
-        return ""
+        return None
+
+
+def _tmux(args: list[str]) -> str:
+    return _tmux_stdout(args) or ""
+
+
+_DISPLAY_SESSION_OBSERVATION = SessionObservation()
+_DISPLAY_OBSERVATION_CONTEXT = threading.local()
+_TMUX_ACTIVE_PANE_WITNESS = "#{session_id}/#{pane_id}/#{pane_pid}/#{pid}"
+_TMUX_CLIENT_SESSION_WITNESS = "#{session_id}/#{pid}"
+
+
+@contextlib.contextmanager
+def _display_observation_scope():
+    previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False)
+    _DISPLAY_OBSERVATION_CONTEXT.active = True
+    try:
+        yield
+    finally:
+        _DISPLAY_OBSERVATION_CONTEXT.active = previous
+
+
+def _display_tmux_identity():
+    """Resolve the endpoint through the same admission as the tmux commands."""
+    try:
+        key = _tmux_consumer_key()
+        if key is None:
+            return None
+        consumer = _legacy_tmux_consumer()
+        if (consumer is None or not _consumer_matches_key(consumer, key)
+                or not _consumer_still_current(consumer)
+                or key != _tmux_consumer_key()):
+            return None
+        return key, consumer.transport.identity, consumer.transport.server_pid
+    except Exception:
+        return None
+
+
+def _observe_display_tmux() -> tuple[dict, bool]:
+    complete = True
+
+    def read(args: list[str]) -> str:
+        nonlocal complete
+        output = _tmux_stdout(args)
+        if output is None:
+            complete = False
+            return ""
+        return output
+
+    # The socket can stay the same while a session or its active pane changes.
+    # Retry a mismatched inventory once. Individual command failures retain
+    # the existing partial-read behavior and never enter the shared cache.
+    for _ in range(2):
+        rows, consistent = _read_tmux_state(read, verify_generation=True)
+        if consistent or not complete:
+            break
+    _prune_runtime_cache(rows)
+    return rows, complete and consistent
+
+
+def _display_tmux_state() -> dict:
+    if not getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False):
+        return tmux_state()
+    return _DISPLAY_SESSION_OBSERVATION.read(
+        _observe_display_tmux, identity=_display_tmux_identity, fallback=tmux_state,
+    )
 
 
 def tmux_state() -> dict:
     """Batch session and active-pane metadata for the roster and its callers."""
-    sessions: dict[str, dict] = {}
+    sessions, _ = _read_tmux_state(_tmux)
+    _prune_runtime_cache(sessions)
+    return sessions
 
-    fmt = SEP.join([
+
+def _read_tmux_state(
+    read: Callable[[list[str]], str], *, verify_generation: bool = False,
+) -> tuple[dict, bool]:
+    sessions: dict[str, dict] = {}
+    expected_panes: dict[str, str] = {}
+    matched_panes: set[str] = set()
+    consistent = True
+
+    fields = [
         "#{session_name}",
         "#{session_created}",
         "#{session_activity}",
@@ -860,9 +942,17 @@ def tmux_state() -> dict:
         "#{pid}",
         "#{" + claude_history.CONVERSATION_RESUME_OPTION + "}",
         "#{" + _CLAUDE_CONVERSATION_TOOLS_ENV + "}",
-    ])
-    for line in _tmux(["list-sessions", "-F", fmt]).splitlines():
+    ]
+    if verify_generation:
+        fields.append(_TMUX_ACTIVE_PANE_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-sessions", "-F", fmt]).splitlines():
         parts = _split_tmux_fields(line)
+        if verify_generation:
+            if len(parts) != len(fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
+                consistent = False
+                continue
+            expected_panes[parts[0]] = parts[-1]
         if len(parts) < 3:
             continue
         name, created, activity = parts[0], parts[1], parts[2]
@@ -888,18 +978,24 @@ def tmux_state() -> dict:
         }
 
     # アクティブウィンドウのアクティブペインだけを採用 (title last + maxsplit)
-    fmt = SEP.join(
-        [
-            "#{session_name}",
-            "#{window_active}#{pane_active}",
-            "#{pane_current_command}",
-            "#{pane_pid}",
-            "cwd=#{pane_current_path}",
-            "#{pane_title}",
-        ]
-    )
-    for line in _tmux(["list-panes", "-a", "-F", fmt]).splitlines():
-        parts = _split_tmux_fields(line, 5)
+    fields = [
+        "#{session_name}",
+        "#{window_active}#{pane_active}",
+        "#{pane_current_command}",
+        "#{pane_pid}",
+        "cwd=#{pane_current_path}",
+        "#{pane_title}",
+    ]
+    if verify_generation:
+        fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-panes", "-a", "-F", fmt]).splitlines():
+        parts = _split_tmux_fields(line, len(fields) - 1)
+        if verify_generation:
+            if len(parts) != len(fields):
+                consistent = False
+                continue
+            witness, *parts = parts
         cwd = None
         if len(parts) >= 5:
             name, flags, cmd, pane_pid = parts[:4]
@@ -917,15 +1013,28 @@ def tmux_state() -> dict:
             continue
         if flags != "11":  # active window + active pane
             continue
+        if verify_generation:
+            if expected_panes.get(name) != witness or name in matched_panes:
+                consistent = False
+                continue
+            matched_panes.add(name)
         if name in sessions:
             sessions[name]["cmd"] = cmd
             sessions[name]["pane_pid"] = _to_int(pane_pid)
             sessions[name]["cwd"] = cwd
             sessions[name]["title"] = title
 
-    fmt = SEP.join(["#{client_session}", "#{client_tty}"])
-    for line in _tmux(["list-clients", "-F", fmt]).splitlines():
+    fields = ["#{client_session}", "#{client_tty}"]
+    if verify_generation:
+        fields.append(_TMUX_CLIENT_SESSION_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-clients", "-F", fmt]).splitlines():
         parts = _split_tmux_fields(line)
+        if verify_generation:
+            row = sessions.get(parts[0])
+            if len(parts) != len(fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
+                consistent = False
+                continue
         if len(parts) < 2:
             continue
         sname, tty = parts[0], parts[1]
@@ -933,8 +1042,7 @@ def tmux_state() -> dict:
             sessions[sname]["attached"] = True
             sessions[sname]["client_tty"] = tty
 
-    _prune_runtime_cache(sessions)
-    return sessions
+    return sessions, consistent and expected_panes.keys() == matched_panes
 
 
 def _to_int(s: str) -> int:
@@ -1445,11 +1553,12 @@ class _AgentsAnswer:
 
     def __init__(self, history_days: float | None, live_first: bool = False) -> None:
         defer = live_first and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
-        self.payload = {
-            "ts": int(time.time()),
-            "history_days": history_days,
-            "agents": build_agents(history_days, defer_history=True) if defer else build_agents(history_days),
-        }
+        with _display_observation_scope():
+            self.payload = {
+                "ts": int(time.time()),
+                "history_days": history_days,
+                "agents": build_agents(history_days, defer_history=True) if defer else build_agents(history_days),
+            }
         if _INSTANCE_SCOPE is None:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
         else:
@@ -1515,6 +1624,7 @@ _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
 def invalidate_display_reuse() -> None:
     """Forget every reused display answer; call after any state change."""
     global _GRAPH_CACHE
+    _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
@@ -2387,6 +2497,7 @@ def _instance_app_matches(runtime: dict, agent_id: int, project_key: str) -> boo
 
 
 def _card_codex_provenance(row, session, registration):
+    expected_at = None
     if session:
         launch = _card_private_mapping(Path(CODEX_LAUNCH_DIR) / f"{registration['agent_id']}.json")
         live_id = _card_session_env(row["name"], session, "AGENTSTACK_CODEX_LAUNCH_ID",
@@ -2400,7 +2511,7 @@ def _card_codex_provenance(row, session, registration):
             return {}
     provenance, error = _codex_resume_provenance(
         row["name"], registration=registration, transcript_path=row["transcript_path"])
-    return provenance if provenance and not error else {}
+    return {**provenance, "expected_at": expected_at} if provenance and not error else {}
 
 
 def _codex_saved_permission_tools(directory, name, state):
@@ -2492,6 +2603,25 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
     if mode not in ("off", "view", "control"):
         mode = tools.screen_mode(spec) or "off"
     return {**agent_card.antigravity_tool_permissions(spec, mode), "browser_mode": browser_mode}
+
+
+def _session_context_fields(row, session, registration, provenance):
+    """Overlay provider data on the pane fields after live-history verification."""
+    if (row.get("running") is not True or not session or not registration
+            or row.get("history_binding") != "bound" or row.get("reader_phase") == "compacting"):
+        return {}
+    sid, transcript = row.get("history_session_id"), row.get("transcript_path")
+    program, created = row.get("program"), session.get("created")
+    if program in ("claude", "claude-code"):
+        return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created)
+    if program in _CODEX_PROGRAMS and provenance:
+        expected_at = provenance.get("expected_at")
+        now = time.time()
+        if (type(expected_at) in (int, float) and 0 < expected_at <= now
+                and type(created) in (int, float) and 0 < created <= now):
+            # Resume can temporarily retain the preceding history receipt.
+            return context_observation.codex_context(sid, transcript, max(created, expected_at))
+    return {}
 
 
 def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None):
@@ -2733,6 +2863,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         **({"permission_managed_launch": True} if adoption and not permission_reason else {}),
         "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
+        **_session_context_fields(row, session, registration, provenance),
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,
         "parent_state": parent_state, "parent_agent": parent,
@@ -2824,7 +2955,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         timings[label] += now - phase_start
         phase_start = now
 
-    sessions = tmux_state()
+    sessions = _display_tmux_state()
     record_timing("tmux")
     mail_agents, mail_instr = (agentmail_state(instruction_names=sessions)
                               if defer_history else agentmail_state())
@@ -3863,7 +3994,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
     can reuse the tmux/process snapshot it was decided from."""
     mx = max((n["last_active"] for n in nodes if n["last_active"]), default=0)
     win = days * 86400
-    sessions = tmux_state()  # name -> {attached, cmd, title, activity, ...}
+    sessions = _display_tmux_state()  # name -> {attached, cmd, title, activity, ...}
     codex_apps = _codex_app_runtimes()
     programs = {n["name"]: (n.get("program") or "") for n in nodes}
     process_tree = (
@@ -3909,11 +4040,12 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
 def _graph_response(days: float, show_all: bool, spawn_only: bool) -> dict:
     """The /api/graph body. spawn_only computes nothing per row."""
     try:
-        if spawn_only:
-            payload = {"nodes": [], "edges": [], "spawn_only": True,
-                       **graph_spawn_payload(days, show_all)}
-        else:
-            payload = graph_payload(days, show_all)
+        with _display_observation_scope():
+            if spawn_only:
+                payload = {"nodes": [], "edges": [], "spawn_only": True,
+                           **graph_spawn_payload(days, show_all)}
+            else:
+                payload = graph_payload(days, show_all)
     except _GraphMailScopeUnavailable:
         raise
     except Exception as e:  # noqa: BLE001
@@ -3962,6 +4094,27 @@ def graph_payload(days: float, show_all: bool) -> dict:
         }
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all)
     now_real = int(time.time())
+    claude_index = None
+
+    def bound_context(name, program, session):
+        nonlocal claude_index
+        registration = _resume_registration(name, {program})
+        if registration is None:
+            return {}
+        if program in {"claude", "claude-code"} and claude_index is None:
+            claude_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
+        row = {"name": name, "program": program, "running": True, "created": session.get("created")}
+        if _INSTANCE_SCOPE is not None:
+            binding = _instance_pane_binding(row, session, registration["agent_id"],
+                                             now=now_real, claude_index=claude_index)
+        else:
+            binding = _history_binding_fields(row, now=now_real, claude_index=claude_index,
+                                              session_state=session)
+        if not binding or binding.get("history_binding") != "bound":
+            return {}
+        row.update(binding)
+        provenance = _card_codex_provenance(row, session, registration) if program in _CODEX_PROGRAMS else {}
+        return _session_context_fields(row, session, registration, provenance)
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
@@ -3992,12 +4145,19 @@ def graph_payload(days: float, show_all: bool) -> dict:
         sig = max(0.0, min(1.0, 1.0 - delta / 480.0))
         # graph ノードは全て ORRERY Mail 登録済。present だが claude 非稼働
         # = exit 済でセッションだけ残った husk → idle ではなく finished
-        # HP(ctx 残量) + 動作状態は running のみ取得（capture-pane 抑制）
+        # HP(ctx 残量) + 動作状態は running のみ取得
         rt = (
             (_native_context_runtime(name, s.get("created"), s.get("session_id"), program)
              if program in harness_runtime.HARNESSES
              else _agent_runtime(name, s.get("created"), s.get("session_id")))
             if running else {}
+        )
+        provider = agent_card.HARNESS_KIND.get(program)
+        phase = rt.get("_reader_compaction")
+        context = (
+            bound_context(name, program, s)
+            if running and provider in {"claude", "codex"} and (not phase or phase[0] != provider)
+            else {}
         )
         return {
             "present": True,
@@ -4007,10 +4167,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "state": ("unknown" if program in harness_runtime.HARNESSES and agent_alive is None
                       else "run" if running else "finished"),
             "sig": round(sig, 3) if running else 0.0,
-            "ctx_used": rt.get("ctx_used"),
+            "ctx_used": context.get("ctx_used", rt.get("ctx_used")),
             "act_state": rt.get("act_state"),
             "provider_stall": _provider_stall_view(name, s) if running else None,
-            "ctx_window": rt.get("ctx_window"),  # ペイン直読み（権威）
+            "ctx_window": context.get("ctx_window", rt.get("ctx_window")),
             "work_disp": rt.get("work_disp"),    # work 中の経過（live）
             "work_secs": rt.get("work_secs"),
             "last_disp": rt.get("last_disp"),    # wait 中の直前ターン尺
@@ -4033,7 +4193,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
          "lifecycle": persistent_profiles.get(n["name"], {}).get("lifecycle", "unknown"),
          "interaction": persistent_profiles.get(n["name"], {}).get("interaction", "unknown"),
          **(lv := live(n["name"], n.get("program"))),
-         # 窓: running はペイン直読み(権威)、不在はモデル文字列で補完
+         # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
                         else lv.get("ctx_window") or _ctx_window(n.get("model"))),
          # モデル: pane 由来を優先 (warm pool claim で DB が乖離するケース)

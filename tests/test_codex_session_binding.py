@@ -437,6 +437,7 @@ def _codex_entrypoint_layout(tmp_path: Path, layout: str) -> dict[str, Path]:
             "dashboard/codex_models.py",
             "hooks/child_resume.py",
             "hooks/prepare-codex-session-binding.py",
+            "scripts/codex_plugin_trust.py",
             "integrations/codex_app/plugin/scripts/record-codex-session-index.py",
         ):
             source = ROOT / relative
@@ -1255,6 +1256,68 @@ def test_unclaimed_resume_keeps_the_exact_previous_receipt_authoritative(
     assert state["history_binding"] == "bound"
     assert state["history_session_id"] == SESSION_ID
     assert state["transcript_path"] == str(binding_env["transcript"])
+
+
+def test_context_follows_verified_codex_launch_compact_and_same_name_new_session(binding_env, tmp_path, monkeypatch):
+    codex_home = tmp_path / "fixture-codex-home"
+    codex_home.mkdir()
+    settings = codex_home / "config.toml"
+    settings.write_text('model = "fixture-model"\n[history]\npersistence = "save-all"\n')
+    original_settings = settings.read_bytes()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    transcript = binding_env["transcript"]
+
+    def add_count(path, observed_at, tokens):
+        with path.open("a") as stream:
+            stream.write(json.dumps({
+                "type": "event_msg", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(observed_at)),
+                "payload": {"type": "token_count", "info": {"model_context_window": 100000,
+                    "last_token_usage": {"total_tokens": tokens}, "total_token_usage": {"total_tokens": 999999}}},
+            }) + "\n")
+
+    def shown(launch_id):
+        health = server._codex_history_binding(AGENT, now=400)
+        row = {"name": AGENT, "running": True, "program": "codex", "ctx_used": 12, **health}
+        marker = "AGENTSTACK_CODEX_LAUNCH_ID"
+        session = {"created": 100, "codex_launch_id": launch_id,
+                   "_display_environment": {marker: f"{marker}={launch_id}"}}
+        registration = binding_env["registration"]
+        provenance = (server._card_codex_provenance(row, session, registration)
+                      if health["history_binding"] == "bound" else {})
+        return {**row, **server._session_context_fields(row, session, registration, provenance)}["ctx_used"]
+
+    startup, startup_id = _prepare_standalone(binding_env, now=100)
+    assert _record(binding_env, startup, startup_id) == "bound"
+    add_count(transcript, 101, 56000)
+    assert shown(startup_id) == 50
+
+    resume, resume_id = _prepare_standalone(binding_env, launch_kind="resume", now=200)
+    assert shown(resume_id) == 12
+    receipt = json.loads(resume.read_bytes())
+    for invalid in (None, "200", time.time() + 60):
+        resume.write_text(json.dumps({**receipt, "expected_at": invalid}))
+        assert shown(resume_id) == 12
+    resume.write_text(json.dumps(receipt))
+    assert _record(binding_env, resume, resume_id, source="resume") == "bound"
+    add_count(transcript, 201, 12000)
+    assert shown(resume_id) == 0
+    with transcript.open("a") as stream:
+        stream.write('{"type":"compacted","payload":{}}\n')
+    assert shown(resume_id) == 12
+
+    same_name, another_launch = _prepare_standalone(binding_env, now=300)
+    other_id = "01d13f58-8e1a-7777-a3d8-e2ba243cdb50"
+    other = transcript.with_name("rollout-new.jsonl")
+    _rollout(other, other_id)
+    assert shown(another_launch) == 12
+    assert _record({**binding_env, "transcript": other}, same_name, another_launch, session_id=other_id) == "bound"
+    assert shown(another_launch) == 12
+    add_count(other, 301, 34000)
+    assert shown(another_launch) == 25
+    assert shown(resume_id) == 12
+    assert settings.read_bytes() == original_settings
+    assert _prepare(binding_env, now=400, history_mode="disabled")
+    assert shown(another_launch) == 12
 
 
 def test_startup_expectation_invalidates_an_unclaimed_resume_fallback(

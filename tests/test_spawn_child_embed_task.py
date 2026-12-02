@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -227,6 +228,109 @@ def test_orrery_only_stops_before_cli_when_profile_home_cannot_be_built(
     assert not tmux_log.exists() or "new-session" not in tmux_log.read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize(("scenario", "failure"), [
+    ("trusted", ""),
+    ("modified", "codex_hook_review"),
+    ("untrusted", "codex_hook_review"),
+    ("unknown", "codex_hook_status"),
+    ("partial", "codex_hook_status"),
+    ("outside-cache", "codex_hook_status"),
+    ("disabled-hook", "codex_hook_status"),
+])
+def test_codex_child_checks_effective_home_before_opening_tmux(tmp_path, scenario, failure):
+    env, workdir = _fake_launch_env(tmp_path, codex=True)
+    _enable_fake_codex_profile(tmp_path, env)
+    source = pathlib.Path(env["CODEX_HOME"]) / "config.toml"
+    plugin = "agentstack-codex-app@agentstack-local"
+    with source.open("a", encoding="utf-8") as config:
+        config.write(f'\n[plugins."{plugin}"]\nenabled = true\n')
+    original = source.read_bytes()
+    cached = source.parent / "plugins/cache/agentstack-local/agentstack-codex-app/0.1.0"
+    shutil.copytree(ROOT / "integrations/codex_app/plugin", cached)
+    plugin_root = tmp_path / "foreign-plugin" if scenario == "outside-cache" else cached
+    if plugin_root != cached:
+        shutil.copytree(cached, plugin_root)
+    definition = plugin_root / "hooks/hooks.json"
+    declared = json.loads(definition.read_text())["hooks"]
+    rows = []
+    for event, groups in declared.items():
+        for group in groups:
+            for handler in group["hooks"]:
+                rows.append(dict(
+                    source="plugin", sourcePath=str(definition.resolve()), isManaged=False,
+                    pluginId=plugin, eventName=event, key=f"{plugin}:{len(rows)}",
+                    currentHash="sha256:fixture", handler=handler, timeoutSec=handler["timeoutSec"],
+                    trustStatus="trusted", enabled=True,
+                ))
+    if scenario == "partial":
+        rows.pop()
+    elif scenario == "disabled-hook":
+        rows[0]["enabled"] = False
+    elif scenario in ("modified", "untrusted", "unknown"):
+        rows[0]["trustStatus"] = None if scenario == "unknown" else scenario
+    # Other marketplaces must not gate this plugin.
+    rows.append(dict(source="plugin", pluginId="agentstack-codex-app@different", trustStatus="modified"))
+    audit = tmp_path / "hooks-list.jsonl"
+    codex = tmp_path / "bin/codex"
+    _executable(codex, f"""#!{sys.executable}
+import json, os, pathlib, sys
+
+if sys.argv[1:] == ['--version']:
+    print('codex-cli 0.171.0')
+elif sys.argv[1:] == ['--help']:
+    print('  --ask-for-approval <POLICY>')
+elif sys.argv[1:] == ['app-server']:
+    assert pathlib.Path(os.environ['CODEX_HOME']).name == 'HookReview.codex-home'
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request['method']
+        if method == 'initialized':
+            continue
+        assert method in ('initialize', 'hooks/list')
+        if method == 'hooks/list':
+            assert pathlib.Path.cwd() == pathlib.Path({str(workdir.resolve())!r})
+            assert request['params'] == {{'cwds': [{str(workdir.resolve())!r}]}}
+            with pathlib.Path({str(audit)!r}).open('a') as log:
+                log.write(json.dumps(request['params']) + '\\n')
+        result = {{}} if method == 'initialize' else {{'data': [{{
+            'cwd': request['params']['cwds'][0],
+            'hooks': {rows!r},
+        }}]}}
+        print(json.dumps({{'id': request['id'], 'result': result}}), flush=True)
+""")
+    handoff = _codex_handoff(tmp_path, "HookReview")
+    result = subprocess.run(
+        ["/bin/bash", str(SPAWN), "--pre-registered", "HookReview", "--child-token-file", str(handoff),
+         "--codex", "--codex-mcp", "orrery-only", "task", str(workdir)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+    )
+    tmux_log = pathlib.Path(env["FAKE_TMUX_LOG"])
+    launched = tmux_log.exists() and "new-session" in tmux_log.read_text(encoding="utf-8")
+    assert source.read_bytes() == original
+    assert len(audit.read_text().splitlines()) == 1
+    if failure:
+        assert result.returncode != 0 and not launched
+        assert f"[launch-failure] code={failure} cli=Codex" in result.stderr
+    else:
+        assert result.returncode == 0 and launched, result.stderr
+
+
+@pytest.mark.parametrize("config", [
+    None,
+    "",
+    '[plugins."agentstack-codex-app@agentstack-local"]\nenabled = false\n',
+    '[plugins."different@agentstack-local"]\nenabled = true\n',
+])
+def test_optional_hook_plugin_does_not_require_app_server(tmp_path, monkeypatch, config):
+    from scripts import codex_plugin_trust
+
+    if config is not None:
+        (tmp_path / "config.toml").write_text(config)
+    monkeypatch.setattr(codex_plugin_trust, "AppServer",
+                        lambda *_args, **_kwargs: pytest.fail("optional plugin started a probe"))
+    assert codex_plugin_trust.check_hook_approval("/unused/codex", tmp_path, tmp_path, None) == 0
 
 
 @pytest.mark.parametrize("prompt_path,approval_override,sandbox,full_access,expected_flags", [

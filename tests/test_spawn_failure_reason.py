@@ -95,6 +95,17 @@ def test_codex_browser_rejection_keeps_the_configuration_hint():
     _assert_private_absent(failure)
 
 
+@pytest.mark.parametrize(("code", "hint"), [
+    ("codex_hook_review", "review and approve the hooks"),
+    ("codex_hook_status", "could not verify Codex hook approval"),
+])
+def test_codex_hook_preflight_guidance_is_public(code, hint):
+    fields = spawn_failure.from_log(f"[launch-failure] code={code} cli=Codex")
+    failure = spawn_failure.describe({"launch_failure": fields, "detail": PRIVATE[0]})
+    assert failure["code"] == code and "/hooks" in failure["text"] and hint in failure["text"]
+    _assert_private_absent(failure)
+
+
 def test_missing_keyring_item_gets_its_own_sentence():
     failure = spawn_failure.describe({
         "error": "spawn launcher exited with status 1",

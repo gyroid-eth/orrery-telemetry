@@ -107,12 +107,13 @@ def _checked_question(value):
             or not isinstance(value['choices'],list) or len(value['choices'])>9):
         raise InputUnavailable('input_response_invalid')
     for index,option in enumerate(value['choices'],1):
-        if (not isinstance(option,dict) or not {'id','label'} <= set(option) <= {'id','label','other','description','checked'}
+        if (not isinstance(option,dict) or not {'id','label'} <= set(option) <= {'id','label','other','input','description','checked'}
                 or type(option['id']) is not int or option['id']!=index
                 or not isinstance(option['label'],str) or not 1<=len(option['label'])<=400
                 or 'description' in option and (not isinstance(option['description'],str) or len(option['description'])>1000)
                 or value.get('multiple',False)!=('checked' in option)
                 or 'checked' in option and type(option['checked']) is not bool
+                or 'input' in option and (option['input'] is not True or 'other' in option)
                 or 'other' in option and (option['other'] is not True or index!=len(value['choices']))):
             raise InputUnavailable('input_response_invalid')
 

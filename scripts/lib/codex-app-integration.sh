@@ -127,6 +127,10 @@ say_hook_approval_guidance() {
     say "ORRERY hook trust verified. History binding and Resume are not yet observed."
     return
   fi
+  if [[ "$HOOK_TRUST" == unverified ]]; then
+    say "Inspect /hooks in Codex to check the current plugin before starting a child."
+    return
+  fi
   # Run the codex chosen above, not whatever `codex` is first on PATH: on WSL
   # that is often the Windows install, which cannot run inside Ubuntu.
   say "Next: start Codex with the codex this installer used:"
@@ -562,7 +566,7 @@ PY
 }
 
 refresh_plugin_only() {
-  local registry_state state reason install_json selected_path
+  local registry_state state reason install_json selected_path hook_cwd check_status=0
   [[ "$NO_PLUGIN" != true ]] || die "--refresh-plugin-only cannot be combined with --no-plugin"
   [[ "$INSTALL_DIR" == /* ]] || die "--install-dir must be an absolute path"
   [[ "$MARKETPLACE_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid marketplace name"
@@ -597,7 +601,24 @@ refresh_plugin_only() {
   PLUGIN_SELECTED_PATH="$selected_path"
   say "Plugin refresh complete: agentstack-codex-app@$MARKETPLACE_NAME -> $selected_path"
   record_hook_trust
+  hook_cwd="$PWD"
+  [[ ! -d "$PROJECT_KEY" ]] || hook_cwd="$PROJECT_KEY"
+  if "$PYTHON_BIN" -B "$SCRIPT_DIR/codex_plugin_trust.py" check \
+      --codex-binary "$CODEX_BIN" --shared-codex-home "$SHARED_CODEX_HOME" \
+      --cwd "$hook_cwd" --plugin-id "agentstack-codex-app@$MARKETPLACE_NAME" --plugin-root "$selected_path"; then
+    HOOK_TRUST=observed_current
+  else
+    check_status=$?
+    if [[ "$check_status" == 20 ]]; then
+      HOOK_TRUST=needs_review
+    else
+      check_status=21
+      HOOK_TRUST=unverified
+    fi
+  fi
   say_hook_approval_guidance
+  # A refresh can succeed while the next Codex child still needs attention.
+  [[ "${ORRERY_UPDATE_REPORT_HOOK_STATUS:-0}" != 1 ]] || return "$check_status"
 }
 
 render_plist() {

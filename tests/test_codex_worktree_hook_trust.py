@@ -298,9 +298,13 @@ def parent_case(tmp_path):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-@pytest.mark.parametrize("trust_status", ["trusted", "modified"])
+@pytest.mark.parametrize(("trust_status", "content"), [
+    ("trusted", "c"),
+    ("modified", "c"),
+    ("trusted", "d"),
+])
 def test_current_user_plugin_approval_wins_over_a_stale_parent(parent_case, tmp_path, monkeypatch,
-                                                                resume, trust_status):
+                                                                resume, trust_status, content):
     operator_home = tmp_path / "operator"
     codex_home = operator_home / ".codex"
     plugin_root = codex_home / "plugins" / "cache" / "fixture"
@@ -317,7 +321,7 @@ def test_current_user_plugin_approval_wins_over_a_stale_parent(parent_case, tmp_
     }))
     monkeypatch.setattr(child_resume, "_observed_local_hook_trust", lambda home, cwd: [{
         "key": PARENT_HOOK, "pluginId": PLUGIN, "sourcePath": str(manifest), "enabled": True,
-        "currentHash": fresh_entry["trusted_hash"] + "/" + fresh_entry["trusted_content_hash"],
+        "currentHash": fresh_entry["trusted_hash"] + "/sha256:" + content * 64,
         "trustStatus": trust_status,
     }])
     if resume:
@@ -325,7 +329,7 @@ def test_current_user_plugin_approval_wins_over_a_stale_parent(parent_case, tmp_
             hooks={"state": {PARENT_HOOK: {"trusted_hash": TRUSTED}}}))
         parent_case["build"](NAME, parent_case["source"], PARENT)
     result = parent_case["build"](NAME, parent_case["source"], PARENT, use_recorded_parent=resume)
-    expected = fresh_entry if trust_status == "trusted" else {"trusted_hash": TRUSTED}
+    expected = fresh_entry if trust_status == "trusted" and content == "c" else {"trusted_hash": TRUSTED}
     assert result["hooks"]["state"][PARENT_HOOK] == expected
     assert tomllib.loads((parent_case["parent_home"] / "config.toml").read_text())["hooks"]["state"][PARENT_HOOK] == {
         "trusted_hash": TRUSTED}

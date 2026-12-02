@@ -373,6 +373,39 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
     names = {record.agent_id: record.name for record in records}
     sources = {record.agent_id: record.source for record in records}
     project_ids = {str(slug): pid for pid, slug, _key in projects}
+    by_id = {record.agent_id: record for record in records}
+    # Plan retired groups together. Unrelated unresolved groups must not
+    # invalidate otherwise usable names. If a proposal conflicts, remove its
+    # entire group and recheck: restoring original names can expose another
+    # conflict with the remaining proposals.
+    proposals = {}
+    for group in plan.conflicts:
+        if any(not retired[agent_id] for agent_id in group):
+            continue
+        rename = {
+            agent_id: f"{names[agent_id]}__retired_p{project_ids[sources[agent_id]]}"
+            for agent_id in group
+        }
+        try:
+            candidate = planner.plan_agent_names([by_id[agent_id] for agent_id in group], rename)
+        except planner.PlanningError:
+            continue
+        if not candidate.conflicts:
+            proposals[group] = rename
+    while proposals:
+        combined = {agent_id: name for rename in proposals.values()
+                    for agent_id, name in rename.items()}
+        try:
+            second = planner.plan_agent_names(records, combined)
+        except planner.PlanningError:
+            proposals.clear()
+            break
+        conflicting_ids = {agent_id for group in second.conflicts for agent_id in group}
+        rejected = [group for group in proposals if conflicting_ids.intersection(group)]
+        if not rejected:
+            break
+        for group in rejected:
+            del proposals[group]
     blocked = False
     for group in plan.conflicts:
         group_names = sorted({names[agent_id] for agent_id in group})
@@ -401,17 +434,8 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
                 "(retire_agent), then run the plan again.",
                 "blocked"))
             continue
-        # Retired rows only: the receipt may keep both by appending a stable
-        # suffix, but a second planning pass must prove the suffix is free.
-        rename = {
-            agent_id: f"{names[agent_id]}__retired_p{project_ids[sources[agent_id]]}"
-            for agent_id in group
-        }
-        try:
-            second = planner.plan_agent_names(records, rename)
-        except planner.PlanningError:
-            second = None
-        if second is None or second.conflicts:
+        rename = proposals.get(group)
+        if rename is None:
             blocked = True
             entry["resolution"] = "unresolved-retired-suffix"
             report["collisions"]["agent_names"].append(entry)
