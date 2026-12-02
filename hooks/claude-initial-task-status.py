@@ -215,6 +215,17 @@ class Transcript:
         self.offset += len(chunk)
         lines = (self.partial + chunk).split(b"\n")
         self.partial = lines.pop()  # an unfinished last line waits for the rest
+        if self.partial.strip():
+            # A writer can flush a whole row before its newline (a turn that is
+            # waiting on AskUserQuestion does this): read it now instead of
+            # calling the child silent until the answer completes the line.
+            try:
+                pending = json.loads(self.partial.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                pending = None
+            if isinstance(pending, dict):
+                lines.append(self.partial)
+                self.partial = b""
         for line in lines:
             try:
                 row = json.loads(line.decode("utf-8", errors="replace"))
@@ -421,6 +432,24 @@ def _chrome_question_open(child: str) -> bool | None:
         return None
 
 
+def _input_question_open(child: str) -> bool | None:
+    """Whether the pane is showing Claude's own question widget.
+
+    This is the fallback for a turn whose transcript row has not been flushed
+    at all yet; the transcript remains the source of truth once it arrives.
+    """
+    try:
+        result = subprocess.run(["tmux", "capture-pane", "-p", "-t", f"={child}:"],
+                                capture_output=True, text=True, timeout=10)
+        if result.returncode or not result.stdout.strip():
+            return None
+        terminal = _terminal_state()
+        return terminal["current_modal_activity"](
+            terminal["normalize"](result.stdout).splitlines()) == "question"
+    except (OSError, subprocess.SubprocessError, KeyError):
+        return None
+
+
 def watch(child: str, parent: str, prompt_head: str, launched: float | None = None) -> int:
     wait = int(os.environ.get("CHILD_START_WAIT_SECONDS") or 180)
     poll = float(os.environ.get("CHILD_START_POLL_SECONDS") or 5)
@@ -432,6 +461,7 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
     started_at = launched if launched else time.time()
     wait_since = started_at
     waiting_for_chrome = os.environ.get("CHILD_START_WAITING_FOR_CHROME") == "true"
+    waiting_for_question = False
     turn = FirstTurn(prompt_head, parent)
     transcript: Transcript | None = None
     early = ""  # the early notice already sent: timeout, thinking or unverified
@@ -465,6 +495,23 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
         if waiting_for_chrome and (status != "pending" or _chrome_question_open(child) is False):
             waiting_for_chrome = False
             wait_since = now
+        # A question on screen is a child waiting for the person, not a child
+        # that failed to start. The transcript is authoritative when it has the
+        # row; this covers the window before that row is flushed. Check at the
+        # deadline first, then every poll until the widget is gone, and give
+        # the answer a fresh wait instead of timing out as it closes.
+        if status in {"pending", "thinking"} and not early and not waiting_for_chrome:
+            question_open = _input_question_open(child) if (
+                waiting_for_question or now - wait_since >= wait) else None
+            if waiting_for_question:
+                if question_open is not False:
+                    wait_since = now
+                else:
+                    waiting_for_question = False
+                    wait_since = now
+            elif question_open is True:
+                waiting_for_question = True
+                wait_since = now
         if not waiting_for_chrome and now - wait_since >= wait and not early and status != "working":
             early = "unverified" if transcript is None else ("thinking" if status == "thinking" else "timeout")
             tell(early)
