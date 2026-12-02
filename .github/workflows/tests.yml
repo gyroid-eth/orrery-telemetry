@@ -6,66 +6,75 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
 
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  # Coalesce queued runs with identical inputs and let running jobs finish.
+  # Keep each weekly run and use the classification step's shadow mode.
+  group: >-
+    ${{ format('{0}-ubuntu-latest-windows-latest-macos-latest-{1}-{2}-{3}-{4}-{5}-{6}-{7}',
+      github.workflow, github.event_name, github.ref, github.sha,
+      github.event.pull_request.base.sha || github.event.before || 'full-history',
+      github.event.pull_request.head.sha || 'checkout',
+      github.event_name == 'schedule' && github.run_id || 'same-request',
+      vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow') }}
+  cancel-in-progress: false
 
 jobs:
   docs:
     name: documentation scope and consistency
     runs-on: ubuntu-latest
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      scope: ${{ steps.scope.outputs.scope }}
+      shadow: ${{ steps.scope.outputs.shadow }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: Classify pull request changes
+        if: ${{ !cancelled() }}
         id: scope
         shell: bash
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_MODE: ${{ vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow' }}
         run: |
-          docs_only=false
-          # NUL-delimited raw records include file modes. With renames disabled,
-          # both the source and destination of a move are checked.
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
-             git diff --raw --no-renames -z "$PR_BASE...$PR_HEAD" -- > "$RUNNER_TEMP/pr-changes"; then
-            while IFS= read -r -d '' change && IFS= read -r -d '' path; do
-              case "$change" in
-                ':000000 100644 '*|':100644 000000 '*|':100644 100644 '*) ;;
-                *) docs_only=false; break ;;
-              esac
-              case "$path" in
-                # These Markdown files are consumed by the installed runtime.
-                skills/*|*/skills/*|templates/*|claude/*|codex/*|bin/lib/harness_instructions.md)
-                  docs_only=false; break ;;
-                *.md|docs/*.png|docs/*.jpg|docs/*.jpeg|docs/*.gif|docs/*.webp|docs/*.svg|changelog.d/README.txt)
-                  docs_only=true ;;
-                *) docs_only=false; break ;;
-              esac
-            done < "$RUNNER_TEMP/pr-changes"
+          scope=all
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            scope=$(python3 scripts/ci_test_scope.py "$PR_BASE" "$PR_HEAD") || scope=all
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          case "$scope" in
+            docs|quota|mail|dashboard|mcp|hooks|provider|installer|os|all) ;;
+            *) scope=all ;;
+          esac
+          shadow=false
+          if [[ "$scope" != all && "$CI_MODE" == shadow ]]; then
+            shadow=true
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "shadow=$shadow" >> "$GITHUB_OUTPUT"
+          echo "Test scope: $scope (shadow: $shadow)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
-        if: steps.scope.outputs.docs_only == 'true'
+        if: steps.scope.outputs.scope == 'docs'
         with:
           python-version: "3.12"
       - name: Install documentation test dependencies
-        if: steps.scope.outputs.docs_only == 'true'
+        if: steps.scope.outputs.scope == 'docs'
         run: python -m pip install pytest pytest-timeout
       - name: Check documentation and publication hygiene
-        if: steps.scope.outputs.docs_only == 'true'
+        if: steps.scope.outputs.scope == 'docs'
         run: >-
-          python -m pytest --noconftest -q
-          tests/test_docs_consistency.py tests/test_changelog_release.py tests/test_no_personal_identifiers.py
+          PYTHONPATH=. python -m pytest --noconftest -q tests/test_ci_test_scope.py
+          tests/test_docs_consistency.py tests/test_doc_anchor_links.py
+          tests/test_changelog_release.py tests/test_no_personal_identifiers.py
 
   secret-service-linux:
     needs: docs
-    if: needs.docs.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # 合成storeだけ。WSL/D-Bus/unlockや実providerの受入ではない。
     runs-on: ubuntu-latest
     name: native credential references (Ubuntu)
@@ -92,11 +101,9 @@ jobs:
 
   pane-frame-replay:
     needs: docs
-    if: needs.docs.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # Real dashboard refusal frames, redacted to geometry, plus the mutation
-    # matrix. No harness, node, tmux or provider account is needed: this lane
-    # replays the captured frames through the production parser and must run
-    # on every pull request.
+    # matrix. No harness, node, tmux or provider account is needed.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     name: pane frame replay (Ubuntu)
@@ -117,7 +124,7 @@ jobs:
 
   portable-startup:
     needs: docs
-    if: needs.docs.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # These regressions cover portable components, not a full Windows install.
     runs-on: windows-latest
     name: portable startup (Windows)
@@ -146,7 +153,7 @@ jobs:
 
   watcher-linux:
     needs: docs
-    if: needs.docs.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && ((needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'quota') || needs.docs.outputs.shadow == 'true') }}
     # The Mail watcher is the one component that behaves differently on Linux:
     # fswatch there is inotify, which reports a signal in a brand-new recipient
     # folder late or not at all. Only the watcher's tests run here, with the
@@ -170,7 +177,7 @@ jobs:
 
   tests:
     needs: docs
-    if: needs.docs.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # 対応 OS は macOS（README「対応環境」）。ubuntu で回すと launchd / launchctl /
     # mailctl の rehearsal が環境不在で落ち、対応外の失敗と本物の回帰が混ざる。
     # 2026-09-03 の公開まで ubuntu で 22 run 連続赤だったのはこれ。
@@ -203,11 +210,22 @@ jobs:
       - name: Install tmux and uv
         run: brew install tmux uv
       - name: Install test and package-build tools
+        id: test-tools
         run: python3 -m pip install pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
+      - name: Run the selected area tests and dashboard smoke tests
+        id: selected
+        if: ${{ needs.docs.outputs.scope != '' && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'all' }}
+        env:
+          PYTHONPATH: .:packages/agentstack_mail/src
+          TEST_SCOPE: ${{ needs.docs.outputs.scope }}
+        run: |
+          python3 scripts/ci_test_scope.py --run-selected "$TEST_SCOPE" "$RUNNER_TEMP/ci-selected.xml"
       # `tests/` だけを指定していた間、integrations/codex_app/tests/ の 111 件は
       # 一度も CI で実行されていなかった。テストの置き場所が増えるたびに黙って
       # 対象から外れるので、ディレクトリは明示して数を数えられるようにする。
-      - name: Run tests (pytest — `python3 file.py` 直実行は pytest 形式のテストを 0 件実行で緑にしてしまう)
+      - name: Run full tests
+        id: full
+        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
         run: |
           set -euo pipefail
           # tests/windows/ is the community Windows lane; its conftest already skips collection off win32,
@@ -215,8 +233,15 @@ jobs:
           # -n auto: the suite is a long tail of process-spawning rehearsals (12 min serial on
           # this runner); --dist loadfile keeps one file's tests on one worker, since files
           # share fixtures and fake homes.
-          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
+          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
+            --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
+            tests/ --ignore=tests/windows integrations/ packages/agentstack_mail/tests/
+      - name: Compare selected and full pytest reports
+        if: ${{ !cancelled() && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
+        run: |
+          python3 scripts/ci_shadow_report.py "$RUNNER_TEMP/ci-selected.xml" "$RUNNER_TEMP/ci-full.xml" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and inspect agentstack-mail distribution
+        if: ${{ !cancelled() && (steps.full.outcome == 'success' || (needs.docs.outputs.shadow == 'false' && needs.docs.outputs.scope != 'quota' && steps.selected.outcome == 'success')) }}
         run: |
           set -euo pipefail
           python3 -m build packages/agentstack_mail --outdir /tmp/agentstack-mail-dist
@@ -224,3 +249,33 @@ jobs:
           python3 packages/agentstack_mail/tests/verify_artifact.py /tmp/agentstack-mail-dist/agentstack_mail-0.0.0.tar.gz
           python3 -m pip install --force-reinstall --no-deps /tmp/agentstack-mail-dist/agentstack_mail-0.0.0-py3-none-any.whl
           python3 packages/agentstack_mail/tests/verify_installed_contract.py
+
+  test-plan:
+    name: selected tests passed
+    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      SCOPE: ${{ needs.docs.outputs.scope }}
+      SHADOW: ${{ needs.docs.outputs.shadow }}
+      DOCS: ${{ needs.docs.result }}
+      MACOS: ${{ needs.tests.result }}
+      WINDOWS: ${{ needs.portable-startup.result }}
+      SECRET: ${{ needs.secret-service-linux.result }}
+      PANE: ${{ needs.pane-frame-replay.result }}
+      WATCHER: ${{ needs.watcher-linux.result }}
+    steps:
+      - name: Verify the selected jobs ran and passed
+        shell: bash
+        run: |
+          results="$MACOS $WINDOWS $SECRET $PANE $WATCHER"
+          echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS macOS=$MACOS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$DOCS" == success ]] || exit 1
+          [[ "$SHADOW" == true || "$SHADOW" == false ]] || exit 1
+          case "$SCOPE:$SHADOW" in
+            docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
+            quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;
+            all:false|docs:true|quota:true|mail:*|dashboard:*|mcp:*|hooks:*|provider:*|installer:*|os:*)
+              [[ "$results" == "success success success success success" ]] ;;
+            *)      exit 1 ;;
+          esac

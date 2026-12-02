@@ -1,0 +1,207 @@
+"""CI narrows only known regular-file modifications and documentation."""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scripts import ci_test_scope
+
+
+ADAPTER = b"dashboard/quotas/codex.py"
+
+
+def record(path, status=b"M", old=b"100644", new=b"100644"):
+    return b":" + old + b" " + new + b" 0000000 abcd123 " + status + b"\0" + path + b"\0"
+
+
+@pytest.mark.parametrize(("diff", "scope"), [
+    (record(b"changelog.d/000001-note.md", b"A", b"000000"), "docs"),
+    (record(b"changelog.d/000001-note.md"), "docs"),
+    (record(b"changelog.d/000001-note.md", b"D", new=b"000000"), "all"),
+    (record(b"changelog.d/draft/000001-note.md"), "all"),
+    (record(ADAPTER) + record(b"changelog.d/000001-note.md"), "quota"),
+    (record(ADAPTER) + record(b"README.en.md"), "all"),
+    pytest.param(record(ADAPTER) + record(b"docs/api.md"), "all", id="quota-and-api-contract"),
+    (record(b"dashboard/chrome_readiness.py"), "dashboard"),
+    (record(b"packages/agentstack_mail/src/agentstack_mail/archive_cli.py"), "mail"),
+    (record(b"integrations/codex_app/tests/test_mcp_server.py"), "mcp"),
+    (record(b"hooks/macos_consent_guard.py"), "hooks"),
+    (record(b"dashboard/turn_outcome.py") + record(b"tests/test_turn_outcome.py"), "provider"),
+    (record(b"scripts/lib/merge_settings.py"), "installer"),
+    (record(b"scripts/windows/owned_job.py"), "os"),
+    (record(b"dashboard/chrome_readiness.py") + record(ADAPTER), "all"),
+    (record(ADAPTER) + record(b"dashboard/server.py"), "all"),
+    (record(b"packages/agentstack_mail/src/agentstack_mail/storage.py"), "all"),
+    (record(b"tests/conftest.py"), "all"),
+    (record(b"tests/test_chrome_readiness.py", b"A", b"000000"), "all"),
+    (record(b".github/workflows/tests.yml"), "all"),
+    (record(b"skills/setup/SKILL.md"), "all"),
+    (record(ADAPTER, b"D", new=b"000000") + record(b"dashboard/other.py", b"A", b"000000"), "all"),
+    (record(ADAPTER, b"T", new=b"120000"), "all"),
+    (record(ADAPTER + b"\nother.py"), "all"),
+    (record(ADAPTER)[:-1], "all"),
+    (b"", "all"),
+])
+def test_classify(diff, scope):
+    assert ci_test_scope.classify(diff)[0] == scope
+
+
+@pytest.mark.parametrize("path", [
+    b"README.md", b"README.en.md", b"CONTRIBUTING.md", b"CHANGELOG.md", b"AGENTS.md",
+    b"docs/en/getting-started.md", b"docs/install.en.md", b"docs/install.md", b"docs/api.en.md",
+    b"docs/agentstack-mail.en.md", b"integrations/chatgpt_mcp/README.md",
+    b"scripts/windows/README.md", b"packages/agentstack_mail/README.md",
+])
+def test_docs_with_commands_or_contracts_run_the_full_suite(path):
+    assert ci_test_scope.classify(record(path))[0] == "all"
+
+
+@pytest.mark.parametrize("path", [
+    b"dashboard/quotas/base.py", b"dashboard/quotas/service.py", b"dashboard/wsl_anchor.py",
+    b"dashboard/harness_runtime.py", b"scripts/lib/wslconfig.py", b"scripts/install.sh",
+    b"hooks/spawn_child.sh", b"bin/lib/runtime_delivery.py",
+    b"packages/agentstack_mail/src/agentstack_mail/search_query.py",
+    b"integrations/codex_app/src/agentstack_codex_app/mcp_server.py",
+    b"integrations/codex_app/plugin/scripts/run-mcp.sh", b"scripts/windows/run_codex_proxy.py",
+    b"integrations/codex_app/tests/conftest.py", b"tests/windows/conftest.py",
+    b"packages/agentstack_mail/tests/conftest.py", b"tests/_env_isolation.py",
+    b"tests/_dashboard_http_fixture.py", b"tests/fixtures/native_activity/human-wait-captures.json",
+])
+def test_shared_paths_run_the_full_suite(path):
+    assert ci_test_scope.classify(record(path))[0] == "all"
+
+
+def test_failed_diff_uses_full_scope(monkeypatch):
+    def failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(128, "git diff")
+
+    monkeypatch.setattr(ci_test_scope.subprocess, "check_output", lambda *_, **__: "a" * 40 + "\n")
+    monkeypatch.setattr(ci_test_scope.subprocess, "run", failed)
+    assert ci_test_scope.pull_request_scope("a" * 40, "b" * 40) == (
+        "all", "Git could not compare the PR commits",
+    )
+
+
+@pytest.mark.parametrize(("scope", "consumer_test"), [
+    ("quota", "tests/test_dashboard_quota_http.py"),
+    ("mail", "tests/test_agentstack_mail_contract.py"),
+    ("dashboard", "tests/test_chrome_readiness.py"),
+    ("dashboard", "tests/test_dashboard_agent_card.py"),
+    ("mcp", "tests/test_mcp_readonly_contract.py"),
+    ("mcp", "integrations/codex_app/tests/test_mcp_server.py"),
+    ("hooks", "tests/test_global_runtime_delivery.py"),
+    ("provider", "tests/test_runtime_provider.py"),
+    ("installer", "tests/test_runtime_defaults.py"),
+    ("os", "tests/test_spawn_parity.py"),
+])
+def test_area_includes_reverse_consumers_and_common_smoke(scope, consumer_test):
+    root = Path(__file__).resolve().parents[1]
+    tests = ci_test_scope.selected_paths(scope, root)
+    assert consumer_test in tests
+    assert set(ci_test_scope.SMOKE_TESTS) <= set(tests)
+    assert len(tests) == len(set(tests))
+
+
+def test_missing_test_paths_make_the_plan_full(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci_test_scope, "pull_request_scope", lambda *_: ("provider", "known area"))
+    scope, reason = ci_test_scope.planned_scope("a" * 40, "b" * 40, tmp_path)
+    assert scope == "all"
+    assert "unavailable" in reason
+
+
+def test_missing_file_in_test_glob_cannot_be_replaced_with_a_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci_test_scope, "SMOKE_TESTS", ())
+    monkeypatch.setitem(ci_test_scope.MACOS_TESTS, "dashboard", ("test_*.py",))
+    (tmp_path / "test_valid.py").touch()
+    (tmp_path / "test_directory.py").mkdir()
+    with pytest.raises(ValueError, match="regular test files"):
+        ci_test_scope.selected_paths("dashboard", tmp_path)
+
+
+def test_selected_runner_uses_resolved_paths_and_report(monkeypatch):
+    calls = []
+
+    def run(args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, returncode=1)
+
+    monkeypatch.setattr(ci_test_scope.subprocess, "run", run)
+    assert ci_test_scope.main(["--run-selected", "dashboard", "selected.xml"]) == 1
+    command, = calls
+    paths = ci_test_scope.selected_paths("dashboard")
+    assert "--junitxml=selected.xml" in command
+    assert "junit_family=xunit1" in command
+    assert command[-len(paths):] == paths
+
+
+@pytest.fixture
+def git_repository(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    def commit(message, *parents):
+        git("add", "-A")
+        tree = git("write-tree")
+        parent_args = [arg for parent in parents for arg in ("-p", parent)]
+        return git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                   "commit-tree", tree, *parent_args, "-m", message)
+
+    git("init", "-q", "--object-format=sha1")
+    return git, commit
+
+
+@pytest.mark.parametrize("operation", ["modify", "rename", "delete"])
+def test_real_git_change_records_preserve_full_fallback(tmp_path, git_repository, operation):
+    _, commit = git_repository
+    path = tmp_path / "dashboard/turn_outcome.py"
+    path.parent.mkdir()
+    path.write_text("before\n")
+    base = commit("base")
+    if operation == "modify":
+        path.write_text("after\n")
+    elif operation == "rename":
+        path.rename(path.with_name("turn_stalls.py"))
+    else:
+        path.unlink()
+    head = commit(operation, base)
+    assert ci_test_scope.pull_request_scope(base, head)[0] == ("provider" if operation == "modify" else "all")
+
+
+def test_diverged_base_uses_the_common_ancestor(tmp_path, git_repository):
+    _, commit = git_repository
+    adapter = tmp_path / ADAPTER.decode("ascii")
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text("before\n")
+    ancestor = commit("ancestor")
+    adapter.write_text("after\n")
+    head = commit("head", ancestor)
+    adapter.write_text("before\n")
+    (tmp_path / "README.md").write_text("base-only change\n")
+    base = commit("base", ancestor)
+    assert ci_test_scope.pull_request_scope(base, head)[0] == "quota"
+
+
+def test_criss_cross_merge_runs_the_full_suite(tmp_path, git_repository):
+    git, commit = git_repository
+    note = tmp_path / "changelog.d/000001-note.md"
+    note.parent.mkdir()
+    ancestor = commit("ancestor")
+    note.write_text("first\n")
+    first = commit("first", ancestor)
+    note.write_text("second\n")
+    second = commit("second", ancestor)
+    base = commit("base merge", first, second)
+    head = commit("head merge", second, first)
+    assert set(git("merge-base", "--all", base, head).splitlines()) == {first, second}
+    assert ci_test_scope.pull_request_scope(base, head) == ("all", "Git did not find a unique PR merge base")
+
+
+def test_unresolvable_or_unrelated_pr_commits_run_the_full_suite(git_repository):
+    git, commit = git_repository
+    base = commit("base")
+    unrelated = commit("unrelated")
+    tree = git("rev-parse", f"{base}^{{tree}}")
+    for head in ("invalid", "f" * 40, unrelated, tree):
+        assert ci_test_scope.pull_request_scope(base, head)[0] == "all"
