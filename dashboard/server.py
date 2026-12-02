@@ -1449,8 +1449,7 @@ class _AgentsAnswer:
 # Time between successful refreshes under continuous display polling. An expired
 # result is available during refresh. A POST invalidates it immediately.
 AGENTS_REUSE_SECONDS = 4.0
-# Conversation bindings of rows that are not running change only through an
-# operation (resume, spawn) or a provider writing a record; a poll can wait.
+# Polls can reuse a stopped conversation binding for the same Mail registration.
 # Known limit: a resume followed by an exit that happens outside this server's
 # POST routes does not drop the memo, so for at most this many seconds plus
 # a display refresh and its reuse window, a stopped row can still show its
@@ -2044,14 +2043,19 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
             return agy_history.unbound("protected_history_required")
         return agy_history.binding(RUNTIME_DIR, row["name"],
                                    _resume_registration(row["name"], agy_history.PROGRAMS), session_state)
-    if reuse_stopped and row.get("running") is False:
-        key = (row.get("name"), row.get("program"), row.get("category"), row.get("created"))
-        cached = _STOPPED_BINDING_REUSE.get(key)
-        if cached is None:
-            mark = _STOPPED_BINDING_REUSE.begin()
-            cached = _history_binding_fields(row, now=now, claude_index=claude_index)
-            _STOPPED_BINDING_REUSE.put(key, cached, mark)
-        return dict(cached)
+    if reuse_stopped and program and row.get("running") is False and not (FRESH_MODE or GLOBAL_MODE):
+        # A new Mail registration may have the same display name, category
+        # and created=0. Check the poll's registration before reusing a path.
+        owner = _resume_registration(row["name"], {program})
+        if owner is not None:
+            key = (DB_PATH, row.get("mail_instance_id"), owner["project_key"], owner["agent_id"],
+                   row["name"], program, row.get("category"), row.get("created"))
+            cached = _STOPPED_BINDING_REUSE.get(key)
+            if cached is None:
+                mark = _STOPPED_BINDING_REUSE.begin()
+                cached = _history_binding_fields(row, now=now, claude_index=claude_index)
+                _STOPPED_BINDING_REUSE.put(key, cached, mark)
+            return dict(cached)
     if program in {"codex", "codex-cli"}:
         return _codex_history_binding(row["name"], now=now)
     if program in {"claude", "claude-code"}:
