@@ -7,12 +7,12 @@ on:
     branches: [master]
   pull_request:
   schedule:
-    - cron: '23 3 * * 1'
+    - cron: '17 18 * * *' # 03:17 JST
   workflow_dispatch:
 
 concurrency:
   # Coalesce queued runs with identical inputs and let running jobs finish.
-  # Keep each weekly run and use the classification step's shadow mode.
+  # Keep each daily run and use the classification step's shadow mode.
   group: >-
     ${{ format('{0}-ubuntu-latest-windows-latest-macos-latest-{1}-{2}-{3}-{4}-{5}-{6}-{7}',
       github.workflow, github.event_name, github.ref, github.sha,
@@ -176,23 +176,16 @@ jobs:
           PYTHONPATH=. python -m pytest -q -s tests/test_mail_watcher_recovery_scan.py tests/test_notify_importance_filter.py
 
   tests:
+    name: tests (python 3.12)
     needs: docs
     if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # 対応 OS は macOS（README「対応環境」）。ubuntu で回すと launchd / launchctl /
     # mailctl の rehearsal が環境不在で落ち、対応外の失敗と本物の回帰が混ざる。
     # 2026-09-03 の公開まで ubuntu で 22 run 連続赤だったのはこれ。
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # README が「3.11 以上」と書く以上、両端を機械で押さえる。"3.x" 単独だと
-        # 下限は誰も踏まないし、新しい Python が出た日に上限が黙って動く。
-        # 3.10 は 2026-09-04 に対応から外した（import は通るが mail のテストが 38 件落ちる）。
-        # macOS の job は同時に 5 つまでで、1 本に約 1 時間かかる。PR ごとに 3 本回すと
-        # 待ちが数時間になるので、PR では 3.12 だけ回し、両端の 3.11 と 3.14 は master で回す。
-        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.11", "3.12", "3.14"]') }}
-    name: tests (python ${{ matrix.python-version }})
-    steps:
+    env:
+      PYTHON_VERSION: "3.12"
+    steps: &macos_steps
       - uses: actions/checkout@v4
         with:
           # approved_base is accepted only when a persistent branch, remote, or
@@ -200,7 +193,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ env.PYTHON_VERSION }}
       # The fresh target tests run the real JS caller with the node on PATH.
       - uses: actions/setup-node@v4
         with:
@@ -250,16 +243,38 @@ jobs:
           python3 -m pip install --force-reinstall --no-deps /tmp/agentstack-mail-dist/agentstack_mail-0.0.0-py3-none-any.whl
           python3 packages/agentstack_mail/tests/verify_installed_contract.py
 
+  # Separate job IDs let the required check verify every Python version.
+  tests-py311:
+    name: tests (python 3.11)
+    needs: docs
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-latest
+    env:
+      PYTHON_VERSION: "3.11"
+    steps: *macos_steps
+
+  tests-py314:
+    name: tests (python 3.14)
+    needs: docs
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-latest
+    env:
+      PYTHON_VERSION: "3.14"
+    steps: *macos_steps
+
   test-plan:
     name: selected tests passed
-    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, tests]
+    needs: [docs, secret-service-linux, pane-frame-replay, portable-startup, watcher-linux, tests, tests-py311, tests-py314]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     env:
+      EVENT: ${{ github.event_name }}
       SCOPE: ${{ needs.docs.outputs.scope }}
       SHADOW: ${{ needs.docs.outputs.shadow }}
       DOCS: ${{ needs.docs.result }}
-      MACOS: ${{ needs.tests.result }}
+      MACOS_311: ${{ needs.tests-py311.result }}
+      MACOS_312: ${{ needs.tests.result }}
+      MACOS_314: ${{ needs.tests-py314.result }}
       WINDOWS: ${{ needs.portable-startup.result }}
       SECRET: ${{ needs.secret-service-linux.result }}
       PANE: ${{ needs.pane-frame-replay.result }}
@@ -268,10 +283,20 @@ jobs:
       - name: Verify the selected jobs ran and passed
         shell: bash
         run: |
-          results="$MACOS $WINDOWS $SECRET $PANE $WATCHER"
-          echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS macOS=$MACOS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER" | tee -a "$GITHUB_STEP_SUMMARY"
+          results="$MACOS_312 $WINDOWS $SECRET $PANE $WATCHER"
+          {
+            echo "Scope: $SCOPE (shadow: $SHADOW). Results: docs=$DOCS Windows=$WINDOWS secret=$SECRET pane=$PANE watcher=$WATCHER"
+            echo "macOS Python: 3.11=$MACOS_311 3.12=$MACOS_312 3.14=$MACOS_314"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           [[ "$DOCS" == success ]] || exit 1
           [[ "$SHADOW" == true || "$SHADOW" == false ]] || exit 1
+          [[ "$EVENT" == pull_request || "$SCOPE:$SHADOW" == all:false ]] || exit 1
+          case "$EVENT" in
+            schedule|workflow_dispatch) expected_compat=success ;;
+            pull_request|push) expected_compat=skipped ;;
+            *) exit 1 ;;
+          esac
+          [[ "$MACOS_311" == "$expected_compat" && "$MACOS_314" == "$expected_compat" ]] || exit 1
           case "$SCOPE:$SHADOW" in
             docs:false)  [[ "$results" == "skipped skipped skipped skipped skipped" ]] ;;
             quota:false) [[ "$results" == "success success skipped skipped skipped" ]] ;;

@@ -1,6 +1,11 @@
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 from xml.etree import ElementTree
+
+import pytest
 
 from scripts import ci_shadow_report, ci_test_scope
 
@@ -88,3 +93,85 @@ def test_workflow_queue_and_classifier_share_shadow_mode():
     mode, = re.findall(r"CI_MODE: \$\{\{ (.*?) \}\}", jobs)
     assert mode == "vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow'"
     assert f"{mode}) }}}}" in concurrency
+
+
+@pytest.fixture
+def verify_selected_jobs(tmp_path):
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
+    plan = workflow.split("\n  test-plan:\n", 1)[1]
+    assert "    name: selected tests passed\n" in plan
+    assert "    if: ${{ always() }}\n" in plan
+    assert "      EVENT: ${{ github.event_name }}\n" in plan
+    dependencies = re.search(r"^    needs: \[([^]]+)\]", plan, re.MULTILINE)[1].split(", ")
+    for variable, job in (("MACOS_311", "tests-py311"), ("MACOS_312", "tests"), ("MACOS_314", "tests-py314")):
+        assert job in dependencies
+        assert f"      {variable}: ${{{{ needs.{job}.result }}}}\n" in plan
+    script = plan.split("        run: |\n", 1)[1]
+
+    def verify(event, *, scope="all", shadow="false", other="success", **macos_results):
+        return subprocess.run(
+            ["bash", "-eu", "-o", "pipefail", "-c", textwrap.dedent(script)],
+            env={
+                **os.environ,
+                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+                "EVENT": event,
+                "SCOPE": scope,
+                "SHADOW": shadow,
+                "DOCS": "success",
+                "MACOS_311": "skipped",
+                "MACOS_312": "success",
+                "MACOS_314": "skipped",
+                **macos_results,
+                **dict.fromkeys(("WINDOWS", "SECRET", "PANE", "WATCHER"), other),
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    return verify
+
+
+@pytest.mark.parametrize(("event", "scope", "shadow", "macos", "other", "expected"), [
+    ("push", "all", "false", "success", "success", 0),
+    ("push", "all", "false", "failure", "success", 1),
+    ("push", "all", "false", "cancelled", "success", 1),
+    ("push", "all", "false", "skipped", "success", 1),
+    ("pull_request", "all", "false", "success", "success", 0),
+    ("pull_request", "docs", "false", "skipped", "skipped", 0),
+    ("pull_request", "docs", "true", "success", "success", 0),
+    ("pull_request", "docs", "true", "failure", "success", 1),
+])
+def test_required_check_preserves_pr_and_push_scope(verify_selected_jobs, event, scope, shadow, macos, other, expected):
+    result = verify_selected_jobs(event, scope=scope, shadow=shadow, other=other, MACOS_312=macos)
+    assert result.returncode == expected
+    assert f"3.11=skipped 3.12={macos} 3.14=skipped" in result.stdout
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+@pytest.mark.parametrize("job", ["MACOS_311", "MACOS_314"])
+def test_required_check_expects_compatibility_jobs_to_skip_on_pr_and_push(verify_selected_jobs, event, job):
+    assert verify_selected_jobs(event, **{job: "success"}).returncode == 1
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_required_check_accepts_three_successful_macos_jobs(verify_selected_jobs, event):
+    result = verify_selected_jobs(event, MACOS_311="success", MACOS_314="success")
+    assert result.returncode == 0
+    assert "3.11=success 3.12=success 3.14=success" in result.stdout
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("job", ["MACOS_311", "MACOS_312", "MACOS_314"])
+@pytest.mark.parametrize("conclusion", ["cancelled", "skipped", "failure"])
+def test_required_check_rejects_one_unsuccessful_macos_job(verify_selected_jobs, event, job, conclusion):
+    macos_results = {"MACOS_311": "success", "MACOS_312": "success", "MACOS_314": "success"}
+    macos_results[job] = conclusion
+    assert verify_selected_jobs(event, **macos_results).returncode == 1
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_required_check_rejects_a_narrowed_scope_for_the_compatibility_jobs(verify_selected_jobs, event):
+    result = verify_selected_jobs(
+        event, scope="docs", other="skipped", MACOS_311="success", MACOS_312="skipped", MACOS_314="success",
+    )
+    assert result.returncode == 1
