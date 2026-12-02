@@ -499,6 +499,87 @@ def test_roster_status_is_bound_to_this_tmux_generation(managed, monkeypatch, ca
     assert cleared["ctx_used"] is None and cleared["ctx_window_tokens"] is None
 
 
+def _agy_status_fixture(tmp_path, monkeypatch):
+    runtime = (tmp_path / "runtime").resolve()
+    home = (tmp_path / "home").resolve()
+    workspace = (tmp_path / "work").resolve()
+    workspace.mkdir()
+    nonce = agy_history.prepare(runtime, home, NAME, 52, PROJECT, workspace,
+                                f"{NAME}|$8|1000|123")
+    helper = Path(agy.__file__).resolve().parents[1] / "dashboard" / "agy_history.py"
+    monkeypatch.setattr(agy, "history_helper", lambda: helper)
+    monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", nonce)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_TMUX_IDENTITY", IDENTITY)
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("AGENT_NAME", NAME)
+    return runtime, home, workspace, nonce
+
+
+def test_status_uses_agy_1_5_21_fields_and_resolves_an_omitted_transcript(tmp_path, monkeypatch):
+    runtime, home, workspace, nonce = _agy_status_fixture(tmp_path, monkeypatch)
+    logs = home / ".gemini/antigravity-cli/brain" / SID / ".system_generated/logs"
+    logs.mkdir(parents=True)
+    normal = logs / "transcript.jsonl"
+    full = logs / "transcript_full.jsonl"
+    normal.write_text("{}\n")
+    full.write_text("{}\n")
+    switched = "75cea738-579c-4531-bebb-61dca40ab5a0"
+    other_logs = home / ".gemini/antigravity-cli/brain" / switched / ".system_generated/logs"
+    other_logs.mkdir(parents=True)
+    other = other_logs / "transcript.jsonl"
+    other.write_text("{}\n")
+    # A hook-only conflict must not survive an authoritative top-level status.
+    agy_history.record(runtime, NAME, nonce, {
+        "conversationId": SID, "transcriptPath": str(normal),
+        "workspacePaths": [str(workspace)]})
+    agy_history.record(runtime, NAME, nonce, {
+        "conversationId": switched, "transcriptPath": str(other),
+        "workspacePaths": [str(workspace)]})
+    session = {"session_id": "$8", "created": 1000, "tmux_pid": 123}
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["history_binding_reason_code"] == "session_conflict"
+
+    payload = {"agent_state": "idle", "model": {"id": "gemini-current"},
+               "conversation_id": SID, "workspace": {"current_dir": str(workspace)}}
+    calls = []
+    original = subprocess.run
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kwargs: (
+        calls.append(list(args[0])), original(*args, **kwargs))[1])
+    agy.status(runtime, NAME, payload)
+    state = agy.read_status(runtime, NAME, IDENTITY)
+    assert (state["conversation"], state["conversation_source"]) == (SID, "status")
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, session)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(full))
+    assert len(calls) == 1
+    agy.status(runtime, NAME, payload)
+    assert len(calls) == 1
+
+
+def test_status_waits_for_an_omitted_transcript_then_binds_it(tmp_path, monkeypatch):
+    runtime, home, workspace, nonce = _agy_status_fixture(tmp_path, monkeypatch)
+    payload = {"agent_state": "idle", "model": {"id": "gemini-current"},
+               "session_id": SID, "cwd": str(workspace)}
+    calls = []
+    original = subprocess.run
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kwargs: (
+        calls.append(list(args[0])), original(*args, **kwargs))[1])
+    agy.status(runtime, NAME, payload)
+    assert agy.read_status(runtime, NAME, IDENTITY).get("conversation") is None
+    assert len(calls) == 1
+    full = (home / ".gemini/antigravity-cli/brain" / SID
+            / ".system_generated/logs/transcript_full.jsonl")
+    full.parent.mkdir(parents=True)
+    full.write_text("{}\n")
+    agy.status(runtime, NAME, payload)
+    state = agy.read_status(runtime, NAME, IDENTITY)
+    assert (state["conversation"], state["conversation_source"]) == (SID, "status")
+    session = {"session_id": "$8", "created": 1000, "tmux_pid": 123}
+    assert agy_history.binding(runtime, NAME, REGISTRATION, session)["transcript_path"] == str(full)
+    assert len(calls) == 2
+    agy.status(runtime, NAME, payload)
+    assert len(calls) == 2
+
+
 def test_status_rebinds_after_a_top_level_conversation_switch(tmp_path, monkeypatch):
     """The statusLine moves the receipt A -> B, even before B's transcript exists."""
     runtime = (tmp_path / "runtime").resolve()

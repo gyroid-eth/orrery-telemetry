@@ -48,6 +48,7 @@ PREVIOUS_GUARD_MATCHER = "view_file|write_to_file|replace_file_content|multi_rep
 GUARD_MATCHER = "|".join((*READ_TOOLS, *WRITE_TOOLS, "run_command"))
 ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
+CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
 MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "acknowledge_message",
               "reserve_files", "renew_reservations", "release_reservations",
@@ -774,26 +775,57 @@ def status(runtime, name, payload):
               "conversation_source": old.get("conversation_source"),
               "conversation_transcript": old.get("conversation_transcript"),
               **_status_context(payload.get("context_window"))}
-    sid, transcript = payload.get("conversation_id"), payload.get("transcript_path")
-    if (sid and transcript and Path(transcript).is_file()
-            and (sid != old.get("conversation") or old.get("conversation_source") != "status"
-                 or transcript != old.get("conversation_transcript"))):
-        # The top-level statusLine is authoritative for the active conversation.
-        # A resumed conversation can paint its status before it invokes the model;
-        # the Reader validates the same native ID, path, workspace and launch nonce.
-        binding = {"conversationId": payload["conversation_id"],
-                   "transcriptPath": payload["transcript_path"],
-                   "workspacePaths": [payload.get("cwd")]}
+    sid = payload.get("conversation_id") or payload.get("session_id")
+    transcript = payload.get("transcript_path")
+    transcript = transcript if isinstance(transcript, str) else ""
+    workspace = payload.get("workspace")
+    workspace = workspace if isinstance(workspace, dict) else {}
+    workspace_paths = []
+    for value in (payload.get("cwd"), workspace.get("current_dir"), workspace.get("project_dir")):
+        if not isinstance(value, str) or not value:
+            continue
+        candidates = [value]
         try:
-            saved = subprocess.run([sys.executable, str(history_helper()), "status"],
-                           input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
-                           timeout=2, check=False)
-        except (OSError, subprocess.SubprocessError):
-            saved = None
-        if saved is not None and saved.returncode == 0:
-            record["conversation"] = sid
-            record["conversation_source"] = "status"
-            record["conversation_transcript"] = transcript
+            candidates.append(str(Path(value).resolve()))
+        except OSError:
+            pass
+        for candidate in candidates:
+            if candidate not in workspace_paths:
+                workspace_paths.append(candidate)
+    if isinstance(sid, str) and sid and CONVERSATION_UUID.fullmatch(sid):
+        if transcript:
+            try:
+                transcript_ready = Path(transcript).is_file()
+            except OSError:
+                transcript_ready = False
+        else:
+            # agy 1.5.21 omits transcript_path from StatusLineData; the
+            # authoritative helper probes the two official files itself.
+            transcript_ready = True
+        if (transcript_ready
+                and (sid != old.get("conversation")
+                     or old.get("conversation_source") != "status"
+                     or (transcript and transcript != old.get("conversation_transcript")))):
+            # The top-level statusLine is authoritative for the active conversation.
+            # A resumed conversation can paint its status before it invokes the model;
+            # the Reader validates the same native ID, path, workspace and launch nonce.
+            binding = {"conversationId": sid, "workspacePaths": workspace_paths}
+            if transcript:
+                binding["transcriptPath"] = transcript
+            try:
+                saved = subprocess.run([sys.executable, str(history_helper()), "status"],
+                               input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
+                               timeout=2, check=False)
+            except (OSError, subprocess.SubprocessError):
+                saved = None
+            if saved is not None and saved.returncode == 0:
+                record["conversation"] = sid
+                record["conversation_source"] = "status"
+                record["conversation_transcript"] = (
+                    transcript if transcript
+                    else old.get("conversation_transcript") if sid == old.get("conversation")
+                    else None
+                )
     if record != old:
         child_resume._atomic_json(_status_path(runtime, name), record)
     print(" · ".join(details))

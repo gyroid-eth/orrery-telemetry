@@ -183,6 +183,55 @@ def test_status_does_not_bind_an_empty_transcript(launch):
     assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
 
 
+def test_status_resolves_an_omitted_transcript_from_the_official_files(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    full = transcript.with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    assert agy_history._resolve_status_transcript(home, SID, None) == full
+    assert agy_history._resolve_status_transcript(home, SID, "") == full
+    assert agy_history._resolve_status_transcript(home, SID, str(transcript)) == transcript
+    full.unlink()
+    assert agy_history._resolve_status_transcript(home, SID, None) == transcript
+    transcript.write_text("")
+    assert agy_history._resolve_status_transcript(home, SID, None) is None
+    assert agy_history._resolve_status_transcript(home, OTHER_SID, None) is None
+
+
+def test_status_can_bind_an_omitted_transcript_and_recover_a_hook_conflict(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    agy_history.record(runtime, NAME, nonce, payload)
+    agy_history.record(runtime, NAME, nonce, other_payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+    omitted = dict(payload)
+    omitted.pop("transcriptPath")
+    assert agy_history.record(runtime, NAME, nonce, omitted, authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(transcript))
+
+
+def test_hook_with_a_parent_conversation_is_ignored(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    subagent = dict(other_payload, parentConversationId="parent-conversation")
+    index = agy_history._index(runtime, NAME)
+    path = agy_history._receipt(index, agy_history._read(index))
+    assert agy_history.record(runtime, NAME, nonce, subagent) is False
+    assert not path.exists()
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding"] == "unbound"
+    agy_history.record(runtime, NAME, nonce, payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.record(runtime, NAME, nonce, subagent) is False
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"]) == ("bound", SID)
+
+
 def test_new_launch_invalidates_the_old_receipt(launch):
     runtime, generation, proof, nonce, transcript, payload = launch
     agy_history.record(runtime, NAME, nonce, payload)

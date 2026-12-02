@@ -24,6 +24,7 @@ NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,95}\Z")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 LAUNCH = re.compile(r"[a-f0-9]{32}\Z")
 TRANSCRIPTS = frozenset({"transcript.jsonl", "transcript_full.jsonl"})
+STATUS_TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
 GROUP = "orrery-reader"
 HOOKS = ("SessionStart", "PreInvocation")
 FIRST_TASK_LIMIT = 2 * 1024 * 1024
@@ -129,6 +130,29 @@ def _transcript(home, sid, value):
     return path
 
 
+def _resolve_status_transcript(home, sid, value):
+    """Resolve the statusLine's optional transcript path to a readable file.
+
+    ``agy 1.5.21`` omits ``transcript_path`` from StatusLineData. An explicit
+    path keeps its existing validation; an omitted one may only name one of
+    the two official transcript files for this conversation.
+    """
+    if value not in (None, ""):
+        path = _transcript(home, sid, value)
+        return path if _read(path, metadata=False).st_size else None
+    if not isinstance(sid, str) or not UUID.fullmatch(sid):
+        return None
+    folder = Path(home) / ".gemini/antigravity-cli/brain" / sid / ".system_generated/logs"
+    for name in STATUS_TRANSCRIPTS:
+        candidate = folder / name
+        try:
+            if _read(candidate, metadata=False).st_size:
+                return candidate
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def record(runtime, name, nonce, payload, *, authoritative=False):
     """Record this launch's conversation receipt.
 
@@ -139,6 +163,11 @@ def record(runtime, name, nonce, payload, *, authoritative=False):
     """
     if not nonce or not isinstance(payload, dict):
         return False
+    if (not authoritative and isinstance(payload.get("parentConversationId"), str)
+            and payload.get("parentConversationId")):
+        # An explicit subagent callback is not evidence about the top-level
+        # conversation, even before any statusLine binding exists.
+        return False
     index = _index(runtime, name)
     launch = _read(index)
     if launch.get("launch_id") != nonce:
@@ -147,9 +176,12 @@ def record(runtime, name, nonce, payload, *, authoritative=False):
     if not isinstance(workspaces, list) or launch["workspace"] not in workspaces:
         return False
     sid = payload.get("conversationId")
-    transcript = _transcript(launch["home"], sid, payload.get("transcriptPath"))
-    if authoritative and not _read(transcript, metadata=False).st_size:
-        return False
+    if authoritative:
+        transcript = _resolve_status_transcript(launch["home"], sid, payload.get("transcriptPath"))
+        if transcript is None:
+            return False
+    else:
+        transcript = _transcript(launch["home"], sid, payload.get("transcriptPath"))
     path = _receipt(index, launch)
     with _receipt_lock(path):
         try:
