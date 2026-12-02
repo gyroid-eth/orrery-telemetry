@@ -321,7 +321,7 @@ class InputClient:
         if operation=='interrupt':
             if set(value)!={'contract','epoch','target','state'}:raise InputUnavailable('input_response_invalid')
             value['target']=_public_target(value['target'],fresh=fresh)
-            if (value['state'] not in {'accepted','refused','unknown'}
+            if (not isinstance(value['state'],str) or value['state'] not in {'accepted','refused','unknown'}
                     or value['target']['choice']!=payload['choice']
                     or value['target']['revision']!=payload['revision']):
                 raise InputUnavailable('input_response_invalid')
