@@ -121,6 +121,43 @@ def test_only_complete_display_observations_reuse_tmux_inventory(endpoint, monke
     assert len(commands) == (9 if fail_first_probe else 6)
 
 
+@pytest.mark.parametrize("change", ["session", "active-pane", "respawn-pane", "empty-panes"])
+def test_display_retries_inventory_changed_inside_the_same_socket(endpoint, monkeypatch, change):
+    tmux = endpoint["tmux"]
+    tmux("new-session", "-d", "-s", "Keep", "sleep 600")
+    tmux("set-environment", "-t", "=Alpha", "AGENTSTACK_CODEX_LAUNCH_ID", "first")
+    before = server.tmux_state()["Alpha"]
+    consumer = endpoint["built"][-1]
+    original = consumer.transport.run
+    commands = []
+
+    def run(argv, **kwargs):
+        result = original(argv, **kwargs)
+        commands.append(argv[3])
+        if commands == ["list-sessions"]:
+            if change == "session":
+                tmux("kill-session", "-t", "=Alpha")
+                tmux("new-session", "-d", "-s", "Alpha", "sleep 600")
+            elif change == "active-pane":
+                tmux("split-window", "-t", "=Alpha:", "sleep 600")
+            elif change == "respawn-pane":
+                tmux("respawn-pane", "-k", "-t", "=Alpha:", "sleep 600")
+            tmux("set-environment", "-t", "=Alpha", "AGENTSTACK_CODEX_LAUNCH_ID", "second")
+        if change == "empty-panes" and commands == ["list-sessions", "list-panes"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return result
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    monkeypatch.setattr(server, "_DISPLAY_SESSION_OBSERVATION", server.SessionObservation(ttl=60))
+    with server._display_observation_scope():
+        after = server._display_tmux_state()["Alpha"]
+        assert after == server._display_tmux_state()["Alpha"]
+    assert commands == ["list-sessions", "list-panes", "list-clients"] * 2
+    assert after["codex_launch_id"] == "second"
+    assert (after["pane_pid"] != before["pane_pid"]) == (change != "empty-panes")
+    assert (after["session_id"] != before["session_id"]) == (change == "session")
+
+
 def test_roster_reuses_target_checks_for_screens_and_local_parents(endpoint, monkeypatch):
     tmux = endpoint["tmux"]
     tmux("new-session", "-d", "-s", "Beta", "sleep 600")
