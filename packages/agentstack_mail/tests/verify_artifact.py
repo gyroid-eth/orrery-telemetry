@@ -1179,6 +1179,7 @@ REQUIRED_RUNTIME_MODULES = {
     "rich_logger.py",
     "restore_acceptance.py",
     "scale_acceptance.py",
+    "search_query.py",
     "service.py",
     "storage.py",
     "tool_descriptions.py",
