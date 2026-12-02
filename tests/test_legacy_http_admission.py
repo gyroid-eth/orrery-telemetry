@@ -24,7 +24,7 @@ def http_dashboard(monkeypatch):
         def __init__(self, *_args):
             calls.append("roster")
 
-        def body(self, _scope):
+        def body(self, _scope, *, deadline=None):
             return b'{"agents":[],"fixture":true}'
 
     class Handler(dashboard.Handler):

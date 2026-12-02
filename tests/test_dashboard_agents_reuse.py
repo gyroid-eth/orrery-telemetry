@@ -24,7 +24,7 @@ def clock(monkeypatch):
 def roster(monkeypatch, clock):
     calls = []
 
-    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT):
+    def fake_build_agents(history_days=server.HISTORY_DAYS_DEFAULT, **kwargs):
         calls.append(history_days)
         return [{"name": "Worker", "category": "agent", "running": True, "n": len(calls)}]
 
@@ -72,10 +72,10 @@ def test_expired_answer_is_served_during_one_refresh(roster, clock, http, monkey
     started, unblock = threading.Event(), threading.Event()
     build = server.build_agents
 
-    def refresh(days):
+    def refresh(days, **kwargs):
         started.set()
         assert unblock.wait(5)
-        return build(days)
+        return build(days, **kwargs)
 
     monkeypatch.setattr(server, "build_agents", refresh)
     clock[0] += 4.0
@@ -303,3 +303,101 @@ def test_the_answer_is_dropped_before_a_post_reply_is_written(roster, clock, htt
     while order[-1] != "invalidate" and time.monotonic() < deadline:
         time.sleep(0.01)  # the handler thread finishes just after the reply
     assert order[-1] == "invalidate"  # and once more after the operation
+
+
+def test_last_instruction_query_only_aggregates_requested_names(monkeypatch, tmp_path):
+    import os
+    import sqlite3
+    database = tmp_path / "mail.sqlite3"
+    with sqlite3.connect(database) as con:
+        con.executescript("""
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, sender_id INT,
+                subject TEXT, created_ts TEXT, importance TEXT);
+            CREATE TABLE message_recipients(message_id INT, agent_id INT);
+            CREATE INDEX agent_names ON agents(name);
+            CREATE INDEX recipient_agent ON message_recipients(agent_id, message_id);
+            INSERT INTO agents VALUES (1, 'Boss'), (2, 'Worker'), (3, 'History');
+            INSERT INTO messages VALUES
+                (1, 1, 'old', '2026-01-01 00:00:00', 'normal'),
+                (2, 1, 'new', '2026-01-02 00:00:00', 'high'),
+                (3, 1, 'historical', '2026-01-03 00:00:00', 'normal');
+            INSERT INTO message_recipients VALUES (1, 2), (2, 2), (3, 3);
+        """)
+    os.utime(database, (1, 1))
+    statements = []
+    bind_limit = None
+
+    def connect():
+        con = sqlite3.connect(database)
+        if bind_limit is not None:
+            con.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, bind_limit)
+        con.set_trace_callback(statements.append)
+        return con
+    monkeypatch.setattr(server, "DB_PATH", str(database))
+    monkeypatch.setattr(server, "_db", connect)
+    monkeypatch.setattr(server, "_mail_registrations", lambda _: {"Worker": {}, "History": {}})
+    monkeypatch.setattr(server, "_INSTRUCTION_MEMO", {})
+    registrations, scoped = server.agentmail_state(instruction_names=["Worker"])
+    assert set(registrations) == {"Worker", "History"}
+    assert set(scoped) == {"Worker"} and scoped["Worker"]["subject"] == "new"
+    assert any("WHERE a2.name IN ('Worker')" in sql for sql in statements)
+    statements.clear()
+    assert server.agentmail_state(instruction_names=["Worker"])[1] == scoped
+    assert not statements
+    assert server.agentmail_state(instruction_names=[])[1] == {}
+    assert not statements
+    all_instructions = server.agentmail_state()[1]
+    assert all_instructions["Worker"] == scoped["Worker"]
+    assert all_instructions["History"]["subject"] == "historical"
+    assert server.agentmail_state(instruction_names=["History"])[1] == {
+        "History": all_instructions["History"]}
+
+    # A limit too small to chunk usefully falls back to the unfiltered read.
+    bind_limit = 1
+    statements.clear()
+    _, limited = server.agentmail_state(instruction_names=["Worker", "History"])
+    assert limited == all_instructions
+    instruction_queries = [sql for sql in statements if "MAX(m2.created_ts)" in sql]
+    assert len(instruction_queries) == 1
+    assert "WHERE a2.name IN" not in instruction_queries[0]
+
+
+def test_instruction_query_chunks_more_names_than_sqlite_can_bind(monkeypatch, tmp_path):
+    import os
+    import sqlite3
+    names = [f"Worker{index:04d}" for index in range(1000)]
+    database = tmp_path / "mail.sqlite3"
+    with sqlite3.connect(database) as con:
+        con.executescript("""
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, sender_id INT,
+                subject TEXT, created_ts TEXT, importance TEXT);
+            CREATE TABLE message_recipients(message_id INT, agent_id INT);
+            INSERT INTO agents VALUES (1, 'Boss');
+        """)
+        con.executemany("INSERT INTO agents VALUES (?, ?)",
+                        [(index + 2, name) for index, name in enumerate(names)])
+        con.executemany("INSERT INTO messages VALUES (?, 1, ?, ?, 'normal')",
+                        [(index + 1, f"subject-{name}",
+                          f"2026-01-{index % 28 + 1:02d} 00:00:{index % 60:02d}")
+                         for index, name in enumerate(names)])
+        con.executemany("INSERT INTO message_recipients VALUES (?, ?)",
+                        [(index + 1, index + 2) for index in range(len(names))])
+    os.utime(database, (1, 1))
+    statements = []
+
+    def connect():
+        con = sqlite3.connect(database)
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(server, "DB_PATH", str(database))
+    monkeypatch.setattr(server, "_db", connect)
+    monkeypatch.setattr(server, "_mail_registrations", lambda _: {name: {} for name in names})
+    monkeypatch.setattr(server, "_INSTRUCTION_MEMO", {})
+    _, scoped = server.agentmail_state(instruction_names=names)
+    assert set(scoped) == set(names)
+    queries = [sql for sql in statements if "MAX(m2.created_ts)" in sql]
+    assert len(queries) == 3  # 450 + 450 + 100 under the default bind limit.
+    assert all("too many SQL variables" not in sql for sql in statements)

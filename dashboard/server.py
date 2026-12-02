@@ -1394,12 +1394,13 @@ _REGISTRATION_BATCH = threading.local()
 
 
 @contextlib.contextmanager
-def _registration_batch(*, enabled: bool = True):
+def _registration_batch(*, enabled: bool = True, snapshot: _RegistrationIndex | None = None):
     """Within this block, registration lookups on this thread share one read.
 
-    Only display polls use it; an action re-reads the database itself."""
+    Deferred display work can reuse an already loaded snapshot. Actions
+    re-read the database themselves."""
     previous = getattr(_REGISTRATION_BATCH, "index", None)
-    _REGISTRATION_BATCH.index = (previous or _RegistrationIndex()) if enabled else None
+    _REGISTRATION_BATCH.index = (snapshot or previous or _RegistrationIndex()) if enabled else None
     try:
         yield
     finally:
@@ -1434,8 +1435,9 @@ class _DisplayReuse:
             self._generation += 1
             self._entries.clear()
 
-    def get(self, key, compute):
-        deadline = time.monotonic() + self.WAIT_LIMIT
+    def get(self, key, compute, *, deadline: float | None = None):
+        if deadline is None:
+            deadline = time.monotonic() + self.WAIT_LIMIT
         while True:
             with self._lock:
                 now = self._clock()
@@ -1507,6 +1509,37 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
+def _roster_response_body(reuse, history_days, scope):
+    """Keep deferred enrichment inside the display generation contract.
+
+    An answer can be invalidated after get() returns but before its lazy
+    history is ready. Never return a projection of that invalidated answer.
+    """
+    deadline = time.monotonic() + reuse.WAIT_LIMIT
+    key = ("agents", history_days)
+    while True:
+        with reuse._lock:
+            generation = reuse._generation
+        answer = reuse.get(key, lambda: _AgentsAnswer(history_days, scope == "live"), deadline=deadline)
+        with reuse._lock:
+            current = generation == reuse._generation
+        if current:
+            body = answer.body(scope, deadline=deadline)
+            with reuse._lock:
+                if generation == reuse._generation:
+                    return body
+        if time.monotonic() >= deadline:
+            raise _DisplayBusy()
+
+
+class _DeferredAgentRows(list):
+    """A roster with historical details deferred until the full view is read."""
+
+    def __init__(self, rows, complete):
+        super().__init__(rows)
+        self.complete = complete
+
+
 class _AgentsAnswer:
     """One legacy /api/agents computation, serialized at most once per scope.
 
@@ -1518,12 +1551,13 @@ class _AgentsAnswer:
     rows, not projects.
     """
 
-    def __init__(self, history_days: float | None) -> None:
+    def __init__(self, history_days: float | None, live_first: bool = False) -> None:
+        defer = live_first and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
         with _display_observation_scope():
             self.payload = {
                 "ts": int(time.time()),
                 "history_days": history_days,
-                "agents": build_agents(history_days),
+                "agents": build_agents(history_days, defer_history=True) if defer else build_agents(history_days),
             }
         if _INSTANCE_SCOPE is None:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
@@ -1533,9 +1567,24 @@ class _AgentsAnswer:
                 row.pop("project_key", None)
         self._lock = threading.Lock()
         self._bodies: dict[str, bytes] = {}
+        self._full_lock = threading.Lock()
 
-    def body(self, scope: str) -> bytes:
+    def body(self, scope: str, *, deadline: float | None = None) -> bytes:
         scope = "live" if scope == "live" else ""
+        # Do not hold the serialization lock while enriching historical rows:
+        # live followers can still consume the original lightweight snapshot.
+        if scope != "live" and isinstance(self.payload["agents"], _DeferredAgentRows):
+            timeout = _DisplayReuse.WAIT_LIMIT if deadline is None else max(0, deadline - time.monotonic())
+            if not self._full_lock.acquire(timeout=timeout):
+                raise _DisplayBusy()
+            try:
+                rows = self.payload["agents"]
+                if isinstance(rows, _DeferredAgentRows):
+                    completed = rows.complete()
+                    with self._lock:
+                        self.payload["agents"] = completed
+            finally:
+                self._full_lock.release()
         with self._lock:
             body = self._bodies.get(scope)
             if body is None:
@@ -1705,8 +1754,25 @@ def _mail_db_signature(path: str | None = None) -> tuple | None:
     return (db_path, *parts)
 
 
-def agentmail_state() -> tuple[dict, dict]:
-    """(agents_by_name, last_instruction_by_name)。DB が無くても空で返す。"""
+def _instruction_chunks(names, limit):
+    """Split requested names into IN() chunks below SQLite's bind limit.
+
+    ``None`` means every recipient, which needs no bound names. A limit too
+    small to chunk usefully falls back to the unfiltered indexed query; the
+    caller still filters the rows it returns.
+    """
+    if names is None or limit <= 1:
+        return ((),)
+    size = min(450, limit)
+    return tuple(names[start:start + size] for start in range(0, len(names), size))
+
+
+def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
+    """Return registrations and latest instructions for requested session names.
+
+    None preserves the original all-recipient query. An empty collection means
+    the consumer does not use instructions at all.
+    """
     agents: dict[str, dict] = {}
     instr: dict[str, dict] = {}
     if not os.path.exists(DB_PATH):
@@ -1719,36 +1785,63 @@ def agentmail_state() -> tuple[dict, dict]:
 
         agents.update(_mail_registrations(con))
 
+        names = None if instruction_names is None else tuple(sorted(set(instruction_names)))
+        if names == ():
+            return agents, instr
         signature = _mail_db_signature()
-        reused = _INSTRUCTION_MEMO.get(signature) if signature else None
+        cache_key = (signature, names) if signature else None
+        reused = _INSTRUCTION_MEMO.get(cache_key) if cache_key else None
         if reused is not None:
             return agents, {name: dict(value) for name, value in reused.items()}
-        cur.execute(
-            """
-            SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
-                   sn.name AS sender
-            FROM message_recipients mr
-            JOIN agents a   ON a.id  = mr.agent_id
-            JOIN messages m ON m.id  = mr.message_id
-            JOIN agents sn  ON sn.id = m.sender_id
-            JOIN (
-                SELECT mr2.agent_id, MAX(m2.created_ts) mc
-                FROM message_recipients mr2
-                JOIN messages m2 ON m2.id = mr2.message_id
-                GROUP BY mr2.agent_id
-            ) last ON last.agent_id = mr.agent_id AND last.mc = m.created_ts
-            """
-        )
-        for r in cur.fetchall():
-            instr[r["aname"]] = {
-                "subject": r["subject"],
-                "sender": r["sender"],
-                "importance": r["importance"],
-                "ts": _iso_to_epoch(r["created_ts"]),
-            }
-        if signature and _mail_db_signature() == signature:
+
+        # The roster only exposes instruction fields for observed tmux
+        # sessions, not stopped Mail-only agents. Restrict the inner aggregate
+        # as well as its output, so recipient indexes can narrow the scan.
+        # SQLite binds at most SQLITE_LIMIT_VARIABLE_NUMBER parameters, so split
+        # a large roster into bounded chunks instead of one oversized IN.
+        try:
+            limit = con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+        except (AttributeError, sqlite3.Error):
+            limit = 999
+        requested = None if names is None else set(names)
+        for params in _instruction_chunks(names, limit):
+            recipient_join = (
+                "JOIN agents a2 ON a2.id = mr2.agent_id" if params else ""
+            )
+            recipient_where = (
+                "WHERE a2.name IN (" + ",".join("?" for _ in params) + ")" if params else ""
+            )
+            cur.execute(
+                f"""
+                SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
+                       sn.name AS sender
+                FROM message_recipients mr
+                JOIN agents a   ON a.id  = mr.agent_id
+                JOIN messages m ON m.id  = mr.message_id
+                JOIN agents sn  ON sn.id = m.sender_id
+                JOIN (
+                    SELECT mr2.agent_id, MAX(m2.created_ts) mc
+                    FROM message_recipients mr2
+                    JOIN messages m2 ON m2.id = mr2.message_id
+                    {recipient_join}
+                    {recipient_where}
+                    GROUP BY mr2.agent_id
+                ) last ON last.agent_id = mr.agent_id AND last.mc = m.created_ts
+                """,
+                params,
+            )
+            for r in cur:
+                if requested is not None and r["aname"] not in requested:
+                    continue
+                instr[r["aname"]] = {
+                    "subject": r["subject"],
+                    "sender": r["sender"],
+                    "importance": r["importance"],
+                    "ts": _iso_to_epoch(r["created_ts"]),
+                }
+        if cache_key and _mail_db_signature() == signature:
             _INSTRUCTION_MEMO.clear()
-            _INSTRUCTION_MEMO[signature] = {name: dict(value) for name, value in instr.items()}
+            _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
     except Exception:
         pass
     finally:
@@ -2849,7 +2942,7 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
 
 
 @_with_registration_batch
-def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict]:
+def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False) -> list[dict]:
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
     only to ORRERY Mail (gone / retired) appear when their last activity falls
     within `history_days` (None = every agent ever registered)."""
@@ -2864,7 +2957,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
 
     sessions = _display_tmux_state()
     record_timing("tmux")
-    mail_agents, mail_instr = agentmail_state()
+    mail_agents, mail_instr = (agentmail_state(instruction_names=sessions)
+                              if defer_history else agentmail_state())
     registrations = _batched_registrations()
     record_timing("mail")
     # One `ps` snapshot per refresh (4.5s TTL) shared by every registered
@@ -3085,7 +3179,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
     permission_browser_unavailable = {}
     permission_browser_personal = {}
     record_timing("inputs")
-    for row in rows:
+    def enrich(row, *, deferred=False):
+        nonlocal claude_history_index, permission_browser_modes
+        nonlocal permission_browser_unavailable, permission_browser_personal
         name = row["name"]
         session = sessions.get(name) if name not in unbound_panes else None
         if session is not None and name in environment:
@@ -3101,12 +3197,13 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         )
         if row.get("program") in {"claude", "claude-code"} and claude_history_index is None:
             claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
-        record_timing("cards")
+        if not deferred:
+            record_timing("cards")
         live_tmux = row["running"] and row["surface"] == "tmux"
         binding = pane_bindings.get(name)
         if binding is None:
             binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
-                                              session_state=session, reuse_stopped=True,
+                                              session_state=session, reuse_stopped=not deferred,
                                               include_activity=live_tmux)
         if live_tmux:
             transcript_at = _transcript_active_at(row["program"], binding, observed_now)
@@ -3115,7 +3212,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 row["last_active_rel"] = _rel(transcript_at, int(observed_now))
         binding.pop("_transcript_activity", None)
         row.update(binding)
-        record_timing("transcripts")
+        if not deferred:
+            record_timing("transcripts")
         registration = None
         if registrations is not None and project_key and row.get("project_key") == project_key:
             registered = registrations.by_project.get((project_key, name))
@@ -3129,11 +3227,17 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         row.update(_stalled_turn_fields(row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
-        row["resume_capability"] = _resume_capability_for_row(
-            row["name"],
-            row.get("program") or "",
-            category=row.get("category") or "",
-        )
+        # A deferred answer may overlap a state change. Do not publish its
+        # historical verdict into the short-lived shared capability cache.
+        if deferred:
+            row["resume_capability"] = _resume_capability(
+                name, row.get("program") or "", category=row.get("category") or "",
+                verify_transcript=False,
+            )
+        else:
+            row["resume_capability"] = _resume_capability_for_row(
+                name, row.get("program") or "", category=row.get("category") or "",
+            )
         row.update(_claude_row_mail_fields(row, category=row.get("category") or "", session_state=session or {}))
         if row.get("mail_status") == "unavailable":
             row.update(permission_resume_supported=False,
@@ -3163,14 +3267,26 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                 reasons = dict.fromkeys(control["change_reason"] for control in controls.values() if control["change_reason"])
                 row.update(permission_resume_supported=False,
                            permission_resume_reason=" · ".join(reasons) or _PERMISSION_UNSUPPORTED)
+    def observe(row):
         signature = (
             row.get("act_state"),
             row.get("ctx_used"),
             _stable_live(row.get("live") or ""),
         )
-        row["observed_active"] = _observe_activity(
-            row["name"], signature, observed_now,
-        )
+        row["observed_active"] = _observe_activity(row["name"], signature, observed_now)
+
+    deferred_ids = set()
+    for row in rows:
+        # A historical row with no current runtime cannot become live through
+        # card enrichment. Preserve its category/name for the retired list.
+        if (defer_history and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
+                and registrations is not None
+                and row["category"] in {"gone", "retired"} and not row["running"]
+                and row["name"] not in sessions and row["name"] not in codex_apps):
+            deferred_ids.add(id(row))
+        else:
+            enrich(row)
+        observe(row)
         record_timing("cards")
     _prune_observed({row["name"] for row in rows})
 
@@ -3197,6 +3313,23 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         top = sorted(timings.items(), key=lambda item: item[1], reverse=True)[:4]
         logging.warning("Slow /api/agents refresh total_ms=%.0f %s", elapsed * 1000,
                         " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top))
+    if deferred_ids:
+        def complete():
+            # Build new rows rather than mutate a payload a live request is
+            # concurrently serializing. Historical details are display-only;
+            # mutating endpoints always revalidate their target.
+            completed = []
+            # Bind history using the same registrations as the original rows,
+            # even if a name has since been registered to a different owner.
+            with _registration_batch(snapshot=registrations):
+                for row in rows:
+                    if id(row) in deferred_ids:
+                        row = dict(row)
+                        enrich(row, deferred=True)
+                    completed.append(row)
+            return completed
+
+        return _DeferredAgentRows(rows, complete)
     return rows
 
 
@@ -13687,10 +13820,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _display_answer(self, reuse, key, compute):
+    def _display_answer(self, reuse, key, compute, *, project=None):
         """Get a display result, or send 503 if a cold follower waits too long."""
         try:
-            return reuse.get(key, compute)
+            return project() if project is not None else reuse.get(key, compute)
         except _DisplayBusy:
             body = b'{"error":"busy","retry":true}'
             self.send_response(503)
@@ -13877,12 +14010,14 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             history_days = _parse_history_days((q.get("days") or [""])[0])
             scope = (q.get("scope") or [""])[0]
-            # Every scope shares the one roster computation for this window;
-            # only the answer written from it differs.
-            answer = self._display_answer(_AGENTS_REUSE, ("agents", history_days),
-                                          lambda: _AgentsAnswer(history_days))
-            if answer is not None:
-                self._send(200, answer.body(scope), "application/json; charset=utf-8")
+            # Every scope shares one roster observation for this window.
+            # A live-first request can defer historical card details.
+            body = self._display_answer(
+                _AGENTS_REUSE, ("agents", history_days), None,
+                project=lambda: _roster_response_body(_AGENTS_REUSE, history_days, scope),
+            )
+            if body is not None:
+                self._send(200, body, "application/json; charset=utf-8")
         elif _HISTORY_BINDING_PATH.fullmatch(path):
             # One agent's conversation binding for the cockpit's History
             # reader: the live roster's verdict without the roster (API 36).

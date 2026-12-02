@@ -215,6 +215,68 @@ def test_agents_roster_exports_the_verified_dsh_binding(binding, monkeypatch, cr
     assert server.build_agents()[0]['history_binding'] == 'unbound'
 
 
+def test_deferred_history_keeps_the_observed_owner_on_same_name_reregistration(binding, monkeypatch):
+    for name in ("tmux_state", "_codex_app_runtimes", "_deliverables_index",
+                 "_name_substitutions", "_annotations", "_persistent_profiles"):
+        monkeypatch.setattr(server, name, lambda: {})
+    monkeypatch.setattr(server, "_resume_capability", lambda *args, **kwargs: "not_required")
+    monkeypatch.setattr(server, "_STOPPED_BINDING_REUSE", server._TimedReuse(60))
+    with sqlite3.connect(binding["db"]) as con:
+        con.execute("UPDATE agents SET retired_at='2026-11-04', task_description='old task'")
+
+    reuse = server._DisplayReuse(60)
+    read = server._roster_response_body
+    assert json.loads(read(reuse, None, "live"))["retired"] == [binding["name"]]
+
+    # Mail registration and provider receipts can change outside a dashboard POST.
+    with sqlite3.connect(binding["db"]) as con:
+        con.execute("UPDATE agents SET id=8, retired_at=NULL, task_description='new task'")
+    state = binding["receipt"].parent.with_name("b" * 32)
+    transcript = binding["transcript"].parent.with_name("session-new") / "session.jsonl"
+    transcript.parent.mkdir()
+    transcript.write_bytes(b"new owner's synthetic transcript")
+    info = transcript.stat()
+    launch = dict(binding["launch"], agent_id=8, launch_id=state.name, state_dir=str(state))
+    claim = {**binding["claim"], **launch, "session_id": "session-new",
+             "transcript_path": str(transcript), "device": info.st_dev, "inode": info.st_ino}
+    write(binding["index"], launch)
+    write(state / "dsh-history.json", claim)
+
+    [old] = json.loads(read(reuse, None, ""))["agents"]
+    assert old["task"] == "old task" and old["category"] == "retired"
+    assert old["history_binding_reason_code"] == "identity_mismatch"
+    assert old["transcript_path"] is None
+
+    reuse.invalidate()
+    [new] = json.loads(read(reuse, None, ""))["agents"]
+    assert new["task"] == "new task" and new["category"] == "gone"
+    assert new["history_binding"] == "bound"
+    assert new["transcript_path"] == str(transcript)
+
+
+def test_deferred_history_requires_a_loaded_registration_snapshot(binding, monkeypatch):
+    for name in ("tmux_state", "_codex_app_runtimes", "_deliverables_index",
+                 "_name_substitutions", "_annotations", "_persistent_profiles"):
+        monkeypatch.setattr(server, name, lambda: {})
+    monkeypatch.setattr(server, "_resume_capability", lambda *args, **kwargs: "not_required")
+    monkeypatch.setattr(server, "_STOPPED_BINDING_REUSE", server._TimedReuse(60))
+    with sqlite3.connect(binding["db"]) as con:
+        con.execute("UPDATE agents SET retired_at='2026-11-04', task_description='old task'")
+    loaded = [False]
+    original_load = server._RegistrationIndex.load
+
+    def load(self):
+        return original_load(self) if loaded[0] else False
+
+    monkeypatch.setattr(server._RegistrationIndex, "load", load)
+    # A failed registration read must not produce a reusable deferred answer.
+    assert not isinstance(server._AgentsAnswer(None, True).payload["agents"],
+                          server._DeferredAgentRows)
+    loaded[0] = True
+    assert isinstance(server._AgentsAnswer(None, True).payload["agents"],
+                      server._DeferredAgentRows)
+
+
 def test_stopped_roster_drops_cached_binding_on_same_name_reregistration(binding, monkeypatch):
     for name in ("tmux_state", "_codex_app_runtimes", "_deliverables_index",
                  "_name_substitutions", "_annotations", "_persistent_profiles"):
