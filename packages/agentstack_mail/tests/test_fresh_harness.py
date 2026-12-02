@@ -46,9 +46,14 @@ if provider=='dsh':
 import {pathToFileURL} from 'node:url';
 const [plugin,configText,session]=process.argv.slice(1);
 const mod=await import(pathToFileURL(plugin));const config=JSON.parse(configText);
-const events={};const ctx={on:(name,fn)=>events[name]=fn,workingDirectory:{ensure:async()=>config.cwd}};
+const events={}, permissionEvents={};
+const permissions={names:['auto','workspace-write','danger-full-access'],
+  current:session=>session.preset,set:(session,preset)=>{session.preset=preset;}};
+const ctx={on:(name,fn)=>events[name]=fn,workingDirectory:{ensure:async()=>config.cwd},
+  inject:(_services,setup)=>setup({permissionPresets:permissions,on:(name,fn)=>permissionEvents[name]=fn})};
 mod.apply(ctx,config);
-const agent={session:{id:session,header:{}},options:{cwd:config.cwd}};
+const agent={session:{id:session,header:{},preset:process.env.DSH_PERMISSION_MODE},options:{cwd:config.cwd}};
+await permissionEvents['agent/created']?.({agent});
 await events['agent/created']({agent});
 const good={agent,name:'write',arguments:{path:'note.py'}};
 let ran=false;await events['tools/pre-execute'](good,async()=>{ran=true});

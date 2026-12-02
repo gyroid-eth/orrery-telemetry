@@ -1094,6 +1094,14 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
     cwd = document.get('cwd')
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         raise ResumeStateError('cwd_missing', 'Native working directory is unavailable')
+    if 'dsh_approval_mode' in document or harness == 'dsh':
+        try:
+            if harness != 'dsh':
+                raise ValueError('invalid_dsh_approval_mode')
+            document['dsh_approval_mode'] = connections.validate_dsh_approval_mode(
+                document.get('dsh_approval_mode', connections.DSH_DEFAULT_APPROVAL_MODE))
+        except ValueError:
+            raise ResumeStateError('config_unrestorable', 'The saved dsh approval mode is invalid') from None
     return {**document, 'backend_kind': kind, 'resume_session_id': session_id}
 
 

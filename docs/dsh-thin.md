@@ -30,6 +30,14 @@ TUI の状態は本人の `harness_state_dir/tui` に保存し、起動時に選
 
 この最小 patch は固定版の preimage と適用後 hash を別世代の receipt に記録します。旧い `plain` と旧 managed の世代は書き換えずに残し、現在の generator は明示の `plain-datadir` を要求します。upstream に同等の設定が入ったら patch を外します。
 
+## 子の承認モード
+
+New Agent の **DSH APPROVALS** と [spawn API](api.md#post-apispawn) は、Workspace（`workspace-write` と `ask`）、Auto review、Full access を選べます。標準 launcher では `--dsh-approval-mode` に API と同じ値を渡します。省略時と選択を記録していない子の managed resume では Workspace を使います。dsh の子は `AGENTSTACK_CHILD_SANDBOX` に代わり、この起動モードで権限を決めます。
+
+Auto review は固定版に同梱された `@deepseek-ai/dsh-experimental-auto-review` を profile に追加します。起動時は Workspace で、画面で `/permission auto` を実行すると有効になります。Auto が保存された native セッションは、同じ reviewer を読み込んで再開します。新規セッションや Auto が記録されていないセッションは Workspace で始まります。reviewer の登録が失われたり、Auto review で起動したセッションが Full access に切り替わったりした場合は tool の実行を拒否します。
+
+Full access（`danger-full-access`）は明示指定時だけ選ばれ、dsh の sandbox と承認プロンプトを外します。作業フォルダ外の承認が頻出するときは、子が実際に変更するファイルを含むフォルダを cwd に選ぶと、sandbox の拡張要求を減らせます。
+
 ## モデルの画像入力
 
 動的 backend は起動直前の `/v1/models` の選択行から `architecture.input_modalities` を読み、native Messages adapter の `model_definition.inputModalities` に渡します。32要素以内の文字列配列に `text` があれば、対応する `text` / `image` だけを重複なく残します。`video` など未知の種類は除き、`["text","image","video"]` でも画像入力を使えます。欠落・型が不正・32要素超・`text` がない場合は従来どおり text のみです。モデル名や提供元から画像対応を推測しません。context と同じ1回の取得を使い、再開時にも取得し直すため、以前の画像対応を引き継ぎません。固定 backend の `model_definition.inputModalities` はそのまま尊重します。
