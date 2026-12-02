@@ -12,6 +12,9 @@ import tempfile
 import time
 import uuid
 
+if os.name == "posix":
+    import fcntl
+
 
 def poll(observe, *, timeout=5, description):
     deadline = time.monotonic() + timeout
@@ -64,6 +67,34 @@ def child_subreaper():
         set_subreaper(previous.value)
 
 
+def launch_pane(pid_file, lifetime_file, *argv):
+    pid = os.getpid()
+    if os.getpgrp() != pid:
+        raise RuntimeError("the tmux pane must lead its own process group")
+    Path(pid_file).write_text(f"{pid}\n", encoding="ascii")
+
+    # Keep a member in the group even if the editor exits first. Once the
+    # fixture releases the lock, that member can signal its own group without
+    # a race between checking a saved PID and sending SIGKILL.
+    hangup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if os.fork() == 0:
+        try:
+            for fd in (0, 1, 2):
+                os.close(fd)
+            with open(lifetime_file, "rb") as lifetime:
+                fcntl.flock(lifetime, fcntl.LOCK_EX)
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+        finally:
+            os._exit(1)
+
+    signal.signal(signal.SIGHUP, hangup)
+    # The Python launcher should pass on the same defaults as a shell exec.
+    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+        if sig := getattr(signal, name, None):
+            signal.signal(sig, signal.SIG_DFL)
+    os.execvp(argv[0], argv)
+
+
 class Terminal:
     def __init__(self, binary, root):
         self.root = root
@@ -71,6 +102,8 @@ class Terminal:
         self.tmp = root / "tmp"
         self.events_file = root / "events.jsonl"
         self.pane_pid_file = root / "pane.pid"
+        self.pane_lifetime_file = root / "pane.lock"
+        self.pane_lifetime = None
         self.home.mkdir(mode=0o700)
         self.tmp.mkdir(mode=0o700)
         self.env = {
@@ -92,15 +125,16 @@ class Terminal:
                               input=input, text=True, capture_output=True, timeout=3)
 
     def start(self, argv):
+        self.pane_lifetime = self.pane_lifetime_file.open("xb")
+        fcntl.flock(self.pane_lifetime, fcntl.LOCK_EX)
         # -D keeps the server as our direct child. The named endpoint is the
         # only tmux server every call in this fixture can address.
         self.server = subprocess.Popen([*self.prefix, "-D"], cwd=self.home, env=self.env,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, start_new_session=True)
         poll(lambda: self.socket.is_socket(), description="the private tmux socket")
-        # Record the group leader even if tmux fails before printing its reply.
-        launch = ["/bin/sh", "-c", 'printf "%s\\n" "$$" > "$1" && shift && exec "$@"',
-                  "s1-pane", str(self.pane_pid_file), *argv]
+        launch = [sys.executable, str(Path(__file__).resolve()), "--launch-pane",
+                  str(self.pane_pid_file), str(self.pane_lifetime_file), *argv]
         result = self.command("new-session", "-d", "-x", "100", "-y", "32", "-s", "s1",
                               "-P", "-F", "#{pane_id} #{pane_pid}", "--", *launch)
         result.check_returncode()
@@ -130,7 +164,11 @@ class Terminal:
         return [row for row in rows if row != ["barrier"]]
 
     def close(self):
+        if self.pane_lifetime is None:
+            return
+        # Release the lock even if startup failed before the server was spawned.
         if self.server is None:
+            self.pane_lifetime.close()
             return
         try:
             if not self.pane_pids:
@@ -141,22 +179,16 @@ class Terminal:
             try:
                 self.command("kill-server")
             finally:
+                self.pane_lifetime.close()
                 with suppress(FileNotFoundError):
                     pid = self.pane_pid_file.read_text(encoding="ascii").strip()
                     if pid.isdecimal():
                         self.pane_pids.add(int(pid))
-                # Verify each group below, including groups that are already
-                # exiting and can no longer receive signals.
-                for pid in self.pane_pids:
-                    with suppress(ProcessLookupError, PermissionError):
-                        os.killpg(pid, signal.SIGKILL)
-                # Reap an exited server before signaling its group. macOS can
-                # return EPERM for the group of an uncollected child.
+                # The server is our direct child, and has its own session.
                 try:
                     self.server.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
-                    with suppress(ProcessLookupError, PermissionError):
-                        os.killpg(self.server.pid, signal.SIGKILL)
+                    self.server.kill()
                     self.server.wait(timeout=5)
                 for pid in self.pane_pids:
                     poll(lambda: group_exited(pid), description=f"pane process group {pid} to exit")
@@ -280,4 +312,7 @@ def run_editor(profile, events_file):
 
 
 if __name__ == "__main__":
-    run_editor(*sys.argv[1:])
+    if sys.argv[1] == "--launch-pane":
+        launch_pane(*sys.argv[2:])
+    else:
+        run_editor(*sys.argv[1:])

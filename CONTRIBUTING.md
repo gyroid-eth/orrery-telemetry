@@ -123,9 +123,11 @@ the mounted system directories also skip. The deterministic PTY cases run
 independently of those prerequisites.
 
 Each case uses a unique tmux socket and ignores user tmux configuration.
-Teardown kills that server, reaps its process and the pane groups, and checks
-that the socket no longer answers. Fault injection checks recovery when
-tmux fails to report the pane PID and when the server shutdown times out.
+Each pane starts a watchdog that stays in its process group until the fixture
+releases a private lock. The watchdog signals its own group at teardown.
+Teardown also stops and reaps the tmux server and checks that the socket no
+longer answers. Fault injection covers missing pane PID replies and server
+shutdown timeouts.
 
 ## Regression priority: a truly fresh install first
 

@@ -9,9 +9,11 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import Mock
 
 import pytest
 
+import _s1_tui
 from _s1_tui import group_exited, isolated_terminal, native_program, native_sandbox, poll
 
 
@@ -220,6 +222,42 @@ def test_kill_server_timeout_forces_group_cleanup_and_removes_the_temp_dir(monke
     assert terminal.server.returncode == -signal.SIGKILL
     assert all(group_exited(pid) for pid in terminal.pane_pids)
     assert not terminal.root.exists()
+
+
+def test_exited_pane_group_stays_owned_until_cleanup():
+    with isolated_terminal(native_executable("tmux")) as terminal:
+        terminal.start(["/bin/sh", "-c", "read -r line"])
+        terminal.command("set-option", "-w", "-t", terminal.pane, "remain-on-exit", "on").check_returncode()
+        terminal.send("C-m")
+
+        def pane_exited():
+            result = terminal.command("display-message", "-p", "-t", terminal.pane, "#{pane_dead}")
+            result.check_returncode()
+            return result.stdout.strip() == "1"
+
+        poll(pane_exited, description="the shell to exit normally")
+        pid, = terminal.pane_pids
+        assert not group_exited(pid)
+
+    assert group_exited(pid)
+
+
+def test_cleanup_does_not_sigkill_a_group_from_saved_numbers(monkeypatch, tmp_path):
+    terminal = _s1_tui.Terminal("fixture-tmux", tmp_path)
+    terminal.server = Mock()
+    terminal.command = Mock(return_value=subprocess.CompletedProcess([], 1, "", ""))
+    terminal.pane_lifetime = terminal.pane_lifetime_file.open("xb")
+    terminal.pane_pids.add(1234)
+    terminal.pane_pid_file.write_text("5678\n", encoding="ascii")
+    monkeypatch.setattr(_s1_tui, "group_exited", lambda pid: True)
+    killpg = Mock()
+    monkeypatch.setattr(os, "killpg", killpg)
+
+    terminal.close()
+
+    assert terminal.pane_lifetime.closed
+    assert terminal.pane_pids == {1234, 5678}
+    killpg.assert_not_called()
 
 
 def native_path(path):
