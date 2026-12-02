@@ -515,6 +515,45 @@ def test_retired_only_name_collision_gets_a_suffix(tmp_path):
         stack.close()
 
 
+def test_independent_retired_name_collisions_are_planned_together(tmp_path):
+    stack = Stack(tmp_path, projects=[
+        {"slug": "one", "agents": [("Gone", True), ("Old", True), ("Live", False)]},
+        {"slug": "two", "agents": [("Gone", True), ("Old", True), ("Live", False)]},
+    ])
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        collisions = {entry["name"]: entry for entry in plan["database"]["collisions"]["agent_names"]}
+        for name in ("Gone", "Old"):
+            assert collisions[name]["resolution"] == "retired-suffix"
+            assert set(collisions[name]["renames"].values()) == {
+                f"{name}__retired_p1", f"{name}__retired_p2"}
+        assert collisions["Live"]["resolution"] == "rename-or-retire-one"
+        assert {reason["code"] for reason in plan["reasons"]} == {"AGENT_NAME_COLLISION"}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_existing_retired_suffix_blocks_only_its_collision_group(tmp_path):
+    stack = Stack(tmp_path, projects=[
+        {"slug": "one", "agents": [("Gone", True), ("Old", True), ("Gone__retired_p2", True)]},
+        {"slug": "two", "agents": [("Gone", True), ("Old", True)]},
+    ])
+    try:
+        before = _snapshot(stack)
+        rc, plan, _ = run(stack)
+        assert (rc, plan["result"]) == (2, "blocked")
+        collisions = {entry["name"]: entry for entry in plan["database"]["collisions"]["agent_names"]}
+        assert collisions["Gone"]["resolution"] == "unresolved-retired-suffix"
+        assert collisions["Old"]["resolution"] == "retired-suffix"
+        assert [reason["code"] for reason in plan["reasons"]] == ["AGENT_NAME_COLLISION_UNRESOLVED"]
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
 def test_missing_managed_database_is_unknown(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
