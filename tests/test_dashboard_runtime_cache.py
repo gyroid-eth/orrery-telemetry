@@ -525,6 +525,176 @@ def test_unverified_codex_weekly_footer_does_not_admit_truncated_work(footer):
     assert server._runtime_activity(screen, unknown=None) == (None, "")
 
 
+_CODEX_PASTED_INPUT = "› [Pasted Content 2217 chars]\n\n"
+_CODEX_TASK_FOOTER = "  GPT-6.2-Sol xhigh · ~/workspace · Read task\n"
+_CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel\n"
+_CODEX_SHORTCUT_ROW = "  ← for agents · ? for shortcuts\n"
+_CODEX_STARTUP_WORK = "• Working (5m 19s • esc to interrupt)\n\n\n"
+
+
+@pytest.mark.parametrize("extra_rows", [
+    "  instructions\n" + _CODEX_SHORTCUT_ROW,
+    "  instructions for the first run and check\n  before running\n" + _CODEX_SHORTCUT_ROW,
+    _CODEX_STARTUP_ROW,
+    "  instructions\n" + _CODEX_STARTUP_ROW,
+    _CODEX_STARTUP_ROW + _CODEX_SHORTCUT_ROW,
+    _CODEX_SHORTCUT_ROW + _CODEX_STARTUP_ROW,
+    "  instructions\n" + _CODEX_STARTUP_ROW + _CODEX_SHORTCUT_ROW,
+])
+def test_codex_work_above_task_and_startup_footers(extra_rows):
+    screen = _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + extra_rows
+    parsed = server._parse_runtime(_CODEX_STARTUP_WORK + screen)
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == ("work", 319, "5m19s")
+    assert server._runtime_activity(screen, unknown=None) == ("wait", "")
+
+
+def test_codex_task_label_can_start_on_the_next_row():
+    footer = _CODEX_TASK_FOOTER.replace("Read task\n", "\n  Read task instructions\n")
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer + _CODEX_SHORTCUT_ROW
+    assert server._runtime_activity(screen, unknown=None) == ("work", _CODEX_STARTUP_WORK.strip())
+
+
+def test_codex_task_label_can_wrap_before_digits():
+    footer = _CODEX_TASK_FOOTER.replace("Read task\n", "Check v\n  172 follow-up\n")
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer + _CODEX_SHORTCUT_ROW
+    assert server._runtime_activity(screen, unknown=None) == ("work", _CODEX_STARTUP_WORK.strip())
+
+
+@pytest.mark.parametrize("history", [
+    _CODEX_STARTUP_WORK + "• Finished.\n\n",
+    _CODEX_STARTUP_WORK + "  Command output has finished.\n\n",
+    _CODEX_STARTUP_WORK + "  └ Command output has finished.\n\n",
+    "  esc to interrupt\n\n",
+    "  ✽ Stewing… (5s · ↓ 42 tokens)\n\n",
+    "• Working on an unrelated example (5s)\n\n",
+    "  " + _CODEX_STARTUP_WORK,
+    "> " + _CODEX_STARTUP_WORK,
+    "```text\n" + _CODEX_STARTUP_WORK + "```\n\n",
+])
+def test_codex_task_and_startup_footer_does_not_revive_quoted_work(history):
+    screen = history + _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + "  instructions\n" + _CODEX_STARTUP_ROW
+    assert server._runtime_activity(screen, unknown=None) == ("wait", "")
+    assert server._parse_runtime(screen)["work_secs"] is None
+
+
+def test_codex_native_tip_and_usage_warning_can_follow_current_work():
+    screen = (
+        _CODEX_STARTUP_WORK.rstrip() + "\n  └ Tip: Use a side conversation.\n\n"
+        "      ⚠ weekly limit: only 1% left · /status\n\n"
+        + _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + "  instructions\n" + _CODEX_STARTUP_ROW
+    )
+    assert server._runtime_activity(screen, unknown=None) == ("work", _CODEX_STARTUP_WORK.strip())
+
+
+@pytest.mark.parametrize("fields", [
+    "~/workspace", "Context 70% left", "Context 70% left · ~/workspace", "~/workspace · weekly 100% left",
+])
+def test_codex_startup_accepts_complete_model_fields(fields):
+    footer = f"  GPT-6.2-Sol xhigh · {fields}\n" + _CODEX_STARTUP_ROW
+    assert server._runtime_activity(_CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer) == (
+        "work", _CODEX_STARTUP_WORK.strip())
+
+
+def test_codex_startup_and_shortcuts_can_follow_the_wrapped_weekly_footer():
+    head, shortcuts = _CODEX_WRAPPED_WEEKLY_INPUT.rstrip().rsplit("\n", 1)
+    screen = _CODEX_STARTUP_WORK + head + "\n" + _CODEX_STARTUP_ROW + shortcuts + "\n"
+    assert server._runtime_activity(screen, unknown=None) == ("work", _CODEX_STARTUP_WORK.strip())
+
+
+@pytest.mark.parametrize("suffix", [
+    _CODEX_STARTUP_ROW,
+    "  GPT-6.2-Sol xhigh · ordinary transcript prose\n" + _CODEX_STARTUP_ROW,
+    "  GPT-6.2-Sol xhigh · ordinary transcript prose ·\n  weekly 50% left\n" + _CODEX_STARTUP_ROW,
+    "  GPT-6.2-Sol xhigh · Context 101% left\n" + _CODEX_STARTUP_ROW,
+    "  GPT-6.2-Sol xhigh · ~/workspace · weekly 101% left\n" + _CODEX_STARTUP_ROW,
+    "  GPT-6.2-Sol xhigh · ~/workspace · weekly 101% left\n" + _CODEX_SHORTCUT_ROW,
+    _CODEX_TASK_FOOTER.replace("~/workspace", "workspace") + "  instructions\n",
+    _CODEX_TASK_FOOTER + "  instructions\n",
+    _CODEX_TASK_FOOTER + "  instructions\n  before running\n" + _CODEX_SHORTCUT_ROW,
+    _CODEX_TASK_FOOTER + "  instructions\n  before\n  running\n",
+    _CODEX_TASK_FOOTER + "\n  instructions\n",
+    _CODEX_TASK_FOOTER + "    instructions\n",
+    _CODEX_TASK_FOOTER + "  > quoted output\n",
+    _CODEX_TASK_FOOTER + "  ```text\n",
+    _CODEX_TASK_FOOTER + "  2. Continue\n" + _CODEX_STARTUP_ROW,
+    _CODEX_TASK_FOOTER + "  2.\n" + _CODEX_STARTUP_ROW,
+    _CODEX_TASK_FOOTER + _CODEX_STARTUP_ROW + _CODEX_SHORTCUT_ROW + _CODEX_STARTUP_ROW,
+    _CODEX_TASK_FOOTER + "  Waiting for startup  · esc cancel the operation\n",
+    _CODEX_TASK_FOOTER + _CODEX_STARTUP_ROW.lower(),
+    _CODEX_TASK_FOOTER + _CODEX_STARTUP_ROW + "  Example follows\n",
+])
+def test_codex_output_resembling_a_task_or_startup_footer_is_unknown(suffix):
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + suffix
+    assert server._runtime_activity(screen, unknown=None) == (None, "")
+
+
+@pytest.mark.parametrize("control", ["", _CODEX_STARTUP_ROW, _CODEX_SHORTCUT_ROW])
+@pytest.mark.parametrize("prose", [
+    "This sentence is ordinary transcript text and should stay outside the task footer.",
+    "例文 この行は入力欄のフッターから独立した本文です。",
+])
+def test_codex_task_wrap_rejects_prose_too_wide_for_the_previous_row(control, prose):
+    footer = f"  GPT-6.2-Sol xhigh · ~ · Demo\n  {prose}\n"
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer + control
+    assert server._runtime_activity(screen, unknown=None) == (None, "")
+
+
+def test_codex_wide_shortcut_row_rules_out_an_apparent_task_wrap():
+    warning = "⚠ 2 warnings · f2 to view"
+    shortcut = _CODEX_SHORTCUT_ROW.rstrip().ljust(90 - len(warning)) + warning
+    footer = f"  GPT-6.2-Sol xhigh · ~ · Demo\n  This is commentary.\n{shortcut}\n"
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer
+    assert server._runtime_activity(screen, unknown=None) == (None, "")
+
+
+@pytest.mark.parametrize("control", [_CODEX_STARTUP_ROW, _CODEX_SHORTCUT_ROW])
+@pytest.mark.parametrize("separator", [" ·  ", "  ·\t"])
+@pytest.mark.parametrize("percent,state", [(100, "work"), (101, None)])
+def test_codex_weekly_field_validates_even_with_padded_separator(control, separator, percent, state):
+    footer = f"{_CODEX_TASK_FOOTER.rstrip()}{separator}weekly {percent}% left\n"
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + footer + control
+    assert server._runtime_activity(screen, unknown=None)[0] == state
+
+
+@pytest.mark.parametrize("prompt", [
+    "  › [Pasted Content 2217 chars]\n\n", "› 1. Continue\n\n", "› 1.\n\n", "❯\n\n", "› Example:\n",
+])
+def test_codex_task_footer_requires_a_codex_composer_prompt(prompt):
+    screen = _CODEX_STARTUP_WORK + prompt + _CODEX_TASK_FOOTER + "  instructions\n" + _CODEX_STARTUP_ROW
+    assert server._runtime_activity(screen, unknown=None) == (None, "")
+
+
+@pytest.mark.parametrize("opening,closing", [
+    ("```text\n", "```\n"), ("```\n", "```\n"), ("```text\n", ""),
+    ("  ~~~text\n", ""), ("````text\n", "```\n"),
+])
+def test_fenced_codex_startup_example_does_not_identify_a_composer(opening, closing):
+    example = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + "  instructions\n" + _CODEX_STARTUP_ROW
+    assert server._runtime_activity(opening + example + closing, unknown=None) == (None, "")
+
+
+def test_codex_work_after_a_closed_fence_is_current():
+    screen = "```text\nExample output\n```\n\n" + _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT
+    assert server._runtime_activity(screen + _CODEX_TASK_FOOTER + _CODEX_STARTUP_ROW) == (
+        "work", _CODEX_STARTUP_WORK.strip())
+
+
+@pytest.mark.parametrize("working,footer,seconds", [
+    (_CODEX_STARTUP_WORK, _CODEX_INPUT, 319),
+    (_OLD_WORK, _CLAUDE_INPUT, 18),
+    (_CODEX_STARTUP_WORK, _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + _CODEX_STARTUP_ROW, 319),
+])
+def test_current_work_survives_a_closing_fence_from_clipped_history(working, footer, seconds):
+    screen = "previous code output\n```\n\n" + working + footer
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", seconds)
+
+
+def test_current_codex_approval_after_task_and_startup_footer_is_ask():
+    screen = _CODEX_STARTUP_WORK + _CODEX_PASTED_INPUT + _CODEX_TASK_FOOTER + "  instructions\n" + _CODEX_STARTUP_ROW
+    assert server._runtime_activity(screen + "\n" + _CODEX_ASK, unknown=None) == ("ask", "")
+
+
 @pytest.mark.parametrize("suffix", [
     " · 0 background terminals running · /ps to view · /stop to close",
     " · 1 background terminal running · /ps to view · /stop to close; arbitrary output",
