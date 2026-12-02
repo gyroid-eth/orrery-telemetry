@@ -28,6 +28,7 @@ from test_scope_migrate_service import prepare_old_signals
 
 
 MAIL, BRIDGE = migration.MAIL_WRITER, migration.DELIVERY_WRITER
+CODEX_APP_SRC = ROOT / "integrations/codex_app/src"
 
 
 @pytest.mark.parametrize(
@@ -472,7 +473,8 @@ with Path(sys.argv[1]).open('a') as log:
 
 
 @pytest.mark.parametrize("boundary", ["before-start", "bridge-fails"])
-def test_native_cutover_before_and_after_work_ownership(boundary):
+def test_native_cutover_before_and_after_work_ownership(boundary, monkeypatch):
+    monkeypatch.syspath_prepend(str(CODEX_APP_SRC))
     with migration.isolated_backup_runner() as runner:
         run_native_cutover(runner, boundary)
 
@@ -481,8 +483,8 @@ def test_native_cutover_before_and_after_work_ownership(boundary):
 def test_native_cutover_resumes_after_coordinator_sigkill_without_rewake(boundary):
     with migration.isolated_backup_runner() as successor:
         root = successor.root
-        env = dict(os.environ, TMPDIR=str(root),
-                   PYTHONPATH=os.pathsep.join((str(ROOT), str(ROOT / "tests"))))
+        module_paths = (ROOT, ROOT / "tests", ROOT / "packages/agentstack_mail/src", CODEX_APP_SRC)
+        env = dict(os.environ, TMPDIR=str(root), PYTHONPATH=os.pathsep.join(map(str, module_paths)))
         with (root / "coordinator.log").open("w+") as log, subprocess.Popen(
             [sys.executable, "-c", "import sys; from pathlib import Path;"
              "from test_scope_migrate_cutover import migration, run_native_cutover;"
