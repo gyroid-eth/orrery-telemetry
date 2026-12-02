@@ -81,6 +81,7 @@ if __name__ == '__main__':
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
+    from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -97,6 +98,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import spawn_failure
     import turn_outcome
+    from display_cache import _TimedReuse
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -1447,52 +1449,12 @@ class _AgentsAnswer:
 # Time between successful refreshes under continuous display polling. An expired
 # result is available during refresh. A POST invalidates it immediately.
 AGENTS_REUSE_SECONDS = 4.0
-# Conversation bindings of rows that are not running change only through an
-# operation (resume, spawn) or a provider writing a record; a poll can wait.
+# Polls can reuse a stopped conversation binding for the same Mail registration.
 # Known limit: a resume followed by an exit that happens outside this server's
 # POST routes does not drop the memo, so for at most this many seconds plus
 # a display refresh and its reuse window, a stopped row can still show its
 # previous binding.
 _STOPPED_BINDING_REUSE_SECONDS = 30.0
-
-
-class _TimedReuse:
-    """Short-lived answers shared across requests, dropped by `invalidate()`.
-
-    An entry is stored only if no invalidation happened since its computation
-    started, so a computation that overlapped a state change never outlives it.
-    """
-
-    def __init__(self, seconds: float, clock=time.monotonic) -> None:
-        self._seconds, self._clock = seconds, clock
-        self._lock = threading.Lock()
-        self._generation = 0
-        self._entries: dict = {}
-
-    def get(self, key):
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                return None
-            started, value = entry
-            if not 0 <= self._clock() - started < self._seconds:
-                del self._entries[key]
-                return None
-            return value
-
-    def begin(self) -> tuple[float, int]:
-        with self._lock:
-            return self._clock(), self._generation
-
-    def put(self, key, value, mark: tuple[float, int]) -> None:
-        with self._lock:
-            if mark[1] == self._generation:
-                self._entries[key] = (mark[0], value)
-
-    def invalidate(self) -> None:
-        with self._lock:
-            self._generation += 1
-            self._entries.clear()
 
 
 _AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
@@ -2084,14 +2046,19 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
             return agy_history.unbound("protected_history_required")
         return agy_history.binding(RUNTIME_DIR, row["name"],
                                    _resume_registration(row["name"], agy_history.PROGRAMS), session_state)
-    if reuse_stopped and row.get("running") is False:
-        key = (row.get("name"), row.get("program"), row.get("category"), row.get("created"))
-        cached = _STOPPED_BINDING_REUSE.get(key)
-        if cached is None:
-            mark = _STOPPED_BINDING_REUSE.begin()
-            cached = _history_binding_fields(row, now=now, claude_index=claude_index)
-            _STOPPED_BINDING_REUSE.put(key, cached, mark)
-        return dict(cached)
+    if reuse_stopped and program and row.get("running") is False and not (FRESH_MODE or GLOBAL_MODE):
+        # A new Mail registration may have the same display name, category
+        # and created=0. Check the poll's registration before reusing a path.
+        owner = _resume_registration(row["name"], {program})
+        if owner is not None:
+            key = (DB_PATH, row.get("mail_instance_id"), owner["project_key"], owner["agent_id"],
+                   row["name"], program, row.get("category"), row.get("created"))
+            cached = _STOPPED_BINDING_REUSE.get(key)
+            if cached is None:
+                mark = _STOPPED_BINDING_REUSE.begin()
+                cached = _history_binding_fields(row, now=now, claude_index=claude_index)
+                _STOPPED_BINDING_REUSE.put(key, cached, mark)
+            return dict(cached)
     if program in {"codex", "codex-cli"}:
         return _codex_history_binding(row["name"], now=now)
     if program in {"claude", "claude-code"}:
