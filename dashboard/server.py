@@ -3080,6 +3080,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     record_timing("inputs")
     def enrich(row, *, deferred=False):
         nonlocal claude_history_index, permission_browser_modes
+        nonlocal permission_browser_unavailable, permission_browser_personal
         name = row["name"]
         session = sessions.get(name) if name not in unbound_panes else None
         if session is not None and name in environment:
