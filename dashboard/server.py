@@ -1284,12 +1284,13 @@ _REGISTRATION_BATCH = threading.local()
 
 
 @contextlib.contextmanager
-def _registration_batch(*, enabled: bool = True):
+def _registration_batch(*, enabled: bool = True, snapshot: _RegistrationIndex | None = None):
     """Within this block, registration lookups on this thread share one read.
 
-    Only display polls use it; an action re-reads the database itself."""
+    Deferred display work can reuse an already loaded snapshot. Actions
+    re-read the database themselves."""
     previous = getattr(_REGISTRATION_BATCH, "index", None)
-    _REGISTRATION_BATCH.index = (previous or _RegistrationIndex()) if enabled else None
+    _REGISTRATION_BATCH.index = (snapshot or previous or _RegistrationIndex()) if enabled else None
     try:
         yield
     finally:
@@ -1678,6 +1679,19 @@ def _mail_db_signature() -> tuple | None:
     return (DB_PATH, *parts)
 
 
+def _instruction_chunks(names, limit):
+    """Split requested names into IN() chunks below SQLite's bind limit.
+
+    ``None`` means every recipient, which needs no bound names. A limit too
+    small to chunk usefully falls back to the unfiltered indexed query; the
+    caller still filters the rows it returns.
+    """
+    if names is None or limit <= 1:
+        return ((),)
+    size = min(450, limit)
+    return tuple(names[start:start + size] for start in range(0, len(names), size))
+
+
 def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
     """Return registrations and latest instructions for requested session names.
 
@@ -1708,43 +1722,48 @@ def agentmail_state(*, instruction_names=None) -> tuple[dict, dict]:
         # The roster only exposes instruction fields for observed tmux
         # sessions, not stopped Mail-only agents. Restrict the inner aggregate
         # as well as its output, so recipient indexes can narrow the scan.
-        # A large roster keeps a single query instead of an N+1 fallback.
-        params = names if names is not None and len(names) <= 900 else ()
-        recipient_join = (
-            "JOIN agents a2 ON a2.id = mr2.agent_id" if params else ""
-        )
-        recipient_where = (
-            "WHERE a2.name IN (" + ",".join("?" for _ in params) + ")" if params else ""
-        )
-        cur.execute(
-            f"""
-            SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
-                   sn.name AS sender
-            FROM message_recipients mr
-            JOIN agents a   ON a.id  = mr.agent_id
-            JOIN messages m ON m.id  = mr.message_id
-            JOIN agents sn  ON sn.id = m.sender_id
-            JOIN (
-                SELECT mr2.agent_id, MAX(m2.created_ts) mc
-                FROM message_recipients mr2
-                JOIN messages m2 ON m2.id = mr2.message_id
-                {recipient_join}
-                {recipient_where}
-                GROUP BY mr2.agent_id
-            ) last ON last.agent_id = mr.agent_id AND last.mc = m.created_ts
-            """,
-            params,
-        )
+        # SQLite binds at most SQLITE_LIMIT_VARIABLE_NUMBER parameters, so split
+        # a large roster into bounded chunks instead of one oversized IN.
+        try:
+            limit = con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+        except (AttributeError, sqlite3.Error):
+            limit = 999
         requested = None if names is None else set(names)
-        for r in cur:
-            if requested is not None and r["aname"] not in requested:
-                continue
-            instr[r["aname"]] = {
-                "subject": r["subject"],
-                "sender": r["sender"],
-                "importance": r["importance"],
-                "ts": _iso_to_epoch(r["created_ts"]),
-            }
+        for params in _instruction_chunks(names, limit):
+            recipient_join = (
+                "JOIN agents a2 ON a2.id = mr2.agent_id" if params else ""
+            )
+            recipient_where = (
+                "WHERE a2.name IN (" + ",".join("?" for _ in params) + ")" if params else ""
+            )
+            cur.execute(
+                f"""
+                SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
+                       sn.name AS sender
+                FROM message_recipients mr
+                JOIN agents a   ON a.id  = mr.agent_id
+                JOIN messages m ON m.id  = mr.message_id
+                JOIN agents sn  ON sn.id = m.sender_id
+                JOIN (
+                    SELECT mr2.agent_id, MAX(m2.created_ts) mc
+                    FROM message_recipients mr2
+                    JOIN messages m2 ON m2.id = mr2.message_id
+                    {recipient_join}
+                    {recipient_where}
+                    GROUP BY mr2.agent_id
+                ) last ON last.agent_id = mr.agent_id AND last.mc = m.created_ts
+                """,
+                params,
+            )
+            for r in cur:
+                if requested is not None and r["aname"] not in requested:
+                    continue
+                instr[r["aname"]] = {
+                    "subject": r["subject"],
+                    "sender": r["sender"],
+                    "importance": r["importance"],
+                    "ts": _iso_to_epoch(r["created_ts"]),
+                }
         if cache_key and _mail_db_signature() == signature:
             _INSTRUCTION_MEMO.clear()
             _INSTRUCTION_MEMO[cache_key] = {name: dict(value) for name, value in instr.items()}
@@ -3155,6 +3174,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         # A historical row with no current runtime cannot become live through
         # card enrichment. Preserve its category/name for the retired list.
         if (defer_history and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
+                and registrations is not None
                 and row["category"] in {"gone", "retired"} and not row["running"]
                 and row["name"] not in sessions and row["name"] not in codex_apps):
             deferred_ids.add(id(row))
@@ -3193,7 +3213,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             # concurrently serializing. Historical details are display-only;
             # mutating endpoints always revalidate their target.
             completed = []
-            with _registration_batch():
+            # Bind history using the same registrations as the original rows,
+            # even if a name has since been registered to a different owner.
+            with _registration_batch(snapshot=registrations):
                 for row in rows:
                     if id(row) in deferred_ids:
                         row = dict(row)
