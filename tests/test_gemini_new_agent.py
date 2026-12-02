@@ -325,7 +325,7 @@ def test_windows_chrome_probe_logs_one_failure_and_reports_unverified(
 
     def run(command, *, timeout, **kwargs):
         if failure == 'timeout':
-            assert timeout == 3
+            assert timeout == probe._WINDOWS_PROCESS_TIMEOUT_SECONDS
             raise subprocess.TimeoutExpired(command, timeout)
         if failure == 'exit':
             raise subprocess.CalledProcessError(7, command, stderr='private stderr')
