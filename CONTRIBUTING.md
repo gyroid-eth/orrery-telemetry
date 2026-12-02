@@ -104,6 +104,34 @@ macOS does not ask for the Chrome Safe Storage keychain password. It never
 reads or writes your normal Chrome profile, and `stop` removes the temporary
 profile. Set `ORRERY_TEST_BROWSER_BIN` to choose a specific browser executable.
 
+## S1 terminal submission tests
+
+Run the five-profile terminal regression on macOS, Linux, or WSL with tmux installed.
+The fixture runs a keyboard-driven editor in a fresh PTY for each case. It
+checks notification submission, retained drafts and retries, approval modals,
+and slash-command selection through the production pane protocol.
+
+```bash
+PYTHONPATH=. .venv/bin/python -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
+```
+
+On Linux or WSL, set `ORRERY_S1_NATIVE=1` on the same command to add probes for installed
+`claude`, `codex`, `dsh`, `hermes`, and `agy` executables. The probes require
+bubblewrap and Linux user, network, and PID namespaces. Each CLI gets a fresh
+home, work directory, and network namespace, with its executable mounted
+read-only. Missing binaries, unavailable isolation, and a recognized sign-in
+screen are reported as skips. Executables from the managed installation are
+excluded from lookup. CLI launchers that require an installation tree outside
+the mounted system directories also skip. The deterministic PTY cases run
+independently of those prerequisites.
+
+Each case uses a unique tmux socket and ignores user tmux configuration.
+Each pane starts a watchdog that stays in its process group until the fixture
+releases a private lock. The watchdog signals its own group at teardown.
+Teardown also stops and reaps the tmux server and checks that the socket no
+longer answers. Fault injection covers missing pane PID replies and server
+shutdown timeouts.
+
 ## Regression priority: a truly fresh install first
 
 The first environment this project protects is a machine with no existing
