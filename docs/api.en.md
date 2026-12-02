@@ -462,7 +462,7 @@ Binding verifies the project/agent registration, child-specific launch/input, pi
 
 #### Antigravity (API 48)
 
-For managed interactive launches in legacy mode, the official hook binds the conversation UUID and its `transcript.jsonl` or `transcript_full.jsonl` path to the current Mail registration and tmux launch. The ordinary binding fields publish the path only when bound. Receiving more than one UUID for that launch returns `unbound` with `session_conflict`. Headless result logs are outside this binding.
+For managed interactive launches in legacy mode, the official hook binds the conversation UUID and its `transcript.jsonl` or `transcript_full.jsonl` path to the current Mail registration and tmux launch. The ordinary binding fields publish the path only when bound. The top-level TUI statusLine is authoritative: when `/new`, a fresh login, or `/resume` changes the top-level UUID, it rebinds the receipt to the new conversation. A subagent SessionStart/PreInvocation carrying another UUID does not replace or poison a status-bound receipt. Before any statusLine binding, a hook-only launch that receives more than one UUID still returns `unbound` with `session_conflict`. Headless result logs are outside this binding.
 
 ### Other agent display fields
 
