@@ -109,7 +109,7 @@ class LegacyConsumer:
                     and (notice is None or notice.current()))
 
         def command(*args, **kwargs):
-            if notice is not None and args[0] in {'paste-buffer', 'send-keys'} and not notice.current():
+            if notice is not None and args[0] in {'paste-buffer', 'send-keys', 'if-shell'} and not notice.current():
                 return subprocess.CompletedProcess(args, 1, '', '')
             return self.transport.command(*args, **kwargs)
 

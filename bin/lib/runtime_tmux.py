@@ -635,22 +635,19 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         nonlocal entered, running, last_capture
         if on_refusal and args[0] == 'display-message':
             last_capture = None
-            diagnostic_format = args[4] + '\t#{pane_width}\t#{pane_height}'
-            diagnostic_columns = len(diagnostic_format.split('\t'))
-            args = (*args[:4], diagnostic_format, *args[5:])
         result = command(*args, **kwargs)
-        if args[0] == 'send-keys' and args[-1] == 'C-m' and not result.returncode:
+        sends_enter = (args[0] == 'send-keys' and args[-1] == 'C-m'
+                       or args[0] == 'if-shell' and args[5] == f'send-keys -t {pane} C-m')
+        if sends_enter and not result.returncode and (result.stdout or '').strip() != submission['KEY_REFUSED']:
             entered = True
         if args[0] == 'display-message' and not result.returncode:
-            metadata, separator, screen = result.stdout.partition('\n')
+            capture = submission['capture_text'](result.stdout or '', verify=args.count(';') == 2)
+            if capture is None:
+                return subprocess.CompletedProcess(args, 1, '', '')
+            metadata, screen = capture
             fields = metadata.split('\t')
-            # The shared parser accepts capture metadata from before and after
-            # the final MCP preparation column was added.
-            if on_refusal and separator and len(fields) in (diagnostic_columns - 1, diagnostic_columns):
-                width, height = fields[-2:]
-                fields = fields[:-2]
-                metadata = '\t'.join(fields)
-                result = subprocess.CompletedProcess(result.args, 0, metadata + '\n' + screen, result.stderr)
+            if on_refusal and len(fields) in (11, 12, 13):
+                width, height = fields[10:12] if len(fields) == 13 else fields[-2:]
                 if (fields[2] == pane
                         and all(value.isdigit() for value in (width, height, fields[4], fields[5], fields[6]))):
                     last_capture = dict(pane=pane, width=int(width), height=int(height),
