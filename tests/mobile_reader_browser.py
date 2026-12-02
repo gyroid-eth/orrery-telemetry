@@ -239,6 +239,7 @@ def serve_reader(session=None):
                     state['preview_failures'] -= 1
                     return self.send(dict(error='input_unavailable'),status=503)
                 payload=dict(contract, target=selected, text=state.get('preview_text', 'Generated terminal tail\nReady.'), max_lines=state.get('preview_lines',120), max_bytes=state.get('preview_bytes',12288), observed_at=time.time())
+                if state.get('question') is not None:payload['question']=state['question']
                 if state.get('approval') is not None:payload['approval']=state['approval']
                 return self.send(payload, status=503 if state['preview_error'] else 200)
             if operation == 'image':

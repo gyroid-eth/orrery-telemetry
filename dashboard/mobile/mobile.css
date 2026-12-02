@@ -1303,6 +1303,7 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 .reader-question p{margin:.35rem 0 .6rem;overflow-wrap:anywhere}
 .reader-question-choices{display:grid;gap:.35rem}
 .reader-question-choice{text-align:start;white-space:normal}
+.mobile .reader-question-input:disabled{opacity:1;background:var(--panel-2)}
 .reader-question-choice[aria-pressed=true]{color:var(--amber);border-color:var(--amber)}
 .reader-approval-reason{font-size:.9em;line-height:1.7;white-space:pre-wrap;color:var(--ink-dim)}
 .reader-approval-command{max-height:min(26dvh,240px);overflow:auto;padding:.55rem .65rem;border:1px solid var(--hair);border-radius:.5rem;white-space:pre-wrap;overflow-wrap:anywhere;font:.85em/1.55 var(--mono)}

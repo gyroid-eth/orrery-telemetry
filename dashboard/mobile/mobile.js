@@ -1220,7 +1220,7 @@ function refreshQuestion(){
  host.dataset.approval='';host.classList.remove('reader-question-approval');
  const question=previewOK?preview?.question:null;
  if(question?.token!==questionSelection.token){
-  questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked).map(item=>item.id))};
+  questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked&&item.input!==true).map(item=>item.id))};
  }
  const signature=JSON.stringify([question?.token,phase,[...questionSelection.choices]]);
  if(host.dataset.question===signature)return;
@@ -1233,6 +1233,15 @@ function refreshQuestion(){
  }
  const choices=make('div','reader-question-choices');
  for(const choice of question.choices){
+  if(choice.input===true){
+   const label=choice.label+' · Use terminal';
+   const button=make('button','terminal-button reader-question-choice reader-question-input',label);
+   button.type='button';button.dataset.choice=choice.id;button.disabled=true;
+   button.title=[choice.description,'Use the terminal to enter an answer.'].filter(Boolean).join(' · ');
+   button.setAttribute('aria-label',label);
+   choices.append(button);
+   continue;
+  }
   const select=()=>{
    if(question.multiple){
     const checked=questionSelection.choices.delete(choice.id);
@@ -2178,8 +2187,8 @@ function render({restoreFocus=true}={}){
   const count=make('span','',new TextEncoder().encode(inputText()).length+' / 4096 bytes'),meta=make('div','terminal-input-meta');meta.append(make('span','','One line + Enter'),count);
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   scroll.append(label,field,meta,error,make('p','terminal-help','Check the terminal above before sending.'));
-  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Preparing…':'Review input','terminal-primary',reviewInput);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!validText(inputText())||!!preview?.approval;
-  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!validText(inputText())||!!preview?.approval;error.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),review);actionsHost.append(actions);
+  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Preparing…':'Review input','terminal-primary',reviewInput);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!inputValid()||!!preview?.approval;
+  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||!!preview?.approval;error.refresh();};field.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};actions.append(action('Cancel','',close),review);actionsHost.append(actions);
  }else if(phase==='review'){
   scroll.append(make('p','terminal-compose-label','Exact text to '+prepared.target.name),make('pre','terminal-exact',prepared.text));const enter=make('div','terminal-enter');enter.append(make('span','','After this text'),make('kbd','','Enter ↵'));scroll.append(enter,make('p','terminal-help','Sends once to this pane. It may be a shell. Existing terminal input may be combined with it.'));
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send once','terminal-primary terminal-confirm',send));actionsHost.append(actions);
