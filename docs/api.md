@@ -389,13 +389,15 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 
 legacy の各エージェント行に以下の表示用フィールドを追加します。`scope=live` にも含まれます。根拠のない値は `null` です。既存の担当ラベルは `annot.role`、使用率は `ctx_used` を使います。
 
+稼働中の Claude Code と Codex CLI では、現在の起動に紐づく会話を確認できた場合、Claude の同梱 statusLine helper が現行 transcript に対して記録した使用率、または Codex の現在の起動・compact・rollback 以降にある直近の有効な `token_count` を優先します。取得できない場合はペインの表示を使います。`/api/graph` でも同じ情報源を使います。
+
 | フィールド | 値 | 取得元 |
 |---|---|---|
 | `cwd` | 絶対パスまたは `null` | tmux のアクティブペインを優先し、検証済みの会話や起動記録で補完します。 |
 | `model_id` | 正式 ID または `null` | Claude Code は本人の最後の assistant 記録、Codex CLI は入力欄直下の footer。Codex の表示名はローカルの catalog に一意な対応がある場合に変換します。dsh と Hermes は本人の起動記録を使います。 |
 | `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値か session 値、Codex CLI と dsh は判読できる現在の footer。Hermes の現在値は未確認です。 |
 | `harness_kind` | `claude`、`codex`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
-| `ctx_window_tokens` | 正の整数または `null` | 観測できた `ctx_window` をトークン数に換算します。省略表示の精度を引き継ぎます。 |
+| `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |
 | `computer_use` | `off`、`view`、`control` または `null` | 稼働中の Claude が `orrery-screen` を使う場合は現在の世代の権限を確認します。ほかの画面操作は記録された選択と標準構成の Cua Driver を確認します。 |
 | `browser_use` | 真偽値または `null` | 記録されたブラウザ選択や有効な Chrome 用 MCP の設定を確認します。会話だけで再開した Claude は、その起動での指定を使います。 |
 | `parent_state` | `child`、`top` または `null` | tmux の明示的な親名、現在の起動に対応した記録、永続プロファイルを使います。 |
