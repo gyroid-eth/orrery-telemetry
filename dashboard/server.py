@@ -8362,10 +8362,27 @@ _CODEX_EFFORT = r"(?:low|medium|high|xhigh|max|ultra)"
 _CODEX_MODEL_FOOTER_RE = re.compile(
     rf"^\s*gpt-\S+(?: (?!{_CODEX_EFFORT}\b)[a-z0-9_]+(?:-[a-z0-9_]+)*)?"
     rf"\s+{_CODEX_EFFORT}\s+[·•]", re.IGNORECASE)
+_CODEX_WEEKLY_FIELD = r"weekly (?:100|[1-9]?\d)% left"
+_CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY_FIELD)
+_CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
 _CODEX_WRAPPED_FOOTER_RE = re.compile(
-    r"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?weekly (?:100|[1-9]?\d)% left")
-_CODEX_WEEKLY_CONTINUATION_RE = re.compile(
-    r"·\s*weekly (?:100|[1-9]?\d)% left")
+    rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY_FIELD}")
+_CODEX_WEEKLY_CONTINUATION_RE = re.compile(rf"·\s*{_CODEX_WEEKLY_FIELD}")
+_CODEX_CONTEXT_FIELD = r"Context (?:100|[1-9]?\d)% (?:left|used)"
+_CODEX_CWD_FIELD = r"(?:~|(?:~?[/\\]|[A-Za-z]:[/\\])[^·]*)"
+_CODEX_STARTUP_MODEL_FIELDS_RE = re.compile(
+    rf" (?:{_CODEX_CONTEXT_FIELD}|(?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD}"
+    rf"(?: · (?:{_CODEX_WEEKLY_FIELD}|(?!weekly\b)\S.*))?)")
+_CODEX_TASK_FOOTER_FIELDS_RE = re.compile(
+    rf" (?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD} ·(?: (?!weekly\b)\S.*)?")
+_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?: +\d+%|$)")
+_CODEX_SHORTCUT_ROW_RE = re.compile(
+    r"  (?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
+    r"(?: +⚠ \d+ warnings? · f2 to view)?|⚠ \d+ warnings? · f2 to view)")
+_CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
+_CODEX_USAGE_WARNING_RE = re.compile(r" +⚠ weekly limit: only (?:100|[1-9]?\d)% left · /status")
+_NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
+_PANE_CODE_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _MODEL_PANE_RE = re.compile(
     r"\b(Opus|Sonnet|Haiku|Fable|Mythos)\s+(\d+(?:\.\d+)?)\b"
     r"|\b(gpt-\d+(?:\.\d+)?)(?:-([a-z0-9_]+(?:-[a-z0-9_]+)*)"
@@ -8438,6 +8455,9 @@ _CODEX_INTERRUPT_END_RE = re.compile(
     r"(?: · Running hooks)?"
     r"(?: · (?:1 background terminal|(?:[2-9]|[1-9][0-9]+) background terminals)"
     r" running · /ps to view · /stop to close)?$")
+_CODEX_NATIVE_WORK_RE = re.compile(
+    r"[•▌●] (?:Working|Thinking|Starting MCP servers|Compacting context)(?= \(|…$)")
+_CODEX_BARE_WORK_RE = re.compile(r"[•▌●] (?:Working|Thinking) \(\d+ ?s\)")
 _CODEX_TRUNCATED_WORK_RE = re.compile(
     r"^[•▌●]\s+(?:Working|Thinking)(?: \(([^\n]*))?…$")
 _CODEX_ELAPSED_PREFIX_RE = re.compile(
@@ -8920,6 +8940,24 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     This is display observation only; compact admission uses terminal_state.
     """
     lines = text.splitlines()
+    fenced_rows = set()
+    fence = ""
+    opening = 0
+    explicit_opening = False
+    for index, line in enumerate(lines):
+        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
+        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
+            continue
+        delimiter, info = marker[1], marker[2].strip()
+        if fence and delimiter.startswith(fence) and not info:
+            fenced_rows.update(range(opening, index + 1))
+            fence = ""
+        elif not fence or (info and not explicit_opening):
+            opening, fence, explicit_opening = index, delimiter, bool(info)
+    # A clipped pane can start inside a fence. A lone, untagged delimiter
+    # may close that block. An info string identifies an unmatched opener.
+    if fence and explicit_opening:
+        fenced_rows.update(range(opening, len(lines)))
 
     def rule(line):
         # Newer Claude Code may label the input border with the session name
@@ -8961,41 +8999,114 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
+    def valid_inline_weekly_fields(row):
+        return all(_CODEX_WEEKLY_FIELD_RE.fullmatch(field.rstrip())
+                   for field in _CODEX_INLINE_WEEKLY_RE.findall(row))
+
     def chrome(line):
         row = line.strip()
+        if _CODEX_MODEL_FOOTER_RE.match(row) and not valid_inline_weekly_fields(row):
+            return False
         return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
                 or clipped_status(row) or usage_footer(row) or mode_footer(row)
                 or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
-    def codex_wrapped_chrome(suffix):
+    def codex_wrapped_chrome(suffix, *, allow_trailing_controls=True):
         # Narrow panes can wrap the working directory and weekly usage across
         # two extra rows. Join only indented rows after a model field separator.
         rows = [row for row in suffix if row.strip()]
-        if not rows or not _CODEX_MODEL_FOOTER_RE.match(rows[0]) or not rows[0].rstrip().endswith(" ·"):
+        if (not rows or not _CODEX_MODEL_FOOTER_RE.match(rows[0]) or not rows[0].rstrip().endswith(" ·")
+                or not valid_inline_weekly_fields(rows[0])):
             return False
         for end in range(2, min(4, len(rows) + 1)):
             continuation = rows[1:end]
             if (all(row.startswith("  ") for row in continuation)
                     and _CODEX_WRAPPED_FOOTER_RE.fullmatch(" ".join(row.strip() for row in continuation))):
-                return all(chrome(row) for row in rows[end:])
+                return end == len(rows) or (allow_trailing_controls and all(chrome(row) for row in rows[end:]))
         return False
+
+    def codex_task_continuation(row):
+        # Match the footer's two-column inset and exclude terminal controls,
+        # quoted lines, fences, and numbered options from free-form task text.
+        value = row[2:]
+        return (row.startswith("  ") and value and value[0].isalnum()
+                and not _NUMBERED_OPTION_RE.match(value)
+                and "·" not in value
+                and not value.lower().startswith(("waiting for startup", "would you like to ", "hooks need review"))
+                and not _CODEX_WEEKLY_FRAGMENT_RE.search(value.rstrip())
+                and not (_ASK_Q_RE.match(value) or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value)))
+
+    def terminal_columns(row):
+        return sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
+                   for char in row if unicodedata.category(char) not in {"Cf", "Me", "Mn"})
+
+    def plausible_task_wrap(rows, control_width):
+        # The status and control rows share the footer width. Wrapping the
+        # next word is plausible only if adding it exceeds that lower bound.
+        widths = [terminal_columns(row.rstrip()) for row in rows]
+        minimum_width = max(control_width, *widths)
+        return all(width + 1 + terminal_columns(row.split()[0]) > minimum_width
+                   for width, row in zip(widths[:-1], rows[1:]))
+
+    def codex_task_or_startup_chrome(suffix):
+        # The composer has a blank separator before the model row. Keep the
+        # expanded footer contiguous so that a separate block stays visible.
+        start = next((i for i, row in enumerate(suffix) if row.strip()), 0)
+        if start == 0:
+            return False
+        rows = suffix[start:]
+        while not rows[-1].strip():
+            rows.pop()
+        model = _CODEX_MODEL_FOOTER_RE.match(rows[0])
+        if (model is None or not rows[0].startswith("  ") or rows[0][2].isspace()
+                or any(not row.strip() for row in rows) or not valid_inline_weekly_fields(rows[0])):
+            return False
+
+        startup = shortcut = False
+        control_width = 0
+        for _ in range(2):
+            control = rows[-1].rstrip()
+            if control == _CODEX_STARTUP_ROW and not startup:
+                startup = True
+            elif _CODEX_SHORTCUT_ROW_RE.fullmatch(control) and not shortcut:
+                shortcut = True
+            else:
+                break
+            control_width = max(control_width, terminal_columns(control))
+            rows.pop()
+        fields = rows[0][model.end():].rstrip()
+        complete_model = _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(fields) is not None
+        if len(rows) == 1:
+            return startup and complete_model
+        if (startup and len(rows) == 2 and rows[1].startswith("  ·")
+                and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(rows[1].strip())):
+            return complete_model
+        if startup and codex_wrapped_chrome(rows, allow_trailing_controls=False):
+            head = fields.removesuffix(" ·")
+            return not head or _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(head) is not None
+        return ((startup or shortcut) and 2 <= len(rows) <= 3
+                and _CODEX_TASK_FOOTER_FIELDS_RE.fullmatch(fields) is not None
+                and all(codex_task_continuation(row) for row in rows[1:])
+                and plausible_task_wrap(rows, control_width))
 
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
     composer = None
+    extended_codex_footer = False
     for index in range(len(lines) - 1, max(-1, len(lines) - 17), -1):
         # Draft lines are indented, even when they quote a Claude or Codex prompt.
         prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
-        if prompt is None or re.match(r"\d+\.\s", prompt.group(1) or ""):
+        if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
-        if (any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
-                or usage_footer(row) or mode_footer(row)
-                or row.strip().startswith("? for shortcuts")
-                for row in suffix)
-                and (all(chrome(row) for row in suffix)
-                     or (lines[index].startswith("›") and codex_wrapped_chrome(suffix)))):
+        if not any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
+                   or usage_footer(row) or mode_footer(row)
+                   or row.strip().startswith("? for shortcuts") for row in suffix):
+            continue
+        extended_codex_footer = lines[index].startswith("›") and (
+            codex_task_or_startup_chrome(suffix) or codex_wrapped_chrome(suffix))
+        if extended_codex_footer or all(chrome(row) for row in suffix):
             composer = index
             break
     codex_composer = (composer is not None and lines[composer].startswith('›')
@@ -9003,7 +9114,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             or _CODEX_MODEL_FOOTER_RE.match(row)
             for row in lines[composer + 1:]))
     current = lines[:composer] if composer is not None else lines[:]
-    while current and (not current[-1].strip() or rule(current[-1])):
+    while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
         current.pop()
 
     # Only complete native queue chrome may expose the work block above it.
@@ -9025,6 +9136,24 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 current.pop()
             queue_removed = True
 
+    def timed_codex_work(row):
+        return _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row)
+
+    if extended_codex_footer:
+        # Only native auxiliary rows may separate the spinner and composer.
+        # The first ordinary output row ends the search for current work.
+        for index in range(len(current) - 1, max(-1, len(current) - 26), -1):
+            if index in fenced_rows:
+                break
+            row = current[index].rstrip()
+            if not row or row.startswith("  └ Tip: ") or _CODEX_USAGE_WARNING_RE.fullmatch(row):
+                continue
+            if _CODEX_NATIVE_WORK_RE.match(row) and (timed_codex_work(row)
+                    or _CODEX_BARE_WORK_RE.fullmatch(row) or _codex_truncated_work(row) is not None):
+                return "work", row
+            break
+        return "wait", ""
+
     # The work marker must reach the end of this block, rather than merely
     # occur somewhere in the capture. A single exact interrupt hint remains a
     # supported minimal UI; prose mentioning that hint is not a control.
@@ -9042,10 +9171,12 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     # end that block. The label itself still has at most two wrapped lines.
     for start in range(len(current) - 1, max(-1, len(current) - 26), -1):
         block = current[start:]
-        if not block[0].strip() or not all(continuation(row) for row in block[1:]):
+        if start in fenced_rows or not block[0].strip() or not all(continuation(row) for row in block[1:]):
             continue
-        # Removing queue chrome must not revive an indented quoted spinner.
-        if queue_removed and block[0][:1].isspace():
+        # Codex puts its work indicator at column zero. Indented copies may
+        # appear in output immediately above a composer or queue.
+        if block[0][0].isspace() and (
+                queue_removed or (codex_composer and block[0].lstrip()[0] in "•▌●")):
             continue
         for width in range(1, min(3, len(block)) + 1):
             label = block[:width]
@@ -9059,9 +9190,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             # Codex uses the same timed interrupt UI for MCP initialization.
             # It may append the exact background-terminal summary after the
             # hint; nothing else may follow it.
-            if (width == 1 and candidate[0] in "•▌●"
-                    and _ACTIVE_T_RE.search(candidate) and _WORK_RE.search(candidate)
-                    and _CODEX_INTERRUPT_END_RE.search(candidate)):
+            if width == 1 and candidate[0] in "•▌●" and timed_codex_work(candidate):
                 return "work", candidate
             if (width == 1 and codex_composer and label[0].startswith(('•', '▌', '●'))
                     and _codex_truncated_work(candidate) is not None):
