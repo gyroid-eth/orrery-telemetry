@@ -8,8 +8,12 @@ fail closed when any part is unavailable.
 """
 from __future__ import annotations
 
+import builtins
 import json
+import runpy
+import shutil
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 
@@ -136,6 +140,7 @@ def binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(server, "DB_PATH", str(db))
     monkeypatch.setattr(server, "PROJECT_KEY", project)
     monkeypatch.setattr(server, "VAULT", "")
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(index_dir))
     monkeypatch.setattr(server, "CODEX_LAUNCH_DIR", str(launch_dir))
     server._TPATH_CACHE.clear()
@@ -174,6 +179,154 @@ def test_valid_index_is_the_only_cold_resolution(binding, monkeypatch) -> None:
     _forbid_guesses(monkeypatch)
 
     assert server._codex_transcript_path(AGENT) == str(binding["transcript"])
+
+
+def _compress(data: bytes) -> bytes:
+    try:
+        from compression import zstd
+    except ImportError:
+        try:
+            import zstandard
+        except ImportError:
+            executable = shutil.which("zstd")
+            if executable is None:
+                pytest.skip("A Zstandard compressor is required for this fixture")
+            return subprocess.run([executable, "-c"], input=data, capture_output=True, check=True).stdout
+        return zstandard.ZstdCompressor(write_checksum=True).compress(data)
+    options = {zstd.CompressionParameter.checksum_flag: 1}
+    return zstd.compress(data, options=options)
+
+
+def _write_archive(binding, *, recorded=None):
+    plain = binding["transcript"]
+    archive = plain.with_suffix(".jsonl.zst")
+    lines = [plain.read_bytes()]
+    for text in ("earlier event", "latest event"):
+        lines.append(json.dumps(dict(type="response_item", payload=dict(
+            type="message", role="user", content=text))).encode() + b"\n")
+    # Multiple frames, with a JSONL line spanning two frames.
+    archive.write_bytes(_compress(lines[0] + lines[1][:12]) + _compress(lines[1][12:] + lines[2]))
+    _write_index(binding["index_dir"], AGENT_ID, _index_record(
+        binding["project"], recorded or plain, launch_origin="standalone"))
+    (binding["index_dir"] / f"{AGENT_ID}.json").chmod(0o600)
+    return archive
+
+
+@pytest.mark.parametrize("recorded_compressed", [False, True])
+@pytest.mark.parametrize("decoder", ["auto", "package", "command"])
+def test_exact_archive_is_read_when_plain_rollout_is_absent(binding, monkeypatch, recorded_compressed, decoder):
+    plain = binding["transcript"]
+    archive = _write_archive(binding, recorded=plain.with_suffix(".jsonl.zst") if recorded_compressed else plain)
+    if decoder == "package":
+        pytest.importorskip("zstandard")
+    if decoder == "command" and shutil.which("zstd") is None:
+        pytest.skip("The optional zstd command is unavailable")
+    blocked_imports = {"compression"} if decoder == "package" else {"compression", "zstandard"}
+    if decoder != "auto":
+        _block_decoder_imports(monkeypatch, blocked_imports)
+    _forbid_guesses(monkeypatch)
+    # Prefer one plain transcript regardless of the receipt's representation.
+    assert server._codex_transcript_path(AGENT) == str(plain)
+    assert server.history_payload(AGENT, 1)["events"] == []
+    plain.unlink()
+    assert server._codex_transcript_path(AGENT) == str(archive)
+    tail = server.history_payload(AGENT, 1)
+    assert tail["ok"] and tail["source"] == "codex" and tail["has_more"]
+    assert [e["text"] for e in tail["events"]] == ["latest event"]
+    assert [e["text"] for e in server.history_payload(AGENT, 0)["events"]] == ["earlier event", "latest event"]
+    archive.write_bytes(archive.read_bytes()[:-1])
+    assert server.history_payload(AGENT, 1)["history_binding_reason_code"] == "compressed_history_invalid"
+
+
+def _block_decoder_imports(monkeypatch, modules):
+    real_import = builtins.__import__
+
+    def unavailable(name, *args, **kwargs):
+        if name in modules:
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", unavailable)
+
+
+def test_compressed_rollout_passes_dashboard_and_bootstrap_resume_checks(binding, monkeypatch, tmp_path):
+    plain = binding["transcript"]
+    archive = _write_archive(binding)
+    plain.unlink()
+    bootstrap = tmp_path / "bin" / "agentstack-codex-bootstrap"
+    bootstrap.parent.mkdir()
+    bootstrap.touch()
+    token = tmp_path / f"agent_token_{AGENT}"
+    token.touch(mode=0o600)
+    token.write_text("fixture-credential", encoding="utf-8")
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path))
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: "/fixture/codex" if name == "codex" else which(name))
+    monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    assert server._resume_capability(AGENT, "codex-cli", category="gone", open_terminal=False) == "ready"
+    launch = runpy.run_path(str(Path(__file__).resolve().parents[1] / "hooks" / "prepare-codex-session-binding.py"))
+    registration = server._codex_registration(AGENT)
+    assert launch["check_resume"](tmp_path, registration, resume_session_id=SESSION_ID,
+                                  launch_origin="standalone") == (LAUNCH_ID, RECEIPT_ID, "codex-cli")
+    launch["prepare"](tmp_path, registration, launch_kind="resume", history_mode="enabled",
+                      resume_session_id=SESSION_ID, launch_origin="standalone")
+    assert server._codex_transcript_path(AGENT) == str(archive)
+
+
+def test_legacy_child_home_receipt_resolves_its_exact_shared_archive(binding, monkeypatch, tmp_path):
+    suffix = Path("2026/09/18") / binding["transcript"].name
+    old = tmp_path / "child-agents" / f"{AGENT}.codex-home" / "sessions" / suffix
+    archive = _write_archive(binding, recorded=old)
+    source = tmp_path / "source-home"
+    location = (source / "sessions" / suffix).with_suffix(".jsonl.zst")
+    location.parent.mkdir(parents=True)
+    archive.rename(location)
+    monkeypatch.setenv("CODEX_HOME", str(source))
+    _forbid_guesses(monkeypatch)
+
+    assert server._codex_transcript_path(AGENT) == str(location)
+    provenance, error = server._codex_resume_provenance(AGENT)
+    assert error is None and provenance["launch_origin"] == "standalone"
+
+
+@pytest.mark.parametrize("damage", ["truncated", "invalid", "no_decoder"])
+def test_archive_failures_report_reason_to_history_and_resume(binding, monkeypatch, damage):
+    plain = binding["transcript"]
+    archive = _write_archive(binding)
+    plain.unlink()
+    code = "compressed_history_invalid"
+    if damage == "truncated":
+        assert server._codex_transcript_path(AGENT) == str(archive)
+        archive.write_bytes(archive.read_bytes()[:-1])
+    elif damage == "invalid":
+        archive.write_bytes(b"invalid archive")
+    else:
+        _block_decoder_imports(monkeypatch, {"compression", "zstandard"})
+        monkeypatch.setattr(shutil, "which", lambda _name: None)
+        code = "zstd_unavailable"
+    assert server._codex_transcript_path(AGENT) is None
+    assert server.history_payload(AGENT, 1)["history_binding_reason_code"] == code
+    assert server._resume_capability(AGENT, "codex-cli", category="gone", open_terminal=False) == code
+
+
+def test_archive_rollout_requires_the_exact_location_and_header(binding, monkeypatch, tmp_path):
+    plain = binding["transcript"]
+    archive = _write_archive(binding)
+    # A present plain rollout with a mismatched header does not authenticate
+    # its archive sibling. Neither does an archive found in another directory.
+    _write_rollout(plain, session_id="different-session")
+    _forbid_guesses(monkeypatch)
+    assert server._codex_transcript_path(AGENT) is None
+    plain.unlink()
+    elsewhere = tmp_path / "unrelated"
+    elsewhere.mkdir()
+    moved = archive.rename(elsewhere / archive.name)
+    assert server._codex_transcript_path(AGENT) is None
+    archive.symlink_to(moved)
+    assert server._codex_transcript_path(AGENT) is None
+    archive.unlink()
+    archive.write_bytes(_compress(json.dumps(dict(type="session_meta", payload=dict(id="different-session"))).encode()))
+    assert server._codex_transcript_path(AGENT) is None
 
 
 @pytest.mark.parametrize("cached", ["wrong_path", "none"])

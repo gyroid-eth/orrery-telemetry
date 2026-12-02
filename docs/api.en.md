@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":69}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":70}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–69, and fresh generations 34–50, 52, 53 and 55–69. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–70, and fresh generations 34–50, 52, 53 and 55–70. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -511,6 +511,8 @@ A receipt timestamp older than the current tmux `session_created` returns `stale
 
 #### Codex CLI
 
+In API 70, Telemetry's legacy `GET /api/history` verifies the `.jsonl.zst` representation at the exact location and basename recorded in the receipt, decompresses it on the server, and returns normalized events. Clients that read `transcript_path` directly handle their own decompression. When both forms exist, the plain `.jsonl` takes precedence and the session appears once. The reader uses the first available decoder among Python's `compression.zstd`, `zstandard`, and the `zstd` command. `history_binding_reason_code` and `resume_capability` report `zstd_unavailable` when no decoder is available and `compressed_history_invalid` when the archive is damaged or unreadable.
+
 A verified Codex rollout supplies `history_session_id` while `history_binding` is `bound`. During a resume awaiting its own hook, the ID comes from the exact prior receipt and rollout verified for that resume.
 
 #### dsh (DeepSeek Harness)
@@ -559,6 +561,8 @@ Response:
 Actual rows also include display fields such as pane title, state, elapsed, context, attach, and latest message. The frontend ignores unknown fields.
 
 Each row's `resume_capability` is a fixed reason code decided by the backend. A pre-verified row is `ready`. When a finished Claude row has neither an exact index nor a confirmed cache entry matching the transcript-directory mtime, display APIs return `verification_required` without reading every transcript. This code is excluded from NETWORK bulk resume, but one `/api/jump` call from the DECK action performs the full check and continues through resume in the same request if it becomes `ready`. The confirmed result is reused until the directory mtime changes. A live row that needs no resume is `not_required`; an unconfirmed provider is `unsupported_provider`; failures to verify history, cwd, CLI, formal registration, Codex launch provenance, credential, identity, or configuration are `no_history`, `cwd_missing`, `cli_missing`, `registration_missing`, `provenance_missing`, `credential_missing` / `credential_permission`, `identity_mismatch`, and `config_unrestorable`, respectively. Codex provenance accepts only product-launched `child` or `standalone`; older rows with unknown origin fail closed. Expired retained material reports `retention_expired`; an explicitly purged entry reports `purged`. DECK and NETWORK share a short display cache, but `/api/jump` bypasses it and rechecks immediately before acting.
+
+API 70 legacy rosters also report `legacy_state_incomplete` for a child record in the current project that lacks metadata required for resume. Where there is no matching Mail registration or terminal, the record appears as a `gone` row with `display_only: true` and an empty `program`. The history window uses the file's modification time for these rows. The read-only MCP adapter excludes display-only rows from registration counts, lists, and lookups. Existing Claude migration remains available when its normal checks pass.
 
 Conversation-only resume returns `resume_mode: conversation_only`, `mail_status: unavailable`, a fixed `mail_reason` (`credential_absent` / `retention_expired` / `mail_schema_unsupported`), and `mail_message` stating that this agent cannot send or receive ORRERY Mail. The DECK chip, NETWORK label/details and an initial terminal line show the warning. `resume_capability: ready` verifies conversation-resume prerequisites; it does not prove successful Mail owner authentication.
 
@@ -621,7 +625,7 @@ ORRERY Mail timestamps are normalized to epoch seconds before comparison, whethe
 
 `/api/agents` and `/api/graph` run at most one computation per query at a time. A request that arrives during one receives the next computation, which starts right after it, so nothing shown gets older. A request that has waited 30 seconds for another request's computation without a result is answered `503` with `Retry-After: 1` and `{"error":"busy","retry":true}`; keep the previous view and poll again. The 30 seconds bound the wait only: a request that starts the computation itself is not limited, and one that waited and then computes can take longer than 30 seconds in total. This response exists from API generation 6.
 
-When the data source cannot be read, it still returns HTTP 200 with empty `nodes / edges / spawn`, an `error`, and `degraded: true`, so that the failure does not take down the entire DECK.
+When the Mail data source cannot be read, the response is HTTP 200 with an `error`, `degraded: true`, and empty `edges / spawn`. `nodes` can still include display-only rows from local legacy child records.
 
 ## GET `/api/history`
 
