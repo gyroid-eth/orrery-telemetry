@@ -339,10 +339,9 @@ def generate(document):
         if inherited.read_text().strip() not in ('', '[]'):
             raise ValueError('inherited_mcp_conflict')
     config_dir = state / 'dsh-config'
-    # A new launch starts from its own effort; an old acknowledgement must not
-    # describe this child before its first request.
+    # A new launch starts with its own effort and decode evidence.
     for stale in ('effort.json', 'effort-pending.json', 'effort-applied.json',
-                  'effort-capability.json'):
+                  'effort-capability.json', 'decode.json', 'decode-totals.json'):
         (state / stale).unlink(missing_ok=True)
     profile = home / 'profiles/orrery'
     profile.mkdir(parents=True, exist_ok=True)

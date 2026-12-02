@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":66}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":67}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–66 と、fresh の API 34–50、52、53、55–66 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–67 と、fresh の API 34–50、52、53、55–67 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -412,6 +412,25 @@ API 60 の `GET /api/agents` は、起動を照合できる行に `session_actio
 API 63 の legacy roster は、両方の権限を変更できる行に `permission_batch: true` を返します。legacy の `POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
 
 API 53 の Antigravity は `permission_source: "launch"` とともに権限を返します。稼働中で現在の起動世代と照合できたときの画面権限は relay の実効値で、`computer_use_source: "relay"` が付きます。保存した選択を使う場合は `computer_use_source: "launch"`、ブラウザの選択には `browser_use_source: "launch"` が付きます。値を確定できない場合は `null` と理由を返します。
+
+### 生成速度（legacy、API 67）
+
+照合済みの会話に新しい測定値があれば、`decode_tps`、`decode_avg_tps`、
+`decode_source`（`stream`、`engine`、`request`）、`decode_at`（UTC epoch 秒）、
+`decode_active`、`decode_estimated` を返します。測定値が未来、非有限、
+300 秒より古い、または欠損・照合不能の場合は一式を省略します。平均だけが
+未計測なら `decode_avg_tps` は `null` です。
+
+- dsh は現在のセッションの出力 stream を計測します。usage が来るまでは文字数
+  から推定し、usage が無い完了値も `decode_estimated: true` になります。
+  エンジンから速度が届けば優先します。平均には現在の起動・セッションで
+  usage を確認できた要求だけを含めます。
+- Claude Code は複数の assistant block があれば最初と最後の時刻差を使い、
+  0.5 秒未満の区間は計測対象から外します。block が 1 つの場合は直前の
+  user メッセージまたは tool result から計測します。Codex CLI は token count
+  の時刻差を使い、累積使用量が増えていないクォータ情報の再通知は除外します。
+  両方の平均はログ末尾 64 KiB に含まれる有効な要求の出力 token 合計を、
+  それらの所要秒数の合計で割った値です。`decode_active` は `false` です。
 
 ### 単一スコープの読み取り（legacy、API 62）
 
@@ -1050,6 +1069,8 @@ API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止し�
 
 API 39から、snapshotのagentに任意の`work_disp`を含めます。稼働中かつ`act_state: work`で、上流の短い経過表示（例`2m05s`）を検証できたときだけです。停止・別状態・欠損・不正値では欄を付けず、表示側で経過を推測しません。
 
+API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。
+
 API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes の現在の tmux 画面に compact の操作表示を確認できた場合、`/api/agents` とスマホの snapshot の該当行に `reader_phase: "compacting"` を含めます。経過表示があれば `reader_phase_elapsed`（例 `2m 05s`）も含めます。既存の画面観測を使い、スマホには状態と経過表示だけを渡します。
 
 `GET /api/mobile-mail?window=<period>`はlegacy modeのloopback専用metadata endpointです。期間の既定は`day`（24h）。`all`、`day`、`15m`と、15〜43200の15の倍数を表す`m<N>`（分）だけを受け付け、先頭ゼロや小数は拒否します。既存のHost admissionを維持します。DB不在・project/schema/読取失敗は503、global modeは明示拒否（admission通過後501、または既存global admissionの拒否）です。globalから旧DBへfallbackしません。不明・重複queryは400です。
@@ -1058,7 +1079,7 @@ API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes 
 
 任意の[mobile relay](https://github.com/gyroid-eth/orrery/blob/master/docs/mobile.md)は認証付きGET/HEADだけを公開します。経路は`/`、固定の同梱asset、`GET /view/snapshot?window=<period>`、後述の使用量と肖像です。起動には`--enable`・正確な本人login・HTTPS .ts.net originが必要で、待受は127.0.0.1だけです。全asset/snapshot/肖像で外側Host・本人header・指定されたOriginを照合します。通常GETのOrigin欠損は許容します。他method、不明route/query、認証header重複、別Origin、upgrade、overrideは拒否。任意upstream URL・header転送・proxy環境・redirectは使わず、固定GETのJSONは4MiBを上限とし、通常の制限時間は2秒です。Androidホームショートカット向けに、単一の`Sec-Fetch-Site: cross-site`・`Sec-Fetch-Mode: navigate`・`Sec-Fetch-Dest: document`を伴う、queryなしのraw `/`へのGET/HEADだけは画面の殻を返しますが、本人・Host・存在時Originの一致は必須で、`/view/*`・asset・POSTや不一致Originの例外にはしません。
 
-snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻不明件数）、componentごとの`sources`（available/stale/unavailableと最終観測/age）、明示投影した`agents`、graphのMail/親子線、Mail/観測Statusのtimeline、切詰めflag、互換用のquota欄を返します。agentは正規名・provider/model/locality・nullable running/context・retired/state/act_state・最終活動だけです。graph/agentsのunionを、両sourceの有効な最終活動とMail時刻の最大値で現在からの期間へ絞ります。未来/不明時刻を現在に置き換えず、有限期間では不明を除外し件数を示します。最近活動した退役済みは含み、runningだけで期間外を含めません。親子/Mail線は期間内端点だけです。Statusは`observed_at`とnullの`event_at`を持ち、relay開始後の最新200変化のうち期間・agent集合に該当するものを返します（超過は`states_truncated`）。文脈sampling時刻はnull。失敗時は古い値をstaleとして保持し、未取得を正常0に変えません。metadataのperiod cacheは最大4期間でpart/publishedを同時に破棄します。ブラウザは15m〜30dの対数sliderを15分単位に丸め、200ms debounceし、全履歴は明示操作だけです。PCの期間契約は変更しません。
+snapshotは`schema:1`・観測時刻・window・`period`（秒幅、活動時刻不明件数）、componentごとの`sources`（available/stale/unavailableと最終観測/age）、明示投影した`agents`、graphのMail/親子線、Mail/観測Statusのtimeline、切詰めflag、互換用のquota欄を返します。agentには正規名・provider/model/locality・nullable running/context・retired/state/act_state・最終活動を含めます。graph/agentsのunionを、両sourceの有効な最終活動とMail時刻の最大値で現在からの期間へ絞ります。未来/不明時刻を現在に置き換えず、有限期間では不明を除外し件数を示します。最近活動した退役済みは含み、runningだけで期間外を含めません。親子/Mail線は期間内端点だけです。Statusは`observed_at`とnullの`event_at`を持ち、relay開始後の最新200変化のうち期間・agent集合に該当するものを返します（超過は`states_truncated`）。文脈sampling時刻はnull。失敗時は古い値をstaleとして保持し、未取得を正常0に変えません。metadataのperiod cacheは最大4期間でpart/publishedを同時に破棄します。ブラウザは15m〜30dの対数sliderを15分単位に丸め、200ms debounceし、全履歴は明示操作だけです。PCの期間契約は変更しません。
 
 `GET /view/quotas` は macOS と WSL2 が共用する relay の、所有者認証済みの読み取り口です。引数は受け付けず、手元の dashboard の既存 `GET /api/quotas` を最大30秒で読みます。キャッシュ禁止の応答は `server_time`、`fresh_seconds`、`providers` を返します。各 provider は固定の識別子、状態、期間・残量・観測時刻・リセット時刻・状態だけを含みます。DeepSeek を dashboard で有効にしている場合は、米ドル残高と観測時刻を返せます。同じ期間では現在の値を優先し、通常のアカウント枠があればそちらを選びます。Demo を含め、provider が返すラベル、アカウント名、メール、トークン、診断情報は応答に含めません。取得に失敗した場合は503を返します。Reader は以前の値、リセット時刻を過ぎた値、観測から5分以上経った値を Stale と表示します。この読み取り口は Reader に同梱され、既存世代の dashboard API を使います。
 

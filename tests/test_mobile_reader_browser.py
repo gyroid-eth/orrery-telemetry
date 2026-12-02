@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from mobile_reader_browser import AREA, MAIL_MARKDOWN, assert_mail_markdown, phone  # noqa: F401
+from mobile_reader_browser import AREA, MAIL_MARKDOWN, assert_mail_markdown, fail_snapshot_fetch, phone  # noqa: F401
 
 
 def test_mobile_lists_update_an_antigravity_context_meter(phone):
@@ -157,6 +157,68 @@ def test_reader_summary_long_press_copies_the_model_id(phone):
     # iOS must not raise its callout or start a text selection under the hold.
     assert js("getComputedStyle(document.querySelector('.reader-summary')).userSelect") == 'none'
     assert js("document.querySelector('.reader-summary').title") == 'Agent details. Hold to copy the model id.'
+
+
+def test_reader_detail_shows_decode_speed_only_while_running(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    refresh = "document.dispatchEvent(new Event('visibilitychange'))"
+
+    def rows():
+        js("document.querySelector('.reader-summary').click()")
+        wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        labels = js("[...document.querySelectorAll('.reader-detail-row')].map(r=>r.getAttribute('aria-label'))")
+        text = js("document.querySelector('.reader-detail-row[aria-label=Decode] .reader-detail-value')?.textContent")
+        dim = js("document.querySelector('.reader-detail-row[aria-label=Decode] .reader-detail-value')?.classList.contains('dim')")
+        js("document.querySelector('.reader-detail-close').click()")
+        wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
+        return labels, text, dim
+
+    baseline, _, _ = rows()
+    assert 'Decode' not in baseline
+
+    agent.update(decode_tps=120, decode_avg_tps=95, decode_active=True)
+    js(refresh)
+    wait("OrreryMobileProfile.agent('SampleAgent')?.decode_tps===120")
+    labels, text, dim = rows()
+    assert 'Decode' in labels and text == '~120 tok/s · avg 95' and dim is False
+
+    agent['decode_active'] = False
+    js(refresh)
+    wait("OrreryMobileProfile.agent('SampleAgent')?.decode_active===false")
+    labels, text, dim = rows()
+    assert 'Decode' in labels and text == '~120 tok/s · avg 95' and dim is True
+
+    js("document.querySelector('.reader-summary').click()")
+    wait("document.querySelector('.reader-detail[data-open] [aria-label=Decode]')!==null")
+    for key in ('decode_tps', 'decode_avg_tps', 'decode_active'):
+        agent.pop(key, None)
+    js(refresh)
+    wait("OrreryMobileProfile.agent('SampleAgent')?.decode_tps===undefined")
+    wait("document.querySelector('.reader-detail[data-open]')!==null && "
+         "document.querySelector('.reader-detail [aria-label=Decode]')===null")
+    js("document.querySelector('.reader-detail-close').click()")
+    labels, _, _ = rows()
+    assert labels == baseline
+
+
+@pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
+@pytest.mark.parametrize('elapsed_seconds', [0, 701])
+def test_snapshot_fetch_failure_hides_decode_in_open_reader_details(phone, elapsed_seconds):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(decode_tps=400, decode_avg_tps=600,
+                                         decode_active=False, decode_estimated=True)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileProfile.agent('SampleAgent')?.decode_tps===400")
+    js("document.querySelector('.reader-summary').click()")
+    detail = "document.querySelector('.reader-detail[data-open]')"
+    decode = detail + "?.querySelector('[aria-label=Decode] .reader-detail-value')"
+    wait(decode + "?.textContent==='~400 tok/s · avg 600'")
+
+    fail_snapshot_fetch(js, wait, elapsed_seconds=elapsed_seconds)
+    assert js(detail + "!==null")
+    assert js(decode + "===null")
+    assert js("OrreryMobileProfile.agent('SampleAgent')?.act_state==='work'")
 
 
 def test_reader_browser_row_uses_the_desktop_words(phone):

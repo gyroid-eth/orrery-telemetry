@@ -45,7 +45,8 @@ class NetworkView{
   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
    mail.map(([key])=>key),snapshot.graph.spawn]);
   const renderKey=JSON.stringify(roster.map(a=>[a.name,a.role,a.provider,a.model,a.locality,a.running,a.retired,a.state,a.act_state,
-   typeof a.ctx_used==='number'?Math.round(a.ctx_used):null]));
+   typeof a.ctx_used==='number'?Math.round(a.ctx_used):null,
+   Number.isFinite(a.decode_tps)?a.decode_tps:null]));
   const countKey=JSON.stringify(this.mail.map(edge=>edge.count));
   if(layoutKey!==this.layoutKey){
    this.layoutKey=layoutKey;this.rebuild();
@@ -70,16 +71,36 @@ class NetworkView{
  visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}
  metadata(a){
   return {provider:a.provider,model:a.model,locality:a.locality,running:a.running===true,retired:a.retired,
-   state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||''};
+   state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||'',
+   decodeTps:Number.isFinite(a.decode_tps)?a.decode_tps:null};
+ }
+ // The mobile ring maps 4–1024 tok/s logarithmically to a 5.00–0.45s spin
+ // and a 0.04–0.34 glow. Working nodes without a rate use the base 1.5s spin.
+ paintDecodeRing(node,g){
+  if(g.actState!=='work'||!Number.isFinite(g.decodeTps)||g.decodeTps<=0){
+   delete node.dataset.decodeActive;
+   node.style.removeProperty('--decode-spin');
+   node.style.removeProperty('--decode-ring-glow');
+   return;
+  }
+  const u=Math.max(0,Math.min(1,Math.log2(g.decodeTps/4)/8));
+  node.dataset.decodeActive='1';
+  node.style.setProperty('--decode-spin',(5.0-4.55*u).toFixed(2)+'s');
+  node.style.setProperty('--decode-ring-glow',(0.04+0.30*u).toFixed(3));
  }
  refreshMetadata(){
   const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false;
   for(const[name,g]of this.map){
    const meta=this.metadata(agents.get(name));
    if(!Object.keys(meta).some(key=>g[key]!==meta[key]))continue;
+   const decodeOnly=Object.keys(meta).every(key=>g[key]===meta[key]||key==='decodeTps');
    restack=restack||['running','retired','state','actState'].some(key=>g[key]!==meta[key]);
    Object.assign(g,meta);
-   const entry=this.elements.node.get(name),node=this.renderNode(name,g);
+   const entry=this.elements.node.get(name);
+   // A decode-speed tick must not replace the <g>: replacing it would reset
+   // the layout phase and restart the ring animation from zero.
+   if(decodeOnly){this.paintDecodeRing(entry.grp,g);continue;}
+   const node=this.renderNode(name,g);
    workingRedrawn=workingRedrawn||node.classList.contains('act-work');
    const focused=entry.grp===document.activeElement;
    entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
@@ -193,7 +214,7 @@ class NetworkView{
     if(original){const img=original.cloneNode(true);original.replaceWith(img);img.addEventListener('error',()=>{
      img.remove();const text=document.createElementNS('http://www.w3.org/2000/svg','text');text.setAttribute('text-anchor','middle');text.setAttribute('dominant-baseline','central');text.setAttribute('class','portrait-initials');text.textContent=name.slice(0,2);node.appendChild(text);
     });}
-    node.dataset.name=name;return node;
+    node.dataset.name=name;this.paintDecodeRing(node,g);return node;
  }
  drawElements(){
   this.elements=core.buildElements(this.svg,this.map,this.edges,this.spawn,{

@@ -13,9 +13,11 @@ from typing import Callable
 if __package__:
     from .agent_process import UNKNOWN_REASONS
     from .agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED
+    from .decode_rate import is_fresh as decode_is_fresh
 else:
     from agent_process import UNKNOWN_REASONS
     from agent_card import AGY_BROWSER_UNRECORDED, AGY_LAUNCH_UNRECORDED
+    from decode_rate import is_fresh as decode_is_fresh
 
 WINDOWS = {'all': None, 'day': 86400, '15m': 900,
            **{'m'+str(n): n*60 for n in range(15, 43201, 15)}}
@@ -117,7 +119,7 @@ def png_image(data):
 def number(value, *, minimum=0, maximum=10**12):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value if math.isfinite(value) and minimum <= value <= maximum else None
+    return value if minimum <= value <= maximum and math.isfinite(value) else None
 
 
 def name(value):
@@ -135,7 +137,7 @@ def rows(raw, field, limit):
     return value
 
 
-def project_agent(row):
+def project_agent(row, *, retain_decode_at=False):
     retired = row.get('retired') is True or row.get('category') == 'retired'
     running = False if retired else row.get('running') if type(row.get('running')) is bool else None
     state = ('retired' if retired else row.get('state') if row.get('state') in STATES
@@ -241,6 +243,20 @@ def project_agent(row):
         elapsed = row.get('reader_phase_elapsed')
         if isinstance(elapsed, str) and PHASE_ELAPSED.fullmatch(elapsed):
             result['reader_phase_elapsed'] = elapsed
+    # Decode speed is a live working signal: a stopped row cannot retain the
+    # last ring speed, and only bounded numbers cross this boundary.
+    if running is True:
+        decode_tps = number(row.get('decode_tps'), minimum=0.1, maximum=5000.0)
+        if decode_tps is not None:
+            result['decode_tps'] = decode_tps
+            if retain_decode_at:
+                result['decode_at'] = number(row.get('decode_at'))
+            decode_avg_tps = number(row.get('decode_avg_tps'), minimum=0.1, maximum=5000.0)
+            if decode_avg_tps is not None:
+                result['decode_avg_tps'] = decode_avg_tps
+            result['decode_active'] = row.get('decode_active') is True
+            if row.get('decode_estimated') is True:
+                result['decode_estimated'] = True
     if 'mail_instance_id' in row or 'mail_agent_id' in row:
         instance=row.get('mail_instance_id');agent=row.get('mail_agent_id')
         # FreshRuntime publishes uuid4().hex. Keep those opaque bytes unchanged;
@@ -251,8 +267,8 @@ def project_agent(row):
     return result
 
 
-def project_agents(raw):
-    result = [project_agent(x) for x in rows(raw, 'agents', 5000)]
+def project_agents(raw, *, retain_decode_at=False):
+    result = [project_agent(x, retain_decode_at=retain_decode_at) for x in rows(raw, 'agents', 5000)]
     identities=[(x['mail_instance_id'],x['mail_agent_id']) if 'mail_instance_id' in x else x['name'] for x in result]
     if len(set(identities)) != len(result):
         raise ValueError('duplicate_public_name')
@@ -272,8 +288,8 @@ def delivery_identity(row, instance=None):
     return {k:row[k] for k in ('mail_instance_id','source_agent_id','target_agent_id')}
 
 
-def project_graph(raw):
-    nodes = [project_agent(x) for x in rows(raw, 'nodes', 5000)]
+def project_graph(raw, *, retain_decode_at=False):
+    nodes = [project_agent(x, retain_decode_at=retain_decode_at) for x in rows(raw, 'nodes', 5000)]
     spawn = []
     for row in rows(raw, 'spawn', 10000):
         spawn.append({'source': name(row.get('source')), 'target': name(row.get('target')),
@@ -388,6 +404,18 @@ class SnapshotStore:
         published=self._published.get(window)
         return bool(published and any(a['name']==nm for a in published['agents']))
 
+    def _client_snapshot(self, snapshot):
+        result = deepcopy(snapshot)
+        now = self.clock()
+        # Retained rosters keep their original sample time through failed polls.
+        # Apply the same expiry to composed and concurrently served snapshots.
+        for agent in result['agents']:
+            at = agent.pop('decode_at', None)
+            if 'decode_tps' in agent and not decode_is_fresh(at, now):
+                for field in ('decode_tps', 'decode_avg_tps', 'decode_active', 'decode_estimated'):
+                    agent.pop(field, None)
+        return result
+
     def snapshot(self, window='day'):
         if window not in WINDOWS:
             raise ValueError('invalid_window')
@@ -406,7 +434,7 @@ class SnapshotStore:
                         'agents':[], 'graph':{'edges':[],'spawn':[],'degraded':False,'unrepresented_edges':0},
                         'timeline':{'mail':[],'states':[],'events_truncated':None,'edges_truncated':None,'states_truncated':False},
                         'quota':{'status':'unavailable'}}
-            result = deepcopy(cached)
+            result = self._client_snapshot(cached)
             result['refreshing'] = True
             for source in result['sources'].values():
                 stamp = source['observed_at']
@@ -414,8 +442,8 @@ class SnapshotStore:
                 if stamp is not None and now-stamp>30:source['status']='stale'
             return result
         try:
-            self._refresh('agents', project_agents, now)
-            self._refresh('graph', project_graph, now)
+            self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True), now)
+            self._refresh('graph', lambda raw: project_graph(raw, retain_decode_at=True), now)
             self._refresh('mail:' + window, lambda raw: project_mail(raw, window), now)
             result = self._compose(window, now)
             self._published[window] = result
@@ -423,7 +451,7 @@ class SnapshotStore:
             while len(self._published)>4:
                 evicted,_=self._published.popitem(last=False)
                 self._parts.pop('mail:'+evicted,None)
-            return deepcopy(result)
+            return self._client_snapshot(result)
         finally:
             if acquired:
                 self._lock.release()

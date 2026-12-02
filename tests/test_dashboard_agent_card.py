@@ -400,6 +400,19 @@ def test_card_uses_native_metadata_only_for_the_bound_launch(tmp_path, monkeypat
                     "parent_state": "child", "parent_agent": "Parent"}
     mismatched = server._agent_card_fields(dict(row, history_session_id="other"), {}, {}, registration, ())
     assert mismatched["model_id"] is mismatched["browser_use"] is mismatched["parent_agent"] is None
+    evidence = {"session_id": "native-id", "at": server.time.time(), "tps": 42, "avg_tps": None,
+                "source": "stream", "active": True, "estimated": True}
+    _write_private_json(directory / "decode.json", evidence)
+    measured = server._agent_card_fields(row, {}, {}, registration, ())
+    assert {key: value for key, value in measured.items() if key.startswith("decode_")} == {
+        "decode_tps": 42, "decode_avg_tps": None, "decode_source": "stream",
+        "decode_at": evidence["at"], "decode_active": False, "decode_estimated": True,
+    }
+    for invalid in (dict(evidence, session_id="other"), dict(evidence, at=float("inf"))):
+        _write_private_json(directory / "decode.json", invalid)
+        omitted = server._agent_card_fields(row, {}, {}, registration, ())
+        assert omitted["model_id"] == "local-model-v2"
+        assert "decode_tps" not in omitted
 
 
 def test_roster_exposes_card_fields_from_the_batched_active_pane(monkeypatch, tmp_path):

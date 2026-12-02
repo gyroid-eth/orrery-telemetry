@@ -290,6 +290,20 @@ def phone(request):
         yield from cdp_reader(cdp, origin, size, state)
 
 
+def fail_snapshot_fetch(js, wait, *, elapsed_seconds):
+    js(f"""(() => {{
+      const now=performance.now.bind(performance);
+      performance.now=()=>now()+{elapsed_seconds * 1000};
+      const request=window.fetch.bind(window);
+      window.fetch=async(url,...options)=>{{
+        if(String(url).startsWith('/view/snapshot?'))throw new TypeError('Fixture snapshot fetch failed');
+        return request(url,...options);
+      }};
+      document.dispatchEvent(new Event('visibilitychange'));
+    }})()""")
+    wait("document.querySelector('#health').textContent.includes('Observations unavailable. The last snapshot is retained.')")
+
+
 def cdp_reader(cdp, origin, size, state):
     tab = client = None
     old_timeout = socket.getdefaulttimeout()
@@ -300,6 +314,8 @@ def cdp_reader(cdp, origin, size, state):
         for method in ['Page.enable', 'Runtime.enable', 'Network.enable']:
             client.call(method)
         client.call('Network.setCacheDisabled', cacheDisabled=True)
+        if state.get('block_quota'):
+            client.call('Network.setBlockedURLs', urls=['*/view/quotas*'])
         client.call('Emulation.setFocusEmulationEnabled', enabled=True)
         width, height = size
         client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
