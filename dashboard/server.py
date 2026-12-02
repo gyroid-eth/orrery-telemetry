@@ -47,6 +47,7 @@ from socketserver import TCPServer
 import urllib.parse
 import urllib.request
 from collections import defaultdict, deque, OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
@@ -105,8 +106,10 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
 
 try:
     from dashboard.providers.codex_app import CodexAppRuntimeProvider
+    from dashboard.display_observation import SessionObservation
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from providers.codex_app import CodexAppRuntimeProvider
+    from display_observation import SessionObservation
 
 try:
     from dashboard.quotas import build_default_service as _build_quota_service
@@ -833,7 +836,7 @@ def _tmux_run(args,**kwargs):
     if consumer is None:return subprocess.run(['tmux',*args],**kwargs)
     return consumer.command(args,**kwargs)
 
-def _tmux(args: list[str]) -> str:
+def _tmux_stdout(args: list[str]) -> str | None:
     try:
         out = _tmux_run(
             args,
@@ -841,16 +844,93 @@ def _tmux(args: list[str]) -> str:
             text=True,
             timeout=5,
         )
-        return out.stdout if out.returncode == 0 else ""
+        return out.stdout if out.returncode == 0 else None
     except Exception:
-        return ""
+        return None
+
+
+def _tmux(args: list[str]) -> str:
+    return _tmux_stdout(args) or ""
+
+
+_DISPLAY_SESSION_OBSERVATION = SessionObservation()
+_DISPLAY_OBSERVATION_CONTEXT = threading.local()
+_TMUX_ACTIVE_PANE_WITNESS = "#{session_id}/#{pane_id}/#{pane_pid}/#{pid}"
+_TMUX_CLIENT_SESSION_WITNESS = "#{session_id}/#{pid}"
+
+
+@contextlib.contextmanager
+def _display_observation_scope():
+    previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False)
+    _DISPLAY_OBSERVATION_CONTEXT.active = True
+    try:
+        yield
+    finally:
+        _DISPLAY_OBSERVATION_CONTEXT.active = previous
+
+
+def _display_tmux_identity():
+    """Resolve the endpoint through the same admission as the tmux commands."""
+    try:
+        key = _tmux_consumer_key()
+        if key is None:
+            return None
+        consumer = _legacy_tmux_consumer()
+        if (consumer is None or not _consumer_matches_key(consumer, key)
+                or not _consumer_still_current(consumer)
+                or key != _tmux_consumer_key()):
+            return None
+        return key, consumer.transport.identity, consumer.transport.server_pid
+    except Exception:
+        return None
+
+
+def _observe_display_tmux() -> tuple[dict, bool]:
+    complete = True
+
+    def read(args: list[str]) -> str:
+        nonlocal complete
+        output = _tmux_stdout(args)
+        if output is None:
+            complete = False
+            return ""
+        return output
+
+    # The socket can stay the same while a session or its active pane changes.
+    # Retry a mismatched inventory once. Individual command failures retain
+    # the existing partial-read behavior and never enter the shared cache.
+    for _ in range(2):
+        rows, consistent = _read_tmux_state(read, verify_generation=True)
+        if consistent or not complete:
+            break
+    _prune_runtime_cache(rows)
+    return rows, complete and consistent
+
+
+def _display_tmux_state() -> dict:
+    if not getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False):
+        return tmux_state()
+    return _DISPLAY_SESSION_OBSERVATION.read(
+        _observe_display_tmux, identity=_display_tmux_identity, fallback=tmux_state,
+    )
 
 
 def tmux_state() -> dict:
     """Batch session and active-pane metadata for the roster and its callers."""
-    sessions: dict[str, dict] = {}
+    sessions, _ = _read_tmux_state(_tmux)
+    _prune_runtime_cache(sessions)
+    return sessions
 
-    fmt = SEP.join([
+
+def _read_tmux_state(
+    read: Callable[[list[str]], str], *, verify_generation: bool = False,
+) -> tuple[dict, bool]:
+    sessions: dict[str, dict] = {}
+    expected_panes: dict[str, str] = {}
+    matched_panes: set[str] = set()
+    consistent = True
+
+    fields = [
         "#{session_name}",
         "#{session_created}",
         "#{session_activity}",
@@ -862,9 +942,17 @@ def tmux_state() -> dict:
         "#{pid}",
         "#{" + claude_history.CONVERSATION_RESUME_OPTION + "}",
         "#{" + _CLAUDE_CONVERSATION_TOOLS_ENV + "}",
-    ])
-    for line in _tmux(["list-sessions", "-F", fmt]).splitlines():
+    ]
+    if verify_generation:
+        fields.append(_TMUX_ACTIVE_PANE_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-sessions", "-F", fmt]).splitlines():
         parts = _split_tmux_fields(line)
+        if verify_generation:
+            if len(parts) != len(fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
+                consistent = False
+                continue
+            expected_panes[parts[0]] = parts[-1]
         if len(parts) < 3:
             continue
         name, created, activity = parts[0], parts[1], parts[2]
@@ -890,18 +978,24 @@ def tmux_state() -> dict:
         }
 
     # アクティブウィンドウのアクティブペインだけを採用 (title last + maxsplit)
-    fmt = SEP.join(
-        [
-            "#{session_name}",
-            "#{window_active}#{pane_active}",
-            "#{pane_current_command}",
-            "#{pane_pid}",
-            "cwd=#{pane_current_path}",
-            "#{pane_title}",
-        ]
-    )
-    for line in _tmux(["list-panes", "-a", "-F", fmt]).splitlines():
-        parts = _split_tmux_fields(line, 5)
+    fields = [
+        "#{session_name}",
+        "#{window_active}#{pane_active}",
+        "#{pane_current_command}",
+        "#{pane_pid}",
+        "cwd=#{pane_current_path}",
+        "#{pane_title}",
+    ]
+    if verify_generation:
+        fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-panes", "-a", "-F", fmt]).splitlines():
+        parts = _split_tmux_fields(line, len(fields) - 1)
+        if verify_generation:
+            if len(parts) != len(fields):
+                consistent = False
+                continue
+            witness, *parts = parts
         cwd = None
         if len(parts) >= 5:
             name, flags, cmd, pane_pid = parts[:4]
@@ -919,15 +1013,28 @@ def tmux_state() -> dict:
             continue
         if flags != "11":  # active window + active pane
             continue
+        if verify_generation:
+            if expected_panes.get(name) != witness or name in matched_panes:
+                consistent = False
+                continue
+            matched_panes.add(name)
         if name in sessions:
             sessions[name]["cmd"] = cmd
             sessions[name]["pane_pid"] = _to_int(pane_pid)
             sessions[name]["cwd"] = cwd
             sessions[name]["title"] = title
 
-    fmt = SEP.join(["#{client_session}", "#{client_tty}"])
-    for line in _tmux(["list-clients", "-F", fmt]).splitlines():
+    fields = ["#{client_session}", "#{client_tty}"]
+    if verify_generation:
+        fields.append(_TMUX_CLIENT_SESSION_WITNESS)
+    fmt = SEP.join(fields)
+    for line in read(["list-clients", "-F", fmt]).splitlines():
         parts = _split_tmux_fields(line)
+        if verify_generation:
+            row = sessions.get(parts[0])
+            if len(parts) != len(fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
+                consistent = False
+                continue
         if len(parts) < 2:
             continue
         sname, tty = parts[0], parts[1]
@@ -935,8 +1042,7 @@ def tmux_state() -> dict:
             sessions[sname]["attached"] = True
             sessions[sname]["client_tty"] = tty
 
-    _prune_runtime_cache(sessions)
-    return sessions
+    return sessions, consistent and expected_panes.keys() == matched_panes
 
 
 def _to_int(s: str) -> int:
@@ -1413,11 +1519,12 @@ class _AgentsAnswer:
     """
 
     def __init__(self, history_days: float | None) -> None:
-        self.payload = {
-            "ts": int(time.time()),
-            "history_days": history_days,
-            "agents": build_agents(history_days),
-        }
+        with _display_observation_scope():
+            self.payload = {
+                "ts": int(time.time()),
+                "history_days": history_days,
+                "agents": build_agents(history_days),
+            }
         if _INSTANCE_SCOPE is None:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
         else:
@@ -1468,6 +1575,7 @@ _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
 def invalidate_display_reuse() -> None:
     """Forget every reused display answer; call after any state change."""
     global _GRAPH_CACHE
+    _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
@@ -2754,7 +2862,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         timings[label] += now - phase_start
         phase_start = now
 
-    sessions = tmux_state()
+    sessions = _display_tmux_state()
     record_timing("tmux")
     mail_agents, mail_instr = agentmail_state()
     registrations = _batched_registrations()
@@ -3753,7 +3861,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
     can reuse the tmux/process snapshot it was decided from."""
     mx = max((n["last_active"] for n in nodes if n["last_active"]), default=0)
     win = days * 86400
-    sessions = tmux_state()  # name -> {attached, cmd, title, activity, ...}
+    sessions = _display_tmux_state()  # name -> {attached, cmd, title, activity, ...}
     codex_apps = _codex_app_runtimes()
     programs = {n["name"]: (n.get("program") or "") for n in nodes}
     process_tree = (
@@ -3799,11 +3907,12 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
 def _graph_response(days: float, show_all: bool, spawn_only: bool) -> dict:
     """The /api/graph body. spawn_only computes nothing per row."""
     try:
-        if spawn_only:
-            payload = {"nodes": [], "edges": [], "spawn_only": True,
-                       **graph_spawn_payload(days, show_all)}
-        else:
-            payload = graph_payload(days, show_all)
+        with _display_observation_scope():
+            if spawn_only:
+                payload = {"nodes": [], "edges": [], "spawn_only": True,
+                           **graph_spawn_payload(days, show_all)}
+            else:
+                payload = graph_payload(days, show_all)
     except _GraphMailScopeUnavailable:
         raise
     except Exception as e:  # noqa: BLE001
