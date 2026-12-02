@@ -215,6 +215,23 @@ def test_agents_roster_exports_the_verified_dsh_binding(binding, monkeypatch, cr
     assert server.build_agents()[0]['history_binding'] == 'unbound'
 
 
+def test_stopped_roster_drops_cached_binding_on_same_name_reregistration(binding, monkeypatch):
+    for name in ("tmux_state", "_codex_app_runtimes", "_deliverables_index",
+                 "_name_substitutions", "_annotations", "_persistent_profiles"):
+        monkeypatch.setattr(server, name, lambda: {})
+    monkeypatch.setattr(server, "_resume_capability_for_row", lambda *args, **kwargs: "not_required")
+    monkeypatch.setattr(server, "_STOPPED_BINDING_REUSE", server._TimedReuse(30, lambda: 0))
+
+    [old] = server.build_agents(None)
+    assert old["category"] == "gone" and old["transcript_path"] == str(binding["transcript"])
+    with sqlite3.connect(binding["db"]) as con:
+        con.execute("UPDATE agents SET id=8, task_description='new task'")
+    [new] = server.build_agents(None)
+    assert new["category"] == "gone" and new["created"] == old["created"]
+    assert new["task"] == "new task" and new["transcript_path"] is None
+    assert new["history_binding_reason_code"] == "identity_mismatch"
+
+
 def test_new_terminal_stale_archive_and_formal_resume_nonce_rotation(binding):
     created=datetime.fromisoformat('2026-11-05T00:00:00+00:00').timestamp()
     stale=resolve(binding, session_created=created)

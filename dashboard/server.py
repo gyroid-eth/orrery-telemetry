@@ -82,6 +82,7 @@ if __name__ == '__main__':
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
+    from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import chrome_readiness
@@ -98,6 +99,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import spawn_failure
     import turn_outcome
+    from display_cache import _TimedReuse
     from local_model_makers import LOCAL_MAKER_ASSETS
 
 try:
@@ -1554,52 +1556,12 @@ class _AgentsAnswer:
 # Time between successful refreshes under continuous display polling. An expired
 # result is available during refresh. A POST invalidates it immediately.
 AGENTS_REUSE_SECONDS = 4.0
-# Conversation bindings of rows that are not running change only through an
-# operation (resume, spawn) or a provider writing a record; a poll can wait.
+# Polls can reuse a stopped conversation binding for the same Mail registration.
 # Known limit: a resume followed by an exit that happens outside this server's
 # POST routes does not drop the memo, so for at most this many seconds plus
 # a display refresh and its reuse window, a stopped row can still show its
 # previous binding.
 _STOPPED_BINDING_REUSE_SECONDS = 30.0
-
-
-class _TimedReuse:
-    """Short-lived answers shared across requests, dropped by `invalidate()`.
-
-    An entry is stored only if no invalidation happened since its computation
-    started, so a computation that overlapped a state change never outlives it.
-    """
-
-    def __init__(self, seconds: float, clock=time.monotonic) -> None:
-        self._seconds, self._clock = seconds, clock
-        self._lock = threading.Lock()
-        self._generation = 0
-        self._entries: dict = {}
-
-    def get(self, key):
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                return None
-            started, value = entry
-            if not 0 <= self._clock() - started < self._seconds:
-                del self._entries[key]
-                return None
-            return value
-
-    def begin(self) -> tuple[float, int]:
-        with self._lock:
-            return self._clock(), self._generation
-
-    def put(self, key, value, mark: tuple[float, int]) -> None:
-        with self._lock:
-            if mark[1] == self._generation:
-                self._entries[key] = (mark[0], value)
-
-    def invalidate(self) -> None:
-        with self._lock:
-            self._generation += 1
-            self._entries.clear()
 
 
 _AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
@@ -1610,9 +1572,9 @@ _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
 
 def invalidate_display_reuse() -> None:
     """Forget every reused display answer; call after any state change."""
+    global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
-    _GRAPH_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
         _parent_env_memo.clear()
@@ -1620,6 +1582,8 @@ def invalidate_display_reuse() -> None:
         module = sys.modules.get(module_name)
         if module is not None and hasattr(module, "forget_parents"):
             module.forget_parents()
+    _GRAPH_CACHE = {}
+    _GRAPH_REUSE.invalidate()
     _STOPPED_BINDING_REUSE.invalidate()
 
 
@@ -1713,7 +1677,7 @@ def _retired_names(project_key: str) -> set[str]:
 _INSTRUCTION_MEMO: dict[tuple, dict] = {}
 
 
-def _mail_db_signature() -> tuple | None:
+def _mail_db_signature(path: str | None = None) -> tuple | None:
     """Identity of the Mail database's committed content, or None to not reuse.
 
     The last-instruction query is the heaviest read of a roster build and is a
@@ -1721,11 +1685,12 @@ def _mail_db_signature() -> tuple | None:
     unchanged and have been quiet for two seconds, so a fresh write (whose
     mtime may not have moved enough to tell) always recomputes.
     """
+    db_path = DB_PATH if path is None else path
     parts = []
     newest = 0.0
-    for path in (DB_PATH, DB_PATH + "-wal"):
+    for file in (db_path, db_path + "-wal"):
         try:
-            info = os.stat(path)
+            info = os.stat(file)
         except FileNotFoundError:
             parts.append(None)
             continue
@@ -1735,7 +1700,7 @@ def _mail_db_signature() -> tuple | None:
         newest = max(newest, info.st_mtime)
     if parts[0] is None or time.time() - newest < 2.0:
         return None
-    return (DB_PATH, *parts)
+    return (db_path, *parts)
 
 
 def agentmail_state() -> tuple[dict, dict]:
@@ -2189,14 +2154,19 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
             return agy_history.unbound("protected_history_required")
         return agy_history.binding(RUNTIME_DIR, row["name"],
                                    _resume_registration(row["name"], agy_history.PROGRAMS), session_state)
-    if reuse_stopped and row.get("running") is False:
-        key = (row.get("name"), row.get("program"), row.get("category"), row.get("created"))
-        cached = _STOPPED_BINDING_REUSE.get(key)
-        if cached is None:
-            mark = _STOPPED_BINDING_REUSE.begin()
-            cached = _history_binding_fields(row, now=now, claude_index=claude_index)
-            _STOPPED_BINDING_REUSE.put(key, cached, mark)
-        return dict(cached)
+    if reuse_stopped and program and row.get("running") is False and not (FRESH_MODE or GLOBAL_MODE):
+        # A new Mail registration may have the same display name, category
+        # and created=0. Check the poll's registration before reusing a path.
+        owner = _resume_registration(row["name"], {program})
+        if owner is not None:
+            key = (DB_PATH, row.get("mail_instance_id"), owner["project_key"], owner["agent_id"],
+                   row["name"], program, row.get("category"), row.get("created"))
+            cached = _STOPPED_BINDING_REUSE.get(key)
+            if cached is None:
+                mark = _STOPPED_BINDING_REUSE.begin()
+                cached = _history_binding_fields(row, now=now, claude_index=claude_index)
+                _STOPPED_BINDING_REUSE.put(key, cached, mark)
+            return dict(cached)
     if program in {"codex", "codex-cli"}:
         return _codex_history_binding(row["name"], now=now)
     if program in {"claude", "claude-code"}:
@@ -3090,6 +3060,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
     permission_browser_modes = None
     permission_browser_unavailable = {}
+    permission_browser_personal = {}
     record_timing("inputs")
     for row in rows:
         name = row["name"]
@@ -3150,13 +3121,16 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT) -> list[dict
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
         if row["permission_resume_supported"] and permission_browser_modes is None:
             try:
-                permission_browser_modes = _spawn_browser_modes(unavailable=permission_browser_unavailable)
+                (permission_browser_modes, permission_browser_unavailable,
+                 permission_browser_personal) = _permission_browser_catalog()
             except (OSError, RuntimeError, ValueError):
                 permission_browser_modes = {}
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
-        browser_options = (permission_browser_modes or {}).get(browser_kind, ("off",))
+        browser_options, browser_unavailable = _browser_control_options(
+            browser_kind, permission_browser_modes, permission_browser_unavailable,
+            permission_browser_personal)
         controls = agent_card.permission_controls(
-            row, browser_options, browser_unavailable=permission_browser_unavailable,
+            row, browser_options, browser_unavailable=browser_unavailable,
             computer_unavailable=_computer_use_unavailable(row))
         if controls is not None:
             row["permission_controls"] = controls
@@ -3275,7 +3249,7 @@ def _open_codex_app(name: str) -> dict:
     return {"ok": False, "error": "unknown Codex App runtime"}
 
 
-_GRAPH_CACHE: dict = {"ts": 0, "data": None, "mail": None}
+_GRAPH_CACHE: dict = {}
 _GRAPH_BUILD_LOCK = threading.Lock()
 
 
@@ -3283,7 +3257,7 @@ class _GraphMailScopeUnavailable(sqlite3.OperationalError):
     """No verified Mail snapshot is available for the instance graph."""
 
 
-def _raw_graph() -> dict:
+def _raw_graph(*, lineage_only: bool = False) -> dict:
     """graph_data.build_graph() を遅延 import + 8 秒キャッシュ。
 
     build_graph の集計をポーリングのたびに繰り返さないようにする。ただし
@@ -3294,44 +3268,76 @@ def _raw_graph() -> dict:
     Mail の印（graph_data.mail_mark）は build の前に読み、その build の結果に
     結びつける。build の途中に着いた message は、次の要求で作り直す。作り直しは
     lock の中で1本だけ走らせ、待っていた要求はその結果を使う。"""
+    cache = _GRAPH_CACHE
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     import graph_data  # noqa: PLC0415  (lazy: 壊れても全体は落とさない)
 
     if _INSTANCE_SCOPE is not None:
+        signature = _mail_db_signature()
         try:
             con = _db()
         except sqlite3.Error as exc:
             raise _GraphMailScopeUnavailable(str(exc)) from exc
         with con:
-            return _cached_raw_graph(graph_data, con)
-    return _cached_raw_graph(graph_data)
+            return _cached_raw_graph(graph_data, con, lineage_only=lineage_only,
+                                     connection_signature=signature, cache=cache)
+    return _cached_raw_graph(graph_data, lineage_only=lineage_only, cache=cache)
 
 
-def _cached_raw_graph(graph_data, con=None) -> dict:
+def _cached_raw_graph(graph_data, con=None, *, lineage_only: bool = False,
+                      connection_signature=None, cache=None) -> dict:
+    cache = _GRAPH_CACHE if cache is None else cache
     read_args = {"connection": con} if con is not None else {}
+    path = DB_PATH if con is not None else getattr(graph_data, "DB_PATH", DB_PATH)
+    scope = (("instance", path, _INSTANCE_SCOPE.mail_instance_id, con.mail_project_id)
+             if con is not None else ("project", path, getattr(graph_data, "PROJECT_HUMAN_KEY", "")))
 
-    def mail_mark():
-        mark = graph_data.mail_mark(**read_args)
-        if con is not None:
-            return (_INSTANCE_SCOPE.mail_instance_id, con.mail_project_id, mark)
-        return mark
+    def recent(entry):
+        return entry is not None and entry["scope"] == scope and time.time() - entry["ts"] < 8
 
-    def fresh(mark):
-        return (_GRAPH_CACHE["data"] is not None
-                and time.time() - _GRAPH_CACHE["ts"] < 8
-                and (mark is None or mark == _GRAPH_CACHE["mail"]))
+    def reusable(entry, mark):
+        return (recent(entry) and (lineage_only or not entry["lineage_only"])
+                and (mark is None or mark == entry["mail"]))
 
-    mark = mail_mark()
-    if fresh(mark):
-        return _GRAPH_CACHE["data"]
+    def signature():
+        value = _mail_db_signature(path)
+        # An instance read transaction was opened after this original mark.
+        return value if con is None or value == connection_signature else None
+
+    mark = graph_data.mail_mark(**read_args)
+    entry = cache.get("entry")
+    if reusable(entry, mark):
+        return entry["data"]
     with _GRAPH_BUILD_LOCK:
-        mark = mail_mark()
-        if fresh(mark):
-            return _GRAPH_CACHE["data"]
+        # A POST replaces the holder. An in-flight build can publish only
+        # to the holder it captured before opening the snapshot.
+        mark = graph_data.mail_mark(**read_args)
+        entry = cache.get("entry")
+        if reusable(entry, mark):
+            return entry["data"]
+
         now = time.time()
-        data = graph_data.build_graph(**read_args)
-        _GRAPH_CACHE.update(ts=now, data=data, mail=mark)
+        revision = signature() if lineage_only else None
+        if lineage_only:
+            data = graph_data.build_graph(lineage_only=True, **read_args)
+            if revision is not None and signature() != revision:
+                revision = None
+        elif (mark is not None and recent(entry) and entry["lineage_only"]
+              and entry["mail"] == mark and entry["revision"] is not None
+              and entry["revision"] == signature()):
+            data = graph_data.build_graph(lineage=entry["data"], **read_args)
+            if signature() != entry["revision"]:
+                data = graph_data.build_graph(**read_args)
+        else:
+            data = graph_data.build_graph(**read_args)
+
+        # An unavailable full read must not erase a recent usable lineage.
+        unavailable = data.get("error") or (mark is None and not data.get("nodes"))
+        if unavailable and recent(entry):
+            return data
+        cache["entry"] = dict(ts=now, scope=scope, mail=mark, lineage_only=lineage_only,
+                              data=data, revision=revision if not unavailable else None)
         return data
 
 
@@ -3390,6 +3396,7 @@ def mobile_mail_content_payload(route,query):
 # エージェント名 -> 成果物 LOG の索引（60秒キャッシュ）。
 # LOG_*.md の frontmatter `agent:` がノード名と一致するものを成果物とみなす。
 _DELIV_CACHE: dict = {"ts": 0.0, "key": None, "map": None}
+_DELIV_REFRESH_LOCK = threading.Lock()
 _DELIV_BASE_CACHE: dict = {"cwd": None, "base": None}
 _AGENT_FM_RE = re.compile(r"^agent:\s*(.+?)\s*$", re.M)
 
@@ -3458,11 +3465,9 @@ def _deliverable_roots() -> list[str]:
     return roots
 
 
-def _deliverable_location(path: str, root: str) -> tuple[str, str]:
+def _deliverable_location(path: str, real_path: str, root: str, vault_root: str) -> tuple[str, str]:
     """Return ``(relative_path, obsidian_vault_name)`` for one result."""
-    if VAULT and not GLOBAL_MODE:
-        vault_root = os.path.realpath(VAULT)
-        real_path = os.path.realpath(path)
+    if vault_root:
         try:
             if os.path.commonpath([real_path, vault_root]) == vault_root:
                 return (
@@ -3474,59 +3479,152 @@ def _deliverable_location(path: str, root: str) -> tuple[str, str]:
     return os.path.relpath(path, root), ""
 
 
+def _deliverable_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _deliverable_stat(path):
+    try:
+        return os.stat(path)
+    except OSError:
+        return None
+
+
+def _deliverable_header(path, previous):
+    info = _deliverable_stat(path)
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        return None
+    signature = _deliverable_signature(info) if info is not None else None
+    if signature is not None and previous is not None and previous[0] == signature:
+        return signature, previous[1], int(info.st_mtime)
+
+    observed = None
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(800)
+            if signature is not None:
+                try:
+                    observed = _deliverable_signature(os.fstat(fh.fileno()))
+                except OSError:
+                    pass
+    except OSError:
+        return None
+
+    match = _AGENT_FM_RE.search(head)
+    agent = match.group(1).strip().strip('"').strip("'") if match else ""
+    info = _deliverable_stat(path)
+    # A readable log still has an entry when its mtime is unavailable. Only
+    # reuse headers verified against the file version before and after the read.
+    if info is None or signature != observed or signature != _deliverable_signature(info):
+        signature = None
+    return signature, agent, int(info.st_mtime) if info is not None else 0
+
+
+_DELIV_FULL_SCAN_SECONDS = 600
+
+
+def _deliverable_directory_entries(root, previous, current, *, force=False):
+    """Reconcile directory names by metadata; always recheck known child dirs.
+
+    Directory mtime is not a file-content change detector. Every candidate
+    LOG file is still stat'ed separately by the caller. Periodic full scans
+    cover filesystems whose directory metadata is unreliable.
+    """
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            # Match os.walk(followlinks=False), including a directory replaced
+            # by a symlink since the last index refresh.
+            info = os.stat(directory, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            signature = _deliverable_signature(info)
+            old = previous.get(directory)
+            if not force and old is not None and old[0] == signature:
+                _, dirs, files = old
+                current[directory] = old
+            else:
+                dirs, files = [], []
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs.append(entry.path)
+                        elif entry.name.startswith("LOG_") and entry.name.endswith(".md"):
+                            files.append(entry.name)
+                # Do not reuse an enumeration concurrent with a rename/write.
+                # The next refresh retries even if no further changes occur.
+                try:
+                    observed = _deliverable_signature(os.stat(directory, follow_symlinks=False))
+                except OSError:
+                    observed = None
+                if observed == signature:
+                    current[directory] = (signature, tuple(dirs), tuple(files))
+            yield directory, files
+            pending.extend(reversed(dirs))
+        except OSError:
+            # A vanished or inaccessible directory is absent from this index;
+            # do not retain a stale subtree or a failed listing.
+            continue
+
+
 def _deliverables_index() -> dict:
-    """{agent_name: [{title, rel, mtime}, ...]} を返す（mtime 降順）。
+    """Refresh the index once per TTL, re-reading only changed LOG files.
 
-    走査対象は ``AGENTSTACK_DELIVERABLE_ROOTS``、未設定なら project の
-    ``logs/``。frontmatter 先頭付近のみ読むので軽量。"""
-    now = time.time()
-    roots = _deliverable_roots()
-    cache_key = (tuple(roots), os.path.realpath(VAULT) if VAULT else "")
-    cached = _DELIV_CACHE["map"]
-    if (cached is not None and _DELIV_CACHE.get("key") == cache_key
-            and now - _DELIV_CACHE["ts"] < 60):
-        return cached
+    Re-enumerate changed directories, re-stat all known LOG candidates, and
+    periodically reconcile the complete tree. Removal, rename, symlink changes
+    and scope changes must not be hidden by an unchanged file cache.
+    """
+    with _DELIV_REFRESH_LOCK:
+        now = time.time()
+        roots = _deliverable_roots()
+        vault_root = os.path.realpath(VAULT) if VAULT and not GLOBAL_MODE else ""
+        cache_key = (tuple(roots), vault_root, GLOBAL_MODE)
+        cached = _DELIV_CACHE["map"]
+        same_scope = _DELIV_CACHE.get("key") == cache_key
+        if cached is not None and same_scope and 0 <= now - _DELIV_CACHE["ts"] < 60:
+            return cached
 
-    idx: dict[str, list] = {}
-    seen_files: set[str] = set()
-    for root in roots:
-        for dp, _dn, fns in os.walk(root):
-            for fn in fns:
-                if not (fn.startswith("LOG_") and fn.endswith(".md")):
-                    continue
-                fp = os.path.join(dp, fn)
-                real_fp = os.path.realpath(fp)
-                if GLOBAL_MODE and not _is_within_root(real_fp, root):
-                    continue
-                if real_fp in seen_files:
-                    continue
-                seen_files.add(real_fp)
-                try:
-                    with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
-                        head = fh.read(800)  # frontmatter のみで十分
-                except OSError:
-                    continue
-                m = _AGENT_FM_RE.search(head)
-                if not m:
-                    continue
-                ag = m.group(1).strip().strip('"').strip("'")
-                if not ag:
-                    continue
-                try:
-                    mt = int(os.path.getmtime(fp))
-                except OSError:
-                    mt = 0
-                rel, vault_name = _deliverable_location(fp, root)
-                idx.setdefault(ag, []).append(
-                    {"title": fn[:-3],
-                     "rel": rel,
-                     "vault": vault_name,
-                     "mtime": mt}
-                )
-    for v in idx.values():
-        v.sort(key=lambda x: -x["mtime"])
-    _DELIV_CACHE.update(ts=now, key=cache_key, map=idx)
-    return idx
+        previous = _DELIV_CACHE.get("files", {}) if same_scope else {}
+        previous_dirs = _DELIV_CACHE.get("directories", {}) if same_scope else {}
+        last_full_scan = _DELIV_CACHE.get("full_scan_ts", 0.0)
+        force_scan = not same_scope or not 0 <= now - last_full_scan < _DELIV_FULL_SCAN_SECONDS
+        current = {}
+        current_dirs = {}
+        idx: dict[str, list] = {}
+        seen_files: set[str] = set()
+        for root in roots:
+            for dp, fns in _deliverable_directory_entries(
+                root, previous_dirs, current_dirs, force=force_scan
+            ):
+                for fn in fns:
+                    fp = os.path.join(dp, fn)
+                    real_fp = os.path.realpath(fp)
+                    if GLOBAL_MODE and not _is_within_root(real_fp, root):
+                        continue
+                    if real_fp in seen_files:
+                        continue
+                    seen_files.add(real_fp)
+                    header = _deliverable_header(fp, previous.get(real_fp))
+                    if header is None:
+                        continue
+                    signature, ag, mtime = header
+                    if signature is not None:
+                        current[real_fp] = (signature, ag)
+                    if not ag:
+                        continue
+                    rel, vault_name = _deliverable_location(fp, real_fp, root, vault_root)
+                    idx.setdefault(ag, []).append(
+                        {"title": fn[:-3], "rel": rel, "vault": vault_name,
+                         "mtime": mtime}
+                    )
+        for v in idx.values():
+            v.sort(key=lambda x: -x["mtime"])
+        _DELIV_CACHE.update(ts=time.time(), key=cache_key, map=idx, files=current,
+                            directories=current_dirs,
+                            full_scan_ts=now if force_scan else last_full_scan)
+        return idx
 
 
 # --------------------------------------------------------------------------- #
@@ -3812,7 +3910,7 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     The cockpit polls this every 6 s. It never needed the per-row resume
     capability, Mail fields or runtime reads of the full payload, which cost
     one or two SQLite connections per row (AUDIT 2026-10-01)."""
-    g = _raw_graph()
+    g = _raw_graph(lineage_only=True)
     nodes = g.get("nodes", [])
     if show_all:
         keep = {n["name"] for n in nodes}
@@ -9611,8 +9709,9 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     row = lookup_agent(session)
     if not row:
         return {"ok": False, "error": "agent not found", "error_code": "effort_not_live"}
-    if (expected is not None and row.get("session_action_revision") != expected):
-        return {"ok": False, "error": "The agent changed. Refresh to continue"}
+    if row.get("running") is not True or row.get("program") != "dsh":
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "Only a running dsh agent can change effort"}
     state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
     if (state.get("agent_name") != session or state.get("program") != "dsh"
             or state.get("launch_origin") != "child"):
@@ -9655,6 +9754,10 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
         revision = int(previous.get("revision", 0)) + 1
     except (OSError, ValueError, TypeError, RecursionError):
         revision = 1
+    # The roster's revision is derived from the pane and process incarnation.
+    # Recompute it on the current launch after reading the effort records.
+    if not _expected_action_launch(session, expected, row["program"]):
+        return {"ok": False, "error": "The agent changed. Refresh to continue"}
     try:
         written = _write_effort_state(directory, value, revision)
     except OSError:
@@ -9854,8 +9957,10 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
         spec = selection.normalize(old["base"], selection.change_permission(
             old["tools"], permission, servers, managed_screen=wsl_agy))
         if (permission.get("browser_mode") == "personal"
-                and provider in {"codex", "dsh", "hermes", "antigravity"}):
-            status = _personal_browser_status({provider}, selection, config if provider == "codex" else {})
+                and provider in _PERSONAL_BROWSER_HARNESSES):
+            status = _personal_browser_status(
+                {provider}, selection, config if provider == "codex" else {},
+                allow_cached=False)
             if provider in status:
                 browser_warning = status[provider]["reason"]
                 if browser_warning != chrome_readiness.APPROVAL_REASON:
@@ -10647,12 +10752,6 @@ def _native_browser_directories(dirs):
     return available
 
 
-def _spawn_browser_modes(*, unavailable=None):
-    tools = _child_tools_module()
-    config = tools.native_codex_config(resume=_child_resume_module())
-    return tools.launch_browser_modes(config, unavailable=unavailable)
-
-
 BROWSER_PREFS_PATH = Path(RUNTIME_DIR) / "browser-prefs.json"
 _BROWSER_PROFILES_CACHE: tuple[float, list] = (0.0, [])
 _BROWSER_PROFILE_ID = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
@@ -10735,6 +10834,33 @@ def _browser_ego_state():
     return {**state, "reason": _ego_reason(state.get("state"))}
 
 
+_PERSONAL_BROWSER_HARNESSES = ("codex", "dsh", "hermes", "antigravity")
+_PERSONAL_BROWSER_CACHE_TTL = 15.0
+_PERSONAL_BROWSER_CACHE: dict[tuple[bool, object], tuple[float, tuple[str, bool]]] = {}
+_PERSONAL_BROWSER_CACHE_LOCK = threading.Lock()
+
+
+def _reset_personal_browser_cache():
+    with _PERSONAL_BROWSER_CACHE_LOCK:
+        _PERSONAL_BROWSER_CACHE.clear()
+
+
+def _personal_browser_readiness(wsl, *, allow_cached):
+    """The platform probe result, reused briefly by display polling."""
+    key = (wsl, chrome_readiness.personal_browser_reason)
+    if allow_cached:
+        with _PERSONAL_BROWSER_CACHE_LOCK:
+            hit = _PERSONAL_BROWSER_CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
+            return hit[1]
+    # Spawn, Restart, and preflight always take this live path and refresh the
+    # display cache, so a Chrome setting change is visible immediately.
+    result = chrome_readiness.personal_browser_reason(wsl=wsl)
+    with _PERSONAL_BROWSER_CACHE_LOCK:
+        _PERSONAL_BROWSER_CACHE[key] = (time.monotonic(), result)
+    return result
+
+
 def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
@@ -10748,13 +10874,13 @@ def _spawn_browser_catalog():
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
-    harnesses = {key for key in ("codex", "dsh", "hermes", "antigravity") if "personal" in modes.get(key, ())}
-    if status := _personal_browser_status(harnesses, tools, config):
+    harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES if "personal" in modes.get(key, ())}
+    if status := _personal_browser_status(harnesses, tools, config, allow_cached=False):
         catalog["personal_browser_status"] = status
     return catalog
 
 
-def _personal_browser_status(harnesses, tools, config):
+def _personal_browser_status(harnesses, tools, config, *, allow_cached=False):
     wsl = _is_wsl()
     if sys.platform != "darwin" and not wsl:
         return {}
@@ -10766,8 +10892,34 @@ def _personal_browser_status(harnesses, tools, config):
             harnesses = harnesses - {"codex"}
     if not harnesses:
         return {}
-    reason, unavailable = chrome_readiness.personal_browser_reason(wsl=wsl)
+    reason, unavailable = _personal_browser_readiness(wsl, allow_cached=allow_cached)
     return {key: {"reason": reason, "unavailable": unavailable} for key in sorted(harnesses)} if reason else {}
+
+
+def _permission_browser_catalog():
+    """Browser modes for an existing session, plus live My Chrome health."""
+    tools = _child_tools_module()
+    config = tools.native_codex_config(resume=_child_resume_module())
+    unavailable = {}
+    modes = tools.launch_browser_modes(config, unavailable=unavailable)
+    harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES
+                 if "personal" in modes.get(key, ())}
+    return modes, unavailable, _personal_browser_status(
+        harnesses, tools, config, allow_cached=True)
+
+
+def _browser_control_options(browser_kind, modes, unavailable, personal_status):
+    """Keep an unready My Chrome out of a card's selectable Browser modes."""
+    options = tuple((modes or {}).get(browser_kind, ("off",)))
+    reasons = dict(unavailable or {})
+    status = (personal_status or {}).get(browser_kind)
+    # Restart's check_only rejects every readiness reason except the approval
+    # prompt, so the card must not offer the mode in those cases.
+    if (status and "personal" in options and status.get("reason")
+            and status["reason"] != chrome_readiness.APPROVAL_REASON):
+        options = tuple(option for option in options if option != "personal")
+        reasons["personal"] = status["reason"]
+    return options, reasons
 
 
 def _spawn_computer_catalog():

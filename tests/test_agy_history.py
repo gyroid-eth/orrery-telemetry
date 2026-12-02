@@ -14,6 +14,15 @@ NAME = "FixtureAgent"
 REGISTRATION = dict(agent_id=5, project_key="fixture", program="antigravity")
 
 
+def _conversation(home, workspace, sid):
+    transcript = (Path(home) / ".gemini/antigravity-cli/brain" / sid
+                  / ".system_generated/logs/transcript.jsonl")
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text("{}\n")
+    return transcript, dict(conversationId=sid, transcriptPath=str(transcript),
+                            workspacePaths=[str(workspace)])
+
+
 @pytest.fixture
 def launch(tmp_path):
     root = tmp_path.resolve()
@@ -73,6 +82,183 @@ def test_old_or_unrelated_callbacks_never_select_a_transcript(launch):
     agy_history.record(runtime, NAME, nonce, dict(payload, conversationId=OTHER_SID,
                         transcriptPath=str(transcript).replace(SID, OTHER_SID)))
     assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+
+
+def test_authoritative_status_switches_between_top_level_conversations(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    workspace.mkdir()
+    other, other_payload = _conversation(home, workspace, OTHER_SID)
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.record(runtime, NAME, nonce, other_payload, authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", OTHER_SID, str(other))
+    assert agy_history.resume_workspace(runtime, NAME, REGISTRATION, OTHER_SID, session=generation) == workspace
+    with pytest.raises(ValueError, match="workspace and conversation"):
+        agy_history.resume_workspace(runtime, NAME, REGISTRATION, SID, session=generation)
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.resume_workspace(runtime, NAME, REGISTRATION, SID, session=generation) == workspace
+    with pytest.raises(ValueError, match="workspace and conversation"):
+        agy_history.resume_workspace(runtime, NAME, REGISTRATION, OTHER_SID, session=generation)
+    index = agy_history._index(runtime, NAME)
+    assert agy_history._read(agy_history._receipt(index, agy_history._read(index)))["source"] == "status"
+
+
+def test_hook_after_status_cannot_replace_or_poison_the_top_level_binding(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history.record(runtime, NAME, nonce, other_payload) is False
+    assert agy_history.record(runtime, NAME, nonce, other_payload) is False
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"]) == ("bound", SID)
+    assert agy_history.record(runtime, NAME, nonce, other_payload, authoritative=True) is True
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == OTHER_SID
+    assert agy_history.record(runtime, NAME, nonce, payload) is False
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == OTHER_SID
+
+
+def test_hook_before_status_on_a_top_level_switch_is_ignored_then_status_wins(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history.record(runtime, NAME, nonce, other_payload) is False
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.record(runtime, NAME, nonce, other_payload, authoritative=True) is True
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == OTHER_SID
+
+
+def test_pre_status_hook_conflict_is_recovered_by_authoritative_status(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    agy_history.record(runtime, NAME, nonce, payload)
+    agy_history.record(runtime, NAME, nonce, other_payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+    assert agy_history.record(runtime, NAME, nonce, other_payload, authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"]) == ("bound", OTHER_SID)
+
+
+def test_legacy_receipt_without_source_stays_bound_and_status_upgrades_it(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    agy_history.record(runtime, NAME, nonce, payload)
+    index = agy_history._index(runtime, NAME)
+    path = agy_history._receipt(index, agy_history._read(index))
+    receipt = agy_history._read(path)
+    receipt.pop("source", None)
+    agy_history._atomic_json(path, receipt)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history._read(path)["source"] == "status"
+
+
+def test_status_keeps_received_at_for_an_unchanged_binding(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    index = agy_history._index(runtime, NAME)
+    path = agy_history._receipt(index, agy_history._read(index))
+    first = agy_history._read(path)
+    time.sleep(0.01)
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history._read(path) == first
+
+
+def test_status_does_not_bind_an_empty_transcript(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    transcript.write_text("")
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is False
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding"] == "unbound"
+    transcript.write_text("{}\n")
+    assert agy_history.record(runtime, NAME, nonce, payload, authoritative=True) is True
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+
+
+def test_status_resolves_an_omitted_transcript_from_the_official_files(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    full = transcript.with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    assert agy_history._resolve_status_transcript(home, SID, None) == full
+    assert agy_history._resolve_status_transcript(home, SID, "") == full
+    assert agy_history._resolve_status_transcript(home, SID, str(transcript)) == transcript
+    full.unlink()
+    assert agy_history._resolve_status_transcript(home, SID, None) == transcript
+    transcript.write_text("")
+    assert agy_history._resolve_status_transcript(home, SID, None) is None
+    assert agy_history._resolve_status_transcript(home, OTHER_SID, None) is None
+
+
+def test_status_resolves_agy_1_5_21_sibling_antigravity_transcript_path_and_rejects_foreign(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    agy_history.record(runtime, NAME, nonce, payload)
+    agy_history.record(runtime, NAME, nonce, other_payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+
+    full = transcript.with_name("transcript_full.jsonl")
+    full.write_text("{}\n")
+    sibling = home / ".gemini/antigravity/brain" / SID / ".system_generated/logs/transcript.jsonl"
+    assert agy_history._resolve_status_transcript(home, SID, str(sibling)) == full
+    assert agy_history.record(runtime, NAME, nonce, dict(payload, transcriptPath=str(sibling)),
+                              authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(full))
+
+    wrong_sid = home / ".gemini/antigravity/brain" / OTHER_SID / ".system_generated/logs/transcript.jsonl"
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(home, SID, str(wrong_sid))
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(home, SID, "/etc/passwd")
+    with pytest.raises(ValueError, match="unexpected transcript path"):
+        agy_history._resolve_status_transcript(
+            home, SID, str(sibling.with_name("other.jsonl")))
+
+
+def test_status_can_bind_an_omitted_transcript_and_recover_a_hook_conflict(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    agy_history.record(runtime, NAME, nonce, payload)
+    agy_history.record(runtime, NAME, nonce, other_payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding_reason_code"] == "session_conflict"
+    omitted = dict(payload)
+    omitted.pop("transcriptPath")
+    assert agy_history.record(runtime, NAME, nonce, omitted, authoritative=True) is True
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"], bound["transcript_path"]) == (
+        "bound", SID, str(transcript))
+
+
+def test_hook_with_a_parent_conversation_is_ignored(launch):
+    runtime, generation, _, nonce, transcript, payload = launch
+    home = transcript.parents[6]
+    workspace = Path(payload["workspacePaths"][0])
+    _, other_payload = _conversation(home, workspace, OTHER_SID)
+    subagent = dict(other_payload, parentConversationId="parent-conversation")
+    index = agy_history._index(runtime, NAME)
+    path = agy_history._receipt(index, agy_history._read(index))
+    assert agy_history.record(runtime, NAME, nonce, subagent) is False
+    assert not path.exists()
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_binding"] == "unbound"
+    agy_history.record(runtime, NAME, nonce, payload)
+    assert agy_history.binding(runtime, NAME, REGISTRATION, generation)["history_session_id"] == SID
+    assert agy_history.record(runtime, NAME, nonce, subagent) is False
+    bound = agy_history.binding(runtime, NAME, REGISTRATION, generation)
+    assert (bound["history_binding"], bound["history_session_id"]) == ("bound", SID)
 
 
 def test_new_launch_invalidates_the_old_receipt(launch):

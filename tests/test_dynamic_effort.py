@@ -99,22 +99,49 @@ def test_apply_effort_change_writes_the_next_request_file(tmp_path, monkeypatch)
     os.chmod(state_dir / 'effort-capability.json', 0o600)
     monkeypatch.setattr(server, '_card_private_mapping', lambda p: state if Path(p).name == 'Worker.json' else {})
     monkeypatch.setattr(server, '_has_session', lambda name: True)
-    monkeypatch.setattr(server, 'lookup_agent', lambda name: {'name': name, 'session_action_revision': 'rev1'})
+    row = {'name': 'Worker', 'program': 'dsh', 'running': True}
+    pane = {'session_id': '$4', 'server_pid': '52', 'created': 1200, 'pane_pid': 82}
+    sessions = {'Worker': pane}
+    tree = ({82: 'zsh', 95: 'node'}, {82: [95]})
+    births = {82: 'pane start', 95: 'provider start'}
+    monkeypatch.setattr(server, 'lookup_agent', lambda name: row)
+    monkeypatch.setattr(server, 'tmux_state', lambda: sessions)
+    monkeypatch.setattr(server, '_process_tree_snapshot', lambda **_: tree)
+    monkeypatch.setattr(server, '_agent_process_pid', lambda *_: 95)
+    monkeypatch.setattr(server, '_action_process_births', lambda pids: {pid: births[pid] for pid in pids})
+    fields = server._action_launch_fields(pane, 'dsh', tree)
+    proof = server._action_launch_revision(fields, births)
 
-    result = server.apply_effort_change('Worker', 'high', 'rev1')
+    result = server.apply_effort_change('Worker', 'high', proof)
     assert result['ok'] and result['pending'] is True
-    assert json.loads((state_dir / 'effort.json').read_text())['value'] == 'high'
-    assert server.apply_effort_change('Worker', 'max', 'rev1')['error_code'] == 'effort_not_declared'
-    assert server.apply_effort_change('Worker', 'high', 'other')['ok'] is False
-    reset = server.apply_effort_change('Worker', None, 'rev1')
+    after_write = (state_dir / 'effort.json').read_bytes()
+    assert json.loads(after_write)['value'] == 'high'
+    assert server.apply_effort_change('Worker', 'max', proof)['error_code'] == 'effort_not_declared'
+    assert server.apply_effort_change('Worker', 'low', 'a' * 64)['ok'] is False
+    assert server.apply_effort_change('Worker', 'low')['ok'] is False
+    sessions.clear()
+    assert server.apply_effort_change('Worker', 'low', proof)['ok'] is False
+    sessions['Worker'] = dict(pane, session_id='$5')
+    assert server.apply_effort_change('Worker', 'low', proof)['ok'] is False
+    sessions['Worker'] = pane
+    births[95] = 'replacement provider start'
+    assert server.apply_effort_change('Worker', 'low', proof)['ok'] is False
+    births[95] = 'provider start'
+    row['running'] = False
+    assert server.apply_effort_change('Worker', 'low', proof)['error_code'] == 'effort_not_live'
+    row['running'] = True
+    assert (state_dir / 'effort.json').read_bytes() == after_write
+    assert (state_dir / 'effort-pending.json').read_bytes() == after_write
+
+    reset = server.apply_effort_change('Worker', None, proof)
     assert reset['ok'] and json.loads((state_dir / 'effort.json').read_text())['value'] is None
     # A child launched with an effort resets to that value, not to the adapter default.
     (state_dir / 'input.json').write_text(json.dumps(
         {'backend_id': 'maya', 'model': 'm1', 'effort': 'high'}))
     os.chmod(state_dir / 'input.json', 0o600)
-    launched = server.apply_effort_change('Worker', None, 'rev1')
+    launched = server.apply_effort_change('Worker', None, proof)
     assert launched['value'] == 'high' and launched['reset'] is True
-    assert json.loads((state_dir / 'effort.json').read_text())['value'] == 'high' 
+    assert json.loads((state_dir / 'effort.json').read_text())['value'] == 'high'
 
 
 def test_evidence_requires_a_fresh_record_and_ignores_broken_shapes(tmp_path, monkeypatch):

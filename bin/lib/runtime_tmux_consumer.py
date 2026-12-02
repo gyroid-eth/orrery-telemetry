@@ -3,11 +3,15 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import stat
 import sys
 import tempfile
 import time
+
+
+MESSAGE_KEY = re.compile(r'[1-9][0-9]{0,18}')
 
 
 def _signal_message_id(path):
@@ -27,6 +31,16 @@ def _signal_message_id(path):
     except (OSError, ValueError):
         pass
     return None
+
+
+def _signal_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return f'{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}'
 
 
 class _NotificationHandoff:
@@ -69,12 +83,8 @@ class _NotificationHandoff:
                     pass
 
     def current(self):
-        try:
-            st = self.signal.lstat()
-        except FileNotFoundError:
-            return False
-        return (stat.S_ISREG(st.st_mode)
-                and f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}' == self.identity)
+        identity = _signal_identity(self.signal)
+        return identity is not None and identity == self.identity
 
     @contextmanager
     def _entry(self):
@@ -101,11 +111,46 @@ class _NotificationHandoff:
     def _active(self, entry):
         return self.current() and entry.get('last_result') != 'success' and not entry.get('terminal')
 
-    def claim(self, *, resuming):
+    def claim_codex(self, view, text):
+        agent, _, key = self.key.rpartition(':')
+        if (not MESSAGE_KEY.fullmatch(key) or self.signal.name != f'{key}.signal'
+                or self.signal.parent.name != agent or self.signal.parent.parent.name != 'agents'):
+            return self.claim(resuming=False)
+        paste = {'pane': [str(view.socket), view.server, view.pane, view.process],
+                 'signal': self.identity, 'observed': int(time.time()), 'observation_ttl': 120,
+                 'chars': len(text)}
+        return self.claim(resuming=False, codex_paste=paste)
+
+    def _prior_codex_paste(self, state, candidate):
+        agent = self.signal.parent.name
+        for key, previous in state.items():
+            if key == self.key or not isinstance(previous, dict) or previous.get('agent') != agent:
+                continue
+            if previous.get('terminal') or previous.get('last_result') == 'success':
+                continue
+            paste = previous.get('codex_paste')
+            previous_key = previous.get('msg_key')
+            if (not isinstance(paste, dict) or paste.get('pane') != candidate['pane']
+                    or not isinstance(previous_key, str) or not MESSAGE_KEY.fullmatch(previous_key)):
+                continue
+            signal = _signal_identity(self.signal.with_name(f'{previous_key}.signal'))
+            if signal is not None and signal == paste.get('signal'):
+                observed, ttl = paste.get('observed'), paste.get('observation_ttl')
+                recent = (type(observed) is int and type(ttl) is int
+                          and 0 <= candidate['observed'] - observed <= ttl)
+                # A late capsule with the same count would still be ambiguous
+                # after the observation expires. Leave that attempt pending.
+                if recent or paste.get('chars') == candidate['chars']:
+                    return True
+        return False
+
+    def claim(self, *, resuming, codex_paste=None):
         with self._entry() as (state, entry):
             if not self._active(entry):
                 return False
             if entry.get('editor_submit_attempted'):
+                return False
+            if codex_paste is not None and not resuming and self._prior_codex_paste(state, codex_paste):
                 return False
             if entry.get('editor_handoff_epoch'):
                 return resuming
@@ -118,6 +163,9 @@ class _NotificationHandoff:
                 return False
             entry['editor_handoff_epoch'] = int(time.time())
             entry.pop('editor_rearmed', None)
+            if codex_paste is not None and not old_failure:
+                agent, _, key = self.key.rpartition(':')
+                entry.update(agent=agent, msg_key=key, codex_paste=codex_paste)
             self._save(state)
             return resuming or not old_failure
 

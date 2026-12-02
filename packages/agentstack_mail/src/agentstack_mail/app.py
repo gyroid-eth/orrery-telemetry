@@ -55,6 +55,17 @@ from .authorization import (
 from .boundary import CompatibilityFastMCP
 from .config import Settings, get_settings
 from .contract import OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
+from .search_query import (
+    _FTS5_HYPHENATED_TOKEN_RE as _FTS5_HYPHENATED_TOKEN_RE,
+    _FTS5_UNSEARCHABLE_PATTERNS as _FTS5_UNSEARCHABLE_PATTERNS,
+    _LIKE_ESCAPE_CHAR,
+    _LIKE_FALLBACK_STOPWORDS as _LIKE_FALLBACK_STOPWORDS,
+    _LIKE_FALLBACK_TOKEN_RE as _LIKE_FALLBACK_TOKEN_RE,
+    _extract_like_terms,
+    _like_escape,
+    _quote_hyphenated_tokens as _quote_hyphenated_tokens,
+    _sanitize_fts_query,
+)
 from .single_scope import InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope
 from .model_normalize import display_model, normalize_model
 from .db import (
@@ -1765,147 +1776,6 @@ def _validate_thread_id(raw_value: Optional[str]) -> Optional[str]:
     return thread
 
 
-# Patterns that are unsearchable in FTS5 - return None to signal "no results"
-_FTS5_UNSEARCHABLE_PATTERNS = frozenset({"*", "**", "***", ".", "..", "...", "?", "??", "???", ""})
-_LIKE_FALLBACK_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
-_LIKE_FALLBACK_STOPWORDS = frozenset({"AND", "OR", "NOT", "NEAR"})
-
-# Regex to detect hyphenated tokens that need quoting for FTS5
-# Matches: POL-358, FEAT-123, foo-bar-baz, A-1
-# Does not match: already-in-quotes, has spaces, etc.
-_FTS5_HYPHENATED_TOKEN_RE = re.compile(r"(?<!\")([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)(?!\")")
-
-
-def _quote_hyphenated_tokens(query: str) -> str:
-    """Quote hyphenated tokens in an FTS5 query to treat hyphens as literals.
-
-    FTS5 interprets hyphens as syntax operators. This function detects
-    hyphenated tokens (like POL-358, FEAT-123) that are not already quoted
-    and wraps them in double quotes for literal matching.
-
-    Parameters
-    ----------
-    query : str
-        The FTS5 query string.
-
-    Returns
-    -------
-    str
-        The query with hyphenated tokens quoted.
-
-    Examples
-    --------
-    >>> _quote_hyphenated_tokens("POL-358")
-    '"POL-358"'
-    >>> _quote_hyphenated_tokens("search for FEAT-123 and bd-42")
-    'search for "FEAT-123" and "bd-42"'
-    >>> _quote_hyphenated_tokens('"already-quoted"')
-    '"already-quoted"'
-    """
-    if not query or "-" not in query:
-        return query
-
-    # Don't modify queries that are entirely within quotes
-    if query.startswith('"') and query.endswith('"') and query.count('"') == 2:
-        return query
-
-    # Replace unquoted hyphenated tokens with quoted versions
-    return _FTS5_HYPHENATED_TOKEN_RE.sub(r'"\1"', query)
-
-
-_LIKE_ESCAPE_CHAR = "!"
-
-
-def _like_escape(term: str) -> str:
-    """Escape LIKE wildcards for literal substring matching."""
-    return term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-
-
-def _extract_like_terms(query: str, *, max_terms: int = 5) -> list[str]:
-    """Extract LIKE fallback terms from a raw search query."""
-    if not query:
-        return []
-    terms: list[str] = []
-    for token in _LIKE_FALLBACK_TOKEN_RE.findall(query):
-        if len(token) < 2:
-            continue
-        if token.upper() in _LIKE_FALLBACK_STOPWORDS:
-            continue
-        if token not in terms:
-            terms.append(token)
-        if len(terms) >= max_terms:
-            break
-    return terms
-
-
-def _sanitize_fts_query(query: str) -> str | None:
-    """Sanitize an FTS5 query string, fixing common issues where possible.
-
-    SQLite FTS5 has specific syntax requirements. This function attempts to
-    fix common mistakes rather than throwing errors. Returns None when the
-    query cannot produce meaningful results (caller should return empty list).
-
-    Fixes applied:
-    - Strips whitespace
-    - Removes leading bare `*` (keeps `term*` prefix patterns)
-    - Converts unsearchable patterns to None (empty results)
-    - Quotes hyphenated tokens (e.g., POL-358 → "POL-358") to prevent FTS5
-      from interpreting the hyphen as a syntax operator
-
-    Parameters
-    ----------
-    query : str
-        The FTS5 query string to sanitize.
-
-    Returns
-    -------
-    str | None
-        The sanitized query string, or None if the query cannot produce results.
-        When None is returned, the caller should return an empty result list
-        instead of executing the query.
-    """
-    if not query:
-        return None
-
-    trimmed = query.strip()
-
-    if not trimmed:
-        return None
-
-    # Check for bare patterns that can't match anything meaningful in FTS5
-    if trimmed in _FTS5_UNSEARCHABLE_PATTERNS:
-        return None
-
-    # Bare boolean operators without terms - can't search
-    upper_trimmed = trimmed.upper()
-    if upper_trimmed in {"AND", "OR", "NOT"}:
-        return None
-
-    # FTS5 doesn't support leading wildcards (*foo), only trailing (foo*).
-    # Strip leading "*" regardless of what follows: "*foo" -> "foo", "* bar" -> "bar"
-    if trimmed.startswith("*"):
-        if len(trimmed) == 1:
-            return None
-        # Strip leading "*" (and any following whitespace) and recurse
-        return _sanitize_fts_query(trimmed[1:].lstrip())
-
-    # Fix trailing lone asterisks that aren't part of prefix patterns
-    # e.g., "foo *" -> "foo"
-    if trimmed.endswith(" *"):
-        trimmed = trimmed[:-2].rstrip()
-        if not trimmed:
-            return None
-
-    # Multiple consecutive spaces -> single space
-    trimmed = re.sub(r" {2,}", " ", trimmed)
-
-    # Quote hyphenated tokens to prevent FTS5 from interpreting hyphens as operators
-    # e.g., "POL-358" would otherwise fail with "no such column: 358"
-    trimmed = _quote_hyphenated_tokens(trimmed)
-
-    return trimmed if trimmed else None
-
-
 def _rich_error_panel(title: str, payload: dict[str, Any]) -> None:
     """Render a compact JSON error panel if Rich is available and tools logging is enabled."""
     try:
@@ -2582,7 +2452,7 @@ async def _resolve_project(identifier: str | None) -> tuple[Project, InstanceSco
     return await _get_legacy_project_by_identifier(identifier), None
 
 
-async def _get_legacy_project_by_identifier(identifier: str | None) -> Project:
+async def _get_legacy_project_by_identifier(identifier: str | None, *, exact_recipient: bool = False) -> Project:
     if identifier is None:
         raise _migration_required("project_key")
 
@@ -2597,12 +2467,16 @@ async def _get_legacy_project_by_identifier(identifier: str | None) -> Project:
 
     raw_identifier = identifier.strip()
     canonical_identifier = raw_identifier
+    absolute = False
     # Resolve absolute paths to canonical form so symlink aliases map to one project.
     try:
         candidate = Path(raw_identifier).expanduser()
-        if candidate.is_absolute():
+        absolute = candidate.is_absolute()
+        if absolute:
             canonical_identifier = str(candidate.resolve())
-    except Exception:
+    except Exception as exc:
+        if exact_recipient:
+            raise ToolExecutionError("RECIPIENT_NOT_FOUND", "The qualified recipient's project could not be resolved.") from exc
         canonical_identifier = raw_identifier
 
     # Detect common placeholder patterns - these indicate unconfigured hooks/settings
@@ -2632,6 +2506,19 @@ async def _get_legacy_project_by_identifier(identifier: str | None) -> Project:
                     "fix_hint": "Update AGENT_MAIL_PROJECT or project_key in your configuration",
                 },
             )
+
+    if exact_recipient:
+        # A path identifies a stored human key after symlink normalization;
+        # slugifying it could select a different project with the same slug.
+        match = Project.human_key == canonical_identifier
+        if not absolute:
+            match = or_(match, Project.slug == raw_identifier)
+        async with get_session() as session:
+            result = await session.execute(select(Project).where(match).limit(2))
+            matches = result.scalars().all()
+        if len(matches) != 1:
+            raise ToolExecutionError("RECIPIENT_NOT_FOUND", "No unique project matches the qualified recipient.")
+        return matches[0]
 
     slug = slugify(canonical_identifier)
     async with get_session() as session:
@@ -3746,6 +3633,93 @@ def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
     if not key.strip() or not agent.strip():
         raise ToolExecutionError("INVALID_ARGUMENT", "A qualified recipient requires a project and an agent.")
     return key.strip(), agent.strip()
+
+
+async def _legacy_approved_recipient(
+    project: Project, sender: Agent, address: str, qualifier: str, name: str,
+) -> tuple[Project, Agent]:
+    """Resolve the exact project and recipient before testing their contact link."""
+    try:
+        target = await _get_legacy_project_by_identifier(qualifier, exact_recipient=True)
+    except ToolExecutionError as exc:
+        if (exc.error_type == "RECIPIENT_NOT_FOUND" and not address.strip().startswith("project:")
+                and "/" not in qualifier and _looks_like_email(address)):
+            mistake = _detect_agent_name_mistake(address)
+            if mistake is not None:
+                raise ToolExecutionError(mistake[0], f"Unknown recipient '{address}': {mistake[1]}", recoverable=True) from exc
+        raise
+
+    agent = (await _get_agents_batch_lenient(target, [name])).get(name)
+    if agent is not None:
+        async with get_session() as session:
+            approved = await session.scalar(
+                select(AgentLink.id).where(
+                    AgentLink.a_project_id == project.id,
+                    AgentLink.a_agent_id == sender.id,
+                    AgentLink.b_project_id == target.id,
+                    AgentLink.b_agent_id == agent.id,
+                    AgentLink.status == "approved",
+                )
+            )
+        if approved is not None:
+            if agent.retired_at is not None:
+                raise ToolExecutionError("AGENT_RETIRED", "The addressed agent is retired.")
+            if (agent.contact_policy or "auto").lower() == "block_all":
+                raise ToolExecutionError("CONTACT_BLOCKED", "Recipient is not accepting messages.", recoverable=True)
+            return target, agent
+    raise ToolExecutionError("RECIPIENT_NOT_FOUND", "No approved contact matches the qualified recipient.")
+
+
+async def _local_contact_link(
+    session: AsyncSession, project_id: int, sender_id: int, recipient_id: int,
+    reason: str, now: datetime, expires: datetime, *, existing_only: bool = False,
+) -> AgentLink:
+    """Stage the same-project auto-accept used by the contact macro."""
+    link = await session.scalar(
+        select(AgentLink).where(
+            AgentLink.a_project_id == project_id,
+            AgentLink.a_agent_id == sender_id,
+            AgentLink.b_project_id == project_id,
+            AgentLink.b_agent_id == recipient_id,
+        )
+    )
+    if link is None:
+        if existing_only:
+            raise NoResultFound()
+        link = AgentLink(a_project_id=project_id, a_agent_id=sender_id,
+                         b_project_id=project_id, b_agent_id=recipient_id, created_ts=now)
+    link.status = "approved"
+    link.reason = reason
+    link.updated_ts = now
+    link.expires_ts = expires
+    session.add(link)
+    return link
+
+
+async def _approve_planned_local_contacts(
+    project: Project, sender: Agent, contacts: dict[int, str], ttl_seconds: int,
+) -> None:
+    """Apply a fully admitted mixed send's local approvals in one transaction."""
+    if project.id is None or sender.id is None:
+        raise ToolExecutionError("CONTACT_REQUIRED", "The planned local contact identities could not be verified.")
+    async with get_session() as session:
+        if session.bind.dialect.name == "sqlite":
+            await session.execute(text("BEGIN IMMEDIATE"))
+        rows = await session.scalars(
+            select(Agent).where(Agent.project_id == project.id, cast(Any, Agent.id).in_(contacts))
+        )
+        by_id = {agent.id: agent for agent in rows}
+        for agent_id, name in contacts.items():
+            target = by_id.get(agent_id)
+            if (target is None or target.name != name or target.retired_at is not None
+                    or (target.contact_policy or "auto").lower() == "block_all"):
+                raise ToolExecutionError("CONTACT_REQUIRED", "A planned local contact changed before approval.")
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=max(60, ttl_seconds))
+        for agent_id in contacts:
+            await _local_contact_link(session, project.id, sender.id, agent_id,
+                                      "auto-handshake by send_message", now, expires)
+        await session.commit()
 
 
 async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
@@ -5201,6 +5175,7 @@ def build_mcp_server() -> FastMCP:
         ack_required: bool,
         thread_id: Optional[str],
         topic: Optional[str] = None,
+        recipient_map: dict[str, Agent] | None = None,
     ) -> dict[str, Any]:
         # Re-fetch settings at call time so tests that mutate env + clear cache take effect
         settings = get_settings()
@@ -5220,7 +5195,7 @@ def build_mcp_server() -> FastMCP:
         cc_names = _unique(cc_names)
         bcc_names = _unique(bcc_names)
         combined_names = [*to_names, *cc_names, *bcc_names]
-        agent_map = await _get_agents_batch(project, combined_names)
+        agent_map = recipient_map if recipient_map is not None else await _get_agents_batch(project, combined_names)
         to_agents = [agent_map[name] for name in to_names]
         cc_agents = [agent_map[name] for name in cc_names]
         bcc_agents = [agent_map[name] for name in bcc_names]
@@ -6898,31 +6873,6 @@ def build_mcp_server() -> FastMCP:
                     data={"argument": "to", "invalid_item": repr(recipient)},
                 )
 
-        # Name-shape heuristics are a NOT-FOUND diagnostic, not a delivery guard.
-        # A registered recipient (e.g. a bot identity like 'BiomatterBot', which
-        # looks "descriptive") MUST be deliverable. Only surface the helpful
-        # mistake hint when the recipient is not a registered agent — otherwise
-        # delivery to legitimate explicit/passthrough identities is blocked.
-        legacy_targets = to if instance_scope is None else []
-        _to_known = await _get_agents_batch_lenient(project, legacy_targets)
-        for recipient in legacy_targets:
-            if _to_known.get(recipient) is not None:
-                continue
-            mistake = _detect_agent_name_mistake(recipient)
-            if mistake:
-                raise ToolExecutionError(
-                    mistake[0],
-                    f"Unknown recipient '{recipient}': {mistake[1]}",
-                    recoverable=True,
-                    data={
-                        "recipient": recipient,
-                        "hint": (
-                            "Use an identity assigned by the AgentStack runtime or "
-                            "returned by register_agent; use whois to verify a known name."
-                        ),
-                    },
-                )
-
         # Normalize cc/bcc inputs and validate types for friendlier UX
         if isinstance(cc, str):
             cc = [cc]
@@ -7010,6 +6960,8 @@ def build_mcp_server() -> FastMCP:
                 verified_sender = True
             elif sender.registration_token:
                 raise ValueError(f"sender_token does not match registered token for agent '{sender_name}'")
+        external: dict[int, dict[str, Any]] = {}
+        explicit_agent_ids: dict[tuple[int | None, str], int | None] = {}
         if instance_scope is not None:
             if not broadcast:
                 to = await _instance_recipients(project, to)
@@ -7018,6 +6970,46 @@ def build_mcp_server() -> FastMCP:
             # Downstream policy, delivery and archive code takes names of
             # canonical rows. Every legacy name was checked by ID above.
             project.__dict__.pop("_origin_agents", None)
+        else:
+            # Resolve every explicit destination before any automatic contact
+            # approval, registration, or delivery can write to the store.
+            unqualified: dict[str, list[str]] = {"to": [], "cc": [], "bcc": []}
+            for kind, recipients in (("to", to), ("cc", cc or []), ("bcc", bcc or [])):
+                for address in recipients:
+                    qualifier, name = _split_qualified_recipient(address)
+                    if qualifier is None:
+                        unqualified[kind].append(address)
+                        continue
+                    target, agent = await _legacy_approved_recipient(project, sender, address, qualifier, name)
+                    explicit_agent_ids[(target.id, agent.name)] = agent.id
+                    group = external.setdefault(target.id or 0, {"project": target, "to": [], "cc": [], "bcc": []})
+                    group[kind].append(agent.name)
+            to, cc, bcc = unqualified["to"], unqualified["cc"], unqualified["bcc"]
+
+            # Name-shape hints apply only to unresolved ordinary TO names.
+            to_known = await _get_agents_batch_lenient(project, to)
+            for recipient in to:
+                if recipient in to_known:
+                    continue
+                mistake = _detect_agent_name_mistake(recipient)
+                if mistake:
+                    raise ToolExecutionError(
+                        mistake[0],
+                        f"Unknown recipient '{recipient}': {mistake[1]}",
+                        recoverable=True,
+                        data={
+                            "recipient": recipient,
+                            "hint": (
+                                "Use an identity assigned by the AgentStack runtime or "
+                                "returned by register_agent; use whois to verify a known name."
+                            ),
+                        },
+                    )
+
+        # Defer an otherwise eligible local auto-contact until every address
+        # in a qualified request has been resolved and checked.
+        has_explicit_recipients = bool(external)
+        planned_local_contacts: dict[int, str] = {}
         # Enforce contact policies (per-recipient) with auto-allow heuristics
         settings_local = get_settings()
         if settings_local.contact_enforcement_enabled:
@@ -7080,6 +7072,7 @@ def build_mcp_server() -> FastMCP:
                 logger.exception("Failed to check file reservation overlap for contact auto-allow")
             # For each recipient, require link unless policy/open or in auto_ok
             blocked_recipients: list[str] = []
+            blocked_local_ids: dict[int, str] = {}
             # Batch-fetch all recipient agents in a single query (eliminates N+1)
             all_recipient_names = list(set(to + (cc or []) + (bcc or [])))
             recipient_agents = await _get_agents_batch_lenient(project, all_recipient_names)
@@ -7143,7 +7136,7 @@ def build_mcp_server() -> FastMCP:
                     approved_link_ids = set()
 
                 for nm in to + (cc or []) + (bcc or []):
-                    if nm in auto_ok_names:
+                    if nm in auto_ok_names and not has_explicit_recipients:
                         continue
                     # recipient lookup (from batch-fetched dict)
                     rec = recipient_agents.get(nm)
@@ -7171,6 +7164,8 @@ def build_mcp_server() -> FastMCP:
                             "Recipient is not accepting messages.",
                             recoverable=True,
                         )
+                    if nm in auto_ok_names:
+                        continue
                     # contacts_only or auto -> must have approved link or prior contact within TTL
                     recent_ok = rec.name in recent_ok_names
                     if rec_policy == "auto" and recent_ok:
@@ -7180,6 +7175,8 @@ def build_mcp_server() -> FastMCP:
                         continue
                     # Contact policy must be enforced regardless of ack_required flag.
                     blocked_recipients.append(rec.name)
+                    if rec.id is not None:
+                        blocked_local_ids[rec.id] = rec.name
 
             if blocked_recipients:
                 remedies = [
@@ -7189,7 +7186,11 @@ def build_mcp_server() -> FastMCP:
                 attempted: list[str] = []
                 # Respect explicit flag or server default ergonomics
                 effective_auto_contact: bool = bool(auto_contact_if_blocked or getattr(settings_local, "messaging_auto_handshake_on_block", True))
-                if effective_auto_contact:
+                if (has_explicit_recipients and effective_auto_contact and settings_local.contact_auto_retry_enabled
+                        and set(blocked_local_ids.values()) == set(blocked_recipients)):
+                    planned_local_contacts = blocked_local_ids
+                    blocked_recipients = []
+                elif effective_auto_contact and not has_explicit_recipients:
                     try:
                         from fastmcp.tools.tool import FunctionTool
                         # Prefer a single handshake with auto_accept=true
@@ -7312,12 +7313,8 @@ def build_mcp_server() -> FastMCP:
                         recoverable=True,
                         data=err_data,
                     )
-        # Split recipients into local vs external (approved links)
-        local_to: list[str] = []
-        local_cc: list[str] = []
-        local_bcc: list[str] = []
-        external: dict[int, dict[str, Any]] = {}
-
+        # Resolve the remaining unqualified names using legacy precedence.
+        local_recipients: dict[str, list[str]] = {"to": [], "cc": [], "bcc": []}
         async with get_session() as sx:
             # Preload local agent names (case-folded exact -> stored name).
             existing = await sx.execute(select(Agent.name).where(Agent.project_id == project.id))
@@ -7341,342 +7338,147 @@ def build_mcp_server() -> FastMCP:
                 if key
             }
 
-            def _normalize(value: str) -> tuple[str, tuple[str, ...], Optional[str]]:
-                """Trim input and derive exact-before-normalized lookup keys."""
-                trimmed = (value or "").strip()
-                sanitized = sanitize_agent_name(trimmed)
-                keys = _agent_name_lookup_values(trimmed)
-                canonical = sanitized or (trimmed if trimmed else None)
-                return trimmed or value, keys, canonical
-
             unknown_local: set[str] = set()
-            unknown_external: dict[str, list[str]] = defaultdict(list)
-
-            class _ContactBlocked(Exception):
-                pass
 
             async def _route(name_list: list[str], kind: str) -> None:
+                local = local_recipients[kind]
                 for raw in name_list:
-                    candidate = raw or ""
-                    explicit_override = False
-                    target_project_override: Project | None = None
-                    target_project_label: str | None = None
-                    agent_fragment = candidate
-
-                    # Explicit external addressing: project:<slug-or-key>#<AgentName>
-                    if candidate.startswith("project:") and "#" in candidate:
-                        explicit_override = True
-                        try:
-                            _, rest = candidate.split(":", 1)
-                            slug_part, agent_part = rest.split("#", 1)
-                            target_project_override = await _get_project_by_identifier(slug_part.strip())
-                            target_project_label = target_project_override.human_key or target_project_override.slug
-                            agent_fragment = agent_part
-                        except Exception:
-                            logger.debug("Failed to parse explicit external address: %s", candidate, exc_info=True)
-                            label = slug_part.strip() if "slug_part" in locals() and slug_part.strip() else "(invalid project)"
-                            unknown_external[label].append(candidate.strip() or candidate)
-                            continue
-
-                    # Alternate explicit format: <AgentName>@<project-identifier>
-                    if not explicit_override and "@" in candidate:
-                        name_part, project_part = candidate.split("@", 1)
-                        if name_part.strip() and project_part.strip():
-                            try:
-                                target_project_override = await _get_project_by_identifier(project_part.strip())
-                                target_project_label = target_project_override.human_key or target_project_override.slug
-                                agent_fragment = name_part
-                                explicit_override = True
-                            except Exception:
-                                logger.debug("Failed to resolve external project %r for %r", project_part.strip(), name_part, exc_info=True)
-                                label = project_part.strip() or "(invalid project)"
-                                unknown_external[label].append(candidate.strip() or candidate)
-                                continue
-
-                    display_value, key_candidates, canonical = _normalize(agent_fragment)
-                    if not key_candidates or not canonical:
-                        if explicit_override:
-                            label = target_project_label or "(unknown project)"
-                            unknown_external[label].append(candidate.strip() or candidate)
-                        else:
-                            unknown_local.add(candidate.strip() or candidate)
+                    name = raw.strip()
+                    keys = _agent_name_lookup_values(name)
+                    if not keys:
+                        unknown_local.add(raw)
                         continue
 
-                    # Always allow self-send (local context only)
-                    if not explicit_override and sender_candidate_keys.intersection(key_candidates):
-                        if kind == "to":
-                            local_to.append(sender.name)
-                        elif kind == "cc":
-                            local_cc.append(sender.name)
-                        else:
-                            local_bcc.append(sender.name)
+                    if sender_candidate_keys.intersection(keys):
+                        local.append(sender.name)
                         continue
 
-                    if not explicit_override:
-                        resolved_local = None
-                        for key in key_candidates:
-                            resolved_local = local_lookup.get(key)
-                            if resolved_local:
-                                break
-                        if resolved_local:
-                            if kind == "to":
-                                local_to.append(resolved_local)
-                            elif kind == "cc":
-                                local_cc.append(resolved_local)
-                            else:
-                                local_bcc.append(resolved_local)
-                            continue
-
-                    rows = None
-                    if explicit_override and target_project_override is not None:
-                        rows = await sx.execute(
-                            select(AgentLink, Project, Agent)
-                            .join(Project, Project.id == AgentLink.b_project_id)
-                            .join(Agent, cast(Any, Agent.id == AgentLink.b_agent_id))
-                            .where(
-                                cast(Any, AgentLink.a_project_id) == project.id,
-                                cast(Any, AgentLink.a_agent_id) == sender.id,
-                                cast(Any, AgentLink.status == "approved"),
-                                cast(Any, Project.id == target_project_override.id),
-                                cast(Any, func.lower(Agent.name).in_(key_candidates)),
-                            )
-                            .limit(len(key_candidates))
-                        )
-                    else:
-                        rows = await sx.execute(
-                            select(AgentLink, Project, Agent)
-                            .join(Project, Project.id == AgentLink.b_project_id)
-                            .join(Agent, cast(Any, Agent.id == AgentLink.b_agent_id))
-                            .where(
-                                cast(Any, AgentLink.a_project_id) == project.id,
-                                cast(Any, AgentLink.a_agent_id) == sender.id,
-                                cast(Any, AgentLink.status == "approved"),
-                                cast(Any, func.lower(Agent.name).in_(key_candidates)),
-                            )
-                            .limit(len(key_candidates))
-                        )
-
-                    records = rows.all() if rows else []
-                    records_by_name = {record[2].name.lower(): record for record in records}
-                    rec = next(
-                        (records_by_name[key] for key in key_candidates if key in records_by_name),
-                        None,
-                    )
-                    if rec:
-                        _link, target_project, target_agent = rec
-                        pol = (getattr(target_agent, "contact_policy", "auto") or "auto").lower()
-                        if pol == "block_all":
-                            await ctx.error("CONTACT_BLOCKED: Recipient is not accepting messages.")
-                            raise _ContactBlocked()
-                        bucket = external.setdefault(
-                            target_project.id or 0,
-                            {"project": target_project, "to": [], "cc": [], "bcc": []},
-                        )
-                        bucket[kind].append(target_agent.name)
+                    resolved_local = next((local_lookup[key] for key in keys if key in local_lookup), None)
+                    if resolved_local is not None:
+                        local.append(resolved_local)
                         continue
 
-                    if explicit_override:
-                        label = target_project_label or "(unknown project)"
-                        unknown_external[label].append(display_value or candidate.strip() or candidate)
-                    else:
-                        unknown_local.add(display_value or candidate.strip() or candidate)
-
-            try:
-                await _route(to, "to")
-                await _route(cc or [], "cc")
-                await _route(bcc or [], "bcc")
-            except _ContactBlocked as err:
-                raise ToolExecutionError(
-                    "CONTACT_BLOCKED",
-                    "Recipient is not accepting messages.",
-                    recoverable=True,
-                ) from err
-
-            if unknown_local or unknown_external:
-                # Auto-register missing local recipients if enabled
-                if getattr(settings_local, "messaging_auto_register_recipients", True):
-                    # Best effort: try to register any unknown local recipients with sane defaults
-                    newly_registered: set[str] = set()
-                    for missing in list(unknown_local):
-                        try:
-                            _ = await _get_or_create_agent(
-                                project,
-                                missing,
-                                sender.program,
-                                sender.model,
-                                sender.task_description,
-                                settings,
-                            )
-                            newly_registered.add(missing)
-                        except Exception:
-                            logger.exception("Failed to auto-register recipient %r in project %r", missing, project.human_key)
-                    unknown_local.difference_update(newly_registered)
-                    # Re-run routing for any that were registered
-                    if newly_registered:
-                        from contextlib import suppress
-                        with suppress(_ContactBlocked):
-                            await _route(list(newly_registered), "to")
-                # Attempt cross-project handshakes for unknown external recipients if allowed
-                attempted_external: list[str] = []
-                try:
-                    effective_auto_contact = bool(auto_contact_if_blocked or getattr(settings_local, "messaging_auto_handshake_on_block", True))
-                    if effective_auto_contact and unknown_external:
-                        from fastmcp.tools.tool import FunctionTool
-                        handshake = cast(FunctionTool, cast(Any, macro_contact_handshake))
-                        # Iterate over a copy since we may mutate/resolve entries
-                        for label, names in list(unknown_external.items()):
-                            try:
-                                target_proj = await _get_project_by_identifier(label)
-                            except Exception:
-                                logger.debug("Failed to resolve external project %r for handshake", label, exc_info=True)
-                                continue
-                            for nm in list(names):
-                                try:
-                                    await handshake.run(
-                                        {
-                                            "ctx": ctx,
-                                            "project_key": project.human_key,
-                                            "requester": sender.name,
-                                            "target": nm,
-                                            "to_project": target_proj.human_key or target_proj.slug,
-                                            "reason": "auto-handshake by send_message",
-                                            "auto_accept": True,
-                                            "ttl_seconds": int(settings_local.contact_auto_ttl_seconds),
-                                            "register_if_missing": True,
-                                            "format": "json",
-                                        }
-                                    )
-                                    attempted_external.append(f"{nm}@{label}")
-                                except Exception:
-                                    logger.exception("Failed to run auto-handshake for external recipient %r@%r", nm, label)
-                        # Re-route any that we attempted to handshake for
-                        if attempted_external:
-                            from contextlib import suppress
-                            with suppress(_ContactBlocked):
-                                for item in attempted_external:
-                                    await _route([item], "to")
-                            # Purge unknown_external entries that now have approved links
-                            try:
-                                async with get_session() as scheck:
-                                    for label, names in list(unknown_external.items()):
-                                        try:
-                                            tproj = await _get_project_by_identifier(label)
-                                        except Exception:
-                                            logger.debug("Failed to verify approved links for project %r", label, exc_info=True)
-                                            continue
-                                        remaining: list[str] = []
-                                        for nm in list(names):
-                                            lookup_values = _agent_name_lookup_values(nm or "")
-                                            if not sanitize_agent_name(nm or ""):
-                                                remaining.append(nm)
-                                                continue
-                                            rows = await scheck.execute(
-                                                select(AgentLink, Project, Agent)
-                                                .join(Project, Project.id == AgentLink.b_project_id)
-                                                .join(Agent, cast(Any, Agent.id == AgentLink.b_agent_id))
-                                                .where(
-                                                    cast(Any, AgentLink.a_project_id) == project.id,
-                                                    cast(Any, AgentLink.a_agent_id) == sender.id,
-                                                    cast(Any, AgentLink.status == "approved"),
-                                                    cast(Any, Project.id == tproj.id),
-                                                    cast(Any, func.lower(Agent.name).in_(lookup_values)),
-                                                )
-                                                .limit(len(lookup_values))
-                                            )
-                                            if rows.first() is None:
-                                                remaining.append(nm)
-                                        if remaining:
-                                            unknown_external[label] = remaining
-                                        else:
-                                            unknown_external.pop(label, None)
-                            except Exception:
-                                logger.exception("Failed to purge resolved unknown_external entries after auto-handshakes")
-                except Exception:
-                    logger.exception("Failed to run auto-handshakes for unknown external recipients")
-                # If everything resolved after auto-actions, skip error path
-                still_unknown = bool(unknown_local) or any(v for v in unknown_external.values())
-                if not still_unknown:
-                    # All unknowns were resolved; continue to delivery
-                    pass
-                else:
-                    parts: list[str] = []
-                data_payload: dict[str, Any] = {}
-                if still_unknown and unknown_local:
-                    missing_local = sorted({name for name in unknown_local if name})
-                    parts.append(
-                        f"local recipients {', '.join(missing_local)} are not registered in project '{project.human_key}'"
-                    )
-                    data_payload["unknown_local"] = missing_local
-                if still_unknown and unknown_external:
-                    formatted_external = {
-                        label: sorted({name for name in names if name})
-                        for label, names in unknown_external.items()
-                    }
-                    ext_parts = [
-                        f"{', '.join(names)} @ {label}"
-                        for label, names in sorted(formatted_external.items())
-                        if names
-                    ]
-                    if ext_parts:
-                        parts.append(
-                            "external recipients missing approved contact links: " + "; ".join(ext_parts)
+                    rows = await sx.execute(
+                        select(AgentLink, Project, Agent)
+                        .join(Project, Project.id == AgentLink.b_project_id)
+                        .join(Agent, cast(Any, Agent.id == AgentLink.b_agent_id))
+                        .where(
+                            cast(Any, AgentLink.a_project_id) == project.id,
+                            cast(Any, AgentLink.a_agent_id) == sender.id,
+                            cast(Any, AgentLink.status == "approved"),
+                            cast(Any, func.lower(Agent.name).in_(keys)),
                         )
-                    data_payload["unknown_external"] = formatted_external
-                # Include auto actions we tried
-                if still_unknown and attempted_external:
-                    data_payload["auto_contact_attempted_external"] = attempted_external
-                if still_unknown:
-                    hint = (
-                        "Use an identity assigned by the AgentStack runtime or returned "
-                        "by register_agent; use whois to verify a known name."
+                        .limit(len(keys))
                     )
-                    parts.append(hint)
-                    message = "Unable to send message — " + "; ".join(parts)
-                    data_payload["hint"] = hint
-                    # Provide concrete fix suggestions
+                    records_by_name = {record[2].name.lower(): record for record in rows.all()}
+                    rec = next((records_by_name[key] for key in keys if key in records_by_name), None)
+                    if rec is None:
+                        unknown_local.add(name)
+                        continue
+
+                    _link, target_project, target_agent = rec
+                    if target_agent.retired_at is not None:
+                        raise ToolExecutionError("AGENT_RETIRED", "The addressed agent is retired.")
+                    if (target_agent.contact_policy or "auto").lower() == "block_all":
+                        await ctx.error("CONTACT_BLOCKED: Recipient is not accepting messages.")
+                        raise ToolExecutionError("CONTACT_BLOCKED", "Recipient is not accepting messages.", recoverable=True)
+                    bucket = external.setdefault(
+                        target_project.id or 0, {"project": target_project, "to": [], "cc": [], "bcc": []},
+                    )
+                    bucket[kind].append(target_agent.name)
+
+            await _route(to, "to")
+            await _route(cc or [], "cc")
+            await _route(bcc or [], "bcc")
+
+            if unknown_local and settings_local.messaging_auto_register_recipients and not has_explicit_recipients:
+                newly_registered: set[str] = set()
+                for missing in unknown_local:
                     try:
-                        suggestions: list[dict[str, Any]] = []
-                        for name in data_payload.get("unknown_local", [])[:5]:
-                            suggestions.append(
-                                {
-                                    "tool": "register_agent",
-                                    "arguments": {
-                                        "project_key": project.human_key,
-                                        "name": name,
-                                        "program": sender.program,
-                                        "model": sender.model,
-                                        "task_description": sender.task_description,
-                                    },
-                                }
-                            )
-                        for label, names in (data_payload.get("unknown_external", {}) or {}).items():
-                            for nm in names[:5]:
-                                suggestions.append(
-                                    {
-                                        "tool": "macro_contact_handshake",
-                                        "arguments": {
-                                            "project_key": project.human_key,
-                                            "requester": sender.name,
-                                            "target": nm,
-                                            "to_project": label,
-                                            "auto_accept": True,
-                                            "ttl_seconds": int(settings_local.contact_auto_ttl_seconds),
-                                            "register_if_missing": True,
-                                        },
-                                    }
-                                )
-                        if suggestions:
-                            data_payload["suggested_tool_calls"] = suggestions
+                        await _get_or_create_agent(
+                            project, missing, sender.program, sender.model, sender.task_description, settings,
+                        )
+                        newly_registered.add(missing)
                     except Exception:
-                        logger.exception("Failed to build suggestion tool calls for recipient errors")
-                    await ctx.error(f"RECIPIENT_NOT_FOUND: {message}")
-                    raise ToolExecutionError(
-                        "RECIPIENT_NOT_FOUND",
-                        message,
-                        recoverable=True,
-                        data=data_payload,
-                    )
+                        logger.exception("Failed to auto-register recipient %r in project %r", missing, project.human_key)
+                unknown_local.difference_update(newly_registered)
+                if newly_registered:
+                    await _route(list(newly_registered), "to")
 
+            if unknown_local:
+                missing_local = sorted(name for name in unknown_local if name)
+                hint = (
+                    "Use an identity assigned by the AgentStack runtime or returned "
+                    "by register_agent; use whois to verify a known name."
+                )
+                message = (
+                    f"Unable to send message — local recipients {', '.join(missing_local)} "
+                    f"are not registered in project '{project.human_key}'; {hint}"
+                )
+                suggestions = [
+                    {
+                        "tool": "register_agent",
+                        "arguments": {
+                            "project_key": project.human_key,
+                            "name": name,
+                            "program": sender.program,
+                            "model": sender.model,
+                            "task_description": sender.task_description,
+                        },
+                    }
+                    for name in missing_local[:5]
+                ]
+                data_payload: dict[str, Any] = {"unknown_local": missing_local, "hint": hint}
+                if suggestions:
+                    data_payload["suggested_tool_calls"] = suggestions
+                await ctx.error(f"RECIPIENT_NOT_FOUND: {message}")
+                raise ToolExecutionError("RECIPIENT_NOT_FOUND", message, recoverable=True, data=data_payload)
+
+        resolved_groups: dict[int | None, dict[str, Agent]] = {}
+        if has_explicit_recipients:
+            # Ordinary names and explicit names for this project share one
+            # delivery. Deduplicate identical roles and reject role conflicts
+            # by the stored recipient identities before sending any delivery.
+            local_explicit = external.pop(project.id, None)
+            if local_explicit is not None:
+                for kind in local_recipients:
+                    local_recipients[kind].extend(local_explicit[kind])
+            groups = [(project, local_recipients)]
+            groups.extend((bucket["project"], bucket) for bucket in external.values())
+            for target, group in groups:
+                kinds = ("to", "cc", "bcc")
+                agents = await _get_agents_batch(target, [name for kind in kinds for name in group[kind]])
+                roles: dict[int, str] = {}
+                by_name: dict[str, Agent] = {}
+                for kind in kinds:
+                    canonical_names = []
+                    for name in group[kind]:
+                        agent = agents[name]
+                        if (agent.id is None
+                                or explicit_agent_ids.get((target.id, name), agent.id) != agent.id):
+                            raise ToolExecutionError("RECIPIENT_NOT_FOUND", "The recipient identity could not be verified.")
+                        previous = roles.get(agent.id)
+                        if previous is not None and previous != kind:
+                            raise ToolExecutionError(
+                                "INVALID_ARGUMENT", "A recipient cannot appear in more than one of TO, CC, and BCC.",
+                                recoverable=True,
+                            )
+                        if previous is None:
+                            roles[agent.id] = kind
+                            canonical_names.append(agent.name)
+                            by_name[agent.name] = agent
+                    group[kind] = canonical_names
+                resolved_groups[target.id] = by_name
+            if planned_local_contacts:
+                local_agents = resolved_groups[project.id]
+                if any(name not in local_agents or local_agents[name].id != agent_id
+                       for agent_id, name in planned_local_contacts.items()):
+                    raise ToolExecutionError("CONTACT_REQUIRED", "A planned local contact changed before approval.")
+                await _approve_planned_local_contacts(
+                    project, sender, planned_local_contacts, int(settings_local.contact_auto_ttl_seconds),
+                )
+
+        local_to, local_cc, local_bcc = (local_recipients[kind] for kind in ("to", "cc", "bcc"))
         deliveries: list[dict[str, Any]] = []
         # Local deliver if any
         if local_to or local_cc or local_bcc:
@@ -7696,6 +7498,7 @@ def build_mcp_server() -> FastMCP:
                 ack_required,
                 thread_id,
                 topic=topic,
+                recipient_map=resolved_groups.get(project.id),
             )
             deliveries.append({"project": project.human_key, "payload": payload_local})
         # External per-target project deliver (requires aliasing sender in target project)
@@ -7719,6 +7522,7 @@ def build_mcp_server() -> FastMCP:
                     ack_required,
                     thread_id,
                     topic=topic,
+                    recipient_map=resolved_groups.get(p.id),
                 )
                 deliveries.append({"project": p.human_key, "payload": payload_ext})
             except Exception:
@@ -9026,55 +8830,17 @@ def build_mcp_server() -> FastMCP:
             exp = now + timedelta(seconds=max(60, ttl_seconds))
 
             async with get_session() as s:
-                existing = await s.execute(
-                    select(AgentLink).where(
-                        cast(Any, AgentLink.a_project_id) == project.id,
-                        cast(Any, AgentLink.a_agent_id) == a.id,
-                        cast(Any, AgentLink.b_project_id) == project.id,
-                        cast(Any, AgentLink.b_agent_id) == b.id,
-                    )
-                )
-                link = existing.scalars().first()
-                if link:
-                    link.status = "approved"
-                    link.reason = reason
-                    link.updated_ts = now
-                    link.expires_ts = exp
-                    s.add(link)
-                else:
-                    link = AgentLink(
-                        a_project_id=project.id or 0,
-                        a_agent_id=a.id or 0,
-                        b_project_id=project.id or 0,
-                        b_agent_id=b.id or 0,
-                        status="approved",
-                        reason=reason,
-                        created_ts=now,
-                        updated_ts=now,
-                        expires_ts=exp,
-                    )
-                    s.add(link)
+                args = (project.id or 0, a.id or 0, b.id or 0, reason, now, exp)
+                await _local_contact_link(s, *args)
                 try:
                     await s.commit()
-                except IntegrityError:
-                    # Another concurrent handshake created the link; treat as idempotent approval.
+                except IntegrityError as error:
+                    # Another concurrent handshake created the link.
                     await s.rollback()
-                    existing = await s.execute(
-                        select(AgentLink).where(
-                            cast(Any, AgentLink.a_project_id) == project.id,
-                            cast(Any, AgentLink.a_agent_id) == a.id,
-                            cast(Any, AgentLink.b_project_id) == project.id,
-                            cast(Any, AgentLink.b_agent_id) == b.id,
-                        )
-                    )
-                    link = existing.scalars().first()
-                    if link is None:
-                        raise
-                    link.status = "approved"
-                    link.reason = reason
-                    link.updated_ts = now
-                    link.expires_ts = exp
-                    s.add(link)
+                    try:
+                        await _local_contact_link(s, *args, existing_only=True)
+                    except NoResultFound:
+                        raise error from None
                     await s.commit()
 
             approved_payload = {

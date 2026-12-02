@@ -1189,6 +1189,7 @@ let approvalTell=false;
 function refreshApproval(host,approval){
  const signature=JSON.stringify([approval.state,approval.token,approval.message,phase]);
  if(host.dataset.approval===signature)return;
+ delete host.dataset.question;
  host.dataset.approval=signature;host.classList.add('reader-question-approval');host.replaceChildren();host.hidden=!canReview();
  if(host.hidden)return;
  host.append(make('strong','',approval.state==='terminal'?'Approval needs terminal review':'Approval needed'));

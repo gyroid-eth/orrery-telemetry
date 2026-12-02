@@ -48,6 +48,7 @@ PREVIOUS_GUARD_MATCHER = "view_file|write_to_file|replace_file_content|multi_rep
 GUARD_MATCHER = "|".join((*READ_TOOLS, *WRITE_TOOLS, "run_command"))
 ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
+CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
 MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "acknowledge_message",
               "reserve_files", "renew_reservations", "release_reservations",
@@ -771,19 +772,77 @@ def status(runtime, name, payload):
               "activity": ACTIVITY.get(payload.get("agent_state")),
               "model_id": str(model.get("id") or "")[:128], "effort": str(effort)[:20],
               "conversation": old.get("conversation"),
+              "conversation_source": old.get("conversation_source"),
+              "conversation_transcript": old.get("conversation_transcript"),
               **_status_context(payload.get("context_window"))}
-    sid, transcript = payload.get("conversation_id"), payload.get("transcript_path")
-    if sid and sid != old.get("conversation") and transcript and Path(transcript).is_file():
-        # A resumed conversation can paint its status before it invokes the model.
-        # The Reader validates the same native ID, path, workspace and launch nonce.
-        binding = {"conversationId": payload["conversation_id"],
-                   "transcriptPath": payload["transcript_path"],
-                   "workspacePaths": [payload.get("cwd")]}
-        saved = subprocess.run([sys.executable, str(history_helper()), "hook"],
-                       input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
-                       timeout=2, check=False)
-        if saved.returncode == 0:
-            record["conversation"] = sid
+    sid = payload.get("conversation_id") or payload.get("session_id")
+    transcript = payload.get("transcript_path")
+    transcript = transcript if isinstance(transcript, str) else ""
+    workspace = payload.get("workspace")
+    workspace = workspace if isinstance(workspace, dict) else {}
+    workspace_paths = []
+    for value in (payload.get("cwd"), workspace.get("current_dir"), workspace.get("project_dir")):
+        if not isinstance(value, str) or not value:
+            continue
+        candidates = [value]
+        try:
+            expanded = str(Path(value).expanduser())
+            candidates.append(expanded)
+            candidates.append(str(Path(expanded).resolve()))
+        except OSError:
+            pass
+        for candidate in candidates:
+            if candidate not in workspace_paths:
+                workspace_paths.append(candidate)
+    if isinstance(sid, str) and sid and CONVERSATION_UUID.fullmatch(sid):
+        if transcript:
+            try:
+                path = Path(transcript).expanduser()
+                transcript_ready = path.is_file()
+                if (not transcript_ready
+                        and path.name in ("transcript.jsonl", "transcript_full.jsonl")
+                        and len(path.parent.parts) >= 6
+                        and path.parent.parts[-6:] == (
+                            ".gemini", "antigravity", "brain", sid, ".system_generated", "logs"
+                        )):
+                    # agy 1.5.21 statusLine reports .gemini/antigravity/brain/<sid>/...
+                    # while writing transcripts under .gemini/antigravity-cli/brain/<sid>/...
+                    cli_dir = (path.parents[5] / "antigravity-cli" / "brain" / sid
+                               / ".system_generated" / "logs")
+                    transcript_ready = any(
+                        (cli_dir / fname).is_file()
+                        for fname in ("transcript_full.jsonl", "transcript.jsonl")
+                    )
+            except OSError:
+                transcript_ready = False
+        else:
+            # agy 1.5.21 may also omit transcript_path from StatusLineData; the
+            # authoritative helper probes the two official files itself.
+            transcript_ready = True
+        if (transcript_ready
+                and (sid != old.get("conversation")
+                     or old.get("conversation_source") != "status"
+                     or (transcript and transcript != old.get("conversation_transcript")))):
+            # The top-level statusLine is authoritative for the active conversation.
+            # A resumed conversation can paint its status before it invokes the model;
+            # the Reader validates the same native ID, path, workspace and launch nonce.
+            binding = {"conversationId": sid, "workspacePaths": workspace_paths}
+            if transcript:
+                binding["transcriptPath"] = transcript
+            try:
+                saved = subprocess.run([sys.executable, str(history_helper()), "status"],
+                               input=json.dumps(binding), text=True, stdout=subprocess.DEVNULL,
+                               timeout=2, check=False)
+            except (OSError, subprocess.SubprocessError):
+                saved = None
+            if saved is not None and saved.returncode == 0:
+                record["conversation"] = sid
+                record["conversation_source"] = "status"
+                record["conversation_transcript"] = (
+                    transcript if transcript
+                    else old.get("conversation_transcript") if sid == old.get("conversation")
+                    else None
+                )
     if record != old:
         child_resume._atomic_json(_status_path(runtime, name), record)
     print(" · ".join(details))

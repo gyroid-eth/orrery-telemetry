@@ -24,6 +24,7 @@ NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,95}\Z")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 LAUNCH = re.compile(r"[a-f0-9]{32}\Z")
 TRANSCRIPTS = frozenset({"transcript.jsonl", "transcript_full.jsonl"})
+STATUS_TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
 GROUP = "orrery-reader"
 HOOKS = ("SessionStart", "PreInvocation")
 FIRST_TASK_LIMIT = 2 * 1024 * 1024
@@ -129,18 +130,69 @@ def _transcript(home, sid, value):
     return path
 
 
-def record(runtime, name, nonce, payload):
+def _resolve_status_transcript(home, sid, value):
+    """Resolve the statusLine's optional transcript path to a readable file.
+
+    ``agy 1.5.21`` either omits ``transcript_path`` from StatusLineData or
+    reports the IDE sibling directory (``.gemini/antigravity/brain/<sid>/...``)
+    while writing transcripts under ``.gemini/antigravity-cli/brain/<sid>/...``.
+    An explicit CLI path keeps its existing validation; an omitted path or the
+    exact IDE sibling path may only resolve to the two official CLI transcript
+    files for this conversation.
+    """
+    if not isinstance(sid, str) or not UUID.fullmatch(sid):
+        if value not in (None, ""):
+            raise ValueError("invalid conversation UUID")
+        return None
+    folder = Path(home) / ".gemini/antigravity-cli/brain" / sid / ".system_generated/logs"
+    if value not in (None, ""):
+        if not isinstance(value, str):
+            raise ValueError("unexpected transcript path")
+        path = Path(value).expanduser()
+        if path.parent == folder and path.name in TRANSCRIPTS:
+            return path if _read(path, metadata=False).st_size else None
+        sibling = Path(home) / ".gemini/antigravity/brain" / sid / ".system_generated/logs"
+        if path.parent != sibling or path.name not in TRANSCRIPTS:
+            raise ValueError("unexpected transcript path")
+    for name in STATUS_TRANSCRIPTS:
+        candidate = folder / name
+        try:
+            if _read(candidate, metadata=False).st_size:
+                return candidate
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def record(runtime, name, nonce, payload, *, authoritative=False):
+    """Record this launch's conversation receipt.
+
+    ``authoritative`` is the top-level TUI statusLine, which knows the active
+    top-level conversation. Generic SessionStart/PreInvocation hooks can also
+    fire for subagents, so they may never replace or poison a status binding.
+    Returns True only when this receipt now binds ``conversationId``.
+    """
     if not nonce or not isinstance(payload, dict):
-        return
+        return False
+    if (not authoritative and isinstance(payload.get("parentConversationId"), str)
+            and payload.get("parentConversationId")):
+        # An explicit subagent callback is not evidence about the top-level
+        # conversation, even before any statusLine binding exists.
+        return False
     index = _index(runtime, name)
     launch = _read(index)
     if launch.get("launch_id") != nonce:
-        return
+        return False
     workspaces = payload.get("workspacePaths")
     if not isinstance(workspaces, list) or launch["workspace"] not in workspaces:
-        return
+        return False
     sid = payload.get("conversationId")
-    transcript = _transcript(launch["home"], sid, payload.get("transcriptPath"))
+    if authoritative:
+        transcript = _resolve_status_transcript(launch["home"], sid, payload.get("transcriptPath"))
+        if transcript is None:
+            return False
+    else:
+        transcript = _transcript(launch["home"], sid, payload.get("transcriptPath"))
     path = _receipt(index, launch)
     with _receipt_lock(path):
         try:
@@ -148,21 +200,37 @@ def record(runtime, name, nonce, payload):
         except FileNotFoundError:
             existing = None
         if existing is not None:
-            if existing.get("conflicted") is not True and existing.get("conversation_id") != sid:
-                # The hook does not identify top-level vs subagent. Another
-                # UUID in this launch must never replace the bound history.
+            if existing.get("conflicted") is True:
+                if not authoritative:
+                    return False
+            elif existing.get("source") == "status":
+                if not authoritative:
+                    # A subagent's hook can carry another UUID. It is not
+                    # evidence against the top-level status binding.
+                    return existing.get("conversation_id") == sid
+                if (existing.get("conversation_id") == sid
+                        and existing.get("transcript_path") == str(transcript)):
+                    return True
+            elif not authoritative:
+                if existing.get("conversation_id") != sid:
+                    # No statusLine has bound this launch yet: preserve the
+                    # fail-closed hook-only conflict behavior.
+                    _atomic_json(path, dict(conflicted=True))
+                    return False
+                return True
+        if not authoritative and existing is None:
+            try:
+                resume = _read(_resume_proof(path))
+            except FileNotFoundError:
+                resume = None
+            if resume is not None and resume.get("conversation_id") != sid:
                 _atomic_json(path, dict(conflicted=True))
-            return
-        try:
-            resume = _read(_resume_proof(path))
-        except FileNotFoundError:
-            resume = None
-        if resume is not None and resume.get("conversation_id") != sid:
-            _atomic_json(path, dict(conflicted=True))
-            return
+                return False
         evidence = dict(launch, conversation_id=sid, transcript_path=str(transcript),
-                        received_at=datetime.now(timezone.utc).isoformat())
+                        received_at=datetime.now(timezone.utc).isoformat(),
+                        source="status" if authoritative else "hook")
         _atomic_json(path, evidence)
+        return True
 
 
 def binding(runtime, name, registration, session=None):
@@ -290,6 +358,18 @@ def main():
     if command == "prepare":
         print(prepare(runtime, Path.home(), name, sys.argv[2], os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
                       Path.cwd(), sys.argv[3]))
+    elif command == "status":
+        nonce = os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH")
+        if not nonce:
+            raise SystemExit(1)
+        try:
+            payload = json.loads(sys.stdin.buffer.read(256 * 1024 + 1))
+            saved = record(runtime, name, nonce, payload, authoritative=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SystemExit(1) from None
+        if not saved:
+            raise SystemExit(1)
+        print("{}")
     elif command == "hook":
         nonce = os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH")
         if not nonce:

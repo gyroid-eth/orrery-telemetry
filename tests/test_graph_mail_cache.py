@@ -40,9 +40,10 @@ def mail(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
     builds = []
 
-    def build():
+    def build(*, lineage_only=False):
         builds.append(time.time())
-        return {"nodes": [], "edges": [], "spawn": [], "n": len(builds)}
+        return {"nodes": [], "edges": [], "spawn": [], "n": len(builds),
+                "lineage_only": lineage_only}
 
     monkeypatch.setattr(graph_data, "build_graph", build)
 
@@ -68,6 +69,22 @@ def test_without_new_mail_the_eight_second_cache_stays(mail):
     for _ in range(5):
         server._raw_graph()
     assert len(builds) == 1
+
+
+def test_full_graph_can_satisfy_a_lineage_read_but_not_the_reverse(mail):
+    builds, write = mail
+    lineage = server._raw_graph(lineage_only=True)
+    assert lineage["lineage_only"] is True
+    assert server._raw_graph(lineage_only=True) is lineage
+    full = server._raw_graph()
+    assert full["lineage_only"] is False
+    assert server._raw_graph(lineage_only=True) is full
+    assert len(builds) == 2
+
+    write("INSERT INTO messages VALUES (2, 'new')")
+    assert server._raw_graph(lineage_only=True)["lineage_only"] is True
+    assert server._raw_graph()["lineage_only"] is False
+    assert len(builds) == 4
 
 
 def test_recipients_written_after_the_message_rebuild_again(mail):
@@ -120,6 +137,65 @@ def test_an_unreadable_mail_db_keeps_the_time_cache(mail, monkeypatch, tmp_path)
     server._raw_graph()
     assert len(builds) == 1
     assert graph_data.mail_mark() is None
+
+
+def test_unreadable_full_build_preserves_the_newest_lineage(mail, monkeypatch):
+    _, write = mail
+    full = server._raw_graph()
+    write("INSERT INTO messages VALUES (2, 'new')")
+    lineage = server._raw_graph(lineage_only=True)
+    assert lineage["n"] > full["n"]
+
+    monkeypatch.setattr(graph_data, "mail_mark", lambda **_: None)
+    monkeypatch.setattr(graph_data, "build_graph", lambda **_: {
+        "nodes": [], "spawn": [], "edges": [], "error": "Mail project lookup failed",
+    })
+    assert server._raw_graph(lineage_only=True) is lineage
+    assert "error" in server._raw_graph()
+    assert server._raw_graph(lineage_only=True) is lineage
+
+
+def test_missing_mark_reuses_only_the_verified_instance_scope(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(server, "_GRAPH_CACHE", {"ts": 0, "data": None, "mail": None})
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", SimpleNamespace(mail_instance_id="one"))
+    marks = [(1, 1)]
+    probe = SimpleNamespace(
+        mail_mark=lambda **_: marks[0],
+        build_graph=lambda *, connection: {"project": connection.mail_project_id},
+    )
+    first = SimpleNamespace(mail_project_id=1)
+    second = SimpleNamespace(mail_project_id=2)
+    first_answer = server._cached_raw_graph(probe, first)
+    marks[0] = None
+    assert server._cached_raw_graph(probe, first) is first_answer
+    assert server._cached_raw_graph(probe, second)["project"] == 2
+
+
+def test_invalidation_during_build_cannot_seed_the_next_raw_graph(mail, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    builds, _ = mail
+    entered, release = threading.Event(), threading.Event()
+
+    def build(*, lineage_only=False):
+        builds.append(1)
+        if len(builds) == 1:
+            entered.set()
+            assert release.wait(5)
+        return {"n": len(builds), "lineage_only": lineage_only}
+
+    monkeypatch.setattr(graph_data, "build_graph", build)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(server._raw_graph, lineage_only=True)
+        try:
+            assert entered.wait(2)
+            server.invalidate_display_reuse()
+        finally:
+            release.set()
+        assert pending.result(timeout=2)["n"] == 1
+    assert server._raw_graph(lineage_only=True)["n"] == 2
 
 
 def _function(html, name):

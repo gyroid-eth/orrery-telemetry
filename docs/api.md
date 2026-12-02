@@ -234,7 +234,7 @@ API 66 は、紐づけを確認済みの会話の最後の turn が出力上限�
 
 API 49 は `GET /api/spawn-names` にハーネス別の `browser_modes` を追加します。起動時に `tools.browser_mode` へ `off`、`temporary`、`personal` のいずれかを指定します。従来の Browser 指定との併用はできません。
 
-API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。確認の結果が更新されても、利用者が選んだ方式は保持します。
+API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハーネスに応じて、`personal_browser_status` に `{reason, unavailable}` を返します。理由がある間、起動画面の自動選択は一時ブラウザー、利用できなければ Off になります。`unavailable: true` は接続先の Chrome が停止中か、リモートデバッグに接続できないことを示し、その場合だけ My Chrome を無効にします。Mac で Chrome が停止中の場合は `/Applications` と `~/Applications` を確認し、どちらにも Google Chrome が見つからなければインストール方法を案内します。確認の結果が更新されても、利用者が選んだ方式は保持します。
 
 API 53 の macOS カタログは `computer_modes` に `off`、`view`、`control` を返します。View は `tools.screen.access: "read"`、Control は `tools.screen.access: "operate"` を使います。Off は明示した `tools` から画面の指定を外します。スマホの `/view/spawn` は選択を `computer` に渡し、旧クライアントの真偽値も受け付けます。Antigravity で利用できるブラウザのモードは `browser_modes.antigravity` を参照します。
 
@@ -463,7 +463,7 @@ Codex の `history_binding` が `bound` のときは、照合済みの `history_
 
 #### Antigravity（API 48）
 
-legacy の管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。同じ起動の複数の UUID を受領した場合は `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
+legacy の管理された対話型起動は、公式 hook による会話 UUID と `transcript.jsonl` または `transcript_full.jsonl` の path を、現在の Mail 登録と tmux 起動に結びます。通常の binding field を使い、path は bound のときだけ返します。top-level TUI の statusLine は authoritative で、`/new`・再ログイン・`/resume` などで top-level の UUID が変わると receipt を新しい会話へ rebind します。subagent の SessionStart/PreInvocation が別 UUID を送っても、statusLine が bound した receipt を置き換えたり `session_conflict` にしたりしません。statusLine による binding がまだ無い hook-only の起動で複数の UUID を受けた場合は、従来どおり `unbound` と `session_conflict` を返します。headless の結果ログはこの binding の対象外です。
 
 ### その他の agent 表示 field
 

@@ -22,6 +22,7 @@ import time
 TAIL_BYTES = 512 * 1024
 STALLED_MAX_AGE = 24 * 60 * 60
 _ZSTD_TIMEOUT = 8.0
+_DECODE_JSON_LINE = json.JSONDecoder().decode
 
 REASONS = {
     "max_tokens": "the last turn hit the output limit",
@@ -91,7 +92,7 @@ def _rows(data):
     rows = []
     for line in data.splitlines():
         try:
-            value = json.loads(line)
+            value = _DECODE_JSON_LINE(line)
         except (ValueError, RecursionError):
             continue
         if isinstance(value, dict):

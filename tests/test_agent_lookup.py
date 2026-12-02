@@ -10,7 +10,9 @@ verdict for one name, through the same running/category code.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -112,17 +114,33 @@ def test_exit_kill_and_jump_never_build_the_whole_history(world, monkeypatch):
     assert "failed to enumerate" not in str(exited)
 
 
-def test_one_lookup_does_not_grow_with_the_history(world, monkeypatch):
+@pytest.mark.parametrize("unrelated_calls", [0, 3])
+def test_one_lookup_does_not_grow_with_the_history(world, monkeypatch, unrelated_calls):
     """Before/after under a per-row cost standing in for a loaded machine."""
     calls = 0
+    measurement_thread = threading.get_ident()
 
     def slow_row(*_a, **_k):
         nonlocal calls
-        calls += 1
-        time.sleep(0.002)
+        # Count only the synchronous roster/lookup operations under test.
+        # An asynchronous display refresh is not work done by this request.
+        if threading.get_ident() == measurement_thread:
+            calls += 1
+            time.sleep(0.002)
         return "ready"
 
     monkeypatch.setattr(server, "_resume_capability_for_row", slow_row)
+    # A refresh on another thread can use the same module-level function.
+    # Simulate unrelated calls deterministically before timing this request.
+    if unrelated_calls:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            futures = [
+                pool.submit(server._resume_capability_for_row, "OtherAgent",
+                            "claude-code", category="gone")
+                for _ in range(unrelated_calls)
+            ]
+            for future in futures:
+                future.result(timeout=5)
     started = time.monotonic()
     rows = len(server.build_agents(None))
     before = time.monotonic() - started
