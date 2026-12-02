@@ -55,7 +55,8 @@ instructions and `docs/` run the full workflow because they contain commands
 and contracts. The WSL anchor and configuration helpers, the Codex App MCP
 server and its launcher also use the full workflow because they support
 multiple components.
-The `selected tests passed` check reports whether each planned job passed.
+The `selected tests passed` check verifies each planned job, including each
+macOS Python version individually.
 PRs and pushes to `master` use Python 3.12 on macOS when that job runs.
 Pushes to `master`, the daily run at 18:17 UTC, and manual dispatch run all
 suites on the existing platforms. The daily and manual runs test Python 3.11,

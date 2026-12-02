@@ -13,7 +13,8 @@ ADAPTER = b"dashboard/quotas/codex.py"
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
-def test_non_pr_events_run_full_scope_without_shadow(event, tmp_path):
+@pytest.mark.parametrize("ci_mode", ["selected", "shadow"])
+def test_non_pr_events_run_full_scope_without_shadow(event, ci_mode, tmp_path):
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     step = workflow.split("- name: Classify pull request changes\n", 1)[1]
     script = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
@@ -23,7 +24,7 @@ def test_non_pr_events_run_full_scope_without_shadow(event, tmp_path):
         cwd=tmp_path,
         env={
             **os.environ,
-            "CI_MODE": "shadow",
+            "CI_MODE": ci_mode,
             "GITHUB_EVENT_NAME": event,
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),

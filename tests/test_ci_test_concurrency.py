@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 
-def test_daily_and_manual_runs_expand_the_macos_matrix():
+def test_daily_and_manual_runs_add_independent_macos_jobs():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
     assert re.findall(r"^  (\w+):$", triggers, re.MULTILINE) == [
@@ -13,13 +13,24 @@ def test_daily_and_manual_runs_expand_the_macos_matrix():
     assert "  push:\n    branches: [master]\n" in triggers
     assert re.findall(r"^    - cron: '([^']+)'", triggers, re.MULTILINE) == ["17 18 * * *"]
 
-    macos = workflow.split("\n  tests:\n", 1)[1].split("\n  test-plan:\n", 1)[0]
-    matrix = macos.split("\n      matrix:\n", 1)[1].split("\n    name:", 1)[0]
-    version = matrix.split("python-version: >-", 1)[1]
-    assert " ".join(version.split()) == (
-        "${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
-        "&& '[\"3.11\", \"3.12\", \"3.14\"]' || '[\"3.12\"]') }}"
-    )
+    jobs_text = workflow.split("\njobs:\n", 1)[1]
+    blocks = re.split(r"^  ([\w-]+):\n", jobs_text, flags=re.MULTILINE)[1:]
+    jobs = dict(zip(blocks[::2], blocks[1::2]))
+    primary = jobs["tests"]
+    assert "    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}\n" in primary
+    assert "    steps: &macos_steps\n" in primary
+    assert "          python-version: ${{ env.PYTHON_VERSION }}\n" in primary
+
+    for job_id, version in (("tests", "3.12"), ("tests-py311", "3.11"), ("tests-py314", "3.14")):
+        job = jobs[job_id]
+        assert f"    name: tests (python {version})\n" in job
+        assert "    needs: docs\n" in job
+        assert "    runs-on: macos-latest\n" in job
+        assert f'      PYTHON_VERSION: "{version}"\n' in job
+        assert "    strategy:" not in job
+        if job_id != "tests":
+            assert "    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}\n" in job
+            assert "    steps: *macos_steps\n" in job
 
 
 def test_queue_key_preserves_running_tests_and_distinguishes_revisions():
