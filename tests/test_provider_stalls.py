@@ -460,6 +460,50 @@ def test_legacy_worker_lifecycle_is_bound_to_dashboard(
         assert not outer_stop.is_set()
 
 
+@pytest.mark.parametrize("failed_name", ["provider-stalls", "stalled-turns"])
+def test_worker_start_failure_preserves_error_and_restores_scope(
+    tmp_path, monkeypatch, provider_stall_runtime_factory, failed_name
+):
+    import os
+
+    from dashboard import server
+
+    names = ("_provider_monitor", "_provider_thread", "_provider_stop",
+             "_turn_stall_monitor", "_turn_stall_thread", "_turn_stall_stop")
+    inner = tmp_path / "failed-start"
+    inner.mkdir()
+    old_paths = (server.RUNTIME_DIR, server.DB_PATH, os.environ.get("AGENTSTACK_RUNTIME_DIR"))
+    with monkeypatch.context() as markers:
+        for name in names:
+            value = threading.Event() if name.endswith("_stop") else object()
+            markers.setattr(server, name, value)
+        outer = {name: getattr(server, name) for name in names}
+        real_start = threading.Thread.start
+        started = []
+
+        def start(worker):
+            if worker.name == failed_name:
+                raise OSError("fixture startup failed")
+            real_start(worker)
+            started.append(worker)
+
+        with pytest.raises(OSError, match="fixture startup failed"):
+            with monkeypatch.context() as scoped:
+                with provider_stall_runtime_factory(inner, scoped):
+                    scoped.setattr(server, "GLOBAL_MODE", False)
+                    scoped.setattr(server, "FRESH_MODE", False)
+                    scoped.setattr(server, "_scan_stuck_mail_drafts", lambda: None)
+                    scoped.setattr(server, "_provider_stall_samples", lambda humans: [])
+                    scoped.setattr(threading.Thread, "start", start)
+                    server._start_provider_stall_monitor()
+
+        assert all(not worker.is_alive() for worker in started)
+        assert all(getattr(server, name) is original for name, original in outer.items())
+        assert (server.RUNTIME_DIR, server.DB_PATH, os.environ.get("AGENTSTACK_RUNTIME_DIR")) == old_paths
+        assert not outer["_provider_stop"].is_set()
+        assert not outer["_turn_stall_stop"].is_set()
+
+
 def test_import_does_not_start_worker_with_an_inherited_runtime(tmp_path):
     import os
     from pathlib import Path

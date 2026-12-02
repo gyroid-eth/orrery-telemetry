@@ -165,10 +165,11 @@ def _isolated_provider_stall_runtime(tmp_path, monkeypatch):
         # still exist. Otherwise they can observe a later test's monkeypatches.
         server._provider_stop.set()
         server._turn_stall_stop.set()
-        server._stop_provider_stall_monitor()
-        server._stop_turn_stall_monitor()
+        # These tests use local, finite samplers. Keep their globals in place
+        # until both workers finish. Thread.start() may have failed partway.
         for worker in (server._provider_thread, server._turn_stall_thread):
-            assert worker is None or not worker.is_alive(), "stall worker escaped test isolation"
+            if worker is not None and worker.ident is not None:
+                worker.join()
 
 
 @pytest.fixture
