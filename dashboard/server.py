@@ -9502,8 +9502,9 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     row = lookup_agent(session)
     if not row:
         return {"ok": False, "error": "agent not found", "error_code": "effort_not_live"}
-    if (expected is not None and row.get("session_action_revision") != expected):
-        return {"ok": False, "error": "The agent changed. Refresh to continue"}
+    if row.get("running") is not True or row.get("program") != "dsh":
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "Only a running dsh agent can change effort"}
     state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
     if (state.get("agent_name") != session or state.get("program") != "dsh"
             or state.get("launch_origin") != "child"):
@@ -9546,6 +9547,10 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
         revision = int(previous.get("revision", 0)) + 1
     except (OSError, ValueError, TypeError, RecursionError):
         revision = 1
+    # The roster's revision is derived from the pane and process incarnation.
+    # Recompute it on the current launch after reading the effort records.
+    if not _expected_action_launch(session, expected, row["program"]):
+        return {"ok": False, "error": "The agent changed. Refresh to continue"}
     try:
         written = _write_effort_state(directory, value, revision)
     except OSError:
