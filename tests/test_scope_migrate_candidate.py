@@ -116,7 +116,8 @@ def test_candidate_verification_refuses_changed_or_conflicting_evidence(change):
         assert migration._IsolatedBackupRunner(runner.root).candidate_status() == "ambiguous"
 
 
-def test_accepts_file_only_candidate_manifest_without_signal_leases():
+@pytest.mark.parametrize("corrupt_delivery", [False, True], ids=["valid", "corrupt-delivery"])
+def test_file_only_candidate_manifest_without_signal_leases(corrupt_delivery):
     with migration.isolated_backup_runner() as runner:
         source, _ = legacy_fixture(runner)
         prepare_old_signals(source)
@@ -127,6 +128,10 @@ def test_accepts_file_only_candidate_manifest_without_signal_leases():
         record = state["candidate"]
         del record["artifacts"]["signal_directories"]
         migration.atomic_json(runner.root / migration.CANDIDATE_RECORD, state)
+        if corrupt_delivery:
+            result.delivery.write_bytes(b"invalid SQLite payload")
+            assert runner.candidate_status() == "ambiguous"
+            return
         assert runner.candidate_status() == "verified"
         active = runner._stage_cutover(record)
         assert tree_manifest(active.signals) == tree_manifest(result.signals)

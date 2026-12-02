@@ -931,14 +931,15 @@ class _IsolatedBackupRunner:
                 return "ambiguous"
             expected = record["artifacts"]
             artifacts = self._candidate_artifacts(directory)
-            if not self._has_signal_directory_manifest(expected, directory / BACKUP_NAMES[1]):
+            if "signal_directories" not in expected:
                 del artifacts["signal_directories"]
             if artifacts != expected:
                 return "ambiguous"
+            self._has_signal_directory_manifest(expected, directory / BACKUP_NAMES[1])
             archive_path = record["archive"]
             archive = None if archive_path is None else self.root / self._candidate_relative_path(archive_path)
             self._check_candidate_attachments(archive, record["attachment_sha256"])
-        except (BackupError, KeyError, OSError, TypeError, ValueError):
+        except (BackupError, KeyError, OSError, TypeError, ValueError, sqlite3.DatabaseError):
             return "ambiguous"
         return "verified" if published else "incomplete"
 
