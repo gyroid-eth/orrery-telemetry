@@ -27,6 +27,21 @@ def _write(path, rows):
     return str(path)
 
 
+def test_rows_keep_standard_json_semantics_with_mixed_rollout_lines():
+    data = "\n".join((
+        "\ufeff" + '{"bom":true}',
+        '{"truncated":',
+        "[1, 2]",
+        "null",
+        '  {"text":"合成 🦀","integer":18446744073709551616,"key":0,"key":1}  ',
+        '{"surrogate":"\\ud800","large_float":1e999}',
+    ))
+    assert turn_outcome._rows(data) == [
+        {"text": "合成 🦀", "integer": 18_446_744_073_709_551_616, "key": 1},
+        {"surrogate": "\ud800", "large_float": float("inf")},
+    ]
+
+
 def test_claude_max_tokens(tmp_path):
     path = _write(tmp_path / "claude.jsonl", [
         {"type": "user", "message": {"content": "go"}, "timestamp": _iso(NOW - 20)},
