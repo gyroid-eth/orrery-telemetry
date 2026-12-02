@@ -190,7 +190,9 @@ def history_binding(runtime_dir, install_home, name, registration, *, session_cr
             return dict(unbound('receipt_predates_session'), history_binding='stale', **evidence)
         if activity is not None:
             evidence['_transcript_activity'] = activity
-        if sample is not None:
+        # History can reuse a receipt on exact resume. Rate evidence must
+        # still come from the current terminal launch.
+        if sample is not None and session_created and sample['at'] >= float(session_created):
             evidence['_decode_sample'] = sample
         return dict(history_binding='bound', history_binding_reason='', history_binding_reason_code='bound',
                     transcript_path=str(database), **evidence)

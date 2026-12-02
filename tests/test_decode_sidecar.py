@@ -2,6 +2,7 @@ import json
 import os
 import stat
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -113,6 +114,32 @@ def test_file_cap_accepts_exactly_4096_bytes(path):
     with file.open("ab") as stream:
         stream.write(b" " * (decode.MAX_BYTES - file.stat().st_size))
     assert read(path, now)
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o777])
+def test_private_file_in_writable_directory_is_rejected(path, mode):
+    now = time.time()
+    assert publish(path, now - 5)
+    path.chmod(mode)
+    assert stat.S_IMODE((path / decode.FILENAME).stat().st_mode) == 0o600
+    assert read(path, now) is None
+    assert not publish(path, now - 1, request_id="later")
+
+
+def test_private_file_in_directory_with_wrong_owner_is_rejected(path, monkeypatch):
+    now = time.time()
+    assert publish(path, now - 5)
+    original_fstat = os.fstat
+
+    def fstat(fd):
+        info = original_fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+        return info
+
+    monkeypatch.setattr(decode.os, "fstat", fstat)
+    assert read(path, now) is None
+    assert not publish(path, now - 1, request_id="later")
 
 
 @pytest.mark.parametrize("changes", [

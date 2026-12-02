@@ -102,13 +102,17 @@ def write_private_json(directory, name, value):
             pass
 
 
+def _require_owned_directory(directory):
+    info = os.fstat(directory)
+    if info.st_uid != os.getuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError("unsafe decode directory")
+
+
 @contextmanager
 def _lock(directory, name, *, wait):
     import fcntl
 
-    info = os.fstat(directory)
-    if info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise ValueError("unsafe decode directory")
+    _require_owned_directory(directory)
     with open_owned_regular(directory, name, private=True, flags=os.O_RDWR | os.O_CREAT) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
@@ -153,6 +157,7 @@ def read_decode_sidecar(root, rel_dir=".", *, session_id, launch_id, allowed_sou
         return None
     try:
         with open_directory(_path(root, absolute=True) / _path(rel_dir, absolute=False)) as directory:
+            _require_owned_directory(directory)
             value = read_private_json(directory, FILENAME)
         now = time.time() if now is None else now
         if (_valid_payload(value, allowed_sources) and value["session_id"] == session_id

@@ -201,7 +201,7 @@ def validate_plan(plan, *, refresh_hooks=False):
             if key in current and key not in saved:
                 saved = {**saved, key: current[key]}
             # Only upgrade declarations that a managed launcher wrote.
-            if saved not in (
+            if saved != current and saved not in (
                 _configured_hooks(python, post=False),
                 _configured_hooks(python, pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),
                 _configured_hooks(python, post=False, pre_timeout=PREVIOUS_PRE_TOOL_TIMEOUT),

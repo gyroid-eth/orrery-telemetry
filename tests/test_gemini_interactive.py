@@ -129,14 +129,18 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
         agy.validate_plan(plan)
 
 
+@pytest.mark.parametrize("instance_scope", [False, True])
 @pytest.mark.parametrize("previous_timeout", [False, True])
-def test_resume_upgrades_the_exact_pre_observer_declaration(managed, previous_timeout):
+def test_resume_upgrades_the_exact_pre_observer_declaration(
+        managed, monkeypatch, instance_scope, previous_timeout):
     _, cwd, state = managed
     plan = state["gemini_launch"]
     path = cwd / ".agents/hooks.json"
-    current = json.loads(path.read_text())
+    monkeypatch.setattr(agy, "_instance_active", lambda: instance_scope)
+    current = agy._configured_hooks(plan["python"])
     legacy = agy._configured_hooks(
         plan["python"], pre_timeout=agy.PREVIOUS_PRE_TOOL_TIMEOUT if previous_timeout else agy.GUARD_PRE_TOOL_TIMEOUT)
+    assert ("PostToolUse" in legacy["orrery-child"]) == instance_scope
     legacy.pop(agy_history.DECODE_GROUP)
     child_resume._atomic_json(path, legacy)
     assert agy.validate_plan(plan) == cwd
