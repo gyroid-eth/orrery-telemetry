@@ -432,6 +432,37 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
   両方の平均はログ末尾 64 KiB に含まれる有効な要求の出力 token 合計を、
   それらの所要秒数の合計で割った値です。`decode_active` は `false` です。
 
+### コンテキスト交代の根拠データ（legacy、envelope version 1）
+
+POSIX の legacy Dashboard では、`GET /api/agents?scope=live` に `X-Orrery-Context-Rotation: 1` ヘッダーを付けると、応答のトップレベルに `context_rotation_evidence_version: 1` を返します。このヘッダーがなければ、従来の応答フィールドと観測経路を使います。根拠データは独自の version を持つため、Dashboard 全体の API 世代は 67 のままです。fresh と global ではこの根拠データは利用できません。
+
+`context_rotation_evidence` は、稼働中で管理下にある一時的な子、その現在の親・Mail 所有者・プロセス世代、および未完了の担当に対する安全な区切りの明示記録を照合できた行に付きます。常駐、独立セッション、子孫のいる親、作業中・停止済み・退役済み・停止状態・圧縮中・承認待ち・質問中は対象外です。入力待ちの表示だけでは担当の状態や区切りを確認できません。
+
+| フィールド | 意味 |
+| --- | --- |
+| `managed_ephemeral_child`、`has_children` | それぞれ `true` と `false`。子孫を確認した場合は記録を採用しません。 |
+| `mail_instance_id`、`mail_agent_id` | 現在の Mail インスタンスと、同インスタンス内の正の整数の登録 ID。 |
+| `assignment_id`、`assignment_state` | 操作者が指定した安定した担当 ID と `unfinished`。 |
+| `generation` | 現在の行の `session_action_revision`。 |
+| `checkpoint_safe`、`checkpoint_at` | `true` と申告の時刻（Unix 秒）。15 秒で失効し、ネイティブ transcript が変化した場合や記録を取り消した場合も無効になります。 |
+| `context` | `source`（`claude_statusline` または `codex_rollout`）、`ctx_used` と一致する `used_percent`、元の `observed_at`（Unix 秒）、照合済み `session_id` と `generation`。観測は 120 秒で失効します。 |
+| `git`、`reservation_paths` | 任意の Git スナップショット（`branch`、`head`、`has_uncommitted_changes`）と現在の Mail 所有者について確認した有効な予約の絶対パスまたはパターン。空リストは予約なしを示し、確認できない項目は省略します。 |
+
+ペイン由来の使用率は通常の `ctx_used` に引き続き表示できます。根拠データには検証済みのネイティブ観測だけを使います。ポーリングで同じ値を読み直しても元の観測時刻は変わりません。Codex CLI など、待機中に追加の観測が出ないハーネスでは、異なる時刻の 2 観測を要求する利用側に候補が現れない場合があります。
+
+操作者は、担当が引き続き必要で、子孫・進行中の作業・質問・承認待ち・未確定の外部書き込みがないことを確認した時点で区切りを記録します。現在の行の `session_action_revision`、`history_session_id`、照合済みの `transcript_path` を使います。Mail インスタンス ID と登録 ID は instance の一覧、または project モードでは認証済みの Mail 読み取り（`health_check`、`whois` など）で確認します。同じ担当には同じ ID を使います。
+
+```bash
+python3 -m dashboard.context_rotation_evidence \
+  --runtime-dir "$TELEMETRY_RUNTIME_DIR" \
+  --mail-instance-id "$MAIL_INSTANCE_ID" --mail-agent-id "$MAIL_AGENT_ID" \
+  --generation "$SESSION_ACTION_REVISION" --session-id "$NATIVE_SESSION_ID" \
+  --assignment-id "$ASSIGNMENT_ID" --transcript "$NATIVE_TRANSCRIPT" \
+  --confirm-safe-unfinished-leaf
+```
+
+checkout またはインストール先のルートで実行します。runtime には既存ディレクトリの物理絶対パスを指定します。helper は runtime 配下の所有者専用ディレクトリ `context-rotation-checkpoints` に権限 `0600` の記録をアトミックに保存します。数値のエージェント ID に対応する記録を削除すると取り消せます。信頼できる Git の作業ディレクトリを `--workdir` に渡すと Git の状態を記録します。変更フラグはワークツリーとインデックスが対象です。未保存のエディタ編集は別に確認してください。一覧 API は根拠を読み取るだけです。
+
 ### 単一スコープの読み取り（legacy、API 62）
 
 `/api/agents` は全体と `scope=live` の両方に `scope_mode` を返します。`instance` では top-level と各行に `mail_instance_id`、各行に `mail_agent_id` と `observation` を返します。全体の応答では、未登録の tmux 行も `mail_agent_id: null` で確認できます。同名 pane があっても登録 ID を返し、pane と登録の結び付きを確かめられるまで観測は `unknown` です。`scope=live` と個別の `history-binding` は同じ起動証跡で照合します。読み取り側は `/api/version` と roster の Mail ID が完全一致することを照合し、正の数値 ID が一意に一致する登録だけを ID で取得します。`days` の期間指定は引き続き使えます。

@@ -85,7 +85,7 @@ try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation
+    from dashboard import context_observation, context_rotation_evidence
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     import chrome_readiness
@@ -98,6 +98,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_helpers
     import harness_context
     import context_observation
+    import context_rotation_evidence
     import harness_activity
     import dsh_history
     import hermes_history
@@ -1079,6 +1080,22 @@ def _parse_process_tree(
     return (names, children) if names else None
 
 
+def _read_process_tree():
+    if sys.platform != "win32":
+        try:
+            result = subprocess.run(
+                ["ps", "-axo", "pid=,ppid=,comm="],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if result.returncode == 0:
+                return _parse_process_tree(result.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def _process_tree_snapshot(*, fresh: bool = False) -> tuple[dict[int, str], dict[int, list[int]]] | None:
     """Return one cached host process tree, or None when it cannot be measured.
 
@@ -1092,20 +1109,7 @@ def _process_tree_snapshot(*, fresh: bool = False) -> tuple[dict[int, str], dict
         if not fresh and cached_at and now - cached_at < _PROCESS_TREE_TTL:
             return _PROCESS_TREE_CACHE.get("tree")  # type: ignore[return-value]
 
-        tree = None
-        if sys.platform != "win32":
-            try:
-                result = subprocess.run(
-                    ["ps", "-axo", "pid=,ppid=,comm="],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                )
-                if result.returncode == 0:
-                    tree = _parse_process_tree(result.stdout)
-            except (OSError, subprocess.SubprocessError):
-                tree = None
-
+        tree = _read_process_tree()
         _PROCESS_TREE_CACHE.update(ts=now, tree=tree)
         return tree
 
@@ -1223,19 +1227,22 @@ def _agent_process_pid(
     return None
 
 
-def _action_process_births(pids):
+def _action_process_births(pids, *, require_running=False):
     if not pids:
         return {}
+    columns = "pid=,stat=,lstart=" if require_running else "pid=,lstart="
     try:
-        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", "pid=,lstart="],
+        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", columns],
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return {}
     births = {}
     for line in out.stdout.splitlines():
-        parts = line.split(maxsplit=1)
-        if len(parts) == 2 and parts[0].isascii() and parts[0].isdigit():
-            births[int(parts[0])] = parts[1].strip()
+        parts = line.split(maxsplit=2 if require_running else 1)
+        if require_running and (len(parts) != 3 or parts[1].startswith(("T", "t", "Z", "X"))):
+            continue
+        if len(parts) >= 2 and parts[0].isascii() and parts[0].isdigit():
+            births[int(parts[0])] = parts[-1].strip()
     return births
 
 
@@ -1291,6 +1298,58 @@ def _agent_process_alive(
         pid, unknown = _native_harness_pid(root, process_tree, program)
         return None if unknown else pid is not None
     return _agent_process_pid(root, process_tree, program) is not None
+
+
+def _rotation_active_panes(names):
+    fmt = SEP.join(("#{session_name}", "#{window_active}#{pane_active}", "#{pane_dead}",
+                    "#{session_id}", "#{pid}", "#{session_created}", "#{pane_id}", "#{pane_pid}",
+                    "#{AGENTSTACK_CODEX_LAUNCH_ID}"))
+    output = _tmux_stdout(["list-panes", "-a", "-F", fmt])
+    if not output:
+        return {}
+    sessions = {}
+    seen = set()
+    for line in output.splitlines():
+        parts = _split_tmux_fields(line)
+        if len(parts) != 9:
+            return {}
+        name, active, dead, sid, server, created, pane_id, pane_pid, marker = parts
+        if active != "11" or name not in names:
+            continue
+        if name in seen:
+            return {}
+        seen.add(name)
+        if dead == "0" and re.fullmatch(r"%[0-9]+", pane_id):
+            sessions[name] = dict(session_id=sid, server_pid=server, created=_to_int(created),
+                                  pane_id=pane_id, pane_pid=_to_int(pane_pid), codex_launch_id=marker)
+    return sessions
+
+
+def _rotation_launch_revisions(rows):
+    """Return process revisions and the active panes they were measured from."""
+    names = {row["name"]: row.get("program") for row in rows}
+    sessions = _rotation_active_panes(names)
+    if not sessions:
+        return {}
+    tree = _read_process_tree()
+    launches = {}
+    for name, session in sessions.items():
+        program = names[name]
+        if _agent_process_alive(session["pane_pid"], tree, program) is True:
+            fields = _action_launch_fields(session, program, tree)
+            if fields is not None:
+                launches[name] = fields
+    births = _action_process_births({pid for fields in launches.values() for pid in fields[3:5]}, require_running=True)
+    if not births:
+        return {}
+    # The old process can stay live after tmux selects a different pane.
+    current = _rotation_active_panes(launches)
+    return {
+        name: (revision, current[name])
+        for name, fields in launches.items()
+        if current.get(name) == sessions[name]
+        and (revision := _action_launch_revision(fields, births)) is not None
+    }
 
 
 def _codex_process_alive(
@@ -1418,6 +1477,10 @@ class _DisplayBusy(Exception):
     """A cold display request waited too long for a shared answer."""
 
 
+class _RotationAnswerExpired(Exception):
+    """A roster's opt-in evidence changed before delivery."""
+
+
 class _DisplayReuse:
     """Keep the last successful display result while one refresh runs per query."""
 
@@ -1436,6 +1499,12 @@ class _DisplayReuse:
         with self._lock:
             self._generation += 1
             self._entries.clear()
+
+    def discard(self, key, answer):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[1] is answer:
+                del self._entries[key]
 
     def get(self, key, compute, *, deadline: float | None = None):
         if deadline is None:
@@ -1511,7 +1580,7 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
-def _roster_response_body(reuse, history_days, scope):
+def _roster_response_body(reuse, history_days, scope, *, rotation=False):
     """Keep deferred enrichment inside the display generation contract.
 
     An answer can be invalidated after get() returns but before its lazy
@@ -1519,17 +1588,27 @@ def _roster_response_body(reuse, history_days, scope):
     """
     deadline = time.monotonic() + reuse.WAIT_LIMIT
     key = ("agents", history_days)
+
+    def compute():
+        if rotation:
+            return _AgentsAnswer(history_days, live_first=True, rotation=True)
+        return _AgentsAnswer(history_days, scope == "live")
+
     while True:
         with reuse._lock:
             generation = reuse._generation
-        answer = reuse.get(key, lambda: _AgentsAnswer(history_days, scope == "live"), deadline=deadline)
+        answer = reuse.get(key, compute, deadline=deadline)
         with reuse._lock:
             current = generation == reuse._generation
         if current:
-            body = answer.body(scope, deadline=deadline)
-            with reuse._lock:
-                if generation == reuse._generation:
-                    return body
+            try:
+                body = answer.body(scope, deadline=deadline)
+            except _RotationAnswerExpired:
+                reuse.discard(key, answer)
+            else:
+                with reuse._lock:
+                    if generation == reuse._generation:
+                        return body
         if time.monotonic() >= deadline:
             raise _DisplayBusy()
 
@@ -1553,14 +1632,26 @@ class _AgentsAnswer:
     rows, not projects.
     """
 
-    def __init__(self, history_days: float | None, live_first: bool = False) -> None:
+    rotation = None
+
+    def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False) -> None:
         defer = live_first and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
+        if rotation:
+            self.rotation = context_rotation_evidence.Evidence(
+                RUNTIME_DIR, open_mail=_db, read_private=_card_private_mapping,
+                read_claude=context_observation.claude_context, read_launches=_rotation_launch_revisions,
+                read_panes=_rotation_active_panes, clock=time.time,
+            )
         with _display_observation_scope():
-            self.payload = {
-                "ts": int(time.time()),
-                "history_days": history_days,
-                "agents": build_agents(history_days, defer_history=True) if defer else build_agents(history_days),
-            }
+            self.payload = {"ts": int(time.time()), "history_days": history_days}
+            if self.rotation is not None:
+                self.payload.update(
+                    agents=build_agents(history_days, rotation_evidence=self.rotation),
+                    context_rotation_evidence_version=context_rotation_evidence.VERSION,
+                )
+            else:
+                self.payload["agents"] = (build_agents(history_days, defer_history=True)
+                                          if defer else build_agents(history_days))
         if _INSTANCE_SCOPE is None:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
         else:
@@ -1573,6 +1664,13 @@ class _AgentsAnswer:
 
     def body(self, scope: str, *, deadline: float | None = None) -> bytes:
         scope = "live" if scope == "live" else ""
+        if self.rotation is not None:
+            payload = self._view("live")
+            rows = self.rotation.current_rows(payload["agents"], payload["ts"])
+            if rows is None:
+                raise _RotationAnswerExpired()
+            payload["agents"] = rows
+            return json.dumps(payload, ensure_ascii=False).encode()
         # Do not hold the serialization lock while enriching historical rows:
         # live followers can still consume the original lightweight snapshot.
         if scope != "live" and isinstance(self.payload["agents"], _DeferredAgentRows):
@@ -1618,6 +1716,7 @@ _STOPPED_BINDING_REUSE_SECONDS = 30.0
 
 
 _AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
+_AGENTS_ROTATION_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 # /api/graph is reused the same way, for the same time.
 _GRAPH_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
@@ -1628,6 +1727,7 @@ def invalidate_display_reuse() -> None:
     global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
+    _AGENTS_ROTATION_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
         _parent_env_memo.clear()
@@ -2645,7 +2745,7 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
     return {**agent_card.antigravity_tool_permissions(spec, mode), "browser_mode": browser_mode}
 
 
-def _session_context_fields(row, session, registration, provenance):
+def _session_context_fields(row, session, registration, provenance, *, include_observed_at=False):
     """Overlay provider data on the pane fields after live-history verification."""
     if (row.get("running") is not True or not session or not registration
             or row.get("history_binding") != "bound" or row.get("reader_phase") == "compacting"):
@@ -2653,6 +2753,8 @@ def _session_context_fields(row, session, registration, provenance):
     sid, transcript = row.get("history_session_id"), row.get("transcript_path")
     program, created = row.get("program"), session.get("created")
     if program in ("claude", "claude-code"):
+        if include_observed_at:
+            return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created, include_observed_at=True)
         return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created)
     if program in _CODEX_PROGRAMS and provenance:
         expected_at = provenance.get("expected_at")
@@ -2660,11 +2762,14 @@ def _session_context_fields(row, session, registration, provenance):
         if (type(expected_at) in (int, float) and 0 < expected_at <= now
                 and type(created) in (int, float) and 0 < created <= now):
             # Resume can temporarily retain the preceding history receipt.
+            if include_observed_at:
+                return context_observation.codex_context(sid, transcript, max(created, expected_at), include_observed_at=True)
             return context_observation.codex_context(sid, transcript, max(created, expected_at))
     return {}
 
 
-def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None):
+def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None,
+                       rotation_evidence=None):
     name, program = row["name"], row.get("program")
     channels = (program in {"claude", "claude-code"}
                 and _uses_claude_channels(session.get("pane_pid"), process_tree))
@@ -2714,12 +2819,14 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     cwd = agent_card.absolute_cwd(session.get("cwd")) if kind else None
     candidate_parent = agent_card.parent_name(session.get("parent_agent"), name) if kind else None
     parent = _card_session_env(name, session, "PARENT_AGENT", candidate_parent) or None
+    live_parent = parent
     parent_state = "child" if parent else "top" if row.get("parentless") is True else None
     model = effort = computer = browser = spec = None
     managed_screen = adoption = False
     effort_extra = {}
     decode = None
     provenance = {}
+    state = None
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
     if kind == "codex":
@@ -2902,6 +3009,20 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     elif session.get("mail_disabled") == "1":
         permission_reason = "Conversation-only resume has no saved permissions"
 
+    checkpoint = (rotation_evidence.checkpoint(row, registration, state, live_parent, resident_reason, kind, provenance)
+                  if rotation_evidence is not None else None)
+    if checkpoint is not None and not _card_session_env(name, session, "AGENTSTACK_RESERVED_IDENTITY", "1"):
+        checkpoint = None
+    if checkpoint is not None and kind == "codex":
+        marker = session.get("codex_launch_id", "")
+        if not (isinstance(marker, str) and re.fullmatch(r"[0-9a-f]{32}", marker)
+                and _card_session_env(name, session, "AGENTSTACK_CODEX_LAUNCH_ID", marker)):
+            checkpoint = None
+    if checkpoint is None:
+        context_fields = _session_context_fields(row, session, registration, provenance)
+    else:
+        context_fields = _session_context_fields(row, session, registration, provenance, include_observed_at=True)
+        rotation_evidence.record(row, registration, live_parent, kind, checkpoint, context_fields)
     return {
         **({"permission_resume_supported": not permission_reason, "permission_resume_reason": permission_reason}
            if permission_reason != _PERMISSION_UNSUPPORTED else {}),
@@ -2909,7 +3030,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
         **_decode_card(decode, running=row.get("running")),
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
-        **_session_context_fields(row, session, registration, provenance),
+        **context_fields,
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,
         "parent_state": parent_state, "parent_agent": parent,
@@ -2988,7 +3109,8 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
 
 
 @_with_registration_batch
-def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False) -> list[dict]:
+def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False,
+                 rotation_evidence=None) -> list[dict]:
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
     only to ORRERY Mail (gone / retired) appear when their last activity falls
     within `history_days` (None = every agent ever registered)."""
@@ -3224,6 +3346,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     permission_browser_modes = None
     permission_browser_unavailable = {}
     permission_browser_personal = {}
+    card_fields = (_agent_card_fields if rotation_evidence is None
+                   else functools.partial(_agent_card_fields, rotation_evidence=rotation_evidence))
     record_timing("inputs")
     def enrich(row, *, deferred=False):
         nonlocal claude_history_index, permission_browser_modes
@@ -3267,9 +3391,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 registration = {"agent_id": registered["id"], "project_key": project_key,
                                 "program": registered["program"], "model": registered["model"]}
         screen_launch = screen_launches.get(name) if name not in unbound_panes else None
-        row.update(_agent_card_fields(row, session or {}, runtime_by_name.get(name, {}),
-                                      registration, codex_catalog, screen_launch=screen_launch,
-                                      process_tree=process_tree))
+        row.update(card_fields(row, session or {}, runtime_by_name.get(name, {}),
+                               registration, codex_catalog, screen_launch=screen_launch, process_tree=process_tree))
         row.update(_stalled_turn_fields(row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
@@ -3335,6 +3458,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         observe(row)
         record_timing("cards")
     _prune_observed({row["name"] for row in rows})
+    if rotation_evidence is not None:
+        rotation_evidence.attach(rows)
 
     order = {
         "agent": 0,
@@ -14056,11 +14181,16 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             history_days = _parse_history_days((q.get("days") or [""])[0])
             scope = (q.get("scope") or [""])[0]
-            # Every scope shares one roster observation for this window.
+            rotation = (q.get("scope") == ["live"] and os.name != "nt"
+                        and self.headers.get_all(context_rotation_evidence.HEADER) == ["1"]
+                        and _same_origin_request(self))
+            # The ordinary scopes share one roster observation for this window.
             # A live-first request can defer historical card details.
+            reuse = _AGENTS_ROTATION_REUSE if rotation else _AGENTS_REUSE
             body = self._display_answer(
-                _AGENTS_REUSE, ("agents", history_days), None,
-                project=lambda: _roster_response_body(_AGENTS_REUSE, history_days, scope),
+                reuse, ("agents", history_days), None,
+                project=lambda: _roster_response_body(reuse, history_days, scope, rotation=True)
+                if rotation else _roster_response_body(reuse, history_days, scope),
             )
             if body is not None:
                 self._send(200, body, "application/json; charset=utf-8")
