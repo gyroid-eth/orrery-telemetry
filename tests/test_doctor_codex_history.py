@@ -8,6 +8,7 @@ import pathlib
 import shlex
 import subprocess
 import sys
+from contextlib import nullcontext
 
 import pytest
 
@@ -426,14 +427,14 @@ def test_doctor_model_default_reports_fallback_from_selected_cli(tmp_path, versi
 @pytest.mark.parametrize('state,expected', [('trusted', 'trusted'), ('untrusted', 'needs_review'),
                                           ('stale', 'needs_review'), ('disabled', 'disabled'),
                                           ('missing', 'missing'), ('broken', 'unknown')])
-def test_read_only_reservation_guard_status(tmp_path, monkeypatch, state, expected):
+def test_read_only_reservation_guard_status(tmp_path, monkeypatch, capsys, state, expected):
     import importlib.util
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
     spec = importlib.util.spec_from_file_location('reservation_status', ROOT / 'scripts/codex-reservation-status.py')
     diagnostic = importlib.util.module_from_spec(spec); spec.loader.exec_module(diagnostic)
     hook = {'key': 'fixture', 'pluginId': PLUGIN_ID, 'eventName': 'preToolUse',
             'matcher': '^apply_patch$', 'enabled': state != 'disabled',
-            'trustStatus': state, 'source': 'plugin', 'isManaged': False,
+            'trustStatus': 'trusted' if state == 'broken' else state, 'source': 'plugin', 'isManaged': False,
             'sourcePath': str(tmp_path / 'plugin/hooks/hooks.json'), 'handlerType': 'command',
             'command': '"$PLUGIN_ROOT/scripts/run-reservation-guard.sh"', 'async': False}
     class Server:
@@ -441,7 +442,22 @@ def test_read_only_reservation_guard_status(tmp_path, monkeypatch, state, expect
             assert method == 'hooks/list' and params == {'cwds': [str(tmp_path)]}
             return {'data': [{'cwd': str(tmp_path), 'hooks': [] if state == 'missing' else [hook],
                               'errors': ['discovery failed'] if state == 'broken' else []}]}
-    hooks = diagnostic.plugin_hooks(Server(), tmp_path, PLUGIN_ID)
+    if state == 'broken':
+        # Discovery rejects incomplete results. The CLI reports that as unknown.
+        with pytest.raises(diagnostic.TrustUnavailable, match='hook discovery is incomplete'):
+            diagnostic.plugin_hooks(Server(), tmp_path, PLUGIN_ID)
+        monkeypatch.setattr(diagnostic, 'AppServer', lambda *args, **kwargs: nullcontext(Server()))
+        monkeypatch.setattr(sys, 'argv', ['codex-reservation-status.py',
+                            '--codex-binary', 'codex-fixture', '--codex-home', str(tmp_path),
+                            '--cwd', str(tmp_path), '--plugin-id', PLUGIN_ID])
+        diagnostic.main()
+        output = capsys.readouterr()
+        assert 'warn: Codex apply_patch reservation guard is unknown;' in output.out
+        assert 'current hook definition is trusted' not in output.out
+        assert not output.err
+        hooks = None
+    else:
+        hooks = diagnostic.plugin_hooks(Server(), tmp_path, PLUGIN_ID)
     assert diagnostic.reservation_status(hooks) == expected
 
 

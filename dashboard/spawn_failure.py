@@ -33,6 +33,10 @@ TEXTS = {
     "browser_setup": ("settings", "The browser for this agent is not set up on the computer."),
     "codex_browser_config": ("settings", "Codex Browser requires [mcp_servers.chrome-devtools] "
                                          "or a chrome-devtools-mcp server in config.toml."),
+    "codex_hook_review": ("settings", "The current ORRERY hooks need review. Open Codex /hooks, "
+                                      "review and approve the hooks, then retry."),
+    "codex_hook_status": ("settings", "ORRERY could not verify Codex hook approval. "
+                                      "Check the current hooks in Codex /hooks, then retry."),
     "request_rejected": ("settings", "The launch request was not accepted."),
     "registration": ("registration", "The agent could not be registered with ORRERY Mail."),
     "checkout": ("checkout", "The worktree checkout did not finish."),
