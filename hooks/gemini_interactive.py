@@ -456,21 +456,29 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     return "\n\n".join([*instructions, prompt])
 
 
-def terminal_settings(home, sandbox):
+def terminal_settings(home, sandbox: bool | None):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
     except FileNotFoundError:
         configured = {}
     permissions = configured.get("permissions") or {}
-    if not sandbox:
+    if sandbox is False:
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
         allow = list(dict.fromkeys([*permissions.get("allow", ()), "command(*)"]))
         permissions = {**permissions, "allow": allow}
-    return {"enableTerminalSandbox": sandbox, "permissions": permissions}
+    settings = {}
+    if sandbox is not None:
+        settings["enableTerminalSandbox"] = sandbox
+    elif "enableTerminalSandbox" in configured:
+        settings["enableTerminalSandbox"] = configured["enableTerminalSandbox"]
+    settings["permissions"] = permissions
+    return settings
 
 
-def terminal_mode(sandbox):
+def terminal_mode(sandbox: bool | None):
+    if sandbox is None:
+        return []
     return ["--mode", "auto", "--sandbox"] if sandbox else ["--mode", "accept-edits"]
 
 
@@ -478,7 +486,10 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
             selection=None):
     if (prompt is None) == (conversation is None):
         raise ValueError("Provide the first task or an existing conversation")
-    sandbox = plan.get("standalone") is True or os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
+    standalone = plan.get("standalone") is True
+    sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
+    if standalone and not sandbox:
+        sandbox = {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
     home = Path.home()
     settings = terminal_settings(home, sandbox)
     settings["trustedWorkspaces"] = [str(cwd)]
@@ -501,10 +512,13 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     if plan.get("worktree") is False and not mail_rules:
         raise ValueError("The shared Antigravity workspace has a conflicting orrery-mail MCP server")
     explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
-    browser_rules = [rule for rule in _managed_browser_approval_rules(home, cwd, config_dir, selection)
-                     if rule not in explicit]
+    managed_rules = mail_rules + screen_permissions
+    if standalone:
+        managed_rules = [rule for rule in managed_rules if rule not in explicit]
+    managed_rules.extend(rule for rule in _managed_browser_approval_rules(home, cwd, config_dir, selection)
+                         if rule not in explicit)
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys(
-        [*permissions.get("allow", ()), *mail_rules, *screen_permissions, *browser_rules]
+        [*permissions.get("allow", ()), *managed_rules]
     ))}
     if prompt is not None:
         prompt = _prompt_with_mcp_tools(prompt, managed_mail=bool(mail_rules), parent=parent,

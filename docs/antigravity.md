@@ -53,8 +53,24 @@ CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で�
 
 公開されている [ステータスラインの入力](https://antigravity.google/docs/cli/statusline) からは稼働状態とキューの有無を確認できます。実効配送モードと送信キー割り当ては公開されていません。設定ファイルの値から証明を発行することはありません。この 2 点を確認できる入力源が得られるまで、Antigravity の Current turn 送信は利用できません。
 
+<a id="dashboard-new-agent"></a>
+## Dashboard の親なし起動で使う権限
+
+Dashboard から親なしで起動する Antigravity は、既定で
+`~/.gemini/antigravity-cli/settings.json` のモードと端末サンドボックス設定を
+引き継ぎます。`enableTerminalSandbox` が未設定なら Antigravity の既定値が
+使われます。ORRERY が追加で許可するのは、管理対象の ORRERY Mail・画面・
+ブラウザーのツールだけです。ユーザーの `allow`・`deny`・`ask` は保持されます。
+
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` を設定すると、`auto` モードで
+端末サンドボックスを有効にします。`off` を明示すると、`accept-edits`
+モードで端末サンドボックスを無効にし、`command(*)` を追加で許可します。
+`AGENTSTACK_CHILD_SANDBOX=on` はこの `off` 指定より優先します。
+起動と再開の両方で、Dashboard プロセスの環境変数が優先され、空または
+未設定の場合はインストール先の `env.sh` の `export` 設定を参照します。
+
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
 <a id="prerequisites"></a><a id="gemini-を使うための設定"></a><a id="usage-left-に利用枠を表示"></a><a id="top-level-launcher"></a>
-<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-new-agent"></a><a id="dashboard-controls"></a>
+<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-controls"></a>
 <a id="headless-permission-caveat"></a><a id="credential-boundary"></a><a id="design-boundary"></a><a id="measured-macos-e2e"></a>

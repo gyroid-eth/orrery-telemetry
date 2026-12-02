@@ -84,8 +84,8 @@ def test_wsl_antigravity_uses_the_same_managed_screen_gate(tmp_path, monkeypatch
     assert grants == ["command(*)", *(f"mcp(orrery-screen/{tool})" for tool in expected)]
 
 
-@pytest.mark.parametrize("sandbox", [False, True])
-def test_one_workspace_is_trusted_without_changing_global_settings(managed, monkeypatch, tmp_path, sandbox):
+@pytest.mark.parametrize("child_sandbox", [None, "off", "on"])
+def test_one_workspace_is_trusted_without_changing_global_settings(managed, monkeypatch, tmp_path, child_sandbox):
     _, cwd, state = managed
     settings = tmp_path / ".gemini/antigravity-cli/settings.json"
     settings.parent.mkdir(parents=True)
@@ -99,8 +99,12 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
         "fixture-other": {"command": "/fixture/other"},
     }})
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    if sandbox:
-        monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "on")
+    if child_sandbox is None:
+        monkeypatch.delenv("AGENTSTACK_CHILD_SANDBOX", raising=False)
+    else:
+        monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", child_sandbox)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_STANDALONE_SANDBOX", "off" if child_sandbox == "on" else "on")
+    sandbox = child_sandbox == "on"
     plan = state["gemini_launch"]
     assert agy.validate_plan(plan) == cwd
     args = agy.command(plan, cwd, prompt="First task")
@@ -118,7 +122,7 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
     assert json.loads(settings.read_text()) == configured
     resume = agy.command(plan, cwd, conversation=SID)
     assert resume[-2:] == ["--conversation", SID]
-    assert json.loads(resume[resume.index("--settings") + 1])["permissions"] == overlay["permissions"]
+    assert resume[:-2] == args[:-2]
     hook = (cwd / ".agents/hooks.json")
     declarations = json.loads(hook.read_text())
     assert set(declarations["orrery-reader"]) == {"SessionStart", "PreInvocation"}
@@ -151,6 +155,84 @@ def test_resume_upgrades_the_exact_pre_observer_declaration(
     child_resume._atomic_json(path, current)
     with pytest.raises(ValueError, match="reservation hook"):
         agy.validate_plan(plan, refresh_hooks=True)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+@pytest.mark.parametrize("child_sandbox,standalone_sandbox,mode", [
+    (None, None, None),
+    (None, "off", "accept-edits"),
+    (None, "on", "auto"),
+    ("off", None, None),
+    ("off", "off", "accept-edits"),
+    ("off", "on", "auto"),
+    ("on", None, "auto"),
+    ("on", "off", "auto"),
+    ("on", "on", "auto"),
+])
+@pytest.mark.parametrize("native_sandbox", [None, False, True])
+@pytest.mark.parametrize("entry", [{"prompt": "First task"}, {"conversation": SID}], ids=["launch", "resume"])
+def test_standalone_terminal_policy(
+        managed, monkeypatch, tmp_path, child_sandbox, standalone_sandbox, mode, native_sandbox, entry):
+    _, cwd, state = managed
+    for setting, value in (("AGENTSTACK_CHILD_SANDBOX", child_sandbox),
+                           ("AGENTSTACK_GEMINI_STANDALONE_SANDBOX", standalone_sandbox)):
+        if value is None:
+            monkeypatch.delenv(setting, raising=False)
+        else:
+            monkeypatch.setenv(setting, value)
+    monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
+    browser = {"command": "npx", "args": ["-y", "chrome-devtools-mcp@latest", "--isolated"]}
+    monkeypatch.setattr(agy.child_tools, "_browser_mcp", lambda _: ("chrome-devtools", browser))
+    selection = agy.child_tools.normalize(tools={"browser_mode": "temporary"})
+    config_dir = tmp_path / "launch-config"
+    (config_dir / ".agents").mkdir(parents=True)
+    child_resume._atomic_json(config_dir / ".agents/mcp_config.json", {"mcpServers": {
+        "orrery-mail": agy._mail_server(), "chrome-devtools": browser,
+    }})
+    mail_rules = [f"mcp(orrery-mail/{tool})" for tool in agy.MAIL_TOOLS]
+    screen_rules = [f"mcp(orrery-screen/{tool})" for tool in screen_state.VIEW_TOOLS]
+    browser_rules = [f"mcp(chrome-devtools/{tool})" for tool in
+                     agy._browser_tool_names(selection, "chrome-devtools", browser)]
+    deny = ["command(example-denied)", "mcp(orrery-mail/fetch_inbox)", screen_rules[0], "mcp(chrome-devtools/new_page)"]
+    ask = ["command(git)", "mcp(orrery-mail/whois)", screen_rules[1], "mcp(chrome-devtools/take_screenshot)"]
+    native = {"agentMode": "auto", "permissions": {"allow": ["read_file(.)"], "deny": deny, "ask": ask}}
+    if native_sandbox is not None:
+        native["enableTerminalSandbox"] = native_sandbox
+    settings_file = tmp_path / ".gemini/antigravity-cli/settings.json"
+    settings_file.parent.mkdir(parents=True)
+    original = json.dumps(native)
+    settings_file.write_text(original)
+
+    argv = agy.command(state["gemini_launch"], cwd, config_dir=config_dir, screen_mode="view",
+                       selection=selection, **entry)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    expected_sandbox = native_sandbox if mode is None else mode == "auto"
+    if expected_sandbox is None:
+        assert "enableTerminalSandbox" not in settings
+    else:
+        assert settings["enableTerminalSandbox"] is expected_sandbox
+    if mode is None:
+        assert "--mode" not in argv
+    else:
+        assert argv[argv.index("--mode") + 1] == mode
+    assert ("--sandbox" in argv) == (mode == "auto")
+    assert settings["trustedWorkspaces"] == [str(cwd), str(config_dir)]
+    explicit = set(deny) | set(ask)
+    assert all(set(rules) - explicit for rules in (mail_rules, screen_rules, browser_rules))
+    assert settings["permissions"] == {
+        "allow": [
+            "read_file(.)",
+            *(["command(*)"] if mode == "accept-edits" else []),
+            *(rule for rule in mail_rules + screen_rules + browser_rules if rule not in explicit),
+        ],
+        "deny": deny,
+        "ask": ask,
+    }
+    if "prompt" in entry:
+        assert argv[-2] == "-i" and argv[-1].endswith("\n\nFirst task")
+    else:
+        assert argv[-2:] == ["--conversation", SID]
+    assert settings_file.read_text() == original
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
@@ -1237,8 +1319,13 @@ def test_standalone_resume_reports_new_incompatible_mcp_before_start(standalone_
         server._gemini_interactive_module.cache_clear()
 
 
-@pytest.mark.parametrize("standalone", [True, False])
-def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, standalone):
+@pytest.mark.parametrize("standalone,saved,overrides,expected", [
+    (False, ("on", "off"), (None, None), ("on", None)),
+    (True, (None, None), (None, None), ("off", "")),
+    (True, ("on", "off"), (None, None), ("on", "off")),
+    (True, ("on", "off"), ("off", "on"), ("off", "on")),
+])
+def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, tmp_path, standalone, saved, overrides, expected):
     runtime, cwd, state = managed
     if standalone:
         state["gemini_launch"]["standalone"] = True
@@ -1246,6 +1333,22 @@ def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, standalone):
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(server, "PORT", 53163)
     monkeypatch.setenv("AGENTSTACK_PORT", "+9999")
+    home = tmp_path / "install"
+    home.mkdir()
+    monkeypatch.setattr(server, "HOOKS_DIR", str(home / "hooks"))
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    monkeypatch.delenv("AGENTSTACK_HOME", raising=False)
+    if not standalone:
+        monkeypatch.setenv("AGENTSTACK_HOME", str(home))
+    names = ("AGENTSTACK_CHILD_SANDBOX", "AGENTSTACK_GEMINI_STANDALONE_SANDBOX")
+    (home / "env.sh").write_text("".join(f"export {name}={value}\n"
+                                        for name, value in zip(names, saved) if value is not None))
+    for name, value in zip(names, overrides):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     child_resume.mark_retired(runtime, NAME, retention_days=30)
     monkeypatch.setattr(server, "_gemini_resume_material",
                         lambda name: (REGISTRATION, state, Path("/fixture/helper.py"), cwd, SID))
@@ -1266,6 +1369,9 @@ def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, standalone):
         assert f"AGENTSTACK_RUNTIME_DIR={runtime}" in argv
         ports = [arg for arg in argv if arg.startswith("AGENTSTACK_PORT=")]
         assert ports == (["AGENTSTACK_PORT=53163"] if standalone else [])
+        for name, value in zip(names, expected):
+            assignments = [arg for arg in argv if arg.startswith(f"{name}=")]
+            assert assignments == ([] if value is None else [f"{name}={value}"])
         assert argv[-1].split("; ", 1)[0].endswith(" || exit $?")
         assert " wait-for agentstack-resume-" in argv[-1]
         assert f"--conversation {SID}" in argv[-1]
