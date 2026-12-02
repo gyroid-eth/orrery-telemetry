@@ -70,6 +70,7 @@ def isolated_environment(root):
     return {
         "HOME": str(home), "TMPDIR": str(root), "CODEX_HOME": str(home / ".codex"),
         "AGENTSTACK_HOME": str(home / ".agentstack"), "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.scope-migrate-recovery",
         "PATH": f"{fence}:/usr/bin:/bin:/usr/sbin:/sbin",
         "PYTHONPATH": os.pathsep.join(str(ROOT / part) for part in (
             "packages/agentstack_mail/src", "integrations/codex_app/src",
