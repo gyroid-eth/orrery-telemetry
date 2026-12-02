@@ -18,6 +18,7 @@ machine loses its coordination for the duration. So this samples throughout.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -140,8 +141,8 @@ def _no_child_start_watcher(monkeypatch):
     monkeypatch.setenv("AGENTSTACK_CHILD_START_CHECK", "0")
 
 
-@pytest.fixture
-def isolated_provider_stall_runtime(tmp_path, monkeypatch):
+@contextmanager
+def _isolated_provider_stall_runtime(tmp_path, monkeypatch):
     """Import-time dashboard constants must not retain launcher runtime paths."""
     from dashboard import server
     for key in list(os.environ):
@@ -158,8 +159,33 @@ def isolated_provider_stall_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_provider_monitor", None)
     monkeypatch.setattr(server, "_provider_thread", None)
     monkeypatch.setattr(server, "_provider_stop", threading.Event())
-    yield runtime
-    server._stop_provider_stall_monitor()
+    monkeypatch.setattr(server, "_turn_stall_monitor", None)
+    monkeypatch.setattr(server, "_turn_stall_thread", None)
+    monkeypatch.setattr(server, "_turn_stall_stop", threading.Event())
+    try:
+        yield runtime
+    finally:
+        # Both workers must stop while the isolated globals and environment
+        # still exist. Otherwise they can observe a later test's monkeypatches.
+        server._provider_stop.set()
+        server._turn_stall_stop.set()
+        # These tests use local, finite samplers. Keep their globals in place
+        # until both workers finish. Thread.start() may have failed partway.
+        for worker in (server._provider_thread, server._turn_stall_thread):
+            if worker is not None and worker.ident is not None:
+                worker.join()
+
+
+@pytest.fixture
+def provider_stall_runtime_factory():
+    return _isolated_provider_stall_runtime
+
+
+@pytest.fixture
+def isolated_provider_stall_runtime(tmp_path, monkeypatch, provider_stall_runtime_factory):
+    with provider_stall_runtime_factory(tmp_path, monkeypatch) as runtime:
+        yield runtime
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _the_suite_leaves_real_wslconfig_alone(tmp_path_factory):
