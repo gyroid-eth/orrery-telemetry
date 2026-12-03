@@ -40,7 +40,7 @@ import threading
 import time
 import tomllib
 import unicodedata
-from dataclasses import dataclass, replace as _dataclass_replace
+from dataclasses import dataclass, field, replace as _dataclass_replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
@@ -1810,10 +1810,37 @@ _AGENTS_REUSE = _RosterReuse()
 _AGENTS_ROTATION_REUSE = _RosterReuse()
 _GRAPH_REUSE = _DisplayReuse(4.0)
 _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
-_FINISHED_CARDS = _VersionedDisplayCache(2048)
+
+
+def _copy_roster_value(value):
+    if type(value) is dict:
+        copied = value.copy()
+        for key, item in value.items():
+            if type(item) in (dict, list, tuple):
+                copied[key] = _copy_roster_value(item)
+        return copied
+    if type(value) is list:
+        return [_copy_roster_value(item) for item in value]
+    if type(value) is tuple:
+        return tuple(map(_copy_roster_value, value))
+    return value
+
+
+class _RosterFieldCache(_VersionedDisplayCache):
+    """Keep nested row data independent of producers and callers."""
+
+    def get(self, key, version, compute):
+        saved = super().get(key, version, lambda: _copy_roster_value(compute()))
+        return _copy_roster_value(saved)
+
+
+_FINISHED_CARDS = _RosterFieldCache(2048)
 _FINISHED_HARNESS_METADATA = _VersionedDisplayCache(2048)
 _FINISHED_HISTORY_FILES = _VersionedDisplayCache(4096)
 _FINISHED_CLAUDE_CWDS = _VersionedDisplayCache(2048)
+_FINISHED_RESUME = _RosterFieldCache(2048)
+_FINISHED_PERMISSION_CONTROLS = _RosterFieldCache(2048)
+_CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 
 def invalidate_display_reuse() -> None:
@@ -1836,6 +1863,9 @@ def invalidate_display_reuse() -> None:
     _FINISHED_HARNESS_METADATA.invalidate()
     _FINISHED_HISTORY_FILES.invalidate()
     _FINISHED_CLAUDE_CWDS.invalidate()
+    _FINISHED_RESUME.invalidate()
+    _FINISHED_PERMISSION_CONTROLS.invalidate()
+    _clear_claude_transcript_reuse()
     claude_history.invalidate_roster_cache()
 
 
@@ -2623,6 +2653,16 @@ def _effort_value(data: dict):
     return value, True
 
 
+def _effort_timestamp(value):
+    if not isinstance(value, (int, float)):
+        return None
+    try:
+        stamp = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    return stamp if math.isfinite(stamp) else None
+
+
 def _effort_evidence(state: dict) -> dict:
     """The newer of pending and applied, with the plugin's confirmation.
 
@@ -2635,25 +2675,24 @@ def _effort_evidence(state: dict) -> dict:
     capability = _effort_record(state, "effort-capability.json")
     live = capability.get("version") == 1
     applied_value, applied_ok = _effort_value(applied)
-    applied_at = applied.get("at")
+    applied_at = _effort_timestamp(applied.get("at")) if applied_ok else None
     applied_revision = applied.get("revision") if isinstance(applied.get("revision"), int) else 0
-    fresh_applied = (applied_ok and isinstance(applied_at, (int, float))
-                     and time.time() - float(applied_at) < 300)
+    fresh_applied = applied_at is not None and time.time() - applied_at < 300
     pending_value, pending_ok = _effort_value(pending)
     pending_revision = pending.get("revision") if isinstance(pending.get("revision"), int) else 0
-    pending_at = pending.get("at")
-    if (pending_ok and isinstance(pending_at, (int, float)) and pending_revision > 0
+    pending_at = _effort_timestamp(pending.get("at")) if pending_ok else None
+    if (pending_at is not None and pending_revision > 0
             and (not fresh_applied or applied_revision < pending_revision)):
         return {"live": live, "kind": "pending", "value": pending_value,
-                "at": float(pending_at)}
+                "at": pending_at}
     if fresh_applied:
         return {"live": live, "kind": "applied", "value": applied_value,
-                "at": float(applied_at)}
+                "at": applied_at}
     return {"live": live, "kind": "", "value": None, "at": None}
 
 
 @functools.lru_cache(maxsize=8)
-def _effort_manifest(path, mtime_ns, size):
+def _effort_manifest(path, version):
     return _standard_catalog_module().CONNECTIONS["read_manifest"](path)
 
 
@@ -2663,8 +2702,8 @@ def _agent_effort_meta(state: dict, backend_id, model):
     path = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
     if path and isinstance(backend_id, str) and isinstance(model, str) and model:
         try:
-            info = os.stat(path)
-            manifest = _effort_manifest(path, info.st_mtime_ns, info.st_size)
+            version = file_version(path, follow_symlinks=True)
+            manifest = _effort_manifest(path, version) if version is not None else None
             _, spec = _standard_catalog_module().CONNECTIONS["resolve_connection"](manifest, backend_id)
             levels, default = _standard_catalog_module().declared_efforts(spec, model)
         except (OSError, ValueError, KeyError, TypeError):
@@ -3197,7 +3236,7 @@ _CUA_MISSING_REASON = ("cua-driver is not defined; add it to ~/.claude.json "
 
 
 @functools.lru_cache(maxsize=128)
-def _cua_definition_reason(claude_json: str, mtime_ns: int, size: int, cwd: str) -> str | None:
+def _cua_definition_reason(claude_json: str, config_version, cwd: str, physical_cwd: str) -> str | None:
     """One read/parse per ~/.claude.json version, not per roster row."""
     try:
         module = _child_tools_module()
@@ -3220,43 +3259,247 @@ def _computer_use_unavailable(row: dict, *, definition_reason=None) -> dict | No
         reason = definition_reason(cwd)
         return {mode: {"reason": reason} for mode in ("view", "control")} if reason else None
     path = _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json")
-    try:
-        info = os.stat(path, follow_symlinks=False)
-        mtime_ns, size = info.st_mtime_ns, info.st_size
-    except OSError:
-        mtime_ns, size = 0, 0
-    reason = _cua_definition_reason(path, mtime_ns, size, cwd)
+    reason = _cua_definition_reason(path, _file_target_version(path), cwd, os.path.realpath(cwd))
     return {mode: {"reason": reason} for mode in ("view", "control")} if reason else None
 
 
-def _finished_agent_card(row, registration, scope, code_version, compute):
-    """Memoize the file-backed portion of a stopped Claude or Codex card."""
-    name = row["name"]
-    sid = row.get("history_session_id")
-    transcript = row["transcript_path"]
-    children = os.path.join(RUNTIME_DIR, "child-agents")
-    agent_id = registration["agent_id"]
-    child_home = None
-    files = (
-        os.path.join(children, f"{name}.json"),
-        os.path.join(children, f".{name}.registration-pending.json"), os.path.join(children, f".{name}.legacy-migration.json"),
-        os.path.join(RUNTIME_DIR, f"agent_token_{name}"),
-        os.path.join(RUNTIME_DIR, "child-resume-tombstones", f"{agent_id}.json"),
-    )
-    if row["program"] in _CODEX_PROGRAMS:
-        child_home = os.path.join(children, f"{name}.codex-home")
-        files += (os.path.join(SESSION_INDEX_DIR, f"{agent_id}.json"),
-                  os.path.join(child_home, "config.toml"), os.path.join(children, f"{name}.tools.json"))
-    else:
-        files += (transcript, os.path.join(children, f"{name}.mcp.json"),
-                  os.path.join(children, f"{name}.claude-launch.{sid}.json"))
-    key = (*scope, name, agent_id, row["category"], row["program"],
-           row["surface"], row.get("parentless"), row["lifecycle"], row.get("ctx_window"),
-           sid, transcript, code_version)
-    def version():
-        return (directory_identity(child_home) if child_home else None, *map(file_version, files))
+def _file_target_version(path):
+    """Version a file read through its path, including a symlink's target."""
+    if not path:
+        return None
+    version = file_version(path)
+    if version is not None and stat.S_ISLNK(version[5]):
+        return version, file_version(path, follow_symlinks=True)
+    return version
 
-    return _FINISHED_CARDS.get(key, version, compute)
+
+@dataclass(frozen=True)
+class _RetainedDisplayState:
+    native_dir: str | None = None
+    gemini_cwd: str | None = None
+    gemini_binary: str | None = None
+    gemini_python: str | None = None
+    expires_at: float | None = None
+    legacy_claude: bool = False
+    gemini_legacy_workspace: bool = False
+
+
+def _display_private_json(path, label, limit):
+    try:
+        record = json.loads(_read_private_regular(path, label, limit))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _retained_display_state(path):
+    """Only the paths and deadlines needed to version stopped-row reads."""
+    def read():
+        state = _display_private_json(path, "Retained child state", 65536)
+        plan = state.get("gemini_launch")
+        plan = plan if isinstance(plan, dict) else {}
+        try:
+            expiry = datetime.fromisoformat(state["resume_expires_at"])
+            expiry = expiry.timestamp() if expiry.tzinfo else None
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            expiry = None
+
+        def string(value):
+            if not isinstance(value, str) or "\0" in value:
+                return None
+            try:
+                os.fsencode(value)
+            except UnicodeError:
+                return None
+            return value
+
+        directory = string(state.get("harness_state_dir"))
+        return _RetainedDisplayState(
+            native_dir=os.fspath(Path(directory)) if directory else None,
+            gemini_cwd=string(plan.get("cwd")),
+            gemini_binary=string(plan.get("binary")),
+            gemini_python=string(plan.get("python")),
+            expires_at=expiry,
+            legacy_claude=set(state) == {"agent_name", "project_key", "registration_token"},
+            gemini_legacy_workspace=bool(plan) and plan.get("standalone") is not True
+            and plan.get("worktree") is not False and plan.get("workspace_mcp_hashes") is None,
+        )
+
+    return _FINISHED_HISTORY_FILES.get(("retained-display-state", path), lambda: file_version(path), read)
+
+
+def _native_display_inputs(directory):
+    def read():
+        source = _card_private_mapping(Path(directory) / "input.json")
+        applied = _effort_record({"harness_state_dir": directory}, "effort-applied.json")
+        _, applied_ok = _effort_value(applied)
+        applied_at = _effort_timestamp(applied.get("at")) if applied_ok else None
+        decode = _card_private_mapping(Path(directory) / "decode.json", limit=4096)
+        return source.get("cwd"), applied_at, decode.get("at")
+
+    def version():
+        return tuple(file_version(os.path.join(directory, name))
+                     for name in ("input.json", "effort-applied.json", "decode.json"))
+
+    return _FINISHED_HISTORY_FILES.get(("native-display-inputs", directory), version, read)
+
+
+def _saved_browser_mode(path):
+    def read():
+        record = _display_private_json(path, "Saved tools", 65536)
+        tools = record.get("tools")
+        mode = tools.get("browser_mode") if isinstance(tools, dict) else None
+        return mode if isinstance(mode, str) else ""
+
+    return _FINISHED_HISTORY_FILES.get(("saved-browser-mode", path), lambda: file_version(path), read)
+
+
+class _FinishedRosterRow:
+    """Version the files used by display cards and resume preflight.
+
+    Each roster validates provider history and runtime ownership. Cached
+    enrichment takes the current binding verdict as an input.
+    """
+
+    def __init__(self, row, registration, scope, config, physical_children):
+        self.name = name = row["name"]
+        self.kind = agent_card.HARNESS_KIND.get(row.get("program"))
+        self.children = children = os.path.join(RUNTIME_DIR, "child-agents")
+        self.physical_children = physical_children
+        self.state = os.path.join(children, f"{name}.json")
+        self.token = os.path.join(RUNTIME_DIR, f"agent_token_{name}")
+        self.tombstone = os.path.join(RUNTIME_DIR, "child-resume-tombstones", f"{registration['agent_id']}.json")
+        self.tools = os.path.join(children, f"{name}.tools.json")
+        self.home = os.path.join(children, f"{name}.codex-home")
+        self.sid = row.get("history_session_id")
+        self.transcript = row.get("transcript_path") if row.get("history_binding") == "bound" else None
+        self.index = os.path.join(SESSION_INDEX_DIR, f"{registration['agent_id']}.json")
+        self.codex_launch = os.path.join(CODEX_LAUNCH_DIR, f"{registration['agent_id']}.json")
+        self.pending = tuple(os.path.join(children, f".{name}.{suffix}.json")
+                             for suffix in ("registration-pending", "legacy-migration"))
+        self.key = (*scope, name, tuple(registration.items()), config,
+                    *(row.get(field) for field in ("category", "surface", "parentless", "standalone",
+                                                   "lifecycle", "ctx_window", "history_binding",
+                                                   "history_binding_reason_code", "history_session_id", "transcript_path")))
+
+    def _claude_launch(self, session_id):
+        return os.path.join(self.children, f"{self.name}.claude-launch.{session_id}.json")
+
+    def _retained_state(self, version):
+        return _retained_display_state(self.state) if version is not None else _RetainedDisplayState()
+
+    def _native_version(self, directory, *, card):
+        owned = os.path.join(self.physical_children, self.name + ".harness")
+        if not directory or (directory != owned and os.path.dirname(directory) != owned):
+            return ()
+        cwd, applied, decode = _native_display_inputs(directory)
+        now = time.time()
+        files = ("input.json", "native-session.json")
+        if card:
+            files += ("effort-applied.json", "effort-pending.json", "effort-capability.json", "decode.json")
+        return (directory, directory_identity(owned), directory_identity(directory),
+                _file_target_version(cwd if isinstance(cwd, str) else None),
+                *(file_version(os.path.join(directory, file)) for file in files),
+                card and applied is not None and now - applied < 300,
+                card and decode_rate.is_fresh(decode, now))
+
+    def _gemini_version(self, state):
+        cwd = state.gemini_cwd
+        workspace = ()
+        if cwd and os.path.isabs(cwd):
+            agents = os.path.join(cwd, ".agents")
+            workspace = (os.path.realpath(cwd), directory_identity(cwd), directory_identity(agents),
+                         file_version(os.path.join(agents, "hooks.json")),
+                         _file_target_version(os.path.join(agents, "mcp_config.json")))
+        return (workspace, *(_file_target_version(path) for path in (state.gemini_binary, state.gemini_python)))
+
+    def card_is_dynamic(self):
+        # Older workspaces without a saved config hash reconstruct an expected
+        # MCP configuration using the current browser and screen transports.
+        return (self.kind == "antigravity" and bool(self.transcript)
+                and self._retained_state(file_version(self.state)).gemini_legacy_workspace)
+
+    def card_version(self):
+        kind = self.kind
+        if kind is None:
+            return ()
+        state = file_version(self.state)
+        if kind == "antigravity":
+            return (state, *map(file_version, self.pending), file_version(self.tools),
+                    self._gemini_version(self._retained_state(state)),
+                    file_version(self.token), file_version(self.tombstone))
+        if not self.transcript:
+            return ()
+        if kind == "claude":
+            files = (self._claude_launch(self.sid), os.path.join(self.children, f"{self.name}.mcp.json"))
+            versions = (_file_target_version(self.index), *map(file_version, files))
+        elif kind == "codex":
+            versions = (file_version(self.index), directory_identity(self.home),
+                        file_version(os.path.join(self.home, "config.toml")), file_version(self.tools))
+        else:
+            directory = self._retained_state(state).native_dir
+            versions = (file_version(self.tools), self._native_version(directory, card=True))
+        return (state, *map(file_version, self.pending), file_version(self.token),
+                file_version(self.tombstone), _file_target_version(self.transcript), *versions)
+
+    def resume_version(self, forecast_path, launch_path):
+        kind = self.kind
+        if kind is None:
+            # Unsupported providers still check for incomplete legacy state.
+            return (file_version(self.state),)
+        if kind == "codex" and not self.transcript:
+            return (file_version(self.state), _file_target_version(self.codex_launch),
+                    _file_target_version(self.index))
+        state = file_version(self.state)
+        retained = self._retained_state(state)
+        expiry = retained.expires_at
+        common = (state, *map(file_version, self.pending), file_version(self.token), file_version(self.tombstone),
+                  file_version(os.path.join(self.children, f".{self.name}.resume.lock")),
+                  file_version(os.path.join(self.children, f".{self.name}.tools-change.json")),
+                  expiry is not None and time.time() >= expiry)
+        if kind == "claude":
+            return (*common, _file_target_version(forecast_path), file_version(launch_path) if launch_path else None,
+                    file_version(os.path.join(self.children, f"{self.name}.mcp.json")))
+        if kind == "codex":
+            return (*common, _file_target_version(self.transcript), file_version(self.index),
+                    _file_target_version(self.codex_launch), os.path.realpath(self.home), file_version(self.tools))
+        if kind == "antigravity":
+            return (*common, file_version(self.tools), self._gemini_version(retained))
+        return (*common, file_version(self.tools), self._native_version(retained.native_dir, card=False))
+
+    def forecast_launch(self, path):
+        if path and path.endswith(".jsonl"):
+            sid = os.path.basename(path)[:-6]
+            if re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
+                return self._claude_launch(sid)
+        return None
+
+    def forecast_is_dynamic(self, launch_path):
+        if self.kind == "claude":
+            # Legacy ownership and post-expiry recovery query current Mail
+            # data. A recorded tools plan may probe the current browser stack.
+            if os.path.lexists(self.tombstone):
+                return True
+            if self._retained_state(file_version(self.state)).legacy_claude:
+                return True
+            return bool(launch_path and os.path.lexists(launch_path)
+                        and _saved_browser_mode(launch_path) in {"temporary", "ego"})
+        if self.kind == "codex":
+            # A Codex tools plan may discover npx or Chrome at preflight time.
+            return bool(os.path.lexists(self.tools) and _saved_browser_mode(self.tools) in {"temporary", "personal"})
+        if self.kind == "antigravity":
+            # A changed launch plan can require a fresh relay/browser check.
+            return os.path.lexists(self.tools)
+        return False
+
+
+_PERMISSION_CONTROL_FIELDS = (
+    "computer_use", "browser_use", "harness_kind", "surface", "lifecycle", "mail_status",
+    "running", "category", "permission_managed_launch", "parent_state", "parentless", "standalone",
+    "permission_resume_reason", "permission_resume_supported", "history_binding", "history_session_id",
+    "resume_capability", "computer_use_source", "browser_use_source", "permission_source",
+    "computer_use_reason", "browser_use_reason", "browser_mode", "browser_change_reason",
+)
 
 
 def _stalled_turn_fields(row: dict, now: float) -> dict:
@@ -3535,26 +3778,48 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
            and (model := runtime_by_name.get(row["name"], {}).get("codex_card_model"))
            and not codex_models.is_model_id(model) for row in rows):
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
-    permission_browser_modes = None
-    permission_browser_unavailable = {}
-    permission_browser_personal = {}
     card_fields = (_agent_card_fields if rotation_evidence is None
                    else functools.partial(_agent_card_fields, rotation_evidence=rotation_evidence))
-    cache_scope = (DB_PATH, project_key, getattr(_INSTANCE_SCOPE, "mail_instance_id", None),
-                   RUNTIME_DIR, SESSION_INDEX_DIR, CLAUDE_PROJECTS, FRESH_MODE, GLOBAL_MODE)
+    physical_db = os.path.realpath(DB_PATH) if DB_PATH else None
+    physical_children = os.path.join(os.path.realpath(RUNTIME_DIR), "child-agents")
+    cache_scope = (DB_PATH, physical_db, directory_identity(physical_db) if physical_db else None, project_key,
+                   getattr(_INSTANCE_SCOPE, "mail_instance_id", None),
+                   getattr(_INSTANCE_SCOPE, "internal_keys", None),
+                   RUNTIME_DIR, SESSION_INDEX_DIR, CODEX_LAUNCH_DIR, CLAUDE_PROJECTS, FRESH_MODE, GLOBAL_MODE)
+    browser_catalog_loaded = False
+
+    @functools.cache
+    def browser_catalog():
+        try:
+            return _permission_browser_catalog()
+        except (OSError, RuntimeError, ValueError):
+            return {}, {}, {}
+
+    @functools.cache
+    def browser_controls(browser_kind, configured):
+        catalog = browser_catalog() if configured else (None, {}, {})
+        options, unavailable = _browser_control_options(browser_kind, *catalog)
+        return options, unavailable, json.dumps(unavailable, sort_keys=True)
 
     @functools.cache
     def saved_card_config():
         helpers = tuple((directory, tuple(file_version(os.path.join(directory, script), follow_symlinks=True)
-                                           for script in ("claude_chrome_policy.py", "child_tools.py", "child_resume.py")))
+                                           for script in ("claude_chrome_policy.py", "child_tools.py", "child_resume.py",
+                                                          "gemini_interactive.py", "native_connections.py")))
                         for directory in (HOOKS_DIR, os.path.join(os.path.dirname(HERE), "hooks")))
-        install = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
-        descriptor = os.path.join(install, "connections", "local.json")
+        descriptors = tuple(os.path.join(install, "connections", "local.json") for install in
+                            (os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack"),
+                             str(Path(HOOKS_DIR).parent)))
         resume_helper = _child_resume_helper_path()
+        manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
         return (helpers, resume_helper, file_version(resume_helper, follow_symlinks=True),
+                _file_target_version(os.path.join(os.path.dirname(resume_helper), "native_connections.py"))
+                if resume_helper else None,
                 directory_identity(os.path.join(RUNTIME_DIR, "child-agents")),
-                descriptor, file_version(descriptor), _env_text("AGENTSTACK_PERMISSION_RESIDENT_AGENTS"),
-                any(key.startswith("CUA_DRIVER_") for key in os.environ))
+                tuple((path, file_version(path)) for path in descriptors),
+                _env_text("AGENTSTACK_PERMISSION_RESIDENT_AGENTS"),
+                any(key.startswith("CUA_DRIVER_") for key in os.environ), codex_catalog,
+                manifest, _file_target_version(manifest), sys.platform)
 
     @functools.cache
     def cua_settings():
@@ -3571,18 +3836,79 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             return _CUA_MISSING_REASON
         return None
 
+    @functools.lru_cache(maxsize=1024)
+    def computer_controls(kind, source, cwd):
+        unavailable = _computer_use_unavailable(
+            {"harness_kind": kind, "computer_use_source": source, "cwd": cwd}, definition_reason=cua_reason)
+        return unavailable, json.dumps(unavailable, sort_keys=True) if unavailable else None
+
     @functools.cache
     def terminal_adapter():
         return _terminal_adapter()
 
     @functools.cache
     def claude_catalog_key():
-        return _claude_transcript_catalog_key()
+        return _claude_transcript_catalog_key(refresh=True)
+
+    claude_candidate_versions = functools.cache(_claude_transcript_file_versions)
+
+    @functools.cache
+    def claude_search_windows(activity):
+        return claude_candidate_versions().search_windows(activity)
+
+    @functools.cache
+    def claude_negative_names():
+        return {row["name"] for row in rows if id(row) in history_owners
+                and isinstance(resolution := _TPATH_CACHE.get(row["name"]), _ClaudeTranscriptResolution)
+                and resolution.path is None}
+
+    @functools.cache
+    def claude_transcript_scores(path, version):
+        return _claude_transcript_scores(path, version, claude_negative_names())
+
+    def clear_claude_poll_caches():
+        claude_search_windows.cache_clear()
+        claude_candidate_versions.cache_clear()
+        claude_transcript_scores.cache_clear()
+        claude_negative_names.cache_clear()
+
+    @functools.cache
+    def register_parameters():
+        return _mcp_tool_parameters("register_agent", refresh=True)
+
+    @functools.cache
+    def resume_config(kind):
+        opens = _resume_opens_terminal()
+        common = (opens, terminal_adapter() if opens else None,
+                  os.environ.get("AGENTSTACK_TOOLS_CHANGE_GENERATION", ""))
+        if kind in harness_runtime.HARNESSES:
+            return (*common, SPAWN_SCRIPT, _file_target_version(SPAWN_SCRIPT))
+        if kind == "claude":
+            runner = _claude_resume_proxy_runner()
+            settings = _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json")
+            return (*common, ABS_CLAUDE, os.path.exists(ABS_CLAUDE), runner,
+                    _file_target_version(runner), os.access(runner, os.X_OK),
+                    _file_target_version(os.path.join(HOOKS_DIR, "cleanup-child-agent.sh")),
+                    settings, _file_target_version(settings))
+        if kind == "codex":
+            install = os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE)
+            source = os.path.expanduser(os.environ.get("CODEX_HOME", "").strip() or "~/.codex")
+            runner = os.path.expanduser(os.environ.get("AGENTSTACK_MCP_PROXY", "").strip() or os.path.join(
+                install, "integrations", "codex_app", "plugin", "scripts", "run-mcp.sh"))
+            overlay = os.environ.get("AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY", "").strip()
+            bootstrap = os.path.join(install, "bin", "agentstack-codex-bootstrap")
+            return (*common, source, os.path.realpath(source), os.path.isdir(source), runner,
+                    _file_target_version(runner), os.access(runner, os.X_OK),
+                    _file_target_version(os.path.join(source, "config.toml")), overlay,
+                    _file_target_version(overlay), bootstrap, os.path.isfile(bootstrap), shutil.which("codex"))
+        if kind == "antigravity":
+            return (*common, _is_wsl(),
+                    _file_target_version(os.path.expanduser("~/.gemini/config/mcp_config.json")))
+        return common
 
     record_timing("inputs")
     def enrich(row, *, deferred=False):
-        nonlocal claude_history_index, permission_browser_modes
-        nonlocal permission_browser_unavailable, permission_browser_personal
+        nonlocal claude_history_index, browser_catalog_loaded
         owner = history_owners.get(id(row))
         if deferred:
             row = dict(row)
@@ -3643,14 +3969,21 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
         kind = agent_card.HARNESS_KIND.get(program)
         transcript = row.get("transcript_path")
+        stopped = None
         if (owner and registration and owner[0] == registration["agent_id"] and _valid(name)
-                and kind in {"claude", "codex"} and row.get("history_binding") == "bound"
-                and isinstance(transcript, str) and transcript.endswith(".jsonl")):
-            row.update(_finished_agent_card(row, registration, (*cache_scope, owner), saved_card_config(),
-                                            lambda: read_card(include_decode=False, include_codex_cwd=False)))
+                and row["running"] is False and session is None and name not in codex_apps):
+            stopped = _FinishedRosterRow(row, registration, (*cache_scope, owner), saved_card_config(), physical_children)
+        bound = row.get("history_binding") == "bound" and isinstance(transcript, str)
+        if stopped is not None and kind in {"claude", "codex"} and bound:
+            row.update(_FINISHED_CARDS.get(stopped.key, stopped.card_version,
+                                           lambda: read_card(include_decode=False, include_codex_cwd=False)))
             if kind == "codex":
-                row["cwd"] = agent_card.absolute_cwd(_roster_codex_meta(transcript)[1])
+                codex_meta = (_roster_codex_meta(transcript) if transcript.endswith(".jsonl")
+                              else _codex_meta(transcript))
+                row["cwd"] = agent_card.absolute_cwd(codex_meta[1])
             row.update(_decode_card(_decode_for(kind, transcript, row.get("history_session_id")), running=False))
+        elif stopped is not None and not stopped.card_is_dynamic():
+            row.update(_FINISHED_CARDS.get(stopped.key, stopped.card_version, read_card))
         else:
             row.update(read_card())
         row.update(_stalled_turn_fields(row, observed_now))
@@ -3660,7 +3993,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         # historical verdict into the short-lived shared capability cache.
         read_conversation_reason = None
         if owner is not None and program in {"claude", "claude-code"}:
-            read_conversation_reason = functools.cache(_claude_conversation_reason)
+            read_conversation_reason = functools.cache(functools.partial(
+                _claude_conversation_reason, read_register_parameters=register_parameters))
         forecast = None
         if deferred or owner is not None:
             forecast = dict(
@@ -3670,11 +4004,44 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     name, catalog_key=claude_catalog_key(), cache_files=True),
                 read_transcript_cwd=_finished_claude_cwd,
             )
-        row["resume_capability"] = _resume_capability_for_row(
-            name, program or "", category=row.get("category") or "", fresh_inputs=forecast,
-        )
-        row.update(_claude_row_mail_fields(row, category=row.get("category") or "", session_state=session or {},
-                                          read_conversation_reason=read_conversation_reason))
+        category = row.get("category") or ""
+
+        def resume_fields():
+            capability = _resume_capability_for_row(name, program or "", category=category, fresh_inputs=forecast)
+            return {"resume_capability": capability, **_claude_row_mail_fields(
+                {**row, "resume_capability": capability}, category=category, session_state=session or {},
+                read_conversation_reason=read_conversation_reason)}
+
+        forecast_path = launch_path = None
+        resume_inputs = resume_config(kind) if stopped is not None else ()
+        if stopped is not None and kind == "claude" and resume_inputs[:2] != (True, "none"):
+            resolution = _cached_claude_transcript_path(
+                name, catalog_key=claude_catalog_key(), cache_files=True,
+                read_candidates=claude_candidate_versions, read_windows=claude_search_windows,
+                read_scores=claude_transcript_scores)
+            forecast_path = resolution[1]
+            launch_path = stopped.forecast_launch(forecast_path)
+            forecast["read_claude_path"] = lambda _name: resolution
+            # A cwd can disappear without changing its conversation file.
+            cwd = _finished_claude_cwd(forecast_path) if forecast_path else None
+            forecast["read_transcript_cwd"] = lambda _path: cwd
+            resume_inputs += (resolution[0], forecast_path, cwd)
+            if launch_path and cwd:
+                resume_inputs += (os.path.realpath(cwd),)
+        elif stopped is not None and kind == "codex":
+            forecast["codex_history"] = binding
+            if bound:
+                forecast["codex_meta"] = codex_meta
+                resume_inputs += (codex_meta,)
+        elif stopped is not None and kind == "antigravity" and not (FRESH_MODE or GLOBAL_MODE):
+            forecast["read_antigravity_sid"] = lambda: row.get("history_session_id") if bound else None
+        if (stopped is not None and (kind is not None or program == "selftest")
+                and not stopped.forecast_is_dynamic(launch_path)
+                and not (kind == "antigravity" and (FRESH_MODE or GLOBAL_MODE))):
+            row.update(_FINISHED_RESUME.get((*stopped.key, resume_inputs),
+                                            lambda: stopped.resume_version(forecast_path, launch_path), resume_fields))
+        else:
+            row.update(resume_fields())
         if row.get("mail_status") == "unavailable":
             row.update(permission_resume_supported=False,
                        permission_resume_reason="Conversation-only resume has no saved permissions")
@@ -3682,20 +4049,24 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 "ready", "verification_required", "not_required"}:
             row.update(permission_resume_supported=False,
                        permission_resume_reason=_resume_unavailable(row["resume_capability"])["error"])
-        if row["permission_resume_supported"] and permission_browser_modes is None:
-            try:
-                (permission_browser_modes, permission_browser_unavailable,
-                 permission_browser_personal) = _permission_browser_catalog()
-            except (OSError, RuntimeError, ValueError):
-                permission_browser_modes = {}
         browser_kind = "claude-code" if row.get("harness_kind") == "claude" else row.get("harness_kind")
-        browser_options, browser_unavailable = _browser_control_options(
-            browser_kind, permission_browser_modes, permission_browser_unavailable,
-            permission_browser_personal)
-        controls = agent_card.permission_controls(
-            row, browser_options, browser_unavailable=browser_unavailable,
-            computer_unavailable=_computer_use_unavailable(row, definition_reason=cua_reason))
-        if controls is not None:
+        browser_catalog_loaded |= bool(row["permission_resume_supported"])
+        browser_options, browser_unavailable, browser_version = browser_controls(browser_kind, browser_catalog_loaded)
+        cwd = row.get("cwd")
+        computer_unavailable, computer_version = computer_controls(
+            row.get("harness_kind"), row.get("computer_use_source"), cwd if isinstance(cwd, str) else None)
+
+        def read_controls():
+            return agent_card.permission_controls(row, browser_options, browser_unavailable=browser_unavailable,
+                                                  computer_unavailable=computer_unavailable) or {}
+
+        if stopped is not None:
+            inputs = (tuple(row.get(field) for field in _PERMISSION_CONTROL_FIELDS), browser_options,
+                      browser_version, computer_version)
+            controls = _FINISHED_PERMISSION_CONTROLS.get(stopped.key, lambda: inputs, read_controls)
+        else:
+            controls = read_controls()
+        if controls:
             row["permission_controls"] = controls
             if all(control["can_change"] for control in controls.values()):
                 row["permission_batch"] = True
@@ -3766,6 +4137,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         log = logging.warning if elapsed > 2 else logging.debug
         log(("Slow " if elapsed > 2 else "") + "/api/agents refresh total_ms=%.0f %s", elapsed * 1000,
             " ".join(f"{name}_ms={duration * 1000:.0f}" for name, duration in top))
+    # Deferred enrichment starts with its own current inventory and scores.
+    clear_claude_poll_caches()
     if deferred_ids:
         def complete():
             # Build new rows rather than mutate a payload a live request is
@@ -3774,11 +4147,14 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             completed = []
             # Bind history using the same registrations as the original rows,
             # even if a name has since been registered to a different owner.
-            with _registration_batch(snapshot=registrations):
-                for row in rows:
-                    if id(row) in deferred_ids:
-                        row = enrich(row, deferred=True)
-                    completed.append(row)
+            try:
+                with _registration_batch(snapshot=registrations):
+                    for row in rows:
+                        if id(row) in deferred_ids:
+                            row = enrich(row, deferred=True)
+                        completed.append(row)
+            finally:
+                clear_claude_poll_caches()
             return completed
 
         return _DeferredAgentRows(rows, complete)
@@ -5081,7 +5457,62 @@ def _focus_existing_terminal(session: str) -> bool:
 CLAUDE_PROJECTS = os.path.expanduser("~/.claude/projects")
 
 
-_TPATH_CACHE: dict[str, tuple[tuple, str | None]] = {}
+@dataclass(frozen=True, eq=False)
+class _ClaudeTranscriptInventory:
+    versions: dict[str, tuple | None]
+    revision: object = field(default_factory=object)
+
+    def mtime(self, path):
+        version = self.versions[path]
+        if version is not None and len(version) == 2:
+            version = version[1]  # Symlink target.
+        if version is None:
+            return 0
+        seconds, nanos = divmod(version[3], 1_000_000_000)
+        return seconds + nanos * 1e-9
+
+    @functools.cached_property
+    def newest(self):
+        return tuple(sorted(self.versions, key=self.mtime, reverse=True))
+
+    def search_windows(self, activity):
+        inc, last = activity
+        fallback = self.newest[:120]
+        if not (inc or last):
+            return (fallback,)
+        lo = (inc or 0) - 21600
+        hi = (last or 9_999_999_999) + 172800
+        window = []
+        for path in self.newest:
+            stamp = self.mtime(path)
+            if stamp < lo:
+                break
+            if stamp <= hi:
+                window.append(path)
+                if len(window) == 80:
+                    break
+        return (tuple(window), fallback)
+
+
+@dataclass(frozen=True)
+class _ClaudeNegativeSearch:
+    revision: object
+    activity: tuple[int, int]
+    scores: dict[str, tuple[tuple | None, int]]
+
+
+@dataclass(frozen=True)
+class _ClaudeTranscriptResolution:
+    catalog_key: tuple
+    path: str | None
+    version: tuple
+    negative_search: _ClaudeNegativeSearch | None
+
+
+_TPATH_CACHE_MAX = 2048
+_TPATH_CACHE: OrderedDict[str, _ClaudeTranscriptResolution] = OrderedDict()
+_TPATH_LOCK = threading.RLock()
+_TPATH_GENERATION = 0
 _CLAUDE_TRANSCRIPT_CATALOG_CACHE: dict = {
     "checked_at": 0.0,
     "root": "",
@@ -5089,14 +5520,34 @@ _CLAUDE_TRANSCRIPT_CATALOG_CACHE: dict = {
 }
 
 
+def _clear_claude_transcript_reuse():
+    global _TPATH_GENERATION
+    with _TPATH_LOCK:
+        _TPATH_GENERATION += 1
+        _TPATH_CACHE.clear()
+        # Transcript ownership gates access to history across display refreshes.
+        _CLAUDE_CANDIDATE_INVENTORIES.invalidate()
+        _CLAUDE_TRANSCRIPT_CATALOG_CACHE.update(checked_at=0.0, root="", key=None)
+    with _RESUME_CAPABILITY_CACHE_LOCK:
+        _RESUME_CAPABILITY_CACHE.clear()
+
+
+def _remember_claude_transcript_resolution(session, resolution, generation):
+    with _TPATH_LOCK:
+        if generation != _TPATH_GENERATION:
+            return
+        _TPATH_CACHE[session] = resolution
+        _TPATH_CACHE.move_to_end(session)
+        if len(_TPATH_CACHE) > _TPATH_CACHE_MAX:
+            _TPATH_CACHE.popitem(last=False)
+
+
 def _claude_transcript_catalog_key(*, refresh: bool = False) -> tuple:
     """Cheap invalidation key for Claude transcript resolution results.
 
-    A transcript file grows while its session is live, but resume capability is
-    only requested after that session has finished.  New, removed, or renamed
-    transcripts update their project directory mtime, so statting the root and
-    its immediate project directories is enough to invalidate a completed-row
-    lookup without opening thousands of JSONL files on every dashboard poll.
+    Directory metadata tracks added, removed and renamed transcripts. File
+    versions track edits to a known result and feed the lazy check for a
+    confirmed negative search.
     """
 
     root = os.path.realpath(CLAUDE_PROJECTS)
@@ -5109,9 +5560,8 @@ def _claude_transcript_catalog_key(*, refresh: bool = False) -> tuple:
         and now - cached["checked_at"] < 1.0
     ):
         return cached["key"]
-    try:
-        root_mtime = os.stat(root).st_mtime_ns
-    except OSError:
+    root_version = file_version(root)
+    if root_version is None:
         key = (root, None, ())
         cached.update(checked_at=now, root=root, key=key)
         return key
@@ -5121,46 +5571,108 @@ def _claude_transcript_catalog_key(*, refresh: bool = False) -> tuple:
             for entry in entries:
                 try:
                     if entry.is_dir():
-                        projects.append((entry.path, entry.stat().st_mtime_ns))
+                        projects.append((entry.path, _file_target_version(entry.path)))
                 except OSError:
                     continue
     except OSError:
-        key = (root, root_mtime, ())
+        key = (root, root_version, ())
         cached.update(checked_at=now, root=root, key=key)
         return key
     projects.sort()
-    key = (root, root_mtime, tuple(projects))
+    key = (root, root_version, tuple(projects))
     cached.update(checked_at=now, root=root, key=key)
     return key
 
 
+def _heuristic_transcript_version(session, path):
+    db = os.path.realpath(DB_PATH) if DB_PATH else ""
+    db_version = _file_target_version(db)
+    registration = _claude_registration(session) or {}
+    scope = (_project_key(), getattr(_INSTANCE_SCOPE, "mail_instance_id", None), db,
+             db_version[:2] if db_version else None, registration.get("agent_id"), registration.get("program"))
+    return (scope, db_version, _file_target_version(db + "-wal") if db else None,
+            _file_target_version(path))
+
+
 def _store_claude_transcript_resolution(
-    session: str, catalog_key: tuple, path: str | None
-) -> None:
-    _TPATH_CACHE[session] = (catalog_key, path)
+    session: str, catalog_key: tuple, path: str | None, score: int, read_candidates,
+    generation, *, search=None,
+) -> str | None:
+    version = _heuristic_transcript_version(session, path)
+    if path is not None:
+        if search is not None and search.scores[path][0] != version[-1]:
+            path = None
+        elif not _claim_transcript(path, session, score, exact=False, generation=generation):
+            path = None
+    if path is None:
+        version = (*version[:-1], None)
+        if search is None:
+            search = _ClaudeNegativeSearch(read_candidates().revision, _agent_window(session), {})
+    _remember_claude_transcript_resolution(
+        session, _ClaudeTranscriptResolution(catalog_key, path, version, search if path is None else None),
+        generation)
     # A full /api/jump verification must be visible on the next DECK/NETWORK
     # poll, rather than hidden behind the short cross-view capability cache.
     _invalidate_resume_capability_cache(session)
+    return path
 
 
 def _cached_claude_transcript_path(
     session: str, *, refresh_catalog: bool = False, catalog_key=None, cache_files=False,
+    read_candidates=None, read_windows=None, read_scores=None,
 ) -> tuple[bool, str | None, tuple]:
-    """Return a proven cached result without entering the content scanner."""
+    """Reuse verified history and refresh a stopped row's changed negative search."""
 
+    with _TPATH_LOCK:
+        generation = _TPATH_GENERATION
     if catalog_key is None:
         catalog_key = _claude_transcript_catalog_key(refresh=refresh_catalog)
     indexed = _indexed_transcript(session, cache_files=True) if cache_files else _indexed_transcript(session)
     if indexed:
-        _claim_transcript(indexed, session, 1 << 30, exact=True)
-        _store_claude_transcript_resolution(session, catalog_key, indexed)
+        with _TPATH_LOCK:
+            if generation == _TPATH_GENERATION:
+                _claim_transcript(indexed, session, 1 << 30, exact=True)
+                _TPATH_CACHE.pop(session, None)
+        # An exact result is revalidated from the index every time. Keeping
+        # it as a heuristic answer would resurrect a removed receipt.
+        _invalidate_resume_capability_cache(session)
         return True, indexed, catalog_key
-    hit = _TPATH_CACHE.get(session)
-    if hit and hit[0] == catalog_key:
-        path = hit[1]
-        if path is None or os.path.isfile(path):
+    with _TPATH_LOCK:
+        hit = _TPATH_CACHE.get(session)
+        if isinstance(hit, _ClaudeTranscriptResolution):
+            _TPATH_CACHE.move_to_end(session)
+    if isinstance(hit, _ClaudeTranscriptResolution):
+        path = hit.path
+        version = _heuristic_transcript_version(session, path)
+        if path is None and hit.version[0] == version[0]:
+            read_candidates = read_candidates or functools.cache(_claude_transcript_file_versions)
+            inventory = read_candidates()
+            previous = hit.negative_search
+            if previous.revision is not inventory.revision or hit.version != version:
+                if read_windows is None:
+                    return False, None, catalog_key
+                activity = previous.activity if hit.version == version else _agent_window(session)
+                path, score, search = _scan_claude_transcript_candidates(
+                    session, inventory, activity, read_windows(activity), previous=previous.scores,
+                    read_scores=read_scores)
+                if path is None:
+                    _remember_claude_transcript_resolution(
+                        session, _ClaudeTranscriptResolution(catalog_key, None, version, search), generation)
+                else:
+                    path = _store_claude_transcript_resolution(
+                        session, catalog_key, path, score, read_candidates, generation, search=search)
+                return True, path, catalog_key
+        if (hit.catalog_key == catalog_key and hit.version == version
+                and (path is None or os.path.isfile(path))):
             return True, path, catalog_key
     return False, None, catalog_key
+
+
+_CLAUDE_OWNERSHIP_PREFIXES = tuple(
+    (f'"{field}":{space}', weight)
+    for field, weight in (("sender_name", 6), ("agent_name", 4))
+    for space in (" ", "")
+)
 
 
 def _ownership_score(text: str, name: str) -> int:
@@ -5176,14 +5688,48 @@ def _ownership_score(text: str, name: str) -> int:
     送らない)。最後に素の `"N"` 出現を弱い加点として残す。
     """
     s = 0
-    for key, w in (("sender_name", 6), ("agent_name", 4)):
-        s += w * text.count(f'"{key}": "{name}"')
-        s += w * text.count(f'"{key}":"{name}"')
+    for prefix, weight in _CLAUDE_OWNERSHIP_PREFIXES:
+        s += weight * text.count(f'{prefix}"{name}"')
     s += text.count(f'"{name}"')          # 弱い加点(mail 未使用 agent 用)
     return s
 
 
-def _scan_selfref(files: list[str], name: str, cap: int) -> tuple[str | None, int]:
+def _read_claude_selfref_prefix(path):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as handle:
+            return handle.read(3_000_000)
+    except OSError:
+        return None
+
+
+_QUOTED_CLAUDE_NAME = re.compile(r'"(?=([A-Za-z0-9_.-]+)")')
+
+
+def _claude_transcript_scores(path, version, names):
+    text = _read_claude_selfref_prefix(path)
+    if not text or _file_target_version(path) != version:
+        return {}
+    scores = defaultdict(int)
+    next_quote = {}
+    next_field = {}
+    for match in _QUOTED_CLAUDE_NAME.finditer(text):
+        name = match[1]
+        if name not in names:
+            continue
+        start, end = match.start(), match.end(1) + 1
+        # Match str.count's non-overlap rule independently for each literal.
+        if start >= next_quote.get(name, 0):
+            scores[name] += 1
+            next_quote[name] = end
+        for prefix, weight in _CLAUDE_OWNERSHIP_PREFIXES:
+            key = (name, prefix)
+            if start - len(prefix) >= next_field.get(key, 0) and text.endswith(prefix, 0, start):
+                scores[name] += weight
+                next_field[key] = end
+    return scores
+
+
+def _scan_selfref(files: list[str], name: str, cap: int, *, read_score=None) -> tuple[str | None, int]:
     """files(新しい順)を最大 cap 件、各 3MB まで読み、所有度スコア最大の
     (ファイル, スコア)を返す。スコア 0 なら (None, 0)。
 
@@ -5191,11 +5737,11 @@ def _scan_selfref(files: list[str], name: str, cap: int) -> tuple[str | None, in
     どちらが本人かを比べるため(下の _claim_transcript)。"""
     best, best_s = None, 0
     for f in files[:cap]:
-        try:
-            with open(f, encoding="utf-8", errors="ignore") as fh:
-                sc = _ownership_score(fh.read(3_000_000), name)
-        except OSError:
-            continue
+        if read_score is None:
+            transcript = _read_claude_selfref_prefix(f)
+            sc = _ownership_score(transcript, name) if transcript else 0
+        else:
+            sc = read_score(f)
         if sc > best_s:
             best, best_s = f, sc
     return (best, best_s) if best_s > 0 else (None, 0)
@@ -5210,23 +5756,26 @@ def _scan_selfref(files: list[str], name: str, cap: int) -> tuple[str | None, in
 _TPATH_OWNER: dict[str, tuple[str, int, bool]] = {}
 
 
-def _claim_transcript(path: str, name: str, score: int, *, exact: bool) -> bool:
+def _claim_transcript(path: str, name: str, score: int, *, exact: bool, generation=None) -> bool:
     """path を name のものとして主張する。通れば True。
 
     exact(登録時に焼いた session index)は常に勝ち、決して奪われない。
     ヒューリスティック同士は所有度スコアで比べ、弱いほうは諦める
     ——他人の履歴を出すくらいなら、何も出さないほうがよい。
     """
-    held = _TPATH_OWNER.get(path)
-    if held is not None and held[0] != name:
-        held_name, held_score, held_exact = held
-        if held_exact and not exact:
+    with _TPATH_LOCK:
+        if generation is not None and generation != _TPATH_GENERATION:
             return False
-        if not exact and score <= held_score:
-            return False
-        # こちらの主張のほうが強い: 相手のキャッシュを捨てて奪う。
-        _TPATH_CACHE.pop(held_name, None)
-    _TPATH_OWNER[path] = (name, score, exact)
+        held = _TPATH_OWNER.get(path)
+        if held is not None and held[0] != name:
+            held_name, held_score, held_exact = held
+            if held_exact and not exact:
+                return False
+            if not exact and score <= held_score:
+                return False
+            # こちらの主張のほうが強い: 相手のキャッシュを捨てて奪う。
+            _TPATH_CACHE.pop(held_name, None)
+        _TPATH_OWNER[path] = (name, score, exact)
     return True
 
 
@@ -5264,6 +5813,46 @@ def _all_transcripts() -> list[str]:
     except OSError:
         pass
     return out
+
+
+def _claude_transcript_file_versions():
+    with _TPATH_LOCK:
+        generation = _TPATH_GENERATION
+    versions = {path: _file_target_version(path) for path in _all_transcripts()}
+    root = os.path.realpath(CLAUDE_PROJECTS)
+    with _TPATH_LOCK:
+        if generation == _TPATH_GENERATION:
+            return _CLAUDE_CANDIDATE_INVENTORIES.get(
+                root, lambda: versions, lambda: _ClaudeTranscriptInventory(versions))
+    return _ClaudeTranscriptInventory(versions)
+
+
+def _scan_claude_transcript_candidates(session, inventory, activity, windows, *, previous=None, read_scores=None):
+    """Score the current windows, reusing evidence for files already examined."""
+    checked = {}
+    previous = previous or {}
+
+    def read_score(path):
+        version = inventory.versions[path]
+        known = checked.get(path) or previous.get(path)
+        if known is not None and known[0] == version:
+            score = known[1]
+        elif version is None:
+            score = 0
+        elif read_scores is not None:
+            score = read_scores(path, version).get(session, 0)
+        else:
+            text = _read_claude_selfref_prefix(path)
+            score = _ownership_score(text, session) if text else 0
+        checked[path] = (version, score)
+        return score
+
+    chosen, score = None, 0
+    for window in windows:
+        chosen, score = _scan_selfref(window, session, len(window), read_score=read_score)
+        if chosen is not None:
+            break
+    return chosen, score, _ClaudeNegativeSearch(inventory.revision, activity, checked)
 
 
 SESSION_INDEX_DIR = os.path.join(RUNTIME_DIR, "session_index")
@@ -5341,10 +5930,13 @@ def _transcript_path(session: str) -> str | None:
        last_active)で全 projects の jsonl を mtime 絞り込みし、自己参照
        最多の jsonl を選ぶ。データは DB/ディスクに残るので閲覧可能。
 
-    結果は transcript project directory の mtime が変わるまで保持する。
+    結果は transcript のファイル情報と project directory の状態で再検証する。
     """
+    with _TPATH_LOCK:
+        generation = _TPATH_GENERATION
+    read_candidates = functools.cache(_claude_transcript_file_versions)
     cached, cached_path, catalog_key = _cached_claude_transcript_path(
-        session, refresh_catalog=True
+        session, refresh_catalog=True, read_candidates=read_candidates
     )
     if cached:
         return cached_path
@@ -5377,28 +5969,14 @@ def _transcript_path(session: str) -> str | None:
     #    された)エージェントは活動期間窓が狭すぎ実ファイル(mtime が窓の
     #    上限より新しい)を取りこぼすため(NobleHubble 事例)。窓優先で同名
     #    使い回しは正しく区別しつつ、窓ミス時だけ全件で救済する。
+    search = None
     if chosen is None:
-        inc, last = _agent_window(session)
-        files = _all_transcripts()
-        files.sort(key=_safe_mtime, reverse=True)
-        if inc or last:
-            lo = (inc or 0) - 21600          # 6h 前
-            hi = (last or 9_999_999_999) + 172800  # 2d 後
-            win = [f for f in files
-                   if lo <= _safe_mtime(f) <= hi]
-            chosen, chosen_score = _scan_selfref(win, session, 80)
-        if chosen is None:
-            chosen, chosen_score = _scan_selfref(files, session, 120)
-
-    if chosen is not None and not _claim_transcript(
-        chosen, session, chosen_score, exact=False
-    ):
-        # 同じファイルを、より強く主張する別エージェントがいる。
-        # 他人の履歴を見せるより空のほうがましなので諦める。
-        chosen = None
-
-    _store_claude_transcript_resolution(session, catalog_key, chosen)
-    return chosen
+        inventory = read_candidates()
+        activity = _agent_window(session)
+        chosen, chosen_score, search = _scan_claude_transcript_candidates(
+            session, inventory, activity, inventory.search_windows(activity))
+    return _store_claude_transcript_resolution(
+        session, catalog_key, chosen, chosen_score, read_candidates, generation, search=search)
 
 
 ABS_CLAUDE = os.path.expanduser("~/.local/bin/claude")
@@ -6387,7 +6965,7 @@ _CLAUDE_MAIL_REMEDY = {
 }
 
 
-def _claude_conversation_reason(session: str) -> tuple[dict, str | None]:
+def _claude_conversation_reason(session: str, *, read_register_parameters=None) -> tuple[dict, str | None]:
     """Inspect all existing material before classifying a known safe absence.
 
     No mutations, RPC registration, guessed identity, or exception-message matching.
@@ -6487,7 +7065,8 @@ def _claude_conversation_reason(session: str) -> tuple[dict, str | None]:
     if legacy:
         # A known older advertised schema is different from a failed tools/list.
         _legacy_claude_owned_registration(session, registration)
-        allowed = _mcp_tool_parameters("register_agent")
+        allowed = (read_register_parameters() if read_register_parameters is not None
+                   else _mcp_tool_parameters("register_agent"))
         if allowed is not None and "existing_agent_id" not in allowed:
             return registration, "mail_schema_unsupported"
     return registration, None
@@ -7102,7 +7681,7 @@ def _gemini_interactive_module(path):
         "child_resume": _child_resume_module(), "child_tools": _child_tools_module()})
 
 
-def _gemini_resume_material(session, *, live=None, allow_cached_screen=False):
+def _gemini_resume_material(session, *, live=None, allow_cached_screen=False, read_saved_sid=None):
     module = _child_resume_module()
     runtime = Path(RUNTIME_DIR)
     helper = Path(HOOKS_DIR) / "gemini_interactive.py"
@@ -7124,6 +7703,8 @@ def _gemini_resume_material(session, *, live=None, allow_cached_screen=False):
                 raise _ResumeCapabilityError("identity_mismatch", "The agent's parent changed")
             binding = agy_history.binding(runtime, session, registration, live)
             sid = binding.get("history_session_id") if binding.get("history_binding") == "bound" else None
+        elif read_saved_sid is not None:
+            sid = read_saved_sid()
         else:
             sid = interactive["saved_conversation"](runtime, session, registration)
         changed = interactive["permission_selection"](runtime, state, sid) if sid else None
@@ -7289,6 +7870,9 @@ def _resume_capability(
     read_conversation_reason=None,
     read_claude_path=None,
     read_transcript_cwd=None,
+    codex_history=None,
+    codex_meta=None,
+    read_antigravity_sid=None,
 ) -> str:
     """Return the fixed reason code shared by every dashboard resume surface.
 
@@ -7324,7 +7908,8 @@ def _resume_capability(
         try:
             # Display forecast: it may reuse the interpreter probe. The actual
             # resume below calls _gemini_resume_material without this flag.
-            _gemini_resume_material(session, allow_cached_screen=True)
+            options = {} if read_antigravity_sid is None else {"read_saved_sid": read_antigravity_sid}
+            _gemini_resume_material(session, allow_cached_screen=True, **options)
         except _ResumeCapabilityError as exc:
             return exc.code
         return "ready"
@@ -7376,13 +7961,20 @@ def _resume_capability(
                 return tools_code
         return "ready"
 
-    path = _codex_transcript_path(session)
+    if codex_history is None:
+        path = _codex_transcript_path(session)
+    else:
+        path = codex_history.get("transcript_path") if codex_history.get("history_binding") == "bound" else None
     if not path:
-        reason = _codex_resume_history_reason(session)
+        if codex_history is None:
+            reason = _codex_resume_history_reason(session)
+        else:
+            code = codex_history.get("history_binding_reason_code")
+            reason = code if code in {"zstd_unavailable", "compressed_history_invalid"} else "no_history"
         if reason == "no_history" and _incomplete_legacy_resume_state(session, normalized_program):
             return "legacy_state_incomplete"
         return reason
-    sid, cwd = _codex_meta(path)
+    sid, cwd = _codex_meta(path) if codex_meta is None else codex_meta
     if not sid or not re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
         return "no_history"
     if not cwd:
@@ -11913,10 +12505,10 @@ def _mcp_jsonrpc(method: str, params: dict, timeout: int = 15) -> dict:
 _MCP_TOOL_PARAMETER_CACHE: dict[tuple[str, str], set[str]] = {}
 
 
-def _mcp_tool_parameters(tool: str) -> set[str] | None:
+def _mcp_tool_parameters(tool: str, *, refresh: bool = False) -> set[str] | None:
     """Read the live tool schema so strict and lenient servers both work."""
     key = (MCP_HTTP_URL, tool)
-    if key in _MCP_TOOL_PARAMETER_CACHE:
+    if not refresh and key in _MCP_TOOL_PARAMETER_CACHE:
         return _MCP_TOOL_PARAMETER_CACHE[key]
     listing = _mcp_jsonrpc("tools/list", {})
     if not listing["ok"]:
