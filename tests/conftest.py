@@ -74,7 +74,7 @@ def _close_synthetic_tmux_endpoints():
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _no_inherited_agentstack_env(request):
+def _no_inherited_agentstack_env():
     """Run the suite as CI does: without inherited AGENTSTACK_* settings.
 
     A shell that was started by the installed agent stack carries some forty
@@ -93,10 +93,6 @@ def _no_inherited_agentstack_env(request):
     key through that symlink into every later Codex session's instructions (#73).
     """
     inherited = {key: value for key, value in os.environ.items() if is_inherited_stack_variable(key)}
-    # sessionstart generated this marker locally after resolving the worker.
-    orphan_guard = getattr(request.config, "_orrery_orphan_guard", None)
-    if orphan_guard is not None and inherited.get(TOKEN_ENV) == orphan_guard.token:
-        inherited.pop(TOKEN_ENV)
     for key in inherited:
         del os.environ[key]
     try:

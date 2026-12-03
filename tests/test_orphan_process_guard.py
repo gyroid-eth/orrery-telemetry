@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import errno
+from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import shutil
@@ -79,7 +80,10 @@ def test_session_stamps_worker_token_and_uses_pytest_basetemp(pytestconfig, tmp_
 
 @POSIX_GUARD
 def test_xdist_controller_does_not_claim_the_shared_temp_directory(monkeypatch):
-    import conftest
+    spec = spec_from_file_location("_orphan_guard_suite_conftest", Path(__file__).with_name("conftest.py"))
+    assert spec is not None and spec.loader is not None
+    conftest = module_from_spec(spec)
+    spec.loader.exec_module(conftest)
 
     def basetemp():
         pytest.fail("xdist controller requested basetemp for orphan cleanup")

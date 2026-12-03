@@ -19,7 +19,7 @@ from uuid import uuid4
 from _env_isolation import _REAL_HOME
 
 
-TOKEN_ENV = "AGENTSTACK_TEST_ORPHAN_GUARD_TOKEN"
+TOKEN_ENV = "ORRERY_PYTEST_ORPHAN_GUARD_TOKEN"
 SUPPORTED_PLATFORMS = {"linux", "darwin"}
 _PROC = Path("/proc")
 _CHECKOUT = Path(__file__).resolve().parents[1]
