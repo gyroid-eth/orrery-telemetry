@@ -516,7 +516,12 @@ ego-browser --version
     assert shim_dir.parent == tmp_path / "runtime" / "child-agents"
     assert not shim_dir.exists()
     assert output[-3:] == ["ego-exec", str(binary), "--version"]
-    assert ("--settings" in output) is not standalone
+    settings = [json.loads(value) for flag, value in zip(output, output[1:]) if flag == "--settings"]
+    sandbox_settings = [setting.get("sandbox", {}) for setting in settings]
+    if standalone:
+        assert not any(config.get("enabled") for config in sandbox_settings)
+    else:
+        assert {"enabled": sandbox == "on"} in sandbox_settings
 
 
 def test_managed_shim_is_private_and_only_added_to_selected_child_path(wsl_ego, tmp_path, monkeypatch):
