@@ -84,10 +84,11 @@ OPTIONAL_SCOPE_ARGUMENTS = MappingProxyType({
     for tool in COMPATIBILITY_TOOLS - {"health_check"}
 })
 SCOPE_ARGUMENT_DESCRIPTION = "Required in project mode."
+INBOX_CURSOR_MAX = 2**63 - 1
 
 
 def published_input_schema(tool: str, legacy_schema: dict) -> dict:
-    """Project the one intentional scope argument change from the live capture."""
+    """Apply the published scope and inbox cursor arguments to the live capture."""
     argument = OPTIONAL_SCOPE_ARGUMENTS.get(tool)
     if argument is None:
         return legacy_schema
@@ -108,6 +109,14 @@ def published_input_schema(tool: str, legacy_schema: dict) -> dict:
         schema["required"] = required
     else:
         schema.pop("required")
+    if tool == "fetch_inbox":
+        schema["properties"]["since_id"] = {
+            "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": INBOX_CURSOR_MAX},
+                {"type": "null"},
+            ],
+            "default": None,
+        }
     return schema
 
 LOCAL_ONLY_TOOLS = frozenset(

@@ -33,7 +33,7 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         ),
         "fetch_inbox": (
             "List recent inbox messages for an agent without changing "
-            "read/ack state. Filters: urgent_only, since_ts, topic, limit "
+            "read/ack state. Filters: urgent_only, since_ts, since_id (exclusive), topic, limit "
             "(default 20), include_bodies (default false — bodies cost "
             "tokens; fetch them only when the notification did not already "
             "carry the text)."

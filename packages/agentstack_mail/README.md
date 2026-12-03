@@ -83,6 +83,29 @@ legacy response shape. `AGENTSTACK_MAIL_SIGNAL_CLEAR_GRACE_SECONDS` (default
 10), keeps signals younger than that many seconds alive through a
 fetch_inbox clear, so a poll that races the notification watcher cannot
 consume the push notification's dirty bit.
+
+`fetch_inbox` accepts an optional `since_id` cursor. Pass an integer from
+`0` through `9223372036854775807` to receive messages with strictly greater
+IDs. Use `0` to start from the beginning. The cursor combines with
+`since_ts`, `urgent_only`, `topic`, and `limit`. Results are newest by creation time, with higher IDs
+first when timestamps tie and a cursor is supplied. The default metadata
+response skips the Markdown body in the database query. Set
+`include_bodies=true` when the caller needs the full message text.
+
+The core SQLite service checks for free pages once per hour. It can reclaim
+up to 64 pages per pass on databases initialized with incremental auto-vacuum.
+Existing databases keep their configured auto-vacuum mode. Startup never
+runs a full `VACUUM`.
+
+Set `AGENTSTACK_MAIL_RETENTION_READ_DAYS` to a positive integer to enable
+database retention. The default of `0` preserves history. Each pass deletes
+up to 100 messages older than that many days, provided every recipient has
+marked the message read and every required acknowledgment has arrived.
+Messages with migrated attachment references are kept, and the Git archive
+remains available. Set `AGENTSTACK_MAIL_MAINTENANCE_INTERVAL_SECONDS` to
+change the hourly interval (`3600`), or to `0` to disable periodic
+maintenance.
+
 Published tool descriptions come from `tool_descriptions.py`, not the
 in-source docstrings — see that module before editing either. Naming
 mode behavior remains compatible with the frozen source, including default
