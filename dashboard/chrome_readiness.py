@@ -281,6 +281,12 @@ def _mac_state(browser=None):
 
 def personal_browser_reason(*, wsl):
     state = _windows_state() if wsl else _mac_state()
+    return legacy_chrome_reason(state, wsl=wsl)
+
+
+def legacy_chrome_reason(state, *, wsl):
+    """Render the API 71 Chrome result from a raw or managed probe state."""
+    state = {"absent": "not_found", "timeout": "reply_timeout"}.get(state, state)
     host = "Windows" if wsl else "this Mac"
     setup = "Open chrome://inspect/#remote-debugging in Chrome and enable remote debugging."
     return {

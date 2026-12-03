@@ -3,7 +3,7 @@
 import http.client
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,12 +22,17 @@ def prefs(tmp_path, monkeypatch):
     return path
 
 
-def test_http_preferences_read_legacy_and_save_without_ego(prefs, monkeypatch):
+@pytest.mark.parametrize("host,wsl,managed", [
+    ("darwin", False, True), ("linux", True, True), ("linux", False, False),
+])
+def test_http_preferences_read_legacy_and_save_without_ego(prefs, monkeypatch, host, wsl, managed):
     prefs.write_text(json.dumps({"version": 2, "public_profile": {"id": "Profile 5"}}))
     prefs.chmod(0o600)
     install_offline_quotas(server, monkeypatch=monkeypatch)
     monkeypatch.setattr(server, "FRESH_MODE", False)
     monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server.sys, "platform", host)
+    monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
     monkeypatch.setattr(server, "_browser_profiles_cached",
                         lambda **_: pytest.fail("personal browser save queried ego lite"))
 
@@ -44,7 +49,9 @@ def test_http_preferences_read_legacy_and_save_without_ego(prefs, monkeypatch):
                 return response.status, (json.loads(data) if response.headers.get_content_type()
                                          == "application/json" else None)
 
-        assert request("GET")[1]["personal_browser"] == "chrome"
+        initial = request("GET")[1]
+        assert initial["personal_browser"] == "chrome"
+        assert initial["managed_personal_browser"] is managed
         assert request("POST", {"personal_browser": "brave"}, "http://example.test")[0] == 403
         assert request("POST", {"personal_browser": "/arbitrary/path"})[0] == 400
         status, saved = request("POST", {"personal_browser": "brave"})
@@ -326,3 +333,175 @@ def test_browser_catalog_only_advertises_verified_os_choices(monkeypatch):
     assert result["id"] == "brave"
     monkeypatch.setattr(server, "FRESH_MODE", True)
     assert server._managed_personal_catalog("brave", child_tools, {}) is None
+
+
+@pytest.fixture
+def permission_browser_tools(monkeypatch):
+    modes = {"claude-code": ["off", "personal"], "codex": ["off", "personal"]}
+    tools = SimpleNamespace(
+        native_codex_config=lambda **_: {},
+        launch_browser_modes=lambda *_args, **_kwargs: modes,
+        _browser_npx=lambda: "fixture-npx",
+        _native_codex_browser=lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: tools)
+    monkeypatch.setattr(server, "_child_resume_module", lambda: None)
+    return modes
+
+
+@pytest.mark.parametrize("browser", ["brave", "edge"])
+def test_permission_options_use_the_saved_browser_when_chrome_is_stopped(
+        browser, prefs, monkeypatch, permission_browser_tools):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    assert server._patch_browser_prefs({"personal_browser": browser})[0] == 200
+    probed = []
+
+    def readiness(browser_id, *, wsl):
+        probed.append((browser_id, wsl))
+        if browser_id == "chrome":
+            return {"state": "stopped", "reason": "Chrome is stopped", "unavailable": True}
+        return {"state": "ready", "reason": "", "unavailable": False}
+
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status", readiness)
+    monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
+                        lambda **_: ("Chrome is stopped", True))
+    modes, unavailable, statuses = server._permission_browser_catalog()
+    assert probed == [(browser, False)]
+    for harness in ("claude-code", "codex"):
+        assert statuses[harness]["state"] == "ready"
+        assert server._browser_control_options(harness, modes, unavailable, statuses) == (
+            ("off", "personal"), {})
+
+
+def test_native_linux_keeps_legacy_personal_permission_options(
+        prefs, monkeypatch, permission_browser_tools):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    assert server._patch_browser_prefs({"personal_browser": "edge"})[0] == 200
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Native Linux requested managed browser readiness")
+
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status", unexpected)
+    monkeypatch.setattr(chrome_readiness, "personal_browser_reason", unexpected)
+    modes, unavailable, statuses = server._permission_browser_catalog()
+    assert modes == permission_browser_tools and not statuses
+    assert server._browser_control_options("codex", modes, unavailable, statuses) == (
+        ("off", "personal"), {})
+
+
+@pytest.mark.parametrize("state", ["ready", "approval", "stopped"])
+def test_temporary_only_devtools_does_not_hide_available_managed_permission(prefs, monkeypatch, state):
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_MANAGED_BROWSER_CACHE", {})
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_resume_module", lambda: None)
+    config = {"mcp_servers": {"chrome-devtools": {
+        "command": "npx", "args": ["chrome-devtools-mcp@1.10.1", "--isolated"],
+    }}}
+    monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: config)
+    monkeypatch.setattr(child_tools, "_browser_npx", lambda *_: {"command": "/fixture/npx"})
+    monkeypatch.setattr(child_tools, "_agy_inherited_servers", lambda *_: {})
+    monkeypatch.setattr(child_tools, "ego_state", lambda *_: {"state": "not_installed"})
+    assert server._patch_browser_prefs({"personal_browser": "brave"})[0] == 200
+    monkeypatch.setattr(chrome_readiness, "_mac_state", lambda browser: state if browser == "brave" else "stopped")
+    modes, unavailable, statuses = server._permission_browser_catalog()
+    assert modes["codex"] == ["off", "temporary"]
+    assert statuses["codex"]["state"] == state
+    options, reasons = server._browser_control_options("codex", modes, unavailable, statuses)
+    if state == "stopped":
+        assert options == ("off", "temporary")
+        assert reasons["personal"] == statuses["codex"]["reason"]
+    else:
+        assert options == ("off", "temporary", "personal")
+        assert "personal" not in reasons
+
+
+@pytest.mark.parametrize("check_only", [True, False], ids=["preflight", "resume"])
+def test_same_personal_permission_keeps_recorded_browser_and_approval(prefs, tmp_path, monkeypatch, check_only):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    assert server._patch_browser_prefs({"personal_browser": "edge"})[0] == 200
+    saved = {**child_tools.normalize(tools={"browser_mode": "personal", "personal_browser": "brave"}),
+             "claude_chrome": False, "standalone": True}
+    for name in ("claude", "resume", "cleanup-child-agent.sh"):
+        helper = tmp_path / name
+        helper.touch()
+        helper.chmod(0o700)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "HOOKS_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "ABS_CLAUDE", str(tmp_path / "claude"))
+    monkeypatch.setattr(server, "_child_session_live", lambda *_: False)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_permission_resume_material",
+                        lambda *_args, **_kwargs: ("claude", "claude", {}, None, saved, str(tmp_path)))
+    monkeypatch.setattr(server, "_claude_resume_proxy_runner", lambda: str(tmp_path / "resume"))
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda _: {"existing_agent_id": {}})
+    monkeypatch.setattr(child_tools, "claude_mcp_definitions", lambda *_: {})
+    monkeypatch.setattr(child_tools, "check_screen_relay", lambda *_args, **_kwargs: None)
+    planned = []
+    probed = []
+    warning = "Choose Allow in Brave Browser."
+
+    def approval(browser, *, allow_cached):
+        probed.append(browser)
+        assert not allow_cached
+        return {"state": "approval", "reason": warning, "unavailable": False}
+
+    monkeypatch.setattr(server, "_managed_personal_status", approval)
+    monkeypatch.setattr(child_tools, "claude_plan", lambda spec, **_: planned.append(spec))
+    monkeypatch.setattr(server, "_resume_capability", lambda *_args, **_kwargs: "ready")
+    monkeypatch.setattr(server, "do_resume", lambda *_args, **_kwargs: {
+        "ok": True, "action": "resumed", "warning": "Fixture warning",
+    })
+    committed = []
+    module = SimpleNamespace(boot_time=lambda: 1,
+                             begin_tools_change=lambda *_args, **_kwargs: "fixture-generation",
+                             owned_tools_change=lambda _: nullcontext(),
+                             finish_tools_change=lambda *_args, commit: committed.append(commit))
+    result = server._jump_with_tools(
+        "FixtureCurie", module, base=server._TOOLS_UNSET,
+        tools=server._TOOLS_UNSET, open_terminal=False, audit={}, check_only=check_only,
+        permission={"history_session_id": "fixture-history", "browser_mode": "personal"})
+    assert probed == ["brave"]
+    spec = child_tools.normalize(tools={"browser_mode": "personal", "personal_browser": "brave"})
+    assert planned == [spec]
+    if check_only:
+        assert result == {"ok": True, "action": "validated", "warning": warning}
+        assert committed == []
+    else:
+        assert result == {"ok": True, "action": "resumed", "warning": "Fixture warning · " + warning,
+                          "tools_changed": True, **spec}
+        assert committed == [True]
+
+
+@pytest.mark.parametrize("state", ["approval", "reply_timeout"])
+def test_wsl_picker_reuses_one_live_chrome_probe_for_managed_and_legacy_catalogs(
+        prefs, monkeypatch, permission_browser_tools, state):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_MANAGED_BROWSER_CACHE", {})
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setattr(server, "_browser_ego_state", lambda: {"state": "not_installed", "reason": ""})
+    tools = server._child_tools_module()
+    tools.ego_on_wsl = lambda: False
+    tools._windows_browser_npx = lambda: {"command": "/fixture/node.exe"}
+    probed = []
+
+    def probe(browser=None):
+        probed.append(browser)
+        return state
+
+    monkeypatch.setattr(chrome_readiness, "_windows_state", probe)
+    catalog = server._spawn_browser_catalog()
+    assert probed == ["chrome"]
+    managed = catalog["browser"]["personal"]["status_by_harness"]["codex"]
+    assert managed["state"] == ("timeout" if state == "reply_timeout" else state)
+    legacy = catalog["personal_browser_status"]["codex"]
+    reason, unavailable = chrome_readiness.legacy_chrome_reason(state, wsl=True)
+    assert legacy == {"reason": reason, "unavailable": unavailable}

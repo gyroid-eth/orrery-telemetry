@@ -238,7 +238,7 @@ API 58 は、Mac と WSL で Chrome DevTools MCP の My Chrome を使うハー�
 
 API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の両方の `GET /api/spawn-names` に `browser.personal` を追加します。`id` は保存済みの設定、`choices` はその OS で動作確認済みのブラウザーの ID と表示名、`status_by_harness` はハーネスごとの状態です。状態は `{state, reason, unavailable}` で、`absent`、`stopped`、`debugging`、`approval`、`ready`、`permission`、`interop`、`timeout`、`unknown` を返します。`approval` では起動でき、接続は利用者がブラウザー上で許可します。My Browser の表示にはこの項目を使います。従来のカタログと ID を省略した起動リクエストは従来どおりです。
 
-`GET /api/browser-prefs` は `personal_browser`、`public_profile`、`login_profiles` を返します。ブラウザーの既定は `chrome` です。同一オリジンの `POST /api/browser-prefs` は JSON の部分更新を受け付け、保存した値を `ok: true`、`version: 3` とともに返します。ID は `chrome`、`brave`、`edge` です。ego lite が停止中でもブラウザーの設定は保存できます。ego lite のプロフィールを更新するときは、起動中の ego lite に照会します。
+`GET /api/browser-prefs` は `personal_browser`、`public_profile`、`login_profiles` と、読み取り専用の対応フラグ `managed_personal_browser` を返します。既存セッションの権限変更で新たに My Browser を選ぶ場合、このフラグが `true` のときだけブラウザー ID を送ります。ブラウザーの既定は `chrome` です。同一オリジンの `POST /api/browser-prefs` は JSON の部分更新を受け付け、保存した値を `ok: true`、`version: 3` とともに返します。ID は `chrome`、`brave`、`edge` です。ego lite が停止中でもブラウザーの設定は保存できます。ego lite のプロフィールを更新するときは、起動中の ego lite に照会します。
 
 `POST /api/spawn` の `tools: {"browser_mode":"personal","personal_browser":"brave"}` で、画面で確認したブラウザーを指定します。保存済みの設定と異なる場合や接続できない場合は起動を拒否します。Claude Code、Codex、dsh、Hermes、Antigravity は共通の DevTools MCP を使います。権限変更では、`permission` の `browser_mode: "personal"` と併せて `personal_browser` を指定します。会話の再開では、その後設定が変わっても起動記録の ID を使います。
 

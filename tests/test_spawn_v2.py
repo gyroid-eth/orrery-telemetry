@@ -37,6 +37,8 @@ def _no_real_claude_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(claude_models, "_bound_child_path", None)
     monkeypatch.setattr(server, "HOOKS_DIR", str(tmp_path / "no-installed-hooks"))
     monkeypatch.setattr(server.chrome_readiness, "personal_browser_reason", lambda *, wsl: ("", False))
+    monkeypatch.setattr(server.chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: {"state": "ready", "reason": "", "unavailable": False})
 
 
 @pytest.fixture

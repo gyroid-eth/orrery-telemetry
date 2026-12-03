@@ -10787,10 +10787,17 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             reason = _spawn_computer_catalog().get("computer_use_reason")
             if reason:
                 raise ValueError(reason)
-        if browser := permission.get("personal_browser"):
-            browser_warning = _check_selected_personal_browser(browser)["reason"]
+        selected_browser = permission.get("personal_browser")
+        if selected_browser:
+            browser_warning = _check_managed_personal_browser(selected_browser)["reason"]
+        elif permission.get("browser_mode") == "personal" and (browser := old["tools"].get("personal_browser")):
+            # A restart with the current permission keeps the browser recorded
+            # for this conversation. The launch planner rechecks that browser.
+            permission = {**permission, "personal_browser": browser}
         spec = selection.normalize(old["base"], selection.change_permission(
             old["tools"], permission, servers, managed_screen=wsl_agy))
+        if not selected_browser and (browser := spec["tools"].get("personal_browser")):
+            browser_warning = _check_managed_personal_browser(browser, match_preferences=False)["reason"]
         if (permission.get("browser_mode") == "personal"
                 and "personal_browser" not in permission and provider in _PERSONAL_BROWSER_HARNESSES):
             status = _personal_browser_status(
@@ -10807,7 +10814,7 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             elif "browser_use" in permission:
                 keep_browser_off = not permission["browser_use"]
     elif tools is not _TOOLS_UNSET and (browser := spec["tools"].get("personal_browser")):
-        _check_selected_personal_browser(browser)
+        _check_managed_personal_browser(browser)
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
         # A check_only request is the display forecast; the same call without
@@ -11791,13 +11798,17 @@ def _managed_personal_status(browser, *, allow_cached):
     return result
 
 
-def _managed_personal_catalog(browser, tools, modes, config=None):
-    if FRESH_MODE or GLOBAL_MODE or (sys.platform != "darwin" and not _is_wsl()):
+def _managed_personal_browser_supported():
+    return not (FRESH_MODE or GLOBAL_MODE) and (sys.platform == "darwin" or _is_wsl())
+
+
+def _managed_personal_catalog(browser, tools, modes, config=None, *, allow_cached=True, readiness=None):
+    if not _managed_personal_browser_supported():
         return None
     wsl = _is_wsl()
     choices = chrome_readiness.verified_browser_choices(wsl=wsl)
     if browser in {choice["id"] for choice in choices}:
-        status = _managed_personal_status(browser, allow_cached=True)
+        status = readiness if readiness is not None else _managed_personal_status(browser, allow_cached=allow_cached)
         if not status["unavailable"]:
             try:
                 tools._windows_browser_npx() if wsl else tools._browser_npx()
@@ -11819,16 +11830,16 @@ def _managed_personal_catalog(browser, tools, modes, config=None):
     return {"id": browser, "choices": choices, "status_by_harness": statuses}
 
 
-def _check_selected_personal_browser(browser):
+def _check_managed_personal_browser(browser, *, match_preferences=True):
     changed = "My Browser changed in Settings. Refresh and review the browser before launching."
-    if browser != _browser_prefs()["personal_browser"]:
+    if match_preferences and browser != _browser_prefs()["personal_browser"]:
         raise ValueError(changed)
     wsl = _is_wsl()
-    if ((sys.platform != "darwin" and not wsl) or
+    if (not _managed_personal_browser_supported() or
             browser not in {choice["id"] for choice in chrome_readiness.verified_browser_choices(wsl=wsl)}):
         raise ValueError("This My Browser choice has not been verified on this OS.")
     status = _managed_personal_status(browser, allow_cached=False)
-    if browser != _browser_prefs()["personal_browser"]:
+    if match_preferences and browser != _browser_prefs()["personal_browser"]:
         raise ValueError(changed)
     if status["unavailable"]:
         raise ValueError(status["reason"])
@@ -11849,21 +11860,28 @@ def _spawn_browser_catalog():
                          "On WSL2, ego lite is available for new Claude agents in legacy mode. "
                          "Parented children require the child sandbox to be off.")
     prefs = _browser_prefs()
+    browser = prefs.get("personal_browser", "chrome")
     catalog = {"browser_modes": modes,
                "browser": {"ego": {"state": ego["state"], "platform": sys.platform,
                                    "reason": ego["reason"]},
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
-    if personal := _managed_personal_catalog(prefs.get("personal_browser", "chrome"), tools, modes, config):
+    # Share the probe result before either consumer applies its own MCP policy.
+    chrome_probe = (_managed_personal_status(browser, allow_cached=False)
+                    if browser == "chrome" and _is_wsl() and _managed_personal_browser_supported() else None)
+    if personal := _managed_personal_catalog(
+            browser, tools, modes, config, allow_cached=False, readiness=chrome_probe):
         catalog["browser"]["personal"] = personal
     harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES if "personal" in modes.get(key, ())}
-    if status := _personal_browser_status(harnesses, tools, config, allow_cached=False):
+    legacy_readiness = (chrome_readiness.legacy_chrome_reason(chrome_probe["state"], wsl=True)
+                        if chrome_probe is not None else None)
+    if status := _personal_browser_status(harnesses, tools, config, readiness=legacy_readiness):
         catalog["personal_browser_status"] = status
     return catalog
 
 
-def _personal_browser_status(harnesses, tools, config, *, allow_cached=False):
+def _personal_browser_status(harnesses, tools, config, *, allow_cached=False, readiness=None):
     wsl = _is_wsl()
     if sys.platform != "darwin" and not wsl:
         return {}
@@ -11875,16 +11893,21 @@ def _personal_browser_status(harnesses, tools, config, *, allow_cached=False):
             harnesses = harnesses - {"codex"}
     if not harnesses:
         return {}
-    reason, unavailable = _personal_browser_readiness(wsl, allow_cached=allow_cached)
+    if readiness is None:
+        readiness = _personal_browser_readiness(wsl, allow_cached=allow_cached)
+    reason, unavailable = readiness
     return {key: {"reason": reason, "unavailable": unavailable} for key in sorted(harnesses)} if reason else {}
 
 
 def _permission_browser_catalog():
-    """Browser modes for an existing session, plus live My Chrome health."""
+    """Browser modes and readiness for new choices on an existing session."""
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
     modes = tools.launch_browser_modes(config, unavailable=unavailable, legacy_new_spawn=False)
+    personal = _managed_personal_catalog(_browser_prefs()["personal_browser"], tools, modes, config)
+    if personal:
+        return modes, unavailable, personal["status_by_harness"]
     harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES
                  if "personal" in modes.get(key, ())}
     return modes, unavailable, _personal_browser_status(
@@ -11892,17 +11915,21 @@ def _permission_browser_catalog():
 
 
 def _browser_control_options(browser_kind, modes, unavailable, personal_status):
-    """Keep an unready My Chrome out of a card's selectable Browser modes."""
+    """Keep an unavailable personal browser out of the card's options."""
     options = tuple((modes or {}).get(browser_kind, ("off",)))
     reasons = dict(unavailable or {})
     ego = reasons.get("ego")
     if ego and "harness_reasons" in ego:
         reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
     status = (personal_status or {}).get(browser_kind)
-    # Restart's check_only rejects every readiness reason except the approval
-    # prompt, so the card must not offer the mode in those cases.
-    if (status and "personal" in options and status.get("reason")
-            and status["reason"] != chrome_readiness.APPROVAL_REASON):
+    if status and "state" in status:
+        if status["unavailable"]:
+            options = tuple(option for option in options if option != "personal")
+            reasons["personal"] = status["reason"]
+        elif status["state"] in {"ready", "approval"} and "personal" not in options:
+            options += ("personal",)
+    elif (status and "personal" in options and status.get("reason")
+          and status["reason"] != chrome_readiness.APPROVAL_REASON):
         options = tuple(option for option in options if option != "personal")
         reasons["personal"] = status["reason"]
     return options, reasons
@@ -12708,7 +12735,7 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         if provider == "claude":
             tools_module.merge_chrome(spec, chrome, chrome_device)
         if browser := spec["tools"].get("personal_browser"):
-            _check_selected_personal_browser(browser)
+            _check_managed_personal_browser(browser)
     except ValueError as exc:
         return (), str(exc)
     args: list[str] = []
@@ -14373,7 +14400,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/browser-profiles':
                 payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state(profile_status=True)}
             elif path=='/api/browser-prefs':
-                payload=_browser_prefs()
+                payload={**_browser_prefs(), "managed_personal_browser": False}
             elif path=='/api/name-status':
                 payload=dict(name=query.get('name',[''])[0],status=_spawn_name_status(query.get('name',[''])[0]))
             elif path=='/api/suggest-name':
@@ -14696,7 +14723,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "ego": _browser_ego_state(profile_status=True)}).encode(),
                        "application/json; charset=utf-8")
         elif path == "/api/browser-prefs":
-            self._send(200, json.dumps(_browser_prefs()).encode(), "application/json; charset=utf-8")
+            payload = {**_browser_prefs(), "managed_personal_browser": _managed_personal_browser_supported()}
+            self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/name-status":
             query = parse_qs(urlparse(self.path).query)
             name = (query.get("name") or [""])[0]
