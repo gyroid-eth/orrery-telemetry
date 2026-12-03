@@ -561,6 +561,15 @@ def test_default_mcp_still_routes_by_project_with_optional_scope_schema(
                     )
                     if tool.name == "send_message":
                         properties.pop("reply_to")
+                    if tool.name == "fetch_inbox":
+                        properties["since_id"] = {
+                            "anyOf": [
+                                {"type": "integer", "minimum": 0, "maximum": 2**63 - 1},
+                                {"type": "null"},
+                            ],
+                            "default": None,
+                        }
+                        assert "since_id" not in tool.inputSchema.get("required", [])
                     if tool.name == "summarize_thread":
                         properties.pop("message_id")
                         properties["thread_id"] = tool.inputSchema["properties"][
