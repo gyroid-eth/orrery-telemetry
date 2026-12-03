@@ -72,6 +72,12 @@ precedence over that `off` setting. Both launch and resume use the Dashboard
 process environment first and fall back to the literal `export` settings in
 the installation's `env.sh` when those variables are empty or unset.
 
+When launchd on macOS or a service manager on Linux/WSL starts the Dashboard,
+it skips `~/.zshrc` and `~/.bashrc`, so add an `export` line for
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` to the installation's `env.sh`.
+`scripts/install.sh` regenerates `env.sh` without preserving this setting,
+so add the line again after rerunning the installer.
+
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>
