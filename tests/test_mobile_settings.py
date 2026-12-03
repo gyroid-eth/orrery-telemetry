@@ -6,12 +6,14 @@ real launchd domain, the live reader port or a real Tailscale.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import datetime as dt
 import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import socket
 import stat
 import subprocess
@@ -485,8 +487,148 @@ def test_status_without_tailscale_says_so(env, monkeypatch):
 
 # --- the installed command ----------------------------------------------------
 
+MOBILE_COMMAND = REPO / 'bin/agentstack-mobile'
+
+
+@pytest.fixture
+def legacy_python(env, monkeypatch):
+    for variable in ('AGENTSTACK_PYTHON', 'ORRERY_PYTHON', 'AGENTSTACK_MOBILE_REEXEC'):
+        monkeypatch.delenv(variable, raising=False)
+    path = env.tools / 'legacy-python'
+    bootstrap = f'''
+import runpy, sys
+sys.executable = {str(path)!r}
+sys.version_info = (3, 9, 25)
+if sys.argv[1:4] == ['-I', '-S', '-c']:
+    exec(sys.argv[4])
+else:
+    sys.argv = sys.argv[1:]
+    runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+    return write_exec(path, f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(bootstrap)} "$@"\n')
+
+
+def apply_from(legacy_python, command=MOBILE_COMMAND):
+    return subprocess.run(
+        [str(legacy_python), str(command), 'apply'],
+        input=json.dumps({'access': True, 'owner_login': OWNER, 'public_origin': ORIGIN}),
+        capture_output=True, text=True, timeout=15,
+    )
+
+
+@pytest.mark.parametrize('source', ['environment', 'installed', 'script_root', 'orrery'])
+def test_cli_reexec_writes_plist_with_selected_python(env, legacy_python, monkeypatch, source):
+    direct = env.tools / 'direct-python'
+    installed = env.tools / "installed user's Python"
+    fallback = env.tools / 'fallback-python'
+    for path in (direct, installed, fallback):
+        path.symlink_to(sys.executable)
+
+    root = env.home / '.agentstack'
+    command = MOBILE_COMMAND
+    if source == 'script_root':
+        monkeypatch.delenv('AGENTSTACK_HOME')
+        (root / 'bin').mkdir()
+        command = write_exec(root / 'bin/agentstack-mobile', MOBILE_COMMAND.read_text())
+        (root / 'dashboard').symlink_to(REPO / 'dashboard', target_is_directory=True)
+
+    if source == 'installed':
+        old_alias = env.tools / 'old-alias'
+        old_alias.symlink_to(legacy_python)
+        monkeypatch.setenv('AGENTSTACK_PYTHON', str(old_alias))
+    elif source == 'environment':
+        monkeypatch.setenv('AGENTSTACK_PYTHON', str(direct))
+    elif source == 'orrery':
+        monkeypatch.setenv('AGENTSTACK_PYTHON', str(env.tools / 'missing-python'))
+        installed.unlink()
+        write_exec(installed, legacy_python.read_text())
+    monkeypatch.setenv('ORRERY_PYTHON', str(fallback))
+
+    marker = env.tools / 'shell-ran'
+    unrelated = shlex.quote(f'first line\nexport AGENTSTACK_PYTHON={direct}\nlast line')
+    (root / 'env.sh').write_text(
+        f'export UNRELATED={unrelated}\n'
+        f'export OTHER="$(touch {shlex.quote(str(marker))})"\n'
+        f'export AGENTSTACK_PYTHON={shlex.quote(str(installed))}\n',
+    )
+    expected = {'environment': direct, 'installed': installed, 'script_root': installed, 'orrery': fallback}[source]
+
+    # The fake job already owns the port, so replacing it can report ready immediately.
+    env.state.write_text(str(ms.plist_path()))
+    with holding(env.port):
+        done = apply_from(legacy_python, command)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert json.loads(done.stdout)['settings']['access'] is True
+    job = plistlib.loads(ms.plist_path().read_bytes())
+    assert job['ProgramArguments'][0] == str(expected)
+    assert not marker.exists()
+
+
+def test_cli_keeps_existing_error_when_no_candidate_is_usable(env, legacy_python, monkeypatch):
+    candidate = env.tools / 'not-python'
+    write_exec(candidate, '#!/bin/sh\nexit 0\n')
+    monkeypatch.setenv('AGENTSTACK_PYTHON', str(candidate))
+    before = ms.settings_path().read_bytes()
+    done = apply_from(legacy_python)
+    assert done.returncode == 2, done.stderr
+    assert json.loads(done.stdout) == {'ok': False, 'error': 'python_too_old'}
+    assert ms.settings_path().read_bytes() == before and env.calls() == []
+
+
+def test_cli_probe_does_not_recurse_into_the_helper(env, legacy_python, monkeypatch):
+    calls = shlex.quote(str(env.tools / 'probe-calls'))
+    candidate = write_exec(env.tools / 'self-invoking-python', f'''#!/bin/sh
+printf '%s\\n' "${{AGENTSTACK_MOBILE_REEXEC:-missing}}" >> {calls}
+[ "$(wc -l < {calls})" -eq 1 ] || exit 1
+exec {shlex.quote(str(legacy_python))} {shlex.quote(str(MOBILE_COMMAND))} "$@"
+''')
+    monkeypatch.setenv('AGENTSTACK_PYTHON', str(candidate))
+    done = apply_from(legacy_python)
+    assert done.returncode == 2, done.stderr
+    assert json.loads(done.stdout) == {'ok': False, 'error': 'python_too_old'}
+    assert (env.tools / 'probe-calls').read_text().splitlines() == ['1']
+
+
+def test_cli_reexec_guard_when_candidate_starts_an_old_python(env, legacy_python, monkeypatch):
+    calls = env.tools / 'candidate-calls'
+    candidate = write_exec(env.tools / 'misreporting-python', f'''#!/bin/sh
+if [ "$1" = '-I' ]; then
+    exec {shlex.quote(sys.executable)} "$@"
+fi
+echo called >> {shlex.quote(str(calls))}
+exec {shlex.quote(str(legacy_python))} "$@"
+''')
+    monkeypatch.setenv('AGENTSTACK_PYTHON', str(candidate))
+    done = apply_from(legacy_python)
+    assert done.returncode == 2, done.stderr
+    assert json.loads(done.stdout) == {'ok': False, 'error': 'python_too_old'}
+    assert calls.read_text().splitlines() == ['called']
+    assert env.calls() == []
+
+
+def test_cli_tries_next_python_if_exec_fails(env, legacy_python, monkeypatch):
+    candidate = write_exec(env.tools / 'vanishing-python', f'''#!/bin/sh
+rm "$0"
+exec {shlex.quote(sys.executable)} "$@"
+''')
+    fallback = env.tools / 'fallback-python'
+    fallback.symlink_to(sys.executable)
+    monkeypatch.setenv('AGENTSTACK_PYTHON', str(candidate))
+    monkeypatch.setenv('ORRERY_PYTHON', str(fallback))
+    env.state.write_text(str(ms.plist_path()))
+    with holding(env.port):
+        done = apply_from(legacy_python)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    assert not candidate.exists()
+    assert plistlib.loads(ms.plist_path().read_bytes())['ProgramArguments'][0] == str(fallback)
+
+
+def test_cli_parses_as_python_39():
+    ast.parse(MOBILE_COMMAND.read_text(), filename=str(MOBILE_COMMAND), feature_version=(3, 9))
+
+
 def test_command_prints_json_and_fixed_error_codes(env):
-    run = lambda *a, stdin='': subprocess.run([sys.executable, str(REPO / 'bin/agentstack-mobile'), *a],
+    run = lambda *a, stdin='': subprocess.run([sys.executable, str(MOBILE_COMMAND), *a],
                                               input=stdin, capture_output=True, text=True, env=os.environ, timeout=30)
     done = run('status')
     assert done.returncode == 0 and json.loads(done.stdout)['settings']['access'] is False
