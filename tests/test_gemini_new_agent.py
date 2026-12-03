@@ -1331,11 +1331,23 @@ def test_resources_row_precedes_advanced_controls():
         '<details class="spm-row full spm-advanced" id="spm-advanced">')
 
 
-def test_rendered_dashboard_keeps_server_language_defaults(monkeypatch):
+@pytest.mark.parametrize(
+    ("wsl", "expected"),
+    [
+        pytest.param(False, {"language": "en", "murmur": None}, id="non-wsl"),
+        pytest.param(True, {"language": "en", "murmur": None, "mobileServe": True}, id="wsl"),
+    ],
+)
+def test_rendered_dashboard_keeps_server_language_defaults(monkeypatch, wsl, expected):
     source = (ROOT / "dashboard" / "index.html").read_bytes()
-    monkeypatch.setattr(server, "DASHBOARD_LANG", "en")
-    rendered = server._render_dashboard_index(source, "en").decode("utf-8")
-    assert 'const AGENTSTACK_SERVER_DEFAULTS={"language":"en","murmur":null};' in rendered
+    monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
+    monkeypatch.setattr(server, "_dsh_enabled", lambda: False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "DASHBOARD_MURMUR", "")
+    rendered = server._render_dashboard_index(source, "en", server.DASHBOARD_MURMUR).decode("utf-8")
+    defaults = re.search(r"const AGENTSTACK_SERVER_DEFAULTS=(\{.*?\});", rendered)
+    assert defaults is not None
+    assert json.loads(defaults.group(1)) == expected
 
 
 _UI_FUNCTIONS = (
