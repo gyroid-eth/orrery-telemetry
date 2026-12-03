@@ -1,4 +1,4 @@
-"""A Codex child in a git worktree keeps the hook trust its user already gave.
+"""A Codex child keeps existing hook trust when the manifest path changes.
 
 Codex records hook trust in config.toml as
 `[hooks.state."<path>/.codex/hooks.json:<event>:<i>:<j>"] trusted_hash = ...`.
@@ -72,6 +72,305 @@ def _build(tmp_path: Path, source_home: Path, work_dir: Path | None) -> dict:
         python_bin="", mcp_profile="inherit", work_dir=work_dir,
     )
     return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["hooks"]["state"]
+
+
+@pytest.fixture
+def user_hook_paths(tmp_path):
+    source = tmp_path / "codex-home"
+    source.mkdir()
+    child = tmp_path / "runtime" / "child-agents" / f"{NAME}.codex-home"
+    return source / "hooks.json", child / "hooks.json"
+
+
+def _build_user_hook_state(tmp_path, source_hooks, state):
+    config_path = source_hooks.with_name("config.toml")
+    config_text = child_resume._emit_toml({"hooks": {"state": state}})
+    private(config_path, config_text)
+    result = _build(tmp_path, source_hooks.parent, None)
+    assert config_path.read_text(encoding="utf-8") == config_text
+    return result
+
+
+def test_child_home_keeps_trusted_and_disabled_user_hooks(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    trusted = {"trusted_hash": TRUSTED, "trusted_content_hash": OTHER, "enabled": True}
+    disabled = {"enabled": False}
+    original = {
+        f"{source}:session_start:0:0": trusted,
+        f"{source}:session_start:0:1": disabled,
+        f"{source}:session_start:0:2": {"enabled": True},
+        f"{source}:session_start:0:3": {"trusted_content_hash": OTHER},
+        f"{source}:session_start:0:4": {"trusted_hash": 42},
+        f"{source}.bak:session_start:0:0": {"trusted_hash": OTHER},
+    }
+    assert _build_user_hook_state(tmp_path, source, original) == {
+        **original,
+        f"{child}:session_start:0:0": trusted,
+        f"{child}:session_start:0:1": disabled,
+    }
+    assert child.is_symlink() and child.resolve() == source.resolve()
+
+
+@pytest.mark.parametrize("dangling_link", [False, True])
+def test_child_home_adds_no_state_without_a_user_hook_file(tmp_path, user_hook_paths, dangling_link):
+    source, child = user_hook_paths
+    if dangling_link:
+        source.symlink_to("missing.json")
+    original = {f"{source}:session_start:0:0": {"trusted_hash": TRUSTED}}
+    assert _build_user_hook_state(tmp_path, source, original) == original
+    assert not child.exists()
+
+
+@pytest.mark.parametrize("existing", [{"enabled": False}, {"trusted_hash": OTHER}, {}])
+def test_existing_child_hook_state_wins(tmp_path, user_hook_paths, existing):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    original = {
+        f"{source}:session_start:0:0": {"trusted_hash": TRUSTED},
+        f"{child}:session_start:0:0": existing,
+    }
+    assert _build_user_hook_state(tmp_path, source, original) == original
+
+
+@pytest.mark.parametrize("existing", [{"enabled": False}, {"trusted_hash": OTHER}, {"enabled": True}])
+def test_rebuilding_keeps_private_child_hook_state(tmp_path, user_hook_paths, existing):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    original = {f"{source}:session_start:0:0": {"trusted_hash": TRUSTED}}
+    child_key = f"{child}:session_start:0:0"
+    assert _build_user_hook_state(tmp_path, source, original)[child_key] == {"trusted_hash": TRUSTED}
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"].update({child_key: existing}))
+    assert _build_user_hook_state(tmp_path, source, original) == {**original, child_key: existing}
+    assert _build_user_hook_state(tmp_path, source, {}) == {child_key: existing}
+
+
+def test_rebuilding_keeps_child_disable_over_source_config_for_child_key(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    child_key = f"{child}:session_start:0:0"
+    original = {child_key: {"trusted_hash": TRUSTED, "enabled": True}}
+    _build_user_hook_state(tmp_path, source, original)
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"][child_key].update(enabled=False))
+    assert _build_user_hook_state(tmp_path, source, original) == {
+        child_key: {"trusted_hash": TRUSTED, "enabled": False},
+    }
+
+
+def test_rebuilding_ignores_hook_state_from_another_proxy_binding(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    original = {f"{source}:session_start:0:0": {"trusted_hash": TRUSTED}}
+    child_key = f"{child}:session_start:0:0"
+    _build_user_hook_state(tmp_path, source, original)
+    config = child.with_name("config.toml")
+    _set_case_config(config, lambda c: c["hooks"]["state"].update({child_key: {"trusted_hash": OTHER}}))
+    _set_case_config(config, lambda c: c["mcp_servers"]["orrery-mail"]["env"].update(
+        AGENTSTACK_PROXY_AGENT_NAME="AnotherAgent"))
+    assert _build_user_hook_state(tmp_path, source, original)[child_key] == {"trusted_hash": TRUSTED}
+
+
+def test_symlinked_runtime_uses_physical_child_key_and_keeps_legacy_disable(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    real_parent = tmp_path / "physical"
+    (real_parent / "runtime").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(real_parent)
+    # Build with a symlink in the runtime's parent path.
+    work_path = tmp_path / "alias"
+    child = work_path / "runtime" / "child-agents" / child.parent.name / child.name
+    physical_child = real_parent / "runtime" / "child-agents" / child.parent.name / child.name
+    original = {f"{source}:session_start:0:0": {"trusted_hash": TRUSTED}}
+    target_key = f"{physical_child}:session_start:0:0"
+    assert _build_user_hook_state(work_path, source, original) == {**original, target_key: {"trusted_hash": TRUSTED}}
+
+    def legacy_disable(config):
+        state = config["hooks"]["state"]
+        del state[target_key]
+        state[f"{child}:session_start:0:0"] = {"enabled": False}
+
+    _set_case_config(child.with_name("config.toml"), legacy_disable)
+    assert _build_user_hook_state(work_path, source, original) == {**original, target_key: {"enabled": False}}
+
+
+@pytest.mark.parametrize("alias_entry", [
+    {"trusted_hash": TRUSTED}, {"trusted_hash": OTHER}, {"enabled": False},
+    {"trusted_hash": TRUSTED, "trusted_content_hash": OTHER},
+])
+def test_symlinked_user_hooks_carry_matching_aliases_once(tmp_path, user_hook_paths, alias_entry):
+    source, child = user_hook_paths
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    trusted = {"trusted_hash": TRUSTED}
+    original = {
+        f"{source}:session_start:0:0": trusted,
+        f"{manifest.resolve()}:session_start:0:0": alias_entry,
+        f"{manifest.resolve()}:session_start:0:1": trusted,
+    }
+    expected = {**original, f"{child}:session_start:0:1": trusted}
+    if alias_entry == trusted:
+        expected[f"{child}:session_start:0:0"] = trusted
+    elif alias_entry.get("enabled") is False:
+        expected[f"{child}:session_start:0:0"] = {"enabled": False}
+    assert _build_user_hook_state(tmp_path, source, original) == expected
+    assert child.resolve() == manifest.resolve()
+
+
+def test_unapproved_source_alias_blocks_copying_approval_from_realpath(tmp_path, user_hook_paths):
+    source, _child = user_hook_paths
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    original = {
+        f"{source}:session_start:0:0": {"enabled": True},
+        f"{manifest.resolve()}:session_start:0:0": {"trusted_hash": TRUSTED},
+    }
+    assert _build_user_hook_state(tmp_path, source, original) == original
+
+
+def test_source_alias_disable_overrides_stale_realpath_approval(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    source_key = f"{source}:session_start:0:0"
+    real_key = f"{manifest.resolve()}:session_start:0:0"
+    child_key = f"{child}:session_start:0:0"
+    approved = {"trusted_hash": TRUSTED, "enabled": True}
+    assert _build_user_hook_state(tmp_path, source, {source_key: approved, real_key: approved})[child_key] == approved
+    result = _build_user_hook_state(tmp_path, source, {source_key: {"enabled": False}, real_key: approved})
+    assert result[child_key] == {"enabled": False}
+
+
+def test_child_review_of_discovered_unapproved_hook_survives_rebuild(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo fixture"},
+        {"type": "command", "command": "echo second"},
+    ]}]}}), encoding="utf-8")
+    child_key = f"{child}:session_start:0:0"
+    second_key = f"{child}:session_start:0:1"
+    assert child_key not in _build_user_hook_state(tmp_path, source, {})
+    marker = child.parent / child_resume.CODEX_USER_HOOK_COPIES
+    record = json.loads(marker.read_text())
+    assert record["entries"] == {child_key: None, second_key: None}
+    reviewed = {"trusted_hash": TRUSTED, "enabled": True}
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"].update({child_key: reviewed}))
+    assert _build_user_hook_state(tmp_path, source, {})[child_key] == reviewed
+    assert json.loads(marker.read_text())["entries"][child_key] is None
+    assert _build_user_hook_state(tmp_path, source, {})[child_key] == reviewed
+
+
+def test_source_disable_overrides_an_independently_reviewed_child_hook(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo fixture"},
+    ]}]}}), encoding="utf-8")
+    source.symlink_to(manifest)
+    child_key = f"{child}:session_start:0:0"
+    _build_user_hook_state(tmp_path, source, {})
+    approval = {"trusted_hash": TRUSTED, "enabled": True}
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"].update({child_key: approval}))
+    assert _build_user_hook_state(tmp_path, source, {})[child_key] == approval
+
+    disabled = {f"{source}:session_start:0:0": {"enabled": False},
+                f"{manifest}:session_start:0:0": approval}
+    assert _build_user_hook_state(tmp_path, source, disabled)[child_key] == {"enabled": False}
+    assert _build_user_hook_state(tmp_path, source, disabled)[child_key] == {"enabled": False}
+
+
+def test_source_disable_does_not_replace_an_independent_child_disable(tmp_path, user_hook_paths):
+    source, child = user_hook_paths
+    source.write_text("{}\n", encoding="utf-8")
+    source_key = f"{source}:session_start:0:0"
+    child_key = f"{child}:session_start:0:0"
+    approval = {source_key: {"trusted_hash": TRUSTED}}
+    _build_user_hook_state(tmp_path, source, approval)
+    disabled = {"enabled": False}
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"].update({child_key: disabled}))
+    assert _build_user_hook_state(tmp_path, source, {source_key: disabled})[child_key] == disabled
+    assert _build_user_hook_state(tmp_path, source, approval)[child_key] == disabled
+
+
+def test_source_home_and_manifest_symlinks_preserve_physical_home_hook_key(tmp_path, user_hook_paths):
+    physical, child = user_hook_paths
+    alias = tmp_path / "aliased-codex-home"
+    alias.symlink_to(physical.parent.name)
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    physical.symlink_to(Path("..") / manifest.name)
+    source = alias / physical.name
+    physical_key = f"{physical}:session_start:0:0"
+    child_key = f"{child}:session_start:0:0"
+    approval = {"trusted_hash": TRUSTED, "enabled": True}
+    assert _build_user_hook_state(tmp_path, source, {physical_key: approval})[child_key] == approval
+
+    disabled = {physical_key: {"enabled": False}, f"{manifest}:session_start:0:0": approval}
+    assert _build_user_hook_state(tmp_path, source, disabled)[child_key] == {"enabled": False}
+
+
+@pytest.mark.parametrize("change", ["conflict", "disabled", "different-source", "revoked", "new-approval"])
+def test_rebuild_re_evaluates_the_previous_source_copy(tmp_path, user_hook_paths, change):
+    source, child = user_hook_paths
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    source_key = f"{source}:session_start:0:0"
+    real_key = f"{manifest.resolve()}:session_start:0:0"
+    child_key = f"{child}:session_start:0:0"
+    trusted = {"trusted_hash": TRUSTED}
+    original = {source_key: trusted, real_key: trusted}
+    assert _build_user_hook_state(tmp_path, source, original)[child_key] == trusted
+
+    # Saving the config may make Codex's default enabled value explicit.
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"][child_key].update(enabled=True))
+    expected_child = {}
+    if change == "conflict":
+        current = {source_key: {"enabled": True}, real_key: trusted}
+    elif change == "disabled":
+        current = {source_key: {"enabled": False}}
+        expected_child = {child_key: {"enabled": False}}
+    elif change == "new-approval":
+        current = {source_key: {"trusted_hash": OTHER}}
+        expected_child = {child_key: {"trusted_hash": OTHER}}
+    else:
+        current = {}
+        if change == "different-source":
+            replacement = tmp_path / "other-home"
+            replacement.mkdir()
+            source = replacement / "hooks.json"
+            source.write_bytes(manifest.read_bytes())
+
+    assert _build_user_hook_state(tmp_path, source, current) == {**current, **expected_child}
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "symlink", "empty"])
+def test_unverified_copy_record_cannot_retain_a_previous_grant(tmp_path, user_hook_paths, damage):
+    source, child = user_hook_paths
+    source.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo fixture"},
+    ]}]}}), encoding="utf-8")
+    child_key = f"{child}:session_start:0:0"
+    disabled_key = f"{child}:session_start:0:1"
+    source_state = {f"{source}:session_start:0:0": {"trusted_hash": TRUSTED}}
+    assert _build_user_hook_state(tmp_path, source, source_state)[child_key] == {"trusted_hash": TRUSTED}
+    _set_case_config(child.with_name("config.toml"), lambda c: c["hooks"]["state"].update({
+        disabled_key: {"enabled": False},
+    }))
+    marker = child.parent / child_resume.CODEX_USER_HOOK_COPIES
+    marker.unlink()
+    if damage == "invalid":
+        private(marker, "{\"version\":1,\"entries\":{\"bad\":false}}\n")
+    elif damage == "empty":
+        private(marker, '{"version":1,"entries":{}}\n')
+    elif damage == "symlink":
+        outside = tmp_path / "outside.json"
+        private(outside, '{"version":1,"entries":{}}\n')
+        marker.symlink_to(outside)
+
+    assert _build_user_hook_state(tmp_path, source, {}) == {disabled_key: {"enabled": False}}
 
 
 def test_the_source_checkouts_hook_trust_reaches_the_worktree_path(tmp_path):
@@ -366,6 +665,75 @@ def _set_case_config(path, change):
 
 def _child_hook_state(case, parent=PARENT):
     return case["build"](NAME, case["source"], parent).get("hooks", {}).get("state", {})
+
+
+def test_stale_parent_approval_cannot_override_current_user_hook_conflict(parent_case, tmp_path):
+    source = parent_case["source"] / "hooks.json"
+    manifest = tmp_path / "shared-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    source_key = f"{source}:session_start:0:0"
+    real_key = f"{manifest.resolve()}:session_start:0:0"
+    child = parent_case["runtime"] / "child-agents" / f"{NAME}.codex-home" / "hooks.json"
+    child_key = f"{child}:session_start:0:0"
+    trusted = {"trusted_hash": TRUSTED}
+    old = {source_key: trusted, real_key: trusted}
+    _set_case_config(parent_case["parent_home"] / "config.toml", lambda c: c["hooks"]["state"].update(old))
+    config_path = source.with_name("config.toml")
+    _set_case_config(config_path, lambda c: c.update(hooks={"state": old}))
+    assert _child_hook_state(parent_case)[child_key] == trusted
+
+    unreviewed = {"enabled": True}
+    _set_case_config(config_path, lambda c: c["hooks"]["state"].update({source_key: unreviewed}))
+    result = _child_hook_state(parent_case)
+    assert result[source_key] == unreviewed and result[real_key] == trusted
+    assert child_key not in result
+    assert result[PARENT_HOOK] == trusted
+
+
+@pytest.mark.parametrize("revocation", ["disabled", "removed"])
+def test_generated_parent_source_does_not_reintroduce_revoked_user_hook(parent_case, tmp_path, revocation):
+    case = parent_case
+    source = case["source"] / "hooks.json"
+    manifest = tmp_path / "shared-user-hooks.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    source.symlink_to(manifest)
+    source_key = f"{source}:session_start:0:0"
+    real_key = f"{manifest.resolve()}:session_start:0:0"
+    child = case["runtime"] / "child-agents" / f"{NAME}.codex-home" / "hooks.json"
+    child_key = f"{child}:session_start:0:0"
+    approved = {"trusted_hash": TRUSTED, "enabled": True}
+    config = source.with_name("config.toml")
+    _set_case_config(config, lambda c: c.update(hooks={"state": {source_key: approved, real_key: approved}}))
+    case["build"](PARENT, case["source"])
+    assert case["build"](NAME, case["parent_home"], PARENT)["hooks"]["state"][child_key] == approved
+    if revocation == "disabled":
+        _set_case_config(config, lambda c: c["hooks"]["state"].update({source_key: {"enabled": False}}))
+    else:
+        _set_case_config(config, lambda c: c["hooks"]["state"].clear())
+    state = case["build"](NAME, case["parent_home"], PARENT)["hooks"]["state"]
+    if revocation == "disabled":
+        assert state[child_key] == {"enabled": False}
+    else:
+        assert child_key not in state
+    assert tomllib.loads((case["parent_home"] / "config.toml").read_text())["hooks"]["state"][source_key] == approved
+
+
+def test_nested_generated_homes_refresh_current_user_hook_decision(parent_case):
+    case = parent_case
+    source = case["source"] / "hooks.json"
+    source.write_text("{}\n", encoding="utf-8")
+    source_key = f"{source}:session_start:0:0"
+    approved = {"trusted_hash": TRUSTED, "enabled": True}
+    config = source.with_name("config.toml")
+    _set_case_config(config, lambda c: c.update(hooks={"state": {source_key: approved}}))
+    case["build"](PARENT, case["source"])
+    case["build"]("MiddleCurie", case["parent_home"], PARENT)
+    middle = case["runtime"] / "child-agents" / "MiddleCurie.codex-home"
+    child_key = f"{case['runtime'] / 'child-agents' / (NAME + '.codex-home') / 'hooks.json'}:session_start:0:0"
+    assert case["build"](NAME, middle, "MiddleCurie")["hooks"]["state"][child_key] == approved
+    _set_case_config(config, lambda c: c["hooks"]["state"].clear())
+    assert child_key not in case["build"](NAME, middle, "MiddleCurie")["hooks"]["state"]
 
 
 @pytest.mark.parametrize("parent", ["", "UnknownParent", NAME])
