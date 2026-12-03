@@ -1245,7 +1245,9 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .terminal-send-menu{position:absolute;z-index:2;right:0;bottom:calc(100% + 8px);display:grid;min-width:148px;padding:4px;gap:2px;border:1px solid var(--hair);border-radius:16px;background:var(--panel);box-shadow:0 8px 24px color-mix(in srgb,var(--shade) 28%,transparent);transform-origin:bottom right;animation:terminal-options-open 220ms ease-out both}
 .terminal-send-options [hidden]{display:none}
 .terminal-send-menu .terminal-button{min-height:44px;padding:0 12px;text-align:left;color:var(--ink);background:var(--panel);border-color:transparent;border-radius:12px;white-space:nowrap}
-.terminal-send-menu .terminal-button:hover,.terminal-send-menu .terminal-button:focus-visible{background:var(--panel-2)}
+.terminal-send-menu .terminal-button:enabled:hover,.terminal-send-menu .terminal-button:focus-visible{background:var(--panel-2)}
+.terminal-send-menu .terminal-button:disabled{color:var(--ink-dim);cursor:default}
+.terminal-steer-reason{margin:0;padding:0 12px 8px;color:var(--ink-dim);font:11px/1.5 var(--mono)}
 .terminal-send-menu .terminal-button:focus-visible,.terminal-options-toggle:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
 html[data-color-theme=light] .mobile .terminal-options-toggle,
 html[data-color-theme=light] .mobile .terminal-send-menu{border-color:var(--theme-border-control)}
