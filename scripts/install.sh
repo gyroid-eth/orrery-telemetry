@@ -3152,6 +3152,8 @@ safe_merge_settings() {
     --skills-dir "$SKILLS_DIR"
     --claude-skills-dir "$CLAUDE_SKILLS_DIR"
     --backup-dir "$BACKUPS_DIR"
+    --manifest "$MANIFEST"
+    --existing-result "$SAFE_MERGE_RESULT_FILE"
     --installed-entries "$RUNTIME_DIR/settings-installed-entries.json"
   )
 
@@ -5604,9 +5606,12 @@ for raw in ("$NATIVE_MAIL_ENV", "$NATIVE_MAIL_RUNNER", "$NATIVE_MAIL_DEPLOYMENT"
     path = pathlib.Path(raw)
     if path.is_file() or path.is_symlink():
         owned_files.append(str(path))
+previous = (json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest_path.is_file() and not manifest_path.is_symlink() else {})
 merge_result_path = pathlib.Path("$SAFE_MERGE_RESULT_FILE")
-settings_merge = None
+settings_merge = previous.get("settings_merge")
 if merge_result_path.exists():
+    # The merge result includes ownership for earlier settings targets.
     settings_merge = json.loads(merge_result_path.read_text(encoding="utf-8"))
     owned_files.append(str(merge_result_path))
 mcp_merge_result_path = pathlib.Path("$MCP_MERGE_RESULT_FILE")
@@ -5616,8 +5621,6 @@ if mcp_merge_result_path.exists():
         mcp_merge_result_path.read_text(encoding="utf-8")
     )
     owned_files.append(str(mcp_merge_result_path))
-previous = (json.loads(manifest_path.read_text(encoding="utf-8"))
-            if manifest_path.is_file() and not manifest_path.is_symlink() else {})
 skills = runpy.run_path(str(pathlib.Path(sys.argv[21]) / "bin/lib/bundled_skill_links.py"))
 previous_skill_records = previous.get("skill_links", [])
 skill_records = list(skills["records"](install_dir, previous_skill_records))

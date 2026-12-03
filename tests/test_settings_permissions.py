@@ -13,6 +13,7 @@ Runnable two ways (no third-party dependency required):
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -325,6 +326,111 @@ def test_remove_keeps_backward_compatibility_with_old_skills_manifest():
         assert rc == 0, detail
         assert written == {"skillsDirectories": [user_skills], "theme": "dark"}
         assert detail["skills_dirs"]["removed"] == [legacy]
+
+
+def test_reinstall_carries_legacy_manifest_ownership_through_migrations():
+    for preexisting in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            settings_path = root / "settings.json"
+            hooks_dir = root / "hooks"
+            command = f"/bin/bash {hooks_dir / 'mark-agent-registered.sh'}"
+            legacy_matcher = "mcp__mcp-agent-mail__register_agent"
+            current_matcher = next(
+                entry["matcher"]
+                for entry in json.loads(_TEMPLATE.read_text())["hooks"]["PostToolUse"]
+                if "mark-agent-registered.sh" in entry["hooks"][0]["command"]
+            )
+            legacy_hook = {
+                "matcher": legacy_matcher,
+                "hooks": [{"type": "command", "command": command}],
+            }
+            current_hook = {**legacy_hook, "matcher": current_matcher}
+            legacy_deny = "mcp__mcp-agent-mail__hard_delete_agent"
+            current_allow = "mcp__orrery-mail__register_agent"
+            original = {
+                "hooks": {"PostToolUse": [legacy_hook]},
+                "permissions": {"allow": [legacy_matcher], "deny": [legacy_deny]},
+            }
+            if preexisting:
+                original["hooks"]["PostToolUse"].append(current_hook)
+                original["permissions"]["allow"].append(current_allow)
+
+            manifest = root / "install-state.json"
+            manifest.write_text(json.dumps({"settings_merge": {
+                "settings_path": str(settings_path.resolve()),
+                "hooks_dir": str(hooks_dir),
+                "entries": [{"event": "PostToolUse", "matcher": legacy_matcher, "command": command}],
+                "permissions": {"added": {"allow": [legacy_matcher], "deny": [legacy_deny]}},
+            }}))
+            _, merged, rc = _merge(root, original, manifest=manifest)
+            assert rc == 0, merged
+
+            manifest.write_text(json.dumps({"settings_merge": merged}))
+            after, removed, rc = _merge(root, None, "--remove", manifest=manifest)
+            assert rc == 0, removed
+            expected = {
+                "hooks": {"PostToolUse": [current_hook]},
+                "permissions": {"allow": [current_allow]},
+            } if preexisting else {}
+            assert after == expected
+
+
+def test_uninstall_uses_runtime_merge_result_without_manifest_settings():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp)
+        install = home / ".agentstack"
+        runtime = install / "runtime"
+        runtime.mkdir(parents=True)
+        merged, detail, rc = _merge(install, {})
+        assert rc == 0, detail
+        assert merged["hooks"] and merged["permissions"]
+        (install / "result.json").rename(runtime / "settings-merge-result.json")
+        manifest = install / "install-state.json"
+        manifest.write_text(json.dumps({"install_dir": str(install)}))
+
+        uninstalled = subprocess.run(
+            ["bash", str(_ROOT / "scripts" / "uninstall.sh"), "--install-dir", str(install)],
+            env={
+                "HOME": str(home),
+                "PATH": os.pathsep.join((str(pathlib.Path(sys.executable).parent), os.defpath)),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+            capture_output=True, text=True, timeout=20,
+        )
+        assert uninstalled.returncode == 0, uninstalled.stdout + uninstalled.stderr
+        assert json.loads((install / "settings.json").read_text()) == {}
+        assert not (runtime / "settings-merge-result.json").exists()
+
+
+def test_reinstall_revokes_ownership_when_a_user_added_an_equivalent_legacy_rule():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        settings, first, rc = _merge(root, {})
+        assert rc == 0, first
+        manifest = root / "install-state.json"
+        manifest.write_text(json.dumps({"settings_merge": first}))
+
+        settings["permissions"]["allow"].append("mcp__mcp-agent-mail__register_agent")
+        settings["permissions"]["deny"].append("mcp__agent_mail__hard_delete_agent")
+        normalized, result, rc = _merge(root, settings, manifest=manifest)
+        assert rc == 0, result
+        assert normalized["permissions"]["allow"].count("mcp__orrery-mail__register_agent") == 1
+        assert normalized["permissions"]["deny"].count("mcp__orrery-mail__hard_delete_agent") == 1
+
+        # A later no-op must honor the newer runtime snapshot while the
+        # manifest on disk still lists the original additions.
+        _, result, rc = _merge(root, None, manifest=manifest)
+        assert rc == 0 and not result["changed"], result
+        after, removed, rc = _merge(
+            root, None, "--remove", "--existing-result", str(root / "result.json"),
+            manifest=manifest,
+        )
+        assert rc == 0, removed
+        assert after == {"permissions": {
+            "allow": ["mcp__orrery-mail__register_agent"],
+            "deny": ["mcp__orrery-mail__hard_delete_agent"],
+        }}
 
 
 def test_bin_token_without_bin_dir_is_an_error_not_a_literal():

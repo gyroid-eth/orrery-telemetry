@@ -347,6 +347,7 @@
     "hooks_dir": "/home/alice/.agentstack/hooks",
     "migrated_legacy_matchers": [],
     "operation": "merge",
+    "ownership_version": 1,
     "permissions": {
       "added": {
         "additionalDirectories": [
