@@ -87,6 +87,8 @@ class DatabaseSettings:
     pool_size: int | None
     max_overflow: int | None
     pool_timeout: int | None
+    retention_read_days: int = 0
+    maintenance_interval_seconds: int = 3600
 
 
 @dataclass(slots=True, frozen=True)
@@ -375,6 +377,10 @@ def get_settings() -> Settings:
         pool_size=_int_optional(decouple_config("AGENTSTACK_MAIL_DATABASE_POOL_SIZE", default="50")),
         max_overflow=_int_optional(decouple_config("AGENTSTACK_MAIL_DATABASE_MAX_OVERFLOW", default="")),
         pool_timeout=_int_optional(decouple_config("AGENTSTACK_MAIL_DATABASE_POOL_TIMEOUT", default="")),
+        retention_read_days=_int(decouple_config("AGENTSTACK_MAIL_RETENTION_READ_DAYS", default="0"), default=0),
+        maintenance_interval_seconds=_int(
+            decouple_config("AGENTSTACK_MAIL_MAINTENANCE_INTERVAL_SECONDS", default="3600"), default=3600,
+        ),
     )
 
     allow_abs_default = "true" if environment.lower() == "development" else "false"

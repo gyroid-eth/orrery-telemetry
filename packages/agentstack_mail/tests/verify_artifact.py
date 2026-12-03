@@ -1166,6 +1166,7 @@ REQUIRED_RUNTIME_MODULES = {
     "evidence.py",
     "guard.py",
     "llm.py",
+    "maintenance.py",
     "migration.py",
     "model_normalize.py",
     "models.py",

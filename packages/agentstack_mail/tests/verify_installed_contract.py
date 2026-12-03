@@ -89,6 +89,9 @@ async def verify() -> None:
             for key, value in actual[name]["inputSchema"]["properties"].items()
             if key not in SCOPE_ARGUMENTS
         }
+        if name == "fetch_inbox":
+            # The offline namespace candidate has its own versioned schema.
+            current.pop("since_id")
         if properties != current:
             raise SystemExit("installed wheel candidate argument mismatch: " + name)
     # Pin the additive #140 recovery guard separately from the frozen surface.

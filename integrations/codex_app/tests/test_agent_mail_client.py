@@ -17,6 +17,19 @@ class FakeTransport:
         return self.response
 
 
+def test_fetch_inbox_accepts_signed_64_bit_maximum_and_rejects_larger_ids():
+    transport = FakeTransport({"result": {"structuredContent": {"result": []}}})
+    client = AgentMailClient(transport)
+    scope = {"project_key": "/workspace/example", "agent_name": "CalmNoether"}
+    maximum = 2**63 - 1
+    assert client.fetch_inbox(**scope, since_id=maximum) == []
+    assert transport.payloads[0]["params"]["arguments"]["since_id"] == maximum
+    for since_id in (2**63, 10**30):
+        with pytest.raises(AgentMailError, match="since_id must be an integer between"):
+            client.fetch_inbox(**scope, since_id=since_id)
+    assert len(transport.payloads) == 1
+
+
 NAME_SCOPED_TOOLS = (
     "fetch_inbox",
     "whois",
@@ -200,7 +213,9 @@ def test_p2_methods_use_only_explicit_agent_mail_tools():
     assert client.fetch_inbox(
         project_key="/workspace/example",
         agent_name="Calm-Noether",
+        since_id=0,
     ) == [{"id": 7}]
+    assert transport.payloads[0]["params"]["arguments"]["since_id"] == 0
     client.send_message(
         project_key="/workspace/example",
         agent_name="Calm-Noether",
