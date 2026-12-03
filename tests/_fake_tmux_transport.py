@@ -51,7 +51,15 @@ fi
 if [[ "${1:-}" == display-message && "${!#}" == '#{socket_path}|#{pid}' ]]; then
   printf '%s|300\\n' "$FAKE_TMUX_SOCKET"; exit 0
 fi
-if [[ "$*" == *'#{session_id}'* && "$*" == *'#{pane_pid}'* ]]; then
+if [[ "${1:-}" == display-message &&
+      "${!#}" == '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' ]]; then
+  name="$(cat "$FAKE_TMUX_SESSION_FILE" 2>/dev/null)"
+  [[ -n "$name" ]] || exit 1
+  printf '300|$1|%s|1700000000|%%1|400\\n' "$name"
+  exit 0
+fi
+if [[ ( "$1" == list-panes || "$1" == display-message ) &&
+      "${!#}" == *'#{session_id}'* && "${!#}" == *'#{pane_pid}'* ]]; then
   name="$(cat "$FAKE_TMUX_SESSION_FILE" 2>/dev/null)"
   [[ -n "$name" ]] || exit 1
   printf '$1\\t%s\\t%%1\\t400\\n' "$name"; exit 0

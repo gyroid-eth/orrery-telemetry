@@ -9,8 +9,8 @@ import sys
 import time
 
 
-def editor_command(received):
-    return shlex.join([sys.executable, '-I', '-B', str(Path(__file__).resolve()), str(received)])
+def editor_command(received, *, glyph='❯'):
+    return shlex.join([sys.executable, '-I', '-B', str(Path(__file__).resolve()), str(received), glyph])
 
 
 def wait_for_prompt(command, pane, *, env=None):
@@ -25,11 +25,11 @@ def wait_for_prompt(command, pane, *, env=None):
     raise AssertionError(f'Fixture prompt did not appear: {screen!r}')
 
 
-def editor(received):
+def editor(received, glyph='❯'):
     import tty
 
     begin, end = b'\x1b[200~', b'\x1b[201~'
-    prompt = b'\x1b[2J\x1b[H' + '❯ '.encode()
+    prompt = b'\x1b[2J\x1b[H' + (glyph + ' ').encode()
     tty.setraw(0)
     os.write(1, b'\x1b[?2004h' + prompt)
     while True:
@@ -50,4 +50,4 @@ def editor(received):
 
 
 if __name__ == '__main__':
-    editor(Path(sys.argv[1]))
+    editor(Path(sys.argv[1]), *sys.argv[2:])
