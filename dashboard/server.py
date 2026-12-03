@@ -9747,6 +9747,26 @@ def _model_screen_rows(text):
     return rows[max(fenced_rows, default=-1) + 1:]
 
 
+def _wrapped_codex_usage_warning_rows(rows: list[str], fenced_rows: set[int], start: int) -> set[int]:
+    """Identify adjacent rows that together form a complete native warning."""
+    warning_rows = set()
+    for index in range(start, len(rows) - 1):
+        joined = rows[index].rstrip()
+        if index in fenced_rows or not joined.lstrip().startswith("⚠"):
+            continue
+        end = index
+        for continuation in range(index + 1, min(index + 5, len(rows))):
+            row = rows[continuation].rstrip()
+            if continuation in fenced_rows or not row.startswith((" ", "\t")):
+                break
+            joined += " " + row.lstrip()
+            if _CODEX_USAGE_WARNING_RE.fullmatch(joined):
+                end = continuation
+        if end > index:
+            warning_rows.update(range(index, end + 1))
+    return warning_rows
+
+
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     """Read the current control block; historical controls never outrank it.
 
@@ -9867,21 +9887,24 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def timed_codex_work(row):
         return _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row)
 
+    generic_scan_stop = max(-1, len(current) - 26)
     if codex_composer:
-        # Background waits and extended footers require a current native status block.
-        scan_start = max(0, len(current) - 25)
+        # Background waits, extended footers, and wrapped warnings require a current native status block.
+        scan_start = generic_scan_stop + 1
+        wrapped_warning_rows = (_wrapped_codex_usage_warning_rows(current, fenced_rows, scan_start)
+                                if verified_codex is not None else set())
         for index in range(len(current) - 1, scan_start - 1, -1):
             if index in fenced_rows:
                 break
             row = current[index].rstrip()
-            if not row or _CODEX_USAGE_WARNING_RE.fullmatch(row):
+            if not row or index in wrapped_warning_rows or _CODEX_USAGE_WARNING_RE.fullmatch(row):
                 continue
             if extended_codex_footer and row.startswith("  └ Tip: "):
                 continue
             # A single detail row is part of the spinner directly above it.
             if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
                 row = current[index - 1].rstrip()
-            if (extended_codex_footer or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
+            if (extended_codex_footer or wrapped_warning_rows or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
                 _CODEX_NATIVE_WORK_RE.fullmatch(row)
                 or _CODEX_BARE_WORK_RE.fullmatch(row)
                 or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(row)
@@ -9889,8 +9912,10 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             ):
                 return "work", row
             break
-    if extended_codex_footer:
-        return "wait", ""
+        if extended_codex_footer:
+            return "wait", ""
+        # The generic scan may only see work below the newest wrapped warning.
+        generic_scan_stop = max(wrapped_warning_rows, default=generic_scan_stop)
 
     # The work marker must reach the end of this block, rather than merely
     # occur somewhere in the capture. A single exact interrupt hint remains a
@@ -9908,7 +9933,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     # Retain the existing 25-line task-widget window. Only indented widget
     # continuations may follow a live work label; replies and later controls
     # end that block. The label itself still has at most two wrapped lines.
-    for start in range(len(current) - 1, max(-1, len(current) - 26), -1):
+    for start in range(len(current) - 1, generic_scan_stop, -1):
         block = current[start:]
         # Background waits above a Codex composer were checked with the native block.
         if codex_composer and _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(block[0]):

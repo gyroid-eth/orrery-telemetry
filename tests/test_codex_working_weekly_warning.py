@@ -157,3 +157,154 @@ def test_codex_command_detail_cannot_validate_malformed_status(label):
 def test_background_terminal_prose_or_history_is_idle(output, composer):
     text = output + "\n" + _WEEKLY_WARNING + composer
     assert server._runtime_activity(text, unknown=None) == ("wait", "")
+
+
+def _wrapped_weekly_screen(suffix):
+    # Preserve the captured layout and use a synthetic workspace path.
+    return (
+        "• Working (2m 15s • esc to interrupt)\n"
+        "  └ Tip: Use /theme to choose a syntax highlighting theme.\n\n\n"
+        "› Ask Codex to do anything\n\n"
+        "  GPT-6.2-Sol high · Context 73% left · ~/workspace/example-terminal-layout"
+        f"{suffix}\n"
+        "  ← for agents · ? for shortcuts                                         ⚠ 2 warnings · f2 to view\n"
+    )
+
+
+@pytest.mark.parametrize("suffix", [
+    pytest.param(" · weekly 37%\n  left", id="before-left"),
+    pytest.param(" · weekly\n  37% left", id="before-percent"),
+    pytest.param(" ·\n  weekly 37% left", id="before-weekly"),
+    pytest.param("\n  · weekly 37% left", id="before-separator"),
+    pytest.param("\n  ·\n  weekly\n  0%\n  left", id="all-boundaries"),
+    pytest.param(" · weekly\n  100%\n  left", id="maximum-percent"),
+    pytest.param(" · weekly   \t37%  left", id="padded-without-wrap"),
+])
+def test_wrapped_weekly_status_keeps_current_work(suffix):
+    parsed = server._parse_runtime(_wrapped_weekly_screen(suffix))
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (
+        "work", 135, "2m15s")
+    assert parsed["ctx_used"] == 27
+    assert parsed["pane_model"] == "GPT-6.2-Sol"
+    assert parsed["codex_card_effort"] == "high"
+
+
+def test_weekly_separator_can_wrap_below_a_model_without_other_fields():
+    screen = _wrapped_weekly_screen("\n  · weekly 37%\n  left").replace(
+        " · Context 73% left · ~/workspace/example-terminal-layout", "")
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"], parsed["pane_model"]) == (
+        "work", 135, "GPT-6.2-Sol")
+
+
+@pytest.mark.parametrize("suffix", [
+    pytest.param(" · weekly 101%\n  left", id="over-maximum"),
+    pytest.param(" · weekly\n  00% left", id="leading-zero"),
+    pytest.param(" · weekly\n  -1% left", id="negative-percent"),
+    pytest.param(" ·\n  weekly allowance\n  37% left", id="prose-after-weekly"),
+    pytest.param(" · weekly 37%\n  left afterward", id="extra-text"),
+    pytest.param(" · weekly 37%\n  left\n  unrelated output", id="extra-row"),
+    pytest.param(" · weekly 42% left\n  · weekly\n  37% left", id="duplicate-weekly"),
+    pytest.param(" · weekly 37%", id="truncated"),
+    pytest.param(" · weekly 37%\nleft", id="not-indented"),
+    pytest.param(" · weekly 37%\n\n  left", id="not-contiguous"),
+])
+def test_broken_weekly_status_does_not_expose_current_work(suffix):
+    parsed = server._parse_runtime(_wrapped_weekly_screen(suffix))
+    assert (parsed["act_state"], parsed["work_secs"], parsed["work_disp"]) == (
+        "wait", None, None)
+    assert parsed["pane_model"] is None
+
+
+@pytest.mark.parametrize("suffix", [
+    " ·\n  weekly 101% allowance",
+    " ·\n  weekly allowance 37% left",
+    " ·\n  weekly allowance\n  37% left",
+    " ·\n  weekly left",
+    " ·\n  weekly 37 left afterward",
+    " ·\n  weekly 37%",
+])
+def test_invalid_weekly_line_cannot_be_read_as_a_wrapped_task_name(suffix):
+    screen = _wrapped_weekly_screen(suffix)
+    screen = screen.split("  ← for agents", 1)[0] + "  ← for agents · ? for shortcuts\n"
+    assert server._runtime_activity(screen, unknown=None) == (None, "")
+
+
+@pytest.mark.parametrize("suffix", [
+    " ·\n  weekly report",
+    " ·\n  annual report",
+    " ·\n  weekly report 25% complete",
+    " ·\n  weekly report: 25% left to review",
+    " ·\n  annual report: 25% left to review",
+    " ·\n  weekly left-to-right rendering audit",
+    " ·\n  weekly left sidebar layout review",
+    " ·\n  annual left-to-right rendering audit",
+    " · Prepare the\n  weekly report",
+])
+def test_existing_wrapped_task_name_can_contain_the_word_weekly(suffix):
+    screen = _wrapped_weekly_screen(suffix)
+    screen = screen.split("  ← for agents", 1)[0] + "  ← for agents · ? for shortcuts\n"
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 135)
+
+
+_WRAPPED_WARNING = "⚠ weekly limit: 20%\n  left · /status\n\n"
+_WRAPPED_FOOTER = _COMPOSER.rstrip() + " · weekly\n  20% left\n  ← for agents · ? for shortcuts\n"
+
+
+@pytest.mark.parametrize(("status", "seconds"), [
+    (_WORK_ROW.rstrip(), 1016),
+    (_BACKGROUND_WAIT, 610),
+    (_BARE_BACKGROUND_WAIT, 610),
+])
+@pytest.mark.parametrize("composer", [_COMPOSER, _WRAPPED_FOOTER], ids=["standard", "wrapped-footer"])
+def test_wrapped_weekly_warning_preserves_current_codex_work(status, seconds, composer):
+    parsed = server._parse_runtime(f"{status}\n\n{_WRAPPED_WARNING}{composer}")
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", seconds)
+
+
+def test_wrapped_weekly_warning_follows_background_wait_with_command_detail():
+    warning = "      ⚠ weekly limit:\n        20% left · resets\n        at 14:16 on 9 Dec · /status\n\n"
+    text = f"{_BACKGROUND_WAIT}\n{_COMMAND_DETAIL}\n\n{warning}{_WRAPPED_FOOTER}"
+    assert server._runtime_activity(text, unknown=None) == ("work", _BACKGROUND_WAIT)
+
+
+@pytest.mark.parametrize("warning", [
+    "⚠ weekly limit: 101%\n  left · /status\n",
+    "⚠ weekly limit: 20%\n  left · /status for more information\n",
+    "⚠ weekly limit: 20%\n\n  left · /status\n",
+    "⚠ weekly limit: 20%\nleft · /status\n",
+    "⚠ weekly limit: 20%\n  left · /status\n  more output\n",
+    "```text\n⚠ weekly limit: 20%\n  left · /status\n```\n",
+    "• Worked for 10m 10s\n\n" + _WRAPPED_WARNING,
+])
+def test_wrapped_weekly_warning_cannot_revive_inactive_background_work(warning):
+    text = f"{_BACKGROUND_WAIT}\n\n{warning}{_WRAPPED_FOOTER}"
+    assert server._runtime_activity(text, unknown=None) == ("wait", "")
+
+
+@pytest.mark.parametrize("history", [
+    _WORK_ROW + "  The previous command finished successfully.\n",
+    _WORK_ROW.rstrip() + "\n" + _COMMAND_DETAIL + "\n  └ another output row\n",
+    "• Working (extra) (10s • esc to interrupt)\n",
+], ids=["completed-output", "two-details", "malformed-spinner"])
+@pytest.mark.parametrize("indent", ["", "    "], ids=["unindented-warning", "indented-warning"])
+def test_wrapped_weekly_warning_requires_current_native_work_with_standard_footer(history, indent):
+    text = f"{history}\n{indent}{_WRAPPED_WARNING}{_COMPOSER}"
+    assert server._runtime_activity(text, unknown=None) == ("wait", "")
+
+
+def test_wrapped_weekly_warning_requires_verified_codex_footer():
+    prose_composer = "› Review this example\n\nA note about Context 66% left in prose.\n"
+    text = f"{_BACKGROUND_WAIT}\n\n{_WRAPPED_WARNING}{prose_composer}"
+    assert server._runtime_activity(text, unknown=None) == ("wait", "")
+
+
+@pytest.mark.parametrize(("status", "seconds"), [
+    pytest.param("  esc to interrupt", None, id="interrupt-hint"),
+    pytest.param("•\n  Working (10s • esc to interrupt)", 10, id="split-spinner"),
+])
+def test_current_work_indicator_below_wrapped_weekly_warning(status, seconds):
+    text = f"{_WRAPPED_WARNING}{status}\n\n{_COMPOSER}"
+    parsed = server._parse_runtime(text)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", seconds)
