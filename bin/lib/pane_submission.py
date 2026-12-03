@@ -96,8 +96,9 @@ AGY_MODE_ONLY = re.compile(r'^(?:(?:\? for shortcuts|esc to cancel)\s{2,})?(?:au
 AGY_MODEL_FOOTER = re.compile(
     r'^(?:(?:\? for shortcuts|esc to cancel)\s{2,})?[^·\n]+\s+·\s+(?:low|medium|high|xhigh|max)$',
     re.I)
+AGY_SCROLL_TEXT = r'↑ [1-9]\d* more lines?'
 AGY_SCROLL_MARKER = re.compile(
-    rf'(?:{SGR.pattern}|[ \t])*\x1b\[90m↑ [1-9]\d* more lines?(?:{SGR.pattern})*[ \t]*')
+    rf'(?:{SGR.pattern}|[ \t])*\x1b\[90m{AGY_SCROLL_TEXT}(?:{SGR.pattern})*[ \t]*')
 AGY_PASTE = re.compile(r'\[Pasted\s+text\s+#[1-9]\d*\s+([1-9][0-9]{0,8})\s+chars\]')
 AGY_PLACEHOLDER = {
     'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
@@ -202,6 +203,7 @@ class Frame:
     command_menu: SlashMenu | None = None
     key_state: str | None = None
     command_after_separator: bool = False
+    claude_colorless_queue_hint: bool = False
 
     @property
     def identity(self):
@@ -766,6 +768,7 @@ def _frame(fields, lines, pane, *, size=None):
     # tmux adds a link target to the styled capture, separate from its visible text.
     lines=[OSC8.sub('',line) for line in lines]
     plain=[SGR.sub('',line) for line in lines]
+    colorless = lines == plain
     slash_view = _slash_view(plain)
     if bracketed is False:
         return replace(unavailable, slash_view=slash_view)
@@ -851,7 +854,9 @@ def _frame(fields, lines, pane, *, size=None):
         body=[first,*plain[start+1:cursor+1]]
         scrolled = False
         more_below = False
-        if agy and not left and start < cursor and AGY_SCROLL_MARKER.fullmatch(lines[start].partition('>')[2]):
+        if agy and not left and start < cursor and (
+                AGY_SCROLL_MARKER.fullmatch(lines[start].partition('>')[2])
+                or (colorless and re.fullmatch(AGY_SCROLL_TEXT, first))):
             # Antigravity draws the scroll indicator in place of the first row.
             body.pop(0)
             scrolled = True
@@ -893,15 +898,20 @@ def _frame(fields, lines, pane, *, size=None):
                         draft = typed[3]
         # Recognize native hints only at the starting caret. Style matters for
         # rotating Hermes suggestions and distinguishes Codex hints from drafts.
+        claude_colorless_queue_hint = False
         if cursor==start and column<=len(prefix)+2:
             styled=lines[start]
             # A queued turn leaves an empty Claude editor that draws this
             # dim hint, with the caret possibly styling its first letter.
             # After a turn Claude can also suggest a next prompt, drawn
             # entirely dim; a typed draft is never dim.
-            claude_hint=(glyph=='❯' and framed and not boxed and not hermes and
-                         ('\x1b[3m' in styled or (draft==CLAUDE_QUEUE_HINT and DIM.search(styled))
+            claude_editor = glyph == '❯' and framed and not boxed and not hermes
+            claude_queue_text = draft == CLAUDE_QUEUE_HINT
+            claude_hint=(claude_editor and
+                         ('\x1b[3m' in styled or (claude_queue_text and DIM.search(styled))
                           or bool(CLAUDE_SUGGESTION.match(styled.partition('❯')[2]))))
+            claude_colorless_queue_hint = (claude_editor and colorless and claude_queue_text
+                                           and column == match.start(3))
             hermes_hint = hermes and (not hermes_busy or HERMES_HINT.fullmatch(draft)) and (
                 _hermes_compact_hint(styled, draft) if compact_hermes else '\x1b[3m' in styled)
             flat_hermes_hint = (flat_hermes and column == 0 and re.fullmatch(r'Try "[^\n]*"', draft)
@@ -1000,7 +1010,8 @@ def _frame(fields, lines, pane, *, size=None):
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
                      command_menu=command_menu,
                      command_ends_at_cursor=column == command_end,
-                     command_after_separator=command_end is not None and column == command_end + 1)
+                     command_after_separator=command_end is not None and column == command_end + 1,
+                     claude_colorless_queue_hint=claude_colorless_queue_hint)
     return replace(unavailable, slash_view=slash_view)
 
 
@@ -1875,6 +1886,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if not view or view.identity!=before.identity:
                     trace('confirm', 'unavailable')
                     return defer('unknown', 'pane_changed')
+                # Unstyled queue text can be a user's draft. Treat it as clear
+                # here only after Enter replaced our verified Claude notice.
+                if (digest and entered_from.editor == 'claude' and view.claude_colorless_queue_hint
+                        and view.draft != entered_from.draft):
+                    view = replace(view, draft='')
                 latest=view
                 checked_draft = view.draft
                 if confirmation.accepted(view):

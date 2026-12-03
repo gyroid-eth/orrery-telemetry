@@ -185,6 +185,7 @@ def test_gemini_runner_recomputes_its_isolated_worktree_context(tmp_path, launch
         "WORKTREE_DIR": str(linked), "WORKSPACE_DIR": str(linked), "CHILD_NAME": "WorkspaceGemini", "PARENT_NAME": "Parent",
         "PARENT_AGENT": "Parent", "PROJECT_KEY": "shared-namespace", "AGENTSTACK_HOME_DIR": str(tmp_path),
         "HOOKS_DIR": str(ROOT / "hooks"), "PROJECT_CONTEXT_HELPER": str(CONTEXT),
+        "EGO_LAUNCH_ENV_HELPER": str(ROOT / "hooks" / "ego_launch_environment.sh"), "INTEROP_MODE": "",
         "RUNTIME_DIR": str(tmp_path / "runtime"), "MCP_URL": "http://127.0.0.1:9/mcp",
         "MAIL_ENV": str(tmp_path / "mail.env"), "HTTP_BEARER_MODE": "disabled",
         "PYTHON_BIN": sys.executable, "AGENTSTACK_EXTRA_PROTECTED_ROOTS": str(vault),

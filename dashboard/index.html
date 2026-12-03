@@ -2467,7 +2467,11 @@
   .st-h{display:flex;align-items:center;gap:7px;margin:0 0 8px;
     font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--ink);text-transform:none}
   .st-h span{margin-left:auto;font-size:10px;font-weight:400;letter-spacing:.5px;color:var(--ink-dim)}
+  .st-subh{border-top:1px solid var(--hair-2);padding-top:9px;margin:10px 0 8px;
+    font-family:var(--mono);font-size:9px;font-weight:500;letter-spacing:.16em;
+    text-transform:uppercase;color:var(--ink-dim)}
   .st-note{margin:8px 0 0;font-size:9px;letter-spacing:.16em;color:var(--ink-faint)}
+  #personal-browser-save-status:empty{display:none}
   .st-switch{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;
     column-gap:12px;align-items:center;cursor:pointer;margin:0 0 4px}
   .st-switch .lab{font-size:9px;letter-spacing:.16em;color:var(--ink-dim);text-transform:uppercase}
@@ -2497,6 +2501,14 @@
   .st-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center;
     margin:0 0 9px}
   .st-row .lab{font-size:9px;letter-spacing:.16em;color:var(--ink-dim);text-transform:uppercase}
+  #settings .st-row select{font-family:var(--mono);font-size:10px;letter-spacing:.04em;
+    min-width:156px;max-width:190px;height:28px;padding:0 9px;
+    background:color-mix(in srgb,var(--panel) 76%,transparent);color:var(--ink);
+    border:1px solid var(--hair);border-radius:7px;color-scheme:dark}
+  html[data-color-theme="light"] #settings .st-row select{color-scheme:light}
+  #settings .st-row select:hover,#settings .st-row select:focus-visible{outline:none;
+    border-color:color-mix(in srgb,var(--amber) 40%,transparent)}
+  #settings .st-row select option{background:var(--panel);color:var(--ink)}
   /* Sliders keep the Tune panel's reading: the filled part of the track, the
      diamond thumb and the value take --accent-control (amber in dark, the
      paper theme's teal in light, as Tune drew them); the remainder is ink at 14%. */
@@ -2641,8 +2653,6 @@
 #spawnmd #spm-dir.spm-demo-directory{-webkit-text-security:disc}
 #spawnmd .spm-browser-settings{color:var(--amber);font:inherit;font-size:11px;background:none;border:0;cursor:pointer;text-decoration:underline}
 #spawnmd .spm-browser-settings:focus-visible{outline:1px solid var(--amber);outline-offset:3px}
-#personal-browser-select{max-width:190px;background:var(--panel-2);color:var(--ink);border:1px solid var(--hair);
-  border-radius:6px;padding:4px 7px;font:inherit;font-size:11px}
 #spawnmd .spm-grid{min-height:0;overflow-y:auto}#spawnmd .spm-hd,#spawnmd .spm-foot{flex-shrink:0}
 @media(max-width:720px){.spm-picker-columns{grid-template-columns:1fr}.spm-picker-columns .spm-provider-tabs{flex-direction:row;flex-wrap:wrap}}
 
@@ -2816,17 +2826,17 @@
       </label>
     </section>
     <section class="st-sec" id="st-browser">
-      <h3 class="st-h" id="st-browser-heading" tabindex="-1">BROWSER</h3>
+      <h3 class="st-h" id="st-browser-heading" tabindex="-1">BROWSER<span>PERSONAL · EGO LITE</span></h3>
       <div id="st-personal-browser" hidden>
         <label class="st-row" for="personal-browser-select"><span class="lab">My Browser</span>
           <select id="personal-browser-select"></select></label>
         <p class="st-note" id="personal-browser-save-status" role="status"></p>
       </div>
-      <h4 class="st-note">ego lite profiles</h4>
+      <h4 class="st-subh">ego lite profiles</h4>
       <div class="st-row"><span class="lab">Public profile</span>
-        <select id="ego-public-profile" aria-label="Public ego lite profile" style="max-width:190px"></select></div>
+        <select id="ego-public-profile" aria-label="Public ego lite profile"></select></div>
       <div class="st-row"><span class="lab">Login profile</span>
-        <select id="ego-login-profile" aria-label="Login ego lite profile" style="max-width:190px"></select></div>
+        <select id="ego-login-profile" aria-label="Login ego lite profile"></select></div>
       <p class="st-note" id="ego-profile-note">No sign-in uses the public profile; Sign in uses the login profile.</p>
       <div class="st-foot" style="justify-content:flex-start;gap:10px">
         <button class="st-reset" id="ego-profile-save" type="button">SAVE</button>
@@ -16515,10 +16525,40 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
+            "borderTopColor"
+          ],
+          "consumer": true,
+          "id": "242ed2766e708fc8",
+          "important": false,
+          "references": [
+            "--hair-2"
+          ],
+          "selector": ".st-subh",
+          "tokens": [
+            "--hair-2"
+          ]
+        },
+        {
+          "channels": [
             "color"
           ],
           "consumer": true,
-          "id": "192ccbc22349397e",
+          "id": "64defebbbc9dbcff",
+          "important": false,
+          "references": [
+            "--ink-dim"
+          ],
+          "selector": ".st-subh",
+          "tokens": [
+            "--ink-dim"
+          ]
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": true,
+          "id": "1d60655ab128fc5d",
           "important": false,
           "references": [
             "--ink-faint"
@@ -16533,7 +16573,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "710caea99674df00",
+          "id": "12b595db2673ff35",
           "important": false,
           "references": [
             "--ink-dim"
@@ -16548,7 +16588,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "ddaddb7acf1d62d8",
+          "id": "e0997522d5404434",
           "important": false,
           "references": [
             "--ink-faint"
@@ -16566,7 +16606,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "0ed849716cff5d81",
+          "id": "43d99ab231fa6bd2",
           "important": false,
           "references": [
             "--hair"
@@ -16581,7 +16621,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "480c7aab54f23ccc",
+          "id": "0bf1e08f85ec1690",
           "important": false,
           "references": [
             "--panel"
@@ -16596,7 +16636,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "e2798c104ecba285",
+          "id": "1f50fccbae234ff9",
           "important": false,
           "references": [
             "--ink-faint"
@@ -16611,7 +16651,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "8cd6a866e33588f1",
+          "id": "549e5603cdf295f1",
           "important": false,
           "references": [
             "--amber-glow"
@@ -16627,7 +16667,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "219b3b6d2c8ebce6",
+          "id": "da4edb0feb732beb",
           "important": false,
           "references": [
             "--amber"
@@ -16640,7 +16680,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "1d9e76321248c6ad",
+          "id": "3ba7e717d2ec5400",
           "important": false,
           "references": [
             "--amber"
@@ -16653,7 +16693,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "24220169495af76c",
+          "id": "0160624dce898767",
           "important": false,
           "references": [
             "--ink-faint"
@@ -16671,7 +16711,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "102f81c661c673b4",
+          "id": "6ea200fd3376f096",
           "important": false,
           "references": [
             "--hair"
@@ -16686,7 +16726,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "098db75f1dc52e01",
+          "id": "ce2a254340be3df1",
           "important": false,
           "references": [
             "--panel"
@@ -16704,7 +16744,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "1439edb286e7b6b1",
+          "id": "860e57e005ce242d",
           "important": false,
           "references": [
             "--hair"
@@ -16719,7 +16759,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "2e1d035d450a4ed9",
+          "id": "ffa89e0e31280a4f",
           "important": false,
           "references": [
             "--amber"
@@ -16732,7 +16772,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "fe2c578d0baf1c05",
+          "id": "13fccefe36b6a6cf",
           "important": false,
           "references": [
             "--amber-glow"
@@ -16745,7 +16785,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "c1f1e6a6163a12ef",
+          "id": "71ad88cdbdc695af",
           "important": false,
           "references": [
             "--ink-faint"
@@ -16760,7 +16800,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "7572a03a029c0011",
+          "id": "606ea515c75502bd",
           "important": false,
           "references": [
             "--ink-dim"
@@ -16772,10 +16812,104 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
+            "backgroundColor"
+          ],
+          "consumer": true,
+          "id": "eb025f2ee87ca553",
+          "important": false,
+          "references": [
+            "--panel"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": [
+            "--panel"
+          ]
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": true,
+          "id": "df340da3155d45d8",
+          "important": false,
+          "references": [
+            "--ink"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": [
+            "--ink"
+          ]
+        },
+        {
+          "channels": [
+            "borderTopColor",
+            "borderRightColor",
+            "borderBottomColor",
+            "borderLeftColor"
+          ],
+          "consumer": true,
+          "id": "deaaeff953a458cd",
+          "important": false,
+          "references": [
+            "--hair"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": [
+            "--hair"
+          ]
+        },
+        {
+          "channels": [
+            "borderTopColor",
+            "borderRightColor",
+            "borderBottomColor",
+            "borderLeftColor"
+          ],
+          "consumer": false,
+          "id": "653a0bd1c1fbc711",
+          "important": false,
+          "references": [
+            "--amber"
+          ],
+          "selector": "#settings .st-row select:hover,#settings .st-row select:focus-visible",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "backgroundColor"
+          ],
+          "consumer": true,
+          "id": "c60a963ed2a62a55",
+          "important": false,
+          "references": [
+            "--panel"
+          ],
+          "selector": "#settings .st-row select option",
+          "tokens": [
+            "--panel"
+          ]
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": true,
+          "id": "1731419fb0f8578e",
+          "important": false,
+          "references": [
+            "--ink"
+          ],
+          "selector": "#settings .st-row select option",
+          "tokens": [
+            "--ink"
+          ]
+        },
+        {
+          "channels": [
             "color"
           ],
           "consumer": false,
-          "id": "367a08574f4851e9",
+          "id": "3ce91cb591229f99",
           "important": false,
           "references": [
             "--accent-control"
@@ -16788,7 +16922,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "711ca4b100ae8d22",
+          "id": "5c7bd7bad6c22745",
           "important": false,
           "references": [],
           "selector": ".st-row input[type=range]",
@@ -16799,7 +16933,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "0b7404199013307e",
+          "id": "beb77fef685df7ae",
           "important": false,
           "references": [
             "--accent-control",
@@ -16815,7 +16949,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "2dd7abe560cb94f3",
+          "id": "85a98dd081fbd4a4",
           "important": false,
           "references": [
             "--accent-control"
@@ -16828,7 +16962,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "8bdd7bb942ea4f67",
+          "id": "959d925fd47f5387",
           "important": false,
           "references": [
             "--ink-dim"
@@ -16843,7 +16977,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "6f2603f23a0c64d6",
+          "id": "a3e8ea12113a169d",
           "important": false,
           "references": [],
           "selector": ".st-reset",
@@ -16857,7 +16991,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "a1ba2284eb383960",
+          "id": "fb9e6408d416538e",
           "important": false,
           "references": [
             "--hair"
@@ -16872,7 +17006,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "54fe3e45dbbfcc31",
+          "id": "86f532d0ea16caf5",
           "important": false,
           "references": [
             "--amber"
@@ -16888,7 +17022,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "0aaaa7035fa2cae8",
+          "id": "5a32259d4dc1d2a0",
           "important": false,
           "references": [
             "--amber"
@@ -16901,7 +17035,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "c43929c0eccbfcb9",
+          "id": "48b7480456187a9d",
           "important": false,
           "references": [
             "--bg"
@@ -16916,7 +17050,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "eb0588a0f554c590",
+          "id": "d10e4f3bcbf02396",
           "important": false,
           "references": [],
           "selector": ".tm-spark",
@@ -16927,7 +17061,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": true,
-          "id": "b257c5eb40e4ec8c",
+          "id": "7306a67c1758e299",
           "important": false,
           "references": [
             "--hair"
@@ -16942,7 +17076,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "333d6a02144bde05",
+          "id": "4b3e0794f5c9a5af",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-bar",
@@ -16953,7 +17087,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": false,
-          "id": "a3a8d297c6b9bafd",
+          "id": "bcdf81596e364b28",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-bar",
@@ -16964,7 +17098,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "0485a99167fdb518",
+          "id": "01d76190cd8a6340",
           "important": false,
           "references": [
             "--amber"
@@ -16977,7 +17111,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "504a4004657a4c8f",
+          "id": "7765541282f47951",
           "important": false,
           "references": [
             "--ink-dim"
@@ -16992,7 +17126,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "ac27ae9a3edfb96c",
+          "id": "9eebd641bc933586",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17010,7 +17144,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "a92b9425511a74ce",
+          "id": "dbb0bf482f17e41b",
           "important": false,
           "references": [
             "--hair"
@@ -17025,7 +17159,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "d414ff7f83d3f456",
+          "id": "1ffbac32233bdd69",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-leg .sp-chip",
@@ -17036,7 +17170,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "151057dfe4d07515",
+          "id": "bf80afbe3a8d1a83",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17051,7 +17185,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "2eeaf0007f02375c",
+          "id": "819c0c53da3658a0",
           "important": false,
           "references": [
             "--amber"
@@ -17067,7 +17201,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "0228a69309f4ef0d",
+          "id": "9471f599b59a98aa",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -17083,7 +17217,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "a99c11bdae2add30",
+          "id": "8d463a88110f3917",
           "important": false,
           "references": [
             "--hair"
@@ -17098,7 +17232,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "7245a97547fb3229",
+          "id": "49cbc5eb0683094e",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-frame",
@@ -17109,7 +17243,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "534bbf066064b509",
+          "id": "66c17678ca531c5a",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-svg .grid",
@@ -17120,7 +17254,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "d9c2f4c4755e422b",
+          "id": "e92aeb5466cddaec",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -17133,7 +17267,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "3dffdc9a0faebd61",
+          "id": "224806ab78d1912c",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -17146,7 +17280,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "df48c87f56a387d0",
+          "id": "9532b57144f88fdb",
           "important": false,
           "references": [
             "--amber"
@@ -17159,7 +17293,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "929e7b451d109102",
+          "id": "51863ca3f52fdcbd",
           "important": false,
           "references": [
             "--amber"
@@ -17172,7 +17306,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "5a737bcdcbb1ca0e",
+          "id": "f7ec783378bfbc28",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17187,7 +17321,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "019759b284b60709",
+          "id": "61d517017270e031",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-tip,.tm-spark .sp-tip.mail_recv, .tm-spark .sp-tip.mail_sent,.tm-spark .sp-tip.spawn, .tm-spark .sp-tip.retire,.tm-spark .sp-tip.exit",
@@ -17201,7 +17335,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "9955d9f3522b2d0c",
+          "id": "ad378cf7dab7017f",
           "important": false,
           "references": [
             "--hair"
@@ -17216,7 +17350,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "85e8b2dfee5bdb2b",
+          "id": "e5d85a970925afcd",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -17229,7 +17363,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "81c1dfaaa5bb8b98",
+          "id": "bc8b7bf8ba25f8e4",
           "important": false,
           "references": [
             "--amber"
@@ -17242,7 +17376,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "1062dd745d55bf93",
+          "id": "5c94752d218b0f63",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17257,7 +17391,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "326c4a60160d2328",
+          "id": "a566fa17637a06c4",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17272,7 +17406,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "63a13660a9914af7",
+          "id": "37f3ac0fa5cfd658",
           "important": false,
           "references": [
             "--ink"
@@ -17287,7 +17421,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "2cd84da855041373",
+          "id": "03361d12beea21da",
           "important": false,
           "references": [],
           "selector": ".bub,.msg.user .bub,.msg.assistant .bub",
@@ -17301,7 +17435,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "b7faca8f309fabc8",
+          "id": "938e44e836f5665a",
           "important": false,
           "references": [
             "--hair"
@@ -17316,7 +17450,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "64237194257233bd",
+          "id": "b06d5204195a3beb",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17331,7 +17465,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "092f822244e101ac",
+          "id": "849df4c58e34dfa0",
           "important": false,
           "references": [],
           "selector": ".bub.tool,.bub.think,.bub.tool.res",
@@ -17345,7 +17479,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": true,
-          "id": "52c3432f82f51e66",
+          "id": "a08f33d334c18120",
           "important": false,
           "references": [
             "--hair"
@@ -17360,7 +17494,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "ca0689c1bd559e52",
+          "id": "924759b5e5874851",
           "important": false,
           "references": [
             "--amber"
@@ -17373,7 +17507,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "d356367e4e8a07ed",
+          "id": "79aed4bb38bffbb7",
           "important": false,
           "references": [
             "--amber"
@@ -17386,7 +17520,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "80a6198051ceb0b5",
+          "id": "5d8cca35f58bb53a",
           "important": false,
           "references": [
             "--ink"
@@ -17404,7 +17538,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "e845ba3aee035371",
+          "id": "0536cc040b90bf70",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-local-models .spm-model-chip",
@@ -17415,7 +17549,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": true,
-          "id": "efbb3e97479631b8",
+          "id": "bb4af2337d174526",
           "important": false,
           "references": [
             "--hair"
@@ -17430,7 +17564,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "0813b60cfadf5e8e",
+          "id": "708512972a4c4b76",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17445,7 +17579,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "2056cef409f39e88",
+          "id": "ecf7cdefe8af1a38",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17460,7 +17594,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "cc5839445d83b263",
+          "id": "54c0c9e76d7de9b3",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17475,7 +17609,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "f825fd8815e23249",
+          "id": "bd5d22ee495c5d94",
           "important": false,
           "references": [
             "--alert"
@@ -17488,7 +17622,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "925403e8ad3904f2",
+          "id": "a84cd729bd65017d",
           "important": false,
           "references": [
             "--amber"
@@ -17501,7 +17635,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "f0618b58db0a43c4",
+          "id": "ad060fe8a439c94a",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-browser-settings",
@@ -17515,7 +17649,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "3c415f42ee532a41",
+          "id": "c7c723435df03bc6",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-browser-settings",
@@ -17523,58 +17657,10 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
-            "backgroundColor"
-          ],
-          "consumer": true,
-          "id": "274b50d88d2c6137",
-          "important": false,
-          "references": [
-            "--panel-2"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": [
-            "--panel-2"
-          ]
-        },
-        {
-          "channels": [
             "color"
           ],
           "consumer": true,
-          "id": "37a7fe351fc232f0",
-          "important": false,
-          "references": [
-            "--ink"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": [
-            "--ink"
-          ]
-        },
-        {
-          "channels": [
-            "borderTopColor",
-            "borderRightColor",
-            "borderBottomColor",
-            "borderLeftColor"
-          ],
-          "consumer": true,
-          "id": "0b1ae64cb2a40528",
-          "important": false,
-          "references": [
-            "--hair"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": [
-            "--hair"
-          ]
-        },
-        {
-          "channels": [
-            "color"
-          ],
-          "consumer": true,
-          "id": "9195dce3ca532fb9",
+          "id": "b9990127d2db2fe6",
           "important": false,
           "references": [
             "--ink"
@@ -17589,7 +17675,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "60f7f46301d4c9c8",
+          "id": "16f6788f2deb3230",
           "important": false,
           "references": [
             "--hair"
@@ -17604,7 +17690,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "16e42d14312fba12",
+          "id": "2d7998a907691ee9",
           "important": false,
           "references": [
             "--hair"
@@ -17619,7 +17705,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "b48374da1e5d8131",
+          "id": "7590703db6d95eb4",
           "important": false,
           "references": [
             "--amber"
@@ -17632,7 +17718,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "f8f7d4cd43d99e28",
+          "id": "7635059e4ea3261a",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17647,7 +17733,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "512dd4cf59b6ac3d",
+          "id": "c9f9fe36cbac085d",
           "important": false,
           "references": [],
           "selector": ".effort-halo",
@@ -17658,7 +17744,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "e31f0adfbccdf50a",
+          "id": "e4676de1289cfc00",
           "important": false,
           "references": [
             "--amber"
@@ -17671,7 +17757,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "a2f8e730c1bd6fdc",
+          "id": "570fddc112a66ffd",
           "important": false,
           "references": [
             "--panel-2"
@@ -17686,7 +17772,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "5b088d356343fc0b",
+          "id": "3cdf91df2aaf5a88",
           "important": false,
           "references": [
             "--amber"
@@ -17699,7 +17785,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "01ea5e42bf1391b7",
+          "id": "98f0005a2c2934da",
           "important": false,
           "references": [
             "--amber"
@@ -17712,7 +17798,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "13bed5830f71f75b",
+          "id": "e316e4f224da0404",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17727,7 +17813,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "08aa57f6031b862f",
+          "id": "ab810b5b7cf32d4b",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17742,7 +17828,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "12dd3a83713db91f",
+          "id": "56426c51a8eac000",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17760,7 +17846,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "2dc6867e65558067",
+          "id": "7d1a7e77659f5fcb",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -17771,7 +17857,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "9269d23819fd9fc8",
+          "id": "ef69eee4e2a42dbe",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17789,7 +17875,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "0d389282d4321f82",
+          "id": "e265345843f087d4",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17800,7 +17886,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "6f6666f74aa6cb65",
+          "id": "ed49aaca5063c7ff",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17811,7 +17897,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "2c62fee11c06e51f",
+          "id": "f45afd2c72ed2286",
           "important": false,
           "references": [
             "--amber"
@@ -17824,7 +17910,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "295c36771dde60d8",
+          "id": "e199c59e10969102",
           "important": false,
           "references": [
             "--ink-dim"
@@ -30714,10 +30800,38 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
+            "borderTopColor"
+          ],
+          "consumer": false,
+          "id": "dc63fc538fa1fea9",
+          "important": false,
+          "references": [
+            "--hair-2"
+          ],
+          "selector": ".st-subh",
+          "tokens": []
+        },
+        {
+          "channels": [
             "color"
           ],
           "consumer": true,
-          "id": "6d3bb8d0367cdcec",
+          "id": "9907af1544c8e988",
+          "important": false,
+          "references": [
+            "--ink-dim"
+          ],
+          "selector": ".st-subh",
+          "tokens": [
+            "--ink-dim"
+          ]
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": true,
+          "id": "063b59556f6372ca",
           "important": false,
           "references": [
             "--ink-faint"
@@ -30732,7 +30846,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "fcab6969c6ed8cb8",
+          "id": "603dc383d96c85d2",
           "important": false,
           "references": [
             "--ink-dim"
@@ -30747,7 +30861,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "277a79086226b2d4",
+          "id": "d6cc97aee230ee9e",
           "important": false,
           "references": [
             "--ink-faint"
@@ -30765,7 +30879,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "a3a4483424530b82",
+          "id": "5f4902e70f1d66fc",
           "important": false,
           "references": [
             "--hair"
@@ -30778,7 +30892,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "1300ed342cbc80ae",
+          "id": "9e051d6e783a25e2",
           "important": false,
           "references": [
             "--panel"
@@ -30791,7 +30905,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "3e8eba967328c772",
+          "id": "e6a7aa06f3e94fc1",
           "important": false,
           "references": [
             "--ink-faint"
@@ -30806,7 +30920,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "f8e1477a90cba1c1",
+          "id": "a52a81bbbfb67d5e",
           "important": false,
           "references": [
             "--amber-glow"
@@ -30822,7 +30936,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "9cdfe2fd59eedc8d",
+          "id": "f51ccdb0a4f3e802",
           "important": false,
           "references": [
             "--amber"
@@ -30835,7 +30949,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "024b92be450fa247",
+          "id": "1f347ad0edb008f5",
           "important": false,
           "references": [
             "--amber"
@@ -30848,7 +30962,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": true,
-          "id": "76d515e9f184c405",
+          "id": "1a7c63f65089c868",
           "important": false,
           "references": [
             "--ink-faint"
@@ -30866,7 +30980,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "20bbb57d044716fe",
+          "id": "81a0c6ab5f96f51f",
           "important": false,
           "references": [
             "--hair"
@@ -30879,7 +30993,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "b12c547ff42dd56a",
+          "id": "be0875e1d3f352b6",
           "important": false,
           "references": [
             "--panel"
@@ -30895,7 +31009,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "88be277b0da8acad",
+          "id": "e74c7962c673699d",
           "important": false,
           "references": [
             "--hair"
@@ -30908,7 +31022,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "aa83f96d1953f66c",
+          "id": "c462c6582ffe612c",
           "important": false,
           "references": [
             "--amber"
@@ -30921,7 +31035,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "23eaf33afc0bb02c",
+          "id": "fea298511d2d76f6",
           "important": false,
           "references": [
             "--amber-glow"
@@ -30934,7 +31048,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "59e4a80b2a74fcbe",
+          "id": "5c77f3f4f8d68e7e",
           "important": false,
           "references": [
             "--ink-faint"
@@ -30949,7 +31063,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "bdb09c1013f94d4e",
+          "id": "aafc0de816f0e4d3",
           "important": false,
           "references": [
             "--ink-dim"
@@ -30961,10 +31075,94 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
+            "backgroundColor"
+          ],
+          "consumer": false,
+          "id": "21e830da301e8506",
+          "important": false,
+          "references": [
+            "--panel"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": []
+        },
+        {
+          "channels": [
             "color"
           ],
           "consumer": false,
-          "id": "74fdbf5625ac81a2",
+          "id": "43484f2820f6d3ba",
+          "important": false,
+          "references": [
+            "--ink"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "borderTopColor",
+            "borderRightColor",
+            "borderBottomColor",
+            "borderLeftColor"
+          ],
+          "consumer": false,
+          "id": "40420331656b2899",
+          "important": false,
+          "references": [
+            "--hair"
+          ],
+          "selector": "#settings .st-row select",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "borderTopColor",
+            "borderRightColor",
+            "borderBottomColor",
+            "borderLeftColor"
+          ],
+          "consumer": false,
+          "id": "8581ce35d05992ff",
+          "important": false,
+          "references": [
+            "--amber"
+          ],
+          "selector": "#settings .st-row select:hover,#settings .st-row select:focus-visible",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "backgroundColor"
+          ],
+          "consumer": false,
+          "id": "50ea1f265e997fef",
+          "important": false,
+          "references": [
+            "--panel"
+          ],
+          "selector": "#settings .st-row select option",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": false,
+          "id": "1d84b41cd5b8670d",
+          "important": false,
+          "references": [
+            "--ink"
+          ],
+          "selector": "#settings .st-row select option",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": false,
+          "id": "4d5e1fce577e682c",
           "important": false,
           "references": [
             "--accent-control"
@@ -30977,7 +31175,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "6a93600c68fc7c20",
+          "id": "8353d4520b5155bc",
           "important": false,
           "references": [],
           "selector": ".st-row input[type=range]",
@@ -30988,7 +31186,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "01271f1107e0206e",
+          "id": "31ece3185ca00ec1",
           "important": false,
           "references": [
             "--accent-control",
@@ -31004,7 +31202,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "56eaa86319bed4f3",
+          "id": "46f9070e2f780061",
           "important": false,
           "references": [
             "--accent-control"
@@ -31017,7 +31215,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "97ba0746145a8d3c",
+          "id": "56fa7e858e70019e",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31032,7 +31230,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "a8e5e4454737e93d",
+          "id": "f240559394cb5819",
           "important": false,
           "references": [],
           "selector": ".st-reset",
@@ -31046,7 +31244,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "ec86503a70127cbb",
+          "id": "6a2dcbb3d9eae8c8",
           "important": false,
           "references": [
             "--hair"
@@ -31059,7 +31257,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "ca82fdd92cb0a78c",
+          "id": "69822eb9d1937786",
           "important": false,
           "references": [
             "--amber"
@@ -31075,7 +31273,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "e77574365df11cd8",
+          "id": "d7006ed65afdb315",
           "important": false,
           "references": [
             "--amber"
@@ -31088,7 +31286,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "b0d0074f0f1a7543",
+          "id": "3619cff5d88d0b52",
           "important": false,
           "references": [
             "--bg"
@@ -31101,7 +31299,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "700cb4f7bb47c86f",
+          "id": "7bcb6de8639d538b",
           "important": false,
           "references": [],
           "selector": ".tm-spark",
@@ -31112,7 +31310,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": false,
-          "id": "79e3b0e5da490781",
+          "id": "43892b3c2fa35b51",
           "important": false,
           "references": [
             "--hair"
@@ -31125,7 +31323,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "85475022d7dff3b9",
+          "id": "6605f8a6a472ac42",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-bar",
@@ -31136,7 +31334,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": false,
-          "id": "7f69fc3a7882f340",
+          "id": "2b68cfbfcfd560ef",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-bar",
@@ -31147,7 +31345,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "797fcd86f92693bb",
+          "id": "c4468780e00ee466",
           "important": false,
           "references": [
             "--amber"
@@ -31160,7 +31358,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "38570cac2efc718e",
+          "id": "c02b25ec617a9222",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31175,7 +31373,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "7c7863b68fb08238",
+          "id": "58af56d8664d2424",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31193,7 +31391,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "73a1ca366d887a09",
+          "id": "d45d830d30a9414c",
           "important": false,
           "references": [
             "--hair"
@@ -31206,7 +31404,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "d218077548cff906",
+          "id": "0cfa843f2d6e657d",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-leg .sp-chip",
@@ -31217,7 +31415,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "1f8bb03f43682952",
+          "id": "beee434fdd2720f6",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31232,7 +31430,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "d149746a1ce217e4",
+          "id": "7eaeadfe64ff102d",
           "important": false,
           "references": [
             "--amber"
@@ -31248,7 +31446,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "1efdb83299a6546f",
+          "id": "2e14dc5df6e9095c",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -31264,7 +31462,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "bdc13838ff8b9b0f",
+          "id": "c493844f3bf380b1",
           "important": false,
           "references": [
             "--hair"
@@ -31277,7 +31475,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "f604fc7fb41f978b",
+          "id": "309d536c8f6a6c94",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-frame",
@@ -31288,7 +31486,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "2c1a141a3d570bd3",
+          "id": "6b3967cc3c0c741a",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-svg .grid",
@@ -31299,7 +31497,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "735ceeb06c384ece",
+          "id": "50afc9abd8534733",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -31312,7 +31510,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "a70c7c038f0ef5bc",
+          "id": "3f1934ecadac7446",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -31325,7 +31523,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "ce064ba2cdf8f09e",
+          "id": "06b7b9abf7702f48",
           "important": false,
           "references": [
             "--amber"
@@ -31338,7 +31536,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "ad933f611af99010",
+          "id": "1cbd0552e4387d27",
           "important": false,
           "references": [
             "--amber"
@@ -31351,7 +31549,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "2ecf7e9ac44d63e5",
+          "id": "e32f21fd185d92b9",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31366,7 +31564,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "43c1ac16f9ed0597",
+          "id": "256e8dc5d5c5e68d",
           "important": false,
           "references": [],
           "selector": ".tm-spark .sp-tip,.tm-spark .sp-tip.mail_recv, .tm-spark .sp-tip.mail_sent,.tm-spark .sp-tip.spawn, .tm-spark .sp-tip.retire,.tm-spark .sp-tip.exit",
@@ -31380,7 +31578,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "f5f2910abd3e0cda",
+          "id": "ec4668a2a471efff",
           "important": false,
           "references": [
             "--hair"
@@ -31393,7 +31591,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "e434caa604e9f53d",
+          "id": "5ff86d38cfc17da2",
           "important": false,
           "references": [
             "--theme-accent-rgb"
@@ -31406,7 +31604,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "ca58b1cc198cb777",
+          "id": "a380b45089ac26ca",
           "important": false,
           "references": [
             "--amber"
@@ -31419,7 +31617,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "10cb0d4c6d4350d0",
+          "id": "b23c556e8ff395e2",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31434,7 +31632,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "d9f2f3f721ac4610",
+          "id": "78dfa4ccb947e8ba",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31449,7 +31647,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "ba918c427e948587",
+          "id": "9f07df094c29d8af",
           "important": false,
           "references": [
             "--ink"
@@ -31462,7 +31660,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "feb4a9ebb20d7891",
+          "id": "33d8cf15f3621822",
           "important": false,
           "references": [],
           "selector": ".bub,.msg.user .bub,.msg.assistant .bub",
@@ -31476,7 +31674,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "0dff502bfbaa62cf",
+          "id": "2da5224e793a0eeb",
           "important": false,
           "references": [
             "--hair"
@@ -31489,7 +31687,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "d2918f1b67729168",
+          "id": "693ecedcc1b8f4dc",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31504,7 +31702,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "9d0ece3ed743b0a5",
+          "id": "2cfa37fbf60dd5ca",
           "important": false,
           "references": [],
           "selector": ".bub.tool,.bub.think,.bub.tool.res",
@@ -31518,7 +31716,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "7d8938ac3abc9fd8",
+          "id": "594356aabdfe3207",
           "important": false,
           "references": [
             "--hair"
@@ -31531,7 +31729,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "f9d3c995b668d628",
+          "id": "7bf9312e7d2eee76",
           "important": false,
           "references": [
             "--amber"
@@ -31544,7 +31742,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "954880137b63302e",
+          "id": "cc35fa81f8e201fb",
           "important": false,
           "references": [
             "--amber"
@@ -31557,7 +31755,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "31f78bfa1f86878f",
+          "id": "736b7c534b3b4c0c",
           "important": false,
           "references": [
             "--ink"
@@ -31573,7 +31771,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "853ab8653cbcebbc",
+          "id": "3ab3afc38f75fab2",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-local-models .spm-model-chip",
@@ -31584,7 +31782,7 @@ OFF = legacy snapshot+comet mode">
             "borderBottomColor"
           ],
           "consumer": false,
-          "id": "8d1d8f5817ab7c12",
+          "id": "60f0909ce2caa755",
           "important": false,
           "references": [
             "--hair"
@@ -31597,7 +31795,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "59c6eeb10a5dd17b",
+          "id": "4d948c53f3cfaa1c",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31612,7 +31810,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "b81bf70b10f7d945",
+          "id": "13989266e08bf8ba",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31627,7 +31825,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "c35d7e492cead464",
+          "id": "729aeaddf9a741f5",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31642,7 +31840,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "7bf6dfcb24d93bfe",
+          "id": "4098509d4edaae74",
           "important": false,
           "references": [
             "--alert"
@@ -31655,7 +31853,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "d7a343e574b2eff1",
+          "id": "234606361a34f7e4",
           "important": false,
           "references": [
             "--amber"
@@ -31668,7 +31866,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "0ef7e15df40ec818",
+          "id": "203e052d2a3c4ecc",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-browser-settings",
@@ -31682,7 +31880,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "5055da2f9790ca27",
+          "id": "e6aac6f1090bbbee",
           "important": false,
           "references": [],
           "selector": "#spawnmd .spm-browser-settings",
@@ -31690,52 +31888,10 @@ OFF = legacy snapshot+comet mode">
         },
         {
           "channels": [
-            "backgroundColor"
-          ],
-          "consumer": false,
-          "id": "b2e307fa41340d4a",
-          "important": false,
-          "references": [
-            "--panel-2"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": []
-        },
-        {
-          "channels": [
             "color"
           ],
           "consumer": false,
-          "id": "2ad61c6d0134f918",
-          "important": false,
-          "references": [
-            "--ink"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": []
-        },
-        {
-          "channels": [
-            "borderTopColor",
-            "borderRightColor",
-            "borderBottomColor",
-            "borderLeftColor"
-          ],
-          "consumer": false,
-          "id": "e5239052f27eafe7",
-          "important": false,
-          "references": [
-            "--hair"
-          ],
-          "selector": "#personal-browser-select",
-          "tokens": []
-        },
-        {
-          "channels": [
-            "color"
-          ],
-          "consumer": false,
-          "id": "1ae2ea5d6f980b72",
+          "id": "1c65647743e2f38a",
           "important": false,
           "references": [
             "--ink"
@@ -31748,7 +31904,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "82a63f406eeb3791",
+          "id": "1b096d5fe03694e4",
           "important": false,
           "references": [
             "--hair"
@@ -31761,7 +31917,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "db51fe663a380b84",
+          "id": "6a3f6deebbf45934",
           "important": false,
           "references": [
             "--hair"
@@ -31774,7 +31930,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "d3cbeff6aa09d114",
+          "id": "4f7f80757514fd59",
           "important": false,
           "references": [
             "--amber"
@@ -31787,7 +31943,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "6a6374430e043b09",
+          "id": "306debaa626c06e4",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31802,7 +31958,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "005e2a8e8329b4a1",
+          "id": "7f2a243a7747a772",
           "important": false,
           "references": [],
           "selector": ".effort-halo",
@@ -31813,7 +31969,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "bba8f2f94e01a1c3",
+          "id": "d78c24d5f114c479",
           "important": false,
           "references": [
             "--amber"
@@ -31826,7 +31982,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "970dd1324eeeb25c",
+          "id": "486df8c0d5fee9b5",
           "important": false,
           "references": [
             "--panel-2"
@@ -31839,7 +31995,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "0abf20561dd92cae",
+          "id": "d887587a97c768af",
           "important": false,
           "references": [
             "--amber"
@@ -31852,7 +32008,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "e0e516e7ad6218c2",
+          "id": "1d05f2da2f08a83b",
           "important": false,
           "references": [
             "--amber"
@@ -31865,7 +32021,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "3c8936b4d5a7d3fb",
+          "id": "e2020717ee01b040",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31880,7 +32036,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "058b9ffa41537c47",
+          "id": "e07e27221df9d7b4",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31895,7 +32051,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "bb349b78600301c7",
+          "id": "851feece94a584a3",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31913,7 +32069,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "55fff15cda32ef07",
+          "id": "2309d4dfe061f347",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -31924,7 +32080,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "e6e96978dfbd6ea8",
+          "id": "72728390acd4c18e",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31942,7 +32098,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "98aec418f0b0e1cc",
+          "id": "f90ba5216f6fffc4",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -31953,7 +32109,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "779d5eff912fda92",
+          "id": "1099b5500454ffd4",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -31964,7 +32120,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "334bfb340d389079",
+          "id": "6fd4c531723705ca",
           "important": false,
           "references": [
             "--amber"
@@ -31977,7 +32133,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "285846ad2f6550f3",
+          "id": "dcfee69486b64fc0",
           "important": false,
           "references": [
             "--ink-dim"
@@ -32073,8 +32229,8 @@ OFF = legacy snapshot+comet mode">
         "61422cae6bb2054a",
         "d69a2d03e6bdb846",
         "7bcc9f3bec41d5ed",
-        "18485f32f725c6c5",
-        "09257166d2f8c5cc"
+        "fa0efc441deaf445",
+        "8fc42401f35d504d"
       ],
       "unit": "declaration"
     },
@@ -32231,21 +32387,22 @@ OFF = legacy snapshot+comet mode">
         "e53119c1e69ec7eb",
         "21439d1685b7b296",
         "361f271d73a1ead8",
-        "c11adf7b29a843b8",
-        "704d4a0007e85372",
-        "427408a44b1e074d",
-        "2676f20d7037514d",
-        "dc5d5f1211dc4b2e",
-        "723738dba2cd4a25",
-        "45bea0fa55d5034b",
-        "267b173f0d9d0a15",
-        "a52edc304f0ef2bf",
-        "a11b7b6a6ec0ae51",
-        "edf840bca0b4652a",
-        "f773fde9ef448385",
-        "75351034c8ab85b0",
-        "9da9af3214486ed2",
-        "08cf13c2fbd4d703"
+        "54fd328c26fbb26a",
+        "ed436a263fd511b9",
+        "fea1fdde234a94b7",
+        "19bfd85f425a88d9",
+        "518a96db0607ea56",
+        "e07d7b350e838fa9",
+        "fd15caccb81541a9",
+        "bfe6542a7473e51c",
+        "081bd570df39aa8b",
+        "850c52f10e231282",
+        "28a15d23e5f7e9bd",
+        "f73533067705112a",
+        "e9e31da522905979",
+        "302c3ad87fa05bfe",
+        "658b94d41eca99ed",
+        "769d502289b1e863"
       ],
       "unit": "declaration"
     },
@@ -32480,7 +32637,7 @@ OFF = legacy snapshot+comet mode">
   },
   "rules_digest": "df26f9d872ccd641021665fa8c09a5b071e42251b9bc7a4e272cccc6ebecebfb",
   "schema_version": 1,
-  "source_digest": "c0397917b595d454caf2377ab42528e613eae11714675938c13f41751c0dbeab"
+  "source_digest": "a2cd52addb6be1af13b3a43dc3435cc0c87c29373ddc09c5528a7cc344cbcbb5"
 }
 </script>
 <script>
@@ -38643,27 +38800,42 @@ let spmBrowserCatalog=null;
 const dashboardBrowserNames={chrome:'Google Chrome',brave:'Brave Browser',edge:'Microsoft Edge'};
 const dashboardDemo=Boolean(window.AGENTSTACK_DEMO_FORCE)||new URLSearchParams(location.search).get('demo')==='1';
 
+function spawnBrowserHarness(){
+  const harness=SpawnPicker.harnessKey(spmSelectedHarness);
+  return spmSelectedProvider==='gemini'||harness==='gemini'||harness==='agy'?'antigravity':harness;
+}
+
 function spawnBrowserStatus(){
-  const harness=spmSelectedProvider==='gemini'?'antigravity':SpawnPicker.harnessKey(spmSelectedHarness);
-  return spmBrowserCatalog?.browser?.personal?.status_by_harness?.[harness];
+  return spmBrowserCatalog?.browser?.personal?.status_by_harness?.[spawnBrowserHarness()];
+}
+
+function spawnEgoUnavailableReason(catalog,harness,parented,approval){
+  const ego=catalog?.browser?.ego,modes=catalog?.browser_modes?.[harness];
+  if(!ego?.parented_harness_reasons||!Array.isArray(modes))return null;
+  if(harness==='dsh'&&approval==='danger-full-access'&&typeof ego.dsh_full_access_reason==='string')
+    return ego.dsh_full_access_reason;
+  if(parented)return ego.parented_harness_reasons[harness]||'';
+  return modes.includes('ego')?'':(ego.harness_reasons?.[harness]||ego.reason);
 }
 
 function renderSpawnBrowser(){
   const row=SPM('spm-browser-row'),select=SPM('spm-browser-mode'),notice=SPM('spm-browser-notice');
-  const catalog=spmBrowserCatalog,browser=catalog?.browser?.personal,status=spawnBrowserStatus();
-  row.hidden=!browser||!status;
-  if(row.hidden)return;
-  const harness=spmSelectedProvider==='gemini'?'antigravity':SpawnPicker.harnessKey(spmSelectedHarness);
-  const modes=catalog.browser_modes?.[harness]||[];
-  const label=dashboardBrowserNames[browser.id]||'My Browser';
+  const catalog=spmBrowserCatalog,prefs=catalog?.browser,status=spawnBrowserStatus();
+  const harness=spawnBrowserHarness(),modes=catalog?.browser_modes?.[harness]||[];
+  const egoReason=spawnEgoUnavailableReason(catalog,harness,
+    Boolean(SPM('spm-parent').value.trim()),SPM('spm-dsh-approval-mode').value);
+  const egoAvailable=egoReason===null?modes.includes('ego'):egoReason==='';
+  row.hidden=!status&&!egoAvailable&&egoReason===null;
+  if(row.hidden){select.value='';return;}
+  const label=dashboardBrowserNames[prefs?.personal?.id]||'My Browser';
   const previous=select.value;
   const choices=[['','Use default']];
   if(modes.includes('off'))choices.push(['off','Off']);
   if(modes.includes('temporary'))choices.push(['temporary','Temporary Chrome']);
-  choices.push(['personal','My Browser · '+label]);
-  if(modes.includes('ego')){
-    if(catalog.browser.public_profile)choices.push(['ego-public','ego lite · No sign-in']);
-    const logins=catalog.browser.login_profiles||[];
+  if(status)choices.push(['personal','My Browser · '+label]);
+  const publicProfile=prefs?.public_profile?.id,logins=prefs?.login_profiles||[];
+  if(egoAvailable){
+    if(publicProfile)choices.push(['ego-public','ego lite · No sign-in']);
     logins.forEach((profile,index)=>{
       const name=logins.length>1?' · '+(dashboardDemo?'Profile '+(index+1):profile.name||'Profile '+(index+1)):'';
       choices.push(['ego-login-'+index,'ego lite · Sign in'+name]);
@@ -38673,15 +38845,16 @@ function renderSpawnBrowser(){
     select.replaceChildren(...choices.map(([value,text])=>new Option(text,value)));
     select.dataset.choices=JSON.stringify(choices);
   }
-  if(choices.some(([value])=>value===previous))select.value=previous;
+  select.value=choices.some(([value])=>value===previous)?previous:'';
   const personal=select.value==='personal';
   const shown=personal&&(dashboardDemo
     ? ({approval:'Choose Allow when the browser asks to debug.',ready:'',
         absent:'The selected browser was not found.',stopped:'Open the selected browser.',
         debugging:'Enable remote debugging in the selected browser.'}[status.state]??'Check Browser Settings before launching.')
     : status.reason);
-  notice.textContent=shown?label+' · '+shown:'';
-  notice.hidden=!shown;
+  const egoNotice=egoReason||(egoAvailable&&!publicProfile&&!logins.length?'Configure an ego lite profile in Settings.':'');
+  notice.textContent=shown?label+' · '+shown:egoNotice;
+  notice.hidden=!notice.textContent;
   select.title=personal?(notice.textContent||'My Browser · '+label):'Browser access for this launch';
 }
 
@@ -39550,6 +39723,7 @@ function renderSpawnHarnesses(provider){
   SPM('spm-helper-field').hidden=!alternatives.length;select.disabled=!alternatives.length;
   renderSpawnDshApproval(spmSelectedHarness);
   renderSpawnEfforts(provider);
+  updateSpawnButton();
 }
 function renderSpawnDshApproval(harness){
   const field=SPM('spm-dsh-approval-field'),select=SPM('spm-dsh-approval-mode');
@@ -39598,7 +39772,7 @@ function renderSpawnEfforts(provider){
     paintSpawnEffortDefault(provider);renderSpawnEngineNote();updateSpawnButton();
   }});
   if(!levels.length&&info.source==='unknown')SPM('spm-efforts').textContent='Uses harness default';
-  paintSpawnEffortDefault(provider);renderSpawnEngineNote();updateSpawnButton();
+  paintSpawnEffortDefault(provider);renderSpawnEngineNote();
 }
 function paintSpawnEffortDefault(provider){
   const caption=SPM('spm-efforts').querySelector('.effort-caption');
@@ -39646,6 +39820,7 @@ async function loadSpawnCatalog(seq){
       throw new Error('adjective catalog unavailable');
     renderSpawnNames(catalog.names);
     selectSpawnName('');
+    spmBrowserCatalog=catalog;
     renderSpawnProviders(providers);
     renderSpawnDirs(catalog.dirs);
     const computerUse=SPM('spm-computer-use');
@@ -39653,7 +39828,6 @@ async function loadSpawnCatalog(seq){
     SPM('spm-computer-use-row').style.display=computerUse.disabled?'none':'grid';
     setSpawnDraftStatus(spmDraftRestored);
     spmReady=true;
-    spmBrowserCatalog=catalog;
     updateSpawnButton();
   }catch(error){
     if(seq!==spmLoadSeq)return;
@@ -39782,6 +39956,7 @@ document.addEventListener('change',e=>{
   }
   if(e.target&&e.target.id==='spm-dsh-approval-mode'){
     renderSpawnDshApproval(spmSelectedHarness);
+    updateSpawnButton();
   }
   if(e.target&&e.target.id==='spm-chrome'){
     SPM('spm-chrome-opts').classList.toggle('on',e.target.checked);
@@ -39828,14 +40003,14 @@ function buildSpawnPayload(){
   const resources=(SPM('spm-resources')&&SPM('spm-resources').value||'').trim();
   if(spawnProviderAcceptsResources(spawnSelectedProviderCapabilities())&&resources)
     payload.resources=resources;
-  if(payload.provider==='claude'&&SPM('spm-chrome')&&SPM('spm-chrome').checked){
+  const browser=spawnBrowserTools();
+  if(!browser.browser_mode&&payload.provider==='claude'&&SPM('spm-chrome')&&SPM('spm-chrome').checked){
     payload.claude_chrome=true;
     const device=(SPM('spm-chrome-device').value||'').trim();
     if(device)payload.claude_chrome_device=device;
   }
   const computerUse=SPM('spm-computer-use');
-  const browser=spawnBrowserTools();
-  if(Object.keys(browser).length)payload.tools=browser;
+  if(browser.browser_mode)payload.tools=browser;
   if(computerUse&&!computerUse.disabled&&computerUse.value)
     payload.tools={...payload.tools,screen:{access:computerUse.value,server:'orrery-screen'}};
   if(SPM('spm-worktree').checked){

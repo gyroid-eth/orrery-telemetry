@@ -1442,8 +1442,10 @@ def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, tmp_path, st
         for name, value in zip(names, expected):
             assignments = [arg for arg in argv if arg.startswith(f"{name}=")]
             assert assignments == ([] if value is None else [f"{name}={value}"])
-        assert argv[-1].split("; ", 1)[0].endswith(" || exit $?")
-        assert " wait-for agentstack-resume-" in argv[-1]
+        clear_color, resume_gate, _ = argv[-1].split("; ", 2)
+        assert clear_color == "unset NO_COLOR"
+        assert resume_gate.endswith(" || exit $?")
+        assert " wait-for agentstack-resume-" in resume_gate
         assert f"--conversation {SID}" in argv[-1]
         assert "fixture-credential" not in str(argv)
         return SimpleNamespace(returncode=0, stdout="$1\n")
@@ -1601,8 +1603,8 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
     def launch(argv, **kwargs):
         assert kwargs["include_identity"] and f"--conversation {SID}" in argv[-1]
         assert any(arg.startswith("AGENTSTACK_TOOLS_CHANGE_GENERATION=") for arg in argv)
-        if host == "wsl":
-            assert "WSL_INTEROP=/run/WSL/fixture" in argv
+        assert ("WSL_INTEROP=/run/WSL/fixture" in argv) == (
+            host == "wsl" and change.get("computer_use") != "off")
         assert agy.run(runtime, NAME, conversation=SID) == 0
         return {"ok": True, "adapter": "detached", "tmux_identity": IDENTITY.split("|", 1)[1]}
 

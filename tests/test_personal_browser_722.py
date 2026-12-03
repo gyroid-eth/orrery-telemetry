@@ -341,6 +341,7 @@ def permission_browser_tools(monkeypatch):
     tools = SimpleNamespace(
         native_codex_config=lambda **_: {},
         launch_browser_modes=lambda *_args, **_kwargs: modes,
+        ego_on_wsl=lambda: False,
         _browser_npx=lambda: "fixture-npx",
         _native_codex_browser=lambda *_args, **_kwargs: None,
     )

@@ -7,10 +7,80 @@
 
 Installed beside ~/.agentstack/dashboard, which holds the implementation.
 """
+import os
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+MIN_PYTHON = (3, 11)
+REEXEC_MARKER = 'AGENTSTACK_MOBILE_REEXEC'
+
+
+def installed_python():
+    root = Path(os.environ.get('AGENTSTACK_HOME') or HERE.parent)
+    try:
+        with (root / 'env.sh').open(encoding='utf-8') as stream:
+            record = ''
+            for line in stream:
+                record += line
+                try:
+                    words = shlex.split(record, comments=True)
+                except ValueError:
+                    # The installer can quote values across multiple lines.
+                    continue
+                record = ''
+                if len(words) == 2 and words[0] == 'export':
+                    key, _, value = words[1].partition('=')
+                    if key == 'AGENTSTACK_PYTHON':
+                        return value
+    except (OSError, UnicodeError):
+        pass
+    return ''
+
+
+def python_candidates():
+    yield os.environ.get('AGENTSTACK_PYTHON')
+    yield installed_python()
+    yield os.environ.get('ORRERY_PYTHON')
+
+
+def reexec_with_supported_python():
+    if sys.version_info >= MIN_PYTHON or REEXEC_MARKER in os.environ:
+        return
+
+    probe = f'import sys; print(sys.version_info >= {MIN_PYTHON!r})'
+    # A misconfigured executable could invoke this helper during the probe.
+    probe_env = {**os.environ, REEXEC_MARKER: '1'}
+    try:
+        current = os.stat(sys.executable) if sys.executable else None
+    except OSError:
+        current = None
+    for configured in python_candidates():
+        candidate = shutil.which(configured) if configured else None
+        if not candidate:
+            continue
+        try:
+            if current is not None and os.path.samestat(current, os.stat(candidate)):
+                continue
+            version = subprocess.run(
+                [candidate, '-I', '-S', '-c', probe], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, env=probe_env,
+            )
+            if version.returncode != 0 or version.stdout != b'True\n':
+                continue
+            os.environ[REEXEC_MARKER] = '1'
+            try:
+                os.execv(candidate, [candidate, *sys.argv])
+            finally:
+                os.environ.pop(REEXEC_MARKER, None)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+
+reexec_with_supported_python()
 sys.path.insert(0, str(HERE.parent / 'dashboard'))
 import mobile_settings  # noqa: E402
 

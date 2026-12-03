@@ -45,6 +45,7 @@ AGY_PROGRAMS = {"antigravity"}
 MCP_PROFILES = {"inherit", "orrery-only"}
 MAX_STATE_BYTES = 65536
 MAX_TOKEN_BYTES = 4096
+CODEX_USER_HOOK_COPIES = ".orrery-user-hook-copies.json"
 # Allow launch setup to reach tmux before a child can be treated as stopped.
 CHILD_STARTUP_GRACE = timedelta(seconds=60)
 
@@ -353,7 +354,7 @@ def codex_child_exec_rules() -> bytes | None:
 
 
 def install_codex_child_exec_rules(
-    home: Path, rules: bytes, inherited: Path | None = None, *, inherited_managed: bool = False
+    home: Path, rules: bytes | None, inherited: Path | None = None, *, inherited_managed: bool = False
 ) -> None:
     directory = home / "rules"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -367,6 +368,8 @@ def install_codex_child_exec_rules(
                     continue
                 raise ValueError("the source Codex home uses the reserved ORRERY child rule filename")
             (directory / entry.name).symlink_to(entry)
+    if rules is None:
+        return
     target = directory / CODEX_CHILD_RULES
     try:
         info = target.lstat()
@@ -380,7 +383,7 @@ def install_codex_child_exec_rules(
     _atomic_bytes(target, rules)
 
 
-def _read_private(path: Path, label: str, limit: int) -> bytes:
+def _read_private(path: Path, label: str, limit: int, *, single_link: bool = False) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -392,7 +395,8 @@ def _read_private(path: Path, label: str, limit: int) -> bytes:
         raise ResumeStateError("credential_permission", f"{label} is unsafe") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or (single_link and info.st_nlink != 1)):
             raise ResumeStateError("credential_permission", f"{label} is unsafe")
         if stat.S_IMODE(info.st_mode) & 0o077:
             raise ResumeStateError(
@@ -2088,15 +2092,20 @@ def _worktree_hook_trust(config_text: str, work_dir: Path | None) -> list[str]:
 
 
 def _checked_home_config(
-    runtime: Path, name: str, project_key: str, runner: Path, *, active: bool
+    runtime: Path, name: str, project_key: str, runner: Path, *, active: bool,
+    standalone_token: bytes | None = None,
 ) -> dict | None:
     """Read the generated config only after confirming its private owner binding."""
-    state_path, token_path, home, _mcp, lock = _paths(runtime, name)
-    config_path = home / "config.toml"
-    paths = (runtime, state_path.parent, home, state_path, token_path, config_path, lock)
     try:
-        if runtime.absolute() != runtime.resolve():
+        physical_runtime = runtime.resolve(strict=True)
+        if active and runtime.absolute() != physical_runtime:
             return None
+        state_path, token_path, home, _mcp, lock = _paths(physical_runtime, name)
+        config_path = home / "config.toml"
+        standalone = standalone_token is not None
+        paths = (physical_runtime, state_path.parent, home, token_path, config_path, lock)
+        if not standalone:
+            paths += (state_path,)
         before = {}
         for path in paths:
             info = path.lstat()
@@ -2107,30 +2116,47 @@ def _checked_home_config(
                     or (not directory and info.st_nlink != 1)):
                 return None
             before[path] = info
-        state = _load_state(state_path)
-        _validate_identity(state, agent_name=name, project_key=project_key, program="codex")
-        if not _retained_shape(state):
-            return None
-        if active and (state.get("retired_at") is not None
-                       or state.get("resume_in_progress_at") is not None
-                       or state.get("tools_change_generation")
-                       or any(os.path.lexists(path) for path in (
-                           _tools_journal(state_path), _legacy_pending(state_path),
-                           state_path.with_name(f".{name}.registration-pending.json")))):
-            return None
+        if standalone:
+            if active or os.path.lexists(state_path) or not hmac.compare_digest(
+                _read_private(token_path, "standalone owner credential", MAX_TOKEN_BYTES),
+                standalone_token,
+            ):
+                return None
+            if os.path.lexists(home / CODEX_USER_HOOK_COPIES):
+                record = _read_user_hook_copy_record(home)
+                if (record is None or record.get("standalone", True) is not True
+                        or record.get("home", os.fspath(home)) != os.fspath(home)):
+                    return None
+        else:
+            state = _load_state(state_path)
+            _validate_identity(state, agent_name=name, project_key=project_key, program="codex")
+            if not _retained_shape(state):
+                return None
+            if active and (state.get("retired_at") is not None
+                           or state.get("resume_in_progress_at") is not None
+                           or state.get("tools_change_generation")
+                           or any(os.path.lexists(path) for path in (
+                               _tools_journal(state_path), _legacy_pending(state_path),
+                               state_path.with_name(f".{name}.registration-pending.json")))):
+                return None
         config = _toml().loads(_read_private(config_path, "hook approval config", 1024 * 1024).decode("utf-8"))
         servers = config.get("mcp_servers", {})
         if not isinstance(servers, dict):
             return None
         expected = {"AGENTSTACK_PROXY_AGENT_NAME": name, "AGENTSTACK_PROXY_PROGRAM": "codex",
-                    "AGENTSTACK_PROJECT_KEY": project_key, "AGENTSTACK_RUNTIME_DIR": os.fspath(runtime),
-                    "AGENTSTACK_PROXY_TOKEN_FILE": os.fspath(token_path)}
+                    "AGENTSTACK_PROJECT_KEY": project_key}
+        runtime_bindings = [(os.fspath(runtime), os.fspath(_paths(runtime, name)[1]))]
+        if not active:
+            runtime_bindings.append((os.fspath(physical_runtime), os.fspath(token_path)))
         for alias in ("orrery-mail", "agentstack"):
             proxy = servers.get(alias)
+            env = proxy.get("env") if isinstance(proxy, dict) else None
             if (not isinstance(proxy, dict) or proxy.get("enabled") is False
                     or proxy.get("command") != os.fspath(runner)
-                    or not isinstance(proxy.get("env"), dict)
-                    or any(proxy["env"].get(k) != v for k, v in expected.items())):
+                    or not isinstance(env, dict)
+                    or standalone and "AGENTSTACK_PROXY_PARENT_AGENT" in env
+                    or any(env.get(k) != v for k, v in expected.items())
+                    or (env.get("AGENTSTACK_RUNTIME_DIR"), env.get("AGENTSTACK_PROXY_TOKEN_FILE")) not in runtime_bindings):
                 return None
         for path, original in before.items():
             current = path.lstat()
@@ -2138,20 +2164,23 @@ def _checked_home_config(
                 "st_dev", "st_ino", "st_mode", "st_uid", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns"
             )):
                 return None
-        return config
-    except (OSError, ValueError, UnicodeError):
+        return config if runtime.resolve(strict=True) == physical_runtime else None
+    except (OSError, ValueError, RuntimeError):
         return None
+
+
+def _hook_state(config: dict) -> dict | None:
+    hooks = config.get("hooks", {})
+    state = hooks.get("state", {}) if isinstance(hooks, dict) else None
+    return state if isinstance(state, dict) else None
 
 
 def _checked_home_hook_state(
     runtime: Path, name: str, project_key: str, runner: Path, *, active: bool
 ) -> dict[str, dict] | None:
     config = _checked_home_config(runtime, name, project_key, runner, active=active)
-    if config is None:
-        return None
-    hooks = config.get("hooks", {})
-    approvals = hooks.get("state", {}) if isinstance(hooks, dict) else None
-    if not isinstance(approvals, dict):
+    approvals = _hook_state(config) if config is not None else None
+    if approvals is None:
         return None
     result = {}
     hash_fields = ("trusted_hash", "trusted_content_hash")
@@ -2216,7 +2245,8 @@ def _restore_codex_workspace_trust(config: dict, work_dir: Path | None, retained
 
 
 def _inherit_parent_hook_trust(
-    text: str, runtime: Path, parent: str, child: str, project_key: str, runner: Path
+    text: str, runtime: Path, parent: str, child: str, project_key: str, runner: Path,
+    *, user_hook_paths: set[str],
 ) -> str:
     """Carry existing human decisions only; unavailable parents add no trust."""
     if not parent or parent == child or not PROXY_AGENT_NAME.fullmatch(parent):
@@ -2247,6 +2277,9 @@ def _inherit_parent_hook_trust(
             return text
         target = hooks.setdefault("state", {})
         for key, entry in approvals.items():
+            # User hook aliases are evaluated against the current source home.
+            if key.rsplit(":", 3)[0] in user_hook_paths:
+                continue
             if entry.get("enabled") is False or "trusted_hash" not in entry:
                 continue
             existing = target.get(key, {})
@@ -2326,6 +2359,280 @@ def _prefer_current_user_plugin_trust(config: dict, source: Path, work_dir: Path
         # Let Codex assess its existing approval when no current proof is available.
         return
 
+
+def _linked_user_hook_paths(linked_hooks: Path) -> set[str]:
+    try:
+        if not linked_hooks.is_file():
+            return set()
+        source = linked_hooks.readlink()
+        if not source.is_absolute():
+            source = linked_hooks.parent / source
+        # Codex canonicalizes its home separately from the hook manifest.
+        return {
+            os.fspath(source),
+            os.fspath(source.parent.resolve(strict=True) / source.name),
+            os.fspath(linked_hooks.resolve(strict=True)),
+        }
+    except (OSError, RuntimeError):
+        return set()
+
+
+def _looks_like_generated_codex_home(home: Path) -> bool:
+    return ((home.parent.name == "child-agents" and home.name.endswith(".codex-home"))
+            or os.path.lexists(home / CODEX_USER_HOOK_COPIES))
+
+
+def _verified_generated_hook_link(home: Path) -> tuple[Path, Path] | None:
+    if home.parent.name != "child-agents" or not home.name.endswith(".codex-home"):
+        return None
+    for directory, unsafe_mode in ((home, 0o077), (home.parent, 0o022), (home.parent.parent, 0o022)):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & unsafe_mode:
+            return None
+    record = _read_user_hook_copy_record(home)
+    if record is None or record.get("home") != os.fspath(home):
+        return None
+    link = (home / "hooks.json").readlink()
+    if not link.is_absolute():
+        link = home / link
+    # Resolve the source directory, leaving the operator's manifest link intact.
+    target = link.parent.resolve(strict=True) / link.name
+    if link.name != "hooks.json" or record.get("source") != os.fspath(target):
+        return None
+    return link, target
+
+
+def _generated_hook_source(source: Path) -> tuple[set[str], Path | None] | None:
+    """Find the non-generated source of a managed home's hooks link.
+
+    A generated config is a snapshot, not current evidence of the operator's
+    approval. Follow only the generated homes' own hooks links; never infer an
+    operator home from a manifest's ultimate target.
+    """
+    aliases: set[str] = set()
+    try:
+        current = source / "hooks.json"
+        if not (_looks_like_generated_codex_home(source)
+                or _looks_like_generated_codex_home(source.resolve(strict=True))):
+            return None
+        seen: set[Path] = set()
+        for _ in range(40):
+            current = Path(os.path.abspath(current))
+            parent = current.parent.resolve(strict=True)
+            aliases.update((os.fspath(current), os.fspath(parent / current.name)))
+            if parent in seen:
+                return aliases, None
+            seen.add(parent)
+            if not (_looks_like_generated_codex_home(current.parent)
+                    or _looks_like_generated_codex_home(parent)):
+                try:
+                    aliases.add(os.fspath(current.resolve(strict=True)))
+                except (OSError, RuntimeError):
+                    pass
+                return aliases, parent
+            if current.name != "hooks.json":
+                return aliases, None
+            verified = _verified_generated_hook_link(parent)
+            if verified is None:
+                return aliases, None
+            link, current = verified
+            aliases.add(os.fspath(link))
+        return aliases, None
+    except (OSError, RuntimeError):
+        return aliases, None
+
+
+def _matches_hook_manifest_path(key: str, paths: set[str]) -> bool:
+    name = key.rsplit(":", 3)[0]
+    if name in paths:
+        return True
+    path = Path(name)
+    if not path.is_absolute():
+        return False
+    try:
+        # The destination or its manifest may not exist during a rebuild.
+        if os.fspath(path.parent.resolve() / path.name) in paths:
+            return True
+        return os.fspath(path.resolve(strict=True)) in paths
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _refresh_generated_user_hook_state(config: dict, paths: set[str],
+                                       source_home: Path | None) -> None:
+    state = _hook_state(config)
+    if state is None:
+        return
+    for key in list(state):
+        if _matches_hook_manifest_path(key, paths):
+            del state[key]
+    if source_home is None:
+        return
+    try:
+        current = _toml().loads(_read_private(source_home / "config.toml", "user hook approval", 1024 * 1024).decode())
+        current_state = _hook_state(current)
+        if current_state is not None:
+            for key, entry in current_state.items():
+                if key.rsplit(":", 3)[0] in paths:
+                    state[key] = entry
+    except (OSError, ValueError, UnicodeError):
+        pass  # Unavailable current approval must never revive a stale grant.
+
+
+def _hook_decision_digest(entry: dict) -> str:
+    # Codex can write the default enabled value explicitly when saving config.
+    decision = {key: entry[key] for key in ("trusted_hash", "trusted_content_hash") if key in entry}
+    decision["enabled"] = entry.get("enabled", True)
+    return hashlib.sha256(_toml_value(decision).encode()).hexdigest()
+
+
+def _read_user_hook_copy_record(home: Path) -> dict | None:
+    try:
+        raw = _read_private(home / CODEX_USER_HOOK_COPIES, "user hook copy record", 1024 * 1024,
+                            single_link=True)
+        record = json.loads(raw)
+        if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != 1:
+            return None
+        copies = record.get("entries")
+        if isinstance(copies, dict) and all(
+            isinstance(key, str) and (value is None or
+                isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value))
+            for key, value in copies.items()
+        ):
+            return record
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _previous_user_hook_copies(home: Path) -> dict[str, str | None] | None:
+    record = _read_user_hook_copy_record(home)
+    return record["entries"] if record is not None else None
+
+
+def _discovered_user_hook_keys(manifest: Path, target: str) -> set[str]:
+    """Record manifest entries even when the source has not approved them."""
+    try:
+        with manifest.open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return set()
+        data = json.loads(raw)
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks, dict):
+            return set()
+        result = set()
+        for event, groups in hooks.items():
+            if not isinstance(event, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*", event) or not isinstance(groups, list):
+                continue
+            event_name = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+            for group_index, group in enumerate(groups):
+                handlers = group.get("hooks") if isinstance(group, dict) else None
+                if not isinstance(handlers, list):
+                    continue
+                for handler_index, handler in enumerate(handlers):
+                    if isinstance(handler, dict) and handler.get("type") == "command" and isinstance(handler.get("command"), str):
+                        result.add(f"{target}:{event_name}:{group_index}:{handler_index}")
+        return result
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return set()
+
+
+def _child_user_hook_decisions(state: dict, child_paths: set[str], target: str) -> dict[str, dict]:
+    decisions: dict[str, dict] = {}
+    for key, entry in state.items():
+        parts = key.rsplit(":", 3)
+        if len(parts) != 4 or parts[0] not in child_paths or not isinstance(entry, dict):
+            continue
+        target_key = ":".join((target, *parts[1:]))
+        # An explicit disable on either spelling must beat a stale approval.
+        existing = decisions.get(target_key)
+        if existing is not None and existing.get("enabled") is False:
+            continue
+        decision = entry if entry.get("enabled") is False else state.get(target_key, entry)
+        if isinstance(decision, dict):
+            decisions[target_key] = decision
+    return decisions
+
+
+def _rekey_user_hook_state(
+    config: dict, source_paths: set[str], target: str, home: Path, previous: dict | None,
+    discovered: set[str], *, standalone: bool = False,
+) -> dict[str, str | None]:
+    """Carry decisions to the path Codex opens and record the automatic copies."""
+    state = _hook_state(config)
+    if state is None:
+        return {}
+
+    child_paths = {target, os.fspath(home.absolute() / "hooks.json")}
+    decisions = _child_user_hook_decisions(state, child_paths, target) if source_paths else {}
+    preserved_baselines = {}
+    if previous is not None:
+        previous_copies = _previous_user_hook_copies(home)
+        previous_decisions = _child_user_hook_decisions(_hook_state(previous) or {}, child_paths, target)
+        for key, entry in previous_decisions.items():
+            local_disable = entry.get("enabled") is False
+            if (standalone or not source_paths) and not local_disable:
+                continue
+            if previous_copies is None or key not in previous_copies:
+                # Older homes have no proof that a grant came from child review.
+                if not local_disable and "trusted_hash" in entry:
+                    continue
+                if local_disable:
+                    source_entry = decisions.get(key, {})
+                    if ("trusted_hash" not in entry or
+                            source_entry.get("trusted_hash") != entry["trusted_hash"]):
+                        entry = {"enabled": False}
+            elif previous_copies.get(key) == _hook_decision_digest(entry):
+                continue  # Re-evaluate copies using today's source decisions.
+            else:
+                # Retain the last known automatic baseline across later builds;
+                # a changed decision remains distinguishable from an auto-copy.
+                preserved_baselines[key] = previous_copies[key]
+            if local_disable:
+                # In particular, do not record a legacy or newly discovered
+                # local disable as an automatic copy of the source decision.
+                preserved_baselines[key] = None
+            if decisions.get(key, {}).get("enabled") is not False:
+                decisions[key] = {"enabled": False} if standalone or not source_paths else entry
+
+    carried: dict[str, dict | None] = {}
+    for key, entry in state.items():
+        parts = key.rsplit(":", 3)
+        if len(parts) != 4 or parts[0] not in source_paths or not isinstance(entry, dict):
+            continue
+        new_key = ":".join((target, *parts[1:]))
+        # Compare all aliases before selecting a decision that can be copied.
+        current = carried.setdefault(new_key, entry)
+        if current != entry:
+            carried[new_key] = ({"enabled": False} if entry.get("enabled") is False
+                                or (current is not None and current.get("enabled") is False) else None)
+    copies = dict(preserved_baselines)
+    for key, entry in carried.items():
+        if entry is None or decisions.get(key, {}).get("enabled") is False:
+            continue
+        # An operator's current disable applies to the shared hook even
+        # when the child previously approved it independently.
+        disabled = entry.get("enabled") is False
+        if not disabled and (key in decisions or key in state):
+            continue
+        if disabled or isinstance(entry.get("trusted_hash"), str):
+            decisions[key] = entry
+            copies[key] = _hook_decision_digest(entry)
+    if decisions:
+        target_state = config.setdefault("hooks", {}).setdefault("state", {})
+        for key, entry in decisions.items():
+            if isinstance(target_state.get(key, {}), dict):
+                target_state[key] = entry
+    # A null baseline records that no automatic decision was applied. This
+    # differs from having no record of the discovered hook at all.
+    for key in discovered:
+        if key not in copies:
+            entry = state.get(key)
+            copies[key] = _hook_decision_digest(entry) if isinstance(entry, dict) else None
+    return copies
+
+
 def _build_home_unlocked(
     *,
     home: Path,
@@ -2345,28 +2652,32 @@ def _build_home_unlocked(
     work_dir: Path | None = None,
     screen_generation: str = "",
     workspace_trust: dict | None = None,
+    standalone: bool = False,
 ) -> Path:
     if not SAFE_NAME.fullmatch(child) or mcp_profile not in MCP_PROFILES:
         raise ValueError("invalid child identity or MCP profile")
     if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
         raise ValueError("the parent agent name cannot be given to the Mail proxy")
-    # A selection is applied on every build (spawn and resume) or the build
-    # fails: a child that asked for less must not silently get everything.
-    # child_tools.py is loaded only for a child that has a record; a missing
-    # helper then fails the build instead of skipping the selection.
-    tools = _child_tools()
+    # Child launches must apply the selected tools on both spawn and resume.
+    # Standalone launches keep the user's tool settings.
+    tools = None if standalone else _child_tools()
     tools_spec = None
-    record = tools_record_path(runtime_dir, child)
-    if record.exists() or record.is_symlink():
-        try:
-            tools_spec = tools.read_codex_record(os.fspath(record))
-        except tools.ToolsError as exc:
-            raise ValueError(str(exc)) from exc
+    if tools is not None:
+        record = tools_record_path(runtime_dir, child)
+        if record.exists() or record.is_symlink():
+            try:
+                tools_spec = tools.read_codex_record(os.fspath(record))
+            except tools.ToolsError as exc:
+                raise ValueError(str(exc)) from exc
     if tools_spec is not None and tools_spec["base"] == "mail-only" and mcp_profile != "orrery-only":
         raise ValueError("the tools record says mail-only but the MCP profile is " + mcp_profile)
     if not source.is_dir() or not runner.is_file() or not os.access(runner, os.X_OK):
         raise ValueError("current Codex home or MCP proxy is unavailable")
-    _read_private(token_file, "canonical child credential", MAX_TOKEN_BYTES)
+    saved_token = _read_private(token_file, "canonical registration credential", MAX_TOKEN_BYTES)
+    if standalone:
+        registered_token = os.environ.get("AGS_REGISTERED_REGISTRATION_TOKEN")
+        if not registered_token or not hmac.compare_digest(saved_token, os.fsencode(registered_token)):
+            raise ValueError("saved owner credential does not match the Codex registration")
     if home.resolve() == source.resolve():
         raise ValueError("generated and source Codex homes must differ")
 
@@ -2389,13 +2700,15 @@ def _build_home_unlocked(
     temporary = Path(tempfile.mkdtemp(prefix=f".{child}.codex-home.", dir=home.parent))
     try:
         os.chmod(temporary, 0o700)
-        sandbox_metadata = {".git", ".agents", ".codex"}
-        rules = codex_child_exec_rules()
-        if rules is not None:
+        sandbox_metadata = {".git", ".agents", ".codex", CODEX_USER_HOOK_COPIES}
+        rules = None if standalone else codex_child_exec_rules()
+        managed_source = (_looks_like_generated_codex_home(source)
+                          or _looks_like_generated_codex_home(source.resolve(strict=True)))
+        inherited_rules = source / "rules"
+        inherited_guard = managed_source and os.path.lexists(inherited_rules / CODEX_CHILD_RULES)
+        if rules is not None or (standalone and inherited_guard):
             sandbox_metadata.add("rules")
-            managed_source = (source.name.endswith(".codex-home") and
-                              source.resolve().parent == (runtime_dir / "child-agents").resolve())
-            install_codex_child_exec_rules(temporary, rules, inherited=source / "rules",
+            install_codex_child_exec_rules(temporary, rules, inherited=inherited_rules,
                                            inherited_managed=managed_source)
         for entry in source.iterdir():
             if entry.name == "config.toml" or entry.name in sandbox_metadata:
@@ -2437,13 +2750,14 @@ def _build_home_unlocked(
         if "agentstack" not in claimed:
             claimed.append("agentstack")
 
-        lines.extend(
-            [
-                "",
+        lines.append("")
+        if standalone:
+            lines.append("# ORRERY Mail uses a local proxy bound to this agent's registration.")
+        else:
+            lines.extend([
                 "# Written by spawn_child.sh: this child talks to ORRERY Mail through the",
                 "# local proxy, which authenticates every call with the child's own token.",
-            ]
-        )
+            ])
         for plugin_id in plugin_ids:
             lines.extend(
                 [
@@ -2524,10 +2838,37 @@ def _build_home_unlocked(
                 )
         # Interpret final operator disable decisions before carrying approvals
         # or giving the same checkout's hooks their worktree path.
+        source_paths = _linked_user_hook_paths(temporary / "hooks.json")
+        generated_source = _generated_hook_source(source) if managed_source else None
+        aliases, source_home = generated_source or (set(), None)
+        if source_paths:
+            source_paths.update(aliases)
+        # Resolve the destination directory while retaining the lexical alias.
+        hook_target = os.fspath(home.parent.resolve(strict=True) / home.name / "hooks.json")
+        user_hook_paths = source_paths | aliases | {hook_target, os.fspath(home.absolute() / "hooks.json")}
         config_text = _inherit_parent_hook_trust(config_text, runtime_dir, parent_agent,
-                                                 child, project_key, runner)
+                                                 child, project_key, runner, user_hook_paths=user_hook_paths)
         config = _toml().loads(config_text)
+        if generated_source is not None:
+            _refresh_generated_user_hook_state(config, user_hook_paths, source_home if source_paths else None)
         _prefer_current_user_plugin_trust(config, source, work_dir)
+        previous = None
+        if home.exists():
+            previous = _checked_home_config(
+                runtime_dir, child, project_key, runner, active=False,
+                standalone_token=saved_token if standalone else None,
+            )
+        copies = {}
+        if source_paths or previous is not None:
+            discovered = _discovered_user_hook_keys(temporary / "hooks.json", hook_target) if source_paths else set()
+            copies = _rekey_user_hook_state(config, source_paths, hook_target, home, previous,
+                                            discovered, standalone=standalone)
+        if source_paths or copies:
+            _atomic_json(temporary / CODEX_USER_HOOK_COPIES, {
+                "version": 1, "entries": copies, "standalone": standalone,
+                "home": os.fspath(Path(hook_target).parent),
+                "source": os.fspath(source.resolve(strict=True) / "hooks.json"),
+            })
         if config != _toml().loads(config_text):
             config_text = _emit_toml(config)
         carried = _worktree_hook_trust(config_text, work_dir)
@@ -2548,15 +2889,16 @@ def _build_home_unlocked(
             config_text = _emit_toml(config)
         config = _toml().loads(config_text)
         _restore_codex_workspace_trust(config, work_dir, workspace_trust)
-        try:
-            selection = tools_spec or tools.normalize()
-            managed_screen = tools.screen_definition(
-                selection, runtime_dir, project_key, child, screen_generation,
-                mail_env=mail_env,
-            )
-            tools.codex_apply(config, selection, managed_screen=managed_screen)
-        except tools.ToolsError as exc:
-            raise ValueError(str(exc)) from exc
+        if tools is not None:
+            try:
+                selection = tools_spec or tools.normalize()
+                managed_screen = tools.screen_definition(
+                    selection, runtime_dir, project_key, child, screen_generation,
+                    mail_env=mail_env,
+                )
+                tools.codex_apply(config, selection, managed_screen=managed_screen)
+            except tools.ToolsError as exc:
+                raise ValueError(str(exc)) from exc
         if _toml().loads(config_text) != config:
             config_text = _emit_toml(config)
             _toml().loads(config_text)
@@ -2604,8 +2946,9 @@ def build_home(
     parent_agent: str = "",
     work_dir: Path | None = None,
     screen_generation: str = "",
+    standalone: bool = False,
 ) -> Path:
-    """Build only the canonical generated home while holding the child lock."""
+    """Build the canonical generated Codex home while holding its runtime lock."""
 
     _state, _token, expected_home, _mcp, lock_path = _paths(
         runtime_dir, child
@@ -2614,6 +2957,8 @@ def build_home(
         raise ValueError("generated Codex home is not canonical for this child")
     with _AgentLock(lock_path, exclusive=True):
         workspace_trust = None
+        if standalone and os.path.lexists(_state):
+            raise ValueError("the standalone Codex name already has child state")
         if _state.exists():
             state = _load_state(_state)
             _check_tools_change(state, _state)
@@ -2621,7 +2966,7 @@ def build_home(
                     and state.get("provider") == "codex" and state.get("retired_at")
                     and _retained_shape(state)):
                 workspace_trust = state.get("codex_workspace_trust")
-        if not parent_agent:
+        if not standalone and not parent_agent:
             # A resume rebuilds the home without being told the parent; the
             # launcher recorded it in the child's state.
             parent_agent = _recorded_parent(_state)
@@ -2643,6 +2988,7 @@ def build_home(
             work_dir=work_dir,
             screen_generation=screen_generation,
             workspace_trust=workspace_trust,
+            standalone=standalone,
         )
 
 
@@ -2754,6 +3100,7 @@ def main() -> int:
     build.add_argument("--overlay", default="")
     build.add_argument("--parent-agent", default="")
     build.add_argument("--work-dir", default="")
+    build.add_argument("--standalone", action="store_true")
     build.add_argument("--screen-generation", default="")
     args = parser.parse_args()
     try:
@@ -2860,6 +3207,7 @@ def main() -> int:
                 parent_agent=args.parent_agent,
                 work_dir=Path(args.work_dir).expanduser() if args.work_dir else None,
                 screen_generation=args.screen_generation,
+                standalone=args.standalone,
             )
             print(home)
     except (OSError, ValueError, ResumeStateError) as exc:

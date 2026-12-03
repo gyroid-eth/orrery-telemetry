@@ -1065,6 +1065,13 @@ def test_bundled_watcher_reads_agentstack_per_message_signal(tmp_path):
 printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
 buffer="$FAKE_TMUX_LOG.buffer"
 draft="$FAKE_TMUX_LOG.draft"
+if [[ "$1" == if-shell ]]; then
+  [[ "$2" == -F && "$3" == -t && "$4" == %1 &&
+     "$5" == '#{==:#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid},300|$1|BreezyMaxwell|1700000000|%1|400}' ]] || exit 1
+  read -r -a effect <<< "$6"
+  set -- "${effect[@]}"
+  printf '%s\n' "$*" >> "$FAKE_TMUX_LOG"
+fi
 case "$1" in
   list-sessions) cat "$FAKE_TMUX_SESSION_FILE"; printf '\n'; exit 0 ;;
   has-session) exit 0 ;;

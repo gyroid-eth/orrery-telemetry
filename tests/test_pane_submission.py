@@ -37,6 +37,51 @@ def test_antigravity_accept_edits_hint_is_empty_at_the_starting_caret():
     assert frame(caret_at_end, lines, "%1").draft == hint
 
 
+@pytest.mark.parametrize(('prompt', 'footer_style', 'cursor', 'scrolled'), [
+    ('↑ 3 more lines', '', 2, True),
+    ('↑ 1 more line', '', 2, True),
+    ('↑ 3 more lines', '', 1, False),
+    ('↑ 3 more lines typed', '', 2, False),
+    ('↑ 3 more lines', '\x1b[39m', 2, False),
+    ('\x1b[31m↑ 3 more lines\x1b[0m', '', 2, False),
+    ('\x1b[90m↑ 3 more lines\x1b[0m', '\x1b[39m', 2, True),
+])
+def test_antigravity_scroll_marker_requires_native_style_or_a_colorless_pane(
+    prompt, footer_style, cursor, scrolled,
+):
+    continuation = ['  visible draft tail'] if cursor == 2 else []
+    lines = [BORDER, f'> {prompt}', *continuation, BORDER, f'{footer_style}auto · Gemini · low']
+    metadata = f'/unused/tmux.sock\t100\t%1\t200\t{cursor}\t0\t{len(lines[cursor])}\t1\tagy'
+    view = frame(metadata, lines, '%1')
+    assert view.editor == 'agy'
+    assert view.scrolled is scrolled
+    if scrolled:
+        assert view.draft == 'visible draft tail'
+    else:
+        assert view.draft.startswith('↑ 3 more lines')
+
+
+@pytest.mark.parametrize(('style', 'footer_style', 'suffix', 'column', 'empty', 'colorless_hint'), [
+    ('', '', '', 2, False, True),
+    ('\x1b[2m', '\x1b[39m', '', 2, True, False),
+    ('\x1b[39m', '', '', 2, False, False),
+    ('', '\x1b[39m', '', 2, False, False),
+    ('', '', ' please', 2, False, False),
+    ('', '', '', 34, False, False),
+])
+def test_claude_queue_hint_keeps_an_unstyled_draft_occupied(
+    style, footer_style, suffix, column, empty, colorless_hint,
+):
+    hint = 'Press up to edit queued messages' + suffix
+    lines = ['✻ Working…', BORDER, f'❯ {style}{hint}', BORDER, f'{footer_style}  esc to interrupt']
+    metadata = f'/unused/tmux.sock\t100\t%1\t200\t2\t0\t{column}\t1\tclaude'
+    view = frame(metadata, lines, '%1')
+    assert view.editor == 'claude'
+    assert view.empty is empty
+    assert view.draft == ('' if empty else hint)
+    assert view.claude_colorless_queue_hint is colorless_hint
+
+
 HERMES_IDLE_HINT = "Ask anything, or type / for commands…"
 HERMES_BUSY_HINT = "msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel"
 

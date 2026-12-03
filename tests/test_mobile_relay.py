@@ -160,8 +160,8 @@ def reader():
     with serving(server) as port:yield port,store
 
 
-def request(port,path='/view/snapshot',method='GET',headers=None):
-    con=http.client.HTTPConnection('127.0.0.1',port,timeout=3)
+def request(port,path='/view/snapshot',method='GET',headers=None,*,timeout=3):
+    con=http.client.HTTPConnection('127.0.0.1',port,timeout=timeout)
     try:
         con.request(method,path,headers=headers if headers is not None else {
             'Host':'viewer.example.ts.net:9443','Tailscale-User-Login':'owner@example.test'})
@@ -514,8 +514,132 @@ def test_upstream_redirect_wrong_type_size_and_headers(monkeypatch):
         with pytest.raises(ValueError):upstream('http://untrusted.test/')
 
 
+def test_snapshot_upstream_timeouts_by_route(monkeypatch):
+    reads = []
+
+    def read(path, mime, limit, *, timeout=None):
+        reads.append((path, mime, limit, timeout))
+        return b'{}'
+
+    upstream = relay.Upstream(0)
+    monkeypatch.setattr(upstream, '_read', read)
+    for key in ('agents', 'graph', 'mail:day'):
+        assert upstream(key) == {}
+    assert relay.UPSTREAM_TIMEOUT == 2
+    assert relay.AGENTS_TIMEOUT == 6
+    assert reads == [
+        ('/api/agents', 'application/json', relay.MAX_UPSTREAM_BYTES, relay.AGENTS_TIMEOUT),
+        ('/api/graph?all=1', 'application/json', relay.MAX_UPSTREAM_BYTES, None),
+        ('/api/mobile-mail?window=day', 'application/json', relay.MAX_UPSTREAM_BYTES, None),
+    ]
+
+
+@contextmanager
+def snapshot_reader(read_agents):
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/api/agents':
+                data = read_agents()
+                if data is None:
+                    return
+            elif self.path == '/api/graph?all=1':
+                data = dict(nodes=[], spawn=[])
+            elif self.path == '/api/mobile-mail?window=day':
+                data = dict(status='available', window='day', scope='b'*32, next_cursor=None,
+                            edges=[], events=[], events_truncated=False, edges_truncated=False,
+                            degraded=False)
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except BrokenPipeError:
+                pass
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    backend.daemon_threads = False
+    with serving(backend) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        with serving(server) as port:
+            yield port, server.mobile_store
+
+
+def test_slow_agents_read_produces_an_available_snapshot():
+    def read_agents():
+        time.sleep(relay.UPSTREAM_TIMEOUT + .2)
+        return {'agents': [{'name': 'Alpha', 'running': True, 'act_state': 'work',
+                            'last_active': time.time()}]}
+
+    with snapshot_reader(read_agents) as (port, _):
+        status, _, body = request(port, timeout=8)
+
+    snapshot = json.loads(body)
+    assert status == 200
+    assert snapshot['sources']['agents']['status'] == 'available'
+    assert relay.UPSTREAM_TIMEOUT <= snapshot['sources']['agents']['age_seconds'] < 30
+    assert snapshot['agents'][0]['act_state'] == 'work'
+
+
+def test_hung_agents_read_times_out_and_other_requests_get_the_cached_snapshot():
+    started, release = threading.Event(), threading.Event()
+    clock = [time.time()]
+    block_agents = False
+
+    def read_agents():
+        if block_agents:
+            started.set()
+            release.wait(10)
+            return None
+        return {'agents': [{'name': 'Alpha', 'last_active': clock[0]}]}
+
+    with snapshot_reader(read_agents) as (port, store):
+        store.clock = lambda: clock[0]
+        status, _, body = request(port)
+        assert status == 200
+        first = json.loads(body)
+        assert first['sources']['agents']['status'] == 'available'
+
+        block_agents = True
+        clock[0] += store.refresh_seconds + 1
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            began = time.monotonic()
+            refreshing = worker.submit(request, port, timeout=8)
+            try:
+                assert started.wait(3)
+                status, _, body = request(port)
+                cached = json.loads(body)
+                assert status == 200 and cached['refreshing'] is True
+                assert cached['agents'] == first['agents']
+                assert cached['sources']['agents']['status'] == 'available'
+                assert not refreshing.done()
+
+                status, _, body = refreshing.result(timeout=8)
+                assert relay.AGENTS_TIMEOUT <= time.monotonic() - began < 8
+                assert status == 200
+            finally:
+                release.set()
+
+        snapshot = json.loads(body)
+        assert snapshot['agents'] == first['agents']
+        assert snapshot['sources']['agents'] == dict(
+            status='stale', observed_at=first['sources']['agents']['observed_at'],
+            age_seconds=store.refresh_seconds + 1, error='upstream_unavailable')
+        for source in ('graph', 'mail'):
+            assert snapshot['sources'][source]['status'] == 'available'
+            assert snapshot['sources'][source]['observed_at'] == clock[0]
+
+
 def test_trickling_upstream_cannot_extend_total_deadline(monkeypatch):
-    import time
     stop=threading.Event()
     class Trickle(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -525,7 +649,7 @@ def test_trickling_upstream_cannot_extend_total_deadline(monkeypatch):
                 while not stop.wait(.025):self.wfile.write(b' ');self.wfile.flush()
             except (OSError,ValueError):pass
         def log_message(self,*args):pass
-    monkeypatch.setattr(relay,'UPSTREAM_TIMEOUT',.2)
+    monkeypatch.setattr(relay,'AGENTS_TIMEOUT',.2)
     server=ThreadingHTTPServer(('127.0.0.1',0),Trickle);server.daemon_threads=True
     try:
         with serving(server) as port:

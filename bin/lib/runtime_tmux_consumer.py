@@ -193,6 +193,20 @@ class _NotificationHandoff:
             self._save(state)
             return True
 
+    def refused_effect(self, operation):
+        """Release only the intent whose tmux server guard proved it never ran."""
+        with self._entry() as (state, entry):
+            if not self._active(entry):
+                return
+            if operation == 'paste-buffer' and not entry.get('editor_submit_attempted'):
+                entry.pop('editor_handoff_epoch', None)
+                entry.pop('codex_paste', None)
+            elif operation == 'send-keys':
+                entry.pop('editor_submit_attempted', None)
+            else:
+                return
+            self._save(state)
+
 
 def main(argv):
     api=runpy.run_path(str(Path(__file__).with_name('runtime_tmux.py')))
@@ -204,12 +218,17 @@ def main(argv):
         if argv and argv[0]=='submit-input':
             notice = None
             retry_pending = False
-            prepare_mcp = (len(argv) == 4 and argv[3] == '--prepare-agy-mcp'
+            mail_target = None
+            options = argv[3:]
+            if options[:1] == ['--mail-target'] and len(options) >= 2:
+                mail_target = options[1]
+                options = options[2:]
+            prepare_mcp = (mail_target is None and options == ['--prepare-agy-mcp']
                            and argv[1] == os.environ.get('TMUX_PANE'))
-            if argv[3:4] == ['--notice'] and argv[7:] in ([], ['--retry-pending']) and len(argv) >= 7:
-                notice = _NotificationHandoff(*argv[4:7])
-                retry_pending = len(argv) == 8
-            elif len(argv) != 3 and not prepare_mcp:
+            if options[:1] == ['--notice'] and len(options) >= 4 and options[4:] in ([], ['--retry-pending']):
+                notice = _NotificationHandoff(*options[1:4])
+                retry_pending = len(options) == 5
+            elif len(argv) < 3 or (options and not prepare_mcp):
                 return 2
             with Path(argv[2]).open(encoding='utf-8') as handle:
                 text=handle.read(262145)
@@ -224,13 +243,14 @@ def main(argv):
                            'on_draft_failure': notice.record_draft_failure} if notice else {}
             message_read = None
             if notice is not None:
-                message_id = _signal_message_id(argv[4])
+                message_id = _signal_message_id(notice.signal)
                 if message_id is not None:
                     receipts = runpy.run_path(str(Path(__file__).with_name('mail_read_state.py')))
-                    agent = argv[6].rsplit(':', 1)[0]
+                    agent = notice.key.rsplit(':', 1)[0]
                     message_read = lambda: receipts['read_state'](agent, message_id)
             result = consumer.submit_text(argv[1], text, on_wait=lambda reason: print(reason, file=sys.stderr),
                                           notice=notice, message_read=message_read, **diagnostics,
+                                          **({'mail_target': mail_target} if mail_target is not None else {}),
                                           **({'retry_pending': True} if retry_pending else {}),
                                           **({'prepare_mcp': True} if prepare_mcp else {}))
             return {'accepted':0,'refused':3,'unknown':4}[result]

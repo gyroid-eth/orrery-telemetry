@@ -156,6 +156,8 @@ def _catalog_choices(value):
         raise SpawnError('catalog_unavailable', 503)
     models = []
     browser_modes = value.get('browser_modes')
+    ego = ((value.get('browser') or {}).get('ego') or {})
+    ego_reasons = ego.get('harness_reasons') or {}
     personal_browser_status = value.get('personal_browser_status')
     computer_modes = value.get('computer_modes')
     managed_screen = value.get('computer_use_transport') == 'orrery-screen'
@@ -196,6 +198,13 @@ def _catalog_choices(value):
                     modes = browser_modes.get(key)
                     routes[-1]['browser_modes'] = [mode for mode in _BROWSER_MODES
                                                     if isinstance(modes, list) and mode in modes]
+                    reason = ego_reasons.get(key)
+                    if reason and key == 'dsh' and ego.get('dsh_full_access_reason') == '':
+                        reason = 'ego lite for dsh requires Full access in Desktop New agent.'
+                    elif reason and key == 'hermes' and 'hermes' not in (ego.get('parented_harness_reasons') or {}):
+                        reason = 'ego lite for Hermes requires a parent agent in Desktop New agent.'
+                    if _text(reason, 240):
+                        routes[-1]['browser_ego_reason'] = reason
                 if isinstance(personal_browser_status, dict):
                     status = personal_browser_status.get(key)
                     if isinstance(status, dict) and _text(status.get('reason'), 240):

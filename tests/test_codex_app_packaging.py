@@ -23,6 +23,7 @@ from scripts.codex_plugin_trust import AppServer, _persisted_trust_state, plugin
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-codex-app-integration.sh"
 EXPORTER = ROOT / "scripts" / "export-component.sh"
+BRIDGE_RUNNER = ROOT / "scripts" / "run-codex-app-bridge.sh"
 MARKETPLACE_BUILDER = ROOT / "scripts" / "build-codex-app-marketplace.py"
 PLUGIN_ID = "agentstack-codex-app@agentstack-local"
 PROXY_TOOLS = (
@@ -794,6 +795,64 @@ exit 0
                     os.kill(int(Path(pidfile_value).read_text().strip()), signal.SIGTERM)
                 except (FileNotFoundError, ProcessLookupError, ValueError):
                     pass
+
+
+@pytest.mark.parametrize(
+    ("mail_setting", "mode", "inherited_token", "expected_token"),
+    [
+        pytest.param("OTHER_SETTING=1\n", None, None, None, id="missing"),
+        pytest.param("HTTP_BEARER_TOKEN=\n", "auto", "", None, id="empty"),
+        pytest.param(
+            "HTTP_BEARER_TOKEN=secret-val\n", "auto", None, "secret-val", id="present",
+        ),
+        pytest.param(
+            "HTTP_BEARER_TOKEN=secret-val\n", "auto", "override", "override", id="inherited",
+        ),
+        pytest.param(
+            "HTTP_BEARER_TOKEN=secret-val\n", "off", "override", None, id="off",
+        ),
+        pytest.param(
+            "HTTP_BEARER_TOKEN=secret-val\n", "disabled", "override", None, id="disabled",
+        ),
+    ],
+)
+def test_bridge_launcher_optional_bearer(
+    tmp_path, mail_setting, mode, inherited_token, expected_token,
+):
+    mail_env = tmp_path / "service.env"
+    mail_env.write_text(mail_setting, encoding="utf-8")
+    (tmp_path / "env.sh").write_text("", encoding="utf-8")
+    stub = tmp_path / "src" / "agentstack_codex_app" / "daemon.py"
+    stub.parent.mkdir(parents=True)
+    stub.write_text(
+        "import json\n"
+        "import os\n"
+        "print(json.dumps(os.environ.get('MCP_AGENT_MAIL_TOKEN')))\n",
+        encoding="utf-8",
+    )
+    environment = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ.get("PATH", os.defpath),
+        "AGENTSTACK_CODEX_APP_INSTALL_DIR": str(tmp_path),
+        "AGENTSTACK_CODEX_APP_RUNTIME_DIR": str(tmp_path),
+        "AGENTSTACK_MAIL_ENV": str(mail_env),
+        "AGENTSTACK_PYTHON": sys.executable,
+    }
+    if mode is not None:
+        environment["AGENTSTACK_MAIL_HTTP_BEARER_MODE"] = mode
+    if inherited_token is not None:
+        environment["MCP_AGENT_MAIL_TOKEN"] = inherited_token
+
+    result = subprocess.run(
+        [str(BRIDGE_RUNNER)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected_token
 
 
 @needs_codex_cli
