@@ -963,6 +963,17 @@ DASHBOARD_LOG_BACKUPS="${AGENTSTACK_DASHBOARD_LOG_BACKUPS:-}"
 resolve_setting DASHBOARD_LOG_BACKUPS AGENTSTACK_DASHBOARD_LOG_BACKUPS 3
 DASHBOARD_RESTART_DELAY="${AGENTSTACK_DASHBOARD_RESTART_DELAY:-}"
 resolve_setting DASHBOARD_RESTART_DELAY AGENTSTACK_DASHBOARD_RESTART_DELAY 5
+# Keep only explicit logging overrides in env.sh. The immutable Mail service
+# env supplies its own defaults, including for the offline candidate check.
+for mail_log_setting in AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED \
+    AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS; do
+  resolve_setting "$mail_log_setting" "$mail_log_setting" ""
+  if [[ -n "${!mail_log_setting}" ]]; then
+    export "$mail_log_setting"
+  else
+    unset "$mail_log_setting"
+  fi
+done
 LABEL="$LABEL_PREFIX.agentdashboard"
 URL="http://127.0.0.1:$PORT/"
 ACTIVE_SERVICE_KIND=""
@@ -2973,6 +2984,7 @@ install_payload() {
     cp "$SCRIPT_DIR/lib/wslconfig.py" "$BIN_DIR/lib/wslconfig.py"
     cp "$SCRIPT_DIR/lib/mail_required_features.json" "$BIN_DIR/lib/mail_required_features.json"
     cp "$SCRIPT_DIR/lib/mail_update_notice.py" "$BIN_DIR/lib/mail_update_notice.py"
+    cp "$REPO_ROOT/bin/lib/mail_log_runner.py" "$BIN_DIR/lib/mail_log_runner.py"
     cp "$SCRIPT_DIR/lib/install_examples.py" "$BIN_DIR/lib/install_examples.py"
     cp "$REPO_ROOT/bin/lib/agentstack-launch.sh" "$BIN_DIR/lib/agentstack-launch.sh"
     cp "$REPO_ROOT/bin/lib/agentstack-register.sh" "$BIN_DIR/lib/agentstack-register.sh"
@@ -3401,6 +3413,10 @@ values.update({
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",
     "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "$MAIL_HTTP_BEARER_MODE",
 })
+for key in ("AGENTSTACK_MAIL_LOG_RICH_ENABLED", "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED",
+            "AGENTSTACK_MAIL_LOG_MAX_BYTES", "AGENTSTACK_MAIL_LOG_BACKUPS"):
+    if os.environ.get(key):
+        values[key] = os.environ[key]
 if os.environ["AGENTSTACK_INSTALL_PRESERVE_LEGACY_PROTECTED_ROOTS"] == "true":
     values.update({"AGENTSTACK_PROTECTED_ROOTS": os.environ["AGENTSTACK_INSTALL_LEGACY_PROTECTED_ROOTS"]})
 if values['AGENTSTACK_RUNTIME_MODE']=='fresh':
@@ -3520,6 +3536,8 @@ values = {
     "AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR": str(root / "signals"),
     "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE": "passthrough",
     "AGENTSTACK_MAIL_MANAGEMENT_SOCKET": management_socket,
+    "AGENTSTACK_MAIL_LOG_RICH_ENABLED": "false",
+    "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED": "false",
 }
 payload = "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
 if target.exists() and target.read_text(encoding="utf-8") != payload:
@@ -3599,7 +3617,8 @@ initialize_native_mail_state() {
   fi
   local bootstrap_pid attempts=0
   AGENTSTACK_MAIL_ENV_FILE="$NATIVE_MAIL_ENV" \
-    "$NATIVE_MAIL_VENV/bin/agentstack-mail" >> "$NATIVE_MAIL_LOG" 2>&1 &
+    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" "$NATIVE_MAIL_LOG" \
+    "$NATIVE_MAIL_VENV/bin/agentstack-mail" &
   bootstrap_pid=$!
   while ! mcp_endpoint_listening && [[ "$attempts" -lt 150 ]]; do
     sleep 0.2
@@ -3630,6 +3649,7 @@ from pathlib import Path
 import sys
 path=Path(sys.argv[1])
 payload='AGENTSTACK_RUNTIME_MODE=fresh\nAGENTSTACK_FRESH_SERVER_CONFIG='+sys.argv[2]+'\nORRERY_FRESH_MAIL_INSTANCE_ID='+sys.argv[3]+'\n'
+payload+='AGENTSTACK_MAIL_LOG_RICH_ENABLED=false\nAGENTSTACK_MAIL_TOOLS_LOG_ENABLED=false\n'
 if '\n' in sys.argv[2] or '\r' in sys.argv[2]:raise SystemExit('FRESH_SERVICE_CONFIG_INVALID')
 if path.exists() and path.read_text()!=payload:raise SystemExit('FRESH_SERVICE_RENDER_CONFLICT')
 path.write_text(payload);path.chmod(0o600)

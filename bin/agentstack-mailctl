@@ -13,7 +13,16 @@ say() { printf '%s\n' "$*"; }
 die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 
 AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
-_ags_mode_loader="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/global-client-loader.sh"
+_ags_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_ags_mode_loader="$_ags_bin/lib/global-client-loader.sh"
+# A setting supplied for this invocation takes precedence over installed env.sh.
+_ags_log_settings="AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS"
+_ags_log_overrides=()
+for _ags_setting in $_ags_log_settings; do
+  if [[ -n "${!_ags_setting+x}" ]]; then
+    _ags_log_overrides+=("$_ags_setting=${!_ags_setting}")
+  fi
+done
 if [[ -f "$_ags_mode_loader" ]]; then
   . "$_ags_mode_loader"
   if [[ "${AGENTSTACK_MAILCTL_SKIP_ENV:-0}" != 1 ]]; then
@@ -49,7 +58,7 @@ PY
           ORRERY_FRESH_MAIL_INSTANCE_ID AGENTSTACK_MCP_URL AGENTSTACK_MAIL_DIR AGENTSTACK_MAIL_ENV \
           AGENTSTACK_MAIL_RUNNER AGENTSTACK_MAIL_RUNTIME_DIR AGENTSTACK_MAIL_DB AGENTSTACK_MAIL_PIDFILE \
           AGENTSTACK_MAIL_LOG AGENTSTACK_MAIL_LAUNCHD_LABEL AGENTSTACK_PYTHON \
-          AGENTSTACK_MAIL_START_GRACE AGENTSTACK_MAIL_HEALTH_GRACE; do
+          AGENTSTACK_MAIL_START_GRACE AGENTSTACK_MAIL_HEALTH_GRACE $_ags_log_settings; do
         _ags_assignment="$(agentstack_installed_env_value "$_ags_setting" "$AGENTSTACK_HOME/env.sh" --shell)" || die FRESH_STARTUP_SETTINGS_UNAVAILABLE
         [[ -z "$_ags_assignment" ]] || eval "$_ags_assignment" || die FRESH_STARTUP_SETTINGS_UNAVAILABLE
       done
@@ -61,6 +70,9 @@ else
   printf '%s\n' GLOBAL_ENTRY_UNAVAILABLE >&2
   exit 2
 fi
+for _ags_assignment in ${_ags_log_overrides[@]+"${_ags_log_overrides[@]}"}; do
+  export "$_ags_assignment"
+done
 
 MAIL_SERVICE_ROOT="${AGENTSTACK_MAIL_DIR:-$AGENTSTACK_HOME/mail-service}"
 MAIL_ENV="${AGENTSTACK_MAIL_ENV:-}"
@@ -725,13 +737,15 @@ start_service() {
     fi
     die "the configured ORRERY Mail port is owned by another or unhealthy listener"
   fi
+  local log_runner="$_ags_bin/lib/mail_log_runner.py"
+  mkdir -p "$RUNTIME_DIR"
+  "$PYTHON_BIN" "$log_runner" --check "$LOGFILE" || die "cannot use the configured Mail log: $LOGFILE"
   # Re-check at the last moment. The state read at the top of this function was
   # taken before the health probes, and a login or a manual load can arrive in
   # that window -- which is how a foreign job survived while an unsupervised
   # runner started beside it. Every state matters here, not just the foreign
   # one: if our own job appeared, launchd is starting the server and a second
   # one from here would collide with it.
-  mkdir -p "$RUNTIME_DIR"
   # Immediately before the spawn, not merely before the probes. The earlier
   # check happens before endpoint_port_open and health_ok, and a job loading in
   # that window still ends with two supervisors for one endpoint -- measured.
@@ -747,7 +761,7 @@ start_service() {
       die "launchd job $MAIL_LAUNCHD_LABEL became loaded but the endpoint is not healthy"
       ;;
   esac
-  nohup /bin/bash "$MAIL_RUNNER" </dev/null >> "$LOGFILE" 2>&1 &
+  nohup "$PYTHON_BIN" "$log_runner" "$LOGFILE" /bin/bash "$MAIL_RUNNER" </dev/null >/dev/null 2>&1 &
   pid=$!
   write_pid "$pid"
   wait_for_runner "$pid"

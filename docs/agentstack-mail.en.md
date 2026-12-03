@@ -120,10 +120,35 @@ database health check, and a short-lived operation lock:
 ~/.agentstack/bin/agentstack-mailctl restart
 ```
 
-The controller deliberately does not add a second supervision layer of its own.
-A live PID with the wrong command, a healthy endpoint without the owned PID
+The rendered runner owns crash recovery. A live PID with the wrong command,
+a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
+
+### Daemon logs
+
+Managed service renders default `AGENTSTACK_MAIL_LOG_RICH_ENABLED` and
+`AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` to `false`. Inbox responses are omitted
+from tool logs. For supervised-background starts and restarts, including the
+macOS StartInterval sweep, precedence is the caller environment, installed
+`env.sh`, then rendered `service.env`.
+
+A direct launchd service starts `agentstack-mail-service foreground` itself.
+Its precedence is the job's `EnvironmentVariables`, then `service.env`, then
+`false`. It does not read `env.sh`, and `mailctl restart` cannot forward its
+caller environment through `launchctl kickstart`. Enable verbose logging via
+the job's environment or its rendered service environment. These artifacts
+are ownership-checked: make changes through the documented render and
+operator-approved cutover process, rather than editing a sealed live artifact.
+
+For the supervised-background service, the active `agentstack-mail.log` and
+three backups each hold up to 5 MiB. Standard output and standard error rotate
+as bytes arrive, including output without newlines. Set
+`AGENTSTACK_MAIL_LOG_MAX_BYTES` (1,024 through 67,108,864 bytes) and
+`AGENTSTACK_MAIL_LOG_BACKUPS` (1 through 10) to change these limits. Out-of-range
+or invalid settings use the defaults. At startup, the logger keeps the newest
+bytes of oversized logs and removes generations beyond the configured count.
+Log files have mode `0600`.
 
 ### Restart after a reboot
 

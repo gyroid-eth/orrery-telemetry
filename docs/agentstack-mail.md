@@ -150,10 +150,34 @@ health check、短命な operation lock を追加します。
 ~/.agentstack/bin/agentstack-mailctl restart
 ```
 
-controller は意図的に、自前の 2 段目の supervision layer を追加しません。
+クラッシュ後の再起動は、render された runner が担当します。
 command の異なる live な PID、owned PID file のない健全な endpoint、
 別の database を報告する endpoint は、止められたり再利用されたりせず、
 拒否されます。
+
+### 常駐サービスのログ
+
+管理下の service.env では `AGENTSTACK_MAIL_LOG_RICH_ENABLED` と
+`AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` の既定値は `false` です。受信箱の応答内容は
+ツールログに記録しません。supervised-background の起動・再起動では、macOS の
+StartInterval による定期起動も含め、呼び出し元の環境変数、インストール済みの
+`env.sh`、render 済み `service.env` の順に優先します。
+
+直接 launchd が管理するサービスは `agentstack-mail-service foreground` を起動し、
+ジョブの `EnvironmentVariables`、`service.env`、既定値 `false` の順に優先します。
+`env.sh` は読み込まず、`mailctl restart` の呼び出し元環境変数も
+`launchctl kickstart` には渡りません。詳細ログを有効にするにはジョブの環境または
+render 済み service environment に値を設定します。これらは所有権を検証するため、
+封印済みの稼働中ファイルを直接編集せず、文書化された render と人が承認する
+切り替え手順を使ってください。
+
+supervised-background サービスの `agentstack-mail.log` は、使用中の 1 本と
+バックアップ 3 世代をそれぞれ 5 MiB に制限します。標準出力と標準エラーは改行が
+なくても、受信したバイト数に応じてローテーションします。
+`AGENTSTACK_MAIL_LOG_MAX_BYTES`（1,024〜67,108,864 バイト）と
+`AGENTSTACK_MAIL_LOG_BACKUPS`（1〜10 世代）で上限を変更できます。無効な値や
+範囲外の値には既定値を使います。起動時には上限を超えたログの末尾を残し、世代数を
+超えたバックアップを削除します。ログファイルのパーミッションは `0600` です。
 
 ### reboot 後の再起動
 
