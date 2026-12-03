@@ -1,6 +1,6 @@
 """Pure terminal evidence shared by observation and explicit compact admission."""
 import re
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 import unicodedata
 
 if __package__:
@@ -413,8 +413,8 @@ def codex_footer_ready(rows):
 
 
 class CodexFooter(NamedTuple):
-    model: str | None
-    effort: str | None
+    model: Optional[str]
+    effort: Optional[str]
     extended: bool = False
 
 

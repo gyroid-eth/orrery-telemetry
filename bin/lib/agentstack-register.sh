@@ -104,7 +104,7 @@ ags_classify_mcp_response() {
   # Print one fixed classification. Free-form server strings are inspected
   # only to recognise the legacy "Error calling tool" envelope and are never
   # returned to the caller.
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import sys
 
@@ -171,7 +171,7 @@ ags_mcp_response_has_project() {
   # ensure_project returns a project descriptor. Accept the response shapes
   # used by supported MCP transports, but require the descriptor itself to
   # carry a numeric project id; an empty success envelope is not enough.
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import sys
 
@@ -221,15 +221,15 @@ ags_mcp_call() {
   runtime_client="$AGS_REGISTER_LIB_DIR/runtime_client.py"
   if ags_global_context_selected; then
     local runtime_mode
-    runtime_mode="$(python3 "$runtime_client" mode)" || return 1
+    runtime_mode="$("${AGENTSTACK_PYTHON:-python3}" "$runtime_client" mode)" || return 1
     if [[ "$runtime_mode" == "global" ]]; then
-      python3 "$runtime_client" call "$tool" "$@"
+      "${AGENTSTACK_PYTHON:-python3}" "$runtime_client" call "$tool" "$@"
       return $?
     fi
   fi
   local mcp_url="${AGENTSTACK_MCP_URL:-${MCP_URL:-http://127.0.0.1:18765/mcp}}"
   local args_json payload
-  args_json="$(python3 - "$tool" "$@" <<'PY'
+  args_json="$("${AGENTSTACK_PYTHON:-python3}" - "$tool" "$@" <<'PY'
 import json
 import sys
 
@@ -245,7 +245,7 @@ for item in sys.argv[2:]:
 print(json.dumps(args, separators=(",", ":")))
 PY
 )"
-  payload="$(python3 - "$tool" "$args_json" <<'PY'
+  payload="$("${AGENTSTACK_PYTHON:-python3}" - "$tool" "$args_json" <<'PY'
 import json
 import sys
 
@@ -353,7 +353,7 @@ ags_mcp_has_error() {
   # back as a normal JSON-RPC result with result.isError == true and a
   # content[].text like "Error calling tool '...': ...", which a top-level
   # "error" check alone silently passes through.
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -380,7 +380,7 @@ sys.exit(1)
 # or a JSON text block). Empty when the reply carries none. The id is the key
 # of the session index, which is why a shell-side registration needs it.
 ags_extract_agent_id() {
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 
 def candidate_id(obj):
@@ -418,7 +418,7 @@ print("" if found is None else found)
 
 # The registration's `retired_at` (empty when the row is active).
 ags_extract_retired_at() {
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 try:
     result = json.load(sys.stdin).get("result") or {}
@@ -439,7 +439,7 @@ print(value if isinstance(value, str) else "")
 }
 
 ags_extract_agent_name() {
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 
 def candidate_names(obj):
@@ -488,7 +488,7 @@ print("")
 }
 
 ags_extract_registration_token() {
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 
 def candidate_tokens(obj):
@@ -536,7 +536,7 @@ print("")
 }
 
 ags_generate_registration_token() {
-  python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+  "${AGENTSTACK_PYTHON:-python3}" -c 'import secrets; print(secrets.token_urlsafe(32))'
 }
 
 ags_registration_runtime_dir() {
@@ -612,9 +612,9 @@ PY
 ags_apply_contact_policy() {
   if ags_global_context_selected; then
     local context_mode
-    context_mode="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
+    context_mode="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
     if [[ "$context_mode" == "global" ]]; then
-      python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" policy >/dev/null
+      "${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" policy >/dev/null
       return $?
     fi
   fi
@@ -679,7 +679,7 @@ ags_registered_profile() {
   local response
   response="$(ags_mcp_call whois "project_key=$1" "agent_name=$2" include_recent_commits=false)" || return 1
   [[ "$(printf '%s' "$response" | ags_classify_mcp_response)" == "ok" ]] || return 1
-  printf '%s' "$response" | python3 -c '
+  printf '%s' "$response" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, re, sys
 
 reply = json.load(sys.stdin)
@@ -710,7 +710,7 @@ print(program + "\t" + model)
 ags_agent_name_status_once() {
   if ags_global_context_selected; then
     local context_mode
-    context_mode="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || { printf 'unknown\n'; return 0; }
+    context_mode="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || { printf 'unknown\n'; return 0; }
     if [[ "$context_mode" == "global" ]]; then printf 'unknown\n'; return 0; fi
   fi
   local project_key="$1" lookup_name="$2" response
@@ -789,7 +789,7 @@ AGS_NAME_UNKNOWN_LIMIT="${AGENTSTACK_NAME_UNKNOWN_LIMIT:-3}"
 ags_pick_available_agent_name() {
   if ags_global_context_selected; then
     local context_mode
-    context_mode="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
+    context_mode="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
     if [[ "$context_mode" == "global" ]]; then
       echo 'agentstack: GLOBAL_NAME_REQUIRES_ATOMIC_REGISTER' >&2
       return 1
@@ -871,11 +871,11 @@ ags_register_session() {
 
   if ags_global_context_selected; then
     local context_mode context_row
-    context_mode="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
+    context_mode="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
     if [[ "$context_mode" == "global" ]]; then
-      context_row="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" session "$program" "$model" "$requested_name")" || return 1
-      AGS_REGISTERED_AGENT_NAME="$(printf '%s' "$context_row" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
-      AGS_REGISTERED_AGENT_ID="$(printf '%s' "$context_row" | python3 -c 'import json,sys; print(json.load(sys.stdin)["agent_id"])')"
+      context_row="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" session "$program" "$model" "$requested_name")" || return 1
+      AGS_REGISTERED_AGENT_NAME="$(printf '%s' "$context_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+      AGS_REGISTERED_AGENT_ID="$(printf '%s' "$context_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["agent_id"])')"
       return 0
     fi
   fi
@@ -971,9 +971,9 @@ ags_register_session() {
 ags_unretire_owned_identity() {
   if ags_global_context_selected; then
     local context_mode
-    context_mode="$(python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
+    context_mode="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" mode)" || return 1
     if [[ "$context_mode" == "global" ]]; then
-      python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" call unretire_agent >/dev/null
+      "${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" call unretire_agent >/dev/null
       return $?
     fi
   fi
@@ -981,7 +981,7 @@ ags_unretire_owned_identity() {
   [[ -n "$project_key" && -n "$agent_name" ]] || return 1
   ags_mcp_call_diagnosed "unretire_agent" "unretire_agent" \
     "project_key=$project_key" "agent_name=$agent_name" || return 1
-  printf '%s' "$AGS_MCP_RESPONSE" | python3 -c '
+  printf '%s' "$AGS_MCP_RESPONSE" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 project_key, agent_name = sys.argv[1:3]
 try:
@@ -1094,7 +1094,7 @@ ags_warn_tcc_access() {
 }
 
 ags_global_call_json() {
-  python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" call-json "$1"
+  "${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" call-json "$1"
 }
 
 # Explicit global child operations; 125 means the default legacy path continues.
@@ -1105,7 +1105,7 @@ ags_global_context_selected() {
 }
 
 ags_global_entry() {
-  python3 "$AGS_REGISTER_LIB_DIR/runtime_client.py" entry "$@"
+  "${AGENTSTACK_PYTHON:-python3}" "$AGS_REGISTER_LIB_DIR/runtime_client.py" entry "$@"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

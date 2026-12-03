@@ -112,7 +112,7 @@ agentstack_audit_unmanaged() {
     AGENTSTACK_AUDIT_DETAIL="$detail" \
     AGENTSTACK_AUDIT_LOG="$log_file" \
     AGENTSTACK_AUDIT_MAX_BYTES="${AGENTSTACK_AUDIT_MAX_BYTES:-2097152}" \
-    python3 - <<'AUDITPY' 2>/dev/null || true
+    "${AGENTSTACK_PYTHON:-python3}" - <<'AUDITPY' 2>/dev/null || true
 import fcntl
 import json
 import os
@@ -176,7 +176,7 @@ agentstack_first_warning_for_session() {
 # actually surfaces.
 agentstack_emit_visible_warning() {
     local message="$1"
-    AGENTSTACK_WARNING_TEXT="$message" python3 - <<'WARNPY' 2>/dev/null || true
+    AGENTSTACK_WARNING_TEXT="$message" "${AGENTSTACK_PYTHON:-python3}" - <<'WARNPY' 2>/dev/null || true
 import json
 import os
 
@@ -240,7 +240,7 @@ agentstack_mail_endpoint() {
 
 # Prints "reachable", "unreachable", or "invalid".
 agentstack_mail_transport_state() {
-    AGENTSTACK_PROBE_URL="$(agentstack_mail_endpoint)" python3 - <<'PROBEPY' 2>/dev/null || printf 'invalid\n'
+    AGENTSTACK_PROBE_URL="$(agentstack_mail_endpoint)" "${AGENTSTACK_PYTHON:-python3}" - <<'PROBEPY' 2>/dev/null || printf 'invalid\n'
 import os
 import urllib.error
 import urllib.request
@@ -301,7 +301,7 @@ agentstack_should_report_outage() {
     mkdir -p "$marker_dir" 2>/dev/null || return 0
     local safe_id status
     safe_id=$(printf '%s' "${session_id:-unknown}" | tr -c 'a-zA-Z0-9_-' '_')
-    AGENTSTACK_OUTAGE_RECORD="$marker_dir/${safe_id}-${state}" python3 - <<'OUTAGEPY' 2>/dev/null
+    AGENTSTACK_OUTAGE_RECORD="$marker_dir/${safe_id}-${state}" "${AGENTSTACK_PYTHON:-python3}" - <<'OUTAGEPY' 2>/dev/null
 import fcntl
 import os
 import time
@@ -330,7 +330,7 @@ OUTAGEPY
 # The endpoint goes into a message the user sees, so strip anything that is not
 # an address: credentials and query strings have no business in a warning.
 agentstack_safe_endpoint() {
-    AGENTSTACK_PROBE_URL="$(agentstack_mail_endpoint)" python3 - <<'SAFEPY' 2>/dev/null || printf 'the configured endpoint'
+    AGENTSTACK_PROBE_URL="$(agentstack_mail_endpoint)" "${AGENTSTACK_PYTHON:-python3}" - <<'SAFEPY' 2>/dev/null || printf 'the configured endpoint'
 import os
 from urllib.parse import urlparse
 
@@ -398,9 +398,9 @@ agentstack_session_binding_conflict() {
     ags_client_select && selected_status=0 || selected_status=$?
     [[ "$selected_status" == 0 || "$selected_status" == 125 ]] || { printf 'conflict\n'; return 0; }
     if [[ "$selected_status" == 0 ]]; then
-        runtime_mode="$(python3 "$runtime_client" mode 2>/dev/null)" || { printf 'conflict\n'; return 0; }
+        runtime_mode="$("${AGENTSTACK_PYTHON:-python3}" "$runtime_client" mode 2>/dev/null)" || { printf 'conflict\n'; return 0; }
         if [[ "$runtime_mode" == "global" ]]; then
-            if python3 "$runtime_client" observe >/dev/null 2>&1; then printf 'ok\n'; else printf 'conflict\n'; fi
+            if "${AGENTSTACK_PYTHON:-python3}" "$runtime_client" observe >/dev/null 2>&1; then printf 'ok\n'; else printf 'conflict\n'; fi
             return 0
         fi
     fi
@@ -442,7 +442,7 @@ agentstack_session_binding_conflict() {
     AGENTSTACK_CONFLICT_PROJECT="$project" \
     AGENTSTACK_CONFLICT_ENV_NAME="$env_name" \
     AGENTSTACK_CONFLICT_DIR="$AGENTSTACK_POLICY_RUNTIME_DIR/session_index" \
-    python3 - <<'CONFLICTPY' 2>/dev/null || printf 'none\n'
+    "${AGENTSTACK_PYTHON:-python3}" - <<'CONFLICTPY' 2>/dev/null || printf 'none\n'
 import json
 import os
 import pathlib
