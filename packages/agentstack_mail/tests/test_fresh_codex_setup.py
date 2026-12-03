@@ -6,15 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from agentstack_mail.storage_origin_contract import canonical
 from test_fresh_guard import grant, live
-from test_fresh_launch import NATIVE, invoke
+from test_fresh_launch import CODEX_APP_SERVER, NATIVE, invoke, prepare
 
 ROOT = Path(__file__).resolve().parents[3]
 PLUGIN_ID = 'agentstack-codex-app@orrery-fresh'
@@ -222,6 +224,127 @@ def test_launch_reads_sanitized_environment_before_publishing_or_starting(tmp_pa
             assert key not in kwargs['env']
         assert skill_entries(args) == [{'path': str(target), 'enabled': False}]
         assert seen[0]['argv'][:-1] == args[:-2]
+
+
+@pytest.mark.parametrize('case,expected_node,error', [
+    ('direct', 'adjacent', None),
+    ('symlink-target', 'target', None),
+    ('npm-shim', 'adjacent', None),
+    ('inherited-node', 'inherited', None),
+    ('mixed-nvm-symlink', 'target', None),
+    ('mixed-nvm-shim', 'target', None),
+    ('native-without-node', None, None),
+    ('missing-node', None, 'FRESH_CODEX_NODE_UNAVAILABLE'),
+    ('non-executable-node', None, 'FRESH_CODEX_NODE_UNAVAILABLE'),
+    ('missing-codex', None, 'FRESH_PROVIDER_UNAVAILABLE'),
+    ('non-executable-codex', None, 'FRESH_PROVIDER_UNAVAILABLE'),
+    ('off-path-codex', None, 'FRESH_PROVIDER_UNAVAILABLE'),
+])
+def test_fresh_codex_node_path(tmp_path, monkeypatch, case, expected_node, error):
+    from agentstack_mail import fresh_delivery, fresh_launch
+    from agentstack_mail.fresh_runtime import _write_private
+    from agentstack_mail.storage_origin_contract import B1Error
+
+    client = SimpleNamespace(path=tmp_path / 'context.json', context_digest='fixture-digest',
+        context=dict(mail_instance_id='fixture-instance', mail_agent_id=1,
+                     credential_generation=1, root=str(tmp_path)), _load=lambda: None)
+    async def owner(_):
+        return {'agent_name': 'FixtureOwner', 'mail_agent_id': 1}
+
+    def publish(run, _captured, _process, _root):
+        _write_private(run / 'session.json', dict(context_digest=client.context_digest,
+                                                  **fresh_launch.identity(client)))
+
+    inherited_bin = tmp_path / 'inherited-bin'
+    user_home = tmp_path / 'user-home'
+    nvm_home = user_home / ('custom-nvm' if case == 'mixed-nvm-symlink' else '.nvm')
+    target_bin = nvm_home / 'versions/node/v20/bin'
+    other_bin = nvm_home / 'versions/node/v18/bin'
+    selected_bin = target_bin if case == 'mixed-nvm-shim' else tmp_path / 'shared prefix/bin'
+    for folder in {selected_bin, inherited_bin, target_bin, other_bin}:
+        folder.mkdir(parents=True)
+    node_trace = tmp_path / 'node-trace'
+    launch_trace = tmp_path / 'launch-trace'
+    # Only synthetic paths and inputs are visible to the two native processes.
+    monkeypatch.setattr(os, 'environ', {'HOME': str(user_home), 'PATH': inherited_bin.name,
+        'TEST_NODE_TRACE': str(node_trace), 'TEST_LAUNCH_TRACE': str(launch_trace)})
+    if case == 'mixed-nvm-symlink':
+        monkeypatch.setenv('NVM_DIR', str(nvm_home))
+    if case in {'mixed-nvm-symlink', 'mixed-nvm-shim'}:
+        # The selected version is already on PATH, behind an incompatible version.
+        monkeypatch.setenv('PATH', os.pathsep.join((str(other_bin), inherited_bin.name, str(target_bin))))
+    monkeypatch.setattr(fresh_launch, 'verified_owner', owner)
+    monkeypatch.setattr(fresh_delivery, 'capture', lambda *args: None)
+    monkeypatch.setattr(fresh_delivery, 'publish', publish)
+    _, binary = prepare(client, 'codex', selected_bin)
+    binary.unlink()
+    if case != 'off-path-codex':
+        monkeypatch.setenv('AGENTSTACK_CODEX_BIN', str(binary))
+
+    target = target_bin / 'codex'
+    if case in {'npm-shim', 'mixed-nvm-shim'}:
+        target = selected_bin.parent / 'lib/node_modules/codex/bin/codex'
+        target.parent.mkdir(parents=True)
+    if case in {'direct', 'inherited-node', 'native-without-node'}:
+        target = binary
+    elif case != 'missing-codex':
+        binary.symlink_to(os.path.relpath(target, binary.parent))
+    interpreter = sys.executable if case == 'native-without-node' else '/usr/bin/env node'
+    target.write_text(f'#!{interpreter}\n' + '''
+import json, os, pathlib, sys
+args = sys.argv[1:]
+home = pathlib.Path(os.environ['CODEX_HOME'])
+''' + CODEX_APP_SERVER + '''
+pathlib.Path(os.environ['TEST_LAUNCH_TRACE']).write_text(json.dumps(dict(args=args, path=os.environ['PATH'])))
+''')
+    target.chmod(0o600 if case == 'non-executable-codex' else 0o700)
+    if case in {'missing-codex', 'non-executable-codex'}:
+        alternative = inherited_bin / 'codex'
+        alternative.write_text('#!/bin/sh\nexit 0\n')
+        alternative.chmod(0o700)
+        monkeypatch.setenv('PATH', str(inherited_bin))
+
+    def make_node(folder, name, mode=0o700):
+        node = folder / 'node'
+        command = 'exit 99' if name == 'other' else 'exec ' + shlex.quote(sys.executable) + ' "$@"'
+        node.write_text('#!/bin/sh\nprintf "%s\\n" ' + name + ' >> "$TEST_NODE_TRACE"\n'
+                        + command + '\n')
+        node.chmod(mode)
+
+    make_node(other_bin, 'other')
+    if case in {'direct', 'symlink-target', 'npm-shim', 'inherited-node'}:
+        make_node(selected_bin, 'adjacent')
+    if case in {'symlink-target', 'mixed-nvm-symlink', 'mixed-nvm-shim',
+                'off-path-codex', 'missing-codex', 'non-executable-codex'}:
+        make_node(target_bin, 'target')
+    if case == 'inherited-node':
+        make_node(inherited_bin, 'inherited')
+    if case == 'non-executable-node':
+        make_node(target_bin, 'non-executable', mode=0o600)
+
+    inherited_path = os.environ['PATH']
+    if error == 'FRESH_CODEX_NODE_UNAVAILABLE':
+        def unexpected_app_server(*args):
+            pytest.fail('missing Node must be diagnosed before the app-server probe')
+        monkeypatch.setattr(fresh_launch, 'codex_effective_overrides', unexpected_app_server)
+    if error:
+        with pytest.raises(B1Error, match=f'^{error}$'):
+            fresh_launch.launch(client, ROOT, 'codex', tmp_path)
+        assert not (tmp_path / 'launch/current.json').exists()
+        assert not node_trace.exists() and not launch_trace.exists()
+    else:
+        assert fresh_launch.launch(client, ROOT, 'codex', tmp_path) == 0
+        if expected_node is None:
+            assert not node_trace.exists()
+        else:
+            assert node_trace.read_text().splitlines() == [expected_node, expected_node]
+        launch = json.loads(launch_trace.read_text())
+        assert any(arg.startswith('skills.config=') for arg in launch['args'])
+        if case in {'mixed-nvm-symlink', 'mixed-nvm-shim'}:
+            assert launch['path'] == os.pathsep.join((str(target_bin), inherited_path))
+        if case == 'inherited-node':
+            assert launch['path'] == inherited_path
+    assert os.environ['PATH'] == inherited_path
 
 
 def test_codex_cli_overrides_disable_actual_plugin_mail_but_keep_hooks(tmp_path):

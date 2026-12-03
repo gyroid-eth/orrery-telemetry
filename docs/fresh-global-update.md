@@ -297,6 +297,8 @@ AGENTSTACK_PYTHON="$orrery_python" AGENTSTACK_RUNTIME_MODE=fresh \
 
 Codexは上の `agent-start` を `agent-start-codex` に置き換えます。起動したmodelはbound proxyの `runtime_status` で本人を確認し、schemaにないproject／資格／本人IDを追加しません。予約pathは実際の作業folderから絶対化されます。fresh contextの欠落・破損・資格失効を旧登録へのfallbackで回避しません。
 
+Fresh の Codex 起動・再開では、承認済み Codex のリンク先、次に選択した実行ファイルの隣に実行可能な `node` があるかを確認します。見つかったディレクトリが nvm のバージョン配下（`$NVM_DIR/versions/node`、未指定時は `$HOME/.nvm/versions/node`）にある場合は、その `node` を継承した `PATH` 上のものより優先します。それ以外のディレクトリは、継承した `PATH` に実行可能な `node` がない場合に限り末尾に追加します。`#!/usr/bin/env node` を使う Codex で実行可能な `node` が見つからない場合は、app-server による設定確認の前に `FRESH_CODEX_NODE_UNAVAILABLE` で停止します。上記の手動準備で npm 版の Codex を使う場合は、先に `PATH` から Node.js を実行できるようにしてください。
+
 Codexのstdio MCPへは、launcherが固定したfresh context・mode・Pythonを明示的に転送します。資格本文や旧global contextは転送しません。hook承認済みpluginは有効のまま、その付属MCPと旧Mail MCPを無効化し、`orrery-mail`のfresh proxyを使います。本人を確認できない、またはDesktop向けの`bootstrap`を求められた場合は停止し、別serverや本人への登録で埋めません。旧Mail MCPの名前をCodexのCLI設定で安全に指定できない場合も`FRESH_CODEX_MCP_CONFIG_UNSUPPORTED`で停止します。これらは通常のtool承認やhookの本人承認を自動で許可する変更ではありません。
 
 既存の`mcp_servers.orrery-mail`は、上書きする`command`・`args`・`env_vars`と、空の`env`・`enabled=true`だけを許可します。空の定義も使えます。非空の`env`、無効化、URL・cwdなどその他の項目は、設定のmergeで旧環境が残るのを防ぐため、起動前に`FRESH_CODEX_MCP_CONFIG_UNSUPPORTED`で拒否します。

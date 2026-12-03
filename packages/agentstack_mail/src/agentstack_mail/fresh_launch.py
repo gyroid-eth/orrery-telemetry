@@ -138,6 +138,55 @@ def provider_setup(client, root, provider, *, persistent=None):
     return home, binary, plan
 
 
+def _has_executable_node(directory):
+    node = directory / 'node'
+    return os.path.isfile(node) and os.access(node, os.X_OK)
+
+
+def _uses_env_node(binary):
+    """Recognize the npm entrypoint by its shebang without executing it."""
+    try:
+        with os.fdopen(os.open(binary, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            shebang = stream.readline(256)
+    except OSError:
+        return False
+    return re.fullmatch(rb'#![ \t]*/usr/bin/env[ \t]+node[ \t]*\n?', shebang) is not None
+
+
+def _prepare_codex_node_path(binary, cwd, environment):
+    """Select the paired nvm Node, or use the inherited PATH and a sibling fallback."""
+    selected = cwd / binary
+    try:
+        target = selected.resolve(strict=True)
+        shim_dir = selected.parent.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return
+
+    path = environment.get('PATH', os.defpath)
+    path_dirs = (cwd / entry for entry in path.split(os.pathsep))
+    inherited_node_dir = next((directory for directory in path_dirs if _has_executable_node(directory)), None)
+    nvm_dir = environment.get('NVM_DIR')
+    if not nvm_dir and environment.get('HOME'):
+        nvm_dir = Path(environment['HOME']) / '.nvm'
+    nvm_versions = Path(os.path.realpath(cwd / nvm_dir)) / 'versions/node' if nvm_dir else None
+
+    # npm may put the resolved script under lib/node_modules and Node beside the shim.
+    for directory in (target.parent, shim_dir):
+        entry = str(directory)
+        if os.pathsep in entry or not _has_executable_node(directory):
+            continue
+        if nvm_versions in directory.parents:
+            if inherited_node_dir is None or os.path.realpath(inherited_node_dir) != entry:
+                environment['PATH'] = os.pathsep.join((entry, path))
+        elif inherited_node_dir is None:
+            environment['PATH'] = os.pathsep.join((path, entry))
+        return
+    if inherited_node_dir is None and _uses_env_node(target):
+        raise B1Error('FRESH_CODEX_NODE_UNAVAILABLE')
+
+
 def command(root, home, binary, provider, plan, run, cwd, session_id, *,
             persistent=None, client=None, child=False):
     proxy = ['/bin/bash', str(root / 'bin/agentstack-runtime-client'), 'proxy']
@@ -406,6 +455,7 @@ def launch(client, wrapper_root, provider, cwd, *, session_id=None, persistent=N
             environment.update(AGENTSTACK_FRESH_WRAPPER_ROOT=str(root),
                 AGENTSTACK_FRESH_RUNTIME_DIR=str(runtime), AGENTSTACK_FRESH_CODEX_HOME=str(home),
                 AGENTSTACK_FRESH_CODEX_BIN=binary)
+            _prepare_codex_node_path(binary, cwd, environment)
             args += codex_effective_overrides(root, home, binary, plan, cwd, config_args, environment)
         if task is not None and not managed:args += ['--', prompt]
         from .fresh_delivery import capture, publish
