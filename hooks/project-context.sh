@@ -248,7 +248,8 @@ agentstack_resolve_extra_protected_roots() {
 agentstack_warn_legacy_protected_roots() {
     local project="$1" repository="$2" work_dir="$3" worktree="$4" roots="$5" extras="$6"
     local env_file="${7:-${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh}"
-    local inherited="${AGENTSTACK_PROTECTED_ROOTS:-}" installed="" legacy="" extras_present=""
+    local inherited="${AGENTSTACK_PROTECTED_ROOTS:-}" installed="" legacy=""
+    local extras_present="${AGENTSTACK_EXTRA_PROTECTED_ROOTS+x}"
     if [ "${AGENTSTACK_PROTECTION_CONTEXT:-}" = workspace-v1 ] &&
        [ "${AGENTSTACK_PROJECT_KEY:-}" = "$project" ] &&
        [ "${PROJECT_KEY:-}" = "$project" ] &&
@@ -259,15 +260,20 @@ agentstack_warn_legacy_protected_roots() {
        [ "$inherited" = "$roots" ]; then
         return 0
     fi
+    # Managed contexts export computed roots and always export extras. Check
+    # the installed extras setting to determine whether its roots were migrated.
+    if [ "${AGENTSTACK_PROTECTION_CONTEXT:-}" = workspace-v1 ]; then
+        inherited=""
+        extras_present=""
+    fi
     # Explicit extras with no incoming legacy roots need no diagnostic lookup.
-    if [ -z "$inherited" ] && [ "${AGENTSTACK_EXTRA_PROTECTED_ROOTS+x}" = x ]; then
+    if [ -z "$inherited" ] && [ "$extras_present" = x ]; then
         return 0
     fi
     installed="$(agentstack_installed_env_value AGENTSTACK_PROTECTED_ROOTS "$env_file")" || return 1
     if [ -n "$inherited" ] && [ "$inherited" != "$installed" ]; then
         legacy="$inherited"
-    else
-        extras_present="${AGENTSTACK_EXTRA_PROTECTED_ROOTS+x}"
+    elif [ -n "${inherited:-$installed}" ]; then
         if [ -z "$extras_present" ]; then
             extras_present="$(agentstack_installed_env_value AGENTSTACK_EXTRA_PROTECTED_ROOTS "$env_file" present)" || return 1
         fi
