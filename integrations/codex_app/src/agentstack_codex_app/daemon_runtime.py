@@ -22,7 +22,7 @@ import uuid
 
 from agentstack_mail import enrollment_cli as enroll
 from agentstack_mail.enrollment import credential_fingerprint, PROTOCOL_VERSION
-from .agent_mail_client import AgentMailClient, AgentNotFoundError, HttpJsonRpcTransport
+from .agent_mail_client import AgentMailClient, AgentNotFoundError, HttpJsonRpcTransport, valid_inbox_cursor
 from .mcp_server import AgentStackProxy
 
 KIND = "orrery-daemon-binding-v2"
@@ -358,7 +358,7 @@ class DaemonRuntime:
         allowed = {
             "runtime_status": set(),
             "whois": {"agent_name"},
-            "fetch_inbox": {"limit", "include_bodies", "since_ts"},
+            "fetch_inbox": {"limit", "include_bodies", "since_ts", "since_id"},
             "acknowledge_message": {"message_id"},
             "send_message": {"to", "subject", "body_md", "thread_id"},
         }
@@ -387,6 +387,9 @@ class DaemonRuntime:
                 limit = arguments.get("limit", 20)
                 bodies = arguments.get("include_bodies", False)
                 since = arguments.get("since_ts")
+                since_id = arguments.get("since_id")
+                if not valid_inbox_cursor(since_id):
+                    raise DaemonError("daemon-since-id-invalid")
                 if (
                     type(limit) is not int
                     or not 1 <= limit <= 1000
@@ -406,6 +409,7 @@ class DaemonRuntime:
                     limit=limit,
                     include_bodies=bodies,
                     since_ts=since,
+                    since_id=since_id,
                 )
                 # Only listed peer names cross. A listed name with another
                 # numeric ID is returned for the consumer to hold, never ACKed

@@ -49,12 +49,35 @@ CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で�
 
 ## 稼働中のターンへの入力証明
 
-管理ランチャーは起動・終了時にペイン固有の `@orrery-agy-steer-state` を削除します。状態フックでも配送状態を確認できないときに削除します。ホストが受け付ける形式は `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` です。対象エディタが稼働していてキューが空であり、期限が最大 5 秒先であることを要求します。
+管理ランチャーで `agy` 1.5.21 または 1.5.22 を起動・再開し、標準のプロンプトエディタとキー割り当てを使用している場合は、実行中のターンに追加入力できます。ランチャーは `~/.gemini/antigravity-cli/settings.json` の `queuedMessages` をセッション設定として渡します。省略時は `queue` を使います。ホストはフォアグラウンドのエディタと入力欄の表示を確認し、`queue` では `Alt+M`、`send-immediately` では `Enter` を送ります。[Antigravity CLI の設定とキー割り当て](https://antigravity.google/docs/settings)
 
-公開されている [ステータスラインの入力](https://antigravity.google/docs/cli/statusline) からは稼働状態とキューの有無を確認できます。実効配送モードと送信キー割り当ては公開されていません。設定ファイルの値から証明を発行することはありません。この 2 点を確認できる入力源が得られるまで、Antigravity の Current turn 送信は利用できません。
+ステータスラインの直近 5 秒未満の観測で、ターンの実行中に未送信の入力やツール承認待ちがないことを確認できる間、ランチャーはペイン固有の `@orrery-agy-steer-state` を更新します。形式は `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` で、観測の有効期限までに失効します。ステータスラインの更新が途切れた場合、条件を満たす次の観測が届くまで追加入力は利用できません。`keybindings.json` がある場合、Vim 編集モードの場合、設定が読み取れない場合や曖昧な場合は発行を控えます。同じ実効設定の書き戻し後も利用できます。実効配送モードやプロンプトエディタが変わると次回の確認時に証明を取り消し、再度利用するには管理ランチャーでの起動または再開が必要です。終了時にも証明を削除します。[Antigravity CLI のステータスライン](https://antigravity.google/docs/cli/statusline)
+
+ホストは送信直前にペイン固有のオプションを確認するため、tmux 3.8 以降が必要です。[tmux 3.8 の変更点](https://github.com/tmux/tmux/blob/3.8/CHANGES)
+
+<a id="dashboard-new-agent"></a>
+## Dashboard の親なし起動で使う権限
+
+Dashboard から親なしで起動する Antigravity は、既定で
+`~/.gemini/antigravity-cli/settings.json` のモードと端末サンドボックス設定を
+引き継ぎます。`enableTerminalSandbox` が未設定なら Antigravity の既定値が
+使われます。ORRERY が追加で許可するのは、管理対象の ORRERY Mail・画面・
+ブラウザーのツールだけです。ユーザーの `allow`・`deny`・`ask` は保持されます。
+
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` を設定すると、`auto` モードで
+端末サンドボックスを有効にします。`off` を明示すると、`accept-edits`
+モードで端末サンドボックスを無効にし、`command(*)` を追加で許可します。
+`AGENTSTACK_CHILD_SANDBOX=on` はこの `off` 指定より優先します。
+起動と再開の両方で、Dashboard プロセスの環境変数が優先され、空または
+未設定の場合はインストール先の `env.sh` の `export` 設定を参照します。
+
+常駐 Dashboard は macOS の launchd や Linux/WSL のサービス起動機構から起動し、
+`~/.zshrc` や `~/.bashrc` の設定を引き継がないため、インストール先の `env.sh` に
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` の `export` 行を追記してください。
+`scripts/install.sh` はこの設定を保存せずに `env.sh` を再生成するため、再実行後は同じ行を追記し直してください。
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
 <a id="prerequisites"></a><a id="gemini-を使うための設定"></a><a id="usage-left-に利用枠を表示"></a><a id="top-level-launcher"></a>
-<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-new-agent"></a><a id="dashboard-controls"></a>
+<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-controls"></a>
 <a id="headless-permission-caveat"></a><a id="credential-boundary"></a><a id="design-boundary"></a><a id="measured-macos-e2e"></a>

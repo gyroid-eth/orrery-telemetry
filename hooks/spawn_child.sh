@@ -1,5 +1,15 @@
 #!/bin/bash
 
+# A child can launch another managed child. Its private browser directory
+# must not follow the launcher into a new tmux session.
+if [[ -n "${AGENTSTACK_EGO_SHIM_DIR:-}" ]]; then
+  _ags_path=":${PATH-}:"
+  _ags_path="${_ags_path//":$AGENTSTACK_EGO_SHIM_DIR:"/:}"
+  _ags_path="${_ags_path#:}"
+  export PATH="${_ags_path%:}"
+  unset _ags_path AGENTSTACK_EGO_SHIM_DIR
+fi
+
 if [[ "${AGENTSTACK_FRESH_CLIENT_CONTEXT+x}" == x || "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
   _ags_fresh_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   exec "${AGENTSTACK_PYTHON:-python3}" -m agentstack_mail.fresh_client child-spawn \
@@ -280,6 +290,7 @@ HARNESS_URL_INDEX=""
 HARNESS_URL_KEY=""
 HARNESS_HELPER_MODEL=""
 HARNESS_WEB_SEARCH=""
+DSH_APPROVAL_MODE=""
 HARNESS_STATE=""
 HARNESS_HELPER="${AGENTSTACK_HARNESS_CHILD_HELPER:-$HOOKS_DIR/harness_child.py}"
 CLAUDE_MODEL=""
@@ -312,6 +323,7 @@ CHILD_TOOLS_RESTRICTIVE=false
 CHILD_TOOLS_FROM_DEFAULTS=false
 CHILD_DEFAULT_TOOLS_NOTICE=""
 CLAUDE_CHILD_TOOL_FLAGS=""
+CLAUDE_CHILD_EGO_BIN_DIR=""
 WORKTREE_BASE="${AGENTSTACK_WORKTREE_ROOT:-${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/worktrees}"
 if [[ "$WORKTREE_BASE" == "~" ]]; then
     WORKTREE_BASE="$HOME"
@@ -342,6 +354,14 @@ while [[ "${1:-}" == --* ]]; do
                 exit 1
             fi
             HARNESS_HELPER_MODEL="$2"
+            shift 2
+            ;;
+        --dsh-approval-mode)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: --dsh-approval-mode requires a value" >&2
+                exit 1
+            fi
+            DSH_APPROVAL_MODE="$2"
             shift 2
             ;;
         --web-search)
@@ -468,6 +488,11 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 
+if [[ -n "$DSH_APPROVAL_MODE" && "$HARNESS" != dsh ]]; then
+    echo "Error: --dsh-approval-mode requires --harness dsh" >&2
+    exit 1
+fi
+
 if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
     case "$HARNESS:$HARNESS_BACKEND" in
         dsh:?*|hermes:?*) ;; # The shared helper validates the declared connection below.
@@ -482,7 +507,8 @@ if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
         --backend "$HARNESS_BACKEND" --model "$CLAUDE_MODEL" \
         --manifest "${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}" ${HARNESS_URL_INDEX:+--url-index "$HARNESS_URL_INDEX"} \
         ${HARNESS_URL_KEY:+--url-key "$HARNESS_URL_KEY"} \
-        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} || exit 1
+        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} \
+        ${DSH_APPROVAL_MODE:+--dsh-approval-mode "$DSH_APPROVAL_MODE"} || exit 1
 fi
 
 if [[ ( -n "$HARNESS_URL_INDEX" || -n "$HARNESS_URL_KEY" ) && -z "$HARNESS" ]]; then
@@ -2710,6 +2736,9 @@ write_child_mcp_config() {
     if [[ -n "${CHILD_TOOLS_SPEC:-}" && -z "$HARNESS" ]]; then
         spec_args=(--spec "$CHILD_TOOLS_SPEC")
     fi
+    if [[ -n "${CLAUDE_CHILD_EGO_BIN_DIR:-}" ]]; then
+        spec_args+=(--ego-legacy-spawn)
+    fi
     if [[ -z "$HARNESS" && -n "${CHILD_REGISTRATION_GENERATION:-}" ]]; then
         spec_args+=(--screen-generation "$CHILD_REGISTRATION_GENERATION")
     fi
@@ -3094,7 +3123,15 @@ build_embedded_task_prompt() {
 # text travels in a private file (a tmux environment value has a size limit)
 # that the child's shell reads once and removes.
 claude_child_launch_command() {
-    local inner="$CHILD_WORKSPACE_PRELUDE"' export PATH="$HOME/.local/bin:$PATH"; MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
+    local inner="$CHILD_WORKSPACE_PRELUDE"' export PATH="$HOME/.local/bin:$PATH";'
+    if [[ -n "${CLAUDE_CHILD_EGO_BIN_DIR:-}" ]]; then
+        local ego_dir
+        printf -v ego_dir '%q' "$CLAUDE_CHILD_EGO_BIN_DIR"
+        inner+=" ego_bin_dir=$ego_dir;"
+        inner+=' _ags_ego_cleanup() { rm -f -- "$ego_bin_dir/ego-browser"; rmdir -- "$ego_bin_dir" 2>/dev/null || :; };'
+        inner+=' trap _ags_ego_cleanup EXIT; export AGENTSTACK_EGO_SHIM_DIR="$ego_bin_dir" PATH="$ego_bin_dir:$PATH";'
+    fi
+    inner+=' MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
     if [[ -n "${CLAUDE_CHILD_TOOL_FLAGS:-}" ]]; then
         inner+=" $CLAUDE_CHILD_TOOL_FLAGS"
     fi
@@ -3114,6 +3151,13 @@ claude_child_launch_command() {
     printf "%s -lc '%s'" "$CHILD_SHELL" "${inner//$single_quote/$quote_escape}"
 }
 
+discard_claude_ego_shim() {
+    if [[ -n "${CLAUDE_CHILD_EGO_BIN_DIR:-}" ]]; then
+        rm -f -- "$CLAUDE_CHILD_EGO_BIN_DIR/ego-browser"
+        rmdir -- "$CLAUDE_CHILD_EGO_BIN_DIR" 2>/dev/null || :
+    fi
+}
+
 # Appended to the child's first prompt when --claude-chrome is on. The same
 # text is repeated by session-start-reminder.sh at every session start. A
 # deviceId is a selection policy the child follows, not a technical binding.
@@ -3131,23 +3175,28 @@ claude_chrome_prompt_block() {
 # the selection cannot be honoured; the caller then stops before tmux.
 claude_tools_plan() {
     CLAUDE_CHILD_TOOL_FLAGS=""
-    if [[ "$STANDALONE" == true && "$CHILD_TOOLS_RESTRICTIVE" != true && "$CLAUDE_CHILD_CHROME" != true \
-          && "$(uname -s)" != Darwin ]]; then
-        return 0
-    fi
+    CLAUDE_CHILD_EGO_BIN_DIR=""
     local flags spec
-    local sandbox_args=()
+    local sandbox_args=() ego_args=()
     if [[ "$STANDALONE" != true ]]; then
         sandbox_args=(--child-sandbox "$AGENTSTACK_CHILD_SANDBOX")
     fi
     spec="$CHILD_TOOLS_SPEC"
     # Legacy --claude-chrome requests have no parsed base/tools selection.
     [[ -n "$spec" ]] || spec='{"base":"default","tools":{}}'
+    if [[ "$spec" == *'"browser_mode":"ego"'* ]]; then
+        [[ "$STANDALONE" != true ]] || ego_args=(--standalone)
+        CLAUDE_CHILD_EGO_BIN_DIR="$(python3 "$HOOKS_DIR/child_tools.py" ego-prepare \
+            --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$AGENTSTACK_CHILD_SANDBOX" \
+            ${ego_args[@]+"${ego_args[@]}"})" || return 1
+        ego_args=()
+        [[ -z "$CLAUDE_CHILD_EGO_BIN_DIR" ]] || ego_args=(--ego-legacy-spawn)
+    fi
     flags="$(python3 "$HOOKS_DIR/child_tools.py" claude-plan --spec "$spec" \
         --cwd "$WORK_DIR" \
         --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
         --claude-json "${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}" \
-        ${sandbox_args[@]+"${sandbox_args[@]}"})" || return 1
+        ${sandbox_args[@]+"${sandbox_args[@]}"} ${ego_args[@]+"${ego_args[@]}"})" || return 1
     # child_tools emits a shell-quoted argv from a validated tool selection.
     CLAUDE_CHILD_TOOL_FLAGS="$flags"
 }
@@ -3308,6 +3357,7 @@ start_harness_child() {
     [[ -z "$CODEX_EFFORT" ]] || native_args=(--effort "$CODEX_EFFORT")
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
+    [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     HARNESS_STATE="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" prepare \
@@ -3509,6 +3559,7 @@ if [[ -n "$PRE_REGISTERED" ]]; then
                 tmux kill-session -t "=$CHILD_NAME" >/dev/null 2>&1 || true
             fi
         fi
+        discard_claude_ego_shim
         discard_claude_launch_record
         cleanup_worktree
         if [[ "$PRE_REGISTERED_MANAGED_ADDED" == true && -f "$MANAGED_FILE" ]]; then
@@ -4395,6 +4446,7 @@ cleanup_on_failure() {
             return 1
         fi
     fi
+    discard_claude_ego_shim
     if [[ -n "${CHILD_NAME:-}" ]]; then
         echo "[spawn_child] cleanup: confirming reservation release and retirement for $CHILD_NAME" >&2
         if ! AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=0 /bin/bash "$HOOKS_DIR/cleanup-child-agent.sh" "$CHILD_NAME"; then

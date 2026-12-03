@@ -17,6 +17,7 @@ import types
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/native_connections.py'))
 GO_MODEL_SOURCE = CONNECTIONS['GO_MODEL_SOURCE']
 DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
+declared_efforts = CONNECTIONS['declared_efforts']
 
 
 if __package__:
@@ -29,50 +30,6 @@ else:
 
 def _read(file):
     return json.loads(Path(file).read_text())
-
-
-EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
-
-
-def _effort_levels(value):
-    """A declared level list, or None when it is not one. Never guesses."""
-    if not isinstance(value, list) or len(value) > 32:
-        return None
-    if not all(isinstance(level, str) and EFFORT_LEVEL.fullmatch(level) for level in value):
-        return None
-    if len(set(value)) != len(value):
-        return None
-    return list(value)
-
-
-def declared_efforts(spec, model):
-    """(levels, default) a connection declares for one model, or (None, None).
-
-    ``model_efforts`` is the per-model override; ``efforts`` is the connection
-    default. ``[]`` means "declared, none" and behaves like an absent list: the
-    launch sends no effort and the picker offers no slider.
-    """
-    if not isinstance(spec, dict) or not isinstance(model, str) or not model:
-        return None, None
-    overrides = spec.get('model_efforts')
-    levels = None
-    if isinstance(overrides, dict) and model in overrides:
-        # A malformed override is not a reason to fall back to a broader list.
-        levels = _effort_levels(overrides[model])
-    elif 'efforts' in spec:
-        levels = _effort_levels(spec['efforts'])
-    if not levels:
-        return None, None
-    defaults = spec.get('model_effort_defaults')
-    # An explicit model-level null means "this model has no default"; it must
-    # not fall through to the connection-wide value.
-    if isinstance(defaults, dict) and model in defaults:
-        default = defaults[model]
-    else:
-        default = spec.get('default_effort')
-    if default not in levels:
-        default = None
-    return levels, default
 
 
 def declared_efforts_for(config_file, backend, model):
@@ -238,7 +195,8 @@ def standard_catalog(config_file, *, mode):
     return result
 
 
-def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=None, url_key=None):
+def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=None, url_key=None,
+                      effort=None, dsh_approval_mode=None):
     """Static POST admission; the actual command checks the selected server."""
     manifest = CONNECTIONS['read_manifest'](config_file)
     _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
@@ -253,7 +211,9 @@ def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=N
     opt_in = Path(__file__).with_name(harness + '-provider.json')
     if opt_in.exists() and _read(opt_in).get('enabled') is not True:
         raise ValueError('disabled_by_opt_in')
-    return thin_launcher().selection(config_file, harness, backend, model, None, url_index, None, url_key)
+    return thin_launcher().selection(config_file, harness, backend, model,
+                                     effort=effort, url_index=url_index, url_key=url_key,
+                                     dsh_approval_mode=dsh_approval_mode)
 
 
 def _go_catalog(provider, config, config_file, *, mode):

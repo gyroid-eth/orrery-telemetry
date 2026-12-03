@@ -232,7 +232,7 @@ def native_program(sandbox, source, program, arguments):
     return [*sandbox, "--ro-bind", str(source), target, "--", target, *arguments]
 
 
-def draw(profile, draft, modal, selected):
+def draw(profile, draft, modal, selected, dsh_menu_suffix):
     rule = "─" * 72
     prefix, top, bottom = {
         "claude": ("❯ ", [rule], [rule]),
@@ -247,7 +247,7 @@ def draw(profile, draft, modal, selected):
         elif profile == "codex":
             top.insert(0, f"\x1b[7m› {selected}\x1b[0m")
         elif profile == "dsh":
-            top[:0] = ["╭" + "─ commands · 1 items ".ljust(72, "─") + "╮",
+            top[:0] = ["╭" + "─ commands · 1 items ".ljust(72, "─") + "╮" + dsh_menu_suffix,
                       "│ ❯ " + selected[1:].ljust(68) + "│", "╰" + rule + "╯"]
         elif profile == "hermes":
             bottom.append(f"\x1b[48;5;234m  {selected}\x1b[0m")
@@ -262,7 +262,7 @@ def draw(profile, draft, modal, selected):
     os.write(1, ("\x1b[H\x1b[2J" + "\r\n".join(rows) + caret).encode())
 
 
-def run_editor(profile, events_file):
+def run_editor(profile, events_file, dsh_menu_suffix=""):
     """A keyboard-driven raw terminal app with independent input evidence."""
     import tty
 
@@ -276,7 +276,7 @@ def run_editor(profile, events_file):
         def record(*fields):
             events.write(json.dumps(fields) + "\n")
 
-        draw(profile, draft, modal, selected)
+        draw(profile, draft, modal, selected, dsh_menu_suffix)
         while key := reader.read(1):
             if key == b"\x1b":
                 assert reader.read(5) == b"[200~"
@@ -308,7 +308,7 @@ def run_editor(profile, events_file):
                 draft = draft[:-1]
             else:
                 draft += key.decode("ascii")
-            draw(profile, draft, modal, selected)
+            draw(profile, draft, modal, selected, dsh_menu_suffix)
 
 
 if __name__ == "__main__":

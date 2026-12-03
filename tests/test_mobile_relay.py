@@ -1,5 +1,6 @@
 """Real HTTP on ephemeral loopback fixtures; no Tailscale or production service."""
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -166,6 +167,38 @@ def request(port,path='/view/snapshot',method='GET',headers=None):
             'Host':'viewer.example.ts.net:9443','Tailscale-User-Login':'owner@example.test'})
         response=con.getresponse();return response.status,dict(response.getheaders()),response.read()
     finally:con.close()
+
+
+def test_reader_listen_backlog_has_room_for_parallel_assets():
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443')
+    with relay.make_server(config, store=Store(), test_port=0) as server:
+        assert server.request_queue_size >= 64
+
+
+def test_reader_serves_24_parallel_asset_requests():
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443')
+    headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
+    with relay.make_server(config, store=Store(), test_port=0) as server, ExitStack() as clients:
+        connections = [
+            clients.enter_context(closing(http.client.HTTPConnection(*server.server_address, timeout=5)))
+            for _ in range(24)
+        ]
+        # Queue the full burst before accepting any connections.
+        with ThreadPoolExecutor(max_workers=len(connections)) as workers:
+            sends = [
+                workers.submit(connection.request, 'GET', '/mobile.js', headers=headers)
+                for connection in connections
+            ]
+            for send in sends:
+                send.result()
+
+        server.timeout = 5
+        for _ in connections:
+            server.handle_request()
+        for connection in connections:
+            with connection.getresponse() as response:
+                assert response.status == 200
+                assert response.read()
 
 
 def test_usage_projects_only_public_readings_through_the_owner_route():

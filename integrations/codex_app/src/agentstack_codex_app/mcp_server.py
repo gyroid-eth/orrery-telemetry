@@ -24,6 +24,9 @@ if __package__ in {None, ""}:
         AgentMailClient,
         AgentMailError,
         HttpJsonRpcTransport,
+        INBOX_CURSOR_ERROR,
+        INBOX_CURSOR_MAX,
+        valid_inbox_cursor,
     )
     from agentstack_codex_app.hook_entry import runtime_dir_from_env  # type: ignore
     from agentstack_codex_app.identity_store import (  # type: ignore
@@ -36,6 +39,9 @@ else:
         AgentMailClient,
         AgentMailError,
         HttpJsonRpcTransport,
+        INBOX_CURSOR_ERROR,
+        INBOX_CURSOR_MAX,
+        valid_inbox_cursor,
     )
     from .hook_entry import runtime_dir_from_env
     from .identity_store import IdentityStore, external_id_for
@@ -217,12 +223,15 @@ class AgentStackProxy:
         include_bodies: bool = False,
         since_ts: str | None = None,
         topic: str | None = None,
+        since_id: int | None = None,
     ) -> list[dict[str, Any]]:
         binding, owner_token = self._resolve(session_id, agent_id)
         if not _is_integer(limit) or not 1 <= limit <= 100:
             raise ProxyError("limit must be between 1 and 100")
         _optional_text(since_ts, "since_ts", 128)
         _optional_text(topic, "topic", 64)
+        if not valid_inbox_cursor(since_id):
+            raise ProxyError(INBOX_CURSOR_ERROR)
         return self.agent_mail.fetch_inbox(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
@@ -232,6 +241,7 @@ class AgentStackProxy:
             include_bodies=_boolean(include_bodies, "include_bodies"),
             since_ts=since_ts,
             topic=topic,
+            since_id=since_id,
         )
 
     def send_message(
@@ -953,6 +963,7 @@ TOOL_DEFINITIONS = [
                 "urgent_only": {"type": "boolean"},
                 "include_bodies": {"type": "boolean"},
                 "since_ts": {"type": ["string", "null"]},
+                "since_id": {"type": ["integer", "null"], "minimum": 0, "maximum": INBOX_CURSOR_MAX},
                 "topic": {"type": ["string", "null"]},
             },
             [],

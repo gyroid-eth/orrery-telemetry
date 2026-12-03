@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":70}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":71}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–70, and fresh generations 34–50, 52, 53 and 55–70. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–71, and fresh generations 34–50, 52, 53 and 55–71. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -121,7 +121,7 @@ This path requires `AGENTSTACK_RUNTIME_MODE=fresh` and the protected `AGENTSTACK
 | `GET /api/agents?days=&scope=live` | `{mail_instance_id,agents:[…]}`: bounded current directory, including retired rows, maximum5000. Rows carry mail_instance_id/mail_agent_id/name/program/provider/model/retired/state/running/last_active. days/scope are accepted for caller compatibility; no legacy history DB is consulted |
 | `GET /api/spawn-names` | Preserve names/adjectives/dirs/providers/models and Local URL index/key, harness and model. Default folders use configured SPAWN_DIRS or home, never a project key. Unconnected features have capabilities=false |
 | `GET /api/name-status?name=` / `GET /api/suggest-name?scientist=` | Existing `{name,status}` / `{name}` shapes, occupancy from the fresh directory including retired rows. Portraits are decorative |
-| `POST /api/spawn` | Existing task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async and optional resources. Use standalone:true for no logical parent, or parent / parent_ref:{mail_instance_id,mail_agent_id} |
+| `POST /api/spawn` | Existing task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async, optional resources and dsh-only `dsh_approval_mode`. Use standalone:true for no logical parent, or parent / parent_ref:{mail_instance_id,mail_agent_id} |
 | `GET /api/spawn-status?name=` | `{ok,name,state,age,error,detail,result,job_id,mail_instance_id,mail_agent_id}`; optional I/A query selector. A status read never restarts a job |
 
 A parent name must be unique across the whole directory, including retired rows. Ambiguity returns candidate IDs; newest row, largest ID and folder never select an owner. An explicit I/A can select an active target. Missing, ambiguous or revoked protected parent contexts stop launch. A standalone task's technical preparation client is not its logical parent or report recipient. Registration, preparation and handoff reuse the common fresh child path for Claude/Codex/dsh/Hermes/Local. Hermes retains its HTTPS requirement.
@@ -917,6 +917,16 @@ On WSL in legacy instance mode, a launch requires an existing `dir` within `AGEN
 
 To start a standard child with the browser integration off, keep the default `base` and send `tools.browser_off: true` (`--tools no-browser` on the CLI). Built-in harness tools remain available. `GET /api/spawn-names` advertises this option with `supports_browser_off: true`.
 
+API 71 adds optional `dsh_approval_mode` to New Agent and `POST /api/spawn` for `harness: "dsh"`. Values outside the three below, including `null`, are rejected before launch. The field requires dsh.
+
+- `workspace-write` is the default. dsh asks for approval when a tool needs to widen its sandbox, for example to write outside the working directory.
+- `auto-review` loads the experimental reviewer and starts in Workspace mode. Run `/permission auto` in dsh to activate it. The reviewer adds a model request per supported tool call. Approved calls execute without the dsh sandbox. A reviewer denial asks the operator for approval.
+- `danger-full-access` requires explicit selection. It disables the dsh sandbox and approval prompts. Tools run with the OS user's permissions.
+
+Managed resume restores the saved launch choice. Auto review resumes active when the native session recorded Auto as its current preset. Otherwise it starts in Workspace mode. Run `/permission auto` again in a new session.
+
+Set `dir` to the folder containing the files the child will actually change. If it needs to edit across a repository, the repository root helps reduce requests to widen the sandbox.
+
 Claude child with a parent:
 
 ```bash
@@ -1034,6 +1044,8 @@ Success:
 With `standalone: true`, `parent` is fixed as empty and `PARENT_AGENT` is removed from subprocess environment. No synthetic self-mail is created; the first 4,000 task characters are passed directly to the launcher. A normal child creates an inbox message with the parent as sender plus a BCC audit copy for the parent (BCC raises no notification, so the parent is not woken by its own task); the registration summary / launcher prompt uses the first 80 characters. The Antigravity launcher passes the task directly to its CLI without separate task Mail.
 
 On macOS and WSL, the `gemini` entry from `/api/spawn-names` advertises `capabilities.standalone: true` and `capabilities.worktree_required: false`. Delegated launches require `resources` and create a worktree when `worktree` is omitted. With `worktree: false`, the child uses `dir` directly and checks and reserves resources against that directory. Managed MCP and hook files are loaded from a private launch directory. Git and `worktree_base` apply when creating a worktree.
+
+Standalone `gemini` agents inherit Antigravity's mode and terminal sandbox settings on launch and resume by default. Optional overrides are configured on the Dashboard host. [Dashboard standalone permissions](antigravity.en.md#dashboard-new-agent)
 
 Claude rejects `effort`. Codex accepts formal `gpt-*` IDs even when absent from cache; only an explicit `AGENTSTACK_CODEX_MODELS` restricts membership. The UI uses per-model effort metadata for choices and omitted defaults; explicit effort is passed through to Codex CLI for final validation. Omitted model and effort use the configured defaults, or the built-in policy when unset. Family aliases follow the newest eligible version in the fresh catalog, rejecting an absent family in a fresh catalog and using bundled fallback for unavailable or stale catalogs. Claude accepts well-formed formal IDs independently of local catalog membership or expiry; an explicit `AGENTSTACK_CLAUDE_MODELS` remains a strict allow-list, and invalid configuration blocks Claude launch. The fixed Claude default is `claude-opus-5-5`; it is rejected if an override excludes it and the request omits a model. Orrery never substitutes another model. See [Claude model catalog](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md#claude-model-catalog).
 

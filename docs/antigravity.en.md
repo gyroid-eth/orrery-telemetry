@@ -52,12 +52,36 @@ A supported value set on the launch command takes precedence over the saved valu
 
 ## Current-turn input proof
 
-The managed launcher clears the pane-local `@orrery-agy-steer-state` option on entry and exit. The status hook also clears it when it cannot verify the delivery state. The host accepts `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` only for a live editor with no queued messages and an expiry at most five seconds ahead.
+Managed launches and resumes of `agy` 1.5.21 and 1.5.22 can enable current-turn input with the default prompt editor and submit keys. The launcher reads `queuedMessages` from `~/.gemini/antigravity-cli/settings.json` and passes it as a session setting. When the setting is absent, it uses `queue`. The host uses `Alt+M` in `queue` mode and `Enter` in `send-immediately` mode. It checks the foreground editor and the rendered input field before sending either key. [Antigravity CLI settings and keybindings](https://antigravity.google/docs/settings)
 
-The documented [status-line payload](https://antigravity.google/docs/cli/statusline) reports activity and the presence of queued messages. It does not report the effective delivery mode or submit keybindings. A managed launch does not issue this proof from settings files. Antigravity current-turn input remains unavailable until a live source can attest both facts.
+The launcher renews the pane-local `@orrery-agy-steer-state` option while it has a status-line observation less than five seconds old that reports an active turn without queued input or a tool confirmation. The proof is `v1:<editor-pid>:<queue|send-immediately>:defaults:0:<expiry-unix-ms>` and expires by the observation deadline. During a quiet turn, current-turn input becomes unavailable when that deadline passes and can resume with the next eligible observation. A `keybindings.json` file, Vim editing mode, or an unreadable or ambiguous configuration disables proof publication. Equivalent settings rewrites preserve eligibility. A change to the effective delivery mode or prompt editor withdraws the proof on the next check and requires a new managed launch or resume. The launcher clears the option at exit. [Antigravity CLI status-line payload](https://antigravity.google/docs/cli/statusline)
+
+The host requires tmux 3.8 or later to verify that the option belongs to the pane before sending input. [tmux 3.8 changes](https://github.com/tmux/tmux/blob/3.8/CHANGES)
+
+<a id="dashboard-new-agent"></a>
+## Dashboard standalone permissions
+
+Dashboard standalone launches inherit the mode and terminal sandbox settings
+from `~/.gemini/antigravity-cli/settings.json` by default. Antigravity uses its
+own default when `enableTerminalSandbox` is unset. ORRERY adds approvals only for
+managed Mail, screen, and browser tools. The user's `allow`, `deny`, and `ask`
+rules are preserved.
+
+Set `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` to enable the terminal sandbox in
+`auto` mode. Set it to `off` to disable the terminal sandbox in `accept-edits`
+mode and add the `command(*)` allow rule. `AGENTSTACK_CHILD_SANDBOX=on` takes
+precedence over that `off` setting. Both launch and resume use the Dashboard
+process environment first and fall back to the literal `export` settings in
+the installation's `env.sh` when those variables are empty or unset.
+
+When launchd on macOS or a service manager on Linux/WSL starts the Dashboard,
+it skips `~/.zshrc` and `~/.bashrc`, so add an `export` line for
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` to the installation's `env.sh`.
+`scripts/install.sh` regenerates `env.sh` without preserving this setting,
+so add the line again after rerunning the installer.
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>
-<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-new-agent"></a><a id="dashboard-controls"></a>
+<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-controls"></a>
 <a id="headless-permission-caveat"></a><a id="credential-boundary"></a><a id="design-boundary"></a><a id="measured-macos-e2e"></a>

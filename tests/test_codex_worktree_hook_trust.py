@@ -736,6 +736,276 @@ def test_nested_generated_homes_refresh_current_user_hook_decision(parent_case):
     assert child_key not in case["build"](NAME, middle, "MiddleCurie")["hooks"]["state"]
 
 
+def _standalone_builder(runtime, runner, monkeypatch):
+    monkeypatch.setenv("AGS_REGISTERED_REGISTRATION_TOKEN", TOKEN)
+    token_file = runtime / f"agent_token_{NAME}"
+    private(token_file, TOKEN)
+    home = runtime / "child-agents" / f"{NAME}.codex-home"
+
+    def build(source):
+        return child_resume.build_home(
+            home=home, source=source, runner=runner, child=NAME, project_key="/p",
+            token_file=token_file, mcp_url="http://127.0.0.1:9/mcp", mail_env="",
+            runtime_dir=runtime, bearer_mode="disabled", python_bin="",
+            mcp_profile="inherit", standalone=True,
+        )
+
+    return home, build
+
+
+def _hook_home_builder(case, standalone, monkeypatch):
+    if standalone:
+        return _standalone_builder(case["runtime"], case["source"].parent / "run-mcp.sh", monkeypatch)
+    home = case["runtime"] / "child-agents" / f"{NAME}.codex-home"
+
+    def build(source):
+        case["build"](NAME, source)
+        return home
+
+    return home, build
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["managed", "standalone"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["added-hook", "legacy-home"])
+def test_local_disable_without_baseline_survives_three_rebuilds(parent_case, monkeypatch, standalone, legacy):
+    user = parent_case["source"]
+    manifest_path = user / "hooks.json"
+    hooks = [{"type": "command", "command": "echo first fixture"}]
+    manifest = {"hooks": {"SessionStart": [{"hooks": hooks}]}}
+    private(manifest_path, json.dumps(manifest))
+    home, build = _hook_home_builder(parent_case, standalone, monkeypatch)
+    config = build(user) / "config.toml"
+    record = home / child_resume.CODEX_USER_HOOK_COPIES
+    if legacy:
+        record.unlink()
+        slot = 0
+    else:
+        hooks.append({"type": "command", "command": "echo added fixture"})
+        private(manifest_path, json.dumps(manifest))
+        slot = 1
+    target = f"{home / 'hooks.json'}:session_start:0:{slot}"
+    _set_case_config(user / "config.toml", lambda c: c.update(
+        hooks={"state": {f"{manifest_path}:session_start:0:{slot}": {"trusted_hash": TRUSTED}}}))
+    _set_case_config(config, lambda c: c.update(hooks={"state": {target: {"enabled": False}}}))
+
+    states = [tomllib.loads((build(user) / "config.toml").read_text())["hooks"]["state"][target]
+              for _ in range(3)]
+    assert states == [{"enabled": False}] * 3
+    assert json.loads(record.read_bytes())["entries"][target] is None
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["managed", "standalone"])
+@pytest.mark.parametrize("local", [False, True], ids=["automatic", "local"])
+def test_only_local_disables_survive_a_rebuild_without_the_manifest(parent_case, monkeypatch, standalone, local):
+    user = parent_case["source"]
+    manifest_path = user / "hooks.json"
+    manifest = json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo first fixture"},
+        {"type": "command", "command": "echo unreviewed fixture"},
+    ]}]}})
+    private(manifest_path, manifest)
+    home, build = _hook_home_builder(parent_case, standalone, monkeypatch)
+    config = user / "config.toml"
+    source_key = f"{manifest_path}:session_start:0:0"
+    approval = {"trusted_hash": TRUSTED}
+    disabled = {"enabled": False}
+    _set_case_config(config, lambda c: c.update(
+        hooks={"state": {source_key: approval if local else disabled}}))
+    child_config = build(user) / "config.toml"
+    target = f"{home / 'hooks.json'}:session_start:0:0"
+    unchecked = f"{home / 'hooks.json'}:session_start:0:1"
+
+    def modify(c):
+        c["hooks"]["state"][unchecked] = {"trusted_hash": OTHER}
+        if local:
+            c["hooks"]["state"][target] = disabled
+
+    _set_case_config(child_config, modify)
+    manifest_path.unlink()
+    without_manifest = tomllib.loads((build(user) / "config.toml").read_text())["hooks"]["state"]
+    if local:
+        copies = json.loads((home / child_resume.CODEX_USER_HOOK_COPIES).read_bytes())["entries"]
+        assert copies[target] is None
+    private(manifest_path, manifest)
+    _set_case_config(config, lambda c: c["hooks"]["state"].update({source_key: approval}))
+    restored = tomllib.loads((build(user) / "config.toml").read_text())["hooks"]["state"]
+
+    assert without_manifest.get(target) == (disabled if local else None)
+    assert restored[target] == (disabled if local else approval)
+    assert unchecked not in without_manifest and unchecked not in restored
+
+
+def test_generated_source_revocation_clears_symlinked_destination_aliases(parent_case, monkeypatch):
+    user = parent_case["source"]
+    manifest = user / "hooks.json"
+    private(manifest, "{}\n")
+    config = user / "config.toml"
+    approval = {"trusted_hash": TRUSTED}
+    _set_case_config(config, lambda c: c.update(
+        hooks={"state": {f"{manifest}:session_start:0:0": approval}}))
+    parent_case["build"](PARENT, user)
+    generated = parent_case["parent_home"]
+
+    real_parent = user.parent / "physical-runtime-parent"
+    real_parent.mkdir()
+    alias = user.parent / "runtime-parent-link"
+    alias.symlink_to(real_parent)
+    other_alias = user.parent / "other-runtime-parent-link"
+    other_alias.symlink_to(real_parent)
+    home, build = _standalone_builder(alias / "runtime", user.parent / "run-mcp.sh", monkeypatch)
+    relative_hook = home.relative_to(alias) / "hooks.json"
+    paths = {home / "hooks.json", real_parent / relative_hook, other_alias / relative_hook}
+    keys = {f"{path}:session_start:0:0" for path in paths}
+    _set_case_config(generated / "config.toml", lambda c: c["hooks"]["state"].update(
+        {key: approval for key in keys}))
+    _set_case_config(config, lambda c: c["hooks"]["state"].clear())
+
+    rebuilt = tomllib.loads((build(generated) / "config.toml").read_text())["hooks"]["state"]
+    assert not keys.intersection(rebuilt)
+
+
+@pytest.mark.parametrize("generated", [False, True], ids=["user-home", "generated-home"])
+@pytest.mark.parametrize("bound", [True, False], ids=["verified", "wrong-project"])
+def test_standalone_rebuild_carries_only_verified_local_disables(parent_case, monkeypatch, generated, bound):
+    user = parent_case["source"]
+    manifest = user / "hooks.json"
+    private(manifest, json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo approved fixture"},
+        {"type": "command", "command": "echo unreviewed fixture"},
+    ]}]}}))
+    approval = {"trusted_hash": TRUSTED}
+    _set_case_config(user / "config.toml", lambda c: c.update(
+        hooks={"state": {f"{manifest}:session_start:0:0": approval}}))
+    source = user
+    if generated:
+        parent_case["build"](PARENT, user)
+        source = parent_case["parent_home"]
+    home, build = _standalone_builder(parent_case["runtime"], user.parent / "run-mcp.sh", monkeypatch)
+    config = build(source) / "config.toml"
+    target = f"{home / 'hooks.json'}:session_start:0:0"
+    unreviewed = f"{home / 'hooks.json'}:session_start:0:1"
+    assert tomllib.loads(config.read_text())["hooks"]["state"][target] == approval
+
+    def modify(config):
+        config["hooks"]["state"].update({
+            target: {**approval, "enabled": False},
+            unreviewed: {"trusted_hash": OTHER},
+        })
+        if not bound:
+            config["mcp_servers"]["agentstack"]["env"]["AGENTSTACK_PROJECT_KEY"] = "/foreign"
+
+    _set_case_config(config, modify)
+    for _ in range(2):
+        trust = tomllib.loads((build(source) / "config.toml").read_text())["hooks"]["state"]
+        assert trust[target] == ({"enabled": False} if bound else approval)
+        assert unreviewed not in trust
+
+
+@pytest.mark.parametrize("alternate_runtime", [False, True], ids=["same-runtime", "alternate-runtime"])
+def test_standalone_home_rechecks_user_hook_trust_from_generated_source(parent_case, monkeypatch, alternate_runtime):
+    user_home = parent_case["source"]
+    runtime = user_home.parent / "alternate-runtime" if alternate_runtime else parent_case["runtime"]
+    user_hooks = user_home / "hooks.json"
+    manifest = {"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo approved fixture"},
+        {"type": "command", "command": "echo unreviewed fixture"},
+    ]}]}}
+    private(user_hooks, json.dumps(manifest))
+    user_config = user_home / "config.toml"
+    source_key = f"{user_hooks}:session_start:0:0"
+    trusted = {"trusted_hash": TRUSTED}
+    _set_case_config(user_config, lambda c: c.update(hooks={"state": {source_key: trusted}}))
+    user_rule = user_home / "rules" / "user.rules"
+    private(user_rule, "# User fixture\n")
+    rules = child_resume.codex_child_exec_rules()
+    if rules is None:
+        with monkeypatch.context() as platform:
+            platform.setattr(child_resume.sys, "platform", "darwin")
+            rules = child_resume.codex_child_exec_rules()
+        monkeypatch.setattr(child_resume, "codex_child_exec_rules", lambda: rules)
+    parent_case["build"](PARENT, user_home)
+    source = parent_case["parent_home"]
+    guard = source / "rules" / child_resume.CODEX_CHILD_RULES
+    assert guard.read_bytes() == rules
+    record_name = child_resume.CODEX_USER_HOOK_COPIES
+    source_config_before = (source / "config.toml").read_bytes()
+    source_record_before = (source / record_name).read_bytes()
+
+    def reject_child_rules():
+        pytest.fail("standalone builds must skip managed child rules")
+
+    monkeypatch.setattr(child_resume, "codex_child_exec_rules", reject_child_rules)
+    standalone, build_home = _standalone_builder(runtime, user_home.parent / "run-mcp.sh", monkeypatch)
+    target_key = f"{standalone / 'hooks.json'}:session_start:0:0"
+    unreviewed_key = f"{standalone / 'hooks.json'}:session_start:0:1"
+
+    def build():
+        before = user_config.read_bytes()
+        home = build_home(source)
+        config_text = (home / "config.toml").read_text(encoding="utf-8")
+        assert TOKEN not in config_text
+        config = tomllib.loads(config_text)
+        assert "AGENTSTACK_PROXY_PARENT_AGENT" not in config["mcp_servers"]["orrery-mail"]["env"]
+        assert user_config.read_bytes() == before
+        return config["hooks"]["state"]
+
+    assert build()[target_key] == trusted
+    marker = standalone / record_name
+    assert not marker.is_symlink() and marker.stat().st_mode & 0o777 == 0o600
+    assert json.loads(marker.read_bytes())["entries"] == {
+        target_key: child_resume._hook_decision_digest(trusted), unreviewed_key: None,
+    }
+
+    _set_case_config(user_config, lambda c: c["hooks"]["state"].clear())
+    updated = build()
+    assert target_key not in updated and unreviewed_key not in updated
+    assert json.loads(marker.read_bytes())["entries"] == {target_key: None, unreviewed_key: None}
+    assert (source / "config.toml").read_bytes() == source_config_before
+    assert (source / record_name).read_bytes() == source_record_before
+    assert json.loads(user_hooks.read_bytes()) == manifest
+    assert (standalone / "rules" / user_rule.name).resolve() == user_rule.resolve()
+    assert not os.path.lexists(standalone / "rules" / guard.name)
+    assert guard.read_bytes() == rules
+    assert not (standalone.parent / f"{NAME}.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["missing-record", "symlinked-record", "retargeted-manifest"])
+def test_alternate_runtime_does_not_follow_unverified_hook_provenance(parent_case, monkeypatch, damage):
+    user = parent_case["source"]
+    hooks = user / "hooks.json"
+    manifest = json.dumps({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "echo reviewed fixture"},
+    ]}]}})
+    private(hooks, manifest)
+    approval = {"trusted_hash": TRUSTED}
+    config = user / "config.toml"
+    _set_case_config(config, lambda c: c.update(
+        hooks={"state": {f"{hooks}:session_start:0:0": approval}}))
+    parent_case["build"](PARENT, user)
+    generated = parent_case["parent_home"]
+    _set_case_config(config, lambda c: c["hooks"]["state"].clear())
+    record = generated / child_resume.CODEX_USER_HOOK_COPIES
+    if damage == "missing-record":
+        record.unlink()
+    elif damage == "symlinked-record":
+        copied_record = user.parent / "copied-record.json"
+        record.rename(copied_record)
+        record.symlink_to(copied_record)
+    else:
+        replacement = user.parent / "replacement-home"
+        replacement_hooks = replacement / "hooks.json"
+        private(replacement_hooks, manifest)
+        private(replacement / "config.toml", child_resume._emit_toml({
+            "hooks": {"state": {f"{replacement_hooks}:session_start:0:0": approval}},
+        }))
+        (generated / "hooks.json").unlink()
+        (generated / "hooks.json").symlink_to(replacement_hooks)
+
+    home, build = _standalone_builder(user.parent / "alternate-runtime", user.parent / "run-mcp.sh", monkeypatch)
+    state = tomllib.loads((build(generated) / "config.toml").read_text())["hooks"]["state"]
+    assert f"{home / 'hooks.json'}:session_start:0:0" not in state
+
+
 @pytest.mark.parametrize("parent", ["", "UnknownParent", NAME])
 def test_no_formal_verified_parent_does_not_borrow_another_agents_approval(parent_case, parent):
     assert PARENT_HOOK not in _child_hook_state(parent_case, parent)

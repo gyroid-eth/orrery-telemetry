@@ -36,6 +36,11 @@ class ThinTests(unittest.TestCase):
         thin.save(self.integration / 'runtime-pins.json', pins)
         for pin in pins:
             thin.save(self.runtime / 'node_modules' / pin['name'] / 'package.json', {'version': pin['version']})
+        self.reviewer = self.runtime / 'node_modules' / thin.AUTO_REVIEW_PACKAGE / 'package.json'
+        thin.save(self.reviewer, {'version': pins[0]['version']})
+        self.reviewer_entry = self.reviewer.parent / 'lib/index.js'
+        self.reviewer_entry.parent.mkdir()
+        self.reviewer_entry.write_text('throw new Error("MUST_NOT_IMPORT")')
         entry = self.runtime / 'node_modules/@deepseek-ai/dsh/lib/bin.js'
         entry.parent.mkdir()
         entry.write_text('native CLI fixture')
@@ -62,7 +67,7 @@ class ThinTests(unittest.TestCase):
             'generation_receipt': str(owner), 'backend_file': str(backends)})
         self.manifest = self.root / 'manifest.json'
         thin.save(self.manifest, {'enabled': True, 'backends': {'strata': {'model': 'a', 'models': ['a', 'b']}},
-            'harnesses': {'dsh': {'config_file': str(self.template)}}})
+            'harnesses': {'dsh': {'config_file': str(self.template), 'python': sys.executable}}})
         self.state = self.root / 'state'
         self.state.mkdir()
         prompt, instructions, mcp = [self.root / f for f in ('prompt.txt', 'instructions.md', 'mcp.json')]
@@ -311,6 +316,29 @@ class ThinTests(unittest.TestCase):
                 plan = thin.generate({**self.doc, 'child_sandbox': enabled})
                 self.assertEqual(plan['env']['DSH_PERMISSION_MODE'], expected)
         self.assertNotIn('DSH_PERMISSION_MODE', thin.generate(self.doc)['env'])
+
+    def test_dsh_approval_mode_owns_the_launch_pin_and_only_auto_loads_the_reviewer(self):
+        for mode, expected in (('workspace-write', 'workspace-write'), ('auto-review', 'workspace-write'),
+                               ('danger-full-access', 'danger-full-access')):
+            with self.subTest(mode=mode):
+                # A previously stored generic sandbox flag cannot override the choice.
+                plan = thin.generate({**self.doc, 'dsh_approval_mode': mode,
+                                      'child_sandbox': expected == 'danger-full-access'})
+                self.assertEqual(plan['env']['DSH_PERMISSION_MODE'], expected)
+                inserts = {item['id']: item for row in self.rows(plan) for item in row.get('insert', [])}
+                self.assertEqual(inserts['orrery-tools']['config']['dsh_approval_mode'], mode)
+                self.assertEqual('auto-review' in inserts, mode == 'auto-review')
+                if mode == 'auto-review':
+                    self.assertEqual(inserts['auto-review']['name'], thin.AUTO_REVIEW_PACKAGE)
+
+    def test_invalid_dsh_mode_and_mismatched_reviewer_fail_before_writing(self):
+        for value in ('never', '', None, {}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, '^invalid_dsh_approval_mode$'):
+                thin.generate({**self.doc, 'dsh_approval_mode': value})
+        thin.save(self.reviewer, {'version': '0.0.0'})
+        with self.assertRaisesRegex(ValueError, '^auto_review_unavailable$'):
+            thin.generate({**self.doc, 'dsh_approval_mode': 'auto-review'})
+        self.assertFalse((self.state / 'dsh-config').exists())
 
     def test_native_plan_omits_trial_policy_preserves_proxy_and_instructions(self):
         from hooks import harness_child

@@ -69,6 +69,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from functools import lru_cache
@@ -83,7 +84,169 @@ TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
               "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
 # profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
 PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
-_EGO_CACHE: dict[str, tuple[float, dict]] = {}
+_EGO_CACHE: dict[tuple[str, str, bool], tuple[float, dict]] = {}
+_EGO_WINDOWS_PATH = Path("/mnt/c/Program Files/Citro Labs/ego lite/Application/Current/ego-browser.exe")
+_EGO_VERSION_BANNER = re.compile(r"ego-browser v?[0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.+-]+)?")
+_WSL_INTEROP_ERROR = re.compile(r"(?im)^(?:<\d+>)?WSL .*ERROR: .*(?:interop|connect|socket)")
+_EGO_ANCHOR: dict | None = None
+_EGO_ANCHOR_LOCK = threading.Lock()
+
+
+class ToolsError(ValueError):
+    """The selection is invalid or cannot be applied as requested."""
+
+
+class EgoError(ToolsError):
+    def __init__(self, state):
+        self.state = state
+        super().__init__(f"ego_{state}: {ego_reason(state)}")
+
+
+def ego_on_wsl() -> bool:
+    # The Dashboard service can lack WSL_DISTRO_NAME even if interop is off.
+    return sys.platform == "linux" and (
+        running_in_wsl() or "microsoft-standard" in os.uname().release.lower())
+
+
+def ego_reason(state) -> str:
+    return {
+        "ready": "",
+        "not_installed": ("ego-browser.exe is not installed or could not be found on Windows."
+                          if ego_on_wsl() else "ego lite is not installed on this Mac."),
+        "interop_unavailable": "Windows interop is unavailable. Open a WSL terminal and check interop.",
+        "not_running": "ego lite is installed but not answering. Open ego lite and try again.",
+        "timeout": "ego lite timed out. Check that the app is running and try again.",
+        "error": "ego lite did not answer its version check.",
+        "platform_unsupported": "ego lite requires macOS or WSL2 with Windows interop.",
+    }.get(state, "ego lite is unavailable.")
+
+
+def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox="off", standalone=False) -> str:
+    """WSL support depends on the launch path, independently of app health."""
+    if not ego_on_wsl():
+        return ""
+    if provider not in ("claude", "claude-code"):
+        label = {"codex": "Codex", "dsh": "dsh", "hermes": "Hermes", "gemini": "Antigravity",
+                 "antigravity": "Antigravity", "agy": "Antigravity"}.get(provider, "this harness")
+        return f"ego lite on WSL2 is unavailable for {label}: its launcher has no managed Windows shim."
+    if not legacy_new_spawn:
+        return "ego lite on WSL2 requires a new Claude launch in legacy mode."
+    if not standalone and sandbox != "off":
+        return "ego lite on WSL2 is unavailable with the Claude child sandbox enabled."
+    return ""
+
+
+def _ego_wsl_anchor():
+    # Works both from the checkout and the installed hooks directory, including
+    # when this module is loaded by filename or the child uses another cwd.
+    global _EGO_ANCHOR
+    with _EGO_ANCHOR_LOCK:
+        if _EGO_ANCHOR is None:
+            path = Path(__file__).resolve().parents[1] / "dashboard" / "wsl_anchor.py"
+            try:
+                _EGO_ANCHOR = runpy.run_path(str(path), run_name="_agentstack_ego_wsl_anchor")
+            except OSError as exc:
+                raise EgoError("interop_unavailable") from exc
+        return _EGO_ANCHOR
+
+
+def _ego_interop_env(anchor):
+    try:
+        return anchor["interop_env"]()
+    except OSError as exc:
+        raise EgoError("interop_unavailable") from exc
+
+
+def _ego_windows_call(argv, *, timeout):
+    anchor = _ego_wsl_anchor()
+    for _ in range(2):
+        env = _ego_interop_env(anchor)
+        socket = env["WSL_INTEROP"]
+        try:
+            result = subprocess.run(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
+                                    capture_output=True, encoding="utf-8", errors="replace",
+                                    timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise EgoError("timeout") from exc
+        except OSError as exc:
+            if not Path(argv[0]).is_file():
+                raise EgoError("not_installed") from exc
+        else:
+            if not result.returncode or not (
+                    _WSL_INTEROP_ERROR.search(result.stderr or "") or not os.path.exists(socket)):
+                return result
+        anchor["invalidate_interop"](socket)
+    raise EgoError("interop_unavailable")
+
+
+def _windows_registry_value(key, name) -> str:
+    reg = _ego_wsl_anchor()["_windows_system_program"]("reg.exe")
+    if reg:
+        try:
+            result = _ego_windows_call([reg, "query", key, "/v", name], timeout=2)
+        except EgoError as exc:
+            # A missing/unresponsive registry helper doesn't make interop or
+            # the independently discovered binary unusable.
+            if exc.state == "interop_unavailable":
+                raise
+        else:
+            if result.returncode == 0:
+                for line in result.stdout.splitlines():
+                    fields = line.strip().split(None, 2)
+                    if len(fields) == 3 and fields[0].casefold() == name.casefold() and fields[1].startswith("REG_"):
+                        return fields[2]
+    return ""
+
+
+def _windows_linux_path(value) -> Path | None:
+    if not value:
+        return None
+    try:
+        result = subprocess.run(["wslpath", "-u", value], stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = Path(result.stdout.strip())
+    return path if result.returncode == 0 and path.is_absolute() else None
+
+
+def _ego_windows_candidates():
+    for name in ("ego-browser", "ego-browser.exe"):
+        if found := shutil.which(name):
+            yield Path(found)
+    profile = _windows_linux_path(os.environ.get("USERPROFILE"))
+    relative = Path(".local/share/ego/active_version_dir/ego-browser.exe")
+    if profile:
+        yield profile / relative
+    yield _EGO_WINDOWS_PATH
+    if not profile:
+        profile = _windows_linux_path(_windows_registry_value(r"HKCU\Volatile Environment", "USERPROFILE"))
+        if profile:
+            yield profile / relative
+    for entry in _windows_registry_value(r"HKCU\Environment", "Path").split(";"):
+        entry = entry.strip().strip('"')
+        prefix = "%userprofile%"
+        if entry.casefold().startswith(prefix) and profile:
+            directory = profile / entry[len(prefix):].lstrip("\\/").replace("\\", "/")
+        else:
+            directory = _windows_linux_path(entry)
+        if directory:
+            yield directory / "ego-browser.exe"
+
+
+def _ego_windows_executable(candidate) -> str:
+    try:
+        path = candidate.resolve(strict=True)
+        if path.suffix.lower() != ".exe" or not path.is_file() or not os.access(path, os.X_OK):
+            return ""
+        with path.open("rb") as handle:
+            header = handle.read(64)
+            if len(header) != 64 or header[:2] != b"MZ":
+                return ""
+            handle.seek(int.from_bytes(header[60:64], "little"))
+            return str(path) if handle.read(4) == b"PE\0\0" else ""
+    except (OSError, RuntimeError):
+        return ""
 
 
 def _ego_candidates(home=None):
@@ -95,7 +258,13 @@ def _ego_candidates(home=None):
 
 
 def ego_binary(home=None) -> str:
-    """The CLI the launcher can execute, or empty. Never guesses a path."""
+    """Find the native CLI, or an executable PE on WSL. May raise on interop failure."""
+    if ego_on_wsl():
+        _ego_interop_env(_ego_wsl_anchor())
+        for candidate in _ego_windows_candidates():
+            if binary := _ego_windows_executable(candidate):
+                return binary
+        return ""
     for candidate in _ego_candidates(home):
         try:
             if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -107,57 +276,82 @@ def ego_binary(home=None) -> str:
 
 def ego_state(home=None, *, refresh: bool = False) -> dict:
     """{state, version, binary}; platform-gated and cached for 30 seconds."""
-    key = str(home or "")
+    wsl = ego_on_wsl()
+    key = (str(home or ""), sys.platform, wsl)
     now = time.monotonic()
     hit = _EGO_CACHE.get(key)
     if hit and not refresh and now - hit[0] < 30:
         return dict(hit[1])
-    if sys.platform != "darwin" or running_in_wsl():
-        state = {"state": "platform_unsupported", "version": "", "binary": ""}
-    else:
-        binary = ego_binary(home)
-        if not binary:
-            state = {"state": "not_installed", "version": "", "binary": ""}
-        else:
-            try:
-                result = subprocess.run([binary, "--version"], capture_output=True,
-                                        text=True, timeout=1)
-            except (OSError, subprocess.SubprocessError):
-                state = {"state": "error", "version": "", "binary": binary}
-            else:
-                text = (result.stdout or result.stderr or "").strip().splitlines()
-                version = text[0].strip() if text else ""
-                state = {"state": "ready" if result.returncode == 0 else "error",
-                         "version": version, "binary": binary}
+    binary = ""
+    try:
+        binary = _require_ego_binary(home)
+        result = _ego_call(binary, ["--version"], timeout=1)
+        lines = _ego_output_lines(result)
+        if wsl:
+            lines = (line for line in lines if _EGO_VERSION_BANNER.fullmatch(line))
+        version = next(lines, "")
+        state = {"state": "ready" if not result.returncode and (version or not wsl) else "error",
+                 "version": version, "binary": binary}
+    except EgoError as exc:
+        state = {"state": exc.state, "version": "", "binary": binary}
     _EGO_CACHE[key] = (now, state)
     return dict(state)
 
 
-def browser_profiles(home=None, *, timeout: float = 3.0) -> list[dict]:
-    """profiles() from the running app, normalized; [] when unavailable."""
+def _require_ego_binary(home=None) -> str:
+    if sys.platform != "darwin" and not ego_on_wsl():
+        raise EgoError("platform_unsupported")
     binary = ego_binary(home)
     if not binary:
+        raise EgoError("not_installed")
+    return binary
+
+
+def _ego_call(binary, args, *, timeout):
+    if ego_on_wsl():
+        return _ego_windows_call([binary, *args], timeout=timeout)
+    try:
+        return subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise EgoError("timeout") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise EgoError("not_running" if args[0] == "nodejs" else "error") from exc
+
+
+def _ego_output_lines(result, *, reverse=False):
+    for stream in (result.stdout, result.stderr):
+        lines = (stream or "").replace("\r", "").splitlines()
+        for line in reversed(lines) if reverse else lines:
+            if line.strip():
+                yield line.strip()
+
+
+def browser_profiles(home=None, *, timeout: float = 3.0, strict=False) -> list[dict]:
+    """Live profiles() results. Display polling may treat probe failures as empty."""
+    try:
+        return _ego_profiles(_require_ego_binary(home), timeout=timeout)
+    except EgoError:
+        if strict:
+            raise
         return []
+
+
+def _ego_profiles(binary, *, timeout=3.0) -> list[dict]:
     script = ('const list = await profiles(); console.log(JSON.stringify((list || []).map(p => '
               '({id: p.id ?? p.profileId, name: p.name ?? p.displayName ?? p.label}))));')
-    try:
-        result = subprocess.run([binary, "nodejs", "-e", script], capture_output=True,
-                                text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
-        return []
+    result = _ego_call(binary, ["nodejs", "-e", script], timeout=timeout)
     if result.returncode:
-        return []
-    rows = None
-    for line in reversed((result.stdout or "").splitlines()):
+        raise EgoError("not_running")
+    for line in _ego_output_lines(result, reverse=True):
         try:
-            value = json.loads(line)
+            rows = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, list):
-            rows = value
+        if isinstance(rows, list):
             break
-    if not isinstance(rows, list):
-        return []
+    else:
+        raise EgoError("not_running")
     profiles = []
     for row in rows:
         if not isinstance(row, dict):
@@ -168,6 +362,48 @@ def browser_profiles(home=None, *, timeout: float = 3.0) -> list[dict]:
         profiles.append({"id": profile_id,
                          "name": name if isinstance(name, str) and name else profile_id})
     return profiles
+
+
+def prepare_ego_shim(spec, runtime, *, provider, sandbox, standalone=False) -> str:
+    """Validate the live profile again before giving a WSL child its private PATH."""
+    tools = spec["tools"]
+    if tools.get("browser_mode") != "ego" or not ego_on_wsl():
+        return ""
+    if reason := ego_harness_reason(provider, sandbox=sandbox, standalone=standalone):
+        raise ToolsError(reason)
+    binary = _require_ego_binary()
+    profile = tools.get("browser_profile")
+    if not profile or profile not in {row["id"] for row in _ego_profiles(binary)}:
+        raise ToolsError("ego_profile_missing: the selected profile is no longer in ego lite")
+    parent = Path(runtime).resolve() / "child-agents"
+    if os.pathsep in str(parent):
+        raise ToolsError("The ego lite shim directory contains a PATH separator.")
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="ego-browser-", dir=parent))
+    try:
+        shim = directory / "ego-browser"
+        command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "ego-exec", binary])
+        shim.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+        shim.chmod(0o700)
+    except OSError:
+        shutil.rmtree(directory)
+        raise
+    return str(directory)
+
+
+def _exec_ego_shim(binary, args):
+    if not _ego_windows_executable(Path(binary)):
+        raise EgoError("not_installed")
+    anchor = _ego_wsl_anchor()
+    for _ in range(2):
+        env = _ego_interop_env(anchor)
+        try:
+            os.execve(binary, [binary, *args], env)
+        except OSError:
+            anchor["invalidate_interop"](env["WSL_INTEROP"])
+    raise EgoError("interop_unavailable")
+
+
 CODEX_CHROME_PLUGIN = "chrome@openai-bundled"
 CODEX_NATIVE_CUA_PLUGIN = "unified-computer-use@openai-bundled"
 SERVER_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -250,10 +486,6 @@ CLAUDE_CHROME_TOOLS = (
 )
 _PACKAGE_VERSION_RE = re.compile(
     r"(?:^|[/\\\s])([A-Za-z0-9_.-]+?)(?:@|==)(\d+(?:\.\d+){1,3})$")
-
-
-class ToolsError(ValueError):
-    """The selection is invalid or cannot be applied as requested."""
 
 
 SCREEN_SERVER = "orrery-screen"
@@ -573,6 +805,8 @@ def restrictive(spec: dict) -> bool:
 
 def check_provider(spec: dict, provider: str) -> None:
     tools = spec["tools"]
+    if tools.get("browser_mode") == "ego" and (reason := ego_harness_reason(provider)):
+        raise ToolsError(reason)
     if "chrome_extension" in tools:
         if provider != "codex":
             raise ToolsError("chrome-extension is available only for Codex children")
@@ -833,7 +1067,8 @@ def claude_chrome_allowed_tools() -> list[str]:
 
 
 def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
-                platform: str | None = None, managed_screen: dict | None = None) -> dict:
+                platform: str | None = None, managed_screen: dict | None = None,
+                legacy_ego_spawn=False) -> dict:
     """What a Claude child is launched with: extra servers and CLI flags.
 
     Raises ToolsError whenever the selection cannot be honoured."""
@@ -841,6 +1076,8 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     spec = normalize(spec["base"], spec["tools"], platform=platform)
     tools = spec["tools"]
     mode = tools.get("browser_mode")
+    if mode == "ego" and (reason := ego_harness_reason("claude", legacy_new_spawn=legacy_ego_spawn)):
+        raise ToolsError(reason)
     chrome = chrome or "browser" in tools or mode == "personal"
     mail_only = spec["base"] == "mail-only"
     settings = _load_claude_settings(claude_json)
@@ -861,8 +1098,9 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     # The app installs a global skill that tells every agent to prefer ego.
     # Children that did not choose ego must not see it; a Claude child that did
     # keeps it as its browser skill.
-    ego_skill = Path(claude_json).parent / "skills" / "ego-browser"
-    if mode != "ego" and ego_skill.is_dir():
+    claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    if mode != "ego" and any((root / "skills" / "ego-browser").is_dir()
+                             for root in (claude_home, Path(claude_json).parent)):
         extra_settings["skillOverrides"] = {"ego-browser": "off"}
     if extra_settings:
         flags += ["--settings", json.dumps(extra_settings, separators=(",", ":"))]
@@ -1027,7 +1265,8 @@ def _browser_mcp(mode, codex_config=None):
     return "chrome-devtools", {**runtime, "args": args}
 
 
-def launch_browser_modes(codex_config, *, home=None, unavailable=None):
+def launch_browser_modes(codex_config, *, home=None, unavailable=None,
+                         legacy_new_spawn=True, sandbox="off", standalone=False):
     choices = {key: ["off"] for key in ("claude-code", "codex", "dsh", "hermes")}
     try:
         _temporary_browser_runtime(home)
@@ -1075,19 +1314,18 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None):
             else:
                 choices["antigravity"].append("personal")
     ego = ego_state(home)
-    if ego["state"] == "ready":
-        for modes in choices.values():
+    ego_unavailable = {}
+    for key, modes in choices.items():
+        reason = ego_harness_reason(key, legacy_new_spawn=legacy_new_spawn, sandbox=sandbox,
+                                    standalone=standalone)
+        reason = reason or ego_reason(ego["state"])
+        if reason:
+            ego_unavailable[key] = reason
+        else:
             modes.append("ego")
-    elif unavailable is not None:
-        reason = {
-            "not_installed": "ego lite is not installed on this Mac.",
-            "not_running": "ego lite is installed but not answering.",
-            "error": "ego lite did not answer its version check.",
-            "platform_unsupported": (
-                "ego lite is waiting for its Linux build; WSL children cannot use it yet."
-                if running_in_wsl() else "ego lite is available on macOS in this build."),
-        }.get(ego["state"], "ego lite is unavailable.")
-        unavailable["ego"] = {"reason": reason}
+    if unavailable is not None and ego_unavailable:
+        unavailable["ego"] = {"reason": ego_unavailable.get("claude-code", ""),
+                              "harness_reasons": ego_unavailable}
     return choices
 
 
@@ -1100,6 +1338,8 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
     """Project the same selection; refuse any promise the CLI cannot express."""
     spec = normalize(spec.get('base'), spec.get('tools'), platform=platform)
     tools = spec['tools']
+    if tools.get('browser_mode') == 'ego' and (reason := ego_harness_reason('native')):
+        raise ToolsError(reason)
     screen = tools.get('screen')
     if screen and screen['server'] is None:
         raise ToolsError('native_mcp_selection_unsupported: built-in computer use')
@@ -1643,7 +1883,8 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += " The browser integration is off for this launch."
     elif mode == "ego":
         profile = spec["tools"].get("browser_profile")
-        binary = ego_binary() or "ego-browser"
+        wsl = ego_on_wsl()
+        binary = "ego-browser" if wsl else shlex.quote(ego_binary() or "ego-browser")
         if not profile:
             head += (" The ego lite profile is missing for this launch. Do not create a "
                      "task space; report this to " + report_to + " and stop.")
@@ -1659,6 +1900,13 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
                 "Use only this API (help(\"page.click\") for the rest); do not import Playwright "
                 "or call locator()/route(). If a call fails, stop; do not switch to Chrome, "
                 "another profile, or a new space. For login/CAPTCHA/2FA call task.handOff() and stop.")
+            if wsl:
+                head += (r" When saving files or screenshots, give ego lite a Windows path. "
+                         r"Run `wslpath -w` on the Linux path first (a drive path such as `C:/...` "
+                         r"or a UNC path such as `\\wsl.localhost\...`), or omit `path` and convert "
+                         r"the returned Windows path with `wslpath -u`. Never pass raw Linux paths "
+                         r"such as `/tmp/...` or `/mnt/c/...` directly. Windows interprets them under "
+                         r"`C:\tmp\...` or `C:\mnt\c\...`. `nodejs` output can arrive on stderr.")
     elif mode:
         head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
         if mode == "personal" and provider != "claude":
@@ -1796,6 +2044,12 @@ def _spec_arg(text: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[1] == "ego-exec":
+        try:
+            _exec_ego_shim(argv[2], argv[3:])
+        except EgoError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(prog="child_tools.py")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("parse")
@@ -1821,6 +2075,7 @@ def main(argv: list[str]) -> int:
     plan.add_argument("--chrome", default="0")
     plan.add_argument("--claude-json", default=os.path.expanduser("~/.claude.json"))
     plan.add_argument("--child-sandbox", choices=("on", "off"))
+    plan.add_argument("--ego-legacy-spawn", action="store_true")
     cfg = sub.add_parser("claude-config")
     cfg.add_argument("--spec", default='{}')
     cfg.add_argument("--cwd", default="")
@@ -1833,6 +2088,12 @@ def main(argv: list[str]) -> int:
     cfg.add_argument("--parent-agent", default="")
     cfg.add_argument("--screen-generation", default="")
     cfg.add_argument("--program", default="claude-code", choices=("claude-code","dsh","hermes"))
+    cfg.add_argument("--ego-legacy-spawn", action="store_true")
+    ego = sub.add_parser("ego-prepare")
+    ego.add_argument("--spec", required=True)
+    ego.add_argument("--runtime-dir", required=True)
+    ego.add_argument("--sandbox", required=True)
+    ego.add_argument("--standalone", action="store_true")
     agy = sub.add_parser("agy-config")
     for name in ("--out", "--runner", "--child", "--project-key", "--runtime-dir", "--mail-env"):
         agy.add_argument(name, required=True)
@@ -1876,11 +2137,16 @@ def main(argv: list[str]) -> int:
             return 0
         if args.command == "claude-plan":
             result = claude_plan(_spec_arg(args.spec), cwd=args.cwd,
-                                 chrome=args.chrome == "1", claude_json=args.claude_json)
+                                 chrome=args.chrome == "1", claude_json=args.claude_json,
+                                 legacy_ego_spawn=args.ego_legacy_spawn)
             flags = result["flags"]
             if args.child_sandbox is not None:
                 flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on")
             sys.stdout.write(shlex.join(flags) + "\n")
+            return 0
+        if args.command == "ego-prepare":
+            print(prepare_ego_shim(_spec_arg(args.spec), args.runtime_dir, provider="claude",
+                                   sandbox=args.sandbox, standalone=args.standalone))
             return 0
         if args.command == "claude-config":
             spec = _spec_arg(args.spec)
@@ -1891,7 +2157,8 @@ def main(argv: list[str]) -> int:
             servers: dict = {}
             if restrictive(spec):
                 servers = claude_plan(spec, cwd=args.cwd, chrome=args.chrome == "1",
-                                      claude_json=args.claude_json, managed_screen=managed_screen)["servers"]
+                                      claude_json=args.claude_json, managed_screen=managed_screen,
+                                      legacy_ego_spawn=args.ego_legacy_spawn)["servers"]
             env = dict(
                 AGENTSTACK_PROXY_AGENT_NAME=args.child,
                 AGENTSTACK_PROXY_TOKEN_FILE=args.token_file,

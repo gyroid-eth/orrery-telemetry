@@ -7,10 +7,8 @@ the names the full answer marks retired, which such a client uses to unpin.
 Without `scope` the answer is the full one, with additive scope metadata, for the
 DECK, the installer, the self-test and every other client.
 
-Both scopes share the one roster computation of a history window
-(key ("agents", days)); only the written answer differs, so a
-live request and a full request that wait together must each get their own
-shape.
+Both scopes use the same capture queue for a history window. A live request
+and a full request that share a queued capture each get their own shape.
 """
 from __future__ import annotations
 
@@ -106,18 +104,20 @@ def test_retired_follows_the_history_window(roster, http):
 
 @pytest.mark.parametrize("order", [("live", "full", "live"), ("full", "live", "full")])
 def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order, monkeypatch):
-    """Both followers share the cold computation while retaining their own scope."""
+    """Both followers share the next capture and retain their own scopes."""
     _, calls = roster
     entered, gate = threading.Event(), threading.Event()
     real_build = server.build_agents
-    wait = server.wait
+    reuse = server._RosterReuse()
+    wait = reuse._ready.wait
     joined = threading.Semaphore(0)
 
-    def observe_wait(*args, **kwargs):
+    def observe_wait(*, timeout):
         joined.release()
-        return wait(*args, **kwargs)
+        return wait(timeout=timeout)
 
-    monkeypatch.setattr(server, "wait", observe_wait)
+    monkeypatch.setattr(server, "_AGENTS_REUSE", reuse)
+    monkeypatch.setattr(reuse._ready, "wait", observe_wait)
 
     def first_one_blocks(history_days=server.HISTORY_DAYS_DEFAULT, **kwargs):
         if not entered.is_set():
@@ -155,7 +155,7 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
             assert payload["scope"] == "live" and [r["name"] for r in payload["agents"]] == LIVE
         else:
             assert "scope" not in payload and payload["agents"] == ROWS
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_different_windows_do_not_share(roster, http):

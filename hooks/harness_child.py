@@ -115,9 +115,14 @@ def static_check(receipt, config, *, harness):
         return dict(available=False, reason='runtime_not_prepared')
 
 
-def selection(manifest, harness, backend, model, effort=None, url_index=None, server_url=None, url_key=None):
+def selection(manifest, harness, backend, model, effort=None, url_index=None, server_url=None, url_key=None,
+              dsh_approval_mode=None):
     if harness not in HARNESSES or not model:
         raise ValueError('invalid_harness_selection')
+    if dsh_approval_mode is not None:
+        if harness != 'dsh':
+            raise ValueError('invalid_dsh_approval_mode')
+        native_connections.validate_dsh_approval_mode(dsh_approval_mode)
     config_generator(ROOT, harness)
     if not manifest:
         raise ValueError('harness_not_enabled')
@@ -136,7 +141,9 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
         if backend_spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
             native_server_models.model_id(model)
             if effort is not None:
-                raise ValueError('invalid_effort')
+                levels, _ = native_connections.declared_efforts(backend_spec, model)
+                if effort not in (levels or ()):
+                    raise ValueError('invalid_effort')
         else:
             models = backend_spec.get('models', [backend_spec.get('model')])
             if not isinstance(models,list) or not models or not all(isinstance(v,str) and v for v in models):
@@ -154,6 +161,8 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
                     backend_id=backend, model=model, **route)
     if effort is not None:
         document['effort'] = effort
+    if dsh_approval_mode is not None:
+        document['dsh_approval_mode'] = dsh_approval_mode
     code = ('import importlib.util,json,sys,re; '
             's=importlib.util.spec_from_file_location("orrery_thin_validation",sys.argv[1]); '
             'm=importlib.util.module_from_spec(s); s.loader.exec_module(m); '
@@ -163,17 +172,19 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
     files = [manifest,runner['config_file'],template['generation_receipt'],generator,
              template.get('backend_file'),template.get('profiles',{}).get(backend,{}).get('template'),
              ROOT / 'integrations' / harness / ('orrery_tools.mjs' if harness=='dsh' else 'thin_guard.py')]
+    if dsh_approval_mode == 'auto-review':
+        files.extend(native_connections.dsh_auto_review_files(template['runtime']))
     fingerprints = []
     for file in files:
         if not file:
             continue
         try:
             info=Path(file).stat()
-            fingerprints.append((str(file),info.st_mtime_ns,info.st_size))
+            fingerprints.append((str(file),info.st_mtime_ns,info.st_ctime_ns,info.st_size))
         except OSError:
             fingerprints.append((str(file),None,None))
     signature = tuple(fingerprints)
-    key = (str(manifest),harness,backend,model,effort,url_index,server_url)
+    key = (str(manifest),harness,backend,model,effort,url_index,server_url,dsh_approval_mode)
     cached = _VALIDATION_CACHE.get(key)
     if cached and cached[0] == signature and time.monotonic()-cached[1] < VALIDATION_CACHE_SECONDS:
         reason = cached[2]
@@ -296,7 +307,7 @@ def generate_plan(document, runner, *, tools=None):
     # children get it; Hermes keeps its product skill links unchanged.
     home, reason = personal_skill_home(document.get('program'))
     document['personal_skills_home'], document['personal_skills_reason'] = home, reason
-    if document.get('parent_agent'):
+    if document.get('parent_agent') and document['program'] != 'dsh':
         document['child_sandbox'] = os.environ.get('AGENTSTACK_CHILD_SANDBOX') == 'on'
     managed_screen = None
     if 'project_key' in document:
@@ -346,7 +357,8 @@ def prepare_resume(runtime_dir, name, project_key=None):
     tools = child_resume.native_tools_selection(runtime, state, document)
     runner = selection(document['manifest_file'], document['program'], document['backend_id'],
                        document['model'], document.get('effort'),
-                       document.get('url_index'), document.get('server_url'), document.get('url_key'))
+                       document.get('url_index'), document.get('server_url'), document.get('url_key'),
+                       document.get('dsh_approval_mode'))
     if runner.get('connection_kind', document['backend_kind']) != document['backend_kind']:
         raise ValueError('connection_kind_changed')
     state_dir = Path(document['state_dir'])
@@ -421,6 +433,12 @@ def resume_command(runtime_dir, name, project_key=None):
 
 
 def prepare(args):
+    approval_mode = getattr(args, 'dsh_approval_mode', None)
+    if approval_mode is not None and args.harness != 'dsh':
+        raise ValueError('invalid_dsh_approval_mode')
+    if args.harness == 'dsh':
+        approval_mode = native_connections.validate_dsh_approval_mode(
+            native_connections.DSH_DEFAULT_APPROVAL_MODE if approval_mode is None else approval_mode)
     if not re.fullmatch(r'[0-9a-f]{32}', args.generation):
         raise ValueError('invalid_registration_generation')
     runtime = Path(args.runtime_dir).resolve()
@@ -431,12 +449,12 @@ def prepare(args):
     if not child_resume._registration_matches(
             child_file.with_name('.' + args.agent_name + '.registration-pending.json'), args.generation):
         raise ValueError('registration_attempt_changed')
-    selection_args = (args.manifest, args.harness, args.backend, args.model, args.effort)
-    if getattr(args, 'url_index', None) is not None:
-        if not getattr(args, 'url_key', None):
-            raise ValueError('url_selection_required')
-        selection_args += (args.url_index, None, args.url_key)
-    runner = selection(*selection_args)
+    url_index = getattr(args, 'url_index', None)
+    url_key = getattr(args, 'url_key', None)
+    if url_index is not None and not url_key:
+        raise ValueError('url_selection_required')
+    runner = selection(args.manifest, args.harness, args.backend, args.model, args.effort,
+                       url_index, None, url_key, approval_mode)
     if runner.get('workspace_restricted'):
         native_connections.require_workspace(native_connections.read_manifest(args.manifest), args.backend, args.cwd)
     if sys.platform == 'linux':
@@ -472,6 +490,8 @@ def prepare(args):
         document['helper_model'] = args.helper_model
     if getattr(args, 'web_search', None):
         document['web_search'] = args.web_search
+    if approval_mode is not None:
+        document['dsh_approval_mode'] = approval_mode
     if args.effort is not None:
         document['effort'] = args.effort
     prepare_dsh_history(document, state)
@@ -504,7 +524,8 @@ def dynamic_prelaunch(source):
         if spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
             native_connections.require_workspace(data, source['backend_id'], source['cwd'])
             runner = selection(source['manifest_file'], source['program'], source['backend_id'],
-                               source['model'], source.get('effort'))
+                               source['model'], source.get('effort'), None, None, None,
+                               source.get('dsh_approval_mode'))
             model = opencode_go_models.require_model(spec, source['model'], source['program'])
             source['server_context'] = {'n_ctx': model['context']}
             if model.get('output') is not None:
@@ -518,7 +539,8 @@ def dynamic_prelaunch(source):
             raise ValueError('server_url_changed')
         route = native_server_models.selection(spec, source)
         runner = selection(source['manifest_file'], source['program'], source['backend_id'],
-            source['model'], source.get('effort'), route['url_index'], route['server_url'], route['url_key'])
+            source['model'], source.get('effort'), route['url_index'], route['server_url'], route['url_key'],
+            source.get('dsh_approval_mode'))
         generator = runpy.run_path(str(config_generator(ROOT, source['program'])))
         facts = generator['validate_input'](source)
         key = native_server_models.read_key(facts, source['program'])
@@ -568,10 +590,12 @@ def main():
     parser.add_argument('--tools', default='{"base":"default","tools":{}}')
     parser.add_argument('--url-index', type=int)
     parser.add_argument('--web-search', choices=('exa', 'searxng'))
+    parser.add_argument('--dsh-approval-mode', choices=native_connections.DSH_APPROVAL_MODES)
     args = parser.parse_args()
     try:
         if args.action == 'validate':
-            selection(args.manifest, args.harness, args.backend, args.model, args.effort, args.url_index, None, args.url_key)
+            selection(args.manifest, args.harness, args.backend, args.model, args.effort,
+                      args.url_index, None, args.url_key, args.dsh_approval_mode)
         elif args.action == 'prepare':
             print(prepare(args))
         elif args.action == 'resume-prepare':

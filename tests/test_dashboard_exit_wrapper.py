@@ -91,13 +91,13 @@ def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
     assert sent == [("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")]
 
 
-def test_exit_refuses_unverified_codex_picker_with_legacy_metadata(monkeypatch, caplog):
+def test_exit_refuses_unverified_codex_picker_before_pasting(monkeypatch, caplog):
     server = _load_server()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", legacy_metadata=True)
     assert not result["ok"]
-    assert "Cannot confirm /exit" in result["error"]
-    assert "reason=completion_unverified" in caplog.text
-    assert sent == [("paste", "/exit")]
+    assert "Cannot confirm" in result["error"]
+    assert "reason=completion_generation_unavailable" in caplog.text
+    assert sent == []
 
 
 def test_unavailable_exit_capture_is_reported_without_sending_keys(monkeypatch, tmp_path, caplog):

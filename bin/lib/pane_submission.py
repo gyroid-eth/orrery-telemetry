@@ -122,7 +122,7 @@ CODEX_SLASH_SELECTION = re.compile(r'^[›»][ \t]+(' + SLASH_NAME.pattern + r')
 SLASH_CONTINUATION = re.compile(r'^[ \t]{8,}[^ \t/❯]')
 REVERSE_VIDEO = re.compile(r'\x1b\[(?:[0-9]+;)*7(?:;[0-9]+)*m')
 CODEX_PICKER_BACKGROUND = re.compile(r'\x1b\[48;2;(?:[0-9]{1,3};){2}[0-9]{1,3}m\Z')
-DSH_COMMAND_MENU = re.compile(r'^\s*╭─ commands · (\d+) items? ─+╮(?: +[▴▾])?$')
+DSH_COMMAND_MENU = re.compile(r'^\s*╭─ commands · (\d+) items? ─+╮$')
 DSH_COMMAND_ROW = re.compile(r'^ *│ (?:(❯) | {2})([\w.:-]+)(?=[ \t]|│|$)')
 HERMES_BOX_COMMAND = re.compile(r'^ {2}(' + SLASH_NAME.pattern + r')(?=[ \t]|$)')
 AGY_COMMAND_ROW = re.compile(r'^([> ]) (' + SLASH_NAME.pattern + r')(?=[ \t]|$)')
@@ -155,12 +155,13 @@ class SlashMenu:
     selected_index: int | None = None
     screen: tuple[str, ...] = ()
     inserts_skill: bool = False
+    complete: bool = False
 
 
-def _candidate_menu(candidates, selected, screen, *, inserts_skill=False):
+def _candidate_menu(candidates, selected, screen, *, inserts_skill=False, complete=False):
     index = selected[0] if len(selected) == 1 else None
     return SlashMenu(True, candidates[index] if index is not None else None,
-                     tuple(candidates), index, tuple(screen), inserts_skill)
+                     tuple(candidates), index, tuple(screen), inserts_skill, bool(screen) and complete)
 
 
 @dataclass(frozen=True)
@@ -468,7 +469,10 @@ def _dsh_slash_menu(lines, plain, start, cursor):
         screen[index] = option[2] + ' ' + plain[index][option.end():].strip()
     # A clipped list still proves its highlighted row, but moving within it
     # would require tracking the viewport and positions that are off screen.
-    return _candidate_menu(candidates, selected, screen if len(candidates) == int(match[1]) else ())
+    # Scroll indicators sit outside the border matched by _box_edge().
+    header_suffix = plain[header].partition('╮')[2]
+    return _candidate_menu(candidates, selected, screen if len(candidates) == int(match[1]) else (),
+                           complete=not any(marker in header_suffix for marker in '▴▾'))
 
 
 def _hermes_framed_top(plain, start):
@@ -545,6 +549,7 @@ def _agy_slash_menu(lines, plain, start, cursor):
         return SlashMenu(False)
     candidates = []
     selected = []
+    complete = True
     for index in range(first, footer):
         row = screen[index]
         label = row.strip()
@@ -556,10 +561,12 @@ def _agy_slash_menu(lines, plain, start, cursor):
             candidates.append(match[2])
             # Highlighting may change the marker's styling and the row padding.
             screen[index] = ' '.join((match[2], row[match.end():].strip())).rstrip()
-        elif label and not row.startswith('    ') and not AGY_COMMAND_MORE.fullmatch(label):
+        elif AGY_COMMAND_MORE.fullmatch(label):
+            complete = False
+        elif label and not row.startswith('    '):
             # Options start at column two. Descriptions wrap farther right.
             return SlashMenu(True)
-    return _candidate_menu(candidates, selected, screen if candidates else ())
+    return _candidate_menu(candidates, selected, screen if candidates else (), complete=complete)
 
 
 SLASH_PICKERS = {
@@ -1131,7 +1138,8 @@ def _picker_free_draft(observed, text, *, operator):
             and observed.allows_paste(text, operator=operator) and observed.draft == text
             and (SLASH_NAME.fullmatch(text) is not None or
                  observed.editor == 'codex' and CODEX_SKILL_TOKEN.fullmatch(text) is not None)
-            and (observed.has_output_generation or not _sensitive_slash_prefix(bare_slash(text))))
+            and (observed.has_output_generation
+                 or (text != '/mcp' and not _sensitive_slash_prefix(bare_slash(text)))))
 
 
 class SlashMenuWait:
@@ -1257,12 +1265,27 @@ def screen_command(pane):
     return ['capture-pane','-e','-p','-t',pane]
 
 
-def observed_key_command(pane, view, key, *, repeat=1):
+def _stable_single_slash(before, view, text):
+    menu = view.command_menu
+    return (before == view and view.key_state is not None and menu is not None
+            and menu.complete and menu.candidates == (text,) and menu.selected_index == 0
+            and text == view.draft == view.selected_command and SLASH_NAME.fullmatch(text) is not None
+            and view.command_ends_at_cursor and view.allows_paste(text)
+            and not (view.waiting or view.running or view.redrawing or view.scrolled or view.compacting
+                     or view.dsh_clipped or view.bottom_clipped or view.draft_continues))
+
+
+def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picker_text=None):
     """Build a key command only when tmux can guard the observed effect."""
     confirms_picker = view.selected and key in ('C-m', 'Tab')
-    if (confirms_picker or key in ('Up', 'Down', 'BSpace')) and not view.has_output_generation:
-        # A new selection or draft can leave all other metadata intact.
-        return None
+    if not view.has_output_generation:
+        # Moving the selection or editing a draft needs the output generation.
+        if key in ('Up', 'Down', 'BSpace'):
+            return None
+        # Older tmux can still confirm one fully visible, stable slash option.
+        if confirms_picker and not (key == 'C-m' and repeat == 1
+                                    and _stable_single_slash(picker_before, view, picker_text)):
+            return None
     args = ['send-keys', '-t', pane, *([key] * repeat)]
     if view.key_state is None:
         return args
@@ -1588,6 +1611,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         if before.waiting:
             return defer('refused', 'editor_waiting')
         resuming=not before.empty
+        if (not resuming and text in {'/mcp', '/exit'} and not before.has_output_generation
+                and (before.key_state is None or before.editor not in {'agy', 'dsh'})):
+            # These commands need picker proof. Refuse before pasting when the
+            # terminal cannot provide the guarded key state or the full menu.
+            return defer('refused', 'completion_generation_unavailable')
         original = text
         variants = (_claude_notice_variants(text, resuming=resuming)
                     if before.editor == 'claude' and claim_handoff is not None else ())
@@ -1806,7 +1834,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             continue
                         if confirmed and time.monotonic()<end:
                             key = 'Tab' if view.codex_queue_hint else 'C-m'
-                            args = (observed_key_command(pane, view, key) if guarded_input or view.selected
+                            args = (observed_key_command(pane, view, key, picker_before=prior_view, picker_text=text)
+                                    if guarded_input or view.selected
                                     else ['send-keys', '-t', pane, key])
                             if args is None:
                                 return defer('unknown', 'completion_generation_unavailable')

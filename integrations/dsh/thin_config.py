@@ -22,6 +22,7 @@ HELPER_MODEL_CONTRACT = 1
 CONNECTIONS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_connections.py'))
 SERVER_MODELS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'hooks/native_server_models.py'))
 SKILL_LINKS = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'bin/lib/bundled_skill_links.py'))
+AUTO_REVIEW_PACKAGE = CONNECTIONS['DSH_AUTO_REVIEW_PACKAGE']
 
 
 def compaction_policy(model, context, output):
@@ -99,6 +100,9 @@ def mcp_rows(document):
 def validate_input(document):
     """Read-only admission; callable with the shared selection subset."""
     try:
+        approval_mode = None
+        if 'dsh_approval_mode' in document:
+            approval_mode = CONNECTIONS['validate_dsh_approval_mode'](document['dsh_approval_mode'])
         root = absolute(document['product_root'], directory=True)
         manifest = CONNECTIONS['read_manifest'](absolute(document['manifest_file']))
         backend_id = document['backend_id']
@@ -138,9 +142,20 @@ def validate_input(document):
         version = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', proof.get('version', ''))
         if not version or tuple(map(int, version.groups())) < (24, 2, 0) or Path(proof['execPath']).resolve() != node.resolve():
             raise ValueError('invalid_runtime')
-        for pin in read(root / 'integrations/dsh/runtime-pins.json'):
+        pins = read(root / 'integrations/dsh/runtime-pins.json')
+        for pin in pins:
             if read(runtime / 'node_modules' / pin['name'] / 'package.json')['version'] != pin['version']:
                 raise ValueError('runtime_version_mismatch')
+        if approval_mode == 'auto-review':
+            dsh_version = next((pin['version'] for pin in pins if pin['name'] == '@deepseek-ai/dsh'), None)
+            review_metadata, review_entry = CONNECTIONS['dsh_auto_review_files'](runtime)
+            try:
+                review = read(review_metadata)
+            except (OSError, ValueError):
+                raise ValueError('auto_review_unavailable') from None
+            if (not dsh_version or not isinstance(review, dict) or review.get('version') != dsh_version
+                    or not review_entry.is_file() or not os.access(review_entry, os.R_OK)):
+                raise ValueError('auto_review_unavailable')
         entry = absolute(str(runtime / 'node_modules/@deepseek-ai/dsh/lib/bin.js'))
         source = read(details['runtime_receipt'])
         if source.get('variant') != 'plain-datadir' or source.get('source_patch') != 'tui-datadir-v1':
@@ -209,7 +224,7 @@ def validate_input(document):
                     node=node, runtime=runtime, entry=entry, plugin=plugin,
                     credential_plugin=credential_plugin, helper=helper, mcp_rows=rows,
                     credential_ref=credential_ref, reader_command=reader_command, opencode_go=go,
-                    credential_context=credential_context)
+                    credential_context=credential_context, approval_mode=approval_mode)
     except (KeyError, TypeError, OSError, json.JSONDecodeError):
         raise ValueError('invalid_configuration') from None
 
@@ -313,6 +328,12 @@ def personal_skills(document, facts, product_root):
 
 def generate(document):
     facts = validate_input(document)
+    approval_mode = facts['approval_mode']
+    permission_pin = approval_mode
+    if approval_mode == 'auto-review':
+        permission_pin = CONNECTIONS['DSH_DEFAULT_APPROVAL_MODE']
+    elif approval_mode is None and 'child_sandbox' in document:
+        permission_pin = 'workspace-write' if document['child_sandbox'] else 'danger-full-access'
     manifest = read(document['manifest_file'])
     search = None
     if document.get('web_search') or manifest.get('web_search', {}).get('provider'):
@@ -397,6 +418,8 @@ def generate(document):
         tui['effort'] = document['effort']
     guard_config = {'cwd': str(cwd), 'state_dir': str(state), 'hooks_dir': str(facts['root'] / 'hooks'),
                     'env': document.get('env', {})}
+    if approval_mode is not None:
+        guard_config['dsh_approval_mode'] = approval_mode
     if 'history_binding' in document and 'fresh_client_dir' not in document:
         guard_config['history_binding'] = document['history_binding']
     # In native patches, `name` is a match predicate, not a replacement.
@@ -418,6 +441,8 @@ def generate(document):
                            else backend['keychain'])}},
             {'id': 'orrery-tools', 'name': str(facts['plugin']), 'config': guard_config}, *facts['mcp_rows']]},
     ]
+    if approval_mode == 'auto-review':
+        rows.append({'insert': [{'id': 'auto-review', 'name': AUTO_REVIEW_PACKAGE}]})
     if skill_roots:
         rows.append({'id': 'skill-filesystem', 'config': {'customSkillDirs': skill_roots}})
     if facts['helper'] != 'same':
@@ -480,8 +505,7 @@ def generate(document):
         protected.extend([str(settings_file), str(definitions)])
     return {'argv': argv, 'cwd': str(cwd), 'config_dir': str(config_dir),
             'env': {'DSH_HOME': str(home), 'DSH_TUI_DATA_DIR': str(tui_data), 'DSH_TUI_LANG': language,
-                    **({'DSH_PERMISSION_MODE': 'workspace-write' if document['child_sandbox']
-                        else 'danger-full-access'} if 'child_sandbox' in document else {}),
+                    **({'DSH_PERMISSION_MODE': permission_pin} if permission_pin else {}),
                     **({'DSH_AGENTS_HOME': str(personal)} if personal else {}),
                     **facts['credential_context'],
                     'AGENTSTACK_LLM_KEY_FILES': json.dumps(protected),

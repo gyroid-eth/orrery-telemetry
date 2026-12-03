@@ -41,7 +41,7 @@ from git.exc import InvalidGitRepositoryError, NoSuchPathError
 from pydantic import Field
 from sqlalchemy import asc as _sa_asc, bindparam, delete as _sa_delete, desc as _sa_desc, func, or_ as _sa_or, select as _sa_select, text, update as _sa_update
 from sqlalchemy.exc import IntegrityError, NoResultFound, OperationalError, TimeoutError as SATimeoutError
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import rich_logger
@@ -54,7 +54,7 @@ from .authorization import (
 )
 from .boundary import CompatibilityFastMCP
 from .config import Settings, get_settings
-from .contract import OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
+from .contract import INBOX_CURSOR_MAX, OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
 from .search_query import (
     _FTS5_HYPHENATED_TOKEN_RE as _FTS5_HYPHENATED_TOKEN_RE,
     _FTS5_UNSEARCHABLE_PATTERNS as _FTS5_UNSEARCHABLE_PATTERNS,
@@ -71,14 +71,17 @@ from .single_scope import (
 )
 from .model_normalize import display_model, normalize_model
 from .db import (
+    NEXT_MESSAGE_ID,
     dispose_database_for_shutdown,
     ensure_schema,
+    get_engine,
     get_query_tracker,
     get_session,
     init_engine,
     start_query_tracking,
     stop_query_tracking,
 )
+from .maintenance import run_database_maintenance
 from .guard import install_guard as install_guard_script, uninstall_guard as uninstall_guard_script
 from .enrollment import EnrollmentControlServer
 from .models import (
@@ -850,6 +853,10 @@ def _lifespan_factory(settings: Settings) -> Callable[[FastMCP], AsyncContextMan
         if management_socket:
             enrollment_control = EnrollmentControlServer(Path(management_socket))
             await enrollment_control.start()
+        maintenance_task = None
+        engine = get_engine()
+        if engine.dialect.name == "sqlite" and settings.database.maintenance_interval_seconds > 0:
+            maintenance_task = asyncio.create_task(run_database_maintenance(engine, settings.database))
         try:
             yield
         finally:
@@ -858,6 +865,10 @@ def _lifespan_factory(settings: Settings) -> Callable[[FastMCP], AsyncContextMan
             # that the scope cancels directly, so use the matching AnyIO
             # shield and finish aiosqlite worker shutdown before loop close.
             with anyio.CancelScope(shield=True):
+                if maintenance_task is not None:
+                    maintenance_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await maintenance_task
                 if enrollment_control is not None:
                     await enrollment_control.close()
                 await shutdown_commit_queue()
@@ -4032,6 +4043,7 @@ async def _create_message(
             topic=topic,
             attachments=list(attachments),
         )
+        message.id = cast(Any, NEXT_MESSAGE_ID)
         session.add(message)
         await session.flush()
         for recipient, kind in recipients:
@@ -4722,6 +4734,9 @@ def _build_reservation_union_spec(
     return PathSpec.from_lines("gitignore", patterns)
 
 
+InboxCursor = Annotated[int, Field(strict=True, ge=0, le=INBOX_CURSOR_MAX)]
+
+
 async def _list_inbox(
     project: Project,
     agent: Agent,
@@ -4730,9 +4745,12 @@ async def _list_inbox(
     include_bodies: bool,
     since_ts: Optional[str],
     topic: Optional[str] = None,
+    since_id: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before listing inbox.")
+    if since_id is not None and (type(since_id) is not int or not 0 <= since_id <= INBOX_CURSOR_MAX):
+        raise ValueError(f"since_id must be an integer between 0 and {INBOX_CURSOR_MAX}")
     sender_alias = aliased(Agent)
     await ensure_schema()
     async with get_session() as session:
@@ -4747,8 +4765,14 @@ async def _list_inbox(
             .order_by(desc(Message.created_ts))
             .limit(limit)
         )
+        if not include_bodies:
+            stmt = stmt.options(defer(Message.body_md, raiseload=True))
+        if since_id is not None:
+            stmt = stmt.where(Message.id > since_id, MessageRecipient.message_id > since_id)
+            stmt = stmt.order_by(desc(Message.id))
         if urgent_only:
-            stmt = stmt.where(cast(Any, Message.importance).in_(["high", "urgent"]))
+            # Match the predicate of the partial urgent-inbox index.
+            stmt = stmt.where(text("messages.importance IN ('high', 'urgent')"))
         if since_ts:
             since_dt = _parse_iso(since_ts)
             if since_dt:
@@ -5104,14 +5128,15 @@ async def _compute_thread_summary(
     return summary, examples, len(rows)
 
 
-async def _get_message(project: Project, message_id: int) -> Message:
+async def _get_message(project: Project, message_id: int, *, include_body: bool = True) -> Message:
     if project.id is None:
         raise ValueError("Project must have an id before reading messages.")
     await ensure_schema()
     async with get_session() as session:
-        result = await session.execute(
-            select(Message).where(Message.project_id == project.id, Message.id == message_id)
-        )
+        statement = select(Message).where(Message.project_id == project.id, Message.id == message_id)
+        if not include_body:
+            statement = statement.options(defer(Message.body_md, raiseload=True))
+        result = await session.execute(statement)
         message = result.scalars().first()
         if not message:
             raise NoResultFound(f"Message '{message_id}' not found for project '{project.human_key}'.")
@@ -8245,6 +8270,7 @@ def build_mcp_server() -> FastMCP:
         since_ts: Optional[str] = None,
         topic: Optional[str] = None,
         format: Optional[str] = None,
+        since_id: Optional[InboxCursor] = None,
     ) -> list[dict[str, Any]]:
         """
         Retrieve recent messages for an agent without mutating read/ack state.
@@ -8253,6 +8279,7 @@ def build_mcp_server() -> FastMCP:
         -------
         - `urgent_only`: only messages with importance in {high, urgent}
         - `since_ts`: ISO-8601 timestamp string; messages strictly newer than this are returned
+        - `since_id`: message ID from 0 to 9223372036854775807; only greater IDs are returned
         - `limit`: max number of messages (default 20)
         - `include_bodies`: include full Markdown bodies in the payloads
         - `topic`: filter to messages with this topic tag
@@ -8305,7 +8332,9 @@ def build_mcp_server() -> FastMCP:
         try:
             project = await _get_project_by_identifier(project_key)
             agent = await _get_agent(project, agent_name)
-            items = await _list_inbox(project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic)
+            items = await _list_inbox(
+                project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic, since_id=since_id,
+            )
             if settings.notifications.enabled:
                 with suppress(Exception):
                     await clear_notification_signal(settings, project.slug, agent.name)
@@ -10844,6 +10873,7 @@ def build_mcp_server() -> FastMCP:
             include_bodies: bool = False,
             since_ts: Optional[str] = None,
             format: Optional[str] = None,
+            since_id: Optional[InboxCursor] = None,
         ) -> list[dict[str, Any]]:
             """
             Retrieve recent messages for an agent across all projects linked to a product (non-mutating).
@@ -10867,14 +10897,14 @@ def build_mcp_server() -> FastMCP:
                     ag = await _get_agent(project, agent_name)
                 except Exception:
                     continue
-                proj_items = await _list_inbox(project, ag, limit, urgent_only, include_bodies, since_ts)
+                proj_items = await _list_inbox(project, ag, limit, urgent_only, include_bodies, since_ts, since_id=since_id)
                 for item in proj_items:
                     item["project_id"] = item.get("project_id") or project.id
                     messages.append(item)
             # Sort by created_ts desc and trim to limit
-            def _dt_key(it: dict[str, Any]) -> float:
+            def _dt_key(it: dict[str, Any]) -> tuple[float, int]:
                 ts = _parse_iso(str(it.get("created_ts") or ""))
-                return ts.timestamp() if ts else 0.0
+                return ts.timestamp() if ts else 0.0, it["id"] if since_id is not None else 0
             messages.sort(key=_dt_key, reverse=True)
             return messages[: max(0, int(limit))]
     else:
@@ -10887,6 +10917,7 @@ def build_mcp_server() -> FastMCP:
             include_bodies: bool = False,
             since_ts: Optional[str] = None,
             format: Optional[str] = None,
+            since_id: Optional[InboxCursor] = None,
         ) -> list[dict[str, Any]]:
             raise ToolExecutionError("FEATURE_DISABLED", "Product Bus is disabled. Enable WORKTREES_ENABLED to use this tool.")
 
@@ -11990,7 +12021,7 @@ def build_mcp_server() -> FastMCP:
         )
 
     @mcp.resource(
-        "resource://inbox/{agent}{?project,since_ts,urgent_only,include_bodies,limit,format}",
+        "resource://inbox/{agent}{?project,since_ts,urgent_only,include_bodies,limit,format,since_id}",
         mime_type="application/json",
     )
     async def inbox_resource(
@@ -12001,6 +12032,7 @@ def build_mcp_server() -> FastMCP:
         include_bodies: bool = False,
         limit: int = 20,
         format: Optional[str] = None,
+        since_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Read an agent's inbox for a project.
@@ -12013,6 +12045,8 @@ def build_mcp_server() -> FastMCP:
             Project slug or human key (required).
         since_ts : Optional[str]
             ISO-8601 timestamp string; only messages newer than this are returned.
+        since_id : Optional[int]
+            Message ID from 0 to 9223372036854775807; only greater IDs are returned.
         urgent_only : bool
             If true, limits to importance in {high, urgent}.
         include_bodies : bool
@@ -12039,6 +12073,7 @@ def build_mcp_server() -> FastMCP:
         # If the templating layer included the query string in the last path segment,
         # extract it and fill missing parameters.
         format_value = format
+        raw_since_id = None
         if "?" in agent:
             name_part, _, qs = agent.partition("?")
             agent = name_part
@@ -12049,6 +12084,8 @@ def build_mcp_server() -> FastMCP:
                     project = parsed["project"][0]
                 if since_ts is None and "since_ts" in parsed and parsed["since_ts"]:
                     since_ts = parsed["since_ts"][0]
+                if since_id is None:
+                    raw_since_id = parse_qs(qs, keep_blank_values=True).get("since_id", [None])[0]
                 if parsed.get("urgent_only"):
                     val = parsed["urgent_only"][0].strip().lower()
                     urgent_only = val in ("1", "true", "t", "yes", "y")
@@ -12062,6 +12099,13 @@ def build_mcp_server() -> FastMCP:
             except Exception:
                 pass
 
+        if isinstance(since_id, str):
+            raw_since_id = since_id
+        if raw_since_id is not None:
+            digits = raw_since_id.lstrip("0")
+            if re.fullmatch(r"[0-9]+", raw_since_id) is None or len(digits) > len(str(INBOX_CURSOR_MAX)):
+                raise ValueError(f"since_id must be an integer between 0 and {INBOX_CURSOR_MAX}")
+            since_id = int(digits or "0")
         if project is None:
             # Auto-detect project by agent name if uniquely identifiable
             project_obj = await _get_unique_project_by_agent_name(agent)
@@ -12070,12 +12114,14 @@ def build_mcp_server() -> FastMCP:
         else:
             project_obj = await _get_project_by_identifier(project)
         agent_obj = await _get_agent(project_obj, agent)
-        messages = await _list_inbox(project_obj, agent_obj, limit, urgent_only, include_bodies, since_ts)
+        messages = await _list_inbox(
+            project_obj, agent_obj, limit, urgent_only, include_bodies, since_ts, since_id=since_id,
+        )
         # Enrich with commit info for canonical markdown files (best-effort)
         enriched: list[dict[str, Any]] = []
         for item in messages:
             try:
-                msg_obj = await _get_message(project_obj, int(item["id"]))
+                msg_obj = await _get_message(project_obj, int(item["id"]), include_body=False)
                 commit_info = await _commit_info_for_message(settings, project_obj, msg_obj)
                 if commit_info:
                     item["commit"] = commit_info
