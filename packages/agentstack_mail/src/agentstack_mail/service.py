@@ -1444,7 +1444,7 @@ def _watchdog_config(
         return None
     try:
         port = int(port)
-        if not _loopback(host) or not 1 <= port <= 65535:
+        if "\x00" in host or "%" in host or not _loopback(host) or not 1 <= port <= 65535:
             raise ValueError
     except ValueError:
         _watchdog_log("disabled", reason="invalid_loopback_endpoint")
@@ -1492,9 +1492,11 @@ def _probe_liveness(watchdog: _HealthWatchdog, pid: int) -> str | None:
         # Give unused time to the remaining candidates.
         address_deadline = now + (deadline - now) / (len(watchdog.hosts) - index)
         try:
-            with socket.create_connection(
-                (host, watchdog.port), timeout=remaining(address_deadline),
-            ) as connection:
+            timeout = remaining(address_deadline)
+            family = socket.AF_INET6 if ":" in host else socket.AF_INET
+            with socket.socket(family, socket.SOCK_STREAM) as connection:
+                connection.settimeout(timeout)
+                connection.connect((host, watchdog.port))
                 request = (f"GET {LIVENESS_PATH} HTTP/1.1\r\n"
                            f"Host: localhost:{watchdog.port}\r\nConnection: close\r\n\r\n")
                 connection.settimeout(remaining(address_deadline))

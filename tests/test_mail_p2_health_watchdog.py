@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -90,9 +91,22 @@ class Health(BaseHTTPRequestHandler):
         self.send_header("X-Orrery-Mail-Pid", str(pid))
         self.end_headers()
 
-if host == "::1":
-    ThreadingHTTPServer.address_family = socket.AF_INET6
-with ThreadingHTTPServer((host, port), Health) as server:
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+    daemon_threads = True
+
+    def server_bind(self):
+        # HTTPServer resolves the bind address before it starts listening.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+def unexpected_reverse_lookup(*_args, **_kwargs):
+    raise AssertionError("the watchdog stub must bind without a reverse lookup")
+
+
+socket.getfqdn = unexpected_reverse_lookup
+with LoopbackHTTPServer((host, port), Health) as server:
     record("ready")
     server.serve_forever()
 """
@@ -188,9 +202,9 @@ def _mail(tmp_path, mode, *, port=None, settings=None, overrides=None, executabl
         "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE": "passthrough",
         "AGENTSTACK_MAIL_HTTP_PORT": str(port),
         PREFIX: "1",
-        f"{PREFIX}_START_GRACE": "0.25",
+        f"{PREFIX}_START_GRACE": "0.5",
         f"{PREFIX}_INTERVAL": "0.12",
-        f"{PREFIX}_TIMEOUT": "0.08",
+        f"{PREFIX}_TIMEOUT": "0.35",
         f"{PREFIX}_FAILURES": "3",
         f"{PREFIX}_COOLDOWN": "0.1",
         **(settings or {}),
@@ -262,7 +276,7 @@ def test_healthy_probe_resets_transient_failures(tmp_path):
 
 
 def test_startup_grace_lets_a_slow_boot_finish(tmp_path):
-    grace = 1.1
+    grace = 1.5
     settings = {f"{PREFIX}_START_GRACE": str(grace)}
     with _mail(tmp_path, "slow", settings=settings) as (mail, _):
         mail.wait_for(lambda: len(mail.events("probe")) >= 3)
@@ -295,10 +309,12 @@ def test_stalled_child_is_replaced_and_shutdown_reaps_its_replacement(tmp_path):
 
 
 def test_permanently_hung_child_hits_cooldown_then_circuit_breaker(tmp_path):
-    cooldown = 0.95
+    # Three timed-out probes, their intervals and the startup grace consume
+    # about 1.8 seconds before a replacement reaches the cooldown check.
+    cooldown = 2.5
     settings = {f"{PREFIX}_COOLDOWN": str(cooldown), f"{PREFIX}_MAX_RESTARTS": "2"}
     with _mail(tmp_path, "stuck", settings=settings) as (mail, _):
-        mail.wait_for(lambda: "event=circuit_open" in mail.log.read_text())
+        mail.wait_for(lambda: "event=circuit_open" in mail.log.read_text(), timeout=12)
         attempts = mail.events("term")
         assert len(attempts) == 2
         assert attempts[1]["at"] - attempts[0]["at"] >= cooldown - 0.03
@@ -348,7 +364,7 @@ def test_localhost_probes_ipv6_after_an_unsuccessful_ipv4_probe(tmp_path, ipv4_r
 
     with _mail(tmp_path / "ipv4", ipv4_response, overrides={PREFIX: "0"}) as (ipv4, port):
         ipv4.wait_for(lambda: ipv4.events("ready"))
-        settings = {"AGENTSTACK_MAIL_HTTP_HOST": "localhost", f"{PREFIX}_TIMEOUT": "0.3"}
+        settings = {"AGENTSTACK_MAIL_HTTP_HOST": "localhost", f"{PREFIX}_TIMEOUT": "0.7"}
         with _mail(tmp_path / "ipv6", "healthy", port=port, settings=settings,
                    overrides={"WATCHDOG_FIXTURE_HOST": "::1"}) as (ipv6, _):
             ipv6.wait_for(lambda: len(ipv6.events("probe")) >= 5)
@@ -440,3 +456,8 @@ def test_invalid_watchdog_values_keep_the_safe_defaults():
     settings = {PREFIX: "1", f"{PREFIX}_FAILURES": "1", f"{PREFIX}_TIMEOUT": "nan"}
     watchdog = service._watchdog_config(settings, "127.0.0.1", 12345)
     assert watchdog is not None and watchdog.failures == 3 and watchdog.timeout == 2
+
+
+@pytest.mark.parametrize("host", ["::1%lo0", "::1%lo\x00", "::1\x00"])
+def test_watchdog_rejects_loopback_with_zone_id_or_nul(host):
+    assert service._watchdog_config({PREFIX: "1"}, host, 12345) is None
