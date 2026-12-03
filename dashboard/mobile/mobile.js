@@ -782,7 +782,7 @@ const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visu
 const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
-const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes']);
+const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
@@ -1412,21 +1412,34 @@ async function uploadAttachments(files,source){
 }
 function currentSteerTarget(){
  const agent=window.OrreryMobileAgent?.forName(name);
- if(capability?.steer!==true||!sheet.open||document.hidden||!previewOK||failures||!choice||target?.choice!==choice.choice||
-    !sameTarget(target)||!agent||agent.running!==true||agent.state!=='work'||agent.stale||!steerHarnesses.has(agent.harness)||
-    preview?.question||preview?.approval||replyReference||attachments.length||attachmentController||pendingAttachmentSelection||
-    !text||text!==text.trim()||/^[\/!$>]|[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)||
-    new TextEncoder().encode(text).length>4096)return '';
- return JSON.stringify([generation,capability.epoch,name,choice.choice,selector]);
+ if(capability?.steer!==true||!sheet.open||document.hidden||agent?.running!==true||
+    agent.state!=='work'||!steerHarnesses.has(agent.harness))return null;
+ const key=JSON.stringify([generation,capability.epoch,name,choice?.choice,target?.revision,selector]);
+ const draft=text.trim();
+ let reason='';
+ if(agent.stale)reason='Agent status is stale. Wait for a fresh update.';
+ else if(!previewOK||failures||!choice||target?.choice!==choice.choice||!sameTarget(target))reason='Wait for a verified terminal preview.';
+ else if(preview?.question||preview?.approval)reason='Resolve the pending question or approval first.';
+ else if(attachments.length||attachmentController||pendingAttachmentSelection)reason='Remove attachments to send to the current turn.';
+ else if(replyReference)reason='Remove the reference reply to send to the current turn.';
+ else if(!draft)reason='Type a message first.';
+ else if(/[\r\n\u0085\p{Zl}\p{Zp}]/u.test(text))reason='Use a single line for the current turn.';
+ else if(/^[\/!$>]/u.test(draft))reason='Send commands using Queue.';
+ else if(/[\p{Cc}\p{Cf}\p{Cs}]/u.test(draft))reason='Remove unsupported control or formatting characters.';
+ else if(new TextEncoder().encode(draft).length>4096)reason='Shorten the message to 4096 bytes or fewer.';
+ return {key,draft,reason};
 }
 function makeSendOptions(primary){
  const host=make('div','terminal-send-options'),menu=make('div','terminal-send-menu');
  const toggle=action('','terminal-options-toggle',()=>{
   if(state.close(true))return;
-  if(sendOptions!==state||!host.isConnected||!(pinned=currentSteerTarget())||!canReview())return;
+  if(sendOptions!==state||!host.isConnected)return;
+  const next=state.refresh();
+  if(!next)return;
+  pinned=next.key;
   menu.hidden=false;toggle.setAttribute('aria-expanded','true');
   host.closest('.reader-input-bar')?.classList.add('terminal-options-open');
-  queue.focus({preventScroll:true});
+  (queue.disabled?(current.disabled?toggle:current):queue).focus({preventScroll:true});
  });
  const glyph=make('span','terminal-options-chevron');glyph.setAttribute('aria-hidden','true');toggle.append(glyph);
  toggle.title='Send options';toggle.setAttribute('aria-label','Send options');toggle.setAttribute('aria-expanded','false');
@@ -1434,11 +1447,17 @@ function makeSendOptions(primary){
  menu.id='terminal-send-menu';menu.hidden=true;menu.setAttribute('role','group');menu.setAttribute('aria-label','Send options');
  let pinned='';
  const select=mode=>{
-  const valid=sendOptions===state&&host.isConnected&&canReview()&&pinned&&pinned===currentSteerTarget();
+  const next=currentSteerTarget();
+  const valid=sendOptions===state&&host.isConnected&&canReview()&&pinned&&pinned===next?.key&&
+   (mode==='steer'?!next.reason:!primary.disabled);
   state.close();if(valid)reviewInput(undefined,false,mode);
  };
  const queue=action('Queue','',()=>select(null)),current=action('Current turn','',()=>select('steer'));
- menu.append(queue,current);host.append(toggle,primary,menu);
+ const reason=make('p','terminal-steer-reason');
+ reason.id='terminal-steer-reason';reason.hidden=true;
+ current.setAttribute('aria-describedby',reason.id);
+ toggle.setAttribute('aria-describedby',reason.id);
+ menu.append(queue,current,reason);host.append(toggle,primary,menu);
  const state={
   host,
   close(restore=false){
@@ -1449,15 +1468,24 @@ function makeSendOptions(primary){
    return true;
   },
   refresh(){
-   const next=canReview()?currentSteerTarget():'';
+   const next=canReview()?currentSteerTarget():null;
    toggle.hidden=!next;
-   if(pinned&&pinned!==next)state.close();
+   if(pinned&&pinned!==next?.key)state.close();
+   queue.disabled=primary.disabled;
+   current.disabled=!next||!!next.reason;
+   const explanation=next?.reason||'';
+   reason.hidden=!explanation;
+   if(reason.textContent!==explanation)reason.textContent=explanation;
+   current.title=explanation;
+   return next;
   },
  };
  host.onkeydown=event=>{
   if(event.key==='Escape'&&state.close(true)){event.preventDefault();event.stopPropagation();}
   else if(!menu.hidden&&['ArrowDown','ArrowUp'].includes(event.key)){
-   event.preventDefault();(document.activeElement===queue?current:queue).focus({preventScroll:true});
+   const enabledOptions=[queue,current].filter(button=>!button.disabled);
+   if(!enabledOptions.length)return;
+   event.preventDefault();(enabledOptions.find(button=>button!==document.activeElement)||enabledOptions[0]).focus({preventScroll:true});
   }
  };
  sendOptions=state;state.refresh();return host;
@@ -1465,13 +1493,14 @@ function makeSendOptions(primary){
 sheet.addEventListener('pointerdown',event=>{if(!sendOptions?.host.contains(event.target))sendOptions?.close();});
 async function reviewInput(option,fromApproval=false,mode=null){
  const steer=mode==='steer';
- if(steer&&!currentSteerTarget())return;
+ const steerTarget=steer?currentSteerTarget():null;
+ if(steer&&(!steerTarget||steerTarget.reason))return;
  if(preview?.approval&&!fromApproval)return;
  if(preview?.approval?.state==='terminal')return;
  const question=preview?.question||preview?.approval;
  const requested=Array.isArray(option)?option:[option];
  const selected=question?.choices.filter(item=>requested.includes(item.id)&&!item.other)||[];
- if(!canReview()||attachmentController||!target||!choice||!previewOK||(!selected.length&&!question?.choices?.some(item=>item.other)&&!inputValid()))return;
+ if(!canReview()||attachmentController||!target||!choice||!previewOK||(!steer&&!selected.length&&!question?.choices?.some(item=>item.other)&&!inputValid()))return;
  if(question&&(attachments.length||replyReference))return;
  const other=otherChoice(question);
  let chosen=selected.length?(question.multiple?selected.map(item=>item.id):selected[0].id):other;
@@ -1480,7 +1509,8 @@ async function reviewInput(option,fromApproval=false,mode=null){
  if(phase==='refused'){cancelIntent();sendFeedback?.reset();}
  composer=false;
  clearTimeout(pollTimer);previewController?.abort();previewController=null;
- const g=generation,t=target,draft=question?(selected.length?selected.map(item=>item.label).join(' · '):preview?.approval?(question.choices.find(item=>item.id===option)?.label||''):text):inputText(),reference=replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
+ const draft=steer?steerTarget.draft:question?(selected.length?selected.map(item=>item.label).join(' · '):preview?.approval?(question.choices.find(item=>item.id===option)?.label||''):text):inputText();
+ const g=generation,t=target,reference=replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
  let reconnect=false;
  try{
   const data=await request('prepare',{epoch:capability.epoch,choice:t.choice,revision:t.revision,text:draft,
@@ -1495,14 +1525,15 @@ async function reviewInput(option,fromApproval=false,mode=null){
 }
 async function send(){
  if(phase!=='review'||!prepared||!previewOK)return;
- if(prepared.mode==='steer'&&!currentSteerTarget()){
+ const steer=prepared.mode==='steer',steerTarget=steer?currentSteerTarget():null;
+ if(steer&&(!steerTarget||steerTarget.reason||steerTarget.draft!==prepared.text)){
   cancelIntent();phase='editing';message='Current turn is no longer available.';render();return;
  }
  if(!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  sendFeedback?.begin(q('.reader-send-confirm'));
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
- const display={text:inputText(text.replace(/[\r\n]+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
+ const display={text:steer?prepared.text:inputText(text.replace(/[\r\n]+$/u,''),draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,

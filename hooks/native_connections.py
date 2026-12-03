@@ -22,6 +22,20 @@ RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex
 _ID = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z', re.ASCII)
 _EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 _MISSING = object()
+DSH_DEFAULT_APPROVAL_MODE = 'workspace-write'
+DSH_APPROVAL_MODES = (DSH_DEFAULT_APPROVAL_MODE, 'auto-review', 'danger-full-access')
+DSH_AUTO_REVIEW_PACKAGE = '@deepseek-ai/dsh-experimental-auto-review'
+
+
+def dsh_auto_review_files(runtime):
+    package = Path(runtime) / 'node_modules' / DSH_AUTO_REVIEW_PACKAGE
+    return package / 'package.json', package / 'lib/index.js'
+
+
+def validate_dsh_approval_mode(value):
+    if not isinstance(value, str) or value not in DSH_APPROVAL_MODES:
+        raise ValueError('invalid_dsh_approval_mode')
+    return value
 
 
 def validate_id(value):

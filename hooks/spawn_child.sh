@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Do not seed a new tmux server with the caller's color preference.
+unset NO_COLOR
+
 # A child can launch another managed child. Its private browser directory
 # must not follow the launcher into a new tmux session.
 if [[ -n "${AGENTSTACK_EGO_SHIM_DIR:-}" ]]; then
@@ -226,13 +229,14 @@ terminal_adapter() {
 
 _open_child_terminal() {
     local child_name="$1"
-    local adapter shell_child shell_cmd shell_helper
+    local adapter shell_child shell_python shell_cmd shell_helper
     adapter="$(terminal_adapter)"
     [[ "$adapter" == "none" ]] && return 0
 
     printf -v shell_child '%q' "$child_name"
     printf -v shell_helper '%q' "$(dirname "$_ags_global_loader")/runtime_tmux_consumer.py"
-    shell_cmd="env -u TMUX -u TMUX_PANE python3 $shell_helper attach-session -t $shell_child"
+    printf -v shell_python '%q' "${AGENTSTACK_PYTHON:-python3}"
+    shell_cmd="env -u TMUX -u TMUX_PANE $shell_python $shell_helper attach-session -t $shell_child"
     # Spawning a child is a background event: the window is opened so the user
     # CAN watch it, not so it steals what they are doing. `open -g` keeps it
     # behind the current app. Set AGENTSTACK_FOCUS_CHILD=1 to bring it forward.
@@ -240,7 +244,7 @@ _open_child_terminal() {
     [[ "${AGENTSTACK_FOCUS_CHILD:-}" == "1" ]] && open_bg=()
     case "$adapter" in
         ghostty)
-            if env -u TMUX -u TMUX_PANE open ${open_bg[@]+"${open_bg[@]}"} -na Ghostty.app --args --title="$child_name" -e python3 "$(dirname "$_ags_global_loader")/runtime_tmux_consumer.py" attach-session -t "$child_name" 2>/dev/null; then
+            if env -u TMUX -u TMUX_PANE open ${open_bg[@]+"${open_bg[@]}"} -na Ghostty.app --args --title="$child_name" -e "${AGENTSTACK_PYTHON:-python3}" "$(dirname "$_ags_global_loader")/runtime_tmux_consumer.py" attach-session -t "$child_name" 2>/dev/null; then
                 echo "[spawn_child] Opened terminal window (${child_name}, adapter: ghostty)" >&2
             fi
             ;;
@@ -290,6 +294,7 @@ HARNESS_URL_INDEX=""
 HARNESS_URL_KEY=""
 HARNESS_HELPER_MODEL=""
 HARNESS_WEB_SEARCH=""
+DSH_APPROVAL_MODE=""
 HARNESS_STATE=""
 HARNESS_HELPER="${AGENTSTACK_HARNESS_CHILD_HELPER:-$HOOKS_DIR/harness_child.py}"
 CLAUDE_MODEL=""
@@ -353,6 +358,14 @@ while [[ "${1:-}" == --* ]]; do
                 exit 1
             fi
             HARNESS_HELPER_MODEL="$2"
+            shift 2
+            ;;
+        --dsh-approval-mode)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: --dsh-approval-mode requires a value" >&2
+                exit 1
+            fi
+            DSH_APPROVAL_MODE="$2"
             shift 2
             ;;
         --web-search)
@@ -479,6 +492,11 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 
+if [[ -n "$DSH_APPROVAL_MODE" && "$HARNESS" != dsh ]]; then
+    echo "Error: --dsh-approval-mode requires --harness dsh" >&2
+    exit 1
+fi
+
 if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
     case "$HARNESS:$HARNESS_BACKEND" in
         dsh:?*|hermes:?*) ;; # The shared helper validates the declared connection below.
@@ -493,7 +511,8 @@ if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
         --backend "$HARNESS_BACKEND" --model "$CLAUDE_MODEL" \
         --manifest "${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}" ${HARNESS_URL_INDEX:+--url-index "$HARNESS_URL_INDEX"} \
         ${HARNESS_URL_KEY:+--url-key "$HARNESS_URL_KEY"} \
-        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} || exit 1
+        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} \
+        ${DSH_APPROVAL_MODE:+--dsh-approval-mode "$DSH_APPROVAL_MODE"} || exit 1
 fi
 
 if [[ ( -n "$HARNESS_URL_INDEX" || -n "$HARNESS_URL_KEY" ) && -z "$HARNESS" ]]; then
@@ -573,7 +592,7 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
         fi
         CODEX_MCP_PROFILE="orrery-only"
     fi
-    if ! CHILD_TOOLS_PARSED="$(python3 "$HOOKS_DIR/child_tools.py" parse \
+    if ! CHILD_TOOLS_PARSED="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" parse \
             --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
             --base "$CHILD_TOOLS_BASE" ${CHILD_TOOLS_ARGS[@]+"${CHILD_TOOLS_ARGS[@]}"} \
             --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
@@ -1412,7 +1431,7 @@ append_child_workspace_environment() {
 # Record only the stage and exit status. The workspace helper can add a fixed
 # Git failure code. The original commands keep their stderr and status.
 # Double quotes only: the launch commands embed this in single quotes.
-CHILD_WORKSPACE_PRELUDE='_ags_note="${AGENTSTACK_LAUNCH_SHELL_LOG:-}"; _ags_record() { if [ -f "$_ags_note" ]; then (printf "%s\n" "$1" >>"$_ags_note") 2>/dev/null || :; fi; }; _ags_record "stage=entered"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" || { _ags_rc=$?; _ags_record "stage=cd exit=$_ags_rc"; exit "$_ags_rc"; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || { _ags_rc=$?; _ags_record "stage=workspace exit=$_ags_rc"; exit "$_ags_rc"; }; eval "$_ags_workspace_context"; unset -f _ags_record; unset _ags_workspace_context _ags_note _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
+CHILD_WORKSPACE_PRELUDE='unset NO_COLOR; _ags_note="${AGENTSTACK_LAUNCH_SHELL_LOG:-}"; _ags_record() { if [ -f "$_ags_note" ]; then (printf "%s\n" "$1" >>"$_ags_note") 2>/dev/null || :; fi; }; _ags_record "stage=entered"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" || { _ags_rc=$?; _ags_record "stage=cd exit=$_ags_rc"; exit "$_ags_rc"; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || { _ags_rc=$?; _ags_record "stage=workspace exit=$_ags_rc"; exit "$_ags_rc"; }; eval "$_ags_workspace_context"; unset -f _ags_record; unset _ags_workspace_context _ags_note _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
 
 # One machine-readable cause for the dashboard (dashboard/spawn_failure.py).
 # Only a fixed code, integers and a fixed CLI name; never launcher text.
@@ -1743,7 +1762,7 @@ claude_pane_ready() {
     claude_trust_dialog_present "$pane_text" && return 1
     reader="$(dirname "$_ags_global_loader")/terminal_state.py"
     if [[ ! -f "$reader" ]]; then reader="$(dirname "$_ags_global_loader")/../../dashboard/terminal_state.py"; fi
-    printf '%s' "$pane_text" | python3 "$reader" spawn-ready
+    printf '%s' "$pane_text" | "${AGENTSTACK_PYTHON:-python3}" "$reader" spawn-ready
 }
 
 # Classifies the bottom-most active choice on the screen, by structure rather
@@ -1904,7 +1923,7 @@ claude_chrome_question_current() {
     local reader
     reader="$(dirname "$_ags_global_loader")/terminal_state.py"
     if [[ ! -f "$reader" ]]; then reader="$(dirname "$_ags_global_loader")/../../dashboard/terminal_state.py"; fi
-    printf '%s' "$1" | python3 "$reader" claude-chrome-question
+    printf '%s' "$1" | "${AGENTSTACK_PYTHON:-python3}" "$reader" claude-chrome-question
 }
 
 # Claude Code's first-run setup appears in every new session until it has been
@@ -2727,7 +2746,7 @@ write_child_mcp_config() {
     if [[ -z "$HARNESS" && -n "${CHILD_REGISTRATION_GENERATION:-}" ]]; then
         spec_args+=(--screen-generation "$CHILD_REGISTRATION_GENERATION")
     fi
-    python3 "$HOOKS_DIR/child_tools.py" claude-config \
+    "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" claude-config \
         ${spec_args[@]+"${spec_args[@]}"} --cwd "${WORK_DIR:-$PWD}" \
         --chrome "$([[ "${CLAUDE_CHILD_CHROME:-false}" == true ]] && echo 1 || echo 0)" \
         --out "$config_path" --runner "$runner" --child "$child_name" --program "${HARNESS:-claude-code}" \
@@ -2863,7 +2882,7 @@ generate_child_token_file() {
     local token_file="$1"
     mkdir -p "$(dirname "$token_file")"
     chmod 700 "$(dirname "$token_file")" 2>/dev/null || true
-    python3 - "$token_file" <<'PY'
+    "${AGENTSTACK_PYTHON:-python3}" - "$token_file" <<'PY'
 import os
 import secrets
 import sys
@@ -2891,7 +2910,7 @@ adopt_registered_token_response() {
     local token_file state_file
     token_file="$(child_token_file_path "$agent_name")" || return 1
     state_file="$CHILD_STATE_DIR/$agent_name.json"
-    python3 -c '
+    "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import os
 import pathlib
@@ -3149,7 +3168,7 @@ discard_claude_ego_shim() {
 claude_chrome_prompt_block() {
     [[ "$CLAUDE_CHILD_CHROME" == true ]] || return 0
     local text
-    text="$(python3 "$HOOKS_DIR/claude_chrome_policy.py" prompt \
+    text="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/claude_chrome_policy.py" prompt \
         "$CLAUDE_CHILD_CHROME_DEVICE" "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")" || return 1
     printf '\n\n%s' "$text"
 }
@@ -3171,13 +3190,13 @@ claude_tools_plan() {
     [[ -n "$spec" ]] || spec='{"base":"default","tools":{}}'
     if [[ "$spec" == *'"browser_mode":"ego"'* ]]; then
         [[ "$STANDALONE" != true ]] || ego_args=(--standalone)
-        CLAUDE_CHILD_EGO_BIN_DIR="$(python3 "$HOOKS_DIR/child_tools.py" ego-prepare \
+        CLAUDE_CHILD_EGO_BIN_DIR="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-prepare \
             --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$AGENTSTACK_CHILD_SANDBOX" \
             ${ego_args[@]+"${ego_args[@]}"})" || return 1
         ego_args=()
         [[ -z "$CLAUDE_CHILD_EGO_BIN_DIR" ]] || ego_args=(--ego-legacy-spawn)
     fi
-    flags="$(python3 "$HOOKS_DIR/child_tools.py" claude-plan --spec "$spec" \
+    flags="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" claude-plan --spec "$spec" \
         --cwd "$WORK_DIR" \
         --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
         --claude-json "${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}" \
@@ -3192,7 +3211,7 @@ claude_tools_plan() {
 resolve_child_default_tools() {
     [[ "$CHILD_TOOLS_FROM_DEFAULTS" == true ]] || return 0
     local resolved tools_chrome tools_device
-    resolved="$(python3 "$HOOKS_DIR/child_tools.py" defaults \
+    resolved="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" defaults \
         --selection "$AGENTSTACK_CHILD_DEFAULT_TOOLS" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
         --cwd "$WORK_DIR" \
@@ -3216,7 +3235,7 @@ resolve_child_default_tools() {
 # (no desktop). Never stops the launch; see child_tools.windows_session_warning.
 warn_windows_screen_session() {
     [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
-    python3 "$HOOKS_DIR/child_tools.py" windows-session --spec "$CHILD_TOOLS_SPEC" || true
+    "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" windows-session --spec "$CHILD_TOOLS_SPEC" || true
 }
 
 # Appended to the child's first prompt when tools were selected.
@@ -3226,7 +3245,7 @@ child_tools_prompt_block() {
     fi
     [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
     local text
-    text="$(python3 "$HOOKS_DIR/child_tools.py" prompt --spec "$CHILD_TOOLS_SPEC" \
+    text="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" prompt --spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
         --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")" || return 1
     printf '\n\n%s' "$text"
@@ -3243,7 +3262,7 @@ write_child_codex_tools_record() {
         return 0
     fi
     mkdir -p "$RUNTIME_DIR/child-agents" || return 1
-    python3 "$HOOKS_DIR/child_tools.py" codex-record --spec "$CHILD_TOOLS_SPEC" --out "$record"
+    "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" codex-record --spec "$CHILD_TOOLS_SPEC" --out "$record"
 }
 
 # Prepares the launch record a resume needs (hooks/claude_chrome_policy.py has
@@ -3260,7 +3279,7 @@ prepare_claude_launch_record() {
     CLAUDE_CHROME_TMUX_ENV=()
     [[ "$CLAUDE_CHILD_CHROME" == true || "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
     local launch_id
-    launch_id="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+    launch_id="$("${AGENTSTACK_PYTHON:-python3}" -c 'import uuid; print(uuid.uuid4())')" || return 1
     CLAUDE_CHROME_LAUNCH_ID="$launch_id"
     CLAUDE_CHROME_PENDING_RECORD="$CHILD_STATE_DIR/$CHILD_NAME.claude-launch.pending-$launch_id.json"
     mkdir -p "$CHILD_STATE_DIR" || return 1
@@ -3269,7 +3288,7 @@ prepare_claude_launch_record() {
     if [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]]; then
         tools_args=("$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" "$CHILD_TOOLS_SPEC")
     fi
-    python3 "$HOOKS_DIR/claude_chrome_policy.py" prepare "$CHILD_STATE_DIR" "$CHILD_NAME" \
+    "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/claude_chrome_policy.py" prepare "$CHILD_STATE_DIR" "$CHILD_NAME" \
         "$launch_id" "$CLAUDE_CHILD_CHROME_DEVICE" \
         "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)" \
         ${tools_args[@]+"${tools_args[@]}"} || return 1
@@ -3342,6 +3361,7 @@ start_harness_child() {
     [[ -z "$CODEX_EFFORT" ]] || native_args=(--effort "$CODEX_EFFORT")
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
+    [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     HARNESS_STATE="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" prepare \
@@ -3355,7 +3375,7 @@ start_harness_child() {
         --state "$HARNESS_STATE" --agent-name "$CHILD_NAME")" || return 1
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
-        "${TMUX_ENV_ARGS[@]}" "$command" || return 1
+        "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; $command" || return 1
     SPAWN_TRAP_SESSION="$CHILD_NAME"
     HARNESS_START_PENDING=false
     [[ -z "$PRE_REGISTERED" ]] || PRE_REGISTERED_SESSION_STARTED=true
@@ -3547,7 +3567,7 @@ if [[ -n "$PRE_REGISTERED" ]]; then
         discard_claude_launch_record
         cleanup_worktree
         if [[ "$PRE_REGISTERED_MANAGED_ADDED" == true && -f "$MANAGED_FILE" ]]; then
-            python3 - "$MANAGED_FILE" "$CHILD_NAME" <<'PY' 2>/dev/null || true
+            "${AGENTSTACK_PYTHON:-python3}" - "$MANAGED_FILE" "$CHILD_NAME" <<'PY' 2>/dev/null || true
 import pathlib
 import sys
 
@@ -4070,7 +4090,7 @@ call_mcp() {
     local args_json="$2"
     # Both the owner token embedded in args_json and the HTTP bearer travel over
     # stdin.  Neither secret is visible in ps(1) argv or a child environment.
-    printf '%s\0%s' "$args_json" "$TOKEN" | python3 -c '
+    printf '%s\0%s' "$args_json" "$TOKEN" | "${AGENTSTACK_PYTHON:-python3}" -c '
 import sys, json, http.client
 from urllib.parse import urlparse
 
@@ -4121,7 +4141,7 @@ load_agent_name_helpers() {
 }
 
 mcp_response_has_error() {
-    python3 -c '
+    "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import sys
 
@@ -4134,7 +4154,7 @@ sys.exit(0 if isinstance(data, dict) and data.get("error") else 1)
 }
 
 mcp_extract_agent_name() {
-    python3 -c '
+    "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import sys
 
@@ -4189,7 +4209,7 @@ print("")
 # 'unknown' (never treated as a free name).
 child_agent_name_status() {
     local agent_name="$1" args_json response
-    args_json=$(python3 -c "
+    args_json=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 print(json.dumps({'project_key': sys.argv[1], 'agent_name': sys.argv[2]}))
 " "$PROJECT_KEY" "$agent_name")
@@ -4269,7 +4289,7 @@ retire_agent_with_token_file() {
     local token_file="$2"
     local retire_args
     [[ -s "$token_file" ]] || return 1
-    retire_args=$(python3 -c '
+    retire_args=$("${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import pathlib
 import sys
@@ -4284,7 +4304,7 @@ print(json.dumps({
 }
 
 parse_resource_paths_json() {
-    python3 -c "
+    "${AGENTSTACK_PYTHON:-python3}" -c "
 import csv, json, sys
 reader = csv.reader([sys.argv[1]], skipinitialspace=True)
 paths = [p.strip() for p in next(reader, []) if p.strip()]
@@ -4323,10 +4343,10 @@ if ! CHILD_NAME_CANDIDATE="$(pick_available_child_agent_name)"; then
 fi
 
 TOKEN_HANDOFF_DIR="$RUNTIME_DIR/spawn-tokens"
-TOKEN_NONCE="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+TOKEN_NONCE="$("${AGENTSTACK_PYTHON:-python3}" -c 'import secrets; print(secrets.token_hex(8))')"
 DIRECT_ONE_SHOT_TOKEN_FILE="$TOKEN_HANDOFF_DIR/direct.$$.${TOKEN_NONCE}.token"
 generate_child_token_file "$DIRECT_ONE_SHOT_TOKEN_FILE"
-REGISTER_ARGS=$(python3 -c '
+REGISTER_ARGS=$("${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import pathlib
 import sys
@@ -4465,7 +4485,7 @@ if [[ -n "$RESOURCES" ]]; then
     # CSVとしてパースし、カンマを含むパスはクォートで表現可能にする
     PATHS_JSON=$(parse_resource_paths_json "$RESOURCES")
 
-    RESERVE_ARGS=$(python3 -c "
+    RESERVE_ARGS=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 args = {
     'project_key': sys.argv[1],
@@ -4481,7 +4501,7 @@ print(json.dumps(args))
     RESERVE_RESULT=$(call_mcp "file_reservation_paths" "$RESERVE_ARGS")
 
     # 競合チェック
-    HAS_CONFLICT=$(python3 -c "
+    HAS_CONFLICT=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 r = json.loads(sys.stdin.read())
 data = json.loads(r['result']['content'][0]['text'])
@@ -4501,7 +4521,7 @@ else:
     if [[ "$HAS_CONFLICT" == "yes" ]]; then
         echo "Error: resource conflict detected; aborting spawn." >&2
         # クリーンアップ: 部分成功した予約を解放 + 子エージェントを retire
-        RELEASE_ARGS=$(python3 -c "
+        RELEASE_ARGS=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 print(json.dumps({'project_key': sys.argv[1], 'agent_name': sys.argv[2]}))
 " "$PROJECT_KEY" "$CHILD_NAME")
@@ -4570,7 +4590,7 @@ ${TASK}
 - Acquire new reservations only when you need additional unreserved paths.
 - Reply to the parent agent when the task is complete."
 
-SEND_ARGS=$(python3 -c "
+SEND_ARGS=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 args = {
     'project_key': sys.argv[1],

@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":70}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":71}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–70 と、fresh の API 34–50、52、53、55–70 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–71 と、fresh の API 34–50、52、53、55–71 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -120,7 +120,7 @@ ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、5
 | `GET /api/agents?days=&scope=live` | `{mail_instance_id,agents:[…]}`。有限の現役台帳（retired も含む、最大5000）。各行に `mail_instance_id/mail_agent_id/name/program/provider/model/retired/state/running/last_active`。days/scope は旧caller互換で受けるが、旧履歴DBの探索はしない |
 | `GET /api/spawn-names` | 既存 names/adjectives/dirs/providers/models と Local の URL index/key、harness、model を維持。folder 既定は設定済み SPAWN_DIRS または home。project key を使わない。未接続の機能は capabilities=false |
 | `GET /api/name-status?name=`・`GET /api/suggest-name?scientist=` | 旧形 `{name,status}`／`{name}`。retired を含む新台帳で占有を判定。portrait は装飾だけ |
-| `POST /api/spawn` | 既存 task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async、optional resources を受ける。親なしは `standalone:true`、親付きは `parent` または `parent_ref:{mail_instance_id,mail_agent_id}` |
+| `POST /api/spawn` | 既存 task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async、optional resources と dsh 専用の `dsh_approval_mode` を受ける。親なしは `standalone:true`、親付きは `parent` または `parent_ref:{mail_instance_id,mail_agent_id}` |
 | `GET /api/spawn-status?name=` | `{ok,name,state,age,error,detail,result,job_id,mail_instance_id,mail_agent_id}`。optional I/A query selector。照会では再起動しない |
 
 親の名前は全台帳・retired 込みで一意の場合だけ解決し、曖昧なら候補 ID を添えて拒否します。最新行・最大 ID・folder で選びません。明示 I/A は active な対象だけを選べます。対象に対応する保護 client が欠落・曖昧・失効なら停止します。standalone の技術的な準備元 client は、task の論理上の親／報告先にはなりません。登録・prepare・handoff は共通 fresh child 経路で、Claude/Codex/dsh/Hermes/Local の選択を引き継ぎます。Hermes の HTTPS 要件は維持します。
@@ -916,6 +916,16 @@ taskの上書きだけを外す例（省略したrole・emoji・groupは維持�
 WSL の legacy instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内の実在ディレクトリであることを確認してから起動します。既定は Linux の `$HOME` です。Windows 側で起動する場合は、`/mnt/c/...` のようなマウント済みパスを明示してください。
 
 通常起動の Browser を外すには、既定の `base` のまま `tools.browser_off: true`（CLI の `--tools no-browser`）を指定します。ハーネスの標準の道具は使えます。`GET /api/spawn-names` の `supports_browser_off: true` で対応を確認できます。
+
+API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を選ぶと、`dsh_approval_mode` を指定できます。値は次の3つです。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に拒否します。
+
+- `workspace-write`（既定）は作業フォルダ外への書き込みなど、sandbox の拡張が必要な操作に承認を求めます。
+- `auto-review` は実験的な reviewer を読み込み、Workspace で開始します。dsh 内で `/permission auto` を実行すると、対象 tool 呼び出しごとにモデルへのリクエストを追加します。許可された操作は dsh の sandbox なしで実行され、reviewer が拒否した操作は人に承認を求めます。
+- `danger-full-access` は明示指定時に dsh の sandbox と承認プロンプトを外します。操作は OS ユーザーの権限で実行されます。
+
+managed resume では保存した起動モードを復元します。Auto review は native 履歴に Auto が記録されていればそのセッションで復元し、それ以外は Workspace から開始します。新しいセッションでは改めて `/permission auto` を実行します。
+
+`dir` には子が実際に変更するファイルを含むフォルダを選ぶと、作業フォルダ外への拡張要求を減らせます。子がリポジトリ全体を変更するなら、そのリポジトリのルートを指定します。
 
 parent ありの Claude child:
 

@@ -33,6 +33,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
@@ -46,6 +47,13 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 _schema_ready = False
 _schema_lock: asyncio.Lock | None = None
+
+# Evaluate inside INSERT under SQLite's writer lock. Older tables use ROWID
+# allocation, which would otherwise reuse the highest ID after retention.
+NEXT_MESSAGE_ID = text(
+    "(SELECT max(coalesce((SELECT max(id) FROM messages), 0),"
+    " coalesce((SELECT last_deleted_id FROM mail_message_id_floor WHERE singleton=1), 0)) + 1)"
+)
 
 # Circuit breaker state for database operations
 _circuit_breaker_failures: int = 0
@@ -427,6 +435,12 @@ def _build_engine(settings: DatabaseSettings) -> AsyncEngine:
             """
             cursor = dbapi_conn.cursor()
             try:
+                # SQLite must see this setting before the first database page
+                # is created. Switching to WAL can itself create that page.
+                cursor.execute("PRAGMA page_count")
+                if cursor.fetchone()[0] == 0:
+                    cursor.execute("PRAGMA auto_vacuum=INCREMENTAL")
+
                 # Enable WAL mode for concurrent reads/writes
                 # This is persistent - only needs to be set once per database file
                 cursor.execute("PRAGMA journal_mode=WAL")
@@ -750,6 +764,21 @@ def _setup_fts(connection: Any) -> None:
         END;
         """
     )
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS mail_message_id_floor ("
+        "singleton INTEGER PRIMARY KEY CHECK (singleton = 1), last_deleted_id INTEGER NOT NULL)"
+    )
+    connection.exec_driver_sql(
+        """
+        CREATE TRIGGER IF NOT EXISTS track_deleted_message_id
+        BEFORE DELETE ON messages
+        BEGIN
+            INSERT INTO mail_message_id_floor(singleton, last_deleted_id) VALUES (1, old.id)
+            ON CONFLICT(singleton) DO UPDATE SET last_deleted_id = excluded.last_deleted_id
+            WHERE excluded.last_deleted_id > mail_message_id_floor.last_deleted_id;
+        END;
+        """
+    )
     # Additional performance indexes for common access patterns
     connection.exec_driver_sql(
         "CREATE INDEX IF NOT EXISTS idx_messages_created_ts ON messages(created_ts)"
@@ -829,6 +858,10 @@ def _setup_fts(connection: Any) -> None:
     for index_sql in [
         "CREATE INDEX IF NOT EXISTS ix_agents_registration_token ON agents (registration_token)",
         "CREATE INDEX IF NOT EXISTS idx_messages_project_topic ON messages (project_id, topic)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_project_lower_topic_created "
+        "ON messages (project_id, lower(topic), created_ts DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_project_urgent_created "
+        "ON messages (project_id, created_ts DESC) WHERE importance IN ('high', 'urgent')",
     ]:
         connection.exec_driver_sql(index_sql)
 

@@ -29,7 +29,9 @@ class FakeAgentMail:
         return result
 
     def fetch_inbox(self, **kwargs):
-        return self._record("fetch_inbox", kwargs, [{"id": 7, "subject": "Review"}])
+        cursor = kwargs.get("since_id")
+        rows = [{"id": 7, "subject": "Review"}] if cursor is None or cursor < 7 else []
+        return self._record("fetch_inbox", kwargs, rows)
 
     def send_message(self, **kwargs):
         return self._record("send_message", kwargs, {"count": 1})
@@ -235,7 +237,7 @@ def test_session_bound_surface_needs_no_caller_identity_after_bootstrap(tmp_path
     proxy.bootstrap("session-example")
 
     status = _dispatch(proxy, "runtime_status", {})
-    inbox = _dispatch(proxy, "fetch_inbox", {"include_bodies": True})
+    inbox = _dispatch(proxy, "fetch_inbox", {"include_bodies": True, "since_id": 0})
     sent = _dispatch(
         proxy,
         "send_message",
@@ -245,11 +247,31 @@ def test_session_bound_surface_needs_no_caller_identity_after_bootstrap(tmp_path
 
     assert status["agent_name"] == "Calm-Noether"
     assert inbox[0]["id"] == 7
+    assert next(args for name, args in mail.calls if name == "fetch_inbox")["since_id"] == 0
     assert sent == {"count": 1}
     assert reserved == {"granted": [], "conflicts": []}
     assert {arguments["agent_name"] for _, arguments in mail.calls} == {
         "Calm-Noether"
     }
+
+
+def test_bound_inbox_accepts_maximum_cursor(tmp_path):
+    proxy, mail = _proxy(tmp_path)
+    proxy.bootstrap("session-example")
+    maximum = 2**63 - 1
+    assert _dispatch(proxy, "fetch_inbox", {"since_id": maximum}) == []
+    assert mail.calls[-1][1]["since_id"] == maximum
+    tool = next(definition for definition in TOOL_DEFINITIONS if definition["name"] == "fetch_inbox")
+    assert tool["inputSchema"]["properties"]["since_id"]["maximum"] == maximum
+
+
+@pytest.mark.parametrize("since_id", [-1, True, 1.0, "1", 2**63, 10**30])
+def test_bound_inbox_rejects_invalid_cursors(tmp_path, since_id):
+    proxy, mail = _proxy(tmp_path)
+    proxy.bootstrap("session-example")
+    with pytest.raises(ProxyError, match="since_id must be an integer between"):
+        _dispatch(proxy, "fetch_inbox", {"since_id": since_id})
+    assert all(name != "fetch_inbox" for name, _ in mail.calls)
 
 
 def test_unbound_status_fails_closed_without_identity_candidates(tmp_path):

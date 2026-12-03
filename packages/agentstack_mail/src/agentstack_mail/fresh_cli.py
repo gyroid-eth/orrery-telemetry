@@ -51,7 +51,9 @@ def main(argv=None):
             if not mail_port_allowed(args.port, read_config(args.config)[1]['mode']):
                 raise B1Error('FRESH_PORT_FORBIDDEN')
             from .fresh_server import build_fresh_server
+            from .local_http import add_managed_liveness_route
             server = build_fresh_server(args.config)
+            add_managed_liveness_route(server)
             server.run(transport='streamable-http', host='127.0.0.1', port=args.port,
                        path='/mcp', stateless_http=True, json_response=True)
         else:

@@ -94,10 +94,18 @@ def test_spawn_edge_without_any_message(tmp_path, monkeypatch):
     ]
 
 
-def test_message_derived_lineage_still_applies_without_a_live_session(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("recorded_child", [False, True], ids=["standalone", "child"])
+def test_message_derived_lineage_requires_child_state_without_a_live_session(
+    tmp_path, monkeypatch, recorded_child
 ):
     database = _make_db(tmp_path / "mail.sqlite3")
+    runtime = tmp_path / "runtime"
+    monkeypatch.setattr(graph_data, "RUNTIME_DIR", str(runtime))
+    child_state = runtime / "child-agents" / "QuietChild.json"
+    # Standalone Codex launches also have a generated home in this directory.
+    child_state.with_suffix(".codex-home").mkdir(parents=True)
+    if recorded_child:
+        child_state.write_text('{"agent_name": "QuietChild"}', encoding="utf-8")
     connection = sqlite3.connect(database)
     try:
         connection.execute(
@@ -111,9 +119,9 @@ def test_message_derived_lineage_still_applies_without_a_live_session(
 
     graph = _build(monkeypatch, database, {})
 
-    assert graph["spawn"] == [
-        {"source": "Parent", "target": "QuietChild", "type": "spawn"}
-    ]
+    expected = [{"source": "Parent", "target": "QuietChild", "type": "spawn"}]
+    assert graph["spawn"] == (expected if recorded_child else [])
+    assert graph["edges"][0]["target"] == "QuietChild"
 
 
 def test_unknown_and_self_referential_sessions_are_ignored(tmp_path, monkeypatch):

@@ -39,7 +39,7 @@ ags_adjective_list() {
 }
 
 ags_pick_adjective() {
-  python3 - "${AGS_SIMPLE_ADJECTIVES[@]}" <<'PY'
+  "${AGENTSTACK_PYTHON:-python3}" - "${AGS_SIMPLE_ADJECTIVES[@]}" <<'PY'
 import secrets
 import sys
 
@@ -53,7 +53,7 @@ PY
 ags_scientist_list() {
   local json_path="${1:-$(ags_scientists_json)}"
   [[ -f "$json_path" ]] || return 1
-  python3 - "$json_path" <<'PY'
+  "${AGENTSTACK_PYTHON:-python3}" - "$json_path" <<'PY'
 import json
 import sys
 
@@ -88,7 +88,7 @@ ags_scientist_recent_list() {
 ags_note_scientist_used() {
   local agent_name="$1" json_path="${2:-$(ags_scientists_json)}" surname f
   [[ -f "$json_path" ]] || return 0
-  surname="$(python3 -c '
+  surname="$("${AGENTSTACK_PYTHON:-python3}" -c '
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     names = [n for n in json.load(fh) if n.isascii() and n.isalpha()]
@@ -122,7 +122,7 @@ ags_pick_scientist() {
   while IFS= read -r _line; do
     [[ -n "$_line" ]] && recent+=("$_line")
   done < <(ags_scientist_recent_list)
-  python3 -c '
+  "${AGENTSTACK_PYTHON:-python3}" -c '
 import json
 import secrets
 import sys
@@ -155,7 +155,7 @@ ags_has_scientist_suffix() {
   local agent_name="$1"
   local json_path="${2:-$(ags_scientists_json)}"
   [[ -f "$json_path" ]] || return 1
-  python3 - "$json_path" "$agent_name" <<'PY'
+  "${AGENTSTACK_PYTHON:-python3}" - "$json_path" "$agent_name" <<'PY'
 import json
 import sys
 

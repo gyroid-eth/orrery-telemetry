@@ -1,6 +1,6 @@
 """Pure terminal evidence shared by observation and explicit compact admission."""
 import re
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 import unicodedata
 
 if __package__:
@@ -39,7 +39,7 @@ CODEX_STATUS_MODEL_RE = re.compile(
     rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})\s+[·•]",
     re.IGNORECASE)
 CODEX_PROMPT_ROWS = 45
-_CODEX_WEEKLY = r"weekly (?:100|[1-9]?\d)% left"
+_CODEX_WEEKLY = r"weekly[ \t]+(?:100|[1-9]?[0-9])%[ \t]+left"
 _CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY)
 _CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
 _CODEX_WRAPPED_WEEKLY_RE = re.compile(rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY}")
@@ -51,7 +51,12 @@ _CODEX_COMPLETE_FIELDS_RE = re.compile(
     rf"(?: · (?:{_CODEX_WEEKLY}|(?!weekly\b)\S.*))?)")
 _CODEX_TASK_FIELDS_RE = re.compile(
     rf" (?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD} ·(?: (?!weekly\b)\S.*)?")
-_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?: +\d+%|$)")
+_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?:[ \t]+\d+%|$)")
+# When words intervene after "weekly", only a quota-shaped ending without a
+# task-label colon counts as a fragment.
+_CODEX_WRAPPED_WEEKLY_FRAGMENT_RE = re.compile(
+    r"weekly\b(?:[ \t]*(?:[+-]?[0-9.]+)?%|[ \t]+[+-]?[0-9.]+[ \t]+left\b"
+    r"|[ \t]+left$|[^:]*%[ \t]+left$|$)")
 _CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
 _CODEX_DISPLAY_SHORTCUT_RE = re.compile(
     r"(?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
@@ -408,8 +413,8 @@ def codex_footer_ready(rows):
 
 
 class CodexFooter(NamedTuple):
-    model: str | None
-    effort: str | None
+    model: Optional[str]
+    effort: Optional[str]
     extended: bool = False
 
 
@@ -440,21 +445,41 @@ def _plausible_task_wrap(rows, control_width):
                for width, row in zip(widths[:-1], rows[1:]))
 
 
+def _codex_wrapped_weekly(rows, first):
+    # Keep the model row's separator and limit the join to the weekly field.
+    # An arbitrary line before it must not become part of a workspace path.
+    continued = " ".join(row.strip() for row in rows[1:])
+    if continued.startswith("·"):
+        return ((not first or _CODEX_COMPLETE_FIELDS_RE.fullmatch(first[1:]) is not None)
+                and not _CODEX_INLINE_WEEKLY_RE.search(first)
+                and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(continued) is not None)
+
+    head, separator, partial = f" {first}".rpartition(" ·")
+    fields = head[2:].rstrip()
+    if (not separator or _CODEX_INLINE_WEEKLY_RE.search(head)
+            or (fields and not _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields))):
+        return False
+    if not partial.strip() and len(rows) <= 3:
+        # Existing captures can also start the continuation with the cwd.
+        return _CODEX_WRAPPED_WEEKLY_RE.fullmatch(continued) is not None
+    return _CODEX_WEEKLY_FIELD_RE.fullmatch(f"{partial} {continued}".strip()) is not None
+
+
 def _extended_codex_footer(rows, model, separated, startup, shortcut, control_width):
-    fields = rows[0][model.end():].rstrip()
-    complete = _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields) is not None
-    if len(rows) == 1:
-        return separated and startup and complete
-    if (len(rows) == 2 and rows[1].startswith("  ·")
-            and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(rows[1].strip())):
-        return (separated or not startup) and complete
-    if (2 <= len(rows) <= 3 and rows[0].rstrip().endswith(" ·")
+    first = rows[0][model.end() - 1:].rstrip() if model else ""
+    if (2 <= len(rows) <= 5 and (separated or not startup)
             and all(row.startswith("  ") for row in rows[1:])
-            and _CODEX_WRAPPED_WEEKLY_RE.fullmatch(" ".join(row.strip() for row in rows[1:]))):
-        head = fields.removesuffix(" ·")
-        return (separated or not startup) and (not head or _CODEX_COMPLETE_FIELDS_RE.fullmatch(head) is not None)
+            and _codex_wrapped_weekly(rows, first)):
+        return True
+    if not model or not codex_inline_weekly_valid(rows[0]):
+        return False
+    fields = first[1:]
+    if len(rows) == 1:
+        return separated and startup and _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields) is not None
     return (separated and (startup or shortcut) and 2 <= len(rows) <= 3
             and _CODEX_TASK_FIELDS_RE.fullmatch(fields) is not None
+            and not (fields.endswith(" ·") and _CODEX_WRAPPED_WEEKLY_FRAGMENT_RE.match(
+                " ".join(row.strip() for row in rows[1:])))
             and all(_codex_task_continuation(row) for row in rows[1:])
             and _plausible_task_wrap(rows, control_width))
 
@@ -501,9 +526,6 @@ def codex_composer_footer(suffix, prompt):
             return CodexFooter(None, None)
     if not re.match(r"  \S", rows[0]) or any(not row.strip() for row in rows):
         return None
-    if not codex_inline_weekly_valid(rows[0]):
-        return None
-
     startup = shortcut = False
     control_width = 0
     while len(rows) > 1:
@@ -517,11 +539,12 @@ def codex_composer_footer(suffix, prompt):
         control_width = max(control_width, _terminal_columns(control))
         rows.pop()
     model = CODEX_STATUS_MODEL_RE.match(rows[0])
-    if (model and (start or not draft)
+    card_model = model or _CODEX_CARD_MODEL_RE.fullmatch(rows[0].strip())
+    if (card_model and (start or not draft)
             and _extended_codex_footer(rows, model, bool(start), startup, shortcut, control_width)):
-        return CodexFooter(model["model"], model["effort"].lower(), extended=True)
+        return CodexFooter(card_model["model"], card_model["effort"].lower(), extended=True)
 
-    if startup or len(rows) > (1 if shortcut or draft else 2):
+    if startup or not codex_inline_weekly_valid(rows[0]) or len(rows) > (1 if shortcut or draft else 2):
         return None
     if len(rows) == 2:
         control = rows[1].strip()

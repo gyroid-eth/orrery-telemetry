@@ -30,7 +30,9 @@ ags_load_env() {
   # shellcheck source=../../hooks/project-context.sh
   . "$ctx"
   AGS_PROJECT_CONTEXT_HELPER="$ctx"
-  agentstack_load_top_level_env "$envf" "$@"
+  agentstack_load_top_level_env "$envf" "$@" || return $?
+  # Keep a new tmux server and in-place agents from inheriting NO_COLOR.
+  unset NO_COLOR
 }
 
 ags_resolve_tmux() {
@@ -165,7 +167,7 @@ ags_tmux_restore_workspace_command() {
     printf -v statement 'export %s=%q; ' "$name" "${!name:-}"
     result="$result$statement"
   done
-  result="$result"'cd -- "$AGENTSTACK_PROJECT_WORK_DIR" || exit 1; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR AGENTSTACK_PROJECT_CONTEXT AGENTSTACK_LOOKUP_PROJECT_KEY; '
+  result="$result"'cd -- "$AGENTSTACK_PROJECT_WORK_DIR" || exit 1; unset NO_COLOR GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR AGENTSTACK_PROJECT_CONTEXT AGENTSTACK_LOOKUP_PROJECT_KEY; '
   result="${result//\\/\\\\}"
   result="${result//\$/\\\$}"
   result="${result//\`/\\\`}"

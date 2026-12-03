@@ -409,6 +409,11 @@ def fresh_hook(payload: Mapping[str, Any]) -> int:
 def main() -> int:
     """Read one hook payload from stdin and fail open for the Codex task."""
 
+    if os.environ.get("AGENTSTACK_RESERVED_IDENTITY") == "1":
+        # The launcher already bound Mail for this CLI and its subagents.
+        _drain_stdin()
+        return 0
+
     try:
         raw = sys.stdin.buffer.read(MAX_EVENT_BYTES + 1)
         if len(raw) > MAX_EVENT_BYTES:

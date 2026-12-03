@@ -969,6 +969,13 @@ if tmux info >/dev/null 2>&1; then
   fi
 fi
 
+case "$(tmux show-environment -g NO_COLOR 2>/dev/null || true)" in
+  NO_COLOR=*)
+    echo 'warn: NO_COLOR is set in the tmux global environment and can disable color in agent panes.' >&2
+    echo "      Run 'tmux set-environment -g -u NO_COLOR' to clear it." >&2
+    ;;
+esac
+
 # --- WSL anchor (tests extract from here to the end marker) ---
 # Under WSL the dashboard keeps the distro running while agents work and lets
 # it stop by itself afterwards (dashboard/wsl_anchor.py). Doctor shows what it

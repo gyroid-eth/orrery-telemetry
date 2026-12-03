@@ -8,6 +8,8 @@ import stat
 import subprocess
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from service_teardown import TEST_LABEL_PREFIX  # noqa: E402
 
@@ -21,7 +23,8 @@ def _executable(path: pathlib.Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def test_fresh_workdir_trust_prompt_is_accepted_without_waiting_out_timeout(tmp_path):
+@pytest.mark.parametrize("use_configured_python", [False, True], ids=["path-python", "configured-python"])
+def test_fresh_workdir_trust_prompt_is_accepted_without_waiting_out_timeout(tmp_path, use_configured_python):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     runtime = tmp_path / "runtime"
@@ -84,6 +87,9 @@ def test_fresh_workdir_trust_prompt_is_accepted_without_waiting_out_timeout(tmp_
         "FAKE_TRUST_ACCEPTED": str(trust_accepted),
     })
     pathlib.Path(env["HOME"]).mkdir()
+    if use_configured_python:
+        _executable(bindir / "python3", "#!/bin/sh\nexit 7\n")
+        env["AGENTSTACK_PYTHON"] = sys.executable
 
     from _fake_tmux_transport import add_transport_evidence
     add_transport_evidence(bindir,env)

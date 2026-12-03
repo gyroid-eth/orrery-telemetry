@@ -95,9 +95,9 @@ def binding(tmp_path):
                 "program": "orrery-daemon" if own else "claude-code",
             }
         elif name == "fetch_inbox":
-            value = [
-                {"id": 301, "from": "GreenCastle", "sender_id": 2, "project_id": 10}
-            ]
+            value = []
+            if args.get("since_id", 0) < 301:
+                value.append({"id": 301, "from": "GreenCastle", "sender_id": 2, "project_id": 10})
         elif name == "register_agent":
             value = {"name": args["name"], "id": 1}
         elif name == "acknowledge_message":
@@ -137,7 +137,7 @@ def test_binding_and_owner_fields_are_not_caller_arguments(binding):
     }
     assert r.call("whois", {"agent_name": "GreenCastle"})["id"] == 2
     assert (
-        r.call("fetch_inbox", {"limit": 1000, "include_bodies": True})[0]["id"] == 301
+        r.call("fetch_inbox", {"limit": 1000, "include_bodies": True, "since_id": 0})[0]["id"] == 301
     )
     r.call("acknowledge_message", {"message_id": 301})
     r.call(
@@ -161,6 +161,17 @@ def test_binding_and_owner_fields_are_not_caller_arguments(binding):
         for name, args in b["calls"]
         if name == "fetch_inbox"
     )
+    assert next(args for name, args in b["calls"] if name == "fetch_inbox")["since_id"] == 0
+
+
+def test_daemon_inbox_accepts_signed_64_bit_maximum_and_rejects_larger_ids(binding):
+    runtime = binding["runtime"]
+    maximum = 2**63 - 1
+    assert runtime.call("fetch_inbox", {"since_id": maximum}) == []
+    for since_id in (2**63, 10**30):
+        with pytest.raises(DaemonError, match="daemon-since-id-invalid"):
+            runtime.call("fetch_inbox", {"since_id": since_id})
+    assert [args["since_id"] for name, args in binding["calls"] if name == "fetch_inbox"] == [maximum]
 
 
 @pytest.mark.parametrize(

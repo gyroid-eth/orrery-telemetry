@@ -120,10 +120,69 @@ database health check, and a short-lived operation lock:
 ~/.agentstack/bin/agentstack-mailctl restart
 ```
 
-The controller deliberately does not add a second supervision layer of its own.
-A live PID with the wrong command, a healthy endpoint without the owned PID
+The rendered runner owns crash recovery. A live PID with the wrong command,
+a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
+
+### Daemon logs
+
+Managed service renders default `AGENTSTACK_MAIL_LOG_RICH_ENABLED` and
+`AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` to `false`. Inbox responses are omitted
+from tool logs. For supervised-background starts and restarts, including the
+macOS StartInterval sweep, precedence is the caller environment, installed
+`env.sh`, then rendered `service.env`.
+
+A direct launchd service starts `agentstack-mail-service foreground` itself.
+Its precedence is the job's `EnvironmentVariables`, then `service.env`, then
+`false`. It does not read `env.sh`, and `mailctl restart` cannot forward its
+caller environment through `launchctl kickstart`. Enable verbose logging via
+the job's environment or its rendered service environment. These artifacts
+are ownership-checked: make changes through the documented render and
+operator-approved cutover process, rather than editing a sealed live artifact.
+
+For the supervised-background service, the active `agentstack-mail.log` and
+three backups each hold up to 5 MiB. Standard output and standard error rotate
+as bytes arrive, including output without newlines. Set
+`AGENTSTACK_MAIL_LOG_MAX_BYTES` (1,024 through 67,108,864 bytes) and
+`AGENTSTACK_MAIL_LOG_BACKUPS` (1 through 10) to change these limits. Out-of-range
+or invalid settings use the defaults. At startup, the logger keeps the newest
+bytes of oversized logs and removes generations beyond the configured count.
+Log files have mode `0600`.
+
+### Recover a hung managed Mail server
+
+Set `AGENTSTACK_MAIL_HEALTH_WATCHDOG=1` for the managed service and restart it
+to enable recovery. The default is `0`. The foreground supervisor uses the
+same watchdog for a direct launchd job and for background starts from
+`agentstack-mailctl`, including the launchd and systemd timers. For a
+background start, settings come from the caller environment, installed
+`env.sh`, then rendered `service.env`. For a direct launchd job, use the job
+environment or the rendered `service.env` through the approved render process.
+
+The watchdog probes the managed child on loopback at `/health/liveness`.
+The probe checks HTTP responsiveness without opening the database or sending
+credentials. For `localhost`, it shares the timeout across IPv4 and IPv6.
+A successful response from the current child resets the
+consecutive failure count. On restart the supervisor sends SIGTERM and gives
+the child's process group up to 10 seconds to shut down before sending SIGKILL.
+
+| Setting | Default |
+| --- | --- |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE` | 210 seconds after each child start |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL` | 10 seconds between probes |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_TIMEOUT` | 2 seconds per probe |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_FAILURES` | 3 consecutive failures, with a minimum of 2 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_COOLDOWN` | 60 seconds between automatic restarts |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_MAX_RESTARTS` | 3 automatic restarts per incident |
+
+The supervisor logs `mail_health_watchdog` events for failures and recovery
+decisions. If the budget runs out, the watchdog keeps probing and resumes
+automatic recovery after five minutes of consecutive healthy probes. If a
+replacement child exits before the budget resets, the supervisor holds the
+service until an operator restarts it. If the operating system refuses to
+start a replacement, the supervisor retries after the cooldown within the
+same restart budget, then waits for an operator restart if the budget runs out.
 
 ### Restart after a reboot
 

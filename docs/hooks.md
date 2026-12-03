@@ -51,6 +51,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 - 再登録時のモデルは `CLAUDE_CHILD_MODEL`、`AGENTSTACK_CLAUDE_MODEL`、SessionStart のモデル ID、確認済みプロフィールのモデル ID の順に選びます。いずれも無い場合は `claude-code` を使います。
 - **動作:** identity を `AGENT_NAME` → pane metadata → exact tmux session の順で解決し、ORRERY Mail の liveness を確認します。確認済みの Claude identity を owner token で shell 側から再登録します。そのうえで、登録済み・儀式不要を明示した embedded task、提供 tool schema が示す bound proxy、raw/direct 接続の順に最初に一致した経路だけを使うよう案内します。embedded task は parent の有無だけで除外しません。shell 登録と raw MCP tool session の認証は別です。
 - **経路の境界:** child proxy の設定 artifact は案内を具体化する hint にだけ使い、model に実際に提供された tool の説明と引数 schema を優先します。bound proxy では helper・再登録・token file 読取を指示せず、障害時も raw/helper へ自動 fallback させません。raw/direct の既存 identity だけ token-safe helper に進み、新規 raw 登録とは分けます。generic な登録失敗を stale token と断定しません。
+- **raw/direct の登録後:** `fetch_inbox` と `whois` の引数 schema を確認します。従来の ORRERY Mail では `registration_token` を渡さず、token file も読みません。schema が `registration_token` を受け付ける場合だけ、最初の該当する呼び出しで token を渡します。
 
 ### `check-file-reservation.sh`
 

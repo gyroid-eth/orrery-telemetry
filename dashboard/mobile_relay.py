@@ -43,6 +43,8 @@ except ModuleNotFoundError:
 HERE = Path(__file__).resolve().parent
 MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
+# Leave room to compose and return the snapshot before the phone's 8s deadline.
+AGENTS_TIMEOUT = 6
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -103,8 +105,9 @@ class Upstream:
 
     def __call__(self, key):
         if key == 'agents':
-            path = '/api/agents'
-        elif key == 'graph':
+            return json.loads(self._read('/api/agents', 'application/json', MAX_UPSTREAM_BYTES,
+                                         timeout=AGENTS_TIMEOUT))
+        if key == 'graph':
             path = '/api/graph?all=1'
         elif key.startswith('mail:') and key[5:] in WINDOWS:
             path = '/api/mobile-mail?window=' + key[5:]

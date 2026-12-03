@@ -361,9 +361,51 @@ function decodeObserver(stateDir) {
   return {setSession, observe};
 }
 
+function autoReviewPolicy(ctx, exec) {
+  const permissions = ctx.get('permissionPresets');
+  const sandboxPolicy = ctx.get('sandboxPolicy');
+  const approval = ctx.get('approval');
+  if (!permissions?.names.includes('auto') || !sandboxPolicy || !approval) {
+    return {reason: 'The configured dsh approval mode is unavailable'};
+  }
+  const session = exec.agent?.session;
+  const sandbox = sandboxPolicy.resolve({session}).mode;
+  const policy = session ? approval.effectivePolicy(session) : (approval.config.policy ?? 'ask');
+  if (!['read-only', 'workspace-write', 'danger-full-access'].includes(sandbox)
+      || !['ask', 'never'].includes(policy)) {
+    return {reason: 'The effective dsh sandbox or approval policy is unavailable'};
+  }
+  // Auto uses the wide sandbox only while the native reviewer owns the preset.
+  if (sandbox === 'danger-full-access' && (!session || permissions.current(session) !== 'auto')) {
+    return {reason: 'Select Workspace or Auto review to continue'};
+  }
+  return {session, sandbox, policy};
+}
+
 export function apply(ctx, config, runHook = callHook) {
   const env = {...process.env, ...config.env};
   const hook = name => path.join(config.hooks_dir, name);
+  const approvalMode = config.dsh_approval_mode;
+  const autoReview = approvalMode === 'auto-review';
+  const authorizedPolicy = new WeakMap();
+  let permissions;
+  if (approvalMode) {
+    const initialized = new WeakSet();
+    ctx.inject(['permissionPresets'], inner => {
+      permissions = inner.permissionPresets;
+      inner.on('agent/created', ({agent: {session}}) => {
+        if (session.header?.parentSession || initialized.has(session)) return;
+        // Native resume folds existing permission events before agent creation.
+        // Auto can resume with its reviewer, but can only be selected in-session.
+        if (approvalMode !== 'auto-review') {
+          permissions.set(session, approvalMode);
+        } else if (permissions.current(session) !== 'auto') {
+          permissions.set(session, 'workspace-write');
+        }
+        initialized.add(session);
+      });
+    });
+  }
   // One small file per child holds the effort the next request should use.
   // The agent loop builds the request config in the `agent/request` waterfall
   // and deep-freezes it right after; `llm/stream` only ever sees that frozen
@@ -459,6 +501,13 @@ export function apply(ctx, config, runHook = callHook) {
     });
   }
   ctx.on('tools/pre-execute', async (exec, next) => {
+    if (autoReview) {
+      const policy = autoReviewPolicy(ctx, exec);
+      if (policy.reason) return {kind: 'deny', reason: policy.reason};
+      authorizedPolicy.set(exec, policy);
+    } else if (approvalMode && !permissions) {
+      return {kind: 'deny', reason: 'The configured dsh approval mode is unavailable'};
+    }
     const payload = payloadFor(exec, config);
     if (exec.agent) payload.cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal);
     if (payload.tool_name === 'Bash' && typeof payload.tool_input.workdir === 'string')
@@ -472,6 +521,20 @@ export function apply(ctx, config, runHook = callHook) {
     }
     return next();
   });
+  if (autoReview) {
+    // dsh calls this after pre-execute, approval prompts and scheduler waits.
+    // Append after the bundled checkpoint and timeout listeners.
+    ctx.on('tools/execute', (exec, next) => {
+      const current = autoReviewPolicy(ctx, exec);
+      if (current.reason) throw new Error(current.reason);
+      const before = authorizedPolicy.get(exec);
+      if (!before || before.session !== current.session || before.sandbox !== current.sandbox
+          || before.policy !== current.policy) {
+        throw new Error('The dsh sandbox or approval policy changed. Retry the tool call.');
+      }
+      return next();
+    });
+  }
   ctx.on('tools/result', async (exec, result) => {
     const payload = payloadFor(exec, config);
     if (exec.agent) payload.cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal);

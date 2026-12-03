@@ -3,8 +3,14 @@ from collections import defaultdict
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import time
+
+
+MAIL_TARGET = '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}'
+MAIL_TARGET_VALUE = re.compile(r'[1-9][0-9]*\|\$[0-9]+\|[A-Za-z0-9_.-]+\|[1-9][0-9]*\|%[0-9]+\|[1-9][0-9]*')
+MAIL_TARGET_CHANGED = 'orrery-mail-target-changed'
 
 
 def lstat_if_present(path):
@@ -100,21 +106,53 @@ class LegacyConsumer:
         return screens, environment
 
     def submit_text(self,pane,text,*,on_wait=None,notice=None,prepare_mcp=False,on_owned_draft=None,on_trace=None,
-                    on_draft_failure=None,retry_pending=False,message_read=None):
+                    on_draft_failure=None,retry_pending=False,message_read=None,mail_target=None):
         if not re.fullmatch(r'%[0-9]+',pane):
             return 'refused'
-        self.admission(pane,'input')
+        target_changed = False
+
+        def report_wait(reason):
+            if on_wait is not None:
+                on_wait('pane_changed' if target_changed else reason)
+
+        initial = self.admission(pane,'input')
+        if mail_target is not None:
+            if not MAIL_TARGET_VALUE.fullmatch(mail_target) or mail_target.split('|')[4] != pane:
+                report_wait('pane_changed')
+                return 'refused'
+            observed = self.transport.command('display-message', '-p', '-t', pane, MAIL_TARGET)
+            if observed.returncode or (observed.stdout or '').strip() != mail_target:
+                report_wait('pane_changed')
+                return 'refused'
+
         def admitted():
-            return (bool(self.admission(pane,'input'))
+            current = self.admission(pane,'input')
+            return (bool(current)
+                    and (mail_target is None or current['state_sha256'] == initial['state_sha256'])
                     and (notice is None or notice.current()))
 
         def command(*args, **kwargs):
-            if notice is not None and args[0] in {'paste-buffer', 'send-keys', 'if-shell'} and not notice.current():
-                return subprocess.CompletedProcess(args, 1, '', '')
+            nonlocal target_changed
+            if args[0] in {'paste-buffer', 'send-keys', 'if-shell'}:
+                if notice is not None and not notice.current():
+                    return subprocess.CompletedProcess(args, 1, '', '')
+                if mail_target is not None:
+                    # Check membership in the tmux server at the effect. A pane
+                    # can move after admission without changing its ID or PID.
+                    condition = f'#{{==:{MAIL_TARGET},{mail_target}}}'
+                    result = self.transport.command('if-shell', '-F', '-t', pane, condition,
+                                                    shlex.join(args), f'display-message -p {MAIL_TARGET_CHANGED}',
+                                                    **kwargs)
+                    if (result.stdout or '').strip() == MAIL_TARGET_CHANGED:
+                        target_changed = True
+                        if notice is not None:
+                            notice.refused_effect(args[0])
+                        return subprocess.CompletedProcess(args, 1, '', '')
+                    return result
             return self.transport.command(*args, **kwargs)
 
         return self.tmux['module_api']('pane_submission')['submit'](
-            command,admitted,pane,text,on_wait=on_wait,
+            command,admitted,pane,text,on_wait=report_wait if mail_target is not None else on_wait,
             claim_handoff=notice.claim if notice is not None else None,
             **({'enter_handoff': notice} if notice is not None else {}),
             **({'on_owned_draft': on_owned_draft} if on_owned_draft is not None else {}),

@@ -5,15 +5,112 @@ import os from 'node:os';
 import path from 'node:path';
 import {apply, payloadFor, saveSession, callHook} from '../integrations/dsh/orrery_tools.mjs';
 
-function fixture(run) {
+function fixture(run, approvalMode, permissionPresets) {
   const handlers = new Map();
+  const permissionHandlers = new Map();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-thin-tools-'));
   const config = {hooks_dir: root, cwd: root, state_dir: root, env: {AGENT_NAME: 'OwnChild'}};
   const ctx = {on: (name, fn) => handlers.set(name, fn), workingDirectory: {ensure: async () => path.join(root, 'changed-cwd')}};
+  if (approvalMode) {
+    config.dsh_approval_mode = approvalMode;
+    const services = {
+      permissionPresets,
+      sandboxPolicy: {resolve: ({session}) => ({mode: session?.sandbox ?? 'workspace-write'})},
+      approval: {config: {policy: 'ask'}, effectivePolicy: session => session.policy ?? 'ask'},
+    };
+    ctx.get = name => services[name];
+    ctx.inject = (services, plugin) => {
+      assert.deepEqual(services, ['permissionPresets']);
+      plugin({permissionPresets, on: (name, fn) => permissionHandlers.set(name, fn)});
+    };
+  }
   apply(ctx, config, run);
-  return {root, config, handlers, clean: () => fs.rmSync(root, {recursive: true, force: true})};
+  return {root, config, handlers, permissionHandlers, clean: () => fs.rmSync(root, {recursive: true, force: true})};
 }
 const exec = {name: 'write', arguments: {file_path: 'work.txt', content: 'private content'}, agent: {session: {id: 'own-id'}}};
+
+test('managed approvals restore the launch choice and require the reviewer for Auto', async () => {
+  for (const [mode, saved, expected] of [
+    ['workspace-write', 'danger-full-access', 'workspace-write'],
+    ['danger-full-access', 'workspace-write', 'danger-full-access'],
+    ['auto-review', 'auto', 'auto'],
+    ['auto-review', 'danger-full-access', 'workspace-write'],
+  ]) {
+    const permissions = {
+      names: ['workspace-write', 'danger-full-access', 'auto'],
+      current: session => session.preset,
+      set: (session, preset) => {session.preset = preset;},
+    };
+    const f = fixture(async () => ({ok: true}), mode, permissions);
+    try {
+      const agent = {session: {preset: saved}};
+      const created = f.permissionHandlers.get('agent/created');
+      const tool = f.handlers.get('tools/pre-execute');
+      created({agent});
+      assert.equal(agent.session.preset, expected);
+      agent.session.preset = 'read-only';
+      created({agent});
+      assert.equal(agent.session.preset, 'read-only');
+      const sub = {session: {header: {parentSession: 'parent'}, preset: 'read-only'}};
+      created({agent: sub});
+      assert.equal(sub.session.preset, 'read-only');
+      assert.equal(await tool({...exec, agent}, () => 'ALLOWED'), 'ALLOWED');
+      if (mode === 'auto-review') {
+        permissions.names.pop();
+        assert.equal((await tool({...exec, agent}, () => assert.fail('reviewer unavailable'))).kind, 'deny');
+        permissions.names.push('auto');
+        agent.session.preset = 'danger-full-access';
+        agent.session.sandbox = 'danger-full-access';
+        agent.session.policy = 'never';
+        assert.equal((await tool({...exec, agent}, () => assert.fail('reviewer unloaded'))).kind, 'deny');
+      }
+    } finally {f.clean();}
+  }
+});
+
+test('Auto rejects a custom unconfined policy and checks again at dispatch', async () => {
+  const initial = {preset: 'workspace-write', sandbox: 'workspace-write', policy: 'ask'};
+  const session = {...initial};
+  const permissions = {
+    names: ['workspace-write', 'danger-full-access', 'auto'],
+    current: session => session.preset,
+  };
+  let switchWhileChecking;
+  const f = fixture(async file => {
+    if (path.basename(file) === 'check-file-reservation.sh') switchWhileChecking?.();
+    return {ok: true};
+  }, 'auto-review', permissions);
+  try {
+    const preflight = f.handlers.get('tools/pre-execute');
+    const dispatch = f.handlers.get('tools/execute');
+    const denied = () => assert.fail('the tool body must not run');
+    const allowed = () => ({kind: 'allow'});
+    const call = {...exec, agent: {session}};
+    Object.assign(session, {preset: 'custom', sandbox: 'danger-full-access'});
+    const custom = await preflight(call, denied);
+    assert.equal(custom.kind, 'deny');
+    assert.match(custom.reason, /Select Workspace or Auto review/);
+
+    Object.assign(session, initial);
+    switchWhileChecking = () => Object.assign(session, {preset: 'auto', sandbox: 'danger-full-access'});
+    assert.deepEqual(await preflight(call, allowed), {kind: 'allow'});
+    assert.throws(() => dispatch(call, denied), /policy changed/);
+    switchWhileChecking = undefined;
+
+    assert.deepEqual(await preflight(call, allowed), {kind: 'allow'});
+    session.policy = 'never';
+    assert.throws(() => dispatch(call, denied), /policy changed/);
+    assert.deepEqual(await preflight(call, allowed), {kind: 'allow'});
+    assert.equal(dispatch(call, () => 'REVIEWED'), 'REVIEWED');
+    session.preset = 'custom';
+    assert.throws(() => dispatch(call, denied), /Select Workspace or Auto review/);
+
+    Object.assign(session, initial);
+    assert.deepEqual(await preflight(call, allowed), {kind: 'allow'});
+    permissions.names.pop();
+    assert.throws(() => dispatch(call, denied), /approval mode is unavailable/);
+  } finally {f.clean();}
+});
 
 test('native relative edit resolves effective cwd and invokes common registration/reservation only', async () => {
   const calls = [];

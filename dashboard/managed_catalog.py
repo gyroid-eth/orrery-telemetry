@@ -195,7 +195,8 @@ def standard_catalog(config_file, *, mode):
     return result
 
 
-def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=None, url_key=None, effort=None):
+def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=None, url_key=None,
+                      effort=None, dsh_approval_mode=None):
     """Static POST admission; the actual command checks the selected server."""
     manifest = CONNECTIONS['read_manifest'](config_file)
     _, spec = CONNECTIONS['resolve_connection'](manifest, backend)
@@ -211,7 +212,8 @@ def dynamic_selection(config_file, *, mode, backend, harness, model, url_index=N
     if opt_in.exists() and _read(opt_in).get('enabled') is not True:
         raise ValueError('disabled_by_opt_in')
     return thin_launcher().selection(config_file, harness, backend, model,
-                                     effort=effort, url_index=url_index, url_key=url_key)
+                                     effort=effort, url_index=url_index, url_key=url_key,
+                                     dsh_approval_mode=dsh_approval_mode)
 
 
 def _go_catalog(provider, config, config_file, *, mode):

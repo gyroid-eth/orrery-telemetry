@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 70
+API_GENERATION = 71
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -835,6 +835,10 @@ def _build_legacy_tmux_consumer(entry=None):
     raise RuntimeError('GLOBAL_TARGET_HELPER_UNAVAILABLE')
 
 def _tmux_run(args,**kwargs):
+    if args and args[0] == 'new-session':
+        env = kwargs.get('env')
+        kwargs['env'] = dict(os.environ if env is None else env)
+        kwargs['env'].pop('NO_COLOR', None)
     consumer=_legacy_tmux_consumer()
     if consumer is None:return subprocess.run(['tmux',*args],**kwargs)
     return consumer.command(args,**kwargs)
@@ -5264,7 +5268,8 @@ def _open_terminal_tmux(tmux_args: list[str], title: str) -> dict:
     adapter = _terminal_adapter()
     if adapter == "none":return _terminal_unsupported()
     try:
-        tmux_args = _legacy_terminal_argv(tmux_args)
+        argv = _legacy_terminal_argv(tmux_args)
+        tmux_args = ["env", "-u", "NO_COLOR", *argv] if tmux_args[:2] == ["tmux", "new-session"] else argv
         if adapter == "ghostty":
             cmd = [
                 "env", "-u", "TMUX", "-u", "TMUX_PANE",
@@ -5374,9 +5379,9 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
             launch_format += "|#{session_created}|#{pid}"
         staged[2:2] = ["-P", "-F", launch_format]
         wait_bin = shlex.quote(shutil.which("tmux") or "tmux")
-        staged[-1] = f"{wait_bin} wait-for {shlex.quote(channel)} || exit $?; " + staged[-1]
+        staged[-1] = f"unset NO_COLOR; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; " + staged[-1]
         creation_attempted = True
-        result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", *staged],
+        result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "NO_COLOR", *staged],
                                 capture_output=True, text=True, timeout=8)
         if result.returncode:
             raise RuntimeError("Detached Claude tmux preparation failed")
@@ -8409,6 +8414,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     # Claude in Chrome defaults (possibly in the tmux server env) belong to
     # Claude children; a Codex child must not hand them on to its own spawns.
     inner = 'unset AGENTSTACK_CLAUDE_CHILD_CHROME AGENTSTACK_CLAUDE_CHILD_CHROME_DEVICE; ' + inner
+    inner = 'unset NO_COLOR; ' + inner
     tmux_environment = [
         argument
         for key, value in resume_environment.items()
@@ -9752,7 +9758,16 @@ _WIN_TRUNC_RE = re.compile(
     r"(?im)^\s*Model:\s*[^\n]*\bwith\s+([\d.]+\s*[MK])\s+"
     r"con(?:t(?:e(?:x(?:t)?)?)?)?(?:[.…]{1,3})?\)?\s*$"
 )
-_CODEX_USAGE_WARNING_RE = re.compile(r" +⚠ weekly limit: only (?:100|[1-9]?\d)% left · /status")
+_CODEX_USAGE_WINDOW = r"(?:5h|daily|weekly|monthly|annual|(?:secondary )?usage)"
+_CODEX_USAGE_PERCENT = r"(?:100|[1-9]?\d|<1)%"
+# Codex falls back to a shorter notice when the composer has less space.
+_CODEX_USAGE_WARNING_RE = re.compile(
+    rf" *⚠ {_CODEX_USAGE_WINDOW}(?:"
+    rf" limit: (?:only )?{_CODEX_USAGE_PERCENT} left"
+    r"(?: · resets at (?:(?:[01]\d|2[0-3]):[0-5]\d|(?:[1-9]|1[0-2]):[0-5]\d [AP]M)"
+    r"(?: on (?:[1-9]|[12]\d|3[01]) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))?)?"
+    r"(?: · /status)?"
+    rf"| {_CODEX_USAGE_PERCENT} left)")
 _NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
 _STATUSLINE_HINT_RE = re.compile(
     r"ctx:\s*\d+%\s*used|Context\s+\d+%\s*(?:left|used)"
@@ -9850,11 +9865,21 @@ _CODEX_INTERRUPT_END_RE = re.compile(
     r"(?: · Running hooks)?"
     r"(?: · (?:1 background terminal|(?:[2-9]|[1-9][0-9]+) background terminals)"
     r" running · /ps to view · /stop to close)?$")
+# Codex alternates between • and ◦ in terminals without true color.
+_CODEX_WORK_GLYPHS = "•▌●◦"
+_CODEX_BACKGROUND_WAIT_LABEL = "Waiting for background terminal"
+_CODEX_BACKGROUND_WAIT_PREFIX_RE = re.compile(
+    rf"[{_CODEX_WORK_GLYPHS}]\s+{_CODEX_BACKGROUND_WAIT_LABEL}\b")
+_CODEX_WORK_CLOCK = r"(?:(\d{1,16})h )?(?:([0-5]?\d)m )?([0-5]?\d)s"
 _CODEX_NATIVE_WORK_RE = re.compile(
-    r"[•▌●] (?:Working|Thinking|Starting MCP servers|Compacting context)(?= \(|…$)")
-_CODEX_BARE_WORK_RE = re.compile(r"[•▌●] (?:Working|Thinking) \(\d+ ?s\)")
+    rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking|Compacting context|{_CODEX_BACKGROUND_WAIT_LABEL}|"
+    r"Starting MCP servers(?: \(\d+/\d+\): .+)?) "
+    rf"\({_CODEX_WORK_CLOCK} • " + _CODEX_INTERRUPT_END_RE.pattern)
+_CODEX_BARE_WORK_RE = re.compile(rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking) \(\d+ ?s\)")
+_CODEX_BARE_BACKGROUND_WAIT_RE = re.compile(
+    rf"[{_CODEX_WORK_GLYPHS}] {_CODEX_BACKGROUND_WAIT_LABEL} \({_CODEX_WORK_CLOCK}\)")
 _CODEX_TRUNCATED_WORK_RE = re.compile(
-    r"^[•▌●]\s+(?:Working|Thinking)(?: \(([^\n]*))?…$")
+    rf"^[{_CODEX_WORK_GLYPHS}]\s+(?:Working|Thinking|{_CODEX_BACKGROUND_WAIT_LABEL})(?: \(([^\n]*))?…$")
 _CODEX_ELAPSED_PREFIX_RE = re.compile(
     r"\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+)\s*s\s*)?(\d*)\s*")
 _LAST_T_RE = re.compile(
@@ -10332,6 +10357,26 @@ def _model_screen_rows(text):
     return rows[max(fenced_rows, default=-1) + 1:]
 
 
+def _wrapped_codex_usage_warning_rows(rows: list[str], fenced_rows: set[int], start: int) -> set[int]:
+    """Identify adjacent rows that together form a complete native warning."""
+    warning_rows = set()
+    for index in range(start, len(rows) - 1):
+        joined = rows[index].rstrip()
+        if index in fenced_rows or not joined.lstrip().startswith("⚠"):
+            continue
+        end = index
+        for continuation in range(index + 1, min(index + 5, len(rows))):
+            row = rows[continuation].rstrip()
+            if continuation in fenced_rows or not row.startswith((" ", "\t")):
+                break
+            joined += " " + row.lstrip()
+            if _CODEX_USAGE_WARNING_RE.fullmatch(joined):
+                end = continuation
+        if end > index:
+            warning_rows.update(range(index, end + 1))
+    return warning_rows
+
+
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     """Read the current control block; historical controls never outrank it.
 
@@ -10452,44 +10497,63 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def timed_codex_work(row):
         return _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row)
 
-    if extended_codex_footer:
-        # Only native auxiliary rows may separate the spinner and composer.
-        # The first ordinary output row ends the search for current work.
-        for index in range(len(current) - 1, max(-1, len(current) - 26), -1):
+    generic_scan_stop = max(-1, len(current) - 26)
+    if codex_composer:
+        # Background waits, extended footers, and wrapped warnings require a current native status block.
+        scan_start = generic_scan_stop + 1
+        wrapped_warning_rows = (_wrapped_codex_usage_warning_rows(current, fenced_rows, scan_start)
+                                if verified_codex is not None else set())
+        for index in range(len(current) - 1, scan_start - 1, -1):
             if index in fenced_rows:
                 break
             row = current[index].rstrip()
-            if not row or row.startswith("  └ Tip: ") or _CODEX_USAGE_WARNING_RE.fullmatch(row):
+            if not row or index in wrapped_warning_rows or _CODEX_USAGE_WARNING_RE.fullmatch(row):
                 continue
-            if _CODEX_NATIVE_WORK_RE.match(row) and (timed_codex_work(row)
-                    or _CODEX_BARE_WORK_RE.fullmatch(row) or _codex_truncated_work(row) is not None):
+            if extended_codex_footer and row.startswith("  └ Tip: "):
+                continue
+            # A single detail row is part of the spinner directly above it.
+            if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
+                row = current[index - 1].rstrip()
+            if (extended_codex_footer or wrapped_warning_rows or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
+                _CODEX_NATIVE_WORK_RE.fullmatch(row)
+                or _CODEX_BARE_WORK_RE.fullmatch(row)
+                or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(row)
+                or _codex_truncated_work(row) is not None
+            ):
                 return "work", row
             break
-        return "wait", ""
+        if extended_codex_footer:
+            return "wait", ""
+        # The generic scan may only see work below the newest wrapped warning.
+        generic_scan_stop = max(wrapped_warning_rows, default=generic_scan_stop)
 
     # The work marker must reach the end of this block, rather than merely
     # occur somewhere in the capture. A single exact interrupt hint remains a
     # supported minimal UI; prose mentioning that hint is not a control.
     def continuation(row):
         value = row.strip()
-        if not value:
+        if not value or (codex_composer and _CODEX_USAGE_WARNING_RE.fullmatch(row.rstrip())):
             return True
         return (row[:1].isspace()
-                and not value.startswith(("⏺", "•", "❯", "›", "```", "~~~", "Hooks need review"))
+                and value[0] not in _CODEX_WORK_GLYPHS
+                and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
 
     # Retain the existing 25-line task-widget window. Only indented widget
     # continuations may follow a live work label; replies and later controls
     # end that block. The label itself still has at most two wrapped lines.
-    for start in range(len(current) - 1, max(-1, len(current) - 26), -1):
+    for start in range(len(current) - 1, generic_scan_stop, -1):
         block = current[start:]
+        # Background waits above a Codex composer were checked with the native block.
+        if codex_composer and _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(block[0]):
+            continue
         if start in fenced_rows or not block[0].strip() or not all(continuation(row) for row in block[1:]):
             continue
         # Codex puts its work indicator at column zero. Indented copies may
         # appear in output immediately above a composer or queue.
         if block[0][0].isspace() and (
-                queue_removed or (codex_composer and block[0].lstrip()[0] in "•▌●")):
+                queue_removed or (codex_composer and block[0].lstrip()[0] in _CODEX_WORK_GLYPHS)):
             continue
         for width in range(1, min(3, len(block)) + 1):
             label = block[:width]
@@ -10498,16 +10562,20 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             candidate = "\n".join(row.strip() for row in label)
             if candidate == "esc to interrupt":
                 return "work", candidate
-            if not (_is_activity_glyph(candidate[0]) or candidate[0] in "▌●"):
+            codex_glyph = candidate[0] in _CODEX_WORK_GLYPHS
+            if not (_is_activity_glyph(candidate[0]) or codex_glyph):
                 continue
             # Codex uses the same timed interrupt UI for MCP initialization.
             # It may append the exact background-terminal summary after the
             # hint; nothing else may follow it.
-            if width == 1 and candidate[0] in "•▌●" and timed_codex_work(candidate):
-                return "work", candidate
-            if (width == 1 and codex_composer and label[0].startswith(('•', '▌', '●'))
-                    and _codex_truncated_work(candidate) is not None):
-                return "work", candidate
+            if width == 1 and codex_glyph:
+                if timed_codex_work(candidate):
+                    return "work", candidate
+                if codex_composer and (
+                    _CODEX_BARE_WORK_RE.fullmatch(candidate)
+                    or _codex_truncated_work(candidate) is not None
+                ):
+                    return "work", candidate
             if width > 1 and len(label[0].strip()) == 1:
                 candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
             match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
@@ -10555,7 +10623,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     act = act or "wait"
     work_secs = work_disp = last_disp = None
     if act == "work":
-        t = _ACTIVE_T_RE.search(work_block)
+        t = _ACTIVE_T_RE.search(work_block) or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(work_block)
         if t:
             work_secs, work_disp = _dur(
                 int(t.group(1) or 0), int(t.group(2) or 0), int(t.group(3)))
@@ -12158,6 +12226,8 @@ def _spawn_catalog_providers():
 
 
 def _spawn_harness_setup_hint(harness, reason):
+    if reason == "auto_review_unavailable":
+        return "The pinned Auto review package is unavailable. Repair the managed dsh runtime."
     if reason in ("runtime_not_prepared", "plain_generation_required", "runtime_version_mismatch",
                   "thin_config_unavailable", "harness_not_enabled"):
         return (f"{harness} runtime is unavailable. "
@@ -13063,7 +13133,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root",
+        "require_spawn_root", "dsh_approval_mode",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -13254,10 +13324,22 @@ def do_spawn(payload: dict) -> dict:
 
     payload: {parent?, standalone?, name?, dir?, role?, group?, task,
               provider?, model?, effort?, claude_chrome?, claude_chrome_device?,
-              base?, tools?}.
+              base?, tools?, dsh_approval_mode?}.
     """
     if not isinstance(payload, dict):
         return {"ok": False, "error": "spawn payload must be an object"}
+    harness = payload.get("harness")
+    dsh_approval_mode = None
+    if "dsh_approval_mode" in payload:
+        if harness != "dsh":
+            return {"ok": False, "error": "dsh_approval_mode requires the dsh harness",
+                    "error_code": "invalid_dsh_approval_mode"}
+        try:
+            dsh_approval_mode = _standard_catalog_module().CONNECTIONS['validate_dsh_approval_mode'](
+                payload["dsh_approval_mode"])
+        except ValueError:
+            return {"ok": False, "error": "Choose workspace-write, auto-review, or danger-full-access",
+                    "error_code": "invalid_dsh_approval_mode"}
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
             return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
@@ -13273,7 +13355,6 @@ def do_spawn(payload: dict) -> dict:
     if not isinstance(raw_provider, str):
         return {"ok": False, "error": "provider must be a string"}
     provider = raw_provider.strip().lower()
-    harness = payload.get("harness")
     native = {"claude": ("claude-code", "claudecode"),
               "codex": ("codex-cli", "codex"), "gemini": ("gemini",)}
     connection = {}
@@ -13423,7 +13504,7 @@ def do_spawn(payload: dict) -> dict:
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
                     mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
                     model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'),
-                    effort=effort or None)
+                    effort=effort or None, dsh_approval_mode=dsh_approval_mode)
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 reason = str(exc)
                 if reason == 'invalid_effort':
@@ -13446,6 +13527,15 @@ def do_spawn(payload: dict) -> dict:
                         "error_code": "spawn_pair_unavailable"}
             if effort and effort not in (selected.get("efforts") or []):
                 return {"ok": False, "error": "effort not supported for model and harness"}
+            if dsh_approval_mode is not None and not FRESH_MODE:
+                try:
+                    _standard_catalog_module().thin_launcher().selection(
+                        os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'), harness, provider, model,
+                        effort=effort or None, dsh_approval_mode=dsh_approval_mode)
+                except (ValueError, OSError, TypeError, KeyError) as exc:
+                    hint = _spawn_harness_setup_hint(harness, str(exc))
+                    return {'ok': False, 'error': hint or 'model and harness are unavailable',
+                            'error_code': 'spawn_pair_unavailable'}
             try:
                 helper = harness_helpers.validate_helper_model(helper_model,
                     selected.get('helper_models') or [harness_helpers.SAME])
@@ -13459,7 +13549,8 @@ def do_spawn(payload: dict) -> dict:
             provider_args=("--harness", harness, "--backend", provider)
                 + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key'])
                    if dynamic and not dynamic_go else ()) + helper_args
-                + (('--web-search', web_search) if web_search else ()) + tools_args,
+                + (('--web-search', web_search) if web_search else ())
+                + (('--dsh-approval-mode', dsh_approval_mode) if dsh_approval_mode else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
         )
     else:

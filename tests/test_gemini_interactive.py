@@ -1089,6 +1089,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
     monkeypatch.setenv("PARENT_AGENT", "Unrelated")
     monkeypatch.setenv("AGENTSTACK_PROXY_PARENT_AGENT", "Unrelated")
     monkeypatch.setenv("TMUX_PANE", "%4")
+    monkeypatch.setenv("TMUX", f"{tmp_path}/fixture.sock,123,0")
     monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
     monkeypatch.chdir(cwd)
     agy.prepare(runtime, NAME, PROJECT, "", source=source, cwd=cwd,
@@ -1110,7 +1111,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
     launches = []
 
     def launch(argv, *, env, **_kwargs):
-        if argv[0] == "/bin/bash":
+        if argv[0] in ("/bin/bash", "tmux"):
             return SimpleNamespace(returncode=0)
         added = Path(argv[argv.index("--add-dir") + 1])
         assert added.parent == state_path.parent and added != cwd
@@ -1122,6 +1123,9 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["trustedWorkspaces"] == [str(cwd.resolve()), str(added)]
         assert settings["permissions"]["allow"] == [f"mcp(orrery-mail/{tool})" for tool in agy.MAIL_TOOLS]
+        assert settings["queuedMessages"] == "queue" and settings["editorMode"] == "default"
+        ready = Path(env["AGENTSTACK_GEMINI_STEER_READY"])
+        assert ready.parent.parent == runtime and ready.parent.is_dir() and not ready.exists()
         config = json.loads((added / ".agents" / "mcp_config.json").read_text())
         assert set(config["mcpServers"]) == {"orrery-mail"}
         hooks = json.loads((added / ".agents" / "hooks.json").read_text())
@@ -1143,6 +1147,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
     assert agy.run(runtime, NAME, task_file=task) == 0
     assert not task.exists()
     assert not state_path.with_suffix(".agy-config").exists()
+    assert not list(runtime.glob("agy-steer-*"))
 
     child_resume.mark_retired(runtime, NAME, retention_days=30)
     child_resume.begin_resume(runtime, NAME, agent_id=52, project_key=PROJECT, program="antigravity")
@@ -1437,8 +1442,10 @@ def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, tmp_path, st
         for name, value in zip(names, expected):
             assignments = [arg for arg in argv if arg.startswith(f"{name}=")]
             assert assignments == ([] if value is None else [f"{name}={value}"])
-        assert argv[-1].split("; ", 1)[0].endswith(" || exit $?")
-        assert " wait-for agentstack-resume-" in argv[-1]
+        clear_color, resume_gate, _ = argv[-1].split("; ", 2)
+        assert clear_color == "unset NO_COLOR"
+        assert resume_gate.endswith(" || exit $?")
+        assert " wait-for agentstack-resume-" in resume_gate
         assert f"--conversation {SID}" in argv[-1]
         assert "fixture-credential" not in str(argv)
         return SimpleNamespace(returncode=0, stdout="$1\n")
@@ -1500,6 +1507,9 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
             "command": "/mnt/c/fixture/node.exe", "args": [r"C:\fixture\npx-cli.js"]})
         monkeypatch.setenv("WSL_DISTRO_NAME", "FixtureWSL")
         monkeypatch.setenv("WSL_INTEROP", "/run/WSL/fixture")
+    else:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(server, "_is_wsl", lambda: False)
     live = {"session_id": "$8", "created": 1000, "server_pid": 123, "tmux_pid": 123}
     monkeypatch.setattr(server, "tmux_state", lambda: {NAME: live})
     monkeypatch.setattr(server, "_child_session_live", lambda *args: True)

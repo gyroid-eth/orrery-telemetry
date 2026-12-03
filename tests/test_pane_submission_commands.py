@@ -655,6 +655,57 @@ def test_watcher_treats_claude_prompt_suggestion_as_empty(styled, column, empty)
     assert submission['frame'](metadata, lines, '%1').empty is empty
 
 
+@pytest.mark.parametrize('preexisting_hint', [
+    pytest.param(True, id='protect-existing-draft'),
+    pytest.param(False, id='confirm-after-enter'),
+])
+def test_watcher_handles_colorless_claude_queue_hint(monkeypatch, preexisting_hint):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda view: os.open(os.devnull, os.O_RDONLY))
+    ticks = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(ticks) * .01, sleep=lambda _: None))
+    notice = 'ORRERY Mail notification: message from FixtureSender [normal]: Ready.'
+    hint = 'Press up to edit queued messages'
+    border = '─' * 80
+    draft = hint if preexisting_hint else ''
+    effects = []
+    phases = []
+    waits = []
+
+    def tmux(*args, input=None):
+        nonlocal draft
+        operation = args[0]
+        if operation == 'display-message':
+            column = len(draft) + 2 if draft != hint else 2
+            metadata = f'{FIXTURE_SOCKET}\t100\t%1\t200\t2\t0\t{column}\t1\tclaude'
+            rows = ['✻ Working…', border, f'❯ {draft}', border, '  esc to interrupt']
+            return subprocess.CompletedProcess(args, 0, capture_reply(args, metadata, rows), '')
+        effects.append(operation)
+        if operation == 'load-buffer':
+            assert input == notice
+        elif operation == 'paste-buffer':
+            draft = notice
+        elif operation == 'send-keys':
+            assert args[-1] == 'C-m'
+            draft = hint
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(tmux, lambda: True, '%1', notice, on_wait=waits.append,
+                    on_trace=lambda *args: phases.append(args))
+    assert draft == hint
+    if preexisting_hint:
+        assert result == 'refused'
+        assert not effects
+        assert waits == ['editor_not_empty']
+    else:
+        assert result == 'accepted'
+        assert not waits
+        assert effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
+        assert phases[-1] == ('confirm', 'empty_stable')
+
+
 @pytest.mark.parametrize(('editor', 'busy', 'multiline'), [
     ('codex', False, False), ('codex', True, False), ('agy', False, False), ('agy', False, True),
 ])
@@ -1145,7 +1196,7 @@ def test_watcher_cannot_claim_or_send_a_scrolled_draft_with_a_matching_tail(monk
 
 
 @pytest.mark.parametrize('case', [
-    'fresh', 'retry', 'different', 'typed-marker', 'cursor-inside', 'more-below', 'no-agy-footer',
+    'fresh', 'colorless', 'retry', 'different', 'typed-marker', 'cursor-inside', 'more-below', 'no-agy-footer',
 ])
 def test_watcher_submits_a_scrolled_agy_mail_notice(monkeypatch, tmp_path, case):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
@@ -1180,7 +1231,10 @@ def test_watcher_submits_a_scrolled_agy_mail_notice(monkeypatch, tmp_path, case)
     elif case == 'no-agy-footer':
         after[1] = 'Unrelated status'
     scrolled = [border, marker, *tail, *after]
-    screen = idle if case == 'fresh' else scrolled
+    if case == 'colorless':
+        idle = [submission['SGR'].sub('', row) for row in idle]
+        scrolled = [submission['SGR'].sub('', row) for row in scrolled]
+    screen = idle if case in ('fresh', 'colorless') else scrolled
     effects = []
 
     def tmux(*args, input=None):
@@ -1201,7 +1255,7 @@ def test_watcher_submits_a_scrolled_agy_mail_notice(monkeypatch, tmp_path, case)
         return subprocess.CompletedProcess(args, 0, '', '')
 
     result = submit(tmux, lambda: True, '%1', notice)
-    if case == 'fresh':
+    if case in ('fresh', 'colorless'):
         assert result == 'accepted' and effects == ['load-buffer', 'paste-buffer', 'send-keys', 'delete-buffer']
     else:
         assert result == 'refused' and not effects
