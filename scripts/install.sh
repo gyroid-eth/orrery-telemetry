@@ -963,15 +963,18 @@ DASHBOARD_LOG_BACKUPS="${AGENTSTACK_DASHBOARD_LOG_BACKUPS:-}"
 resolve_setting DASHBOARD_LOG_BACKUPS AGENTSTACK_DASHBOARD_LOG_BACKUPS 3
 DASHBOARD_RESTART_DELAY="${AGENTSTACK_DASHBOARD_RESTART_DELAY:-}"
 resolve_setting DASHBOARD_RESTART_DELAY AGENTSTACK_DASHBOARD_RESTART_DELAY 5
-# Keep only explicit logging overrides in env.sh. The immutable Mail service
+# Keep only explicit Mail overrides in env.sh. The immutable Mail service
 # env supplies its own defaults, including for the offline candidate check.
-for mail_log_setting in AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED \
-    AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS; do
-  resolve_setting "$mail_log_setting" "$mail_log_setting" ""
-  if [[ -n "${!mail_log_setting}" ]]; then
-    export "$mail_log_setting"
+MAIL_ENV_OVERRIDE_KEYS="AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS
+AGENTSTACK_MAIL_HEALTH_WATCHDOG AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL
+AGENTSTACK_MAIL_HEALTH_WATCHDOG_TIMEOUT AGENTSTACK_MAIL_HEALTH_WATCHDOG_FAILURES AGENTSTACK_MAIL_HEALTH_WATCHDOG_COOLDOWN
+AGENTSTACK_MAIL_HEALTH_WATCHDOG_MAX_RESTARTS"
+for mail_setting in $MAIL_ENV_OVERRIDE_KEYS; do
+  resolve_setting "$mail_setting" "$mail_setting" ""
+  if [[ -n "${!mail_setting}" ]]; then
+    export "$mail_setting"
   else
-    unset "$mail_log_setting"
+    unset "$mail_setting"
   fi
 done
 LABEL="$LABEL_PREFIX.agentdashboard"
@@ -3413,8 +3416,7 @@ values.update({
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",
     "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "$MAIL_HTTP_BEARER_MODE",
 })
-for key in ("AGENTSTACK_MAIL_LOG_RICH_ENABLED", "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED",
-            "AGENTSTACK_MAIL_LOG_MAX_BYTES", "AGENTSTACK_MAIL_LOG_BACKUPS"):
+for key in """$MAIL_ENV_OVERRIDE_KEYS""".split():
     if os.environ.get(key):
         values[key] = os.environ[key]
 if os.environ["AGENTSTACK_INSTALL_PRESERVE_LEGACY_PROTECTED_ROOTS"] == "true":

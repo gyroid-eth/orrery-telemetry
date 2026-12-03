@@ -150,6 +150,40 @@ or invalid settings use the defaults. At startup, the logger keeps the newest
 bytes of oversized logs and removes generations beyond the configured count.
 Log files have mode `0600`.
 
+### Recover a hung managed Mail server
+
+Set `AGENTSTACK_MAIL_HEALTH_WATCHDOG=1` for the managed service and restart it
+to enable recovery. The default is `0`. The foreground supervisor uses the
+same watchdog for a direct launchd job and for background starts from
+`agentstack-mailctl`, including the launchd and systemd timers. For a
+background start, settings come from the caller environment, installed
+`env.sh`, then rendered `service.env`. For a direct launchd job, use the job
+environment or the rendered `service.env` through the approved render process.
+
+The watchdog probes the managed child on loopback at `/health/liveness`.
+The probe checks HTTP responsiveness without opening the database or sending
+credentials. For `localhost`, it shares the timeout across IPv4 and IPv6.
+A successful response from the current child resets the
+consecutive failure count. On restart the supervisor sends SIGTERM and gives
+the child's process group up to 10 seconds to shut down before sending SIGKILL.
+
+| Setting | Default |
+| --- | --- |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE` | 210 seconds after each child start |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL` | 10 seconds between probes |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_TIMEOUT` | 2 seconds per probe |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_FAILURES` | 3 consecutive failures, with a minimum of 2 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_COOLDOWN` | 60 seconds between automatic restarts |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_MAX_RESTARTS` | 3 automatic restarts per incident |
+
+The supervisor logs `mail_health_watchdog` events for failures and recovery
+decisions. If the budget runs out, the watchdog keeps probing and resumes
+automatic recovery after five minutes of consecutive healthy probes. If a
+replacement child exits before the budget resets, the supervisor holds the
+service until an operator restarts it. If the operating system refuses to
+start a replacement, the supervisor retries after the cooldown within the
+same restart budget, then waits for an operator restart if the budget runs out.
+
 ### Restart after a reboot
 
 The runner is started with `nohup`, which does not survive a reboot, so the

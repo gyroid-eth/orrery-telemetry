@@ -42,8 +42,7 @@ def _isolated_env(tmp_path):
     }
 
 
-@pytest.mark.parametrize("mode", ["legacy", "fresh"])
-def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, monkeypatch):
+def _service_env_render(tmp_path, mode):
     target = tmp_path / "render" / "service.env"
     target.parent.mkdir()
     if mode == "legacy":
@@ -65,8 +64,14 @@ def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, mon
             "write_fresh_mail_runner",
         ])
     env = dict(_isolated_env(tmp_path), PYTHON_BIN=sys.executable)
+    return target, ["/bin/bash", "-ec", script, "mail-test", *args], env
+
+
+@pytest.mark.parametrize("mode", ["legacy", "fresh"])
+def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, monkeypatch):
+    target, command, env = _service_env_render(tmp_path, mode)
     for _ in range(2):
-        subprocess.run(["/bin/bash", "-ec", script, "mail-test", *args], env=env, check=True)
+        subprocess.run(command, env=env, check=True)
     lines = target.read_text().splitlines()
     assert all(f"{key}=false" in lines for key in SETTINGS)
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
@@ -83,6 +88,37 @@ def test_rendered_service_env_disables_rich_and_tool_logging(mode, tmp_path, mon
         assert get_settings().log_rich_enabled and get_settings().tools_log_enabled
     finally:
         clear_settings_cache()
+
+
+@pytest.mark.parametrize("mode", ["legacy", "fresh"])
+def test_watchdog_default_preserves_p0_immutable_service_env(mode, tmp_path):
+    target, command, env = _service_env_render(tmp_path, mode)
+    state = tmp_path / "state"
+    if mode == "legacy":
+        p0_payload = (
+            "AGENTSTACK_MAIL_HTTP_HOST=127.0.0.1\n"
+            "AGENTSTACK_MAIL_HTTP_PORT=12765\n"
+            "AGENTSTACK_MAIL_HTTP_PATH=/mcp\n"
+            "AGENTSTACK_MAIL_HTTP_PATH_ALIASES=/mcp,/api\n"
+            f"AGENTSTACK_MAIL_DATABASE_URL=sqlite+aiosqlite:///{state / 'storage.sqlite3'}\n"
+            f"AGENTSTACK_MAIL_STORAGE_ROOT={state / 'archive'}\n"
+            "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED=true\n"
+            f"AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR={state / 'signals'}\n"
+            "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE=passthrough\n"
+            "AGENTSTACK_MAIL_MANAGEMENT_SOCKET=\n"
+        )
+    else:
+        p0_payload = (
+            "AGENTSTACK_RUNTIME_MODE=fresh\n"
+            "AGENTSTACK_FRESH_SERVER_CONFIG=/test/fresh/config.json\n"
+            "ORRERY_FRESH_MAIL_INSTANCE_ID=fixture\n"
+        )
+    p0_bytes = (p0_payload + "AGENTSTACK_MAIL_LOG_RICH_ENABLED=false\n"
+                "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED=false\n").encode()
+    target.write_bytes(p0_bytes)
+    target.chmod(0o600)
+    subprocess.run(command, env=env, check=True)
+    assert target.read_bytes() == p0_bytes
 
 
 def test_inbox_diagnostic_does_not_serialize_or_print_the_response(capsys):
