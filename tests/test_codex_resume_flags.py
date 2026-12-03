@@ -1202,7 +1202,19 @@ def test_installed_bootstrap_creates_a_fresh_resume_generation(policy_env):
     assert retained["resume_in_progress_at"].endswith("Z")
 
 
-def test_top_level_bootstrap_records_standalone_origin(policy_env):
+@pytest.mark.parametrize(
+    ("invalid_config", "registered_token", "trace_enabled"),
+    [
+        pytest.param(False, OWNER_TOKEN, True, id="bound-proxy"),
+        pytest.param(True, OWNER_TOKEN, True, id="invalid-config"),
+        pytest.param(False, "", True, id="missing-registered-token"),
+        pytest.param(False, "other-synthetic-owner-token", True, id="mismatched-token"),
+        pytest.param(False, OWNER_TOKEN, False, id="xtrace-disabled"),
+    ],
+)
+def test_top_level_bootstrap_keeps_credentials_out_of_xtrace_and_config(
+    policy_env, invalid_config, registered_token, trace_enabled
+):
     tmp_path, project = policy_env
     install_home = tmp_path / "installed-agentstack"
     bindir = install_home / "bin"
@@ -1214,48 +1226,159 @@ def test_top_level_bootstrap_records_standalone_origin(policy_env):
     bootstrap = bindir / "agentstack-codex-bootstrap"
     shutil.copy2(ROOT / "bin" / "agentstack-codex-bootstrap", bootstrap)
     shutil.copy2(ROOT / "hooks" / "prepare-codex-session-binding.py", hooks)
+    for helper in ("child_resume.py", "child_tools.py", "screen_state.py"):
+        shutil.copy2(ROOT / "hooks" / helper, hooks)
+    runner_path = Path("integrations/codex_app/plugin/scripts/run-mcp.sh")
+    runner = install_home / runner_path
+    runner.parent.mkdir(parents=True)
+    shutil.copy2(ROOT / runner_path, runner)
     (libdir / "agentstack-register.sh").write_text(
-        "ags_mail_load_token() { :; }\n"
-        "ags_mcp_call() { printf '{\"result\":{}}\\n'; }\n"
+        f". {shlex.quote(str(ROOT / 'bin/lib/agentstack-register.sh'))}\n"
         "ags_start_mail_watcher() { :; }\n"
         "ags_pick_adjective_scientist_name() { printf 'CandidateCodex\\n'; }\n"
         "ags_register_session() {\n"
         "  AGS_REGISTERED_AGENT_NAME=TopLevelCodex\n"
         "  AGS_REGISTERED_AGENT_ID=73\n"
-        "  return 0\n"
+        '  AGS_REGISTERED_REGISTRATION_TOKEN="$TEST_REGISTERED_TOKEN"\n'
+        '  export CHILD_REGISTRATION_TOKEN="$TEST_REGISTERED_TOKEN"\n'
+        '  ags_store_registration_token "$AGS_REGISTERED_AGENT_NAME" "$TEST_SAVED_TOKEN"\n'
         "}\n"
         "ags_record_managed_agent() { :; }\n",
         encoding="utf-8",
     )
-    runtime = tmp_path / "runtime"
-    command = (
-        f'source "{bootstrap}" "{project}" >/dev/null; '
-        "result=$?; printf '%s|%s|%s\n' \"$result\" "
-        '"$AGENTSTACK_CODEX_LAUNCH_BINDING" "$AGENTSTACK_CODEX_LAUNCH_ID"'
-    )
-    result = subprocess.run(
-        ["bash", "-c", command],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path / "clean-home"),
-            "AGENTSTACK_PROJECT_KEY": str(project),
-            "AGENTSTACK_RUNTIME_DIR": str(runtime),
-            "AGENTSTACK_HOOKS_DIR": str(hooks),
-            "AGENTSTACK_PYTHON": sys.executable,
-            "TMUX": "",
-        },
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    bearer_token = "synthetic-mail-bearer-token"
+    mail_env = tmp_path / "mail.env"
+    _write_private(mail_env, f"HTTP_BEARER_TOKEN={bearer_token}\n")
+    mail_calls = tmp_path / "mail-calls"
+    fake_curl = tmp_path / "bin" / "curl"
+    fake_curl.parent.mkdir()
+    fake_curl.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
 
-    status, launch_path, launch_id = result.stdout.strip().split("|")
-    assert status == "0", result.stderr
+assert "Authorization: Bearer " + os.environ["TEST_BEARER_TOKEN"] in sys.argv
+tool = json.load(sys.stdin)["params"]["name"]
+with open(os.environ["TEST_MAIL_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write(tool + "\\n")
+if tool == os.environ.get("TEST_FAIL_CALL"):
+    raise SystemExit(22)
+print(json.dumps({"result": {}}))
+""",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    runtime = tmp_path / "runtime"
+    source_home = tmp_path / "custom codex home"
+    config = 'model = [' if invalid_config else (
+        'model = "gpt-5.6-terra"\n'
+        '[plugins."agentstack-codex-app@test"]\n'
+        'enabled = true\n'
+        '[mcp_servers.chrome-devtools]\n'
+        'command = "chrome-devtools-mcp"\n'
+        'enabled = true\n'
+    )
+    _write_private(source_home / "config.toml", config)
+    _write_private(source_home / "auth.json", "{}")
+    (source_home / "sessions").mkdir()
+    (source_home / "rules").mkdir()
+    trace_file = tmp_path / "bootstrap.trace"
+    command = r'''
+exec 3>"$3"
+BASH_XTRACEFD=3
+source "$1" "$2"
+status=$?
+case $- in
+    *x*) echo xtrace=on ;;
+    *) echo xtrace=off ;;
+esac
+if [[ "$status" != 0 ]]; then exit "$status"; fi
+exec bash -c '
+    printf "%s\n" "$AGENT_NAME" "$AGENTSTACK_CODEX_LAUNCH_BINDING" \
+        "$AGENTSTACK_CODEX_LAUNCH_ID" "$CODEX_HOME" "${AGENTSTACK_RESERVED_IDENTITY:-}"
+'
+'''
+    argv = [
+        "bash", *(["-x"] if trace_enabled else []), "-c", command,
+        "bootstrap-test", str(bootstrap), str(project), str(trace_file),
+    ]
+    env = {
+        "PATH": f"{fake_curl.parent}:/usr/bin:/bin",
+        "HOME": str(tmp_path / "clean-home"),
+        "CODEX_HOME": str(source_home),
+        "AGENTSTACK_MAIL_ENV": str(mail_env),
+        "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp",
+        "AGENTSTACK_PROJECT_KEY": str(project),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_HOOKS_DIR": str(hooks),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "TEST_REGISTERED_TOKEN": registered_token,
+        "TEST_SAVED_TOKEN": OWNER_TOKEN,
+        "TEST_BEARER_TOKEN": bearer_token,
+        "TEST_MAIL_CALLS": str(mail_calls),
+    }
+    tokens = {bearer_token, OWNER_TOKEN, registered_token} - {""}
+
+    def run_bootstrap(environment):
+        result = subprocess.run(argv, env=environment, text=True, capture_output=True, check=False)
+        trace = trace_file.read_text(encoding="utf-8")
+        for token in tokens:
+            assert token not in result.stdout
+            assert token not in result.stderr
+            assert token not in trace
+        if trace_enabled:
+            assert "xtrace=on" in result.stdout.splitlines()
+            # Bash 3.2 still traces to stderr because it predates BASH_XTRACEFD.
+            assert "source " in trace or "source " in result.stderr
+        else:
+            assert "xtrace=off" in result.stdout.splitlines()
+            assert trace == ""
+        return result
+
+    result = run_bootstrap(env)
+    assert result.returncode == 0, result.stderr
+    assert mail_calls.read_text(encoding="utf-8").splitlines() == ["health_check"]
+    name, launch_path, launch_id, codex_home, reserved = result.stdout.splitlines()[-5:]
+    assert name == "TopLevelCodex"
     assert launch_id
     launch = json.loads(Path(launch_path).read_text(encoding="utf-8"))
     assert launch["launch_kind"] == "startup"
     assert launch["launch_origin"] == "standalone"
     assert "codex_mcp_profile" not in launch
+    generated_home = runtime / "child-agents" / f"{name}.codex-home"
+    warning = "Could not prepare a per-agent Codex home with bound ORRERY Mail"
+    if invalid_config or registered_token != OWNER_TOKEN:
+        assert warning in result.stderr
+        assert codex_home == str(source_home)
+        assert reserved == ""
+        assert not generated_home.exists()
+    else:
+        assert warning not in result.stderr
+        assert codex_home == str(generated_home)
+        assert reserved == "1"
+        assert (generated_home / "sessions").readlink() == source_home / "sessions"
+        assert (generated_home / "auth.json").readlink() == source_home / "auth.json"
+        assert (generated_home / "rules").readlink() == source_home / "rules"
+        config_text = (generated_home / "config.toml").read_text(encoding="utf-8")
+        for token in tokens:
+            assert token not in config_text
+        generated_config = tomllib.loads(config_text)
+        assert generated_config["mcp_servers"]["chrome-devtools"]["enabled"] is True
+        plugin = generated_config["plugins"]["agentstack-codex-app@test"]
+        assert plugin["enabled"] is True
+        assert plugin["mcp_servers"]["agentstack"]["enabled"] is False
+        for alias in ("orrery-mail", "agentstack"):
+            proxy = generated_config["mcp_servers"][alias]
+            assert Path(proxy["command"]).resolve() == runner
+            assert proxy["env"]["AGENTSTACK_PROXY_AGENT_NAME"] == name
+            assert proxy["env"]["AGENTSTACK_PROJECT_KEY"] == str(project)
+            assert proxy["env"]["AGENTSTACK_MAIL_ENV"] == str(mail_env)
+            assert "AGENTSTACK_PROXY_PARENT_AGENT" not in proxy["env"]
+            token_file = Path(proxy["env"]["AGENTSTACK_PROXY_TOKEN_FILE"])
+            assert token_file == runtime / f"agent_token_{name}"
+            assert token_file.read_text() == OWNER_TOKEN
+    assert (source_home / "config.toml").read_text() == config
 
     _seed_bound_receipt(
         runtime,
@@ -1267,28 +1390,20 @@ def test_top_level_bootstrap_records_standalone_origin(policy_env):
     )
 
     resume_env = {
-        "PATH": "/usr/bin:/bin",
-        "HOME": str(tmp_path / "clean-home"),
-        "AGENTSTACK_PROJECT_KEY": str(project),
-        "AGENTSTACK_RUNTIME_DIR": str(runtime),
-        "AGENTSTACK_HOOKS_DIR": str(hooks),
-        "AGENTSTACK_PYTHON": sys.executable,
+        **env,
         "AGENTSTACK_RESERVED_IDENTITY": "1",
         "AGENTSTACK_CODEX_LAUNCH_KIND": "resume",
         "AGENTSTACK_CODEX_RESUME_SESSION_ID": SESSION_ID,
         "AGENTSTACK_CODEX_LAUNCH_ORIGIN": "standalone",
         "AGENT_NAME": "TopLevelCodex",
-        "TMUX": "",
     }
-    resumed = subprocess.run(
-        ["bash", "-c", command],
-        env=resume_env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    status, resumed_path, resumed_id = resumed.stdout.strip().split("|")
-    assert status == "0", resumed.stderr
+    resumed = run_bootstrap(resume_env)
+    assert resumed.returncode == 0, resumed.stderr
+    assert mail_calls.read_text(encoding="utf-8").splitlines() == [
+        "health_check", "health_check", "unretire_agent",
+    ]
+    _, resumed_path, resumed_id, resumed_home, _ = resumed.stdout.splitlines()[-5:]
+    assert resumed_home == str(source_home)
     assert resumed_path == launch_path
     assert resumed_id and resumed_id != launch_id
     resume_launch = json.loads(Path(resumed_path).read_text(encoding="utf-8"))
@@ -1298,6 +1413,15 @@ def test_top_level_bootstrap_records_standalone_origin(policy_env):
     assert resume_launch["launch_origin"] == "standalone"
     assert "codex_mcp_profile" not in resume_launch
     assert not (runtime / "child-agents" / "TopLevelCodex.json").exists()
+
+    if not invalid_config and registered_token == OWNER_TOKEN:
+        for failing_tool, warning_text in (
+            ("health_check", "ORRERY Mail unreachable"),
+            ("unretire_agent", "resumed Codex identity could not be unretired"),
+        ):
+            failed = run_bootstrap({**resume_env, "TEST_FAIL_CALL": failing_tool})
+            assert failed.returncode == 1
+            assert warning_text in failed.stderr
 
 
 @pytest.mark.parametrize(
