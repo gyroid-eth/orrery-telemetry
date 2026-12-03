@@ -1386,6 +1386,25 @@ def _signal_process_group(process_group: int, signum: int) -> None:
         os.killpg(process_group, signum)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS can report EPERM when every member of a group is a zombie.
+        if _group_has_live_member(process_group):
+            raise
+
+
+def _reap_child_after_group_denial(
+    process: subprocess.Popen[Any], denied: PermissionError,
+) -> None:
+    # Popen owns the direct child. Give TERM and KILL separate bounded waits.
+    try:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+        raise denied from cleanup_error
 
 
 def _terminate_process_group(
@@ -1539,6 +1558,9 @@ def _group_has_live_member(pgid: int) -> bool:
                 return True
         except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
             continue
+        except psutil.AccessDenied:
+            # An unreadable member may still be alive.
+            return True
     return False
 
 
@@ -1546,21 +1568,12 @@ def _supervise_with_watchdog(
     spawn: Callable[[], subprocess.Popen[Any]], watchdog: _HealthWatchdog,
 ) -> int:
     """Watch only our server child and keep its writer lock across recovery."""
-    process: subprocess.Popen[Any] | None = None
     shutdown_signal: int | None = None
-    term_at: float | None = None
-
-    def terminate(signum: int) -> None:
-        nonlocal term_at
-        if process is not None and term_at is None:
-            term_at = time.monotonic()
-            _signal_process_group(process.pid, signum)
 
     def shutdown(signum: int, _frame: Any) -> None:
         nonlocal shutdown_signal
         if shutdown_signal is None:
             shutdown_signal = signum
-            terminate(signum)
 
     previous = {
         signal.SIGCHLD: signal.signal(signal.SIGCHLD, signal.SIG_DFL),
@@ -1655,19 +1668,21 @@ def _supervise_with_watchdog(
                     if failures == watchdog.failures:
                         _watchdog_log("cooldown", pid=pid, attempts=restarts)
             finally:
-                terminate(shutdown_signal or signal.SIGTERM)
-                assert term_at is not None
-                deadline = term_at + 10
-                while ((child is not None and not _child_has_exited(child))
-                       or _group_has_live_member(pid)):
-                    if time.monotonic() >= deadline:
-                        _watchdog_log("escalate", pid=pid, signal="SIGKILL")
-                        _signal_process_group(pid, signal.SIGKILL)
-                        break
-                    time.sleep(0.05)
-                stopped, process = process, None
-                returncode = stopped.wait()
-                term_at = None
+                try:
+                    deadline = time.monotonic() + 10
+                    _signal_process_group(pid, shutdown_signal or signal.SIGTERM)
+                    while ((child is not None and not _child_has_exited(child))
+                           or _group_has_live_member(pid)):
+                        if time.monotonic() >= deadline:
+                            _watchdog_log("escalate", pid=pid, signal="SIGKILL")
+                            _signal_process_group(pid, signal.SIGKILL)
+                            break
+                        time.sleep(0.05)
+                except PermissionError as denied:
+                    _reap_child_after_group_denial(process, denied)
+                    raise
+                else:
+                    returncode = process.wait()
             if not restart and not restarts:
                 return returncode
             if not restart and shutdown_signal is None:
@@ -1783,41 +1798,41 @@ def foreground(
         process: subprocess.Popen[Any] | None = None
         shutdown_signal: int | None = None
 
-        def forward(signum: int, _frame: Any) -> None:
+        def shutdown(signum: int, _frame: Any) -> None:
             nonlocal shutdown_signal
             if shutdown_signal is None:
                 shutdown_signal = signum
-                if process is not None:
-                    _signal_process_group(process.pid, signum)
 
         previous = {
-            signum: signal.signal(signum, forward)
+            signum: signal.signal(signum, shutdown)
             for signum in (signal.SIGTERM, signal.SIGINT)
         }
         try:
             if shutdown_signal is not None:
                 return -shutdown_signal
             process = spawn()
-            if shutdown_signal is not None:
-                _signal_process_group(process.pid, shutdown_signal)
-            while True:
+            while shutdown_signal is None:
                 try:
                     return process.wait(timeout=0.25)
                 except subprocess.TimeoutExpired:
-                    if shutdown_signal is not None:
-                        _terminate_process_group(process, term_already_sent=True)
-                        return int(
-                            process.returncode
-                            if process.returncode is not None
-                            else -shutdown_signal
-                        )
+                    continue
         finally:
             try:
                 if process is not None:
-                    _terminate_process_group(process, term_already_sent=shutdown_signal is not None)
+                    try:
+                        signum = shutdown_signal if process.returncode is None else None
+                        if signum is not None:
+                            _signal_process_group(process.pid, signum)
+                        _terminate_process_group(process, term_already_sent=signum is not None)
+                    except PermissionError as denied:
+                        _reap_child_after_group_denial(process, denied)
+                        raise
+                    else:
+                        returncode = process.wait()
             finally:
                 for signum, handler in previous.items():
                     signal.signal(signum, handler)
+        return returncode
     finally:
         lock_handle.close()
 

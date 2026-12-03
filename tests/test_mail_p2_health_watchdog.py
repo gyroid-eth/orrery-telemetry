@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 import http.client
 import json
 import os
@@ -12,6 +13,8 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -52,7 +55,7 @@ record("start")
 
 def stop(*_):
     record("term")
-    if not (first and mode == "ignore"):
+    if mode != "ignore_term" and not (first and mode == "ignore"):
         raise SystemExit(0)
 
 signal.signal(signal.SIGTERM, stop)
@@ -62,6 +65,11 @@ if first and mode == "ignore":
     record("descendant", child=child.pid)
 if not first and mode == "replacement_exits":
     raise SystemExit(9)
+if mode in ("wait_for_term", "ignore_term"):
+    record("ready")
+    while not (root / "release").exists():
+        time.sleep(0.025)
+    raise SystemExit(0)
 if mode == "slow":
     time.sleep(0.8)
 if mode == "idle":
@@ -138,6 +146,33 @@ subprocess.Popen = spawn
 service.main()
 """
 
+GROUP_SIGNAL_EPERM = """
+import errno
+import os
+from pathlib import Path
+
+import psutil
+
+from agentstack_mail import service
+
+original_killpg = os.killpg
+deny_zombie = os.environ["WATCHDOG_FIXTURE_KILLPG_EPERM"] == "zombie"
+
+def killpg(pgid, signum):
+    try:
+        zombie = psutil.Process(pgid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return original_killpg(pgid, signum)
+    if signum and zombie == deny_zombie:
+        record = Path(os.environ["WATCHDOG_FIXTURE_DIR"]) / "signal-eperm"
+        record.write_text(f"{pgid} {signum}")
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    return original_killpg(pgid, signum)
+
+os.killpg = killpg
+service.main()
+"""
+
 
 def _running(pid):
     try:
@@ -190,7 +225,8 @@ class MailFixture:
 
 
 @contextmanager
-def _mail(tmp_path, mode, *, port=None, settings=None, overrides=None, executable=None, spawn_errors=0):
+def _mail(tmp_path, mode, *, port=None, settings=None, overrides=None, executable=None,
+          spawn_errors=0, killpg_eperm=None):
     tmp_path.mkdir(exist_ok=True)
     fixture = MailFixture(tmp_path)
     port = _unused_port() if port is None else port
@@ -226,6 +262,9 @@ def _mail(tmp_path, mode, *, port=None, settings=None, overrides=None, executabl
         entry = ["-c", SPAWN_FAILURES]
         env["WATCHDOG_FIXTURE_SPAWN_ERRORS"] = str(spawn_errors)
         env["WATCHDOG_FIXTURE_ERROR_MESSAGE"] = SECRET
+    elif killpg_eperm:
+        entry = ["-c", GROUP_SIGNAL_EPERM]
+        env["WATCHDOG_FIXTURE_KILLPG_EPERM"] = killpg_eperm
     args = [
         sys.executable, *entry, "foreground",
         "--server-executable", str(executable or stub),
@@ -327,12 +366,58 @@ def test_permanently_hung_child_hits_cooldown_then_circuit_breaker(tmp_path):
         assert "event=cooldown" in log
 
 
-def test_exiting_replacement_does_not_reset_the_supervisors_budget(tmp_path):
-    with _mail(tmp_path, "replacement_exits") as (mail, _):
+@pytest.mark.parametrize("killpg_eperm", [None, "zombie"])
+def test_exiting_replacement_does_not_reset_the_supervisors_budget(tmp_path, killpg_eperm):
+    with _mail(tmp_path, "replacement_exits", killpg_eperm=killpg_eperm) as (mail, _):
         mail.wait_for(lambda: "reason=child_exited" in mail.log.read_text())
         assert len(mail.pids()) == 2
+        assert "event=circuit_open" in mail.log.read_text()
+        if killpg_eperm:
+            assert (tmp_path / "signal-eperm").read_text() == f"{mail.pids()[-1]} {signal.SIGTERM}"
         assert not any(_running(pid) for pid in mail.pids())
         assert mail.process.poll() is None
+
+
+@pytest.mark.parametrize("has_live_member", [False, True])
+def test_signal_process_group_only_ignores_eperm_without_live_members(monkeypatch, has_live_member):
+    pgid = 100
+    denied = PermissionError(errno.EPERM, "group signal denied")
+    killpg, kill = Mock(side_effect=denied), Mock()
+    live = Mock(return_value=has_live_member)
+    monkeypatch.setattr(service, "os", SimpleNamespace(killpg=killpg, kill=kill))
+    monkeypatch.setattr(service, "_group_has_live_member", live)
+
+    if has_live_member:
+        with pytest.raises(PermissionError) as raised:
+            service._signal_process_group(pgid, signal.SIGTERM)
+        assert raised.value is denied
+    else:
+        service._signal_process_group(pgid, signal.SIGTERM)
+    killpg.assert_called_once_with(pgid, signal.SIGTERM)
+    live.assert_called_once_with(pgid)
+    kill.assert_not_called()
+
+
+@pytest.mark.parametrize("signum,mode", [(signal.SIGTERM, "wait_for_term"),
+                                        (signal.SIGINT, "ignore_term")])
+@pytest.mark.parametrize("watchdog_enabled", ["0", "1"])
+def test_shutdown_reaps_child_after_signal_permission_error(tmp_path, signum, mode, watchdog_enabled):
+    settings = {f"{PREFIX}_START_GRACE": "30"}
+    with _mail(tmp_path, mode, settings=settings, overrides={PREFIX: watchdog_enabled},
+               killpg_eperm="live") as (mail, _):
+        try:
+            mail.wait_for(lambda: mail.events("ready"))
+            pid, = mail.pids()
+            mail.process.send_signal(signum)
+            record = tmp_path / "signal-eperm"
+            mail.wait_for(lambda: record.read_text() if record.exists() else "")
+            assert record.read_text() == f"{pid} {signum}"
+            assert mail.process.wait(timeout=8) == 1
+            assert "Operation not permitted" in mail.log.read_text()
+            assert [event["pid"] for event in mail.events("term")] == [pid]
+            assert not psutil.pid_exists(pid)
+        finally:
+            (tmp_path / "release").touch()
 
 
 def test_caller_can_disable_watchdog_enabled_in_service_env(tmp_path):

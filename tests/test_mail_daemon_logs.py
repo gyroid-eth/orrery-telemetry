@@ -328,6 +328,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -337,11 +338,22 @@ def stop(*_):
     raise SystemExit(0)
 
 class Health(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
     def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
         payload = json.dumps({{"result": {{"status": "ok"}}}}).encode()
         self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+class LoopbackHTTPServer(HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 def flood():
     while True:
@@ -349,7 +361,7 @@ def flood():
         os.write(2, b'y' * 10000)
         time.sleep(0.04)
 
-with HTTPServer(("127.0.0.1", {port}), Health) as http:
+with LoopbackHTTPServer(("127.0.0.1", {port}), Health) as http:
     signal.signal(signal.SIGTERM, stop)
     Path({str(tmp_path / 'server-pids')!r}).write_text(f"{{os.getpid()}} {{os.getppid()}}")
     Path({str(tmp_path / 'log-settings')!r}).write_text(" ".join(os.environ[k] for k in {SETTINGS!r}))
