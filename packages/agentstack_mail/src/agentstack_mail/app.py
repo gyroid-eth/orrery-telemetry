@@ -4356,6 +4356,7 @@ async def _expire_stale_file_reservations(
     *,
     archive: ProjectArchive | None = None,
     archive_locked: bool = False,
+    require_statuses: bool = True,
     include_released_statuses: bool = False,
 ) -> _FileReservationSweepResult:
     await ensure_schema()
@@ -4368,6 +4369,17 @@ async def _expire_stale_file_reservations(
     if project is None:
         return _FileReservationSweepResult(auto_released=[], statuses=[])
 
+    inactivity_seconds = max(0, int(get_settings().file_reservation_inactivity_seconds))
+    last_active = cast(Any, Agent.last_active_ts)
+    inactive_owner = last_active.is_(None)
+    try:
+        inactive_cutoff = now_utc - timedelta(seconds=inactivity_seconds)
+    except OverflowError:
+        # Every representable timestamp is newer than this cutoff.
+        pass
+    else:
+        inactive_owner = or_(inactive_owner, last_active < inactive_cutoff)
+    scan_statuses = require_statuses or include_released_statuses
     expired_pairs: list[tuple[FileReservation, Agent]] = []
     # Release any entries whose TTL has already elapsed
     async with get_session() as session:
@@ -4392,11 +4404,26 @@ async def _expire_stale_file_reservations(
                 .values(released_ts=now_utc)
             )
             await session.commit()
-    statuses = await _collect_file_reservation_statuses(
-        project,
-        include_released=include_released_statuses,
-        now=now,
-    )
+        if not scan_statuses:
+            # Look for a possible stale lease before probing files or Git.
+            candidates = (
+                select(FileReservation.id)
+                .join(Agent, cast(Any, FileReservation.agent_id) == Agent.id)
+                .where(
+                    cast(Any, FileReservation.project_id) == project_id,
+                    cast(Any, FileReservation.released_ts).is_(None),
+                    inactive_owner,
+                )
+            )
+            scan_statuses = bool(await session.scalar(select(candidates.exists())))
+
+    statuses: list[FileReservationStatus] = []
+    if scan_statuses:
+        statuses = await _collect_file_reservation_statuses(
+            project,
+            include_released=include_released_statuses,
+            now=now,
+        )
     stale_statuses = [status for status in statuses if status.stale and status.reservation.id is not None]
     stale_ids = [cast(int, status.reservation.id) for status in stale_statuses]
     if stale_ids:
@@ -4414,17 +4441,11 @@ async def _expire_stale_file_reservations(
         # concurrent sweeper releases reservations belonging to an agent that
         # is demonstrably working -- the exact defect the liveness bump was
         # added to fix, reintroduced through a different caller.
-        inactive_cutoff = _aware_utc(
-            now - timedelta(seconds=max(0, int(get_settings().file_reservation_inactivity_seconds)))
-        )
         still_inactive = (
             select(Agent.id)
             .where(
                 cast(Any, Agent.id) == cast(Any, FileReservation.agent_id),
-                or_(
-                    cast(Any, Agent.last_active_ts).is_(None),
-                    cast(Any, Agent.last_active_ts) < inactive_cutoff,
-                ),
+                inactive_owner,
             )
             .exists()
         )
@@ -5235,6 +5256,7 @@ def build_mcp_server() -> FastMCP:
                     project.id or 0,
                     archive=archive,
                     archive_locked=True,
+                    require_statuses=False,
                 )
                 now_ts = datetime.now(timezone.utc)
                 y_dir = now_ts.strftime("%Y")
@@ -9734,7 +9756,7 @@ def build_mcp_server() -> FastMCP:
         await _touch_agent_activity(agent)
         if project.id is None:
             raise ValueError("Project must have an id before reserving file paths.")
-        sweep = await _expire_stale_file_reservations(project.id)
+        sweep = await _expire_stale_file_reservations(project.id, require_statuses=False)
         stale_auto_releases = sweep.auto_released
         if stale_auto_releases:
             summary = ", ".join(
