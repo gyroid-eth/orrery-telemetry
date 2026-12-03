@@ -89,6 +89,21 @@ def _transcript_header_session_id(path: Path) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _resume_header_session_id(path: Path, runtime_dir: Path, name: str) -> str | None:
+    if path.suffix == ".jsonl":
+        session_id = _transcript_header_session_id(path)
+        if session_id is not None or path.is_file():
+            return session_id
+    helper = Path(__file__).resolve().parents[1] / "dashboard" / "codex_rollout.py"
+    rollout = runpy.run_path(str(helper))
+    chosen = rollout["resolve_resume_rollout"](path, runtime_dir, name)
+    if chosen is None:
+        return None
+    if chosen.suffix == ".zst":
+        return rollout["archive_metadata"](chosen)[0]
+    return _transcript_header_session_id(chosen)
+
+
 def _resume_fallback(
     runtime_dir: Path,
     registration: dict[str, Any],
@@ -172,7 +187,7 @@ def _verified_resume_receipt(
         and isinstance(receipt_id, str)
         and bool(receipt_id)
         and isinstance(transcript_path, str)
-        and _transcript_header_session_id(Path(transcript_path).expanduser())
+        and _resume_header_session_id(Path(transcript_path).expanduser(), runtime_dir, registration["agent_name"])
         == resume_session_id
     ):
         return None

@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 69
+API_GENERATION = 70
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2451,6 +2451,48 @@ def _card_private_mapping(path: Path, *, limit: int = 65536) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _legacy_child_state(path: Path, project_key: str) -> dict:
+    if not _valid(path.stem) or not project_key or FRESH_MODE or GLOBAL_MODE:
+        return {}
+    state = _card_private_mapping(path)
+    if (state.get("agent_name") == path.stem and state.get("project_key") == project_key
+            and not {"agent_id", "program"}.issubset(state)):
+        return state
+    return {}
+
+
+def _incomplete_legacy_resume_state(name: str, program: str) -> bool:
+    path = Path(RUNTIME_DIR) / "child-agents" / f"{name}.json"
+    state = _legacy_child_state(path, _project_key())
+    # Claude's supported three-field migration still has its own proof and
+    # credential checks. A two-field record provides no restorable ownership.
+    return bool(state and not (program in {"claude", "claude-code"}
+                               and set(state) == {"agent_name", "project_key", "registration_token"}))
+
+
+def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutoff: float | None = None):
+    """Display local records without introducing a Mail or launch identity."""
+    if not project_key or FRESH_MODE or GLOBAL_MODE:
+        return
+    directory = Path(RUNTIME_DIR) / "child-agents"
+    if directory.is_symlink():
+        return
+    registrations = _batched_registrations()
+    try:
+        for path in directory.glob("*.json"):
+            name = path.stem
+            if name in excluded or (registrations is not None and (project_key, name) in registrations.by_project):
+                continue
+            try:
+                stamp = path.lstat().st_mtime
+            except OSError:
+                continue
+            if (cutoff is None or stamp > cutoff) and _legacy_child_state(path, project_key):
+                yield name, int(stamp)
+    except OSError:
+        return
+
+
 def _effort_record(state: dict, name: str) -> dict:
     """One validated effort record (evidence, pending or capability)."""
     directory = state.get("harness_state_dir")
@@ -3312,6 +3354,17 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         finally:
             if con is not None:
                 con.close()
+        cutoff = None if history_days is None else now - history_days * 86400
+        for name, last_active in _unregistered_legacy_children(project_key, {r["name"] for r in rows}, cutoff=cutoff):
+            row = dict(name=name, project_key=project_key, category="gone", running=False,
+                       attached=False, mail_linked=False, retired=False, surface="tmux",
+                       program="", provider="", model="", model_raw="", task="", cmd="", live="",
+                       instruction=None, created=0,
+                       last_active=last_active, last_active_rel=_rel(last_active, now),
+                       deliv=0, display_only=True, resume_capability="legacy_state_incomplete")
+            if _INSTANCE_SCOPE is not None:
+                _add_mail_observation(row, None, observed=False)
+            rows.append(row)
     record_timing("mail_history")
 
     action_launches = {
@@ -3443,6 +3496,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
     deferred_ids = set()
     for row in rows:
+        if row.get("display_only"):
+            observe(row)
+            continue
         # A historical row with no current runtime cannot become live through
         # card enrichment. Preserve its category/name for the retired list.
         if (defer_history and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
@@ -4255,11 +4311,9 @@ def graph_payload(days: float, show_all: bool) -> dict:
     g = _raw_graph()
     graph_health = _graph_health(g)
     nodes = g.get("nodes", [])
-    if not nodes:
-        return {
-            "nodes": [], "edges": [], "spawn": [], "total": 0,
-            **graph_health,
-        }
+    local_candidates = list(_unregistered_legacy_children(_project_key(), {n["name"] for n in nodes}))
+    if not nodes and not local_candidates:
+        return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all)
     now_real = int(time.time())
     claude_index = None
@@ -4380,6 +4434,14 @@ def graph_payload(days: float, show_all: bool) -> dict:
             row["name"], row.get("program") or "", category=category
         )
         row.update(_claude_row_mail_fields(row, category=category, session_state=sessions.get(row["name"], {})))
+    cutoff = None if show_all else (mx or now_real) - days * 86400
+    local_children = [(name, stamp) for name, stamp in local_candidates
+                      if name not in sessions and name not in codex_apps and (cutoff is None or stamp > cutoff)]
+    fn.extend(dict(id=name, name=name, program="", model="", provider="", present=False,
+                   running=False, attached=False, retired=False, state="gone",
+                   last_active=last_active, rel=_rel(last_active, mx or now_real),
+                   display_only=True, resume_capability="legacy_state_incomplete")
+              for name, last_active in local_children)
     fe = [
         e
         for e in g.get("edges", [])
@@ -4394,7 +4456,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         "nodes": fn,
         "edges": fe,
         "spawn": fs,
-        "total": len(nodes),
+        "total": len(nodes) + len(local_children),
         "shown": len(fn),
         **graph_health,
     }
@@ -5585,20 +5647,22 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
 def _codex_meta(path: str) -> tuple[str | None, str | None]:
     """Codex rollout 1 行目 session_meta から (session_id, cwd) を返す。"""
     try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            first = f.readline().strip()
-        o = json.loads(first)
-        if not isinstance(o, dict) or o.get("type") != "session_meta":
-            return None, None
-        p = o.get("payload")
-        if not isinstance(p, dict):
-            return None, None
-        sid = p.get("id")
-        cwd = p.get("cwd")
+        if path.endswith(".jsonl.zst"):
+            sid, cwd = _codex_rollout_api()["archive_metadata"](path)
+        else:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                o = json.loads(f.readline())
+            if not isinstance(o, dict) or o.get("type") != "session_meta":
+                return None, None
+            p = o.get("payload")
+            if not isinstance(p, dict):
+                return None, None
+            sid = p.get("id")
+            cwd = p.get("cwd")
         if not isinstance(cwd, str) or not os.path.isdir(cwd):
             cwd = None
         return (sid if isinstance(sid, str) else None), cwd
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None, None
 
 
@@ -6477,6 +6541,9 @@ RESUME_CAPABILITY_MESSAGES = {
     "invalid_identity": "The saved agent identity is not safe to resume.",
     "unsupported_provider": "This provider does not support transcript resume.",
     "no_history": "No verified transcript is available for this agent.",
+    "zstd_unavailable": "A Zstandard decoder is required to read this Codex transcript.",
+    "compressed_history_invalid": "The compressed Codex transcript is damaged or unreadable.",
+    "legacy_state_incomplete": "This legacy child record is missing metadata required for resume.",
     "cwd_missing": "The original working directory is unavailable.",
     "terminal_unavailable": "No supported terminal adapter is configured.",
     "cli_missing": "The provider CLI or resume bootstrap is unavailable.",
@@ -6560,8 +6627,8 @@ def _codex_resume_provenance(
                 and receipt.get("project_key") == registration["project_key"]
                 and receipt.get("registered_by") == session
                 and isinstance(receipt.get("transcript_path"), str)
-                and os.path.realpath(receipt["transcript_path"])
-                == os.path.realpath(transcript_path)
+                and (resolved_receipt := _resolve_codex_rollout(session, receipt["transcript_path"]))
+                and os.path.realpath(resolved_receipt) == os.path.realpath(transcript_path)
             )
             if not identity_matches:
                 value = receipt if isinstance(receipt, dict) else None
@@ -6958,8 +7025,12 @@ def _resume_capability(
         or normalized_program in _CODEX_PROGRAMS
         or normalized_program in harness_runtime.HARNESSES
     ):
+        if _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
         return "unsupported_provider"
     if _resume_opens_terminal(open_terminal) and _terminal_adapter() == "none":
+        if _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
         return "terminal_unavailable"
 
     if normalized_program.startswith("antigravity"):
@@ -6979,6 +7050,8 @@ def _resume_capability(
         return 'ready'
 
     if normalized_program.startswith("claude"):
+        if _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
         if not verify_transcript:
             try:
                 _, reason = _claude_conversation_reason(session)
@@ -7017,7 +7090,10 @@ def _resume_capability(
 
     path = _codex_transcript_path(session)
     if not path:
-        return "no_history"
+        reason = _codex_resume_history_reason(session)
+        if reason == "no_history" and _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
+        return reason
     sid, cwd = _codex_meta(path)
     if not sid or not re.fullmatch(r"[0-9A-Fa-f-]{8,}", sid):
         return "no_history"
@@ -7032,9 +7108,13 @@ def _resume_capability(
         transcript_path=path,
     )
     if provenance_error:
+        if provenance_error == "provenance_missing" and _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
         return provenance_error
     launch_origin = provenance.get("launch_origin") if provenance else None
     if launch_origin == "child":
+        if _incomplete_legacy_resume_state(session, normalized_program):
+            return "legacy_state_incomplete"
         try:
             child_home, child_profile, _ = _codex_resume_child_home(
                 session, registration
@@ -7283,7 +7363,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                      confirmed_husk: str | None = None) -> dict:
     """Codex agent を `codex resume <sid>` で tmux 再開する。
 
-    rollout は ~/.codex/sessions/.../rollout-*.jsonl。session_meta.payload の
+    rollout の先頭にある session_meta.payload の
     id=session_id / cwd=作業ディレクトリ。cx と同じ起動条件を再現する:
       - installed agentstack-codex-bootstrap を source（AGENT_NAME export + ORRERY Mail
         再登録 + mail-watcher 起動 + tmux リネーム）
@@ -7292,8 +7372,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     時刻 / cwd / selfref の推測へ落ちない（_codex_transcript_path）。"""
     path = _codex_transcript_path(session)
     if not path:
-        return {"ok": False,
-                "error": f"'{session}' の Codex rollout 対応付けを確認できず再開できません"}
+        return _resume_unavailable(_codex_resume_history_reason(session))
     sid, cwd = _codex_meta(path)
     if confirmed_history is not None and sid != confirmed_history:
         return _resume_target_changed()
@@ -7586,6 +7665,21 @@ def _claude_history_binding(session: str, *, index=None, session_created=None, c
     )
 
 
+@functools.cache
+def _codex_rollout_api():
+    helper = Path(__file__).with_name("codex_rollout.py")
+    return _runtime_runpy.run_path(str(helper))
+
+
+def _resolve_codex_rollout(session: str, recorded_path: str) -> str | None:
+    if not os.path.isabs(recorded_path) or not _valid(session):
+        return None
+    if recorded_path.endswith(".jsonl") and os.path.isfile(recorded_path):
+        return recorded_path
+    path = _codex_rollout_api()["resolve_resume_rollout"](recorded_path, RUNTIME_DIR, session)
+    return str(path) if path is not None else None
+
+
 def _verified_codex_index(
     session: str,
     registration: dict,
@@ -7627,46 +7721,21 @@ def _verified_codex_index(
     transcript_path = record.get("transcript_path")
     if session_id != expected_session_id:
         return None
-    if not isinstance(transcript_path, str) or not transcript_path.endswith(".jsonl"):
+    if not isinstance(transcript_path, str):
         return None
-    real_transcript = os.path.realpath(transcript_path)
-    if not os.path.isfile(real_transcript):
-        # Receipts written before #58 kept the child CODEX_HOME route.  Normal
-        # cleanup removes that directory but leaves the shared rollout intact.
-        # Recover only this exact legacy layout; an arbitrary missing receipt
-        # path must never turn into a scan of the user's Codex history.
-        if not os.path.isabs(transcript_path) or not _valid(session):
-            return None
-        recorded_path = os.path.abspath(os.path.expanduser(transcript_path))
-        child_sessions = os.path.abspath(
-            os.path.join(
-                RUNTIME_DIR,
-                "child-agents",
-                f"{session}.codex-home",
-                "sessions",
-            )
-        )
+    transcript_path = _resolve_codex_rollout(session, transcript_path)
+    if transcript_path is None:
+        return None
+    if transcript_path.endswith(".jsonl.zst"):
+        rollout = _codex_rollout_api()
         try:
-            if os.path.commonpath([recorded_path, child_sessions]) != child_sessions:
-                return None
-            relative = os.path.relpath(recorded_path, child_sessions)
-        except ValueError:
-            return None
-        source_home = os.path.expanduser(
-            os.environ.get("CODEX_HOME") or "~/.codex"
-        )
-        source_sessions = os.path.realpath(os.path.join(source_home, "sessions"))
-        recovered = os.path.realpath(os.path.join(source_sessions, relative))
-        try:
-            if os.path.commonpath([recovered, source_sessions]) != source_sessions:
-                return None
-        except ValueError:
-            return None
-        if not os.path.isfile(recovered):
-            return None
-        real_transcript = recovered
-        transcript_path = recovered
-    header_session_id, _cwd = _codex_meta(real_transcript)
+            header_session_id, _cwd = rollout["archive_metadata"](transcript_path)
+        except rollout["ArchiveError"] as exc:
+            raise _ResumeCapabilityError(exc.code, RESUME_CAPABILITY_MESSAGES[exc.code]) from exc
+        if header_session_id != session_id:
+            raise _ResumeCapabilityError("id_mismatch", _CODEX_BINDING_REASONS["id_mismatch"])
+    else:
+        header_session_id, _cwd = _codex_meta(os.path.realpath(transcript_path))
     if header_session_id != session_id:
         return None
     return transcript_path
@@ -7688,6 +7757,8 @@ _CODEX_BINDING_REASONS = {
     "receipt_missing": "This run's verified history receipt is unavailable.",
     "invalid_binding": "History binding is unconfirmed because this launch's registration binding is invalid.",
     "disabled": "This session is configured not to save transcript history.",
+    "zstd_unavailable": RESUME_CAPABILITY_MESSAGES["zstd_unavailable"],
+    "compressed_history_invalid": RESUME_CAPABILITY_MESSAGES["compressed_history_invalid"],
 }
 
 
@@ -7788,23 +7859,6 @@ def _codex_history_binding(session: str, *, now: float | None = None) -> dict:
 
     claimed_session_id = launch.get("claimed_session_id")
     receipt_id = launch.get("receipt_id")
-    transcript = None
-    if isinstance(claimed_session_id, str) and isinstance(receipt_id, str):
-        transcript = _verified_codex_index(
-            session,
-            registration,
-            launch["launch_id"],
-            claimed_session_id,
-            receipt_id,
-        )
-    if transcript:
-        return {
-            "history_binding": "bound",
-            "history_binding_reason": "",
-            "history_binding_reason_code": "bound",
-            "history_session_id": claimed_session_id,
-            "transcript_path": transcript,
-        }
 
     # Codex 0.156 emits SessionStart(resume) on the first submitted prompt,
     # not when the REPL opens.  Until that hook claims this fresh expectation,
@@ -7812,26 +7866,29 @@ def _codex_history_binding(session: str, *, now: float | None = None) -> dict:
     # The nonce pair, registration, requested ID, and rollout header are all
     # revalidated here. Any hook transition sets a current receipt nonce (or a
     # conflict), so this fallback cannot survive a failed/conflicting claim.
-    if (
+    index_target = None
+    if isinstance(claimed_session_id, str) and isinstance(receipt_id, str):
+        index_target = launch["launch_id"], claimed_session_id, receipt_id
+    elif (
         launch_kind == "resume"
         and claimed_session_id is None
         and receipt_id is None
         and launch.get("binding_conflicted") is False
     ):
-        fallback = _verified_codex_index(
-            session,
-            registration,
-            fallback_launch_id,
-            resume_session_id,
-            fallback_receipt_id,
-        )
-        if fallback:
+        index_target = fallback_launch_id, resume_session_id, fallback_receipt_id
+    if index_target is not None:
+        try:
+            transcript = _verified_codex_index(session, registration, *index_target)
+        except _ResumeCapabilityError as exc:
+            return {"history_binding": "unconfirmed", "history_binding_reason_code": exc.code,
+                    "history_binding_reason": str(exc)}
+        if transcript:
             return {
                 "history_binding": "bound",
                 "history_binding_reason": "",
                 "history_binding_reason_code": "bound",
-                "history_session_id": resume_session_id,
-                "transcript_path": fallback,
+                "history_session_id": index_target[1],
+                "transcript_path": transcript,
             }
 
     reason = launch.get("last_reason")
@@ -7887,6 +7944,22 @@ def _codex_transcript_path(session: str) -> str | None:
     return _codex_indexed_transcript(session)
 
 
+def _codex_resume_history_reason(session: str) -> str:
+    reason = _codex_history_binding(session)["history_binding_reason_code"]
+    return reason if reason in {"zstd_unavailable", "compressed_history_invalid"} else "no_history"
+
+
+def _codex_archive_events(path: str, session_id: str, limit: int) -> tuple[list[dict], bool]:
+    events = deque(maxlen=limit) if limit > 0 else []
+    count = 0
+    with contextlib.closing(_codex_rollout_api()["archive_lines"](path, session_id)) as lines:
+        for line in lines:
+            parsed = _codex_line_events(line.decode("utf-8", errors="replace"))
+            events.extend(parsed)
+            count += len(parsed)
+    return list(events), bool(limit > 0 and count > limit)
+
+
 def _events_from_codex_jsonl(path: str) -> list[dict]:
     """Codex rollout JSONL を Claude 互換の events list に正規化する。
 
@@ -7915,12 +7988,12 @@ def _codex_line_events(line: str) -> list[dict]:
         return []
     try:
         o = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return []
     if not isinstance(o, dict) or o.get("type") != "response_item":
         return []
-    payload = o.get("payload") or {}
-    if payload.get("type") != "message":
+    payload = o.get("payload")
+    if not isinstance(payload, dict) or payload.get("type") != "message":
         return []
     role = payload.get("role")
     if role not in ("user", "assistant"):
@@ -7938,7 +8011,7 @@ def _codex_line_events(line: str) -> list[dict]:
         btype = blk.get("type", "text")
         txt = blk.get("text", "") or ""
         # Codex は input_text / output_text を使う (Claude の text と等価)
-        if btype in ("text", "input_text", "output_text") and txt.strip():
+        if btype in ("text", "input_text", "output_text") and isinstance(txt, str) and txt.strip():
             events.append({"role": role, "kind": "text", "text": txt, "ts": ts})
         elif btype in ("image", "image_url", "input_image"):
             events.append({"role": role, "kind": "image", "text": "", "ts": ts})
@@ -8039,11 +8112,12 @@ def history_payload(session: str, limit: int) -> dict:
         }
     # codex agent は Claude 用 selfref 探索だと子の transcript を誤マッチする
     # ため、program で先に分岐する（do_resume と同じ理由）。
+    binding = {}
     if program.startswith("codex"):
-        path = _codex_transcript_path(session)
+        binding = _codex_history_binding(session)
+        path = binding.get("transcript_path")
         if not path:
             if program in {"codex", "codex-cli"}:
-                binding = _codex_history_binding(session)
                 return {"ok": False, "error": binding["history_binding_reason"], **binding}
             return {"ok": False, "error": "Codex transcript history binding is unconfirmed"}
         is_codex = True
@@ -8051,7 +8125,8 @@ def history_payload(session: str, limit: int) -> dict:
         path = _transcript_path(session)
         is_codex = False
         if not path:
-            path = _codex_transcript_path(session)
+            binding = _codex_history_binding(session)
+            path = binding.get("transcript_path")
             is_codex = bool(path)
     else:
         return {
@@ -8066,7 +8141,19 @@ def history_payload(session: str, limit: int) -> dict:
         }
     line_events = _codex_line_events if is_codex else _claude_line_events
     window = {}
-    if limit > 0:
+    if is_codex and path.endswith(".jsonl.zst"):
+        try:
+            events, has_more = _codex_archive_events(path, binding["history_session_id"], limit)
+        except _codex_rollout_api()["ArchiveError"] as exc:
+            reason = _CODEX_BINDING_REASONS[exc.code]
+            return {"ok": False, "error": reason, "history_binding": "unconfirmed",
+                    "history_binding_reason": reason, "history_binding_reason_code": exc.code}
+        total = len(events)
+        if limit > 0:
+            window = {"history_window": "tail", "has_more": has_more}
+        elif limit < 0:
+            events = events[-limit:]
+    elif limit > 0:
         # Only the newest `limit` events are shown: read them from the end.
         # The total is not counted (that needs the whole file), so `total`
         # equals `shown` and `has_more` says whether older events exist.

@@ -8,6 +8,7 @@ same fixed reason code instead of re-deriving readiness from category alone.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -228,6 +229,74 @@ def test_jump_rechecks_capability_before_it_calls_resume(monkeypatch):
     }
 
 
+def test_legacy_child_records_appear_without_claiming_an_identity(monkeypatch, tmp_path):
+    runtime = tmp_path / "runtime"
+    project = "fixture-project"
+    records = {
+        "UnregisteredChild": project,
+        "RegisteredChild": project,
+        "OldChild": project,
+        "OtherProjectChild": "other-project",
+        "MismatchedChild": project,
+    }
+    for name, entry_project in records.items():
+        path = runtime / "child-agents" / f"{name}.json"
+        _write_private(path, dict(agent_name=name if name != "MismatchedChild" else "DifferentName",
+                                  project_key=entry_project))
+    (runtime / "child-agents").chmod(0o700)
+    expired = time.time() - 90 * 86400
+    os.utime(runtime / "child-agents/OldChild.json", (expired, expired))
+    (runtime / "child-agents/LinkedChild.json").symlink_to(runtime / "child-agents/UnregisteredChild.json")
+
+    db = tmp_path / "mail.sqlite3"
+    with sqlite3.connect(db) as con:
+        con.executescript("""
+            CREATE TABLE projects (id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents (id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,
+                model TEXT, program TEXT, task_description TEXT, last_active_ts TEXT, retired_at TEXT);
+            INSERT INTO projects VALUES (1, 'fixture-project');
+            INSERT INTO agents VALUES (1, 1, 'RegisteredChild', '', 'codex-cli', '',
+                datetime('now', '-1 day'), NULL);
+        """)
+    monkeypatch.setattr(server, "DB_PATH", str(db))
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(server, "CODEX_LAUNCH_DIR", str(runtime / "codex_launches"))
+    monkeypatch.setattr(server, "_project_key", lambda: project)
+    monkeypatch.setattr(server, "_display_tmux_state", lambda: {})
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {})
+    monkeypatch.setattr(server, "agentmail_state", lambda **_kwargs: ({}, {}))
+    monkeypatch.setattr(server, "_deliverables_index", lambda: {})
+    monkeypatch.setattr(server, "_name_substitutions", lambda: {})
+    monkeypatch.setattr(server, "_persistent_profiles", lambda: {})
+    monkeypatch.setattr(server, "_annotations", lambda: {})
+    monkeypatch.setattr(server, "_terminal_adapter", lambda: "fixture")
+    monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    monkeypatch.setattr(server, "_raw_graph", lambda: {
+        "nodes": [dict(id="RegisteredChild", name="RegisteredChild", program="codex-cli",
+                       model="", last_active=int(time.time()))], "edges": [], "spawn": [],
+    })
+    server._RESUME_CAPABILITY_CACHE.clear()
+
+    roster = {row["name"]: row for row in server.build_agents(30)}
+    assert set(roster) == {"UnregisteredChild", "RegisteredChild"}
+    assert len(server.build_agents(None)) == 3
+    assert roster["UnregisteredChild"]["category"] == "gone"
+    assert roster["UnregisteredChild"]["program"] == ""
+    assert roster["UnregisteredChild"]["mail_linked"] is False
+    assert roster["UnregisteredChild"]["display_only"] is True
+    assert roster["RegisteredChild"]["program"] == "codex-cli"
+    assert "display_only" not in roster["RegisteredChild"]
+    network = {row["name"]: row for row in server.graph_payload(30, False)["nodes"]}
+    assert set(network) == set(roster)
+    assert network["UnregisteredChild"]["display_only"] is True
+    assert "display_only" not in network["RegisteredChild"]
+    assert len(server.graph_payload(30, True)["nodes"]) == 3
+    for name in roster:
+        assert roster[name]["resume_capability"] == network[name]["resume_capability"] == "legacy_state_incomplete"
+        assert server.do_jump(name, open_terminal=False) == server._resume_unavailable("legacy_state_incomplete")
+    assert "legacy_state_incomplete:{label:" in INDEX.read_text(encoding="utf-8")
+
+
 def test_finished_husk_is_preserved_when_resume_is_not_ready(monkeypatch):
     monkeypatch.setattr(server, "_agent_program", lambda _name: "codex-cli")
     monkeypatch.setattr(server, "_has_session", lambda _name: True)
@@ -412,6 +481,59 @@ process.stdout.write(JSON.stringify(selCategorize()));
         timeout=10,
     )
     assert json.loads(result.stdout) == {"exitable": [], "resumable": ["Ready"]}
+
+
+def test_local_record_label_survives_network_projection_and_detail_source_selection():
+    html = INDEX.read_text(encoding="utf-8")
+    projection = re.search(r"Object\.assign\(g,\{model:n\.model,.*?\}\);", html, re.DOTALL)
+    assert projection
+    functions = []
+    for name in ("bay", "tipShow", "panelAgentState", "openPanelInner"):
+        match = re.search(rf"^function {name}\([^\n]*\)\{{\n.*?^\}}", html, re.MULTILINE | re.DOTALL)
+        assert match, name
+        functions.append(match.group(0))
+    functions.append("function projectNode(n){const g={};" + projection.group(0) + "return g;}")
+    harness = r"""
+const assert=require('node:assert/strict');
+const noop=()=>{};
+const esc=value=>String(value);
+const element=()=>({style:{},dataset:{},classList:{add:noop,toggle:noop},
+  removeAttribute:noop,setAttribute:noop});
+const elements=new Map(),gtip=element();
+const TM=id=>{
+  if(!elements.has(id))elements.set(id,element());
+  return elements.get(id);
+};
+const avatarKeyOf=noop,scientistOf=noop,deckProviderLogo=noop,tipMove=noop;
+const renderPanelButtons=noop,renderPanelGone=noop,renderPanelSummary=noop;
+const renderAnnotEditor=noop,renderHistory24h=noop,setTab=noop;
+const canKill=()=>false,isResumeCategory=category=>category==='gone';
+const resumeCapabilityInfo=()=>({label:'sample',detail:'sample'});
+const local={name:'LocalChildRecord',category:'gone',display_only:true};
+const registered={name:'RegisteredChild',category:'gone',resume_capability:'legacy_state_incomplete'};
+const gmap=new Map([local,registered].map(row=>[row.name,projectNode({...row,present:false})]));
+let panelName,view='net',graphStateAt=1,deckStateAt=1,lastData=[];
+const detail=name=>{openPanelInner(name);return TM('tm-meta').textContent;};
+
+tipShow(local.name,{});
+assert.match(gtip.innerHTML,/LOCAL RECORD/);
+tipShow(registered.name,{});
+assert.match(gtip.innerHTML,/○ REGISTERED/);
+assert.equal(detail(registered.name),'○ REGISTERED · last event —');
+
+// NETWORK is current even if DECK still has a row for the same name.
+lastData=[{name:local.name,category:'gone'},registered];
+assert.equal(detail(local.name),'LOCAL RECORD');
+view='deck';
+lastData=[local,registered];
+gmap.set(local.name,projectNode({name:local.name,present:false}));
+assert.equal(detail(local.name),'LOCAL RECORD');
+assert.equal(detail(registered.name),'○ SHELL');
+assert.match(bay(local,0),/<s>LOCAL RECORD<\/s>/);
+assert.match(bay(registered,0),/<s>○ SHELL<\/s>/);
+"""
+    subprocess.run(["node", "-e", "\n".join(functions) + "\n" + harness],
+                   capture_output=True, text=True, check=True, timeout=10)
 
 
 def test_deck_and_detail_render_fixed_capability_reason():

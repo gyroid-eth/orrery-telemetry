@@ -33782,7 +33782,7 @@ const CATLABEL={agent:"ACTIVE AGENTS",
   finished:"FINISHED — stale registration (retire / kill)",
   unnamed:"UNNAMED — pending rename",
   warmup:"WARMUP spare",infra:"INFRA",idle:"IDLE",
-  gone:"GONE — registered but tmux absent (kill to retire)",
+  gone:"GONE — TERMINAL ABSENT",
   retired:"RETIRED — soft-deleted"};
 const RESUME_CAPABILITY_INFO={
   ready:{label:'READY',detail:'Resume prerequisites are verified.'},
@@ -33791,6 +33791,9 @@ const RESUME_CAPABILITY_INFO={
   invalid_identity:{label:'INVALID IDENTITY',detail:'The saved agent identity is not safe to resume.'},
   unsupported_provider:{label:'UNSUPPORTED PROVIDER',detail:'This provider does not support transcript resume.'},
   no_history:{label:'NO HISTORY',detail:'No verified transcript is available for this agent.'},
+  zstd_unavailable:{label:'ZSTANDARD REQUIRED',detail:'A Zstandard decoder is required to read this Codex transcript.'},
+  compressed_history_invalid:{label:'ARCHIVE UNREADABLE',detail:'The compressed Codex transcript is damaged or unreadable.'},
+  legacy_state_incomplete:{label:'LEGACY RECORD INCOMPLETE',detail:'This legacy child record is missing metadata required for resume.'},
   cwd_missing:{label:'CWD MISSING',detail:'The original working directory is unavailable.'},
   terminal_unavailable:{label:'NO TERMINAL',detail:'No supported terminal adapter is configured.'},
   cli_missing:{label:'CLI MISSING',detail:'The provider CLI or resume bootstrap is unavailable.'},
@@ -34316,7 +34319,7 @@ async function exitAgent(ev,name){
 
 // When a card offers KILL: an agent that is not running, and no one watching
 // it (attached). The 30s note below names KILL only under the same rule.
-function canKill(a){return (a.category==='finished'||a.category==='gone') && !a.attached;}
+function canKill(a){return (a.category==='finished'||a.category==='gone') && !a.attached && !a.display_only;}
 function showExitSent(card){
   if(!card)return;
   card.classList.remove('exit-arming');card.classList.add('exiting');
@@ -34647,7 +34650,7 @@ function bay(a,i){
     ${ctxline}${live}${task}${instr}
     <div class="foot">
       <div class="foot-left">
-        <s>${a.running?'● ONLINE':'○ SHELL'}</s>
+        <s>${a.display_only===true?'LOCAL RECORD':a.running?'● ONLINE':'○ SHELL'}</s>
         <span class="dim" title="Last recorded event; can stay old while working">LAST EVENT ${esc(a.last_active_rel)}</span>
         <span class="dim" title="${esc(a.cmd||'—')}">${esc((a.cmd||'—').slice(0,10))}</span>
         ${a.interaction==='headless'
@@ -34888,6 +34891,7 @@ async function netTick(){
         model_raw:n.model_raw||'',locality:n.locality||null,
         running:!!n.running,
         present:!!n.present,retired:!!n.retired,rel:n.rel||'—',
+        display_only:n.display_only===true,
         task:n.annot?.task||n.task||'',registered_task:n.task||'',live:n.live||'',deg:0,act:+n.act||0,
         state:n.state||'',sig:+n.sig||0,deliv:+n.deliv||0,
         ctxUsed:(typeof n.ctx_used==='number'?n.ctx_used:null),
@@ -35155,7 +35159,7 @@ function tipShow(name,ev){
   const g=gmap.get(name);if(!g)return;
   const st=g.retired?'s-ret':g.running?'s-run':'';
   gtip.className=st;
-  const stat=g.retired?'RETIRED':g.running?'● ONLINE':
+  const stat=g.display_only===true?'LOCAL RECORD':g.retired?'RETIRED':g.running?'● ONLINE':
     g.present?'○ SHELL':'○ REGISTERED';
   const task=g.task
     ? esc(g.task)
@@ -37266,7 +37270,8 @@ function panelAgentState(name){
   if(fromGraph){
     if(!g)return null;
     return {a:{running:!!g.running,retired:!!g.retired,present:!!g.present,state:g.state||'',
-      resume_capability:g.resumeCapability,resume_mode:g.resume_mode,mail_message:g.mail_message},g};
+      display_only:g.display_only,resume_capability:g.resumeCapability,
+      resume_mode:g.resume_mode,mail_message:g.mail_message},g};
   }
   const a=(lastData||[]).find(x=>x.name===name);
   return a?{a,g:g||{}}:null;
@@ -37298,8 +37303,9 @@ function openPanelInner(name){
           (typeof gmap!=='undefined'&&gmap.get(name))||{};
   // gmap の補完 (network view では role 等が gmap 側だけにある)
   const g=(typeof gmap!=='undefined'&&gmap.get(name))||{};
+  const now=panelAgentState(name);
   const run=!!a.running, rel=a.last_active_rel||a.rel||'';
-  const stat=a.retired?'RETIRED':run?'● ONLINE':
+  const stat=(now?.a||a).display_only===true?'LOCAL RECORD':a.retired?'RETIRED':run?'● ONLINE':
     a.category==='finished'?'EXITED':a.present===false?'○ REGISTERED':'○ SHELL';
   const portrait=TM('tm-portrait'),avatar=avatarKeyOf(name);
   portrait.hidden=!avatar;
@@ -37316,7 +37322,6 @@ function openPanelInner(name){
     +(rel?' · last event '+rel:'');
   // The buttons read the newest source from the start, as refreshes do. Before
   // either has arrived (a link opened at start) nothing is known to be gone.
-  const now=panelAgentState(name);
   if(now)renderPanelButtons(now.a,now.g);
   else if(deckStateAt||graphStateAt)renderPanelGone();
   else renderPanelButtons(a,g);

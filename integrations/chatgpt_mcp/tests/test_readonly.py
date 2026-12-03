@@ -160,6 +160,28 @@ def test_legacy_requires_explicit_project_and_does_not_invent_mail_ids(scope_fie
     assert backend.calls == ["/api/version"]
 
 
+def test_api_68_legacy_project_tools_exclude_display_only_child_records():
+    registered = {"name": "RegisteredChild", "project_key": PROJECT, "category": "gone",
+                  "program": "codex-cli", "running": False,
+                  "resume_capability": "legacy_state_incomplete"}
+    display_only = [dict(registered, name=name, program="", mail_linked=False, display_only=True)
+                    for name in ("LocalChildRecord", "1LocalChildRecord")]
+    backend = FakeDashboard({**LEGACY, "api": 68, "scope_mode": "project"},
+                            {**AGENTS_LEGACY, "scope_mode": "project", "agents": [*display_only, registered]})
+
+    status = invoke("orrery_status", {}, backend, "legacy", project_key=PROJECT)
+    assert status["dashboard"]["api"] == 68
+    assert status["observations"]["registered"] == 1
+    listed = invoke("orrery_list_agents", {}, backend, "legacy", project_key=PROJECT)
+    assert listed["total"] == listed["count"] == 1
+    assert [agent["name"] for agent in listed["agents"]] == ["RegisteredChild"]
+    got = invoke("orrery_get_agent", {"name": "RegisteredChild"}, backend, "legacy", project_key=PROJECT)
+    assert got["agent"] == listed["agents"][0]
+    with pytest.raises(ToolError) as exc:
+        invoke("orrery_get_agent", {"name": "LocalChildRecord"}, backend, "legacy", project_key=PROJECT)
+    assert exc.value.code == "not_found_or_ambiguous"
+
+
 @pytest.mark.parametrize("instance", [INSTANCE, "a0b1c2d3-1234-4567-abcd-123456789abc"])
 def test_legacy_instance_checks_scope_id_and_uniqueness(instance):
     version = {**LEGACY, "scope_mode": "instance", "mail_instance_id": instance}
@@ -398,7 +420,7 @@ def test_http_legacy_mode_and_mode_mismatch(tmp_path):
 
 
 @pytest.mark.parametrize("api", [
-    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+    34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
 ])
 def test_supported_fresh_generations_still_require_fresh_contract(api):
     version = {**FRESH, "api": api}
@@ -408,7 +430,7 @@ def test_supported_fresh_generations_still_require_fresh_contract(api):
     assert data.scope["includes_unobserved"] is True
 
 
-@pytest.mark.parametrize("api", [67, 68, 69])
+@pytest.mark.parametrize("api", [67, 68, 69, 70])
 def test_legacy_snapshot_accepts_recent_generations(api):
     data = snapshot(FakeDashboard({**LEGACY, "api": api}, AGENTS_LEGACY), "legacy", project_key=PROJECT)
     assert data.scope["kind"] == "legacy_project"

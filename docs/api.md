@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":69}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":70}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–69 と、fresh の API 34–50、52、53、55–69 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–70 と、fresh の API 34–50、52、53、55–70 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -509,6 +509,8 @@ receipt の時刻が現在の tmux `session_created` より古ければ `stale` 
 
 #### Codex CLI
 
+API 70 の Telemetry legacy `GET /api/history` は、既存 receipt と同じ場所・basename の `.jsonl.zst` を検証し、サーバー側で展開して正規化したイベントを返します。`transcript_path` を直接読むクライアントは圧縮ファイルの展開を担当します。両形式があれば `.jsonl` を優先し、会話は一件として扱います。展開には Python の `compression.zstd`、`zstandard`、`zstd` コマンドの順で利用できるものを使います。展開手段がなければ `zstd_unavailable`、圧縮履歴が壊れているか読めなければ `compressed_history_invalid` を `history_binding_reason_code` と `resume_capability` に返します。
+
 Codex の `history_binding` が `bound` のときは、照合済みの `history_session_id` を返します。再開時に新しいフックを待っている間は、その再開に使った旧 receipt と会話ログを照合して同じ ID を返します。
 
 #### dsh（DeepSeek Harness）
@@ -561,6 +563,8 @@ response:
 各 row の `resume_capability` は backend が判定した固定 reason code です。事前検証済みなら `ready` です。終了済み Claude row に exact index も transcript directory mtime と一致する確定済み cache もない場合、表示 API は transcript を全読みせず `verification_required` を返します。この code は NETWORK の一括 resume 対象にはなりませんが、DECK の action から `/api/jump` を1回呼ぶと full 検証し、`ready` なら同じ request で resume まで続けます。確定結果は directory mtime が変わるまで再利用します。稼働中など resume が不要な row は `not_required`、確認できない provider は `unsupported_provider`、履歴・cwd・CLI・正式登録・Codex launch provenance・credential・設定の検査に失敗した row はそれぞれ `no_history`、`cwd_missing`、`cli_missing`、`registration_missing`、`provenance_missing`、`credential_missing` / `credential_permission`、`identity_mismatch`、`config_unrestorable` になります。Codex の provenance は製品起動の `child` または `standalone` だけを受け入れ、origin 不明の旧 row は fail-closed です。期限切れの retained material は `retention_expired`、明示 purge 後は `purged` です。DECK / NETWORK 間の表示値は短期 cache されますが、`/api/jump` はそれを使わず操作直前に再検査します。
 
 会話だけの再開は `resume_mode: conversation_only`、`mail_status: unavailable`、固定 `mail_reason`（`credential_absent` / `retention_expired` / `mail_schema_unsupported`）と「この agent は ORRERY Mail を送受信できない」旨の `mail_message` を返します。DECK の chip と NETWORK のラベル・詳細にも表示し、起動端末にも1行出します。`resume_capability: ready` は会話再開の検査結果であり、Mail の owner 認証成功を意味しません。
+
+API 70 の legacy 一覧では、現在の project に属する旧子状態が resume に必要な metadata を欠く場合、`legacy_state_incomplete` を返します。対応する Mail 登録と terminal がなければ、状態ファイルの更新時刻を使って過去表示の期間を適用し、`display_only: true` の `gone` 行を返します。その行の `program` は空です。MCP 読み取りアダプターの登録件数・一覧・個別取得は、この参照用行を除外します。既存の Claude 移行は、登録・会話・資格の確認を満たす場合に適用されます。
 
 API 世代4からの追加 field です。GET `/api/agents` / `/api/graph` の Claude row にも `mail_status` / `mail_reason` / `mail_message` を表示します。field が無い旧 client/row の Mail 到達性は未報告であり、認証成功を保証しません。明示 purge は拒否のまま、保持期限切れの Claude は安全性検査後に会話だけ再開可能です。Codex の期限切れ拒否は変わりません。
 
@@ -621,7 +625,7 @@ ORRERY Mail の timestamp は、legacy の ISO 8601 text と Rust 実装の inte
 
 `/api/agents` と `/api/graph` は、同じ query の計算を同時に 1 本だけ走らせます。計算中に来た request は、その計算が終わった直後に始まる次の計算の結果を受け取るので、表示が古くなることはありません。ほかの request の計算を 30 秒待っても結果が無いときは、`503`、`Retry-After: 1`、`{"error":"busy","retry":true}` を返します。前の表示を残して取り直してください。この 30 秒は待ちの上限で、自分で計算を始めた request の計算時間は含みません（待った後に自分が計算する場合、request 全体は 30 秒を超えることがあります）。API 世代6からの応答です。
 
-data source が読めない場合も HTTP 200 で空の `nodes / edges / spawn` と `error`、`degraded: true` を返し、DECK 全体を巻き込まないようにします。
+Mail の data source が読めない場合は、HTTP 200 で `error`、`degraded: true` と空の `edges / spawn` を返します。`nodes` にローカルの旧子状態から作った参照用 row が入ることがあります。
 
 ## GET `/api/history`
 
