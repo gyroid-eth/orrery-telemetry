@@ -11288,7 +11288,7 @@ def _native_browser_directories(dirs):
 
 
 BROWSER_PREFS_PATH = Path(RUNTIME_DIR) / "browser-prefs.json"
-_BROWSER_PROFILES_CACHE: tuple[float, list] = (0.0, [])
+_BROWSER_PROFILES_CACHE: tuple[float, list, str] = (0.0, [], "")
 _BROWSER_PROFILE_ID = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 
 
@@ -11346,27 +11346,23 @@ def _browser_profiles_cached():
         return _BROWSER_PROFILES_CACHE[1]
     tools = _child_tools_module()
     if tools.ego_state().get("state") != "ready":
-        _BROWSER_PROFILES_CACHE = (now, [])
+        _BROWSER_PROFILES_CACHE = (now, [], "")
         return []
-    profiles = tools.browser_profiles()
-    _BROWSER_PROFILES_CACHE = (now, profiles)
+    state = ""
+    try:
+        profiles = tools.browser_profiles(strict=True)
+    except tools.EgoError as exc:
+        profiles, state = [], exc.state
+    _BROWSER_PROFILES_CACHE = (now, profiles, state)
     return profiles
 
 
-def _ego_reason(state):
-    return {
-        "not_installed": "ego lite is not installed on this Mac.",
-        "not_running": "ego lite is installed but not answering.",
-        "error": "ego lite did not answer its version check.",
-        "platform_unsupported": (
-            "ego lite is waiting for its Linux build; WSL children cannot use it yet."
-            if _is_wsl() else "ego lite is available on macOS in this build."),
-    }.get(state, "" if state == "ready" else "ego lite is unavailable.")
-
-
-def _browser_ego_state():
-    state = _child_tools_module().ego_state()
-    return {**state, "reason": _ego_reason(state.get("state"))}
+def _browser_ego_state(*, profile_status=False):
+    tools = _child_tools_module()
+    state = tools.ego_state()
+    if profile_status and state["state"] == "ready" and _BROWSER_PROFILES_CACHE[2]:
+        state["state"] = _BROWSER_PROFILES_CACHE[2]
+    return {**state, "reason": tools.ego_reason(state["state"])}
 
 
 _PERSONAL_BROWSER_HARNESSES = ("codex", "dsh", "hermes", "antigravity")
@@ -11400,8 +11396,15 @@ def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
-    modes = tools.launch_browser_modes(config, unavailable=unavailable)
+    # The shared New agent catalog includes standalone launches, as used by Mobile.
+    modes = tools.launch_browser_modes(config, unavailable=unavailable,
+                                       legacy_new_spawn=not (FRESH_MODE or GLOBAL_MODE),
+                                       standalone=True)
     ego = _browser_ego_state()
+    if tools.ego_on_wsl() and ego["state"] == "ready":
+        ego["reason"] = (unavailable.get("ego", {}).get("reason") or
+                         "On WSL2, ego lite is available for new Claude agents in legacy mode. "
+                         "Parented children require the child sandbox to be off.")
     prefs = _browser_prefs()
     catalog = {"browser_modes": modes,
                "browser": {"ego": {"state": ego["state"], "platform": sys.platform,
@@ -11436,7 +11439,7 @@ def _permission_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
-    modes = tools.launch_browser_modes(config, unavailable=unavailable)
+    modes = tools.launch_browser_modes(config, unavailable=unavailable, legacy_new_spawn=False)
     harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES
                  if "personal" in modes.get(key, ())}
     return modes, unavailable, _personal_browser_status(
@@ -11447,6 +11450,9 @@ def _browser_control_options(browser_kind, modes, unavailable, personal_status):
     """Keep an unready My Chrome out of a card's selectable Browser modes."""
     options = tuple((modes or {}).get(browser_kind, ("off",)))
     reasons = dict(unavailable or {})
+    ego = reasons.get("ego")
+    if ego and "harness_reasons" in ego:
+        reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
     status = (personal_status or {}).get(browser_kind)
     # Restart's check_only rejects every readiness reason except the approval
     # prompt, so the card must not offer the mode in those cases.
@@ -12263,6 +12269,13 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--base", spec["base"]]
     tools = spec["tools"]
     if tools.get("browser_mode") == "ego":
+        if tools_module.ego_on_wsl():
+            standalone = payload.get("standalone") is True
+            reason = tools_module.ego_harness_reason(provider, legacy_new_spawn=not (FRESH_MODE or GLOBAL_MODE),
+                                                     sandbox="off" if standalone else _child_sandbox_mode(),
+                                                     standalone=standalone)
+            if reason:
+                return (), reason
         prefs = _browser_prefs()
         public = (prefs["public_profile"] or {}).get("id")
         logins = [entry["id"] for entry in prefs["login_profiles"]]
@@ -12289,10 +12302,10 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
             auth = auth or "login"
         else:
             return (), "ego_profile_missing: choose a profile configured in Settings"
-        state = _child_tools_module().ego_state().get("state")
-        if state != "ready":
-            return (), "ego_not_running: start ego lite and try again"
-        live = {entry.get("id") for entry in _browser_profiles_cached() if isinstance(entry, dict)}
+        try:
+            live = {entry["id"] for entry in tools_module.browser_profiles(strict=True)}
+        except tools_module.EgoError as exc:
+            return (), str(exc)
         if profile not in live:
             return (), "ego_profile_missing: that profile is no longer in ego lite"
         tools = {**tools, "browser_profile": profile, "browser_auth": auth}
@@ -13888,7 +13901,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload=spawn_names_payload()
                 payload['capabilities']={'worktree':False,'browser':False,'tools':False,'terminal_open':False,'annotations':False}
             elif path=='/api/browser-profiles':
-                payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state()}
+                payload={'profiles':_browser_profiles_cached(),'ego':_browser_ego_state(profile_status=True)}
             elif path=='/api/browser-prefs':
                 payload=_browser_prefs()
             elif path=='/api/name-status':
@@ -14210,7 +14223,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json; charset=utf-8")
         elif path == "/api/browser-profiles":
             self._send(200, json.dumps({"profiles": _browser_profiles_cached(),
-                                        "ego": _browser_ego_state()}).encode(),
+                                        "ego": _browser_ego_state(profile_status=True)}).encode(),
                        "application/json; charset=utf-8")
         elif path == "/api/browser-prefs":
             self._send(200, json.dumps(_browser_prefs()).encode(), "application/json; charset=utf-8")

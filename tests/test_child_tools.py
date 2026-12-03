@@ -180,7 +180,7 @@ def test_claude_hides_ego_skill_only_when_it_is_installed(tmp_path):
     assert settings["skillOverrides"] == {"ego-browser": "off"}
     ego = _spec("default", {"browser_mode": "ego", "browser_auth": "public"})
     plan = child_tools.claude_plan(ego, cwd=str(tmp_path), chrome=False,
-                                   claude_json=cj, platform="linux")
+                                   claude_json=cj, platform="linux", legacy_ego_spawn=True)
     assert "--settings" not in plan["flags"]
 
 
@@ -1343,6 +1343,7 @@ def test_api_preserves_explicit_screen_off_in_launcher_arguments():
 def test_wsl_node_without_linux_chrome_does_not_offer_temporary_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setattr(child_tools, "running_in_wsl", lambda: True)
+    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "not_installed"})
     monkeypatch.setattr(child_tools, "_browser_npx", lambda home=None: {"command": "/fixture/npx"})
     monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {
         "command": "/fixture/node.exe",
@@ -1379,6 +1380,7 @@ def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeyp
     monkeypatch.setattr(child_tools.sys, "platform", "linux")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("WSL_DISTRO_NAME", "FixtureWSL")
+    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "not_installed"})
     windows_node = tmp_path / "nodejs/node.exe"
     windows_node.parent.mkdir()
     _executable(windows_node, "#!/bin/sh\nexit 0\n")
@@ -1388,7 +1390,9 @@ def test_wsl_personal_chrome_uses_windows_node_and_autoconnect(tmp_path, monkeyp
     monkeypatch.setattr(child_tools.shutil, "which", lambda name: str(windows_node) if name == "node.exe" else None)
 
     def convert(args, **_):
-        assert args == ["wslpath", "-w", str(script)]
+        assert args[:2] == ["wslpath", "-w"]
+        if args[2] != str(script):
+            raise FileNotFoundError("Windows Node is absent from the fixture")
         return r"C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js" + "\n"
 
     monkeypatch.setattr(child_tools.subprocess, "check_output", convert)
