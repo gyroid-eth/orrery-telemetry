@@ -74,15 +74,16 @@ def test_claude_wrapping_preserves_stdout_and_records_native_context(tmp_path, m
     path = tmp_path / "claude.jsonl"
     path.touch()
     monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_claude_payload(path))))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(_claude_payload(path)).encode())))
     monkeypatch.setattr(claude_quota_observe, "_delegate", lambda command, raw: (print("custom") or 0))
     assert claude_quota_observe.main(["--exec", "custom"]) == 0
     assert capsys.readouterr().out == "custom\n"
     assert context.claude_context(tmp_path, SID, str(path), 1)["ctx_used"] == 43
 
 
-def test_installed_statusline_keeps_settings_and_delegate_under_a_custom_install(tmp_path):
-    home, installed = tmp_path / "home", tmp_path / "custom-install"
+@pytest.mark.parametrize("python_reference", ["relative-path", "path-lookup", "linked-parent"])
+def test_installed_statusline_keeps_settings_and_delegate_under_a_custom_install(tmp_path, python_reference):
+    home, installed = tmp_path / "home with spaces", tmp_path / "custom install"
     home.mkdir()
     installed.mkdir()
     (installed / "install-state.json").write_text("{}\n")
@@ -94,11 +95,24 @@ def test_installed_statusline_keeps_settings_and_delegate_under_a_custom_install
     source.mkdir(parents=True)
     for name in ("claude_quota_observe.py", "context_observation.py", "server.py"):
         shutil.copyfile(ROOT / "dashboard" / name, source / name)
-    env = {"HOME": str(home), "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {"HOME": str(home), "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)),
+           "PYTHONDONTWRITEBYTECODE": "1"}
     copy_core = installer[start:end] + '\nDRY_RUN=false\nplan() { :; }\ncopy_core_tree "$1" "$2" dashboard'
     subprocess.run(["/bin/bash", "-c", copy_core, "fixture", str(source), str(installed / "dashboard")],
                    env=env, check=True)
     helper = installed / "dashboard/claude_quota_observe.py"
+    venv = tmp_path / "selected venv"
+    python_request = "./selected venv/bin/python"
+    if python_reference == "linked-parent":
+        nested = tmp_path / "physical" / "nested"
+        nested.mkdir(parents=True)
+        (tmp_path / "link").symlink_to(nested, target_is_directory=True)
+        venv = nested.parent / "selected venv"
+        python_request = "link/../selected venv/bin/python"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--symlinks", str(venv)],
+                   env=env, check=True, timeout=10)
+    python = venv / "bin/python"
+    assert python.is_symlink()
     transcript = tmp_path / "fixture.jsonl"
     transcript.touch()
     payload = _claude_payload(transcript)
@@ -107,41 +121,94 @@ def test_installed_statusline_keeps_settings_and_delegate_under_a_custom_install
     raw = "  " + json.dumps(payload) + "\n"
     settings = home / ".claude/settings.json"
     settings.parent.mkdir()
-    delegate = tmp_path / "status.py"
-    delegated_input = tmp_path / "delegated.json"
+    delegate = home / "user status.py"
+    delegated_input = home / "delegated input.json"
     delegate.write_text(
-        "import pathlib, sys\n"
+        "import os, pathlib, sys\n"
         "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())\n"
-        "print('ctx: 12% used')\n"
-        "print('custom notice', file=sys.stderr)\n"
-        "raise SystemExit(7)\n"
+        "print(os.environ['STATUS_TEXT'])\n"
     )
-    command = [sys.executable, str(helper), "--exec", sys.executable, str(delegate), str(delegated_input)]
-    settings.write_text(json.dumps({"statusLine": {"type": "command", "command": shlex.join(command)},
-                                    "fixture_existing_setting": [1, 2]}))
+    command = (
+        f"STATUS_TEXT='custom \"hello\"' {shlex.quote(sys.executable)} "
+        "~/\"user status.py\" \"$HOME/delegated input.json\" | /usr/bin/sed 's/^/status: /'; "
+        "printf '%s\\n' 'custom notice' >&2; exit 7"
+    )
+    original_status = {"type": "command", "command": command, "padding": 2}
+    settings.write_text(json.dumps({"statusLine": original_status, "fixture_existing_setting": [1, 2]}))
     initial = settings.read_bytes()
 
+    hooks = tmp_path / "other-hooks-root" / "hooks"
+    hooks.mkdir(parents=True)
+    shutil.copyfile(ROOT / "hooks/settings.template.json", hooks / "settings.template.json")
+    runtime = installed / "runtime"
+    merge_result = runtime / "settings-merge-result.json"
+    merge_env = {
+        **env, "TIER": "tier1", "DRY_RUN": "true", "ASSUME_YES": "1",
+        "AGENTSTACK_PYTHON": "python" if python_reference == "path-lookup" else python_request,
+        "REPO_ROOT": str(ROOT),
+        "MERGE_SETTINGS_SCRIPT": str(ROOT / "scripts/lib/merge_settings.py"),
+        "CLAUDE_SETTINGS": str(settings), "HOOKS_DIR": str(hooks),
+        "DASHBOARD_DIR": str(helper.parent), "RUNTIME_DIR": str(runtime),
+        "BIN_DIR": str(installed / "bin"), "SKILLS_DIR": str(installed / "skills"),
+        "CLAUDE_SKILLS_DIR": str(home / ".claude/skills"), "BACKUPS_DIR": str(installed / "backups"),
+        "MANIFEST": str(installed / "install-state.json"), "SAFE_MERGE_RESULT_FILE": str(merge_result),
+    }
+    if python_reference == "path-lookup":
+        merge_env["PATH"] = os.pathsep.join(("./selected venv/bin", env["PATH"]))
+    start = installer.index("safe_merge_settings() {")
+    end = installer.index("\n}\n", start) + len("\n}\n")
+    select_start = installer.index("resolve_python_candidate() {")
+    select_end = installer.index("\n}\n", installer.index("select_python() {")) + len("\n}\n")
+    merge = "\n".join((installer[select_start:select_end], installer[start:end],
+                       'PYTHON_REQUESTED="$AGENTSTACK_PYTHON"',
+                       "PYTHON_MIN_MAJOR=3 PYTHON_MIN_MINOR=11 PREFLIGHT_SKIP_PYTHON=0",
+                       "say() { :; }", "confirm_safe_merge() { return 0; }", "select_python", "safe_merge_settings"))
+    preview = subprocess.run(["/bin/bash", "-eu", "-c", merge], env=merge_env, cwd=tmp_path,
+                             text=True, capture_output=True, check=True, timeout=10)
+    assert any(line.startswith('+    "command": ') and str(helper) in line
+               for line in preview.stdout.splitlines())
+    assert settings.read_bytes() == initial and not runtime.exists()
+    subprocess.run(["/bin/bash", "-eu", "-c", merge], env={**merge_env, "DRY_RUN": "false"},
+                   cwd=tmp_path, text=True, capture_output=True, check=True, timeout=10)
+    saved = json.loads(settings.read_text())
+    assert saved["fixture_existing_setting"] == [1, 2]
+    assert saved["statusLine"]["padding"] == 2
+    assert shlex.split(saved["statusLine"]["command"]) == [
+        str(python), str(helper), "--exec", "/bin/sh", "-c", command,
+    ]
+    assert json.loads(merge_result.read_text())["status_line"]["original_status_line"] == original_status
+    installed_settings = settings.read_bytes()
+
     def run(argv, **overrides):
-        return subprocess.run(argv, env={**env, **overrides}, cwd=home, input=raw,
+        return subprocess.run(argv, env={**env, "PATH": str(tmp_path / "empty-bin"), **overrides}, cwd=home, input=raw,
                               text=True, capture_output=True, timeout=10)
 
-    assert run([sys.executable, str(helper)]).stdout == "[Fixture] | ctx: 43% used | 5h 83% left\n"
-    runtime = installed / "runtime"
-    assert context.claude_context(runtime, SID, str(transcript), 1)["ctx_used"] == 43
-    assert (runtime / "claude-quota.json").is_file()
-    assert not (home / ".agentstack").exists()
-    cli = shlex.split(json.loads(settings.read_text())["statusLine"]["command"])
+    cli = ["/bin/sh", "-c", saved["statusLine"]["command"]]
+    executable = shlex.split(saved["statusLine"]["command"])[0]
+    observed_venv = run([executable, "-c", "import sys; print(sys.prefix)"])
+    assert observed_venv.returncode == 0 and observed_venv.stdout.strip() == str(venv)
+    quota = runtime / "claude-quota.json"
+    sample = runtime / "claude-context" / f"{SID}.json"
     for options in ({}, {"AGENTSTACK_RUNTIME_DIR": str(transcript)}):
+        quota.unlink(missing_ok=True)
+        sample.unlink(missing_ok=True)
         observed = run(cli, **options)
-        assert (observed.stdout, observed.stderr, observed.returncode) == ("ctx: 12% used\n", "custom notice\n", 7)
+        assert (observed.stdout, observed.stderr, observed.returncode) == (
+            'status: custom "hello"\n', "custom notice\n", 7,
+        )
         assert delegated_input.read_text() == raw
+        if not options:
+            assert context.claude_context(runtime, SID, str(transcript), 1)["ctx_used"] == 43
+            assert json.loads(quota.read_text())["rate_limits"]["five_hour"]["used_percentage"] == 17
+    assert run([sys.executable, str(helper)]).stdout == "[Fixture] | ctx: 43% used | 5h 83% left\n"
+    assert not (home / ".agentstack").exists()
     explicit_runtime, explicit_quota = tmp_path / "explicit-runtime", tmp_path / "explicit/quota.json"
     observed = run([sys.executable, str(helper)], AGENTSTACK_RUNTIME_DIR=str(explicit_runtime),
                    AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT=str(explicit_quota))
     assert observed.returncode == 0 and explicit_quota.is_file()
     assert context.claude_context(explicit_runtime, SID, str(transcript), 1)["ctx_used"] == 43
     assert not (explicit_runtime / "claude-quota.json").exists()
-    assert settings.read_bytes() == initial
+    assert settings.read_bytes() == installed_settings
 
 
 def test_claude_compact_and_replaced_transcript_require_a_fresh_observation(tmp_path):

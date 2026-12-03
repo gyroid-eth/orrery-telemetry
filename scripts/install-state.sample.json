@@ -405,7 +405,14 @@
       "removed_legacy": [],
       "skipped_existing": []
     },
-    "skipped_existing": []
+    "skipped_existing": [],
+    "status_line": {
+      "managed_status_line": {
+        "command": "python3 /home/alice/.agentstack/dashboard/claude_quota_observe.py",
+        "type": "command"
+      },
+      "mode": "set"
+    }
   },
   "skill_links": [
     {

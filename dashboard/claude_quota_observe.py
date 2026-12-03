@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Capture Claude Code status-line quota and context into ORRERY runtime state.
 
-This helper is intentionally opt-in. ORRERY does not overwrite an existing
-Claude statusLine command. Operators who choose this helper receive a compact
-status line, including the context percentage Claude Code reports, while the
-quota and context fields are copied into dashboard runtime state.
+The legacy Tier1 installer enables this helper in Claude Code's statusLine
+when the operator approves the settings merge. Without an existing command,
+it displays a compact status line with Claude Code's reported context
+percentage and records quota and context in runtime state.
 
-An operator who already has a status line keeps it by wrapping it::
+The settings merge can wrap an existing command with --exec. The following
+command wraps a shell script in a manual setup.
 
-    claude_quota_observe.py --exec bash ~/.claude/statusline-command.sh
+    python3 ~/.agentstack/dashboard/claude_quota_observe.py --exec bash ~/.claude/statusline-command.sh
 
-In that form this helper only observes: the payload is forwarded unchanged on
-the wrapped command's stdin and its output is passed through verbatim.
+The helper forwards the payload to the wrapped command's stdin and passes
+through its output and exit status. Operators can remove the helper from
+their Claude settings.
 """
 
 from __future__ import annotations
@@ -172,15 +174,15 @@ def _remaining(window: object) -> float | None:
     return max(0.0, min(100.0, 100.0 - used))
 
 
-def _delegate(command: list[str], raw: str) -> int:
+def _delegate(command: list[str], raw: bytes) -> int:
     """Run the operator's own status line with the untouched payload."""
     try:
-        result = subprocess.run(command, input=raw, text=True, capture_output=True)
+        result = subprocess.run(command, input=raw, capture_output=True)
     except OSError as error:
         print(f"[statusline unavailable: {error}]")
         return 0
-    sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr)
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
     return result.returncode
 
 
@@ -194,11 +196,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read()
     except OSError:
-        raw = ""
+        raw = b""
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
     except json.JSONDecodeError:
         payload = None
     if not isinstance(payload, dict):

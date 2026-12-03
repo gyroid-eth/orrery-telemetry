@@ -268,7 +268,7 @@ def test_codex_invalid_duration_does_not_manufacture_window(value):
 
 def _observe(argv, payload, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT", str(tmp_path / "claude-quota.json"))
-    monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(payload.encode())))
     code = claude_quota_observe.main(argv)
     return code, capsys.readouterr()
 
@@ -306,6 +306,19 @@ def test_observer_keeps_the_status_line_when_the_payload_is_unreadable(tmp_path,
     assert code == 0
     assert captured.out == "MY LINE"
     assert not (tmp_path / "claude-quota.json").exists()
+
+
+def test_observer_preserves_crlf_and_non_utf8_bytes(tmp_path):
+    snapshot = tmp_path / "quota.json"
+    script = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.buffer.write(b'\\xff\\r\\n')"
+    payload = b'{\r\n"model":{"id":"\xff"},"rate_limits":{"five_hour":{"used_percentage":10}}\r\n}\r\n'
+    observed = subprocess.run(
+        [sys.executable, claude_quota_observe.__file__, "--exec", sys.executable, "-c", script],
+        input=payload, capture_output=True, timeout=10,
+        env={**os.environ, "AGENTSTACK_RUNTIME_DIR": str(tmp_path), "AGENTSTACK_CLAUDE_QUOTA_SNAPSHOT": str(snapshot)},
+    )
+    assert (observed.returncode, observed.stdout, observed.stderr) == (0, payload, b"\xff\r\n")
+    assert json.loads(snapshot.read_text())["rate_limits"]["five_hour"]["used_percentage"] == 10
 
 
 def test_observer_without_exec_still_prints_its_own_line(tmp_path, monkeypatch, capsys):
