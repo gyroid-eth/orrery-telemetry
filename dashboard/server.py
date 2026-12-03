@@ -12365,7 +12365,7 @@ def do_spawn(payload: dict) -> dict:
     harness = payload.get("harness")
     native = {"claude": ("claude-code", "claudecode"),
               "codex": ("codex-cli", "codex"), "gemini": ("gemini",)}
-    connection_rows = []
+    connection = {}
     is_native = provider in ("deepseek", "strata")
     if provider not in native:
         try:
@@ -12374,11 +12374,10 @@ def do_spawn(payload: dict) -> dict:
             connections['validate_id'](provider)
             if not is_native and raw_provider != provider:
                 raise ValueError('invalid_connection_id')
-            connection_rows = _spawn_catalog_providers()
-            matches = [row for row in connection_rows if row.get('id') == provider]
+            matches = [row for row in _spawn_catalog_providers() if row.get('id') == provider]
             if len(matches) == 1:
-                row = matches[0]
-                kind_args = {'kind': row['kind']} if 'kind' in row else {}
+                connection = matches[0]
+                kind_args = {'kind': connection['kind']} if 'kind' in connection else {}
                 connections['connection_kind'](provider, **kind_args)
                 is_native = True
             elif len(matches) > 1:
@@ -12403,7 +12402,7 @@ def do_spawn(payload: dict) -> dict:
     # Metadata is resolved here; launcher arguments only come from our spec.
     payload = dict(payload) if FRESH_MODE else {k: v for k, v in payload.items() if k not in ("harness", "helper_model")}
     if (not FRESH_MODE and "base" not in payload and "tools" not in payload
-            and any(row.get('id') == provider and row.get('relayed') for row in connection_rows)):
+            and connection.get('relayed')):
         payload["base"] = "mail-only"
     unavailable = _spawn_unavailable_error()
     if unavailable:
@@ -12411,7 +12410,7 @@ def do_spawn(payload: dict) -> dict:
     _request, error = _spawn_request(payload)
     if error:
         return error
-    if is_native and any(row.get('id') == provider and row.get('workspace_restricted') for row in connection_rows):
+    if is_native and connection.get('workspace_restricted'):
         directory = _request.get('work_dir') or _request['dir']
         if not _spawn_workspace_allowed(provider, directory):
             return {'ok': False, 'error_code': 'connection_workspace_not_allowed',
@@ -12427,13 +12426,12 @@ def do_spawn(payload: dict) -> dict:
         if _bind_claude_child_cli_path(HOOKS_DIR) is None:
             return {"ok": False, "error": "could not find the claude a child would run "
                     "(hooks/claude-child-bin.sh failed); choose a model explicitly or retry"}
-    default_model = (
-        _claude_spawn_default_model()
-        if provider == "claude"
-        else next((row['default_model'] for row in connection_rows
-                   if row.get('id') == provider and row.get('model_source') == 'opencode-go'), '')
-        # Codex resolves its default from the current local catalog.
-    )
+    default_model = ''
+    if provider == 'claude':
+        default_model = _claude_spawn_default_model()
+    elif connection.get('model_source') == 'opencode-go':
+        default_model = connection['default_model']
+    # Codex resolves its default from the current local catalog.
     model = (payload.get("model") or default_model).strip()
     effort = (payload.get("effort") or "").strip().lower()
     # Claude in Chrome. The request is authoritative: omitted / false means
@@ -12500,10 +12498,9 @@ def do_spawn(payload: dict) -> dict:
             effort_arg=bool(effort),
         )
     elif is_native:
-        selections = []
-        dynamic = next((row for row in connection_rows if row.get('id') == provider
-                        and row.get('dynamic_models') is True), None)
-        dynamic_go = dynamic and dynamic.get('model_source') == 'opencode-go'
+        helper_args = ()
+        dynamic = connection.get('dynamic_models') is True
+        dynamic_go = dynamic and connection.get('model_source') == 'opencode-go'
         if dynamic:
             error = dynamic_effort_error(provider, model, effort, helper_model)
             if error:
@@ -12514,35 +12511,38 @@ def do_spawn(payload: dict) -> dict:
                     raise ValueError('url_selection_required')
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
                     mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
-                    model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'))
-                selections.append({'id': harness, 'available': True})
+                    model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'),
+                    effort=effort or None)
             except (ValueError, OSError, TypeError, KeyError) as exc:
-                hint = _spawn_harness_setup_hint(harness, str(exc))
+                reason = str(exc)
+                if reason == 'invalid_effort':
+                    return {'ok': False, 'error': 'effort not supported for model and harness'}
+                hint = _spawn_harness_setup_hint(harness, reason)
                 return {'ok': False, 'error': hint or 'configured URL/model selection is unavailable',
                         'error_code': 'spawn_pair_unavailable'}
-        elif 'url_index' in payload or 'url_key' in payload:
-            return {'ok': False, 'error': 'url_index requires a dynamic Local connection'}
-        for row in connection_rows:
-            if row.get("id") != provider:
-                continue
-            for candidate in row.get("models", []):
+        else:
+            if 'url_index' in payload or 'url_key' in payload:
+                return {'ok': False, 'error': 'url_index requires a dynamic Local connection'}
+            selections = []
+            for candidate in connection.get('models', []):
                 if isinstance(candidate, dict) and candidate.get("id") == model:
                     selections.extend(h for h in candidate.get("harnesses", [])
                                       if h.get("id") == harness)
-        selected = selections[0] if len(selections) == 1 else None
-        if not selected or selected.get("available") is not True:
-            hint = _spawn_harness_setup_hint(harness, selected.get("reason") if selected else None)
-            return {"ok": False, "error": hint or "model and harness are unavailable",
-                    "error_code": "spawn_pair_unavailable"}
-        if effort and effort not in (selected.get("efforts") or []):
-            return {"ok": False, "error": "effort not supported for model and harness"}
-        try:
-            helper = harness_helpers.validate_helper_model(helper_model,
-                selected.get('helper_models') or [harness_helpers.SAME])
-        except ValueError:
-            return {'ok': False, 'error': 'invalid helper model for model and harness',
-                    'error_code': 'invalid_helper_model'}
-        helper_args = ('--helper-model', helper) if helper != 'same' else ()
+            selected = selections[0] if len(selections) == 1 else None
+            if not selected or selected.get("available") is not True:
+                hint = _spawn_harness_setup_hint(harness, selected.get("reason") if selected else None)
+                return {"ok": False, "error": hint or "model and harness are unavailable",
+                        "error_code": "spawn_pair_unavailable"}
+            if effort and effort not in (selected.get("efforts") or []):
+                return {"ok": False, "error": "effort not supported for model and harness"}
+            try:
+                helper = harness_helpers.validate_helper_model(helper_model,
+                    selected.get('helper_models') or [harness_helpers.SAME])
+            except ValueError:
+                return {'ok': False, 'error': 'invalid helper model for model and harness',
+                        'error_code': 'invalid_helper_model'}
+            if helper != 'same':
+                helper_args = ('--helper-model', helper)
         spec = SpawnLaunchSpec(
             provider=provider, program=harness, model=model, script=SPAWN_SCRIPT,
             provider_args=("--harness", harness, "--backend", provider)
