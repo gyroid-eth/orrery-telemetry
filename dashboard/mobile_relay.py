@@ -814,6 +814,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class ReaderServer(ThreadingHTTPServer):
+    # Tailscale Serve opens one backend connection per parallel desktop asset request.
+    request_queue_size = 128
+
     def server_close(self):
         if hasattr(self,'mobile_push'):self.mobile_push.close()
         if hasattr(self,'mobile_mail'):self.mobile_mail.close()
