@@ -8855,7 +8855,16 @@ _WIN_TRUNC_RE = re.compile(
     r"(?im)^\s*Model:\s*[^\n]*\bwith\s+([\d.]+\s*[MK])\s+"
     r"con(?:t(?:e(?:x(?:t)?)?)?)?(?:[.…]{1,3})?\)?\s*$"
 )
-_CODEX_USAGE_WARNING_RE = re.compile(r" +⚠ weekly limit: only (?:100|[1-9]?\d)% left · /status")
+_CODEX_USAGE_WINDOW = r"(?:5h|daily|weekly|monthly|annual|(?:secondary )?usage)"
+_CODEX_USAGE_PERCENT = r"(?:100|[1-9]?\d|<1)%"
+# Codex falls back to a shorter notice when the composer has less space.
+_CODEX_USAGE_WARNING_RE = re.compile(
+    rf" *⚠ {_CODEX_USAGE_WINDOW}(?:"
+    rf" limit: (?:only )?{_CODEX_USAGE_PERCENT} left"
+    r"(?: · resets at (?:(?:[01]\d|2[0-3]):[0-5]\d|(?:[1-9]|1[0-2]):[0-5]\d [AP]M)"
+    r"(?: on (?:[1-9]|[12]\d|3[01]) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))?)?"
+    r"(?: · /status)?"
+    rf"| {_CODEX_USAGE_PERCENT} left)")
 _NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
 _STATUSLINE_HINT_RE = re.compile(
     r"ctx:\s*\d+%\s*used|Context\s+\d+%\s*(?:left|used)"
@@ -8953,11 +8962,21 @@ _CODEX_INTERRUPT_END_RE = re.compile(
     r"(?: · Running hooks)?"
     r"(?: · (?:1 background terminal|(?:[2-9]|[1-9][0-9]+) background terminals)"
     r" running · /ps to view · /stop to close)?$")
+# Codex alternates between • and ◦ in terminals without true color.
+_CODEX_WORK_GLYPHS = "•▌●◦"
+_CODEX_BACKGROUND_WAIT_LABEL = "Waiting for background terminal"
+_CODEX_BACKGROUND_WAIT_PREFIX_RE = re.compile(
+    rf"[{_CODEX_WORK_GLYPHS}]\s+{_CODEX_BACKGROUND_WAIT_LABEL}\b")
+_CODEX_WORK_CLOCK = r"(?:(\d{1,16})h )?(?:([0-5]?\d)m )?([0-5]?\d)s"
 _CODEX_NATIVE_WORK_RE = re.compile(
-    r"[•▌●] (?:Working|Thinking|Starting MCP servers|Compacting context)(?= \(|…$)")
-_CODEX_BARE_WORK_RE = re.compile(r"[•▌●] (?:Working|Thinking) \(\d+ ?s\)")
+    rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking|Compacting context|{_CODEX_BACKGROUND_WAIT_LABEL}|"
+    r"Starting MCP servers(?: \(\d+/\d+\): .+)?) "
+    rf"\({_CODEX_WORK_CLOCK} • " + _CODEX_INTERRUPT_END_RE.pattern)
+_CODEX_BARE_WORK_RE = re.compile(rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking) \(\d+ ?s\)")
+_CODEX_BARE_BACKGROUND_WAIT_RE = re.compile(
+    rf"[{_CODEX_WORK_GLYPHS}] {_CODEX_BACKGROUND_WAIT_LABEL} \({_CODEX_WORK_CLOCK}\)")
 _CODEX_TRUNCATED_WORK_RE = re.compile(
-    r"^[•▌●]\s+(?:Working|Thinking)(?: \(([^\n]*))?…$")
+    rf"^[{_CODEX_WORK_GLYPHS}]\s+(?:Working|Thinking|{_CODEX_BACKGROUND_WAIT_LABEL})(?: \(([^\n]*))?…$")
 _CODEX_ELAPSED_PREFIX_RE = re.compile(
     r"\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+)\s*s\s*)?(\d*)\s*")
 _LAST_T_RE = re.compile(
@@ -9555,19 +9574,29 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def timed_codex_work(row):
         return _ACTIVE_T_RE.search(row) and _WORK_RE.search(row) and _CODEX_INTERRUPT_END_RE.search(row)
 
-    if extended_codex_footer:
-        # Only native auxiliary rows may separate the spinner and composer.
-        # The first ordinary output row ends the search for current work.
-        for index in range(len(current) - 1, max(-1, len(current) - 26), -1):
+    if codex_composer:
+        # Background waits and extended footers require a current native status block.
+        scan_start = max(0, len(current) - 25)
+        for index in range(len(current) - 1, scan_start - 1, -1):
             if index in fenced_rows:
                 break
             row = current[index].rstrip()
-            if not row or row.startswith("  └ Tip: ") or _CODEX_USAGE_WARNING_RE.fullmatch(row):
+            if not row or _CODEX_USAGE_WARNING_RE.fullmatch(row):
                 continue
-            if _CODEX_NATIVE_WORK_RE.match(row) and (timed_codex_work(row)
-                    or _CODEX_BARE_WORK_RE.fullmatch(row) or _codex_truncated_work(row) is not None):
+            if extended_codex_footer and row.startswith("  └ Tip: "):
+                continue
+            # A single detail row is part of the spinner directly above it.
+            if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
+                row = current[index - 1].rstrip()
+            if (extended_codex_footer or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
+                _CODEX_NATIVE_WORK_RE.fullmatch(row)
+                or _CODEX_BARE_WORK_RE.fullmatch(row)
+                or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(row)
+                or _codex_truncated_work(row) is not None
+            ):
                 return "work", row
             break
+    if extended_codex_footer:
         return "wait", ""
 
     # The work marker must reach the end of this block, rather than merely
@@ -9575,10 +9604,11 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     # supported minimal UI; prose mentioning that hint is not a control.
     def continuation(row):
         value = row.strip()
-        if not value:
+        if not value or (codex_composer and _CODEX_USAGE_WARNING_RE.fullmatch(row.rstrip())):
             return True
         return (row[:1].isspace()
-                and not value.startswith(("⏺", "•", "❯", "›", "```", "~~~", "Hooks need review"))
+                and value[0] not in _CODEX_WORK_GLYPHS
+                and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
 
@@ -9587,12 +9617,15 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     # end that block. The label itself still has at most two wrapped lines.
     for start in range(len(current) - 1, max(-1, len(current) - 26), -1):
         block = current[start:]
+        # Background waits above a Codex composer were checked with the native block.
+        if codex_composer and _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(block[0]):
+            continue
         if start in fenced_rows or not block[0].strip() or not all(continuation(row) for row in block[1:]):
             continue
         # Codex puts its work indicator at column zero. Indented copies may
         # appear in output immediately above a composer or queue.
         if block[0][0].isspace() and (
-                queue_removed or (codex_composer and block[0].lstrip()[0] in "•▌●")):
+                queue_removed or (codex_composer and block[0].lstrip()[0] in _CODEX_WORK_GLYPHS)):
             continue
         for width in range(1, min(3, len(block)) + 1):
             label = block[:width]
@@ -9601,16 +9634,20 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             candidate = "\n".join(row.strip() for row in label)
             if candidate == "esc to interrupt":
                 return "work", candidate
-            if not (_is_activity_glyph(candidate[0]) or candidate[0] in "▌●"):
+            codex_glyph = candidate[0] in _CODEX_WORK_GLYPHS
+            if not (_is_activity_glyph(candidate[0]) or codex_glyph):
                 continue
             # Codex uses the same timed interrupt UI for MCP initialization.
             # It may append the exact background-terminal summary after the
             # hint; nothing else may follow it.
-            if width == 1 and candidate[0] in "•▌●" and timed_codex_work(candidate):
-                return "work", candidate
-            if (width == 1 and codex_composer and label[0].startswith(('•', '▌', '●'))
-                    and _codex_truncated_work(candidate) is not None):
-                return "work", candidate
+            if width == 1 and codex_glyph:
+                if timed_codex_work(candidate):
+                    return "work", candidate
+                if codex_composer and (
+                    _CODEX_BARE_WORK_RE.fullmatch(candidate)
+                    or _codex_truncated_work(candidate) is not None
+                ):
+                    return "work", candidate
             if width > 1 and len(label[0].strip()) == 1:
                 candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
             match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
@@ -9658,7 +9695,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     act = act or "wait"
     work_secs = work_disp = last_disp = None
     if act == "work":
-        t = _ACTIVE_T_RE.search(work_block)
+        t = _ACTIVE_T_RE.search(work_block) or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(work_block)
         if t:
             work_secs, work_disp = _dur(
                 int(t.group(1) or 0), int(t.group(2) or 0), int(t.group(3)))
