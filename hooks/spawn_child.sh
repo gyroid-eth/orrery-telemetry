@@ -5,13 +5,9 @@ unset NO_COLOR
 
 # A child can launch another managed child. Its private browser directory
 # must not follow the launcher into a new tmux session.
-if [[ -n "${AGENTSTACK_EGO_SHIM_DIR:-}" ]]; then
-  _ags_path=":${PATH-}:"
-  _ags_path="${_ags_path//":$AGENTSTACK_EGO_SHIM_DIR:"/:}"
-  _ags_path="${_ags_path#:}"
-  export PATH="${_ags_path%:}"
-  unset _ags_path AGENTSTACK_EGO_SHIM_DIR
-fi
+EGO_LAUNCH_ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ego_launch_environment.sh"
+. "$EGO_LAUNCH_ENV_HELPER" || exit 1
+ags_ego_launch_environment interop
 
 if [[ "${AGENTSTACK_FRESH_CLIENT_CONTEXT+x}" == x || "${AGENTSTACK_RUNTIME_MODE:-legacy}" == fresh ]]; then
   _ags_fresh_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -328,6 +324,7 @@ CHILD_TOOLS_FROM_DEFAULTS=false
 CHILD_DEFAULT_TOOLS_NOTICE=""
 CLAUDE_CHILD_TOOL_FLAGS=""
 CLAUDE_CHILD_EGO_BIN_DIR=""
+CLAUDE_CHILD_EGO_RECEIPT=""
 WORKTREE_BASE="${AGENTSTACK_WORKTREE_ROOT:-${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/worktrees}"
 if [[ "$WORKTREE_BASE" == "~" ]]; then
     WORKTREE_BASE="$HOME"
@@ -3128,12 +3125,20 @@ build_embedded_task_prompt() {
 # that the child's shell reads once and removes.
 claude_child_launch_command() {
     local inner="$CHILD_WORKSPACE_PRELUDE"' export PATH="$HOME/.local/bin:$PATH";'
+    if [[ -n "${CHILD_EGO_ENV_PREFIX:-}" ]]; then
+        inner+=" $CHILD_EGO_ENV_PREFIX"
+    fi
     if [[ -n "${CLAUDE_CHILD_EGO_BIN_DIR:-}" ]]; then
-        local ego_dir
+        local ego_dir ego_receipt ego_python ego_helper
         printf -v ego_dir '%q' "$CLAUDE_CHILD_EGO_BIN_DIR"
-        inner+=" ego_bin_dir=$ego_dir;"
-        inner+=' _ags_ego_cleanup() { rm -f -- "$ego_bin_dir/ego-browser"; rmdir -- "$ego_bin_dir" 2>/dev/null || :; };'
-        inner+=' trap _ags_ego_cleanup EXIT; export AGENTSTACK_EGO_SHIM_DIR="$ego_bin_dir" PATH="$ego_bin_dir:$PATH";'
+        printf -v ego_receipt '%q' "$CLAUDE_CHILD_EGO_RECEIPT"
+        printf -v ego_python '%q' "${AGENTSTACK_PYTHON:-python3}"
+        printf -v ego_helper '%q' "$HOOKS_DIR/child_tools.py"
+        inner+=" ego_bin_dir=$ego_dir; ego_receipt=$ego_receipt;"
+        inner+=" _ags_ego_cleanup() { $ego_python -B $ego_helper ego-discard --receipt \"\$ego_receipt\" >/dev/null 2>&1 || :; };"
+        inner+=' trap _ags_ego_cleanup EXIT;'
+        inner+=" $ego_python -B $ego_helper ego-verify --receipt \"\$ego_receipt\" || exit 1;"
+        inner+=' export AGENTSTACK_EGO_SHIM_DIR="$ego_bin_dir" PATH="$ego_bin_dir:$PATH";'
     fi
     inner+=' MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
     if [[ -n "${CLAUDE_CHILD_TOOL_FLAGS:-}" ]]; then
@@ -3156,9 +3161,9 @@ claude_child_launch_command() {
 }
 
 discard_claude_ego_shim() {
-    if [[ -n "${CLAUDE_CHILD_EGO_BIN_DIR:-}" ]]; then
-        rm -f -- "$CLAUDE_CHILD_EGO_BIN_DIR/ego-browser"
-        rmdir -- "$CLAUDE_CHILD_EGO_BIN_DIR" 2>/dev/null || :
+    if [[ -n "${CLAUDE_CHILD_EGO_RECEIPT:-}" ]]; then
+        "${AGENTSTACK_PYTHON:-python3}" -B "$HOOKS_DIR/child_tools.py" ego-discard \
+            --receipt "$CLAUDE_CHILD_EGO_RECEIPT" >/dev/null 2>&1 || :
     fi
 }
 
@@ -3180,6 +3185,7 @@ claude_chrome_prompt_block() {
 claude_tools_plan() {
     CLAUDE_CHILD_TOOL_FLAGS=""
     CLAUDE_CHILD_EGO_BIN_DIR=""
+    CLAUDE_CHILD_EGO_RECEIPT=""
     local flags spec
     local sandbox_args=() ego_args=()
     if [[ "$STANDALONE" != true ]]; then
@@ -3188,13 +3194,17 @@ claude_tools_plan() {
     spec="$CHILD_TOOLS_SPEC"
     # Legacy --claude-chrome requests have no parsed base/tools selection.
     [[ -n "$spec" ]] || spec='{"base":"default","tools":{}}'
+    CHILD_EGO_ENV_PREFIX="$(child_ego_environment_prefix "$spec" "$CLAUDE_CHILD_CHROME")"
     if [[ "$spec" == *'"browser_mode":"ego"'* ]]; then
         [[ "$STANDALONE" != true ]] || ego_args=(--standalone)
-        CLAUDE_CHILD_EGO_BIN_DIR="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-prepare \
+        CLAUDE_CHILD_EGO_RECEIPT="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-prepare --receipt \
             --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$AGENTSTACK_CHILD_SANDBOX" \
             ${ego_args[@]+"${ego_args[@]}"})" || return 1
         ego_args=()
-        [[ -z "$CLAUDE_CHILD_EGO_BIN_DIR" ]] || ego_args=(--ego-legacy-spawn)
+        if [[ -n "$CLAUDE_CHILD_EGO_RECEIPT" ]]; then
+            CLAUDE_CHILD_EGO_BIN_DIR="${CLAUDE_CHILD_EGO_RECEIPT#* }"
+            ego_args=(--ego-legacy-spawn)
+        fi
     fi
     flags="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" claude-plan --spec "$spec" \
         --cwd "$WORK_DIR" \
@@ -3263,6 +3273,34 @@ write_child_codex_tools_record() {
     fi
     mkdir -p "$RUNTIME_DIR/child-agents" || return 1
     "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" codex-record --spec "$CHILD_TOOLS_SPEC" --out "$record"
+}
+
+child_ego_environment_prefix() {
+    local mode
+    mode="$(ags_ego_interop_mode "$1")"
+    [[ "${2:-}" != true ]] || mode=interop
+    printf '. %q && ags_ego_launch_environment%s || exit 1;' "$EGO_LAUNCH_ENV_HELPER" "${mode:+ $mode}"
+}
+
+prepare_codex_ego() {
+    CODEX_EGO_SHELL_PREFIX=""
+    local sandbox prefix
+    local single_quote="'" quote_escape="'\"'\"'"
+    prefix="$(child_ego_environment_prefix "${CHILD_TOOLS_SPEC:-}")"
+    CODEX_EGO_SHELL_PREFIX="${prefix//$single_quote/$quote_escape}"
+    CODEX_EGO_ENABLED=false
+    [[ "${CHILD_TOOLS_SPEC:-}" == *'"browser_mode":"ego"'* ]] || return 0
+    sandbox="$1"
+    sandbox="${sandbox#--sandbox }"
+    sandbox="${sandbox%% *}"
+    local shim
+    shim="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-shell-prefix \
+        --spec "$CHILD_TOOLS_SPEC" --runtime-dir "$RUNTIME_DIR" \
+        --provider codex --sandbox "$sandbox")" || return 1
+    [[ -n "$shim" ]] || return 0
+    prefix+=" $shim"
+    CODEX_EGO_SHELL_PREFIX="${prefix//$single_quote/$quote_escape}"
+    CODEX_EGO_ENABLED=true
 }
 
 # Prepares the launch record a resume needs (hooks/claude_chrome_policy.py has
@@ -3372,7 +3410,7 @@ start_harness_child() {
         --prompt-file "$prompt_file" --tools "$tools_spec" ${native_args[@]+"${native_args[@]}"})" || return 1
     rm -f "$prompt_file"
     command="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" command \
-        --state "$HARNESS_STATE" --agent-name "$CHILD_NAME")" || return 1
+        --state "$HARNESS_STATE" --agent-name "$CHILD_NAME" --runtime-dir "$RUNTIME_DIR")" || return 1
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
         "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; $command" || return 1
@@ -3718,7 +3756,8 @@ PY
     else
         TMUX_ENV_ARGS=(-e "CLAUDECODE=1" -e "AGENTSTACK_RESERVED_IDENTITY=1" -e "AGENT_NAME=$CHILD_NAME" -e "PROJECT_KEY=$PROJECT_KEY" -e "AGENTSTACK_PROJECT_KEY=$PROJECT_KEY" -e "AGENTSTACK_HOOKS_DIR=$HOOKS_DIR" -e "AGENTSTACK_RUNTIME_DIR=$RUNTIME_DIR" -e "AGENTSTACK_MCP_URL=$MCP_URL" -e "AGENTSTACK_MAIL_ENV=$MAIL_ENV" -e "AGENTSTACK_MAIL_HTTP_BEARER_MODE=$HTTP_BEARER_MODE" -e "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=$CHILD_RESUME_RETENTION_DAYS" -e "AGENTSTACK_TERMINAL=$TERMINAL_SETTING" -e "AGENTSTACK_AUTO_OPEN_CHILD=$AUTO_OPEN_CHILD")
         if [[ "$USE_CODEX" == true ]]; then
-            TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$(codex_permission_flags)")
+            CODEX_CHILD_PERMISSION_FLAGS="$(codex_permission_flags)"
+            TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$CODEX_CHILD_PERMISSION_FLAGS")
         else
             TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_APPROVAL=$(codex_approval_flags)")
         fi
@@ -3742,6 +3781,7 @@ PY
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_BIN=$CHILD_CODEX_BIN")
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_MODEL=$CHILD_MODEL" -e "AGENTSTACK_CODEX_EFFORT=$CODEX_EFFORT")
         ensure_child_proxy_parent before codex || exit 1
+        prepare_codex_ego "$CODEX_CHILD_PERMISSION_FLAGS" || exit 1
         warn_windows_screen_session
         if ! write_child_codex_tools_record; then
             echo "Error: could not record the tools selected for $CHILD_NAME" >&2
@@ -3795,6 +3835,10 @@ ${TASK}"
             CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
         fi
         CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
+        if [[ "$CODEX_EGO_ENABLED" == true ]]; then
+            CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+            CODEX_PROMPT+="$CODEX_EGO_PROMPT"
+        fi
         if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
             echo "Error: could not prepare the Codex task for $CHILD_NAME" >&2
             exit 1
@@ -3807,6 +3851,7 @@ ${TASK}"
                 '"$(codex_child_environment_exports_quoted)"'
                 '"$CODEX_CHILD_PATH_SETUP_QUOTED"';
                 '"$CHILD_WORKSPACE_PRELUDE"'
+                '"$CODEX_EGO_SHELL_PREFIX"'
                 # The child never sources a user-side bootstrap: identity comes
                 # from the reserved name and token file, and a failing script
                 # under set -e would take the whole session with it (2026-09-03).
@@ -4626,7 +4671,8 @@ if [[ -n "$HARNESS" ]]; then
 else
     TMUX_ENV_ARGS=(-e "CLAUDECODE=1" -e "AGENTSTACK_RESERVED_IDENTITY=1" -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_NAME" -e "PROJECT_KEY=$PROJECT_KEY" -e "AGENTSTACK_PROJECT_KEY=$PROJECT_KEY" -e "AGENTSTACK_HOOKS_DIR=$HOOKS_DIR" -e "AGENTSTACK_RUNTIME_DIR=$RUNTIME_DIR" -e "AGENTSTACK_MCP_URL=$MCP_URL" -e "AGENTSTACK_MAIL_ENV=$MAIL_ENV" -e "AGENTSTACK_MAIL_HTTP_BEARER_MODE=$HTTP_BEARER_MODE" -e "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=$CHILD_RESUME_RETENTION_DAYS" -e "AGENTSTACK_TERMINAL=$TERMINAL_SETTING" -e "AGENTSTACK_AUTO_OPEN_CHILD=$AUTO_OPEN_CHILD")
     if [[ "$USE_CODEX" == true ]]; then
-        TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$(codex_permission_flags)")
+        CODEX_CHILD_PERMISSION_FLAGS="$(codex_permission_flags)"
+        TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$CODEX_CHILD_PERMISSION_FLAGS")
     else
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_APPROVAL=$(codex_approval_flags)")
     fi
@@ -4654,6 +4700,7 @@ elif [[ "$USE_CODEX" == true ]]; then
         exit 1
     fi
     ensure_child_proxy_parent before codex || exit 1
+    prepare_codex_ego "$CODEX_CHILD_PERMISSION_FLAGS" || exit 1
     warn_windows_screen_session
     if ! write_child_codex_tools_record; then
         echo "Error: could not record the tools selected for $CHILD_NAME" >&2
@@ -4701,6 +4748,10 @@ elif [[ "$USE_CODEX" == true ]]; then
     # Codex startup: inject a bootstrap prompt that points the child to inbox.
     CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
     CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
+    if [[ "$CODEX_EGO_ENABLED" == true ]]; then
+        CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+        CODEX_PROMPT+="$CODEX_EGO_PROMPT"
+    fi
     if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
         echo "Error: could not prepare the Codex task for $CHILD_NAME" >&2
         exit 1
@@ -4714,6 +4765,7 @@ elif [[ "$USE_CODEX" == true ]]; then
                 '"$(codex_child_environment_exports_quoted)"'
                 '"$CODEX_CHILD_PATH_SETUP_QUOTED"';
                 '"$CHILD_WORKSPACE_PRELUDE"'
+                '"$CODEX_EGO_SHELL_PREFIX"'
             # See the pre-registered path: no user-side bootstrap is sourced.
             # See the pre-registered path: the product owns the launch flags and
             # never hands off to a user-side launcher.

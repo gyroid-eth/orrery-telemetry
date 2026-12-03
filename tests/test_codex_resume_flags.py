@@ -16,6 +16,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -319,7 +320,8 @@ def test_resume_honours_installer_settings_and_extra_roots(policy_env, monkeypat
     assert len(dirs) == len(set(dirs))
 
 
-def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch):
+@pytest.mark.parametrize("hook_layout", ["current", "old-wsl", "old-linux", "missing-shell"])
+def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch, hook_layout):
     tmp_path, project = policy_env
     rollout = tmp_path / "rollout-session.jsonl"
     session_id = SESSION_ID
@@ -338,6 +340,14 @@ def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch)
     hooks.mkdir()
     for helper in ("child_resume.py", "child_tools.py", "screen_state.py"):
         shutil.copy2(ROOT / "hooks" / helper, hooks)
+    if hook_layout == "current":
+        shutil.copy2(ROOT / "hooks/ego_launch_environment.sh", hooks)
+    if hook_layout.startswith("old-"):
+        monkeypatch.setattr(server, "_child_tools_module", lambda: SimpleNamespace(
+            ego_on_wsl=lambda: hook_layout == "old-wsl",
+            read_codex_record=lambda _: {"tools": {"browser_mode": "off"}},
+        ))
+    monkeypatch.setattr(server, "HOOKS_DIR", str(hooks))
     (install_home / "bin/lib").mkdir(parents=True, exist_ok=True)
     copy_client_library(install_home)
     runner = (
@@ -390,6 +400,27 @@ def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch)
     assert "AGENTSTACK_CODEX_CHILD_MCP_PROFILE=orrery-only" in inner
     assert (child_home / "config.toml").is_file()
     assert ".codex/bin/codex_agent_bootstrap.sh" not in inner
+
+    bin_dir = tmp_path / "fixture-bin"
+    bin_dir.mkdir()
+    codex = bin_dir / "codex"
+    codex.write_text('#!/bin/sh\ntest -z "${AGENTSTACK_EGO_SHIM_DIR+x}${WSL_INTEROP+x}" || exit 6\n'
+                     'if command -v ego-browser; then exit 7; fi\nprintf "codex resumed\\n"\n')
+    codex.chmod(0o700)
+    (hooks / "cleanup-child-agent.sh").write_text("exit 0\n")
+    shim = tmp_path / "fixture shim"
+    shim.mkdir()
+    (shim / "ego-browser").write_text("#!/bin/sh\nexit 7\n")
+    (shim / "ego-browser").chmod(0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(shim, target_is_directory=True)
+    inherited = os.pathsep.join((str(shim), f"{shim}/.", f"{shim}//", str(shim), str(alias)))
+    env = {"PATH": os.pathsep.join((inherited, str(bin_dir), os.defpath)), "HOME": str(tmp_path),
+           "AGENTSTACK_EGO_SHIM_DIR": str(shim), "WSL_INTEROP": "/run/WSL/fixture"}
+    completed = subprocess.run(["/bin/bash", "-c", inner], env=env, text=True,
+                               capture_output=True, timeout=10)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "codex resumed"
 
 
 @pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol"])

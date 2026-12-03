@@ -27,6 +27,9 @@ set -euo pipefail
 
 PROG="spawn_gemini_child.sh"
 HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+EGO_LAUNCH_ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ego_launch_environment.sh"
+. "$EGO_LAUNCH_ENV_HELPER" || exit 1
+ags_ego_launch_environment interop
 AGENTSTACK_HOME_DIR="${AGENTSTACK_HOME:-}"
 if [[ -z "$AGENTSTACK_HOME_DIR" ]]; then
   AGENTSTACK_HOME_DIR="$(cd "$HOOKS_DIR/.." && pwd)"
@@ -144,7 +147,10 @@ case "$RESOURCE_TTL" in
 esac
 
 if [[ ${#GEMINI_TOOLS[@]} -gt 0 ]]; then
-  "$PYTHON_BIN" "$HOOKS_DIR/child_tools.py" parse --provider gemini "${GEMINI_TOOLS[@]}" >/dev/null || exit 2
+  interactive_options=()
+  case "$platform" in Darwin|Linux) interactive_options=(--gemini-interactive) ;; esac
+  "$PYTHON_BIN" "$HOOKS_DIR/child_tools.py" parse --provider gemini \
+    ${interactive_options[@]+"${interactive_options[@]}"} "${GEMINI_TOOLS[@]}" >/dev/null || exit 2
 fi
 
 command -v tmux >/dev/null 2>&1 || { echo "$PROG: tmux not found" >&2; exit 1; }
@@ -445,6 +451,7 @@ export AGENTSTACK_PYTHON=$(printf '%q' "$PYTHON_BIN")
 export AGENTSTACK_EXTRA_PROTECTED_ROOTS=$(printf '%q' "$AGENTSTACK_EXTRA_PROTECTED_ROOTS")
 . $(printf '%q' "$PROJECT_CONTEXT_HELPER") || exit 1
 agentstack_apply_workspace_context "\$PWD" "\$AGENTSTACK_PROJECT_KEY" || exit 1
+. $(printf '%q' "$EGO_LAUNCH_ENV_HELPER") && ags_ego_launch_environment || exit 1
 RESOURCES=$(printf '%q' "$RESOURCES")
 git_excludes_file=$(printf '%q' "$GIT_EXCLUDES_FILE")
 

@@ -350,9 +350,9 @@
       ? next.browser_modes : null;
   }
 
-  function paintEgoReason() {
+  function paintEgoReason(next) {
     if (!egoReason) return;
-    const reason = catalog?.browser_ego_reason || '';
+    const reason = next?.browser_ego_reason || catalog?.browser_ego_reason || '';
     egoReason.hidden = !reason;
     egoReason.textContent = reason;
   }
@@ -363,7 +363,7 @@
   }
 
   function syncBrowser(next, reset = false) {
-    paintEgoReason();
+    paintEgoReason(next);
     if (reset) { browserChosen = false; browserAuth = ''; }
     const modes = browserModes(next);
     if (modes) {

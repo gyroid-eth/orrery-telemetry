@@ -19,7 +19,7 @@ def run(body):
                  'spawnEffortInfo', 'resolveSpawnEffort', 'spawnEffectiveEffort',
                  'spawnSelectedProviderCapabilities', 'spawnProviderStandalone', 'spawnProviderRequirementsMissing',
                  'spawnProviderAcceptsResources', 'spawnProviderHasFixedEffort', 'buildSpawnPayload',
-                 'renderSpawnDshApproval']
+                 'renderSpawnDshApproval', 'spawnEgoAvailability', 'renderSpawnEgo']
     script = picker + '\nconst SpawnPicker=module.exports;\n' + '\n'.join(function(n) for n in functions)
     script += """
 let spmSelectedProvider='deepseek',spmSelectedModel='fixture',spmSelectedHarness='hermes';
@@ -36,6 +36,33 @@ let spmProviders=normalizeSpawnProviders({providers:[{id:'deepseek',models:[{id:
     result = subprocess.run(['node', '-e', script + '\n' + body], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+def test_ego_picker_reacts_to_parent_and_dsh_approval():
+    hermes, dsh = run('''
+const spmBrowserCatalog={browser_modes:{hermes:['off'],dsh:['off']},browser:{
+ public_profile:{id:'Profile 5'},login_profile_count:1,ego:{
+ harness_reasons:{hermes:'requires a managed local terminal',dsh:'requires full access'},
+ parented_harness_reasons:{dsh:'requires full access'},dsh_full_access_reason:''}}};
+const select=SPM('spm-ego-auth');
+const state=()=>{renderSpawnEgo();return [select.disabled,SPM('spm-ego-hint').textContent];};
+const standalone=state();
+SPM('spm-parent').value='FixtureParent';
+const parented=state();select.value='public';
+const hermes=buildSpawnPayload();SPM('spm-parent').value='';
+const cleared=state();
+spmSelectedHarness='dsh';const defaultDsh=state();
+SPM('spm-dsh-approval-mode').value='danger-full-access';
+const full=state();select.value='login';const dsh=buildSpawnPayload();
+console.log(JSON.stringify([[standalone,parented,hermes,cleared],[defaultDsh,full,dsh]]));
+''')
+    assert hermes[:2] == [[True, 'requires a managed local terminal'], [False, '']]
+    assert hermes[2]['parent'] == 'FixtureParent'
+    assert hermes[2]['tools'] == {'browser_mode': 'ego', 'browser_auth': 'public'}
+    assert hermes[3][0] is True
+    assert dsh[:2] == [[True, 'requires full access'], [False, '']]
+    assert dsh[2]['dsh_approval_mode'] == 'danger-full-access'
+    assert dsh[2]['tools'] == {'browser_mode': 'ego', 'browser_auth': 'login'}
 
 
 @pytest.mark.parametrize('default,value,explicit,expected', [

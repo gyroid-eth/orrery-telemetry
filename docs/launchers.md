@@ -11,11 +11,21 @@
 
 ## WSL2 の子で ego lite を使う
 
-WSL interop を有効にし、Windows に ego lite をインストールして起動します。Dashboard の設定（`dashboard/index.html`）で公開用またはログイン用のプロファイルを登録します。**New agent** または **Mobile** で **ego lite** とログインの有無を選びます。`POST /api/spawn` では `tools.browser_mode` に `"ego"` を指定し、`tools.browser_profile` または `tools.browser_auth` を渡します。Claude Code を起動する前に、選んだプロファイルが実行中のアプリにあることを確認します。
+WSL interop を有効にし、Windows に ego lite をインストールして起動します。Dashboard の設定（`dashboard/index.html`）で公開用またはログイン用のプロファイルを登録します。**New agent** または **Mobile** で **ego lite** とログインの有無を選びます。`POST /api/spawn` では `tools.browser_mode` に `"ego"` を指定し、`tools.browser_profile` または `tools.browser_auth` を渡します。子を起動する前に、選んだプロファイルが実行中のアプリにあることを確認します。
 
-WSL2 の legacy モードでは、standalone の Claude Code エージェントと、`AGENTSTACK_CHILD_SANDBOX=off` の親付き Claude Code 子を新規起動するときに利用できます。再開・再起動、fresh／global モード、Codex・dsh・Hermes・Antigravity では、WSL2 の ego lite を利用できません。macOS ではネイティブの ego lite CLI を使用します。
+Desktop の **New agent** では、Hermes は親を指定し、dsh は承認設定で **Full access** を選ぶと、起動条件を満たす場合に ego lite を選択できます。Mobile はスタンドアロンと既定の承認設定で起動するため、WSL2 の Hermes と dsh で ego lite を使う場合は Desktop の **New agent** または API を利用してください。
 
-選択された Claude 子は、起動専用ディレクトリの `ego-browser` を使います。ファイルやスクリーンショットの保存先を指定するには、Linux 側のパスを `wslpath -w` で Windows のパスに変換してください。`path` を省略し、返された Windows のパスを `wslpath -u` で変換することもできます。生の `/tmp/...` や `/mnt/c/...` は `C:\tmp\...` や `C:\mnt\c\...` として解釈される場合があります。Windows では、CLI のバージョンと `nodejs` の出力が stderr に出ることがあります。
+WSL2 では次の legacy 管理起動で利用できます。管理外・fresh・global の起動では Windows shim を使えません。macOS ではネイティブの ego lite CLI を使用します。
+
+| ハーネス | 必要な起動設定 | 管理再開 |
+| --- | --- | --- |
+| Claude Code | standalone、または `AGENTSTACK_CHILD_SANDBOX=off` の親付き子 | ego lite を使うには新規起動 |
+| Codex | `danger-full-access`。`read-only` と `workspace-write` では Windows interop が利用不可 | 保存済みのプロファイルを再検証して使用 |
+| dsh | 明示的に `dsh_approval_mode: "danger-full-access"` を選択 | 保存済みのプロファイルを再検証して使用 |
+| Hermes | `AGENTSTACK_CHILD_SANDBOX=off` の親付き子で、管理されたローカル端末を使用 | 保存済みのプロファイルを再検証して使用 |
+| Antigravity | 管理された対話起動で端末 sandbox が無効。standalone では `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off` を明示し、子 sandbox も無効にする | 保存済みのプロファイルを再検証して使用 |
+
+選択された子は、起動専用ディレクトリの `ego-browser` を使います。ファイルやスクリーンショットの保存先を指定するには、Linux 側のパスを `wslpath -w` で Windows のパスに変換してください。`path` を省略し、返された Windows のパスを `wslpath -u` で変換することもできます。生の `/tmp/...` や `/mnt/c/...` は `C:\tmp\...` や `C:\mnt\c\...` として解釈される場合があります。Windows では、CLI のバージョンと `nodejs` の出力が stderr に出ることがあります。
 
 ## Codex の予約 hook
 

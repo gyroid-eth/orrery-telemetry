@@ -1,6 +1,8 @@
 """Native resume reads only the exact child's callback and retained identity."""
+import http.client
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import shlex
 import subprocess
@@ -11,6 +13,8 @@ import pytest
 from hooks import child_resume as resume
 from dashboard import server
 from hooks import harness_child as native
+from _dashboard_http_fixture import dashboard_http_fixture, install_offline_quotas
+from test_mobile_relay import serving
 
 
 pytestmark = pytest.mark.usefixtures('isolated_native_mcp_sources')
@@ -105,7 +109,10 @@ def test_native_dashboard_dispatch_and_failed_startup_rollback(tmp_path, monkeyp
     monkeypatch.setattr(server, '_agent_program', lambda _: harness)
     monkeypatch.setattr(server, '_resume_registration', lambda *a: registration)
     monkeypatch.setattr(server, '_native_resume_launcher_ready', lambda: True)
-    monkeypatch.setattr(server, '_native_prepare_resume', lambda *a: None)
+    def prepare_resume(root, name, *, child_sandbox):
+        assert (root, name, child_sandbox) == (runtime, 'FirstAgent', 'on')
+    monkeypatch.setattr(server, '_child_sandbox_mode', lambda: 'on')
+    monkeypatch.setattr(server._standard_catalog_module().thin_launcher(), 'prepare_resume', prepare_resume)
     monkeypatch.setattr(server, '_register_claude_resume', lambda *a, **k: True)
     mail, launches = [], []
     monkeypatch.setattr(server, '_set_claude_mail_retired', lambda *a, **k: mail.append(k['retired']))
@@ -122,6 +129,82 @@ def test_native_dashboard_dispatch_and_failed_startup_rollback(tmp_path, monkeyp
     assert mail == ([False] if launch_ok else [False, True])
     current = resume._load_state(runtime / 'child-agents/FirstAgent.json')
     assert ('resume_in_progress_at' in current) is launch_ok
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'hermes'])
+@pytest.mark.parametrize('ego', [False, True], ids=['no-ego', 'ego'])
+def test_dashboard_only_native_resume_with_legacy_hooks(tmp_path, monkeypatch, harness, ego):
+    runtime, state, document, _ = child(tmp_path, 'FirstAgent', harness)
+    if ego:
+        document['tools'] = {'base': 'default', 'tools': {'browser_mode': 'ego', 'browser_profile': 'Profile 5'}}
+        resume._atomic_json(Path(document['state_dir']) / 'input.json', document)
+
+    dashboard = tmp_path / 'install' / 'dashboard'
+    hooks = dashboard.parent / 'hooks'
+    dashboard.mkdir(parents=True)
+    hooks.mkdir()
+    (hooks / 'harness_child.py').write_text('''
+def prepare_resume(runtime_dir, name, project_key=None):
+    assert project_key is None
+    (runtime_dir / 'prepared').write_text(name)
+''')
+    launcher = hooks / 'spawn_child.sh'
+    launcher.write_text('''#!/bin/bash
+NATIVE_RESUME_CONTRACT=1
+[[ "$1" == --resume-native && "$2" == FirstAgent ]] || exit 6
+[[ -z "${AGENTSTACK_EGO_SHIM_DIR+x}${WSL_INTEROP+x}" ]] || exit 7
+if command -v ego-browser; then exit 8; fi
+printf 'native resumed\\n'
+''')
+    shim = tmp_path / 'inherited shim'
+    shim.mkdir()
+    (shim / 'ego-browser').write_text('#!/bin/sh\nexit 9\n')
+    (shim / 'ego-browser').chmod(0o700)
+    alias = tmp_path / 'alias'
+    alias.symlink_to(shim, target_is_directory=True)
+    path = os.pathsep.join((str(shim), f'{shim}/.', f'{shim}//', str(shim), str(alias), os.defpath))
+    env = {'PATH': path, 'HOME': str(tmp_path), 'AGENTSTACK_EGO_SHIM_DIR': str(shim),
+           'WSL_INTEROP': '/run/WSL/fixture'}
+    mail = []
+    launched = []
+
+    def launch(argv, **_):
+        result = subprocess.run(['/bin/bash', '-c', argv[-1]], env=env, capture_output=True, text=True, timeout=5)
+        launched.append(result)
+        return {'ok': result.returncode == 0, 'adapter': 'detached'}
+
+    monkeypatch.setattr(server._standard_catalog_module(), '__file__', str(dashboard / 'managed_catalog.py'))
+    monkeypatch.setattr(server, 'HOOKS_DIR', str(hooks))
+    monkeypatch.setattr(server, 'SPAWN_SCRIPT', str(launcher))
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
+    monkeypatch.setattr(server, '_child_resume_module', lambda: resume)
+    monkeypatch.setattr(server, '_child_tools_module', lambda: object())
+    monkeypatch.setattr(server, '_is_wsl', lambda: True)
+    monkeypatch.setattr(server, '_agent_program', lambda _: harness)
+    monkeypatch.setattr(server, '_resume_registration', lambda *a: state)
+    monkeypatch.setattr(server, '_has_session', lambda _: False)
+    monkeypatch.setattr(server, '_register_claude_resume', lambda *a: mail.append('authenticate') or True)
+    monkeypatch.setattr(server, '_set_claude_mail_retired', lambda *a, **k: mail.append(k['retired']))
+    monkeypatch.setattr(server, '_launch_claude_resume_tmux', launch)
+
+    install_offline_quotas(server, monkeypatch=monkeypatch)
+    with serving(dashboard_http_fixture(server)) as port:
+        with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as connection:
+            connection.request('POST', '/api/jump', json.dumps({'session': 'FirstAgent', 'open': False}),
+                               {'Content-Type': 'application/json'})
+            response = connection.getresponse()
+            status, answer = response.status, json.load(response)
+
+    if ego:
+        assert status == 400 and not answer['ok']
+        assert 'Update the installed hooks' in answer['error']
+        assert not mail and not launched and not (runtime / 'prepared').exists()
+        assert resume._load_state(runtime / 'child-agents/FirstAgent.json') == state
+    else:
+        assert status == 200 and answer['action'] == 'resumed', answer
+        assert mail == ['authenticate', False]
+        assert (runtime / 'prepared').read_text() == 'FirstAgent'
+        assert launched[0].stdout == 'native resumed\n'
 
 
 def test_native_missing_id_is_unavailable_before_mail_or_tmux(tmp_path, monkeypatch):
@@ -371,7 +454,7 @@ def test_generation_failure_preserves_husk_and_retained_identity(tmp_path, monke
     monkeypatch.setattr(server, '_native_resume_launcher_ready', lambda: True)
     def fail(*args):
         raise ValueError('generator_unavailable')
-    monkeypatch.setattr(server, '_native_prepare_resume', fail)
+    monkeypatch.setattr(server._standard_catalog_module().thin_launcher(), 'prepare_resume', fail)
     monkeypatch.setattr(server, '_register_claude_resume', lambda *a: pytest.fail('Mail called'))
     monkeypatch.setattr(server, '_launch_claude_resume_tmux', lambda *a, **k: pytest.fail('husk touched'))
     result = server._do_resume_native('FirstAgent', 'dsh', replace_husk=True)
@@ -632,7 +715,7 @@ def test_jump_preserves_finished_native_husk_when_generation_fails(tmp_path, mon
         if reason:
             raise resume.ResumeStateError(reason, 'Native resume HOME prerequisites are unavailable')
         raise ValueError('untrusted-private-exception-text')
-    monkeypatch.setattr(server, '_native_prepare_resume', fail)
+    monkeypatch.setattr(server._standard_catalog_module().thin_launcher(), 'prepare_resume', fail)
     monkeypatch.setattr(server, '_tmux_run', lambda *a, **k: pytest.fail('husk changed before config generation'))
     monkeypatch.setattr(server, '_register_claude_resume', lambda *a: pytest.fail('Mail called'))
     result = server.do_jump('FirstAgent', open_terminal=False)

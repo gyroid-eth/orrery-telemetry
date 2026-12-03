@@ -3111,6 +3111,11 @@ OFF = legacy snapshot+comet mode">
             </div>
             <div class="spm-hint">Unchecked follows your Claude settings. The deviceId is an instruction the child follows, not a lock on other browsers.</div>
           </div>
+          <div class="spm-row full" id="spm-ego-row" hidden>
+            <label class="spm-lab" for="spm-ego-auth">ego lite</label>
+            <select id="spm-ego-auth" aria-describedby="spm-ego-hint" disabled></select>
+            <div class="spm-hint" id="spm-ego-hint" aria-live="polite"></div>
+          </div>
         </div>
       </details>
     </div>
@@ -38973,6 +38978,7 @@ function normalizeSpawnProviders(catalog){
 let spmWorktreeForced=false,spmWorktreeChoice=false;
 let spmProviderRequirementStatus='';
 let spmEffortExplicit=false;
+let spmBrowserCatalog=null;
 function spawnSelectedProviderCapabilities(){
   const provider=spmProviders.find(item=>item.id===spmSelectedProvider);
   return provider&&provider.capabilities||{};
@@ -39275,6 +39281,7 @@ function renderSpawnHarnesses(provider){
   if(alternatives.some(h=>h.id===previous))select.value=previous;
   SPM('spm-helper-field').hidden=!alternatives.length;select.disabled=!alternatives.length;
   renderSpawnDshApproval(spmSelectedHarness);
+  renderSpawnEgo();
   renderSpawnEfforts(provider);
 }
 function renderSpawnDshApproval(harness){
@@ -39290,6 +39297,33 @@ function renderSpawnDshApproval(harness){
     : select.value==='auto-review'
       ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
       : 'Ask before granting access beyond the workspace.';
+}
+function spawnEgoAvailability(catalog,harness,parented,approval){
+  const ego=catalog?.browser?.ego;
+  if(!ego?.parented_harness_reasons)return null;
+  const key=({'codex-cli':'codex','gemini':'antigravity','agy':'antigravity'})[harness]||harness;
+  if(!Array.isArray(catalog.browser_modes?.[key]))return null;
+  if(key==='dsh'&&approval==='danger-full-access'&&typeof ego.dsh_full_access_reason==='string')
+    return {reason:ego.dsh_full_access_reason};
+  if(parented)return {reason:ego.parented_harness_reasons[key]||''};
+  return {reason:catalog.browser_modes[key].includes('ego')?'':(ego.harness_reasons?.[key]||ego.reason)};
+}
+function renderSpawnEgo(){
+  const row=SPM('spm-ego-row'),select=SPM('spm-ego-auth');
+  const previous=select.value;
+  const availability=spawnEgoAvailability(spmBrowserCatalog,spmSelectedHarness,
+    !!SPM('spm-parent').value.trim(),SPM('spm-dsh-approval-mode').value);
+  row.hidden=!availability;
+  const prefs=spmBrowserCatalog?.browser;
+  const publicProfile=availability?.reason===''&&!!prefs?.public_profile?.id;
+  const login=availability?.reason===''&&prefs?.login_profile_count===1;
+  select.innerHTML='<option value="">Use launch defaults</option>'
+    +(publicProfile?'<option value="public">No sign-in</option>':'')
+    +(login?'<option value="login">Sign in</option>':'');
+  select.disabled=!(publicProfile||login);
+  select.value=(previous==='public'&&publicProfile||previous==='login'&&login)?previous:'';
+  SPM('spm-ego-hint').textContent=availability?.reason||
+    (select.disabled&&availability?'Configure an ego lite profile in Settings.':'');
 }
 function spawnEffortInfo(provider){
   const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
@@ -39372,7 +39406,9 @@ async function loadSpawnCatalog(seq){
       throw new Error('adjective catalog unavailable');
     renderSpawnNames(catalog.names);
     selectSpawnName('');
+    spmBrowserCatalog=catalog;
     renderSpawnProviders(providers);
+    renderSpawnEgo();
     renderSpawnDirs(catalog.dirs);
     const computerUse=SPM('spm-computer-use');
     computerUse.disabled=catalog.computer_use!==true||catalog.capabilities?.tools===false;
@@ -39443,6 +39479,8 @@ function openSpawnModal(){
   SPM('spm-terminal').checked=false;SPM('spm-terminal').onchange=()=>{spmTerminalExplicit=true;};
   SPM('spm-harnesses').innerHTML='';SPM('spm-helper-field').hidden=true;
   renderSpawnDshApproval('');
+  spmBrowserCatalog=null;
+  renderSpawnEgo();
   spmProviders=[];spmAdjectives=[];spmSuggestedName='';
   spmSuggestedPrefix='';spmSuggestedScientist='';
   spmIdentitySeq++;spmIdentityState='auto';spmIdentityError='';
@@ -39498,6 +39536,7 @@ function setSpawnStat(msg,cls){
 document.addEventListener('change',e=>{
   if(e.target&&e.target.id==='spm-parent'){
     applySpawnProviderCapabilities(spmProviders.find(item=>item.id===spmSelectedProvider));
+    renderSpawnEgo();
     updateSpawnButton();
   }
   if(e.target&&e.target.id==='spm-worktree'){
@@ -39505,10 +39544,13 @@ document.addEventListener('change',e=>{
   }
   if(e.target&&e.target.id==='spm-dsh-approval-mode'){
     renderSpawnDshApproval(spmSelectedHarness);
+    renderSpawnEgo();
   }
   if(e.target&&e.target.id==='spm-chrome'){
+    if(e.target.checked)SPM('spm-ego-auth').value='';
     SPM('spm-chrome-opts').classList.toggle('on',e.target.checked);
   }
+  if(e.target&&e.target.id==='spm-ego-auth'&&e.target.value)resetSpawnChrome();
 });
 
 // Esc でモーダルを閉じる
@@ -39549,7 +39591,9 @@ function buildSpawnPayload(){
   const resources=(SPM('spm-resources')&&SPM('spm-resources').value||'').trim();
   if(spawnProviderAcceptsResources(spawnSelectedProviderCapabilities())&&resources)
     payload.resources=resources;
-  if(payload.provider==='claude'&&SPM('spm-chrome')&&SPM('spm-chrome').checked){
+  const ego=SPM('spm-ego-auth');
+  const egoAuth=ego&&!ego.disabled?ego.value:'';
+  if(!egoAuth&&payload.provider==='claude'&&SPM('spm-chrome')&&SPM('spm-chrome').checked){
     payload.claude_chrome=true;
     const device=(SPM('spm-chrome-device').value||'').trim();
     if(device)payload.claude_chrome_device=device;
@@ -39557,6 +39601,7 @@ function buildSpawnPayload(){
   const computerUse=SPM('spm-computer-use');
   if(computerUse&&!computerUse.disabled&&computerUse.value)
     payload.tools={screen:{access:computerUse.value,server:'orrery-screen'}};
+  if(egoAuth)payload.tools={...payload.tools,browser_mode:'ego',browser_auth:egoAuth};
   if(SPM('spm-worktree').checked){
     payload.worktree=true;
     const base=SPM('spm-worktree-base').value.trim();

@@ -1603,8 +1603,8 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
     def launch(argv, **kwargs):
         assert kwargs["include_identity"] and f"--conversation {SID}" in argv[-1]
         assert any(arg.startswith("AGENTSTACK_TOOLS_CHANGE_GENERATION=") for arg in argv)
-        if host == "wsl":
-            assert "WSL_INTEROP=/run/WSL/fixture" in argv
+        assert ("WSL_INTEROP=/run/WSL/fixture" in argv) == (
+            host == "wsl" and change.get("computer_use") != "off")
         assert agy.run(runtime, NAME, conversation=SID) == 0
         return {"ok": True, "adapter": "detached", "tmux_identity": IDENTITY.split("|", 1)[1]}
 
