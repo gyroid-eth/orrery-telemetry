@@ -1477,31 +1477,42 @@ def foreground(
             raise ServiceError("another service process owns this state root") from exc
         environment = os.environ.copy()
         environment["AGENTSTACK_MAIL_ENV_FILE"] = str(env_file.resolve(strict=False))
+        # A launchd job can also use an older or operator-supplied service env.
+        # Only supply a default when neither source names the setting.
+        values = _read_env_file(env_file)
+        for key in ("AGENTSTACK_MAIL_LOG_RICH_ENABLED", "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED"):
+            environment.setdefault(key, values.get(key, "false"))
         if fresh_config is not None:
             for key in ('AGENTSTACK_FRESH_CLIENT_CONTEXT', 'AGENTSTACK_CLIENT_CONFIG', 'AGENTSTACK_GLOBAL_SERVER_CONFIG'):
                 environment.pop(key, None)
             environment['AGENTSTACK_RUNTIME_MODE'] = 'fresh'
-        # The child keeps the authority lock descriptor open.  If the wrapper
-        # disappears, a replacement wrapper still cannot start a second writer
-        # for this state root while the original server remains alive.
-        process = subprocess.Popen(
-            command,
-            env=environment,
-            start_new_session=True,
-            pass_fds=(lock_handle.fileno(),),
-        )
+        process: subprocess.Popen[Any] | None = None
         shutdown_signal: int | None = None
 
         def forward(signum: int, _frame: Any) -> None:
             nonlocal shutdown_signal
-            shutdown_signal = signum
-            _signal_process_group(process.pid, signum)
+            if shutdown_signal is None:
+                shutdown_signal = signum
+                if process is not None:
+                    _signal_process_group(process.pid, signum)
 
         previous = {
             signum: signal.signal(signum, forward)
             for signum in (signal.SIGTERM, signal.SIGINT)
         }
         try:
+            if shutdown_signal is not None:
+                return -shutdown_signal
+            # The child keeps the authority lock descriptor open, so another
+            # wrapper cannot start a second writer if this wrapper disappears.
+            process = subprocess.Popen(
+                command,
+                env=environment,
+                start_new_session=True,
+                pass_fds=(lock_handle.fileno(),),
+            )
+            if shutdown_signal is not None:
+                _signal_process_group(process.pid, shutdown_signal)
             while True:
                 try:
                     return process.wait(timeout=0.25)
@@ -1514,9 +1525,12 @@ def foreground(
                             else -shutdown_signal
                         )
         finally:
-            for signum, handler in previous.items():
-                signal.signal(signum, handler)
-            _terminate_process_group(process)
+            try:
+                if process is not None:
+                    _terminate_process_group(process, term_already_sent=shutdown_signal is not None)
+            finally:
+                for signum, handler in previous.items():
+                    signal.signal(signum, handler)
     finally:
         lock_handle.close()
 

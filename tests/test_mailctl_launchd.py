@@ -580,7 +580,7 @@ def test_the_last_thing_before_the_spawn_is_the_launchd_check() -> None:
     pinned is that nothing observable happens between the check and the spawn.
     """
     source = MAILCTL.read_text()
-    spawn = source.index('nohup /bin/bash "$MAIL_RUNNER"')
+    spawn = source.index('nohup "$PYTHON_BIN" "$log_runner" "$LOGFILE" /bin/bash "$MAIL_RUNNER"')
     guard = source.rindex('case "$(launchd_state)" in', 0, spawn)
     between = source[source.index("esac", guard) + len("esac") : spawn]
     for probe in ("endpoint_port_open", "health_ok", "wait_for_health", "launchctl"):
@@ -1061,6 +1061,8 @@ def test_a_later_start_finds_the_runner_instead_of_racing_a_second_one(
     first = _mailctl(first_env, "start")
     assert first.returncode != 0
     pid = _runner_pid(pidfile)
+    first_pids = _ledger_pids(env)
+    assert len(first_pids) == 2, first_pids  # runner shell and its startup delay
     sweep_env = dict(
         env,
         AGENTSTACK_MAIL_START_GRACE="30",
@@ -1073,11 +1075,8 @@ def test_a_later_start_finds_the_runner_instead_of_racing_a_second_one(
     assert "not listening yet" in sweep.stderr, sweep.stderr
     assert time.monotonic() - began < 5, "the sweep waited a full grace on a foreign start"
     assert _runner_pid(pidfile) == pid, "a second runner replaced the first"
-    # The runner appends its own pid to the ledger once per start: a second
-    # spawn would show as a second shell pid there. (The delay and the fake
-    # server append theirs too, so count runner shells, not lines.)
-    runner_shells = [pid for pid in _ledger_pids(env) if pid == _runner_pid(pidfile)]
-    assert len(_ledger_pids(env)) <= 3 and runner_shells == [pid], _ledger_pids(env)
+    # Another spawn would append another shell and delay to the ledger.
+    assert _ledger_pids(env) == first_pids
     time.sleep(12)
     # Diagnose before asserting the outcome: if the runner died in the
     # meantime the later start legitimately spawns a new one, and a pid
@@ -1086,6 +1085,8 @@ def test_a_later_start_finds_the_runner_instead_of_racing_a_second_one(
     later = _mailctl(sweep_env, "start")
     assert later.returncode == 0, later.stderr
     assert _runner_pid(pidfile) == pid, "the later start replaced a live runner"
+    assert _ledger_pids(env)[:2] == first_pids
+    assert len(_ledger_pids(env)) == 3  # the original shell's server is ready
 
 
 def test_start_reports_a_runner_that_exits_before_listening(cold_boot) -> None:
