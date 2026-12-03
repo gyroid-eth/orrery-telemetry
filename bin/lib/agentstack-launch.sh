@@ -140,7 +140,8 @@ ags_tmux_project_options() {
 ags_tmux_clear_git_command() {
   local session="$1" name separator=""
   for name in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; do
-    printf '%s%q set-environment -r -t %q %q' "$separator" "$TMUX_BIN" "=$session" "$name"
+    # Escape the exact-match prefix so zsh does not expand it as a command path.
+    printf '%s%q set-environment -r -t \\=%q %q' "$separator" "$TMUX_BIN" "$session" "$name"
     separator=" && "
   done
 }
