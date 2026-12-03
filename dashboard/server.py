@@ -3571,6 +3571,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     persistent_profiles = _persistent_profiles()
     classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree)
                        for name, session in sessions.items()}
+    with _TPATH_LOCK:
+        claude_path_generation = _TPATH_GENERATION
     record_timing("inputs")
     screens, environment = _roster_tmux_observations(sessions, classifications)
     record_timing("pane_runtime")
@@ -3995,16 +3997,22 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         if owner is not None and program in {"claude", "claude-code"}:
             read_conversation_reason = functools.cache(functools.partial(
                 _claude_conversation_reason, read_register_parameters=register_parameters))
+        category = row.get("category") or ""
+        claude_resolution = None
+        if kind == "claude" and bound and category in _RESUME_CATEGORIES:
+            # The scoped self receipt already proved this path. Preserve its
+            # ownership against legacy searches and reuse it in the forecast.
+            _remember_exact_claude_transcript(name, transcript, claude_path_generation)
+            claude_resolution = (True, transcript, None)
         forecast = None
-        if deferred or owner is not None:
+        if deferred or owner is not None or claude_resolution is not None:
             forecast = dict(
                 terminal_adapter=terminal_adapter,
                 read_conversation_reason=read_conversation_reason,
-                read_claude_path=lambda name: _cached_claude_transcript_path(
+                read_claude_path=lambda name: claude_resolution or _cached_claude_transcript_path(
                     name, catalog_key=claude_catalog_key(), cache_files=True),
                 read_transcript_cwd=_finished_claude_cwd,
             )
-        category = row.get("category") or ""
 
         def resume_fields():
             capability = _resume_capability_for_row(name, program or "", category=category, fresh_inputs=forecast)
@@ -4015,7 +4023,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         forecast_path = launch_path = None
         resume_inputs = resume_config(kind) if stopped is not None else ()
         if stopped is not None and kind == "claude" and resume_inputs[:2] != (True, "none"):
-            resolution = _cached_claude_transcript_path(
+            resolution = claude_resolution or _cached_claude_transcript_path(
                 name, catalog_key=claude_catalog_key(), cache_files=True,
                 read_candidates=claude_candidate_versions, read_windows=claude_search_windows,
                 read_scores=claude_transcript_scores)
@@ -5617,6 +5625,14 @@ def _store_claude_transcript_resolution(
     return path
 
 
+def _remember_exact_claude_transcript(session, path, generation):
+    with _TPATH_LOCK:
+        if generation == _TPATH_GENERATION:
+            _claim_transcript(path, session, 1 << 30, exact=True)
+            _TPATH_CACHE.pop(session, None)
+    _invalidate_resume_capability_cache(session)
+
+
 def _cached_claude_transcript_path(
     session: str, *, refresh_catalog: bool = False, catalog_key=None, cache_files=False,
     read_candidates=None, read_windows=None, read_scores=None,
@@ -5629,13 +5645,9 @@ def _cached_claude_transcript_path(
         catalog_key = _claude_transcript_catalog_key(refresh=refresh_catalog)
     indexed = _indexed_transcript(session, cache_files=True) if cache_files else _indexed_transcript(session)
     if indexed:
-        with _TPATH_LOCK:
-            if generation == _TPATH_GENERATION:
-                _claim_transcript(indexed, session, 1 << 30, exact=True)
-                _TPATH_CACHE.pop(session, None)
         # An exact result is revalidated from the index every time. Keeping
         # it as a heuristic answer would resurrect a removed receipt.
-        _invalidate_resume_capability_cache(session)
+        _remember_exact_claude_transcript(session, indexed, generation)
         return True, indexed, catalog_key
     with _TPATH_LOCK:
         hit = _TPATH_CACHE.get(session)

@@ -349,7 +349,17 @@ def test_build_agents_exports_binding_for_claude(binding, monkeypatch, surface):
     monkeypatch.setattr(server, "_tmux_row_state", lambda *a: ("claude-code", "agent", True, None))
     monkeypatch.setattr(server, "_agent_runtime", lambda *a: {})
     monkeypatch.setattr(server, "_provider_stall_view", lambda *a: None)
-    monkeypatch.setattr(server, "_resume_capability_for_row", lambda *a, **kw: "not_required")
+    # A supported terminal reaches the resume forecast on Linux too.
+    monkeypatch.setattr(server, "_resume_opens_terminal", lambda: True)
+    monkeypatch.setattr(server, "_terminal_adapter", lambda: "terminal")
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+
+    def resume_capability(name, program, *, category, fresh_inputs=None):
+        if surface == "retired":
+            assert fresh_inputs["read_claude_path"](name) == (True, str(binding["transcript"]), None)
+        return "not_required"
+
+    monkeypatch.setattr(server, "_resume_capability_for_row", resume_capability)
     monkeypatch.setattr(server, "_retired_names", lambda *a: {AGENT})
     monkeypatch.setattr(server, "_has_retired_at", lambda: True)
     monkeypatch.setattr(server, "_claude_row_mail_fields", lambda *a, **kw: {})
@@ -360,3 +370,6 @@ def test_build_agents_exports_binding_for_claude(binding, monkeypatch, surface):
     assert rows[0]["history_session_id"] == SID
     assert rows[0]["history_receipt_ts"] == RECEIPT_TS
     assert rows[0]["transcript_path"] == (None if surface == "stale" else str(binding["transcript"]))
+    if surface == "retired":
+        owner, _score, exact = server._TPATH_OWNER[str(binding["transcript"])]
+        assert owner == AGENT and exact
