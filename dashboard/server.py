@@ -2754,7 +2754,7 @@ def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, 
     if not registration or registration["agent_id"] != mail_agent_id:
         return None
     codex = program in {"codex", "codex-cli"}
-    if codex and not _instance_codex_launch_matches(name, session, registration):
+    if codex and not _codex_pane_launch_matches(name, session, registration):
         return None
     if not codex and (type(session.get("created")) is not int or session["created"] <= 0):
         return None
@@ -2768,16 +2768,18 @@ def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, 
     return None
 
 
-def _instance_codex_launch_matches(name: str, session: dict, registration: dict) -> bool:
+def _codex_pane_launch_matches(name: str, session: dict, registration: dict) -> bool:
+    """Verify the current pane's session-local launch against its registration."""
     marker = session.get("codex_launch_id", "")
-    if not re.fullmatch(r"[a-f0-9]{32}", marker):
+    if not isinstance(marker, str) or not re.fullmatch(r"[a-f0-9]{32}", marker):
         return False
     launch = _card_private_mapping(Path(CODEX_LAUNCH_DIR) / f"{registration['agent_id']}.json")
+    project_matches = _INSTANCE_SCOPE.project_matches if _INSTANCE_SCOPE is not None else lambda a, b: a == b
     if (launch.get("schema_version") != 1 or launch.get("provider") != "codex"
             or type(launch.get("agent_id")) is not int
             or launch.get("agent_id") != registration["agent_id"] or launch.get("agent_name") != name
             or launch.get("program") != registration["program"] or launch.get("binding_conflicted") is not False
-            or not _INSTANCE_SCOPE.project_matches(launch.get("project_key"), registration["project_key"])
+            or not project_matches(launch.get("project_key"), registration["project_key"])
             or launch.get("launch_id") != marker):
         return False
     return bool(_card_session_env(name, session, "AGENTSTACK_CODEX_LAUNCH_ID", marker))
@@ -3631,11 +3633,21 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         if not deferred:
             record_timing("transcripts")
         registration = None
-        if registrations is not None and project_key and row.get("project_key") == project_key:
+        if registrations is not None and project_key and row.get("project_key") in (None, project_key):
             registered = registrations.by_project.get((project_key, name))
-            if registered is not None and registered["program"] == row.get("program"):
-                registration = {"agent_id": registered["id"], "project_key": project_key,
-                                "program": registered["program"], "model": registered["model"]}
+            if registered is not None and registered["program"] == program:
+                candidate = {"agent_id": registered["id"], "project_key": project_key,
+                             "program": registered["program"], "model": registered["model"]}
+                if row.get("project_key") == project_key:
+                    registration = candidate
+                elif (_INSTANCE_SCOPE is None and live_tmux and session
+                      and program in _CODEX_PROGRAMS and row.get("history_binding") == "bound"
+                      and _codex_pane_launch_matches(name, session, candidate)):
+                    # The scoped history binding verifies the receipt. A matching
+                    # session-local launch also proves which same-named registration
+                    # owns this live pane; the historical name index alone cannot.
+                    row["project_key"] = project_key
+                    registration = candidate
         screen_launch = screen_launches.get(name) if name not in unbound_panes else None
         def read_card(**options):
             return card_fields(row, session or {}, runtime_by_name.get(name, {}), registration, codex_catalog,
@@ -4566,6 +4578,11 @@ def graph_payload(days: float, show_all: bool) -> dict:
         if not binding or binding.get("history_binding") != "bound":
             return {}
         row.update(binding)
+        if program in _CODEX_PROGRAMS and _INSTANCE_SCOPE is None:
+            index = _batched_registrations()
+            if (index is not None and name in index.project_by_name and index.project_by_name[name] is None
+                    and not _codex_pane_launch_matches(name, session, registration)):
+                return {}
         provenance = _card_codex_provenance(row, session, registration) if program in _CODEX_PROGRAMS else {}
         return _session_context_fields(row, session, registration, provenance)
 
