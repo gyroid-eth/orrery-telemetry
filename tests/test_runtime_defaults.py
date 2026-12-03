@@ -145,7 +145,8 @@ def _normalize_sample_paths(value, manifest):
     if isinstance(value, list):
         return [_normalize_sample_paths(item, manifest) for item in value]
     if isinstance(value, str):
-        for source, target in replacements:
+        # A fixture HOME can sit inside the repository when TMPDIR is local.
+        for source, target in sorted(replacements, key=lambda pair: len(pair[0]), reverse=True):
             value = value.replace(source, target)
         marker = "/mail-service/renders/"
         if marker in value:
@@ -916,14 +917,16 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
     assert str(
         install_dir / "integrations/codex_app/src/agentstack_codex_app/mcp_server.py"
     ) in manifest["owned_files"]
-    expected_skill_links = [
-        {
-            "path": str(home / prefix / name),
-            "target": str(install_dir / "skills" / name),
-        }
-        for prefix in (".claude/skills", ".codex/skills", ".gemini/config/skills")
-        for name in ("delegate", "log")
-    ]
+    expected_skill_links = []
+    for prefix in (".claude/skills", ".codex/skills", ".gemini/config/skills"):
+        for name in ("delegate", "log"):
+            link = home / prefix / name
+            parent, info = link.parent.stat(), link.lstat()
+            expected_skill_links.append({
+                "path": str(link), "target": str(install_dir / "skills" / name),
+                "parent_id": [parent.st_dev, parent.st_ino],
+                "link_id": [info.st_dev, info.st_ino, info.st_ctime_ns],
+            })
     assert manifest["skill_links"] == expected_skill_links
     for record in expected_skill_links:
         link = pathlib.Path(record["path"])
@@ -1061,8 +1064,12 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
         "AGENTSTACK_MAIL_ENROLL_BIN"
     ]
     assert normalized_env == sample["env"]
-    for key in ("retained_paths", "purge_paths", "notes", "skill_links"):
+    for key in ("retained_paths", "purge_paths", "notes"):
         assert _normalize_sample_paths(manifest[key], manifest) == sample[key]
+    sample_skill_links = _normalize_sample_paths(manifest["skill_links"], manifest)
+    for record in sample_skill_links:
+        record.update(parent_id=[0, 0], link_id=[0, 0, 0])
+    assert sample_skill_links == sample["skill_links"]
     services = _normalize_sample_paths(manifest["services"], manifest)
     services[0]["interpreter"] = "/usr/bin/python3"
     assert services == sample["services"]

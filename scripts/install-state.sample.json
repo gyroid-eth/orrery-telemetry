@@ -134,7 +134,7 @@
   "managed_harness_roots": [],
   "notes": [
     "Tier1 user-settings merge is JSON-parser based, explicit-confirm only, and manifest recorded.",
-    "Claude and Codex skills use manifest-owned symlinks; existing conflicts are preserved.",
+    "Claude, Codex, and Antigravity skills use manifest-owned symlinks. Existing conflicts are preserved.",
     "Dashboard service logs persist under runtime with bounded rotation and crash restart diagnostics.",
     "Claude MCP user config uses an explicit-confirm, fixed-name structural merge."
   ],
@@ -175,6 +175,7 @@
   ],
   "owned_files": [
     "/home/alice/.agentstack/VERSION",
+    "/home/alice/.agentstack/bin/lib/bundled_skill_links.py",
     "/home/alice/.agentstack/env.sh",
     "/home/alice/.agentstack/install-state.json",
     "/home/alice/.agentstack/integrations/codex_app/plugin/scripts/record-codex-session-index.py",
@@ -406,30 +407,43 @@
   },
   "skill_links": [
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.claude/skills/delegate",
       "target": "/home/alice/.agentstack/skills/delegate"
     },
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.claude/skills/log",
       "target": "/home/alice/.agentstack/skills/log"
     },
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.codex/skills/delegate",
       "target": "/home/alice/.agentstack/skills/delegate"
     },
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.codex/skills/log",
       "target": "/home/alice/.agentstack/skills/log"
     },
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.gemini/config/skills/delegate",
       "target": "/home/alice/.agentstack/skills/delegate"
     },
     {
+      "parent_id": [0, 0],
+      "link_id": [0, 0, 0],
       "path": "/home/alice/.gemini/config/skills/log",
       "target": "/home/alice/.agentstack/skills/log"
     }
   ],
+  "protected_skill_paths": [],
   "tier": "tier1",
   "tool": "claude-agent-stack"
 }

@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import subprocess
@@ -449,13 +450,22 @@ class ThinConfig(unittest.TestCase):
                     self.generate()
                 self.assertEqual(path.read_bytes(), before)
 
-    def test_product_delegate_is_linked_into_native_skills(self):
-        plan = self.generate()
-        linked = Path(plan['env']['HERMES_HOME']) / 'skills/delegate'
-        self.assertTrue(linked.is_symlink())
-        self.assertEqual(linked.resolve(), (ROOT / 'skills/delegate').resolve())
-        self.assertEqual((linked / 'SKILL.md').read_bytes(),
-                         (ROOT / 'skills/delegate/SKILL.md').read_bytes())
+    def test_bundled_skills_are_linked_into_native_skills(self):
+        product = self.base / 'product'
+        shutil.copytree(ROOT / 'skills', product / 'skills')
+        (product / 'integrations').symlink_to(ROOT / 'integrations', target_is_directory=True)
+        self.save(product / 'install-state.json', {})
+        plan = self.generate(product_root=str(product))
+        records = {r['path']: r for r in config.SKILL_LINKS['records'](product, [])}
+        for name in ('delegate', 'log'):
+            with self.subTest(skill=name):
+                source = product / 'skills' / name
+                linked = Path(plan['env']['HERMES_HOME']) / 'skills' / name
+                self.assertTrue(linked.is_symlink())
+                self.assertEqual(linked.resolve(), source.resolve())
+                self.assertEqual((linked / 'SKILL.md').read_bytes(), (source / 'SKILL.md').read_bytes())
+                self.assertTrue(records[str(linked)]['native'])
+                self.assertEqual(config.SKILL_LINKS['check'](product, records[str(linked)]), 'owned')
 
     def test_unowned_skill_is_not_replaced(self):
         path = self.profile / 'skills/delegate'

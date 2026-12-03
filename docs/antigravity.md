@@ -24,12 +24,24 @@ runtime を改変・迂回すること、harness をただのモデルの中継�
 ## 同梱する skill
 
 installer は同梱の `delegate` と `log` を `~/.agentstack/skills` から
-`~/.gemini/config/skills/<name>` へ symlink します。置き場所は
-`AGENTSTACK_GEMINI_SKILLS_DIR` で変更できます。既に同名の skill があれば
-触りません。uninstall は `~/.agentstack/skills/<name>` を指す link を外し、
-別の場所を指す同名の skill・directory・file は残します。
-Antigravity は `SKILL.md` の `name` と `description` を読み、skill を slash
-command としても表示します。
+Antigravity の標準ディレクトリ `~/.gemini/config/skills/<name>` へ symlink
+します。CLI の `/skills` で読み込まれたパスを確認できます。Antigravity は
+`SKILL.md` の `name` と `description` を読み、slash command も提供します。
+
+symlink の配置先は `AGENTSTACK_GEMINI_SKILLS_DIR` で変更できます。標準の
+探索先以外に置く場合は、配置先を Antigravity の探索用 manifest に追加します。
+[Antigravity の探索ルール](https://antigravity.google/docs/customization-discovery?tab=cli)を参照してください。
+
+個人用 `skills.json` の項目や `inherits` で読み込む manifest から、同名の
+`delegate` や `log` が追加される場合があります。Google はスコープ間の優先順を
+定めています。同じ個人スコープ内の探索元どうしの優先順は未規定です。
+`/skills` で該当スキルを開いてパスを確認します。意図しない重複がある場合は、該当する
+manifest 項目を `include_only` や `exclude` で絞るか、スキル名を変更します。
+`/skills reload` で一覧を更新し、パスを再確認してください。
+
+installer は既存の同名ファイルやディレクトリを保持します。uninstall は記録と
+同一の同梱 skill への symlink を削除します。再インストール前の配置先も対象です。
+旧形式の manifest にある、リンクの同一性を確認できない項目は保持します。
 
 CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で明示すると、core installer が env.sh に保存し、再インストールでも引き継ぎます。
 共有の effort に保存できるのは `low`、`medium`、`high` です。従来の `xhigh` が保存されている場合は、有効な値を指定するか、installer を `AGENTSTACK_GEMINI_EFFORT=` 付きで再実行してこの設定だけをクリアできます。空欄なら通常の CLI は既定の `high` を使います。`--reset-settings` は保存済みの既定値をまとめて初期化します。

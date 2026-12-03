@@ -25,13 +25,26 @@ Sources: [Antigravity Additional Terms](https://antigravity.google/terms) (§6) 
 <a id="bundled-skills"></a>
 ## Bundled skills
 
-The installer symlinks the bundled `delegate` and `log` skills from
-`~/.agentstack/skills` into `~/.gemini/config/skills/<name>`. Set
-`AGENTSTACK_GEMINI_SKILLS_DIR` to use a different destination. An existing skill
-with the same name is left untouched. Uninstall removes links that point at
-`~/.agentstack/skills/<name>` and keeps a same-named skill, directory, or file
-that does not. Antigravity reads `name` and `description` from `SKILL.md`
-and also lists the skill as a slash command.
+The installer links `delegate` and `log` from `~/.agentstack/skills` into
+Antigravity's standard `~/.gemini/config/skills/<name>` directory. Check their
+paths in the CLI with `/skills`. Antigravity reads the `name` and `description`
+from `SKILL.md` and makes the skills available as slash commands.
+
+Set `AGENTSTACK_GEMINI_SKILLS_DIR` to place the links in another directory. For
+a location outside the standard skill directories, add that directory to an
+Antigravity discovery manifest. See [Antigravity customization discovery](https://antigravity.google/docs/customization-discovery?tab=cli).
+
+Personal `skills.json` entries and manifests loaded through `inherits` can
+introduce another `delegate` or `log`. Google documents precedence between
+scopes. The order between sources in the same personal scope is unspecified.
+Open the skill in `/skills` and check its path. If a manifest entry loads an
+unintended duplicate, narrow that entry with `include_only` or `exclude`, or
+rename one of the skills. Use `/skills reload` and check the path again.
+
+The installer preserves existing same-named files and directories. Uninstall
+verifies each recorded link's identity before removing it, including links at
+earlier destinations. It leaves links from older manifests that lack identity
+information in place.
 
 Explicit CLI defaults in `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` are persisted in env.sh by the core installer and retained on reinstall.
 The shared effort default can be `low`, `medium`, or `high`. If you already saved `xhigh`, rerun the installer with a supported value or with `AGENTSTACK_GEMINI_EFFORT=` to clear just this setting. An empty value lets the ordinary CLI use its default of `high`. `--reset-settings` clears saved defaults together.

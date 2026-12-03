@@ -19,6 +19,10 @@ Do not use Claude Code's built-in Agent or Task tool, agent teams, or `SendMessa
 The goal is not only to launch a child. The parent agent remains responsible for scoping the task, reducing collision risk, monitoring the child, reading the result, and reporting a verified outcome to the user.
 
 <!-- native-delegate:start -->
+In Antigravity CLI, open the installed `delegate` skill from the path shown in
+`/skills` and read the full `SKILL.md` before launching a child. Read through the
+monitoring, verification, and reuse steps even if the loaded excerpt ends early.
+
 ## Active Mail instance
 
 When the installed local Mail connection is in instance scope, give the child
@@ -27,40 +31,53 @@ Use the managed launcher and the actual Mail tool schema. The installed
 connection supplies the coordination scope. The legacy project instructions
 below apply while the local connection is in project mode.
 
-## DeepSeek / Local children, and every child of a dsh / Hermes parent: use the dashboard API
+## Delegating through the dashboard API
 
-Use the dashboard's standard `POST /api/spawn` in two cases. Explicit global mode still follows the global contract above.
+Use the dashboard's standard `POST /api/spawn` in the following cases. Explicit global mode still follows the global contract above.
 
-- For a **DeepSeek or Local (Strata) child**, whatever the parent: set `provider` to the native connection `id` the catalog returns (`deepseek`, `strata`, or an added connection such as `strata-epyc`) and `harness=dsh|hermes`.
-- When **you are a dsh or Hermes agent** (a native parent), for every child, Claude and Codex included: a Claude child uses `provider: "claude"` with `harness: "claude-code"`, a Codex child `provider: "codex"` with `harness: "codex-cli"`. Do not run `agentstack-preregister-child` or `spawn_child.sh` from a native shell. dsh's bash may write only its working directory and `/tmp`, so it cannot write the ORRERY runtime, and it stops each command after 60 seconds.
+- For a **DeepSeek, Local (Strata), or OpenCode Go child**, whatever the parent, set `provider` to the exact native connection `id` from the catalog and `harness=dsh|hermes`.
+- For an **Antigravity child**, use `provider: "gemini"` and the catalog's Antigravity entry. Set `DELEGATE_RESOURCES` to a comma-separated list of repository-relative paths. Set `DELEGATE_EFFORT` to a value offered for the model and leave it unset for a fixed-effort model. The launcher creates a worktree and holds the declared reservations. On macOS the child remains available after sending its report.
+- When **you are a managed dsh, Hermes, or Antigravity parent**, use the API for every child. A Claude child uses `provider: "claude"` with `harness: "claude-code"`. A Codex child uses `provider: "codex"` with `harness: "codex-cli"`. dsh's bash may write only its working directory and `/tmp` and stops each command after 60 seconds.
 
 A Claude or Codex parent starting a Claude or Codex child continues with the existing procedure below.
 
 Do the risk/task preparation in sections 1–2, then use this route instead of sections 3–5. Do not preregister separately or call `spawn_child.sh --harness` yourself: the API owns preregistration and its launcher handoff. Do not search private manifests, credentials, child state or `~/.agentstack` to reconstruct a request.
 
-1. Read the public catalog: `curl -sS "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/spawn-names"`. Select the requested provider's formal `models[].id` and a matching `harnesses[]` entry with `available: true`; a Claude or Codex child uses the `claude` or `codex` provider's formal model ID and the harness named above. Send the provider's `id` exactly as the catalog returns it, never its `kind` or label. A dynamic Local provider (`dynamic_models: true`) lists the models its server reports, and each of those rows carries `url_index` and `url_key`: copy both from the selected row. Without them the API refuses the spawn as `spawn_pair_unavailable`. If the requested model/harness is unavailable, report its reason; if the user's choice is ambiguous, ask rather than substituting a provider/model. Do not guess effort from a different harness.
-2. Prepare the complete task in a file, including scope, expected result and a completion report to the parent over ORRERY Mail. The API's `parent` is **your own `AGENT_NAME`**, even when you are somebody else's child; never use `PARENT_AGENT`. If your identity is unresolved, stop. Set `DELEGATE_PROVIDER`, `DELEGATE_HARNESS`, `DELEGATE_MODEL`, `DELEGATE_DIR` (the child's existing absolute working directory), and `DELEGATE_TASK_FILE` to those selected values, plus `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` only for a dynamic Local row. These are inputs for the example, not new product configuration.
+1. Read the public catalog with `curl -sS "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/spawn-names"`. Select the provider's exact `id` and formal model ID. Model lists can contain IDs directly or rows with an `id`. Use the matching `harnesses[]` entry with `available: true` from the model row or provider. For a dynamic Local row (`dynamic_models: true`), copy both `url_index` and `url_key` from the selected model. Without both fields the API refuses the spawn as `spawn_pair_unavailable`. Report the reason for an unavailable model or harness. If the user's choice is ambiguous, ask which provider and model they intend.
+2. Prepare the complete task in a file, including scope, expected result and a completion report to the parent over ORRERY Mail. Set `parent` to **your own `AGENT_NAME`** and stop if your identity is unresolved. Set `DELEGATE_PROVIDER`, `DELEGATE_MODEL`, `DELEGATE_DIR` (the child's existing absolute working directory), and `DELEGATE_TASK_FILE`. For a Gemini request use the resource and effort inputs above. For other requests set `DELEGATE_HARNESS` to the selected harness ID. Set `DELEGATE_URL_INDEX` and `DELEGATE_URL_KEY` only for a dynamic Local row.
 3. Send a 0600 JSON file using curl. The quoted Python heredoc reads the task as data, preserving quotes, newlines, backticks and `$()` without shell evaluation. This uses only curl and the install prerequisite Python 3; no development fixture/helper is needed.
 
 ```bash
 (
   set -eu
   : "${AGENT_NAME:?resolved parent identity required}"
-  : "${DELEGATE_PROVIDER:?}" "${DELEGATE_HARNESS:?}" "${DELEGATE_MODEL:?}"
+  : "${DELEGATE_PROVIDER:?}" "${DELEGATE_MODEL:?}"
   : "${DELEGATE_DIR:?}" "${DELEGATE_TASK_FILE:?}"
+  if [[ "$DELEGATE_PROVIDER" == gemini ]]; then
+    : "${DELEGATE_RESOURCES:?}"
+  else
+    : "${DELEGATE_HARNESS:?}"
+  fi
   umask 077
   request_file='' response_file=''
   trap 'rm -f -- "$request_file" "$response_file"' EXIT
   request_file="$(mktemp "${TMPDIR:-/tmp}/delegate-request.XXXXXX")"
   response_file="$(mktemp "${TMPDIR:-/tmp}/delegate-response.XXXXXX")"
-  python3 - "$request_file" "$DELEGATE_PROVIDER" "$DELEGATE_HARNESS" \
+  python3 - "$request_file" "$DELEGATE_PROVIDER" "${DELEGATE_HARNESS:-}" \
     "$DELEGATE_MODEL" "$DELEGATE_DIR" "$DELEGATE_TASK_FILE" \
-    "${DELEGATE_URL_INDEX:-}" "${DELEGATE_URL_KEY:-}" <<'PY'
+    "${DELEGATE_URL_INDEX:-}" "${DELEGATE_URL_KEY:-}" \
+    "${DELEGATE_EFFORT:-}" "${DELEGATE_RESOURCES:-}" <<'PY'
 import json, os, pathlib, sys
-output, provider, harness, model, directory, task_file, url_index, url_key = sys.argv[1:]
-payload = {"provider": provider, "harness": harness, "model": model,
+output, provider, harness, model, directory, task_file, url_index, url_key, effort, resources = sys.argv[1:]
+payload = {"provider": provider, "model": model,
            "parent": os.environ["AGENT_NAME"], "dir": directory,
            "task": pathlib.Path(task_file).read_text(), "async": True}
+if provider == "gemini":
+    payload.update(resources=resources, worktree=True)
+else:
+    payload["harness"] = harness
+if effort:
+    payload["effort"] = effort
 if url_index or url_key:
     payload.update(url_index=int(url_index), url_key=url_key)
 pathlib.Path(output).write_text(json.dumps(payload))
@@ -89,8 +106,6 @@ Add optional fields to `payload` only when selected: `name` (omit for Auto), `ro
 This product skill is installed at `${AGENTSTACK_HOME:-$HOME/.agentstack}/skills/delegate/SKILL.md`; read it there, without searching private runtime state. As for a Claude child, a personal skill with the same name can take its place in the native skill list. Use the native bash/terminal tool for curl and keep its normal guard/approval behavior. If an approval or hook denies it, report the reason; do not disable approvals or change transports.
 
 検索先を今回だけ切り替える場合、上の `payload` に `web_search: "exa"` または `web_search: "searxng"` を追加します。URL・資格は共通の managed spawn manifest の設定を使います。省略時はその設定、共通設定も無ければ従来の動作です。内部 launcher の指定は `--web-search exa|searxng` ですが、delegate は上の API を使ってください。
-
-For an **Antigravity child** requested with `gemini` or `antigravity`, choose provider `gemini` from the same catalog and use `POST /api/spawn`. Select its formal model ID, choose an explicit `effort` (`low`, `medium`, or `high`), and provide `resources` as a comma-separated string of repository-relative paths. Include the task, parent and working directory as above. The launcher creates a worktree and holds the declared reservations. Use the shared spawn-status and Mail follow-up steps. On macOS the child remains available after sending its report.
 
 Antigravity's Additional Terms (revised 2026-12-01) allow delegating to the unmodified `agy` harness, including headless use and Mail handoff. Do not read or reuse Antigravity OAuth credentials outside its runtime, modify or bypass the runtime, or use it as a mere model relay. See `docs/antigravity.md#gemini-consumer-terms` and https://antigravity.google/terms.
 <!-- native-delegate:end -->
@@ -509,6 +524,8 @@ If the child reports uncertainty, partial completion, or skipped tests, preserve
 ### Reuse before you retire
 
 Do not retire a child the moment it reports. Sending a related follow-up task to the same child with `send_message` skips the spawn cost (tmux window, registration, bootstrap), keeps the context of the previous work, and keeps the parent-child edge on the dashboard. Reuse while the child still has roughly half its context; below that, compact it at the boundary (above) or spawn a fresh child for the next task. Reviewer children in particular stay alive so additional review angles go to the agent that already read the code.
+
+When you send the follow-up, [update the child's dashboard role](#5-annotate-the-dashboard) in the same turn, including for children launched through the dashboard API. Include `group` if the assignment moved to another group.
 
 When a child is truly finished, end its tmux session; `cleanup-child-agent.sh` retires the registration and removes its runtime files. Retire only agents you spawned and named explicitly.
 

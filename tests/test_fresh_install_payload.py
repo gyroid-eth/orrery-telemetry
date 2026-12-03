@@ -57,7 +57,8 @@ def test_fresh_manifest_owns_exact_four_files_and_private_uninstall_keeps_neighb
     install = tmp_path / 'installed-core'
     payload = _run_install_payload(install)
     assert payload.returncode == 0, payload.stdout + payload.stderr
-    for name in ('dashboard/fresh_host.py', 'bin/lib/runtime_tmux.py'):
+    skill_links = 'bin/lib/bundled_skill_links.py'
+    for name in ('dashboard/fresh_host.py', 'bin/lib/runtime_tmux.py', skill_links):
         assert (install / name).read_bytes() == (ROOT / name).read_bytes()
     neighbors = {'templates/fresh/operator-notes.md': b'keep personal notes',
                  'scripts/operator-helper.py': b'keep personal helper'}
@@ -86,7 +87,7 @@ def test_fresh_manifest_owns_exact_four_files_and_private_uninstall_keeps_neighb
     state = json.loads((install / 'install-state.json').read_text())
     assert state['services'] == [] and not state['safe_merge_performed']
     owned = set(state['owned_files']);directories = set(state['owned_dirs'])
-    for name in FRESH_FILES[:4]:
+    for name in (*FRESH_FILES[:4], skill_links):
         assert str(install / name) in owned
         assert str((install / name).parent) in directories
     for name in neighbors:assert str(install / name) not in owned
@@ -94,6 +95,7 @@ def test_fresh_manifest_owns_exact_four_files_and_private_uninstall_keeps_neighb
         cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=20)
     assert removed.returncode == 0, removed.stdout + removed.stderr
     for name in FRESH_FILES[:4]:assert not (install / name).exists()
+    assert not (install / skill_links).exists()
     for name, raw in neighbors.items():assert (install / name).read_bytes() == raw
     (tmp_path / 'private-uninstall.log').write_text(removed.stdout + removed.stderr)
     (tmp_path / 'manifest-ownership-result.json').write_text(json.dumps(dict(

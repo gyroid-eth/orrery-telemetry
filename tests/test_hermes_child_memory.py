@@ -183,6 +183,9 @@ class ChildMemory(unittest.TestCase):
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'hooks/native_connections.py', helper)
         shutil.copyfile(ROOT / 'hooks/native_server_models.py', helper.with_name('native_server_models.py'))
+        skill_links = product / 'bin/lib/bundled_skill_links.py'
+        skill_links.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / 'bin/lib/bundled_skill_links.py', skill_links)
         source = self.fixture.base / 'installed-input.json'
         output = self.fixture.base / 'installed-plan.json'
         self.fixture.save(source, {**self.document, 'product_root': str(product)})
