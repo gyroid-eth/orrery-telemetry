@@ -136,7 +136,9 @@ def selection(manifest, harness, backend, model, effort=None, url_index=None, se
         if backend_spec.get('model_source') == native_connections.GO_MODEL_SOURCE:
             native_server_models.model_id(model)
             if effort is not None:
-                raise ValueError('invalid_effort')
+                levels, _ = native_connections.declared_efforts(backend_spec, model)
+                if effort not in (levels or ()):
+                    raise ValueError('invalid_effort')
         else:
             models = backend_spec.get('models', [backend_spec.get('model')])
             if not isinstance(models,list) or not models or not all(isinstance(v,str) and v for v in models):

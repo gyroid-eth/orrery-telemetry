@@ -20,6 +20,7 @@ GO_INFERENCE = {'dsh': GO_API_ROOT + '/anthropic/v1', 'hermes': GO_API_ROOT + '/
 RESERVED_IDS = frozenset({'claude', 'claude-code', 'claudecode', 'codex', 'codex-cli',
                           'gemini', 'dsh', 'hermes', 'auto', 'main', 'same', 'custom'})
 _ID = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z', re.ASCII)
+_EFFORT_LEVEL = re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
 _MISSING = object()
 
 
@@ -160,6 +161,39 @@ def declared_connections(manifest):
     # Keep the old two providers in their established order.
     return sorted(valid, key=lambda row: (0 if row[0] == 'deepseek' else
                                          1 if row[0] == 'strata' else 2, row[0]))
+
+
+def _effort_levels(value):
+    if not isinstance(value, list) or len(value) > 32:
+        return None
+    if not all(isinstance(level, str) and _EFFORT_LEVEL.fullmatch(level) for level in value):
+        return None
+    if len(set(value)) != len(value):
+        return None
+    return list(value)
+
+
+def declared_efforts(spec, model):
+    """Return the levels and default declared for a model in the manifest."""
+    if not isinstance(spec, dict) or not isinstance(model, str) or not model:
+        return None, None
+    overrides = spec.get('model_efforts')
+    # An invalid model override leaves the effort choices unknown.
+    if isinstance(overrides, dict) and model in overrides:
+        levels = _effort_levels(overrides[model])
+    else:
+        levels = _effort_levels(spec.get('efforts'))
+    if not levels:
+        return None, None
+    defaults = spec.get('model_effort_defaults')
+    # A model override can explicitly clear the connection default with null.
+    if isinstance(defaults, dict) and model in defaults:
+        default = defaults[model]
+    else:
+        default = spec.get('default_effort')
+    if default not in levels:
+        default = None
+    return levels, default
 
 
 def _unique_pairs(pairs):
