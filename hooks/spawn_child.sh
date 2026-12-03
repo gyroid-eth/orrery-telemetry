@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Do not seed a new tmux server with the caller's color preference.
+unset NO_COLOR
+
 # A child can launch another managed child. Its private browser directory
 # must not follow the launcher into a new tmux session.
 if [[ -n "${AGENTSTACK_EGO_SHIM_DIR:-}" ]]; then
@@ -1412,7 +1415,7 @@ append_child_workspace_environment() {
 # Record only the stage and exit status. The workspace helper can add a fixed
 # Git failure code. The original commands keep their stderr and status.
 # Double quotes only: the launch commands embed this in single quotes.
-CHILD_WORKSPACE_PRELUDE='_ags_note="${AGENTSTACK_LAUNCH_SHELL_LOG:-}"; _ags_record() { if [ -f "$_ags_note" ]; then (printf "%s\n" "$1" >>"$_ags_note") 2>/dev/null || :; fi; }; _ags_record "stage=entered"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" || { _ags_rc=$?; _ags_record "stage=cd exit=$_ags_rc"; exit "$_ags_rc"; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || { _ags_rc=$?; _ags_record "stage=workspace exit=$_ags_rc"; exit "$_ags_rc"; }; eval "$_ags_workspace_context"; unset -f _ags_record; unset _ags_workspace_context _ags_note _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
+CHILD_WORKSPACE_PRELUDE='unset NO_COLOR; _ags_note="${AGENTSTACK_LAUNCH_SHELL_LOG:-}"; _ags_record() { if [ -f "$_ags_note" ]; then (printf "%s\n" "$1" >>"$_ags_note") 2>/dev/null || :; fi; }; _ags_record "stage=entered"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" || { _ags_rc=$?; _ags_record "stage=cd exit=$_ags_rc"; exit "$_ags_rc"; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || { _ags_rc=$?; _ags_record "stage=workspace exit=$_ags_rc"; exit "$_ags_rc"; }; eval "$_ags_workspace_context"; unset -f _ags_record; unset _ags_workspace_context _ags_note _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
 
 # One machine-readable cause for the dashboard (dashboard/spawn_failure.py).
 # Only a fixed code, integers and a fixed CLI name; never launcher text.
@@ -3355,7 +3358,7 @@ start_harness_child() {
         --state "$HARNESS_STATE" --agent-name "$CHILD_NAME")" || return 1
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
-        "${TMUX_ENV_ARGS[@]}" "$command" || return 1
+        "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; $command" || return 1
     SPAWN_TRAP_SESSION="$CHILD_NAME"
     HARNESS_START_PENDING=false
     [[ -z "$PRE_REGISTERED" ]] || PRE_REGISTERED_SESSION_STARTED=true
