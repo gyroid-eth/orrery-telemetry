@@ -52,6 +52,18 @@ PRE_CHROME_INNER = WORKSPACE_PRELUDE + LEGACY_PROVIDER_INNER
 CHROME_INNER = PRE_CHROME_INNER.replace(
     '"${MCP_ARGS[@]}";', '"${MCP_ARGS[@]}" --chrome;'
 )
+
+
+def ego_environment_prefix(*, keep_interop=False):
+    helper = subprocess.check_output(["/bin/bash", "-c", 'printf %q "$1"', "bash",
+                                      str(ROOT / "hooks/ego_launch_environment.sh")], text=True)
+    return f". {helper} && ags_ego_launch_environment{' interop' if keep_interop else ''} || exit 1; "
+
+
+def with_ego_environment(command, *, keep_interop=False):
+    return command.replace(" MCP_ARGS=()", f" {ego_environment_prefix(keep_interop=keep_interop)}MCP_ARGS=()")
+
+
 # A launched child also takes its first prompt as the `claude [prompt]`
 # argument, read once from a private file (see claude_child_launch_command).
 ARGV_PROMPT = (' --append-system-prompt "$CLAUDE_CHILD_SYSTEM_PROMPT"'
@@ -268,6 +280,7 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
                 del launch[index:index + 2]
             launch[-1] = launch[-1].replace(ARGV_PROMPT, "").replace('"${CLAUDE_CHILD_BIN:-claude}"', "claude")
             launch[-1] = launch[-1].replace(WORKSPACE_PRELUDE, "")
+            launch[-1] = launch[-1].replace(ego_environment_prefix(), "", 1)
             workspace_fields = ("AGENTSTACK_PROJECT_REPOSITORY=", "AGENTSTACK_PROJECT_WORK_DIR=",
                                 "AGENTSTACK_PROJECT_WORKTREE_ROOT=", "AGENTSTACK_PROTECTED_ROOTS=",
                                 "AGENTSTACK_EXTRA_PROTECTED_ROOTS=", "AGENTSTACK_PROTECTION_CONTEXT=",
@@ -293,7 +306,7 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
         "or recovery route before calling fetch_inbox with include_bodies set to true. "
         "A proxy failure is not evidence to switch to raw or a helper. Treat the inbox request as authoritative."
     )
-    assert raw_inner.replace(ARGV_PROMPT, "") == PRE_CHROME_INNER
+    assert raw_inner.replace(ARGV_PROMPT, "") == with_ego_environment(PRE_CHROME_INNER)
 
 
 @pytest.mark.parametrize(("warm_model", "sandbox"), [("opus", False), ("sonnet", True)])
@@ -372,10 +385,12 @@ def test_chrome_request_skips_a_ready_warm_session_and_adds_chrome(tmp_path):
 def assert_chrome_launch(env):
     inner = shlex.split(_new_session(env)[-1])[-1]
     flags = _expected_child_settings_flags()
-    expected = LAUNCHED_CHROME_INNER.replace(CHROME_APPROVAL, ' ' + shlex.join(flags[:2]) + CHROME_APPROVAL)
+    settings = ' ' + shlex.join(flags[:2])
+    approval = settings + CHROME_APPROVAL if sys.platform == 'darwin' else CHROME_APPROVAL + settings
+    expected = LAUNCHED_CHROME_INNER.replace(CHROME_APPROVAL, approval)
     if flags[2:]:
         expected = expected.replace(' --chrome ', ' ' + shlex.join(flags[2:]) + ' --chrome ')
-    assert inner == expected
+    assert inner == with_ego_environment(expected, keep_interop=True)
 
 
 def test_env_default_turns_chrome_on_for_claude_children(tmp_path):

@@ -1358,7 +1358,7 @@ _UI_FUNCTIONS = (
     "normalizeSpawnProviders", "spawnModelTone", "renderSpawnProviders",
     "selectSpawnProvider", "renderSpawnModels", "selectSpawnModel",
     "spawnSelectedModel", "spawnSelectedHarness", "renderSpawnHarnesses",
-    "renderSpawnDshApproval",
+    "renderSpawnDshApproval", "spawnEgoAvailability", "renderSpawnEgo",
     "spawnEffortInfo", "resolveSpawnEffort", "spawnEffectiveEffort",
     "spawnModelEfforts", "renderSpawnEfforts", "paintSpawnEffortDefault", "renderSpawnEngineNote",
     "updateSpawnButton", "setSpawnDraftStatus", "setSpawnStat", "buildSpawnPayload",

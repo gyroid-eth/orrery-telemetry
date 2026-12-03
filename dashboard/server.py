@@ -19,6 +19,7 @@ import contextlib
 import functools
 import hashlib
 import importlib.util
+import inspect
 import json
 import logging
 import math
@@ -5829,8 +5830,10 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         resume_environment["AGENTSTACK_CLAUDE_LAUNCH_ID"] = chrome_launch_id
     if child_state is not None and (generation := module.tools_change_generation()):
         resume_environment["AGENTSTACK_TOOLS_CHANGE_GENERATION"] = generation
+    _resume_windows_interop(resume_environment, tools_spec, keep_interop=chrome)
     inner = ('unset CHILD_REGISTRATION_TOKEN PARENT_AGENT CLAUDE_CHILD_MCP_CONFIG AGENTSTACK_CLAUDE_LAUNCH_ID; '
-             + "".join(f"export {key}={shlex.quote(value)}; " for key, value in resume_environment.items()) + inner)
+             + "".join(f"export {key}={shlex.quote(value)}; " for key, value in resume_environment.items())
+             + _resume_ego_shell_environment(tools_spec, keep_interop=chrome) + inner)
     cleanup = os.path.join(HOOKS_DIR, "cleanup-child-agent.sh")
     exit_warning = None
     if child_state is not None:
@@ -6583,10 +6586,12 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                        "--strict-mcp-config", "--mcp-config", config,
                        "--settings", json.dumps(settings, separators=(",", ":")), *flags,
                        *(["--chrome"] if chrome else []), "--append-system-prompt", prompt]
+            _resume_windows_interop(environment, spec)
             inner = ('unset CHILD_REGISTRATION_TOKEN PARENT_AGENT CLAUDE_CHILD_MCP_CONFIG '
                      'AGENTSTACK_CLAUDE_LAUNCH_ID MCP_AGENT_MAIL_TOKEN; '
                      'export PATH="$HOME/.local/bin:$PATH"; ' +
                      ''.join(f"export {key}={shlex.quote(value)}; " for key, value in environment.items()) +
+                     _resume_ego_shell_environment(spec) +
                      "printf '%s\n' " + shlex.quote(notice) + "; exec " + shlex.join(command))
             launch = _launch_claude_resume_tmux(
                 ["tmux", "new-session", "-A", "-s", session, "-c", cwd,
@@ -6997,8 +7002,58 @@ def _native_resume_material(session, program, *, allow_active=False):
     return registration, state, document
 
 
-def _native_prepare_resume(session):
-    _standard_catalog_module().thin_launcher().prepare_resume(Path(RUNTIME_DIR), session)
+def _resume_child_tools():
+    # Dashboard-only updates can run with an older (or minimal) hooks payload.
+    try:
+        return _child_tools_module()
+    except RuntimeError:
+        return None
+
+
+def _resume_tools_use_interop(tools):
+    uses_interop = getattr(_resume_child_tools(), "needs_windows_interop", None)
+    if uses_interop:
+        return uses_interop(tools)
+    selection = (tools or {}).get("tools", {})
+    return (bool(selection.get("screen")) or "browser" in selection
+            or selection.get("browser_mode") in {"ego", "personal"})
+
+
+def _resume_ego_shell_environment(tools, *, keep_interop=False):
+    # Dashboard-only updates must be able to run this without installed hooks.
+    scrub = '''if [ -n "${AGENTSTACK_EGO_SHIM_DIR:-}" ]; then
+    _ags_trim_ego_path() (
+        while [ "$1" != / ]; do
+            case "$1" in
+                */.) set -- "${1%/.}" ;;
+                */) set -- "${1%/}" ;;
+                *) break ;;
+            esac
+            [ -n "$1" ] || set -- /
+        done
+        printf '%s' "$1"
+    );
+    _ags_ego_marker=$(_ags_trim_ego_path "$AGENTSTACK_EGO_SHIM_DIR");
+    _ags_ego_rest="${PATH-}:" _ags_ego_clean='' _ags_ego_sep='';
+    while [ -n "$_ags_ego_rest" ]; do
+        _ags_ego_entry="${_ags_ego_rest%%:*}" _ags_ego_rest="${_ags_ego_rest#*:}";
+        if [ "$(_ags_trim_ego_path "${_ags_ego_entry:-.}")" = "$_ags_ego_marker" ] ||
+            [ "${_ags_ego_entry:-.}" -ef "$AGENTSTACK_EGO_SHIM_DIR" ]; then continue; fi;
+        _ags_ego_clean="$_ags_ego_clean$_ags_ego_sep$_ags_ego_entry" _ags_ego_sep=:;
+    done;
+    export PATH="$_ags_ego_clean";
+    unset _ags_ego_marker _ags_ego_rest _ags_ego_clean _ags_ego_sep _ags_ego_entry;
+    unset -f _ags_trim_ego_path;
+fi; unset AGENTSTACK_EGO_SHIM_DIR; '''
+    if not (keep_interop or _resume_tools_use_interop(tools)):
+        scrub += "unset WSL_INTEROP; "
+    return scrub
+
+
+def _resume_windows_interop(environment, tools, *, keep_interop=False):
+    if _is_wsl() and (keep_interop or _resume_tools_use_interop(tools)):
+        if interop := _screen_http().wsl_launch_interop():
+            environment["WSL_INTEROP"] = interop
 
 
 def _await_native_permission_resume(session, program, sid, identity, generation, *, timeout=30):
@@ -7038,10 +7093,32 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             return _resume_target_changed()
         if expected_history_session_id is not None and document['resume_session_id'] != expected_history_session_id:
             raise _ResumeCapabilityError('identity_mismatch', _PERMISSION_HISTORY_UNVERIFIED)
+        tools = module.native_tools_selection(Path(RUNTIME_DIR), state, document)
+        ego_resume = (tools['tools'].get('browser_mode') == 'ego'
+                      and getattr(_resume_child_tools(), 'ego_on_wsl', _is_wsl)())
+        child_sandbox = _child_sandbox_mode()
+        launcher = _standard_catalog_module().thin_launcher()
+        prepare_resume = launcher.prepare_resume
+        # A dashboard-only update can keep the previous launcher's signature.
+        prepare_options = {'child_sandbox': child_sandbox}
+        try:
+            inspect.signature(prepare_resume).bind_partial(**prepare_options)
+        except (TypeError, ValueError):
+            prepare_options = {}
+        if ego_resume:
+            check_ego_resume = getattr(launcher, 'check_ego_resume', None)
+            if not prepare_options or check_ego_resume is None:
+                raise _ResumeCapabilityError('config_unrestorable',
+                                             'Update the installed hooks to resume a WSL2 ego lite launch.')
+            try:
+                check_ego_resume(
+                    {**document, 'parent_agent': state.get('parent_agent')}, tools, child_sandbox=child_sandbox)
+            except (OSError, ValueError) as exc:
+                raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
         module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
                             project_key=registration['project_key'], program=program)
         started = True
-        _native_prepare_resume(session)
+        prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
         # Reuse existing-owner authentication; never create a replacement identity.
         registration = {**registration, 'model': document['model']}
         was_retired = _register_claude_resume(session, registration, state['registration_token'])
@@ -7054,15 +7131,18 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             'AGENTSTACK_MCP_URL': _env_text('AGENTSTACK_MCP_URL', 'http://127.0.0.1:18765/mcp'),
             'AGENTSTACK_MAIL_ENV': MAIL_ENV_PATH, 'AGENTSTACK_MAIL_HTTP_BEARER_MODE': MAIL_HTTP_BEARER_MODE,
             'AGENT_NAME': session, 'AGENTSTACK_RESERVED_IDENTITY': '1',
+            'AGENTSTACK_CHILD_SANDBOX': child_sandbox,
         }
+        _resume_windows_interop(environment, tools)
         for key in ('AGENTSTACK_PYTHON', 'AGENTSTACK_SCREEN_PYTHON'):
             if os.environ.get(key):
                 environment[key] = os.environ[key]
-        if generation := module.tools_change_generation():
+        generation = module.tools_change_generation()
+        if generation:
             environment['AGENTSTACK_TOOLS_CHANGE_GENERATION'] = generation
-        command = shlex.join(['/bin/bash', SPAWN_SCRIPT, '--resume-native', session])
-        verify_permission = expected_history_session_id is not None
-        launch_options = {'include_identity': True} if verify_permission else {}
+        command = _resume_ego_shell_environment(tools) + shlex.join(['/bin/bash', SPAWN_SCRIPT, '--resume-native', session])
+        verify_resume = ego_resume or expected_history_session_id is not None
+        launch_options = {'include_identity': True} if verify_resume else {}
         if confirmed_husk is not None:
             launch_options['expected_husk'] = confirmed_husk
         launched = _launch_claude_resume_tmux(
@@ -7072,8 +7152,8 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             open_terminal=open_terminal, replace_husk=replace_husk, **launch_options)
         if not launched.get('ok'):
             raise _ResumeCapabilityError('config_unrestorable', 'Native resume startup failed')
-        if verify_permission and not _await_native_permission_resume(
-                session, program, expected_history_session_id, launched.get('tmux_identity', ''), generation):
+        if verify_resume and not _await_native_permission_resume(
+                session, program, document['resume_session_id'], launched.get('tmux_identity', ''), generation):
             if _child_session_live(session, module.boot_time()) is not False:
                 return {'ok': False, 'error': 'Could not confirm the conversation resumed; check its terminal',
                         'resume_confirmation_pending': True}
@@ -7081,6 +7161,8 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
     except Exception as error:
         result = {'ok': False, 'resume_capability': getattr(error, 'code', 'config_unrestorable'),
                   'error': 'Native resume prerequisites or startup could not be confirmed'}
+        if isinstance(error, _ResumeCapabilityError):
+            result['error'] = str(error)
         if started:
             try:
                 module.cancel_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
@@ -7133,14 +7215,15 @@ def _gemini_resume_material(session, *, live=None, allow_cached_screen=False):
         raise
     except (OSError, ValueError, KeyError, TypeError):
         raise _ResumeCapabilityError("config_unrestorable", "Antigravity launch settings are unavailable") from None
-    if interactive["uses_launch_config"](state["gemini_launch"]):
+    plan = state["gemini_launch"]
+    if interactive["uses_launch_config"](plan):
         try:
             if changed:
                 interactive["validate_permission_selection"](
                     runtime, state, changed["selection"],
                     allow_cached=allow_cached_screen)
             else:
-                interactive["validate_launch_config"](state["gemini_launch"])
+                interactive["validate_launch_config"](plan)
         except ValueError as exc:
             raise _ResumeCapabilityError("config_unrestorable", str(exc)) from None
     if not isinstance(sid, str) or not re.fullmatch(
@@ -7183,6 +7266,22 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
             return _resume_target_changed()
         if expected_history_session_id is not None and sid != expected_history_session_id:
             raise _ResumeCapabilityError("identity_mismatch", _PERMISSION_HISTORY_UNVERIFIED)
+        plan = state["gemini_launch"]
+        standalone = plan.get("standalone") is True
+        tools = _child_tools_module()
+        spec = None
+        if _is_wsl() and tools.ego_on_wsl():
+            interactive = _gemini_interactive_module(str(helper))
+            changed = interactive["permission_selection"](runtime, state, sid)
+            spec = changed["selection"] if changed else interactive["_tool_selection"](plan)
+            if spec["tools"].get("browser_mode") == "ego":
+                install_home = str(Path(HOOKS_DIR).parent) if standalone else None
+                sandbox = _ego_launch_sandboxes(standalone=standalone, install_home=install_home)["antigravity"]
+                try:
+                    tools.check_ego_launch(spec, provider="antigravity", sandbox=sandbox,
+                                           standalone=standalone, managed_resume=True)
+                except (OSError, ValueError) as exc:
+                    raise _ResumeCapabilityError("config_unrestorable", str(exc)) from None
         owner_id = registration["agent_id"]
         project = registration["project_key"]
         module.begin_resume(runtime, session, agent_id=owner_id, project_key=project,
@@ -7190,7 +7289,7 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
         started = True
         auth = _mcp_call("register_agent", {
             "existing_agent_id": owner_id, "project_key": project, "name": session,
-            "program": "antigravity", "model": state["gemini_launch"]["model"],
+            "program": "antigravity", "model": plan["model"],
             "registration_token": state["registration_token"],
         })
         data = auth.get("data") or {}
@@ -7200,7 +7299,6 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
         was_retired = bool(data.get("retired_at"))
         _set_claude_mail_retired(session, registration, retired=False)
         mail_changed = True
-        standalone = state["gemini_launch"].get("standalone") is True
         environment = {
             "AGENTSTACK_HOME": str(Path(HOOKS_DIR).parent), "AGENTSTACK_HOOKS_DIR": HOOKS_DIR,
             "AGENTSTACK_WORKTREE_ROOT": _worktree_root(),
@@ -7232,12 +7330,11 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
             environment["AGENTSTACK_SCREEN_PYTHON"] = os.environ["AGENTSTACK_SCREEN_PYTHON"]
         if node := os.environ.get("AGENTSTACK_DSH_NODE"):
             environment["AGENTSTACK_DSH_NODE"] = node
-        if _is_wsl():
-            if interop := _screen_http().wsl_launch_interop():
-                environment["WSL_INTEROP"] = interop
+        _resume_windows_interop(environment, spec)
         context = Path(HOOKS_DIR) / "project-context.sh"
         command = (
-            ". " + shlex.quote(str(context)) + ' && agentstack_apply_workspace_context "$PWD" "$AGENTSTACK_PROJECT_KEY" && exec '
+            ". " + shlex.quote(str(context)) + ' && agentstack_apply_workspace_context "$PWD" "$AGENTSTACK_PROJECT_KEY" || exit 1; '
+            + _resume_ego_shell_environment(spec) + 'exec '
             + shlex.join([state["gemini_launch"]["python"], str(helper), "run", "--conversation", sid])
         )
         verify_permission = expected_history_session_id is not None
@@ -7696,11 +7793,26 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return {"ok": False, "error": "The child's launch origin changed before resume"}
     child_home = ""
     child_profile = ""
+    ego_prefix = ""
+    launch_tools = None
     try:
         if launch_origin == "child":
             child_home, child_profile, codex_standalone = _codex_resume_child_home(
                 session, registration
             )
+            launch_flags = _codex_child_launch_flags([child_home], standalone=codex_standalone)
+            selection = _resume_child_tools()
+            read_record = getattr(selection, "read_codex_record", None)
+            if read_record and getattr(selection, "ego_on_wsl", _is_wsl)():
+                launch_tools = read_record(str(
+                    _child_resume_module().tools_record_path(Path(RUNTIME_DIR), session)))
+                if launch_tools and launch_tools["tools"].get("browser_mode") == "ego":
+                    setup_ego = getattr(selection, "ego_shell_prefix", None)
+                    if setup_ego is None:
+                        raise ValueError("Update the installed hooks to resume a WSL2 ego lite launch.")
+                    ego_prefix = setup_ego(
+                        launch_tools, RUNTIME_DIR, provider="codex", sandbox=shlex.split(launch_flags)[1],
+                        standalone=codex_standalone, managed_resume=True)
             _rebuild_codex_child_home(
                 session, registration, child_home, child_profile, cwd or ""
             )
@@ -7725,7 +7837,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     src = f'source {shlex.quote(bootstrap)} {shlex.quote(cwd)}'
     launch_prefix = (
         'export PATH="$HOME/.local/bin:$PATH"; '
-        f'export AGENT_NAME={shlex.quote(session)}; '
+        + _resume_ego_shell_environment(launch_tools)
+        + f'export AGENT_NAME={shlex.quote(session)}; '
         'export AGENTSTACK_RESERVED_IDENTITY=1; '
         'export AGENTSTACK_CODEX_LAUNCH_KIND=resume; '
         f'export AGENTSTACK_CODEX_RESUME_SESSION_ID={shlex.quote(sid)}; '
@@ -7753,12 +7866,16 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                 session,
             )
         )
+        resume_command = (
+            f'env -u OPENAI_API_KEY codex resume {sid} '
+            f'-C {shlex.quote(cwd)} {launch_flags}'
+        )
+        if ego_prefix:
+            resume_command = f'({ego_prefix}{resume_command})'
         inner = (
             f'{launch_prefix}{child_home_env}'
             f'if {src}; then '
-            f'env -u OPENAI_API_KEY codex resume {sid} '
-            f'-C {shlex.quote(cwd)} '
-            f'{_codex_child_launch_flags([child_home], standalone=codex_standalone)}; '
+            f'{resume_command}; '
             'CODEX_STATUS=$?; '
             f'/bin/bash {shlex.quote(cleanup)}; CLEANUP_STATUS=$?; '
             '[[ "$CODEX_STATUS" -ne 0 ]] && exit "$CODEX_STATUS"; '
@@ -7795,6 +7912,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     configured_python = os.environ.get("AGENTSTACK_PYTHON", "").strip()
     if configured_python:
         resume_environment["AGENTSTACK_PYTHON"] = configured_python
+    _resume_windows_interop(resume_environment, launch_tools)
     if launch_origin == "child":
         # Apply the verified child settings after the login profile runs, as
         # Claude does. The bootstrap uses the environment to locate its owner.
@@ -10827,6 +10945,21 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 keep_browser_off = permission["browser_mode"] == "off"
             elif "browser_use" in permission:
                 keep_browser_off = not permission["browser_use"]
+    managed_ego = spec["tools"].get("browser_mode") == "ego" and selection.ego_on_wsl()
+    if managed_ego:
+        if FRESH_MODE or GLOBAL_MODE or adopt:
+            raise ValueError("ego lite on WSL2 requires an existing managed legacy launch.")
+        if provider in harness_runtime.HARNESSES:
+            document = module.native_resume_input(runtime, state)
+            standalone = not state.get("parent_agent")
+            approval_mode = document.get("dsh_approval_mode")
+        else:
+            standalone = bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone"))
+            approval_mode = None
+        sandbox = _ego_launch_sandboxes(
+            standalone=standalone, dsh_approval_mode=approval_mode).get(provider)
+        selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
+                                   standalone=standalone, managed_resume=True)
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
         # A check_only request is the display forecast; the same call without
@@ -10839,7 +10972,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                      "selection": spec, "computer_use_changed": "computer_use" in permission}
         profile = None
     elif provider in harness_runtime.HARNESSES:
-        selection.native_plan(spec, cwd=cwd, claude_json=claude_json, codex_config=config)
+        selection.native_plan(spec, cwd=cwd, claude_json=claude_json, codex_config=config,
+                              **({"managed_ego": True} if managed_ego else {}))
         if check_only:
             # Display forecast only; no launch or binding is created.
             selection.check_screen_relay(spec, allow_cached=True)
@@ -11750,23 +11884,54 @@ def _personal_browser_readiness(wsl, *, allow_cached):
     return result
 
 
+def _ego_launch_sandboxes(*, standalone, dsh_approval_mode=None, install_home=None):
+    child_sandbox = (codex_models.read_launcher_setting("AGENTSTACK_CHILD_SANDBOX", install_home=install_home) or "off"
+                     if install_home else _child_sandbox_mode())
+    codex_sandbox = ("workspace-write" if child_sandbox != "off" else "danger-full-access")
+    agy_sandbox = child_sandbox
+    if standalone:
+        install_home = install_home or os.path.dirname(HERE)
+        configured = codex_models.read_launcher_setting("AGENTSTACK_CODEX_SANDBOX", install_home=install_home)
+        codex_sandbox = "danger-full-access" if configured == "danger-full-access" else "workspace-write"
+        if child_sandbox != "on":
+            agy_sandbox = (codex_models.read_launcher_setting(
+                "AGENTSTACK_GEMINI_STANDALONE_SANDBOX", install_home=install_home) or "inherit")
+    return {
+        "claude-code": child_sandbox,
+        "codex": codex_sandbox,
+        **_standard_catalog_module().ego_native_sandboxes(
+            standalone=standalone, child_sandbox=child_sandbox, dsh_approval_mode=dsh_approval_mode),
+        "antigravity": agy_sandbox,
+    }
+
+
 def _spawn_browser_catalog():
     tools = _child_tools_module()
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
     # The shared New agent catalog includes standalone launches, as used by Mobile.
-    modes = tools.launch_browser_modes(config, unavailable=unavailable,
-                                       legacy_new_spawn=not (FRESH_MODE or GLOBAL_MODE),
-                                       standalone=True)
+    wsl = tools.ego_on_wsl()
+    legacy = not (FRESH_MODE or GLOBAL_MODE)
+    modes = tools.launch_browser_modes(
+        config, unavailable=unavailable, legacy_new_spawn=legacy,
+        standalone=True, ego_sandboxes=_ego_launch_sandboxes(standalone=True) if wsl else None)
     ego = _browser_ego_state()
-    if tools.ego_on_wsl() and ego["state"] == "ready":
-        ego["reason"] = (unavailable.get("ego", {}).get("reason") or
-                         "On WSL2, ego lite is available for new Claude agents in legacy mode. "
-                         "Parented children require the child sandbox to be off.")
+    ego_catalog = {"state": ego["state"], "platform": sys.platform, "reason": ego["reason"]}
+    if wsl:
+        ego_catalog["harness_reasons"] = unavailable.get("ego", {}).get("harness_reasons", {})
+        ego_catalog["parented_harness_reasons"] = {
+            key: reason for key, sandbox in _ego_launch_sandboxes(standalone=False).items()
+            if (reason := tools.ego_harness_reason(key, legacy_new_spawn=legacy, sandbox=sandbox)
+                or ego["reason"])
+        }
+        ego_catalog["dsh_full_access_reason"] = (
+            tools.ego_harness_reason("dsh", legacy_new_spawn=legacy, sandbox="danger-full-access") or ego["reason"])
+    if wsl and ego["state"] == "ready":
+        ego_catalog["reason"] = (unavailable.get("ego", {}).get("reason") or
+                                 "On WSL2, ego lite uses a private Windows shim for supported legacy launches.")
     prefs = _browser_prefs()
     catalog = {"browser_modes": modes,
-               "browser": {"ego": {"state": ego["state"], "platform": sys.platform,
-                                   "reason": ego["reason"]},
+               "browser": {"ego": ego_catalog,
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
@@ -11798,6 +11963,10 @@ def _permission_browser_catalog():
     config = tools.native_codex_config(resume=_child_resume_module())
     unavailable = {}
     modes = tools.launch_browser_modes(config, unavailable=unavailable, legacy_new_spawn=False)
+    if tools.ego_on_wsl():
+        unavailable["ego"] = {
+            "reason": "Choose an ego lite profile at launch. Supported managed resumes reuse the saved profile."
+        }
     harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES
                  if "personal" in modes.get(key, ())}
     return modes, unavailable, _personal_browser_status(
@@ -12597,7 +12766,8 @@ def _load_child_tools(path):
 
 
 def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
-                      chrome_device: str, *, provider_id: str | None = None) -> tuple[tuple[str, ...], str | None]:
+                      chrome_device: str, *, provider_id: str | None = None,
+                      install_home: str | None = None) -> tuple[tuple[str, ...], str | None]:
     """Launcher arguments for the payload's base/tools, or an error message.
 
     Omitted fields add nothing. Explicit default/empty selections suppress
@@ -12629,9 +12799,13 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
     if tools.get("browser_mode") == "ego":
         if tools_module.ego_on_wsl():
             standalone = payload.get("standalone") is True
+            key = {"claude": "claude-code", "codex-cli": "codex", "gemini": "antigravity",
+                   "agy": "antigravity"}.get(provider, provider)
+            sandbox = _ego_launch_sandboxes(
+                standalone=standalone, dsh_approval_mode=payload.get("dsh_approval_mode"),
+                install_home=install_home).get(key)
             reason = tools_module.ego_harness_reason(provider, legacy_new_spawn=not (FRESH_MODE or GLOBAL_MODE),
-                                                     sandbox="off" if standalone else _child_sandbox_mode(),
-                                                     standalone=standalone)
+                                                     sandbox=sandbox, standalone=standalone)
             if reason:
                 return (), reason
         prefs = _browser_prefs()
@@ -13445,9 +13619,14 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     env = os.environ.copy()
     # Provider values first: the identity/context keys below always win.
     env.update(_spawn_env_overrides(payload, spec))
-    if _is_wsl() and {"screen:read:orrery-screen", "screen:operate:orrery-screen", "browser-mode:personal"}.intersection(
-            spec.provider_args):
-        env.pop("WSL_INTEROP", None)
+    if env.get("AGENTSTACK_EGO_SHIM_DIR"):
+        scrub = getattr(_resume_child_tools(), "ego_launch_environment", None)
+        if scrub:
+            env = scrub(env)
+    env.pop("WSL_INTEROP", None)
+    windows_tools = {"browser", "chrome-extension", "browser-mode:personal", "browser-mode:ego",
+                     "--claude-chrome", "--claude-chrome-device"}
+    if _is_wsl() and any(arg.startswith(("screen:", "browser:")) or arg in windows_tools for arg in spec.provider_args):
         if interop := _screen_http().wsl_launch_interop():
             env["WSL_INTEROP"] = interop
     # A dashboard request states Claude in Chrome explicitly (spec.provider_args);
