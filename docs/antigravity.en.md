@@ -56,8 +56,30 @@ The managed launcher clears the pane-local `@orrery-agy-steer-state` option on e
 
 The documented [status-line payload](https://antigravity.google/docs/cli/statusline) reports activity and the presence of queued messages. It does not report the effective delivery mode or submit keybindings. A managed launch does not issue this proof from settings files. Antigravity current-turn input remains unavailable until a live source can attest both facts.
 
+<a id="dashboard-new-agent"></a>
+## Dashboard standalone permissions
+
+Dashboard standalone launches inherit the mode and terminal sandbox settings
+from `~/.gemini/antigravity-cli/settings.json` by default. Antigravity uses its
+own default when `enableTerminalSandbox` is unset. ORRERY adds approvals only for
+managed Mail, screen, and browser tools. The user's `allow`, `deny`, and `ask`
+rules are preserved.
+
+Set `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` to enable the terminal sandbox in
+`auto` mode. Set it to `off` to disable the terminal sandbox in `accept-edits`
+mode and add the `command(*)` allow rule. `AGENTSTACK_CHILD_SANDBOX=on` takes
+precedence over that `off` setting. Both launch and resume use the Dashboard
+process environment first and fall back to the literal `export` settings in
+the installation's `env.sh` when those variables are empty or unset.
+
+When launchd on macOS or a service manager on Linux/WSL starts the Dashboard,
+it skips `~/.zshrc` and `~/.bashrc`, so add an `export` line for
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` to the installation's `env.sh`.
+`scripts/install.sh` regenerates `env.sh` without preserving this setting,
+so add the line again after rerunning the installer.
+
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 
 <a id="prerequisites"></a><a id="set-up-gemini-in-orrery"></a><a id="show-account-quota-in-usage-left"></a><a id="top-level-launcher"></a>
-<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-new-agent"></a><a id="dashboard-controls"></a>
+<a id="reader"></a><a id="delegated-child"></a><a id="dashboard-controls"></a>
 <a id="headless-permission-caveat"></a><a id="credential-boundary"></a><a id="design-boundary"></a><a id="measured-macos-e2e"></a>

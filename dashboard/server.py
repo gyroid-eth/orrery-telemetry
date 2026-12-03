@@ -6929,19 +6929,31 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
         was_retired = bool(data.get("retired_at"))
         _set_claude_mail_retired(session, registration, retired=False)
         mail_changed = True
+        standalone = state["gemini_launch"].get("standalone") is True
         environment = {
             "AGENTSTACK_HOME": str(Path(HOOKS_DIR).parent), "AGENTSTACK_HOOKS_DIR": HOOKS_DIR,
             "AGENTSTACK_WORKTREE_ROOT": _worktree_root(),
             "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR, "AGENTSTACK_PROJECT_KEY": project,
-            **({"AGENTSTACK_PORT": str(PORT)} if (state["gemini_launch"].get("standalone") is True
+            **({"AGENTSTACK_PORT": str(PORT)} if (standalone
                 or state["gemini_launch"].get("worktree") is False
                 or expected_history_session_id is not None or module.tools_record_path(runtime, session).is_file()) else {}),
             "AGENTSTACK_MCP_URL": _env_text("AGENTSTACK_MCP_URL", "http://127.0.0.1:18765/mcp"),
             "AGENTSTACK_MAIL_ENV": MAIL_ENV_PATH, "AGENTSTACK_MAIL_HTTP_BEARER_MODE": MAIL_HTTP_BEARER_MODE,
             "AGENT_NAME": session, "PARENT_AGENT": state.get("parent_agent", ""),
             "AGENTSTACK_RESERVED_IDENTITY": "1", "AGENTSTACK_GEMINI_INTERACTIVE": "1",
-            "AGENTSTACK_CHILD_SANDBOX": _child_sandbox_mode(),
         }
+        if standalone:
+            # Match the preregistered adapter's env.sh fallback and override
+            # any stale standalone setting in the tmux server environment.
+            install_home = str(Path(HOOKS_DIR).parent)
+            environment["AGENTSTACK_CHILD_SANDBOX"] = codex_models.read_launcher_setting(
+                "AGENTSTACK_CHILD_SANDBOX", install_home=install_home
+            ) or "off"
+            environment["AGENTSTACK_GEMINI_STANDALONE_SANDBOX"] = codex_models.read_launcher_setting(
+                "AGENTSTACK_GEMINI_STANDALONE_SANDBOX", install_home=install_home
+            )
+        else:
+            environment["AGENTSTACK_CHILD_SANDBOX"] = _child_sandbox_mode()
         generation = module.tools_change_generation()
         if generation:
             environment["AGENTSTACK_TOOLS_CHANGE_GENERATION"] = generation

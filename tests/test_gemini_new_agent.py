@@ -1073,6 +1073,8 @@ def test_gemini_delegated_spawn_accepts_a_shared_non_git_workspace(gemini_env, m
 def test_gemini_standalone_dispatches_without_git_parent_or_reservations(gemini_env, monkeypatch, platform):
     monkeypatch.setattr(gemini_runtime, "sys", types.SimpleNamespace(platform=platform))
     monkeypatch.setenv("PARENT_AGENT", "Unrelated")
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "on")
+    monkeypatch.setenv("AGENTSTACK_GEMINI_STANDALONE_SANDBOX", "off")
     picked = gemini_env.tmp / "picked folder"
     picked.mkdir()
     payload = _gemini_payload(gemini_env, dir=str(picked), standalone=True)
@@ -1092,6 +1094,8 @@ def test_gemini_standalone_dispatches_without_git_parent_or_reservations(gemini_
     assert args[5:] == ["--standalone", "--model", "gemini-3.8-flash-medium",
                         payload["task"], str(picked)]
     assert "PARENT_AGENT" not in kwargs["env"]
+    assert kwargs["env"]["AGENTSTACK_CHILD_SANDBOX"] == "on"
+    assert kwargs["env"]["AGENTSTACK_GEMINI_STANDALONE_SANDBOX"] == "off"
     assert kwargs["env"]["AGENTSTACK_GEMINI_RESOURCES"] == ""
     assert not list(picked.iterdir())
     assert server.do_spawn(dict(payload, worktree=True))["error"] == "provider gemini requires a git repository"
@@ -1687,15 +1691,24 @@ def _mail_calls(run) -> list[str]:
         return []
 
 
-@pytest.mark.parametrize("delegated,isolation", [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("delegated,isolation,child_sandbox,saved_sandbox,override,mode", [
+    (False, False, "", "", "", None),
+    (False, True, "", "on", "off", "accept-edits"),
+    (True, False, "", "", "on", "accept-edits"),
+    (False, False, "", "on", "", "auto"),
+    (False, False, "on", "off", "", "auto"),
+])
 @pytest.mark.parametrize("kernel", ["Darwin", "Linux"])
 def test_bash_adapter_separates_launch_configuration_from_the_selected_workspace(
-        tmp_path, delegated, isolation, kernel):
+        tmp_path, delegated, isolation, child_sandbox, saved_sandbox, override, mode, kernel):
     selected = _make_repo(tmp_path) if isolation else tmp_path / "vault"
     selected.mkdir(exist_ok=True)
     home = tmp_path / "install"
     hooks = home / "hooks"
     hooks.mkdir(parents=True)
+    (home / "env.sh").write_text(
+        f"export AGENTSTACK_CHILD_SANDBOX={child_sandbox}\n"
+        f"export AGENTSTACK_GEMINI_STANDALONE_SANDBOX={saved_sandbox}\n")
     for filename in ("gemini_interactive.py", "child_resume.py", "child_tools.py", "screen_state.py"):
         shutil.copy2(ROOT / "hooks" / filename, hooks / filename)
     (home / "dashboard").mkdir()
@@ -1770,6 +1783,8 @@ elif args[0] == "new-session":
     assert args[runner-2:runner] == ["-e", "AGENTSTACK_GEMINI_INTERACTIVE=1"]
     env = {**os.environ, "TMUX_PANE": "%1"}
     env.pop("AGENTSTACK_DSH_NODE", None)
+    env.pop("AGENTSTACK_CHILD_SANDBOX", None)
+    env["AGENTSTACK_GEMINI_STANDALONE_SANDBOX"] = "off"
     result = subprocess.run(args[runner:], cwd=workdir, env=env)
     assert result.returncode == 0
     status = Path(os.environ["AGENTSTACK_RUNTIME_DIR"]) / "child-agents/FixtureAgy.agy-status.json"
@@ -1800,6 +1815,7 @@ else:
         env={**os.environ, "HOME":str(tmp_path), "PATH":f"{fake_bin}:{os.environ['PATH']}",
              "PARENT_AGENT":"FixtureParent" if delegated else "Unrelated",
              "AGENTSTACK_GEMINI_RESOURCES":"notes/fake.md" if delegated else "",
+             "AGENTSTACK_CHILD_SANDBOX":"", "AGENTSTACK_GEMINI_STANDALONE_SANDBOX":override,
              "AGENTSTACK_HOME":str(home), "AGENTSTACK_HOOKS_DIR":str(hooks),
              "AGENTSTACK_LABEL_PREFIX":"org.agentstack.test.gemini-adapter",
              "AGENTSTACK_PYTHON":sys.executable, "AGENTSTACK_RUNTIME_DIR":str(runtime),
@@ -1814,13 +1830,22 @@ else:
     assert observed["cwd"] == str(launched_folder)
     assert observed["parent"] == ("FixtureParent" if delegated else None)
     assert observed["node"] == str(tmp_path / "local node/bin/node")
-    assert "-i" not in observed["args"]
+    argv = observed["args"]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert "-i" not in argv
+    if mode is None:
+        assert "--mode" not in argv
+        assert "enableTerminalSandbox" not in settings
+    else:
+        assert argv[argv.index("--mode") + 1] == mode
+        assert settings["enableTerminalSandbox"] is (mode == "auto")
+    assert ("--sandbox" in argv) == (mode == "auto")
+    assert ("command(*)" in settings["permissions"]["allow"]) == (mode == "accept-edits")
     delivered = capture.with_suffix(".task").read_text()
     assert delivered.count("One canonical task.") == 1
     if delegated:
         assert "a delegated Antigravity child of FixtureParent" in delivered
         assert str(selected / "notes/fake.md") in delivered
-        assert "--sandbox" not in observed["args"]
         assert (selected / ".agents/hooks.json").read_text() == "{}"
         assert not (selected / ".agents/mcp_config.json").exists()
         reservation = pathlib.Path(str(capture) + ".reserve").read_text().splitlines()

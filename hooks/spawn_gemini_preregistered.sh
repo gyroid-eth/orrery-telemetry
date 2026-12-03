@@ -86,6 +86,8 @@ WORK_DIR="${2:-$PWD}"
 if [[ "$STANDALONE" == true ]]; then
   [[ "$INTERACTIVE" == 1 ]] || { echo "$PROG: standalone Antigravity requires macOS or Linux" >&2; exit 2; }
   [[ -z "$RESOURCES" ]] || { echo "$PROG: declared resources require a parent" >&2; exit 2; }
+  GEMINI_STANDALONE_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_GEMINI_STANDALONE_SANDBOX \
+    "${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}" "" "$AGENTSTACK_HOME_DIR/env.sh")"
   export PARENT_AGENT=""
   USE_WORKTREE="${USE_WORKTREE:-false}"
 else
@@ -601,6 +603,10 @@ export AGENTSTACK_RESERVED_IDENTITY=1
 export AGENTSTACK_PROJECT_KEY=$(printf '%q' "$PROJECT_KEY")
 export AGENTSTACK_HOME=$(printf '%q' "$AGENTSTACK_HOME_DIR")
 export AGENTSTACK_CHILD_SANDBOX=$(printf '%q' "$CHILD_SANDBOX")
+if [[ "$STANDALONE" == true ]]; then
+  # An empty setting clears any value inherited from the tmux server.
+  export AGENTSTACK_GEMINI_STANDALONE_SANDBOX=$(printf '%q' "${GEMINI_STANDALONE_SANDBOX:-}")
+fi
 export AGENTSTACK_HOOKS_DIR=$(printf '%q' "$HOOKS_DIR")
 export AGENTSTACK_RUNTIME_DIR=$(printf '%q' "$RUNTIME_DIR")
 export AGENTSTACK_WORKTREE_ROOT=$(printf '%q' "$WORKTREE_ROOT")
