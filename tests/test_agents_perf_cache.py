@@ -334,7 +334,7 @@ def test_mixed_http_benchmark(mixed_roster, http, monkeypatch, caplog):
             return read(path)
 
         monkeypatch.setattr(server, "_read_claude_selfref_prefix", counted_read)
-    assert http("/api/version")["api"] == 70
+    assert http("/api/version")["api"] == server.API_GENERATION
     with caplog.at_level(logging.DEBUG):
         durations = []
         for _ in range(5 if profile else 2):
