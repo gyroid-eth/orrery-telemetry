@@ -91,6 +91,15 @@ def _run_bash(script: str, env: dict[str, str] | None = None,
     return result
 
 
+@pytest.fixture
+def configured_launcher_python(tmp_path, monkeypatch):
+    python3 = tmp_path / "python3"
+    python3.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    python3.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setenv("AGENTSTACK_PYTHON", sys.executable)
+
+
 # Everything claude_accept_trust_dialog needs, in one place, so a new guard it
 # calls cannot be left out of the extraction.
 def _claude_trust_helpers() -> str:
@@ -1071,6 +1080,36 @@ def test_child_window_opens_in_the_background_by_default():
     assert "osascript -e" not in text
 
 
+@pytest.mark.parametrize("terminal", ["ghostty", "terminal"])
+def test_child_terminal_uses_configured_python(tmp_path, configured_launcher_python, terminal):
+    interpreter = tmp_path / "selected python"
+    interpreter.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+    interpreter.chmod(0o755)
+    open_stub = tmp_path / "open"
+    open_stub.write_text(
+        "#!/bin/bash\n"
+        'for arg in "$@"; do\n'
+        '    if [[ "$arg" == -e ]]; then shift; exec "$@"; fi\n'
+        '    shift\n'
+        'done\n'
+        'exec /bin/bash "$arg"\n',
+        encoding="utf-8",
+    )
+    open_stub.chmod(0o755)
+    script = "\n".join((
+        _extract("terminal_adapter"),
+        _extract("_open_child_terminal"),
+        "_open_child_terminal Child",
+    ))
+    result = _run_bash(script, {
+        "AGENTSTACK_PYTHON": str(interpreter),
+        "TERMINAL_SETTING": terminal,
+        "TMPDIR": str(tmp_path),
+    })
+    assert result.returncode == 0, result.stderr
+    consumer = _ROOT / "bin/lib/runtime_tmux_consumer.py"
+    assert result.stdout.splitlines() == [str(consumer), "attach-session", "-t", "Child"]
+
 
 def test_proxy_recovers_python_from_agentstack_mail_env_when_caller_omits_it():
     runner = _ROOT / "integrations" / "codex_app" / "plugin" / "scripts" / "run-mcp.sh"
@@ -1214,6 +1253,67 @@ def test_claude_2_1_282_placeholder_prompt_is_readiness():
     # The dialogs stay not ready even though their selected row starts with ❯.
     assert _run_bash(ready + '\nclaude_pane_ready "$PANE"\n', {"PANE": _CLAUDE_SAFETY_CHECK}).returncode != 0
     assert _run_bash(ready + '\nclaude_pane_ready "$PANE"\n', {"PANE": _CLAUDE_SAFETY_CHECK_YES_SELECTED}).returncode != 0
+
+
+def test_claude_terminal_readers_use_configured_python(configured_launcher_python):
+    chrome_choice = (
+        "❯ No, keep browser tools off\n"
+        "  Yes, use my browser\n"
+        "Enter to confirm · Esc to keep browser tools off"
+    )
+    helpers = "\n".join((
+        _helpers(),
+        _extract("claude_pane_ready"),
+        _extract("claude_chrome_question_current"),
+    ))
+    for function, screen, expected in (
+        ("claude_pane_ready", _CLAUDE_2_1_282_STARTUP, 0),
+        ("claude_pane_ready", chrome_choice, 1),
+        ("claude_chrome_question_current", chrome_choice, 0),
+        ("claude_chrome_question_current", _CLAUDE_2_1_282_STARTUP, 1),
+    ):
+        result = _run_bash(helpers + f'\n{function} "$PANE"\n', {"PANE": screen})
+        assert result.returncode == expected, (function, result)
+
+
+def test_spawn_child_global_dispatch_uses_configured_python(tmp_path, configured_launcher_python):
+    context = tmp_path / "runtime-client.json"
+    context.write_text('{"kind":"orrery-runtime-client-s1","mode":"global"}', encoding="utf-8")
+    context.chmod(0o600)
+    # Global entry parses its own flags before loading credentials or launching.
+    result = _run_bash(
+        '/bin/bash "$SPAWN" --context "$CONTEXT" --help',
+        {"SPAWN": str(_SPAWN), "CONTEXT": str(context)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: spawn-child ")
+    assert "--child-client-name" in result.stdout
+
+
+def test_spawn_child_parses_tools_with_configured_python(configured_launcher_python):
+    # Tools are parsed before argument validation, registration, or launch.
+    result = _run_bash(
+        '/bin/bash "$SPAWN" --base default --standalone "example task"',
+        {"SPAWN": str(_SPAWN)},
+    )
+    assert result.returncode == 1
+    assert "--standalone requires --pre-registered" in result.stderr
+
+
+def test_spawn_child_policy_and_json_use_configured_python(configured_launcher_python):
+    script = "\n".join((
+        "set -eu",
+        _extract("claude_chrome_prompt_block"),
+        _extract("parse_resource_paths_json"),
+        "CLAUDE_CHILD_CHROME=true CLAUDE_CHILD_CHROME_DEVICE=test-device STANDALONE=true",
+        "claude_chrome_prompt_block",
+        r"printf '\n'",
+        """parse_resource_paths_json 'src/file.sh, "docs/a,b.md"'""",
+    ))
+    result = _run_bash(script, {"HOOKS_DIR": str(_ROOT / "hooks")})
+    assert result.returncode == 0, result.stderr
+    assert "deviceId test-device" in result.stdout
+    assert json.loads(result.stdout.splitlines()[-1]) == ["src/file.sh", "docs/a,b.md"]
 
 
 def test_claude_safety_check_detector_sees_both_wordings():

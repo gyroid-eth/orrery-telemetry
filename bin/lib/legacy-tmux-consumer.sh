@@ -3,7 +3,7 @@
 _ags_legacy_tmux_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ags_legacy_tmux() {
   if [[ -f "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" && -f "$_ags_legacy_tmux_lib/runtime_tmux.py" ]]; then
-    python3 "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" "$@"
+    "${AGENTSTACK_PYTHON:-python3}" "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" "$@"
     return $?
   fi
   # Reuse the existing partial-install admission, never a second selector.
