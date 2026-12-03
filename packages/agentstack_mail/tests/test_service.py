@@ -2154,8 +2154,13 @@ def test_fresh_foreground_reuses_owned_lock_fd_and_shutdown_without_legacy_archi
                 '\nORRERY_FRESH_MAIL_INSTANCE_ID='+runtime.config['instance_id']+'\n')
             calls=[];captured={}
             class Child:
-                pid=424242;returncode=-15
-                def wait(self,timeout):
+                pid = 424242
+                returncode = None
+
+                def wait(self, timeout=None):
+                    if timeout is None:
+                        self.returncode = -signal.SIGTERM
+                        return self.returncode
                     signal.getsignal(signal.SIGTERM)(signal.SIGTERM,None)
                     raise subprocess.TimeoutExpired('owned',timeout)
             def spawn(argv,**kw):

@@ -19,6 +19,7 @@ import pwd
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -30,6 +31,11 @@ from typing import Any, Final
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import unquote, urlparse
+
+import psutil
+
+from .local_http import LIVENESS_ENV, LIVENESS_PATH, LIVENESS_PID_HEADER
+from .path_alias import expand_alias_paths
 
 
 LAUNCHD_LABEL: Final[str] = "org.orrery.mail"
@@ -1380,6 +1386,25 @@ def _signal_process_group(process_group: int, signum: int) -> None:
         os.killpg(process_group, signum)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # macOS can report EPERM when every member of a group is a zombie.
+        if _group_has_live_member(process_group):
+            raise
+
+
+def _reap_child_after_group_denial(
+    process: subprocess.Popen[Any], denied: PermissionError,
+) -> None:
+    # Popen owns the direct child. Give TERM and KILL separate bounded waits.
+    try:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+        raise denied from cleanup_error
 
 
 def _terminate_process_group(
@@ -1411,6 +1436,266 @@ def _terminate_process_group(
         _signal_process_group(process_group, signal.SIGKILL)
 
 
+@dataclass(frozen=True, slots=True)
+class _HealthWatchdog:
+    hosts: tuple[str, ...]
+    port: int
+    grace: float
+    interval: float
+    timeout: float
+    failures: int
+    cooldown: float
+    max_restarts: int
+
+
+def _watchdog_log(event: str, **details: str | int) -> None:
+    fields = " ".join(f"{key}={value}" for key, value in details.items())
+    try:
+        print(f"mail_health_watchdog event={event} {fields}".rstrip(), file=sys.stderr, flush=True)
+    except OSError:
+        pass  # The server still has to be reaped if its log sink disappears.
+
+
+def _watchdog_config(
+    values: Mapping[str, str], host: str, port: int | str,
+) -> _HealthWatchdog | None:
+    if values.get("AGENTSTACK_MAIL_HEALTH_WATCHDOG") != "1":
+        return None
+    try:
+        port = int(port)
+        if "\x00" in host or "%" in host or not _loopback(host) or not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        _watchdog_log("disabled", reason="invalid_loopback_endpoint")
+        return None
+
+    def setting(key: str, default: int, minimum: float, maximum: int) -> float:
+        try:
+            value = float(values.get("AGENTSTACK_MAIL_HEALTH_" + key, str(default)))
+        except ValueError:
+            return default
+        return value if minimum <= value <= maximum else default
+
+    def count(key: str, default: int, minimum: int) -> int:
+        value = setting(key, default, minimum, 20)
+        return int(value) if value == int(value) else default
+
+    # Avoid DNS and never send credentials, even if the parent has auth or
+    # proxy settings. localhost may bind on either loopback family.
+    hosts = ("127.0.0.1", "::1") if host.lower() == "localhost" else (host.strip("[]"),)
+    return _HealthWatchdog(
+        hosts, port,
+        grace=setting("WATCHDOG_START_GRACE", 210, 0.1, 3600),
+        interval=setting("WATCHDOG_INTERVAL", 10, 0.1, 3600),
+        timeout=setting("WATCHDOG_TIMEOUT", 2, 0.05, 5),
+        failures=count("WATCHDOG_FAILURES", 3, 2),
+        cooldown=setting("WATCHDOG_COOLDOWN", 60, 0.1, 3600),
+        max_restarts=count("WATCHDOG_MAX_RESTARTS", 3, 1),
+    )
+
+
+def _probe_liveness(watchdog: _HealthWatchdog, pid: int) -> str | None:
+    """Read the bounded response headers under one wall-clock deadline."""
+    deadline = time.monotonic() + watchdog.timeout
+    failure = "connection_error"
+
+    def remaining(address_deadline: float) -> float:
+        budget = address_deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError
+        return budget
+
+    for index, host in enumerate(watchdog.hosts):
+        now = time.monotonic()
+        # An unresponsive address can use only its share of the time left.
+        # Give unused time to the remaining candidates.
+        address_deadline = now + (deadline - now) / (len(watchdog.hosts) - index)
+        try:
+            timeout = remaining(address_deadline)
+            family = socket.AF_INET6 if ":" in host else socket.AF_INET
+            with socket.socket(family, socket.SOCK_STREAM) as connection:
+                connection.settimeout(timeout)
+                connection.connect((host, watchdog.port))
+                request = (f"GET {LIVENESS_PATH} HTTP/1.1\r\n"
+                           f"Host: localhost:{watchdog.port}\r\nConnection: close\r\n\r\n")
+                connection.settimeout(remaining(address_deadline))
+                connection.sendall(request.encode("ascii"))
+                header = bytearray()
+                while len(header) < 4096 and b"\r\n\r\n" not in header:
+                    connection.settimeout(remaining(address_deadline))
+                    chunk = connection.recv(4096 - len(header))
+                    if not chunk:
+                        break
+                    header.extend(chunk)
+        except TimeoutError:
+            failure = "timeout"
+            continue
+        except OSError:
+            continue
+        head, separator, _ = header.partition(b"\r\n\r\n")
+        status, *fields = head.split(b"\r\n")
+        prefix = LIVENESS_PID_HEADER.lower().encode("ascii") + b":"
+        owners = [line[len(prefix):].strip() for line in fields if line.lower().startswith(prefix)]
+        if (separator and status.split()[:2] in ([b"HTTP/1.1", b"204"], [b"HTTP/1.0", b"204"])
+                and owners == [str(pid).encode("ascii")]):
+            return None
+        if failure != "timeout":
+            failure = "unexpected_response"
+    return failure
+
+
+def _child_has_exited(child: psutil.Process) -> bool:
+    try:
+        return child.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+    except psutil.NoSuchProcess:
+        return True
+
+
+def _group_has_live_member(pgid: int) -> bool:
+    for pid in psutil.pids():
+        try:
+            if os.getpgid(pid) == pgid and not _child_has_exited(psutil.Process(pid)):
+                return True
+        except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
+            continue
+        except psutil.AccessDenied:
+            # An unreadable member may still be alive.
+            return True
+    return False
+
+
+def _supervise_with_watchdog(
+    spawn: Callable[[], subprocess.Popen[Any]], watchdog: _HealthWatchdog,
+) -> int:
+    """Watch only our server child and keep its writer lock across recovery."""
+    shutdown_signal: int | None = None
+
+    def shutdown(signum: int, _frame: Any) -> None:
+        nonlocal shutdown_signal
+        if shutdown_signal is None:
+            shutdown_signal = signum
+
+    previous = {
+        signal.SIGCHLD: signal.signal(signal.SIGCHLD, signal.SIG_DFL),
+        signal.SIGTERM: signal.signal(signal.SIGTERM, shutdown),
+        signal.SIGINT: signal.signal(signal.SIGINT, shutdown),
+    }
+    restarts = 0
+    next_restart = 0.0
+    circuit_open = False
+
+    def wait_for_shutdown(until: float | None = None) -> bool:
+        while shutdown_signal is None:
+            remaining = 0.1 if until is None else until - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.1, remaining))
+        return True
+
+    def spawn_child() -> subprocess.Popen[Any] | None:
+        nonlocal restarts, next_restart
+        while shutdown_signal is None:
+            try:
+                return spawn()
+            except OSError as exc:
+                if not restarts:
+                    raise
+                _watchdog_log("spawn_failed", attempt=restarts, errno=exc.errno or 0)
+            if wait_for_shutdown(time.monotonic() + watchdog.cooldown):
+                break
+            if restarts >= watchdog.max_restarts:
+                _watchdog_log("circuit_open", attempts=restarts, reason="spawn_failed")
+                wait_for_shutdown()
+                break
+            restarts += 1
+            next_restart = time.monotonic() + watchdog.cooldown
+            _watchdog_log("restart", attempt=restarts, reason="spawn_failed")
+        return None
+
+    try:
+        while shutdown_signal is None:
+            process = spawn_child()
+            if process is None:
+                break
+            # Inspect the child without reaping it. Its unreaped PID pins the
+            # group identity through the last possible signal, even after exit.
+            pid = process.pid
+            restart = False
+            child = None
+            try:
+                child = psutil.Process(pid)
+                next_probe = time.monotonic() + watchdog.grace
+                healthy_since = None
+                failures = 0
+                while shutdown_signal is None and not _child_has_exited(child):
+                    now = time.monotonic()
+                    if now < next_probe:
+                        time.sleep(min(0.2, next_probe - now))
+                        continue
+                    failure = _probe_liveness(watchdog, pid)
+                    now = time.monotonic()
+                    next_probe = now + watchdog.interval
+                    if shutdown_signal is not None or _child_has_exited(child):
+                        break
+                    if failure is None:
+                        if failures:
+                            _watchdog_log("healthy", pid=pid)
+                        failures = 0
+                        if healthy_since is None:
+                            healthy_since = now
+                        if restarts and now - healthy_since >= 300:
+                            restarts = 0
+                            circuit_open = False
+                            _watchdog_log("budget_reset", pid=pid)
+                        continue
+                    healthy_since = None
+                    failures += 1
+                    if failures <= watchdog.failures:
+                        _watchdog_log("probe_failed", pid=pid, reason=failure, consecutive=failures)
+                    if failures < watchdog.failures:
+                        continue
+                    if restarts >= watchdog.max_restarts:
+                        if not circuit_open:
+                            _watchdog_log("circuit_open", pid=pid, attempts=restarts)
+                            circuit_open = True
+                        continue
+                    if now >= next_restart:
+                        restarts += 1
+                        next_restart = now + watchdog.cooldown
+                        _watchdog_log("restart", pid=pid, attempt=restarts)
+                        restart = True
+                        break
+                    if failures == watchdog.failures:
+                        _watchdog_log("cooldown", pid=pid, attempts=restarts)
+            finally:
+                try:
+                    deadline = time.monotonic() + 10
+                    _signal_process_group(pid, shutdown_signal or signal.SIGTERM)
+                    while ((child is not None and not _child_has_exited(child))
+                           or _group_has_live_member(pid)):
+                        if time.monotonic() >= deadline:
+                            _watchdog_log("escalate", pid=pid, signal="SIGKILL")
+                            _signal_process_group(pid, signal.SIGKILL)
+                            break
+                        time.sleep(0.05)
+                except PermissionError as denied:
+                    _reap_child_after_group_denial(process, denied)
+                    raise
+                else:
+                    returncode = process.wait()
+            if not restart and not restarts:
+                return returncode
+            if not restart and shutdown_signal is None:
+                # A failed replacement must not hand back to a service manager
+                # that will immediately forget the in-memory restart budget.
+                _watchdog_log("circuit_open", pid=pid, attempts=restarts, reason="child_exited")
+                wait_for_shutdown()
+        return -(shutdown_signal or signal.SIGTERM)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def foreground(
     *,
     server_executable: Path,
@@ -1425,6 +1710,7 @@ def foreground(
     server_executable = _require_absolute_executable(server_executable, "server executable")
     command = [str(server_executable)]
     if fresh_config is not None:
+        bind_host, bind_port = "127.0.0.1", fresh_port
         # Keep the venv entry path: resolving its Python symlink would select
         # the base interpreter and lose the candidate's installed modules.
         command = [str(requested_executable)]
@@ -1450,6 +1736,8 @@ def foreground(
     else:
         if fresh_port is not None:raise ServiceError('FRESH_SERVICE_CONFIG_REQUIRED')
         config = runtime_config(env_file, state_root)
+        bind_host = os.environ.get("AGENTSTACK_MAIL_HTTP_HOST", config.host).strip()
+        bind_port = os.environ.get("AGENTSTACK_MAIL_HTTP_PORT", config.port)
         if not config.database.is_file() or not config.archive.is_dir():
             raise ServiceError("verified migrated database and archive must exist before service start")
         root = config.state_root
@@ -1476,6 +1764,7 @@ def foreground(
         except BlockingIOError as exc:
             raise ServiceError("another service process owns this state root") from exc
         environment = os.environ.copy()
+        environment.pop(LIVENESS_ENV, None)
         environment["AGENTSTACK_MAIL_ENV_FILE"] = str(env_file.resolve(strict=False))
         # A launchd job can also use an older or operator-supplied service env.
         # Only supply a default when neither source names the setting.
@@ -1486,51 +1775,64 @@ def foreground(
             for key in ('AGENTSTACK_FRESH_CLIENT_CONTEXT', 'AGENTSTACK_CLIENT_CONFIG', 'AGENTSTACK_GLOBAL_SERVER_CONFIG'):
                 environment.pop(key, None)
             environment['AGENTSTACK_RUNTIME_MODE'] = 'fresh'
+
+        def spawn() -> subprocess.Popen[Any]:
+            # The inherited lock keeps a replacement supervisor out if this
+            # wrapper disappears while the child is still alive.
+            return subprocess.Popen(command, env=environment, start_new_session=True,
+                                    pass_fds=(lock_handle.fileno(),))
+
+        if bind_port is not None:
+            settings = {**values, **environment}
+            watchdog = _watchdog_config(settings, bind_host, bind_port)
+            if watchdog is not None and fresh_config is None:
+                path = "/" + settings.get("AGENTSTACK_MAIL_HTTP_PATH", "/mcp").strip().lstrip("/")
+                aliases = settings.get("AGENTSTACK_MAIL_HTTP_PATH_ALIASES", "/mcp,/api").split(",")
+                if path.rstrip("/") == LIVENESS_PATH or LIVENESS_PATH in expand_alias_paths(path, aliases):
+                    _watchdog_log("disabled", reason="liveness_path_conflict")
+                    watchdog = None
+            if watchdog is not None:
+                environment[LIVENESS_ENV] = "1"
+                return _supervise_with_watchdog(spawn, watchdog)
+
         process: subprocess.Popen[Any] | None = None
         shutdown_signal: int | None = None
 
-        def forward(signum: int, _frame: Any) -> None:
+        def shutdown(signum: int, _frame: Any) -> None:
             nonlocal shutdown_signal
             if shutdown_signal is None:
                 shutdown_signal = signum
-                if process is not None:
-                    _signal_process_group(process.pid, signum)
 
         previous = {
-            signum: signal.signal(signum, forward)
+            signum: signal.signal(signum, shutdown)
             for signum in (signal.SIGTERM, signal.SIGINT)
         }
         try:
             if shutdown_signal is not None:
                 return -shutdown_signal
-            # The child keeps the authority lock descriptor open, so another
-            # wrapper cannot start a second writer if this wrapper disappears.
-            process = subprocess.Popen(
-                command,
-                env=environment,
-                start_new_session=True,
-                pass_fds=(lock_handle.fileno(),),
-            )
-            if shutdown_signal is not None:
-                _signal_process_group(process.pid, shutdown_signal)
-            while True:
+            process = spawn()
+            while shutdown_signal is None:
                 try:
                     return process.wait(timeout=0.25)
                 except subprocess.TimeoutExpired:
-                    if shutdown_signal is not None:
-                        _terminate_process_group(process, term_already_sent=True)
-                        return int(
-                            process.returncode
-                            if process.returncode is not None
-                            else -shutdown_signal
-                        )
+                    continue
         finally:
             try:
                 if process is not None:
-                    _terminate_process_group(process, term_already_sent=shutdown_signal is not None)
+                    try:
+                        signum = shutdown_signal if process.returncode is None else None
+                        if signum is not None:
+                            _signal_process_group(process.pid, signum)
+                        _terminate_process_group(process, term_already_sent=signum is not None)
+                    except PermissionError as denied:
+                        _reap_child_after_group_denial(process, denied)
+                        raise
+                    else:
+                        returncode = process.wait()
             finally:
                 for signum, handler in previous.items():
                     signal.signal(signum, handler)
+        return returncode
     finally:
         lock_handle.close()
 

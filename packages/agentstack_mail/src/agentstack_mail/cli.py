@@ -9,7 +9,7 @@ from typing import Any
 
 from .config import get_settings
 from .path_alias import PathAliasMiddleware, expand_alias_paths
-from .local_http import LocalPageMiddleware
+from .local_http import LocalPageMiddleware, add_managed_liveness_route
 
 
 _GRACEFUL_SHUTDOWN_SECONDS = 8.0
@@ -100,6 +100,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         from .global_server import build_global_server
 
         server = build_global_server(args.global_config)
+    add_managed_liveness_route(server)
     server.run(
         transport="streamable-http",
         host=host,
