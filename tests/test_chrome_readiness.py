@@ -152,8 +152,9 @@ def test_running_agent_card_hides_unready_personal_chrome(monkeypatch, reason, o
 def _browser_probe_tools(monkeypatch, modes=None):
     tools = types.SimpleNamespace(
         native_codex_config=lambda **_: {},
-        launch_browser_modes=lambda config, unavailable=None: dict(
+        launch_browser_modes=lambda config, **options: dict(
             modes or {"codex": ["off", "personal"]}),
+        ego_on_wsl=lambda: False,
         _native_codex_browser=lambda config, explicit=True: None,
     )
     monkeypatch.setattr(server, "_child_tools_module", lambda: tools)
