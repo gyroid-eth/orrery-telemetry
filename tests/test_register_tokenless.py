@@ -364,7 +364,9 @@ def test_agent_start_actually_execs_claude_inside_tmux():
         print("note: tmux not installed; end-to-end launch not covered here")
         return
     socket = "agentstack-tokenless-test"
-    with tempfile.TemporaryDirectory() as td:
+    # Force a long work path while keeping the Unix socket path short.
+    with tempfile.TemporaryDirectory(prefix="tokenless-launch-" + "x" * 64) as td, \
+            tempfile.TemporaryDirectory(prefix="ags-tmux-", dir="/tmp") as socket_dir:
         root = pathlib.Path(td)
         bindir = root / "bin"
         log = _stub_bin(bindir)
@@ -376,13 +378,14 @@ def test_agent_start_actually_execs_claude_inside_tmux():
             f"#!/bin/bash\nprintf 'started\\n' > {marker}\nsleep 5\n",
         )
         env = _agent_start_env(root, bindir, workdir, log)
-        env["TMUX_TMPDIR"] = str(root)
+        env["TMUX_TMPDIR"] = socket_dir
         try:
-            subprocess.run(
+            launch = subprocess.run(
                 [tmux, "-L", socket, "new-session", "-d", "-s", "probe",
                  f"{_BASH} {_AGENT_START} {workdir}"],
                 capture_output=True, text=True, env=env, timeout=60,
             )
+            assert launch.returncode == 0, f"private tmux launch failed: {launch.stderr}"
             deadline = time.time() + 30
             while time.time() < deadline and not marker.exists():
                 time.sleep(0.5)
