@@ -28,6 +28,7 @@ import tempfile
 BEGIN = {p: f'<!-- >>> claude-agent-stack (managed: agentstack-{p}-setup) -->'.encode()
          for p in ('claude', 'codex', 'harness', 'gemini')}
 END = b'<!-- <<< claude-agent-stack -->'
+CURRENT_RENDERER = 'literal-v3'
 MESSAGES = {
     'identity-unavailable': 'This session is not participating in ORRERY; use agent-start <workdir> (Claude) or agent-start-codex <workdir> (Codex) to start a coordinated session.',
     'identity-binding-unresolved': 'This session has an ORRERY registration but its identity binding is unresolved; ask the operator to run agentstack-doctor and recover the existing identity before retrying.',
@@ -135,7 +136,7 @@ def tool_refusal_block():
 
 
 @cache
-def render(provider, template, install, project, renderer='literal-v2', *, instance=False):
+def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, instance=False):
     if provider in ('harness', 'gemini'):
         template = harness_template(template, instance=instance)
     if renderer == 'legacy-sed-v1':
@@ -148,14 +149,23 @@ def render(provider, template, install, project, renderer='literal-v2', *, insta
         body = r.stdout
     else:
         body = template.replace(b'__AGENTSTACK_HOME__', str(install).encode()).replace(b'__AGENTSTACK_PROJECT_KEY__', (project or '<set AGENTSTACK_PROJECT_KEY>').encode())
+    if renderer == 'literal-v2':
+        # Reproduce archived blocks byte for byte when checking provenance.
         for key, text in MESSAGES.items():
             body = body.replace(('__ORRERY_' + key.upper().replace('-', '_') + '__').encode(), text.encode())
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
 
 
 def _instance_provider_template(catalog, provider):
-    return next(item['template'].encode() for item in catalog
-                if item['provider'] == provider and item.get('scope_mode') == 'instance')
+    template = next(item['template'].encode() for item in catalog
+                    if item['provider'] == provider and item.get('scope_mode') == 'instance')
+    # Keep the catalog snapshot intact for provenance and omit its diagnostic
+    # paragraphs when generating current instance-scoped instructions.
+    return re.sub(
+        rb'^If [^\n]+\nan ORRERY hook can report this diagnostic:\n\n'
+        rb'> `__ORRERY_IDENTITY_(?:UNAVAILABLE|BINDING_UNRESOLVED)__`\n{2,}',
+        b'', template, flags=re.M,
+    )
 
 
 def acl(path):
@@ -514,7 +524,7 @@ class Engine:
         # every placeholder: separate-process plans must have identical bytes.
         candidates = sorted({self.project, self.legacy_project, str(path.parent), ''})
         templates = ([{'template_id': sha(template), 'template': template.decode(),
-                       'renderer_id': 'literal-v2'}
+                       'renderer_id': CURRENT_RENDERER}
                       for template in dict.fromkeys((self.template, self.project_template))]
                      if provider == self.provider else [])
         templates += [item for item in self.catalog if item['provider'] == provider]
@@ -604,7 +614,7 @@ class Engine:
         entry.update(before_sha256=sha(data) if data is not None else None, after_sha256=sha(after),
                      before_block_sha256=sha(b) if b else None, after_block_sha256=sha(self.block) if target else (None if known else (sha(b) if b else None)),
                      template_id=sha(self.template) if target else known,
-                     render_inputs=(proof['render_inputs'] if not target and proof else {'install_home':str(self.install),'project_key':self.project or None,'renderer_id':'literal-v2' if target else 'legacy-sed-v1'}),
+                     render_inputs=(proof['render_inputs'] if not target and proof else {'install_home':str(self.install),'project_key':self.project or None,'renderer_id':CURRENT_RENDERER if target else 'legacy-sed-v1'}),
                      git_state='not-source' if target else git_state(path), strategy='atomic-referent' if target or known else 'read-only')
         return entry
 
