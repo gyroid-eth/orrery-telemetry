@@ -2632,6 +2632,9 @@
 #spawnmd .spm-local-models .spm-model-chip:disabled{color:var(--ink-faint);cursor:default}
 #spawnmd .spm-efforts{display:block;width:100%}.spm-picker-columns .spm-effort-row{display:block;margin-top:20px}
 #spm-harnesses{display:flex;flex-wrap:wrap;gap:6px}#spm-helper{width:100%;margin:8px 0}#spawnmd .spm-frame{width:min(1000px,calc(100vw - 48px));display:flex;flex-direction:column;overflow:hidden}
+#spm-dsh-approval-field{margin-top:12px}
+#spawnmd #spm-dsh-approval-mode{appearance:auto;margin-top:4px;padding-right:11px}
+#spawnmd .spm-hint.spm-approval-warning{color:var(--alert);font-weight:600}
 #spawnmd .spm-grid{min-height:0;overflow-y:auto}#spawnmd .spm-hd,#spawnmd .spm-foot{flex-shrink:0}
 @media(max-width:720px){.spm-picker-columns{grid-template-columns:1fr}.spm-picker-columns .spm-provider-tabs{flex-direction:row;flex-wrap:wrap}}
 
@@ -3010,6 +3013,15 @@ OFF = legacy snapshot+comet mode">
             <div class="spm-hint" id="spm-model-note" aria-live="polite" hidden></div></section>
           <section><h3>Harness</h3><p id="spm-harness-hint">For the selected model</p>
             <div id="spm-harnesses" aria-label="Harness choices"></div>
+            <div id="spm-dsh-approval-field" hidden>
+              <label class="spm-lab" for="spm-dsh-approval-mode">dsh approvals</label>
+              <select id="spm-dsh-approval-mode" aria-describedby="spm-dsh-approval-hint" disabled>
+                <option value="workspace-write">Workspace (default)</option>
+                <option value="auto-review">Auto review (experimental)</option>
+                <option value="danger-full-access">Full access</option>
+              </select>
+              <div class="spm-hint" id="spm-dsh-approval-hint" aria-live="polite"></div>
+            </div>
             <div id="spm-helper-field" hidden><label for="spm-helper">Helper model</label>
               <select id="spm-helper"><option value="same">Same as main</option></select>
               <p>Default: Same as main</p></div>
@@ -17440,8 +17452,21 @@ OFF = legacy snapshot+comet mode">
           "channels": [
             "color"
           ],
+          "consumer": false,
+          "id": "f825fd8815e23249",
+          "important": false,
+          "references": [
+            "--alert"
+          ],
+          "selector": "#spawnmd .spm-hint.spm-approval-warning",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "color"
+          ],
           "consumer": true,
-          "id": "753d9d86ad500893",
+          "id": "59a4ba010b98799f",
           "important": false,
           "references": [
             "--ink"
@@ -17456,7 +17481,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "39999d08765ab497",
+          "id": "611528512d673af2",
           "important": false,
           "references": [
             "--hair"
@@ -17471,7 +17496,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "ef80c511c394ac4c",
+          "id": "8fba81b88635f0d1",
           "important": false,
           "references": [
             "--hair"
@@ -17486,7 +17511,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "8cfe3edb2eb22059",
+          "id": "0949456d34492185",
           "important": false,
           "references": [
             "--amber"
@@ -17499,7 +17524,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "6ef6445fd801b0f7",
+          "id": "0395187341e634c0",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17514,7 +17539,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "753887fd25878417",
+          "id": "3512fb12a7d669c3",
           "important": false,
           "references": [],
           "selector": ".effort-halo",
@@ -17525,7 +17550,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "6792e8c03e2897ee",
+          "id": "0176d5e4e2afb40c",
           "important": false,
           "references": [
             "--amber"
@@ -17538,7 +17563,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "5fa7dbd5b753bb5f",
+          "id": "b4a0fd6d8c66d8aa",
           "important": false,
           "references": [
             "--panel-2"
@@ -17553,7 +17578,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "f4ff4ade153d43b3",
+          "id": "0d2f4015f6bcf0cf",
           "important": false,
           "references": [
             "--amber"
@@ -17566,7 +17591,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "cf55ccd7d46c199f",
+          "id": "d68439a148586b2e",
           "important": false,
           "references": [
             "--amber"
@@ -17579,7 +17604,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "2078af0a8d73bc66",
+          "id": "f8c73a0054def69a",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17594,7 +17619,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "c4f48f9b6206f81d",
+          "id": "801375d9e6d53102",
           "important": false,
           "references": [
             "--ink-faint"
@@ -17609,7 +17634,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "ff14e04750499896",
+          "id": "72c3bced920eeca2",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17627,7 +17652,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "187e9caf954d5ec4",
+          "id": "fa5f7c3ab47e4592",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -17638,7 +17663,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "304939f46add180b",
+          "id": "0b5da8850f1e5a45",
           "important": false,
           "references": [
             "--ink-dim"
@@ -17656,7 +17681,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "7150d2c62f3b8855",
+          "id": "ddf0cbea6557f94e",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17667,7 +17692,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "d1d4536bd54c07e0",
+          "id": "bc0167c26c4db38b",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17678,7 +17703,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "4807ab65889ca0f4",
+          "id": "ddd4dcb7c321a32e",
           "important": false,
           "references": [
             "--amber"
@@ -17691,7 +17716,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "f351a07b07e2be12",
+          "id": "eea1074313839624",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31509,7 +31534,20 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "6bb82ed61c8617c9",
+          "id": "7bf6dfcb24d93bfe",
+          "important": false,
+          "references": [
+            "--alert"
+          ],
+          "selector": "#spawnmd .spm-hint.spm-approval-warning",
+          "tokens": []
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": false,
+          "id": "c28d2886423ed1a4",
           "important": false,
           "references": [
             "--ink"
@@ -31522,7 +31560,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "e3e373a503614e07",
+          "id": "582e58b7ab622a91",
           "important": false,
           "references": [
             "--hair"
@@ -31535,7 +31573,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "d362c008b1094eca",
+          "id": "06f2159961474275",
           "important": false,
           "references": [
             "--hair"
@@ -31548,7 +31586,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "073ca632878a8cce",
+          "id": "325a21960a00cb72",
           "important": false,
           "references": [
             "--amber"
@@ -31561,7 +31599,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "ebb889e278a3a34b",
+          "id": "9e980109da067636",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31576,7 +31614,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "97b56768409fcda1",
+          "id": "1f917a8c54e70551",
           "important": false,
           "references": [],
           "selector": ".effort-halo",
@@ -31587,7 +31625,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "058b34182b304d06",
+          "id": "a294d5d6b309b92b",
           "important": false,
           "references": [
             "--amber"
@@ -31600,7 +31638,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "785c27b78e6f5a91",
+          "id": "5ab7038875590c5e",
           "important": false,
           "references": [
             "--panel-2"
@@ -31613,7 +31651,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": false,
-          "id": "b9c2420c8f03443d",
+          "id": "de6fd6cb9d76557b",
           "important": false,
           "references": [
             "--amber"
@@ -31626,7 +31664,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": false,
-          "id": "6e90d8dfb2423cde",
+          "id": "32521058a5d5a291",
           "important": false,
           "references": [
             "--amber"
@@ -31639,7 +31677,7 @@ OFF = legacy snapshot+comet mode">
             "stroke"
           ],
           "consumer": true,
-          "id": "635e37eb135e69d8",
+          "id": "4047ff9a7a584e37",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31654,7 +31692,7 @@ OFF = legacy snapshot+comet mode">
             "fill"
           ],
           "consumer": true,
-          "id": "ae6d48e4a527c768",
+          "id": "9aead0c5bccd4b12",
           "important": false,
           "references": [
             "--ink-faint"
@@ -31669,7 +31707,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "e2179090714c23e0",
+          "id": "283b97a573279ab0",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31687,7 +31725,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "b39cf278720d8d5d",
+          "id": "1679a7e7b423fc3f",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -31698,7 +31736,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "6beeb85d2d37b4e6",
+          "id": "dff206a5913f3e61",
           "important": false,
           "references": [
             "--ink-dim"
@@ -31716,7 +31754,7 @@ OFF = legacy snapshot+comet mode">
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "31b1f770c3862967",
+          "id": "17605b3981f26a94",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -31727,7 +31765,7 @@ OFF = legacy snapshot+comet mode">
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "234efbd7d43db060",
+          "id": "16b6147ae710e89b",
           "important": false,
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -31738,7 +31776,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": false,
-          "id": "9ea358f0bb805e80",
+          "id": "6ec6e981c3d17d7c",
           "important": false,
           "references": [
             "--amber"
@@ -31751,7 +31789,7 @@ OFF = legacy snapshot+comet mode">
             "color"
           ],
           "consumer": true,
-          "id": "f5a1604215d1de7d",
+          "id": "cf4f84d866100707",
           "important": false,
           "references": [
             "--ink-dim"
@@ -32251,7 +32289,7 @@ OFF = legacy snapshot+comet mode">
   },
   "rules_digest": "df26f9d872ccd641021665fa8c09a5b071e42251b9bc7a4e272cccc6ebecebfb",
   "schema_version": 1,
-  "source_digest": "379730ac42a2b6d4dbc28c29055096c196e23c745fe94b6960418ef1deebe2fb"
+  "source_digest": "ec7ac13ca1e4f558bcb7a7432a8930471d9c6b20b5d63b50f8fa32d991841797"
 }
 </script>
 <script>
@@ -39236,7 +39274,22 @@ function renderSpawnHarnesses(provider){
   select.innerHTML='<option value="same">Same as main</option>'+alternatives.map(h=>`<option value="${esc(h.id)}">${esc(h.label||h.id)}</option>`).join('');
   if(alternatives.some(h=>h.id===previous))select.value=previous;
   SPM('spm-helper-field').hidden=!alternatives.length;select.disabled=!alternatives.length;
+  renderSpawnDshApproval(spmSelectedHarness);
   renderSpawnEfforts(provider);
+}
+function renderSpawnDshApproval(harness){
+  const field=SPM('spm-dsh-approval-field'),select=SPM('spm-dsh-approval-mode');
+  const hint=SPM('spm-dsh-approval-hint');
+  field.hidden=harness!=='dsh';
+  select.disabled=field.hidden;
+  if(field.hidden)select.value='workspace-write';
+  const full=select.value==='danger-full-access';
+  hint.classList.toggle('spm-approval-warning',full);
+  hint.textContent=full
+    ? 'Full access disables the dsh sandbox and approval prompts. Tools run with your OS user permissions.'
+    : select.value==='auto-review'
+      ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
+      : 'Ask before granting access beyond the workspace.';
 }
 function spawnEffortInfo(provider){
   const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
@@ -39389,6 +39442,7 @@ function openSpawnModal(){
   spmSelectedHarness='';spmTerminalExplicit=false;
   SPM('spm-terminal').checked=false;SPM('spm-terminal').onchange=()=>{spmTerminalExplicit=true;};
   SPM('spm-harnesses').innerHTML='';SPM('spm-helper-field').hidden=true;
+  renderSpawnDshApproval('');
   spmProviders=[];spmAdjectives=[];spmSuggestedName='';
   spmSuggestedPrefix='';spmSuggestedScientist='';
   spmIdentitySeq++;spmIdentityState='auto';spmIdentityError='';
@@ -39449,6 +39503,9 @@ document.addEventListener('change',e=>{
   if(e.target&&e.target.id==='spm-worktree'){
     SPM('spm-wt-base').classList.toggle('on',e.target.checked);
   }
+  if(e.target&&e.target.id==='spm-dsh-approval-mode'){
+    renderSpawnDshApproval(spmSelectedHarness);
+  }
   if(e.target&&e.target.id==='spm-chrome'){
     SPM('spm-chrome-opts').classList.toggle('on',e.target.checked);
   }
@@ -39483,6 +39540,7 @@ function buildSpawnPayload(){
   if(selectedModel&&selectedModel.url_key)payload.url_key=selectedModel.url_key;
   if(provider&&(['deepseek','strata'].includes(provider.kind)||
      ['deepseek','strata'].includes(provider.id)))payload.harness=spmSelectedHarness;
+  if(payload.harness==='dsh')payload.dsh_approval_mode=SPM('spm-dsh-approval-mode').value;
   const helper=SPM('spm-helper');
   if(helper&&!helper.disabled&&helper.value!=='same')payload.helper_model=helper.value;
   const effort=spawnEffectiveEffort(provider);

@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 70
+API_GENERATION = 71
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -11591,6 +11591,8 @@ def _spawn_catalog_providers():
 
 
 def _spawn_harness_setup_hint(harness, reason):
+    if reason == "auto_review_unavailable":
+        return "The pinned Auto review package is unavailable. Repair the managed dsh runtime."
     if reason in ("runtime_not_prepared", "plain_generation_required", "runtime_version_mismatch",
                   "thin_config_unavailable", "harness_not_enabled"):
         return (f"{harness} runtime is unavailable. "
@@ -12496,7 +12498,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root",
+        "require_spawn_root", "dsh_approval_mode",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -12687,10 +12689,22 @@ def do_spawn(payload: dict) -> dict:
 
     payload: {parent?, standalone?, name?, dir?, role?, group?, task,
               provider?, model?, effort?, claude_chrome?, claude_chrome_device?,
-              base?, tools?}.
+              base?, tools?, dsh_approval_mode?}.
     """
     if not isinstance(payload, dict):
         return {"ok": False, "error": "spawn payload must be an object"}
+    harness = payload.get("harness")
+    dsh_approval_mode = None
+    if "dsh_approval_mode" in payload:
+        if harness != "dsh":
+            return {"ok": False, "error": "dsh_approval_mode requires the dsh harness",
+                    "error_code": "invalid_dsh_approval_mode"}
+        try:
+            dsh_approval_mode = _standard_catalog_module().CONNECTIONS['validate_dsh_approval_mode'](
+                payload["dsh_approval_mode"])
+        except ValueError:
+            return {"ok": False, "error": "Choose workspace-write, auto-review, or danger-full-access",
+                    "error_code": "invalid_dsh_approval_mode"}
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
             return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
@@ -12706,7 +12720,6 @@ def do_spawn(payload: dict) -> dict:
     if not isinstance(raw_provider, str):
         return {"ok": False, "error": "provider must be a string"}
     provider = raw_provider.strip().lower()
-    harness = payload.get("harness")
     native = {"claude": ("claude-code", "claudecode"),
               "codex": ("codex-cli", "codex"), "gemini": ("gemini",)}
     connection = {}
@@ -12856,7 +12869,7 @@ def do_spawn(payload: dict) -> dict:
                 _standard_catalog_module().dynamic_selection(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'),
                     mode='fresh' if FRESH_MODE else 'global' if GLOBAL_MODE else 'legacy', backend=provider, harness=harness,
                     model=model, url_index=payload.get('url_index'), url_key=payload.get('url_key'),
-                    effort=effort or None)
+                    effort=effort or None, dsh_approval_mode=dsh_approval_mode)
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 reason = str(exc)
                 if reason == 'invalid_effort':
@@ -12879,6 +12892,15 @@ def do_spawn(payload: dict) -> dict:
                         "error_code": "spawn_pair_unavailable"}
             if effort and effort not in (selected.get("efforts") or []):
                 return {"ok": False, "error": "effort not supported for model and harness"}
+            if dsh_approval_mode is not None and not FRESH_MODE:
+                try:
+                    _standard_catalog_module().thin_launcher().selection(
+                        os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG'), harness, provider, model,
+                        effort=effort or None, dsh_approval_mode=dsh_approval_mode)
+                except (ValueError, OSError, TypeError, KeyError) as exc:
+                    hint = _spawn_harness_setup_hint(harness, str(exc))
+                    return {'ok': False, 'error': hint or 'model and harness are unavailable',
+                            'error_code': 'spawn_pair_unavailable'}
             try:
                 helper = harness_helpers.validate_helper_model(helper_model,
                     selected.get('helper_models') or [harness_helpers.SAME])
@@ -12892,7 +12914,8 @@ def do_spawn(payload: dict) -> dict:
             provider_args=("--harness", harness, "--backend", provider)
                 + (("--url-index", str(payload['url_index']), "--url-key", payload['url_key'])
                    if dynamic and not dynamic_go else ()) + helper_args
-                + (('--web-search', web_search) if web_search else ()) + tools_args,
+                + (('--web-search', web_search) if web_search else ())
+                + (('--dsh-approval-mode', dsh_approval_mode) if dsh_approval_mode else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
         )
     else:

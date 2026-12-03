@@ -29,7 +29,7 @@ def helper(root):
 
 
 def selection(root, program, model, spec):
-    if program not in PROGRAMS or not isinstance(spec, dict) or set(spec) - {'manifest_file','backend_id','effort','helper_model','web_search','tools','url_index','url_key','server_url'}:
+    if program not in PROGRAMS or not isinstance(spec, dict) or set(spec) - {'manifest_file','backend_id','effort','helper_model','web_search','dsh_approval_mode','tools','url_index','url_key','server_url'}:
         raise B1Error('FRESH_HARNESS_SELECTION_INVALID')
     if 'web_search' in spec and spec['web_search'] not in ('exa', 'searxng'):
         raise B1Error('FRESH_HARNESS_SELECTION_INVALID')
@@ -37,9 +37,14 @@ def selection(root, program, model, spec):
         manifest = Path(spec['manifest_file'])
         if not manifest.is_absolute() or manifest.resolve(strict=True) != manifest:raise ValueError
         api = helper(root)
+        if 'dsh_approval_mode' in spec:
+            if program != 'dsh':
+                raise ValueError('invalid_dsh_approval_mode')
+            api['native_connections'].validate_dsh_approval_mode(spec['dsh_approval_mode'])
         if 'url_index' in spec and 'url_key' not in spec:raise ValueError
         runner = api['selection'](str(manifest), program, spec['backend_id'], model, spec.get('effort'),
-                                  spec.get('url_index'), spec.get('server_url'), spec.get('url_key'))
+                                  spec.get('url_index'), spec.get('server_url'), spec.get('url_key'),
+                                  spec.get('dsh_approval_mode'))
         template = api['read'](runner['config_file'])
         binary = str(Path(template['node' if program == 'dsh' else 'hermes_executable']).resolve(strict=True))
         files = [manifest, Path(runner['config_file']), Path(template['generation_receipt'])]
@@ -90,7 +95,10 @@ def plan(client, root, provider, settings, run, cwd, prompt, session_id, *, pers
         state_dir=str(state), runtime_dir=str(client.path.parent), fresh_client_dir=str(client.path.parent),
         cwd=str(cwd), mcp_config=str(mcp), prompt_file=str(task), instructions_file=str(instructions),
         tools=selection_spec.get('tools', {'base':'default','tools':{}}), env=env)
-    if child:
+    if provider == 'dsh' and (child or 'dsh_approval_mode' in selection_spec):
+        document['dsh_approval_mode'] = selection_spec.get(
+            'dsh_approval_mode', api['native_connections'].DSH_DEFAULT_APPROVAL_MODE)
+    elif child:
         document['child_sandbox'] = os.environ.get('AGENTSTACK_CHILD_SANDBOX') == 'on'
     for key in ('effort','helper_model','web_search'):
         if key in selection_spec:document[key] = selection_spec[key]

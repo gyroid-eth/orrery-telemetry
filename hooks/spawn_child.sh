@@ -290,6 +290,7 @@ HARNESS_URL_INDEX=""
 HARNESS_URL_KEY=""
 HARNESS_HELPER_MODEL=""
 HARNESS_WEB_SEARCH=""
+DSH_APPROVAL_MODE=""
 HARNESS_STATE=""
 HARNESS_HELPER="${AGENTSTACK_HARNESS_CHILD_HELPER:-$HOOKS_DIR/harness_child.py}"
 CLAUDE_MODEL=""
@@ -353,6 +354,14 @@ while [[ "${1:-}" == --* ]]; do
                 exit 1
             fi
             HARNESS_HELPER_MODEL="$2"
+            shift 2
+            ;;
+        --dsh-approval-mode)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "Error: --dsh-approval-mode requires a value" >&2
+                exit 1
+            fi
+            DSH_APPROVAL_MODE="$2"
             shift 2
             ;;
         --web-search)
@@ -479,6 +488,11 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 
+if [[ -n "$DSH_APPROVAL_MODE" && "$HARNESS" != dsh ]]; then
+    echo "Error: --dsh-approval-mode requires --harness dsh" >&2
+    exit 1
+fi
+
 if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
     case "$HARNESS:$HARNESS_BACKEND" in
         dsh:?*|hermes:?*) ;; # The shared helper validates the declared connection below.
@@ -493,7 +507,8 @@ if [[ -n "$HARNESS" || -n "$HARNESS_BACKEND" ]]; then
         --backend "$HARNESS_BACKEND" --model "$CLAUDE_MODEL" \
         --manifest "${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}" ${HARNESS_URL_INDEX:+--url-index "$HARNESS_URL_INDEX"} \
         ${HARNESS_URL_KEY:+--url-key "$HARNESS_URL_KEY"} \
-        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} || exit 1
+        ${CODEX_EFFORT:+--effort "$CODEX_EFFORT"} \
+        ${DSH_APPROVAL_MODE:+--dsh-approval-mode "$DSH_APPROVAL_MODE"} || exit 1
 fi
 
 if [[ ( -n "$HARNESS_URL_INDEX" || -n "$HARNESS_URL_KEY" ) && -z "$HARNESS" ]]; then
@@ -3342,6 +3357,7 @@ start_harness_child() {
     [[ -z "$CODEX_EFFORT" ]] || native_args=(--effort "$CODEX_EFFORT")
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
+    [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     HARNESS_STATE="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" prepare \

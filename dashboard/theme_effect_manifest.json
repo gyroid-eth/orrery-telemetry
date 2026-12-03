@@ -17358,10 +17358,26 @@
           "channels": [
             "color"
           ],
-          "consumer": true,
-          "id": "753d9d86ad500893",
+          "consumer": false,
+          "id": "f825fd8815e23249",
           "important": false,
-          "line": 2640,
+          "line": 2637,
+          "property": "color",
+          "references": [
+            "--alert"
+          ],
+          "selector": "#spawnmd .spm-hint.spm-approval-warning",
+          "tokens": [],
+          "value": "var(--alert)"
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": true,
+          "id": "59a4ba010b98799f",
+          "important": false,
+          "line": 2643,
           "property": "color",
           "references": [
             "--ink"
@@ -17377,9 +17393,9 @@
             "stroke"
           ],
           "consumer": true,
-          "id": "39999d08765ab497",
+          "id": "611528512d673af2",
           "important": false,
-          "line": 2642,
+          "line": 2645,
           "property": "stroke",
           "references": [
             "--hair"
@@ -17395,9 +17411,9 @@
             "stroke"
           ],
           "consumer": true,
-          "id": "ef80c511c394ac4c",
+          "id": "8fba81b88635f0d1",
           "important": false,
-          "line": 2643,
+          "line": 2646,
           "property": "stroke",
           "references": [
             "--hair"
@@ -17413,9 +17429,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "8cfe3edb2eb22059",
+          "id": "0949456d34492185",
           "important": false,
-          "line": 2644,
+          "line": 2647,
           "property": "stroke",
           "references": [
             "--amber"
@@ -17429,9 +17445,9 @@
             "fill"
           ],
           "consumer": true,
-          "id": "6ef6445fd801b0f7",
+          "id": "0395187341e634c0",
           "important": false,
-          "line": 2645,
+          "line": 2648,
           "property": "fill",
           "references": [
             "--ink-faint"
@@ -17447,9 +17463,9 @@
             "fill"
           ],
           "consumer": false,
-          "id": "753887fd25878417",
+          "id": "3512fb12a7d669c3",
           "important": false,
-          "line": 2646,
+          "line": 2649,
           "property": "fill",
           "references": [],
           "selector": ".effort-halo",
@@ -17461,9 +17477,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "6792e8c03e2897ee",
+          "id": "0176d5e4e2afb40c",
           "important": false,
-          "line": 2646,
+          "line": 2649,
           "property": "stroke",
           "references": [
             "--amber"
@@ -17477,9 +17493,9 @@
             "fill"
           ],
           "consumer": true,
-          "id": "5fa7dbd5b753bb5f",
+          "id": "b4a0fd6d8c66d8aa",
           "important": false,
-          "line": 2647,
+          "line": 2650,
           "property": "fill",
           "references": [
             "--panel-2"
@@ -17495,9 +17511,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "f4ff4ade153d43b3",
+          "id": "0d2f4015f6bcf0cf",
           "important": false,
-          "line": 2647,
+          "line": 2650,
           "property": "stroke",
           "references": [
             "--amber"
@@ -17511,9 +17527,9 @@
             "fill"
           ],
           "consumer": false,
-          "id": "cf55ccd7d46c199f",
+          "id": "d68439a148586b2e",
           "important": false,
-          "line": 2648,
+          "line": 2651,
           "property": "fill",
           "references": [
             "--amber"
@@ -17527,9 +17543,9 @@
             "stroke"
           ],
           "consumer": true,
-          "id": "2078af0a8d73bc66",
+          "id": "f8c73a0054def69a",
           "important": false,
-          "line": 2649,
+          "line": 2652,
           "property": "stroke",
           "references": [
             "--ink-faint"
@@ -17545,9 +17561,9 @@
             "fill"
           ],
           "consumer": true,
-          "id": "c4f48f9b6206f81d",
+          "id": "801375d9e6d53102",
           "important": false,
-          "line": 2650,
+          "line": 2653,
           "property": "fill",
           "references": [
             "--ink-faint"
@@ -17563,9 +17579,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "ff14e04750499896",
+          "id": "72c3bced920eeca2",
           "important": false,
-          "line": 2651,
+          "line": 2654,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -17584,9 +17600,9 @@
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "187e9caf954d5ec4",
+          "id": "fa5f7c3ab47e4592",
           "important": false,
-          "line": 2652,
+          "line": 2655,
           "property": "border",
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -17598,9 +17614,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "304939f46add180b",
+          "id": "0b5da8850f1e5a45",
           "important": false,
-          "line": 2654,
+          "line": 2657,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -17619,9 +17635,9 @@
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "7150d2c62f3b8855",
+          "id": "ddf0cbea6557f94e",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "border",
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17633,9 +17649,9 @@
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "d1d4536bd54c07e0",
+          "id": "bc0167c26c4db38b",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "background",
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -17647,9 +17663,9 @@
             "color"
           ],
           "consumer": false,
-          "id": "4807ab65889ca0f4",
+          "id": "ddd4dcb7c321a32e",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "color",
           "references": [
             "--amber"
@@ -17663,9 +17679,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "f351a07b07e2be12",
+          "id": "eea1074313839624",
           "important": false,
-          "line": 2656,
+          "line": 2659,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -34589,9 +34605,25 @@
             "color"
           ],
           "consumer": false,
-          "id": "6bb82ed61c8617c9",
+          "id": "7bf6dfcb24d93bfe",
           "important": false,
-          "line": 2640,
+          "line": 2637,
+          "property": "color",
+          "references": [
+            "--alert"
+          ],
+          "selector": "#spawnmd .spm-hint.spm-approval-warning",
+          "tokens": [],
+          "value": "var(--alert)"
+        },
+        {
+          "channels": [
+            "color"
+          ],
+          "consumer": false,
+          "id": "c28d2886423ed1a4",
+          "important": false,
+          "line": 2643,
           "property": "color",
           "references": [
             "--ink"
@@ -34605,9 +34637,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "e3e373a503614e07",
+          "id": "582e58b7ab622a91",
           "important": false,
-          "line": 2642,
+          "line": 2645,
           "property": "stroke",
           "references": [
             "--hair"
@@ -34621,9 +34653,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "d362c008b1094eca",
+          "id": "06f2159961474275",
           "important": false,
-          "line": 2643,
+          "line": 2646,
           "property": "stroke",
           "references": [
             "--hair"
@@ -34637,9 +34669,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "073ca632878a8cce",
+          "id": "325a21960a00cb72",
           "important": false,
-          "line": 2644,
+          "line": 2647,
           "property": "stroke",
           "references": [
             "--amber"
@@ -34653,9 +34685,9 @@
             "fill"
           ],
           "consumer": true,
-          "id": "ebb889e278a3a34b",
+          "id": "9e980109da067636",
           "important": false,
-          "line": 2645,
+          "line": 2648,
           "property": "fill",
           "references": [
             "--ink-faint"
@@ -34671,9 +34703,9 @@
             "fill"
           ],
           "consumer": false,
-          "id": "97b56768409fcda1",
+          "id": "1f917a8c54e70551",
           "important": false,
-          "line": 2646,
+          "line": 2649,
           "property": "fill",
           "references": [],
           "selector": ".effort-halo",
@@ -34685,9 +34717,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "058b34182b304d06",
+          "id": "a294d5d6b309b92b",
           "important": false,
-          "line": 2646,
+          "line": 2649,
           "property": "stroke",
           "references": [
             "--amber"
@@ -34701,9 +34733,9 @@
             "fill"
           ],
           "consumer": false,
-          "id": "785c27b78e6f5a91",
+          "id": "5ab7038875590c5e",
           "important": false,
-          "line": 2647,
+          "line": 2650,
           "property": "fill",
           "references": [
             "--panel-2"
@@ -34717,9 +34749,9 @@
             "stroke"
           ],
           "consumer": false,
-          "id": "b9c2420c8f03443d",
+          "id": "de6fd6cb9d76557b",
           "important": false,
-          "line": 2647,
+          "line": 2650,
           "property": "stroke",
           "references": [
             "--amber"
@@ -34733,9 +34765,9 @@
             "fill"
           ],
           "consumer": false,
-          "id": "6e90d8dfb2423cde",
+          "id": "32521058a5d5a291",
           "important": false,
-          "line": 2648,
+          "line": 2651,
           "property": "fill",
           "references": [
             "--amber"
@@ -34749,9 +34781,9 @@
             "stroke"
           ],
           "consumer": true,
-          "id": "635e37eb135e69d8",
+          "id": "4047ff9a7a584e37",
           "important": false,
-          "line": 2649,
+          "line": 2652,
           "property": "stroke",
           "references": [
             "--ink-faint"
@@ -34767,9 +34799,9 @@
             "fill"
           ],
           "consumer": true,
-          "id": "ae6d48e4a527c768",
+          "id": "9aead0c5bccd4b12",
           "important": false,
-          "line": 2650,
+          "line": 2653,
           "property": "fill",
           "references": [
             "--ink-faint"
@@ -34785,9 +34817,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "e2179090714c23e0",
+          "id": "283b97a573279ab0",
           "important": false,
-          "line": 2651,
+          "line": 2654,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -34806,9 +34838,9 @@
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "b39cf278720d8d5d",
+          "id": "1679a7e7b423fc3f",
           "important": false,
-          "line": 2652,
+          "line": 2655,
           "property": "border",
           "references": [],
           "selector": "#spm-effort-row .effort-range",
@@ -34820,9 +34852,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "6beeb85d2d37b4e6",
+          "id": "dff206a5913f3e61",
           "important": false,
-          "line": 2654,
+          "line": 2657,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -34841,9 +34873,9 @@
             "borderLeftColor"
           ],
           "consumer": false,
-          "id": "31b1f770c3862967",
+          "id": "17605b3981f26a94",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "border",
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -34855,9 +34887,9 @@
             "backgroundColor"
           ],
           "consumer": false,
-          "id": "234efbd7d43db060",
+          "id": "16b6147ae710e89b",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "background",
           "references": [],
           "selector": "#spm-effort-row .effort-reset",
@@ -34869,9 +34901,9 @@
             "color"
           ],
           "consumer": false,
-          "id": "9ea358f0bb805e80",
+          "id": "6ec6e981c3d17d7c",
           "important": false,
-          "line": 2655,
+          "line": 2658,
           "property": "color",
           "references": [
             "--amber"
@@ -34885,9 +34917,9 @@
             "color"
           ],
           "consumer": true,
-          "id": "f5a1604215d1de7d",
+          "id": "cf4f84d866100707",
           "important": false,
-          "line": 2656,
+          "line": 2659,
           "property": "color",
           "references": [
             "--ink-dim"
@@ -53172,8 +53204,21 @@
             "channels": [
               "color"
             ],
+            "consumer": false,
+            "id": "f825fd8815e23249",
+            "important": false,
+            "references": [
+              "--alert"
+            ],
+            "selector": "#spawnmd .spm-hint.spm-approval-warning",
+            "tokens": []
+          },
+          {
+            "channels": [
+              "color"
+            ],
             "consumer": true,
-            "id": "753d9d86ad500893",
+            "id": "59a4ba010b98799f",
             "important": false,
             "references": [
               "--ink"
@@ -53188,7 +53233,7 @@
               "stroke"
             ],
             "consumer": true,
-            "id": "39999d08765ab497",
+            "id": "611528512d673af2",
             "important": false,
             "references": [
               "--hair"
@@ -53203,7 +53248,7 @@
               "stroke"
             ],
             "consumer": true,
-            "id": "ef80c511c394ac4c",
+            "id": "8fba81b88635f0d1",
             "important": false,
             "references": [
               "--hair"
@@ -53218,7 +53263,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "8cfe3edb2eb22059",
+            "id": "0949456d34492185",
             "important": false,
             "references": [
               "--amber"
@@ -53231,7 +53276,7 @@
               "fill"
             ],
             "consumer": true,
-            "id": "6ef6445fd801b0f7",
+            "id": "0395187341e634c0",
             "important": false,
             "references": [
               "--ink-faint"
@@ -53246,7 +53291,7 @@
               "fill"
             ],
             "consumer": false,
-            "id": "753887fd25878417",
+            "id": "3512fb12a7d669c3",
             "important": false,
             "references": [],
             "selector": ".effort-halo",
@@ -53257,7 +53302,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "6792e8c03e2897ee",
+            "id": "0176d5e4e2afb40c",
             "important": false,
             "references": [
               "--amber"
@@ -53270,7 +53315,7 @@
               "fill"
             ],
             "consumer": true,
-            "id": "5fa7dbd5b753bb5f",
+            "id": "b4a0fd6d8c66d8aa",
             "important": false,
             "references": [
               "--panel-2"
@@ -53285,7 +53330,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "f4ff4ade153d43b3",
+            "id": "0d2f4015f6bcf0cf",
             "important": false,
             "references": [
               "--amber"
@@ -53298,7 +53343,7 @@
               "fill"
             ],
             "consumer": false,
-            "id": "cf55ccd7d46c199f",
+            "id": "d68439a148586b2e",
             "important": false,
             "references": [
               "--amber"
@@ -53311,7 +53356,7 @@
               "stroke"
             ],
             "consumer": true,
-            "id": "2078af0a8d73bc66",
+            "id": "f8c73a0054def69a",
             "important": false,
             "references": [
               "--ink-faint"
@@ -53326,7 +53371,7 @@
               "fill"
             ],
             "consumer": true,
-            "id": "c4f48f9b6206f81d",
+            "id": "801375d9e6d53102",
             "important": false,
             "references": [
               "--ink-faint"
@@ -53341,7 +53386,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "ff14e04750499896",
+            "id": "72c3bced920eeca2",
             "important": false,
             "references": [
               "--ink-dim"
@@ -53359,7 +53404,7 @@
               "borderLeftColor"
             ],
             "consumer": false,
-            "id": "187e9caf954d5ec4",
+            "id": "fa5f7c3ab47e4592",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-range",
@@ -53370,7 +53415,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "304939f46add180b",
+            "id": "0b5da8850f1e5a45",
             "important": false,
             "references": [
               "--ink-dim"
@@ -53388,7 +53433,7 @@
               "borderLeftColor"
             ],
             "consumer": false,
-            "id": "7150d2c62f3b8855",
+            "id": "ddf0cbea6557f94e",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-reset",
@@ -53399,7 +53444,7 @@
               "backgroundColor"
             ],
             "consumer": false,
-            "id": "d1d4536bd54c07e0",
+            "id": "bc0167c26c4db38b",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-reset",
@@ -53410,7 +53455,7 @@
               "color"
             ],
             "consumer": false,
-            "id": "4807ab65889ca0f4",
+            "id": "ddd4dcb7c321a32e",
             "important": false,
             "references": [
               "--amber"
@@ -53423,7 +53468,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "f351a07b07e2be12",
+            "id": "eea1074313839624",
             "important": false,
             "references": [
               "--ink-dim"
@@ -67241,7 +67286,20 @@
               "color"
             ],
             "consumer": false,
-            "id": "6bb82ed61c8617c9",
+            "id": "7bf6dfcb24d93bfe",
+            "important": false,
+            "references": [
+              "--alert"
+            ],
+            "selector": "#spawnmd .spm-hint.spm-approval-warning",
+            "tokens": []
+          },
+          {
+            "channels": [
+              "color"
+            ],
+            "consumer": false,
+            "id": "c28d2886423ed1a4",
             "important": false,
             "references": [
               "--ink"
@@ -67254,7 +67312,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "e3e373a503614e07",
+            "id": "582e58b7ab622a91",
             "important": false,
             "references": [
               "--hair"
@@ -67267,7 +67325,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "d362c008b1094eca",
+            "id": "06f2159961474275",
             "important": false,
             "references": [
               "--hair"
@@ -67280,7 +67338,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "073ca632878a8cce",
+            "id": "325a21960a00cb72",
             "important": false,
             "references": [
               "--amber"
@@ -67293,7 +67351,7 @@
               "fill"
             ],
             "consumer": true,
-            "id": "ebb889e278a3a34b",
+            "id": "9e980109da067636",
             "important": false,
             "references": [
               "--ink-faint"
@@ -67308,7 +67366,7 @@
               "fill"
             ],
             "consumer": false,
-            "id": "97b56768409fcda1",
+            "id": "1f917a8c54e70551",
             "important": false,
             "references": [],
             "selector": ".effort-halo",
@@ -67319,7 +67377,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "058b34182b304d06",
+            "id": "a294d5d6b309b92b",
             "important": false,
             "references": [
               "--amber"
@@ -67332,7 +67390,7 @@
               "fill"
             ],
             "consumer": false,
-            "id": "785c27b78e6f5a91",
+            "id": "5ab7038875590c5e",
             "important": false,
             "references": [
               "--panel-2"
@@ -67345,7 +67403,7 @@
               "stroke"
             ],
             "consumer": false,
-            "id": "b9c2420c8f03443d",
+            "id": "de6fd6cb9d76557b",
             "important": false,
             "references": [
               "--amber"
@@ -67358,7 +67416,7 @@
               "fill"
             ],
             "consumer": false,
-            "id": "6e90d8dfb2423cde",
+            "id": "32521058a5d5a291",
             "important": false,
             "references": [
               "--amber"
@@ -67371,7 +67429,7 @@
               "stroke"
             ],
             "consumer": true,
-            "id": "635e37eb135e69d8",
+            "id": "4047ff9a7a584e37",
             "important": false,
             "references": [
               "--ink-faint"
@@ -67386,7 +67444,7 @@
               "fill"
             ],
             "consumer": true,
-            "id": "ae6d48e4a527c768",
+            "id": "9aead0c5bccd4b12",
             "important": false,
             "references": [
               "--ink-faint"
@@ -67401,7 +67459,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "e2179090714c23e0",
+            "id": "283b97a573279ab0",
             "important": false,
             "references": [
               "--ink-dim"
@@ -67419,7 +67477,7 @@
               "borderLeftColor"
             ],
             "consumer": false,
-            "id": "b39cf278720d8d5d",
+            "id": "1679a7e7b423fc3f",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-range",
@@ -67430,7 +67488,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "6beeb85d2d37b4e6",
+            "id": "dff206a5913f3e61",
             "important": false,
             "references": [
               "--ink-dim"
@@ -67448,7 +67506,7 @@
               "borderLeftColor"
             ],
             "consumer": false,
-            "id": "31b1f770c3862967",
+            "id": "17605b3981f26a94",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-reset",
@@ -67459,7 +67517,7 @@
               "backgroundColor"
             ],
             "consumer": false,
-            "id": "234efbd7d43db060",
+            "id": "16b6147ae710e89b",
             "important": false,
             "references": [],
             "selector": "#spm-effort-row .effort-reset",
@@ -67470,7 +67528,7 @@
               "color"
             ],
             "consumer": false,
-            "id": "9ea358f0bb805e80",
+            "id": "6ec6e981c3d17d7c",
             "important": false,
             "references": [
               "--amber"
@@ -67483,7 +67541,7 @@
               "color"
             ],
             "consumer": true,
-            "id": "f5a1604215d1de7d",
+            "id": "cf4f84d866100707",
             "important": false,
             "references": [
               "--ink-dim"
@@ -67983,9 +68041,9 @@
     },
     "rules_digest": "df26f9d872ccd641021665fa8c09a5b071e42251b9bc7a4e272cccc6ebecebfb",
     "schema_version": 1,
-    "source_digest": "379730ac42a2b6d4dbc28c29055096c196e23c745fe94b6960418ef1deebe2fb"
+    "source_digest": "ec7ac13ca1e4f558bcb7a7432a8930471d9c6b20b5d63b50f8fa32d991841797"
   },
   "schema_version": 1,
   "source": "dashboard/index.html",
-  "source_digest": "379730ac42a2b6d4dbc28c29055096c196e23c745fe94b6960418ef1deebe2fb"
+  "source_digest": "ec7ac13ca1e4f558bcb7a7432a8930471d9c6b20b5d63b50f8fa32d991841797"
 }
