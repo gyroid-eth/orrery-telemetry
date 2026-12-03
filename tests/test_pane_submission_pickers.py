@@ -18,11 +18,11 @@ PICKERS = json.loads(
 )
 
 
-def capture_reply(args, metadata, lines, *, generation='10', width=120, changed=False):
+def capture_reply(args, metadata, lines, *, generation='10', width=120, changed=False, preparing=False):
     if generation is not None:
         _, server, pane, process, y, mode, x, *_ = metadata.split('\t')
         state = f'{generation}:{server}:{pane}:{process}:{y}:{x}:{width}:{len(lines)}:{mode}:0:0'
-        metadata += f'\t0\t{width}\t{len(lines)}\t{state}'
+        metadata += f'\t{int(preparing)}\t{width}\t{len(lines)}\t{state}'
     else:
         state = None
     rows = [metadata, *lines]
@@ -73,7 +73,7 @@ def picker_cases():
 
 
 def submit_picker(protocol, monkeypatch, before, view, text, *,
-                  moves=(), after=None, generation='10', race=None):
+                  moves=(), after=None, generation='10', race=None, verified_view=None, prepare_mcp=False):
     stage = before
     after = before if after is None else after
     moves = iter(moves)
@@ -92,9 +92,11 @@ def submit_picker(protocol, monkeypatch, before, view, text, *,
         nonlocal stage
         output = ''
         if args[0] == 'display-message':
-            observed_generation = stage.get('generation', generation)
-            output = capture_reply(args, fixture_metadata(stage), stage['lines'], generation=observed_generation,
-                                   changed=race == 'capture' and args.count(';') == 2)
+            verifying = args.count(';') == 2
+            snapshot = verified_view if verifying and verified_view is not None and stage is view else stage
+            observed_generation = snapshot.get('generation', generation)
+            output = capture_reply(args, fixture_metadata(snapshot), snapshot['lines'], generation=observed_generation,
+                                   changed=race == 'capture' and verifying, preparing=prepare_mcp)
         elif args[0] == 'load-buffer':
             assert input == text
         elif args[0] == 'paste-buffer':
@@ -116,7 +118,7 @@ def submit_picker(protocol, monkeypatch, before, view, text, *,
     scope = protocol['submit'].__globals__
     monkeypatch.setitem(scope, 'try_lock', lambda _: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setitem(scope, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
-    result = protocol['submit'](command, admit, '%1', text, on_wait=reasons.append)
+    result = protocol['submit'](command, admit, '%1', text, on_wait=reasons.append, prepare_mcp=prepare_mcp)
     return result, keys, attempted, reasons
 
 
@@ -152,6 +154,102 @@ def test_watchers_refuse_missing_output_generation_in_every_picker(protocol, mon
     result, keys, attempted, reasons = submit_picker(
         protocol, monkeypatch, fixture['before'], case['view'], case['text'], generation=generation)
     assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def agy_single_slash(text):
+    fixture = PICKERS['agy']
+    picker = next(case['view'] for case in fixture['cases'] if case['case'] == 'delegate')
+    return {
+        'meta': [*picker['meta'][:2], str(len('> ' + text)), *picker['meta'][3:]],
+        'lines': [*(line.replace('/delegate', text) for line in picker['lines'][:-1]),
+                  'accept-edits · Fixture Model (High) · high'],
+    }
+
+
+@pytest.mark.parametrize('text', ['/mcp', '/exit'])
+@pytest.mark.parametrize('race', [None, 'dispatch'])
+def test_legacy_tmux_confirms_the_stable_single_slash_picker(protocol, monkeypatch, text, race):
+    before = PICKERS['agy']['before']
+    after = before if text == '/exit' else {
+        'meta': before['meta'],
+        'lines': ['MCP Servers', '✓ fixture-server  Tools: fixture_tool',
+                  'Keyboard: ↑/↓ Navigate  enter Actions  esc Exit', 'auto'],
+    }
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, agy_single_slash(text), text, after=after,
+        generation='', race=race, prepare_mcp=text == '/mcp')
+    assert attempted == ['C-m']
+    if race:
+        assert (result, keys, reasons) == ('unknown', [], ['screen_changed_before_key'])
+    else:
+        assert (result, keys, reasons) == ('accepted', ['C-m'], [])
+
+
+@pytest.mark.parametrize('extra_row,changes_during_verification', [
+    ('  /mcp-tools', False),
+    ('  ↓ 1 more', False),
+    ('  /mcp-tools', True),
+], ids=['multiple', 'clipped', 'changed-menu'])
+def test_legacy_tmux_refuses_ambiguous_single_slash_confirmation(
+        protocol, monkeypatch, extra_row, changes_during_verification):
+    view = agy_single_slash('/mcp')
+    ambiguous = dict(view, lines=[*view['lines'][:4], extra_row, *view['lines'][5:]])
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, PICKERS['agy']['before'],
+        view if changes_during_verification else ambiguous, '/mcp',
+        generation='', prepare_mcp=True, verified_view=ambiguous)
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+@pytest.mark.parametrize('header_suffix,complete', [
+    pytest.param('', True, id='plain'),
+    pytest.param(' stale', True, id='stale-text'),
+    pytest.param(' ▴', False, id='scroll-up'),
+    pytest.param(' ▾', False, id='scroll-down'),
+    pytest.param(' \x1b[38;5;145m▾\x1b[39m stale', False, id='styled-scroll-down'),
+])
+def test_legacy_tmux_dsh_requires_a_complete_picker(protocol, monkeypatch, header_suffix, complete):
+    fixture = PICKERS['dsh']
+    case = next(case for case in fixture['cases'] if case['case'] == 'delegate')
+    snapshot = case['view']
+    lines = [row + header_suffix if 'commands ·' in row else row for row in snapshot['lines']]
+    picker = dict(snapshot, lines=lines)
+    view = protocol['frame'](fixture_metadata(picker), lines, '%1')
+    assert view.command_menu.candidates == (case['text'],)
+    assert view.command_menu.complete is complete
+
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], picker, case['text'], generation='')
+    if complete:
+        assert (result, keys, attempted, reasons) == ('accepted', ['C-m'], ['C-m'], [])
+    else:
+        assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def test_legacy_tmux_does_not_accept_mcp_without_a_picker(protocol, monkeypatch):
+    view = agy_single_slash('/mcp')
+    picker_free = dict(view, lines=[*view['lines'][:3], PICKERS['agy']['before']['lines'][-1]])
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, PICKERS['agy']['before'], picker_free, '/mcp',
+        generation='', prepare_mcp=True)
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_unverified'])
+
+
+@pytest.mark.parametrize('generation', [None, 'invalid'])
+def test_slash_preflight_needs_the_rest_of_the_key_state(protocol, monkeypatch, generation):
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, PICKERS['agy']['before'], agy_single_slash('/exit'), '/exit',
+        generation=generation)
+    assert (result, keys, attempted, reasons) == ('refused', [], [], ['completion_generation_unavailable'])
+
+
+@pytest.mark.parametrize('key', ['Up', 'Down', 'BSpace', 'Tab'])
+def test_legacy_tmux_never_uses_picker_confirmation_for_other_keys(protocol, key):
+    picker = agy_single_slash('/exit')
+    metadata, lines = protocol['capture_text'](
+        capture_reply([], fixture_metadata(picker), picker['lines'], generation=''))
+    view = protocol['frame'](metadata, lines.splitlines(), '%1')
+    assert protocol['observed_key_command']('%1', view, key, picker_before=view, picker_text='/exit') is None
 
 
 @pytest.mark.parametrize('harness', PICKERS)

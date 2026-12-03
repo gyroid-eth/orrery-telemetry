@@ -927,6 +927,71 @@ def test_resumed_cli_waits_for_its_managed_servers_without_submitting_a_task(
     ]
 
 
+@pytest.mark.parametrize('failure', [None, 'readiness', 'timeout', 'launch', 'clear'])
+def test_managed_resume_clears_mcp_preparation_before_wait(tmp_path, monkeypatch, failure):
+    pane = '%4'
+    argv = ['agy', '--resume', SID]
+    env = {'TMUX_PANE': pane, 'AGENTSTACK_AGY_HISTORY_LAUNCH': 'fixture-launch'}
+    startup = agy._startup_path(tmp_path, NAME)
+    events = []
+
+    def tmux(args, *, check, timeout):
+        assert check and timeout == 5
+        if args == ['tmux', 'set-option', '-p', '-t', pane, agy.MCP_PREPARING, '1']:
+            events.append('set')
+        else:
+            assert args == ['tmux', 'set-option', '-pu', '-t', pane, agy.MCP_PREPARING]
+            events.append('clear')
+            if failure == 'clear':
+                raise subprocess.CalledProcessError(1, args)
+
+    def launch(args, **kwargs):
+        assert args == argv and kwargs == {'env': env}
+        events.append('launch')
+        if failure == 'launch':
+            raise OSError('fixture executable unavailable')
+        return SimpleNamespace(wait=wait)
+
+    def deliver(process, target, identity, task, menu, receipt, servers, deadline):
+        assert target == pane and identity == IDENTITY and menu.read_text() == '/mcp'
+        assert task is receipt is None
+        events.append('check')
+        if failure == 'readiness':
+            raise ValueError('fixture MCP check failed')
+        if failure == 'timeout':
+            raise subprocess.TimeoutExpired(['tmux'], 0.1)
+
+    def confirm(*_args):
+        events.append('confirm')
+
+    def wait():
+        assert events[-1] == 'clear'
+        state = json.loads(startup.read_text())
+        if failure is None:
+            assert state['ready'] is True
+        else:
+            assert 'error' in state and 'ready' not in state
+        events.append('wait')
+        return 7
+
+    monkeypatch.setattr(agy.subprocess, 'run', tmux)
+    monkeypatch.setattr(agy.subprocess, 'Popen', launch)
+    monkeypatch.setattr(agy, '_deliver_first_task', deliver)
+    monkeypatch.setattr(agy, '_history', lambda: {'confirm_resume': confirm})
+    kwargs = dict(env=env, runtime=tmp_path, name=NAME, identity=IDENTITY,
+                  servers={'fixture-server'}, previous_history=None)
+
+    if failure == 'launch':
+        with pytest.raises(OSError, match='fixture executable unavailable'):
+            agy._run_managed_resume(argv, **kwargs)
+        assert events == ['set', 'launch', 'clear']
+    else:
+        assert agy._run_managed_resume(argv, **kwargs) == 7
+        preparation = ['confirm'] if failure in (None, 'clear') else []
+        assert events == ['set', 'launch', 'check', *preparation, 'clear', 'wait']
+    assert not startup.exists()
+
+
 def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_folder(tmp_path, monkeypatch):
     cwd = tmp_path / "vault"
     own_hooks = cwd / ".agents" / "hooks.json"

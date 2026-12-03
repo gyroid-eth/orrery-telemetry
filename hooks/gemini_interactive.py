@@ -638,28 +638,44 @@ def _run_managed_resume(argv, *, env, runtime, name, identity, servers, previous
     state = {"tmux": identity, "conversation": argv[-1],
              "generation": child_resume.tools_change_generation()}
     child_resume._atomic_json(startup, state)
-    subprocess.run(["tmux", "set-option", "-p", "-t", pane, MCP_PREPARING, "1"],
-                   check=True, timeout=5)
-    process = subprocess.Popen(argv, env=env)
+    process = None
+    prepared = False
     try:
-        with tempfile.TemporaryDirectory(prefix="agy-resume-", dir=runtime.resolve()) as directory:
-            menu = Path(directory) / "menu"
-            menu.write_text("/mcp", encoding="utf-8")
-            _deliver_first_task(process, pane, identity, None, menu, None, set(servers),
-                                time.monotonic() + STARTUP_TIMEOUT)
-        _history()["confirm_resume"](runtime, name, env["AGENTSTACK_AGY_HISTORY_LAUNCH"],
-                                     argv[-1], previous_history)
-        subprocess.run(["tmux", "set-option", "-pu", "-t", pane, MCP_PREPARING],
-                       check=True, timeout=5)
+        try:
+            subprocess.run(["tmux", "set-option", "-p", "-t", pane, MCP_PREPARING, "1"],
+                           check=True, timeout=5)
+            process = subprocess.Popen(argv, env=env)
+            with tempfile.TemporaryDirectory(prefix="agy-resume-", dir=runtime.resolve()) as directory:
+                menu = Path(directory) / "menu"
+                menu.write_text("/mcp", encoding="utf-8")
+                _deliver_first_task(process, pane, identity, None, menu, None, set(servers),
+                                    time.monotonic() + STARTUP_TIMEOUT)
+            _history()["confirm_resume"](runtime, name, env["AGENTSTACK_AGY_HISTORY_LAUNCH"],
+                                         argv[-1], previous_history)
+            prepared = True
+        finally:
+            try:
+                subprocess.run(["tmux", "set-option", "-pu", "-t", pane, MCP_PREPARING],
+                               check=True, timeout=5)
+            except (OSError, subprocess.SubprocessError) as error:
+                message = "Antigravity's MCP preparation flag could not be cleared"
+                if prepared:
+                    raise ValueError(message) from error
+                print(message, file=sys.stderr)
         child_resume._atomic_json(startup, {**state, "ready": True})
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if process is None:
+            raise
         message = str(error) if isinstance(error, ValueError) else "Antigravity's MCP resume check could not run"
         child_resume._atomic_json(startup, {**state, "error": message})
         print(message, file=sys.stderr)
     finally:
-        # Keep the original conversation open for manual inspection on failure.
-        result = process.wait()
-        startup.unlink(missing_ok=True)
+        try:
+            # Keep the original conversation open for manual inspection on failure.
+            if process is not None:
+                result = process.wait()
+        finally:
+            startup.unlink(missing_ok=True)
     return result
 
 
