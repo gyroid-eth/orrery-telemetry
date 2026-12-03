@@ -35,6 +35,7 @@ from fastmcp import Client
 
 PROJECT_SLUG = "reservation-liveness"
 AGENT_NAME = "BlueLake"
+OTHER_AGENT_NAME = "GreenHill"
 
 
 @pytest.fixture()
@@ -290,6 +291,143 @@ def test_granting_a_reservation_does_not_sweep_the_agents_older_ones(
         "reserving a new path swept the caller's own existing reservation: "
         "the liveness bump ran after the sweep instead of before it"
     )
+
+
+@pytest.mark.parametrize("tool_name", ["send_message", "file_reservation_paths"])
+@pytest.mark.parametrize("inactivity_seconds", [600, 100_000_000_000], ids=["normal-cutoff", "overflow-cutoff"])
+def test_live_owners_skip_auto_probes_after_normal_ttl_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_runtime: None,
+    tool_name: str,
+    inactivity_seconds: int,
+) -> None:
+    monkeypatch.setenv("AGENTSTACK_MAIL_FILE_RESERVATION_INACTIVITY_SECONDS", str(inactivity_seconds))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    original_probe = app._probe_reservation_activities
+    archived = []
+
+    async def unexpected_probe(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the tool probed reservations with no inactive owner")
+
+    async def record_archive(project: Project, pairs: Any, **kwargs: Any) -> None:
+        for reservation, _agent in pairs:
+            assert reservation.released_ts is not None
+            archived.append(reservation.id)
+
+    monkeypatch.setattr(app, "_probe_reservation_activities", unexpected_probe)
+    monkeypatch.setattr(app, "_write_file_reservation_records", record_archive)
+
+    async def exercise() -> None:
+        project_id, held_id = await _seed(workspace, "held.md", idle_for=timedelta())
+        now = datetime.now(timezone.utc)
+        async with get_session() as session:
+            owner = Agent(project_id=project_id, name=OTHER_AGENT_NAME, program="test", model="test",
+                          last_active_ts=now - timedelta(hours=2), contact_policy="open")
+            session.add(owner)
+            await session.flush()
+            assert owner.id is not None
+            expired = FileReservation(project_id=project_id, agent_id=owner.id, path_pattern="expired.md",
+                                      expires_ts=now - timedelta(minutes=1))
+            session.add(expired)
+            await session.commit()
+            expired_id = expired.id
+        async with Client(app.build_mcp_server()) as client:
+            if tool_name == "send_message":
+                result = await client.call_tool(tool_name, {
+                    "project_key": str(workspace), "sender_name": AGENT_NAME, "to": [OTHER_AGENT_NAME],
+                    "subject": "Fixture message", "body_md": "Fixture body",
+                })
+                assert result.data["count"] == 1
+            else:
+                result = await client.call_tool(tool_name, {
+                    "project_key": str(workspace), "agent_name": AGENT_NAME, "paths": ["new.md"],
+                })
+                assert [row["path_pattern"] for row in result.data["granted"]] == ["new.md"]
+            assert archived == [expired_id]
+            async with get_session() as session:
+                project = await session.get(Project, project_id)
+            assert project is not None
+            monkeypatch.setattr(app, "_probe_reservation_activities", original_probe)
+            statuses = await app._file_reservation_resource_statuses(project, active_only=False)
+            by_id = {status.reservation.id: status.reservation for status in statuses}
+            assert by_id[held_id].released_ts is None
+            assert by_id[expired_id].released_ts is not None
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("missing_activity", "reawakens", "inactivity_seconds"), [
+    pytest.param(False, False, 600, id="idle"),
+    pytest.param(True, False, 600, id="null-activity"),
+    pytest.param(False, True, 600, id="concurrent-liveness"),
+    pytest.param(True, False, 100_000_000_000, id="null-activity-overflow-cutoff"),
+])
+def test_auto_sweep_checks_candidate_before_same_path_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_runtime: None,
+    missing_activity: bool,
+    reawakens: bool,
+    inactivity_seconds: int,
+) -> None:
+    monkeypatch.setenv("AGENTSTACK_MAIL_FILE_RESERVATION_INACTIVITY_SECONDS", str(inactivity_seconds))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    cold = workspace / "shared.md"
+    cold.write_text("fixture\n", encoding="utf-8")
+    old = (datetime.now(timezone.utc) - timedelta(hours=3)).timestamp()
+    os.utime(cold, (old, old))
+    _no_archive(monkeypatch)
+    if missing_activity:
+        # Exercise an actual NULL stored in a database with a nullable legacy column.
+        monkeypatch.setattr(Agent.__table__.c.last_active_ts, "nullable", True)
+    original_probe = app._probe_reservation_activities
+    probes = []
+
+    async def exercise() -> None:
+        project_id, held_id = await _seed(workspace, cold.name, idle_for=timedelta(hours=2))
+        async with get_session() as session:
+            held = await session.get(FileReservation, held_id)
+            assert held is not None
+            holder_id = held.agent_id
+            if missing_activity:
+                owner = await session.get(Agent, holder_id)
+                assert owner is not None
+                owner.last_active_ts = None
+            session.add(Agent(project_id=project_id, name=OTHER_AGENT_NAME, program="test", model="test"))
+            await session.commit()
+
+        async def probe_then_update(*args: Any, **kwargs: Any) -> Any:
+            probes.extend(args[2])
+            results = await original_probe(*args, **kwargs)
+            if reawakens:
+                async with get_session() as session:
+                    owner = await session.get(Agent, holder_id)
+                assert owner is not None
+                await app._touch_agent_activity(owner)
+            return results
+
+        monkeypatch.setattr(app, "_probe_reservation_activities", probe_then_update)
+        async with Client(app.build_mcp_server()) as client:
+            result = await client.call_tool("file_reservation_paths", {
+                "project_key": str(workspace), "agent_name": OTHER_AGENT_NAME, "paths": [cold.name],
+            })
+            assert probes == [cold.name]
+            async with get_session() as session:
+                held = await session.get(FileReservation, held_id)
+            assert held is not None
+            if reawakens:
+                assert held.released_ts is None
+                assert result.data["granted"] == []
+                assert [entry["agent"] for entry in result.data["conflicts"][0]["holders"]] == [AGENT_NAME]
+            else:
+                assert held.released_ts is not None
+                assert result.data["conflicts"] == []
+                assert [row["path_pattern"] for row in result.data["granted"]] == [cold.name]
+
+    asyncio.run(exercise())
 
 
 def test_a_concurrent_sweep_cannot_release_an_agent_that_just_proved_itself(
