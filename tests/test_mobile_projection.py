@@ -1,4 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 import copy
+import threading
+
 import pytest
 from dashboard.mobile_projection import SnapshotStore, project_agents, project_graph, project_mail
 
@@ -215,6 +218,254 @@ def test_failed_poll_retains_stale_values_without_state_events():
     assert fresh['agents']==[]
 
 
+class AgentReadAborted(BaseException):
+    pass
+
+
+@pytest.mark.parametrize('exception_type', [RuntimeError, AgentReadAborted])
+def test_unexpected_agents_failure_propagates_and_marks_retained_roster_stale(exception_type):
+    data = inputs()
+    clock = [100]
+    failure = exception_type('fixture read failed')
+    failed_workers = []
+
+    def fetch(key):
+        if key == 'agents' and clock[0] == 111:
+            failed_workers.append(threading.current_thread())
+            raise failure
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    published = {window: store.snapshot(window) for window in ('day', 'all')}
+    assert published['day']['sources']['agents']['status'] == 'available'
+
+    clock[0] = 111
+    with pytest.raises(exception_type) as raised:
+        store.snapshot()
+    assert raised.value is failure
+    assert len(failed_workers) == 1 and not failed_workers[0].is_alive()
+    assert not store._lock.locked()
+
+    clock[0] = 112
+    expected = dict(status='stale', observed_at=100, age_seconds=12, error='upstream_unavailable')
+    with store._lock:
+        for window, prior in published.items():
+            cached = store.snapshot(window)
+            assert cached['refreshing'] is True
+            assert cached['agents'] == prior['agents']
+            assert cached['sources']['agents'] == expected
+
+    snapshot = store.snapshot()
+    assert 'refreshing' not in snapshot
+    assert snapshot['agents'] == published['day']['agents']
+    assert snapshot['sources']['agents'] == expected
+
+
+@pytest.mark.parametrize('foreground_key', ['graph', 'mail:day'])
+@pytest.mark.parametrize('foreground_type, roster_type', [
+    (RuntimeError, AgentReadAborted), (RuntimeError, None), (OSError, AgentReadAborted),
+    (RuntimeError, OSError), (AgentReadAborted, OSError),
+])
+def test_overlapping_source_outcomes_are_published_before_propagating_errors(
+        foreground_key, foreground_type, roster_type):
+    data = inputs()
+    clock = [100]
+    started, release = threading.Event(), threading.Event()
+    roster_threads = []
+    foreground_error = foreground_type('fixture foreground read failed')
+    roster_error = roster_type('fixture roster read failed') if roster_type else None
+
+    def fetch(key):
+        if clock[0] == 111:
+            if key == 'agents':
+                roster_threads.append(threading.current_thread())
+                started.set()
+                assert release.wait(5)
+                if roster_error is not None:
+                    raise roster_error
+            elif key == foreground_key:
+                assert started.wait(5)
+                release.set()
+                raise foreground_error
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    for window in ('day', 'all'):
+        store.snapshot(window)
+    clock[0] = 111
+    data['agents']['agents'][0]['act_state'] = 'wait'
+    primary = roster_error if foreground_type is OSError else foreground_error
+    with pytest.raises(type(primary)) as raised:
+        store.snapshot('day')
+    assert raised.value is primary
+    if primary is foreground_error and roster_error is not None:
+        assert raised.value.__cause__ is roster_error
+    assert len(roster_threads) == 1 and not roster_threads[0].is_alive()
+    assert not store._lock.locked()
+
+    clock[0] = 112
+    stale = dict(status='stale', observed_at=100, age_seconds=12, error='upstream_unavailable')
+    available = dict(status='available', observed_at=111, age_seconds=1, error=None)
+    roster_fails = roster_error is not None
+    with store._lock:
+        for window in ('day', 'all'):
+            snapshot = store.snapshot(window)
+            assert snapshot['refreshing'] is True
+            assert snapshot['sources']['agents'] == (stale if roster_fails else available)
+            assert snapshot['agents'][0]['act_state'] == ('work' if roster_fails else 'wait')
+            if foreground_key == 'graph':
+                assert snapshot['sources']['graph'] == stale
+            elif window == 'day':
+                assert snapshot['sources']['mail'] == stale
+            else:
+                assert snapshot['sources']['mail']['status'] == 'available'
+    assert store.snapshot('all')['sources']['agents'] == (stale if roster_fails else available)
+
+
+def test_handled_agents_failure_stales_other_windows_during_next_refresh():
+    data = inputs()
+    data['mail:15m'] = {**data['mail:day'], 'window': '15m'}
+    clock = [100]
+    started, release = threading.Event(), threading.Event()
+
+    def fetch(key):
+        if key == 'agents' and clock[0] == 111:
+            raise OSError('fixture roster read failed')
+        if key == 'mail:15m':
+            started.set()
+            assert release.wait(5)
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    previous = store.snapshot('all')
+    assert previous['sources']['agents']['status'] == 'available'
+    clock[0] = 111
+    assert store.snapshot('day')['sources']['agents']['status'] == 'stale'
+
+    clock[0] = 112
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        refreshing = worker.submit(store.snapshot, '15m')
+        try:
+            assert started.wait(5)
+            cached = store.snapshot('all')
+            assert cached['refreshing'] is True
+            assert cached['agents'] == previous['agents']
+            assert cached['sources']['agents'] == dict(
+                status='stale', observed_at=100, age_seconds=12, error='upstream_unavailable')
+        finally:
+            release.set()
+        assert refreshing.result(timeout=5)['sources']['agents']['status'] == 'stale'
+
+
+def test_aborted_new_windows_do_not_retain_mail_parts():
+    data = inputs()
+    clock = [100]
+    fail_roster = False
+    mail_reads = []
+    edge = dict(source='Alpha', target='Alpha', kind='to', count=1, last_ts=90)
+
+    def fetch(key):
+        if key.startswith('mail:'):
+            mail_reads.append(key[5:])
+            return {**data['mail:day'], 'window': key[5:], 'edges': [edge]}
+        if key == 'agents' and fail_roster:
+            raise RuntimeError('fixture roster read failed')
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    published = ['day', 'all', '15m', 'm15']
+    for window in published:
+        assert store.snapshot(window)['graph']['edges'] == [edge]
+
+    fail_roster = True
+    aborted = [f'm{minutes}' for minutes in range(30, 150, 15)]
+    retained_counts = []
+    for window in aborted:
+        clock[0] += 11
+        with pytest.raises(RuntimeError, match='fixture roster read failed'):
+            store.snapshot(window)
+        retained_counts.append(len(store._parts))
+
+    assert mail_reads == published + aborted
+    assert list(store._published) == published
+    fail_roster = False
+    for window in ('m150', 'm165'):
+        clock[0] += 11
+        assert store.snapshot(window)['sources']['mail']['status'] == 'available'
+        retained_counts.append(len(store._parts))
+
+    assert max(retained_counts) == 6
+    assert set(store._parts) == {'agents', 'graph', 'mail:15m', 'mail:m15', 'mail:m150', 'mail:m165'}
+
+
+def test_composition_error_rolls_back_roster_and_recovers_on_the_next_poll():
+    data = inputs()
+    clock = [89]
+    roster_reads = []
+
+    def fetch(key):
+        if key == 'agents':
+            roster_reads.append(clock[0])
+        if key == 'graph' and clock[0] == 111:
+            raise OSError('fixture graph read failed')
+        if key.startswith('mail:'):
+            return {**data['mail:day'], 'window': key[5:]}
+        return data[key]
+
+    store = SnapshotStore(fetch, clock=lambda: clock[0])
+    store.snapshot('day')
+    clock[0] = 100
+    data['agents']['agents'][0]['act_state'] = 'wait'
+    published = {window: store.snapshot(window) for window in ('day', 'all', '15m', 'm15')}
+    roster = copy.deepcopy(store._parts['agents']['value'])
+    assert published['day']['timeline']['states'][0]['to'] == 'wait'
+    data['agents']['agents'].append({
+        **data['agents']['agents'][0], 'name': 'FreshFixture',
+        'mail_instance_id': 'a'*32, 'mail_agent_id': 7,
+    })
+    clock[0] = 111
+    with pytest.raises(KeyError, match='mail_instance_id'):
+        store.snapshot('m30')
+    assert not store._lock.locked()
+    assert list(store._published) == list(published)
+    part = store._parts['agents']
+    assert part['value'] == roster
+    assert (part['attempted'], part['observed'], part['error']) == (111, 100, 'upstream_unavailable')
+
+    clock[0] = 112
+    with store._lock:
+        for window, prior in published.items():
+            expected = copy.deepcopy(prior)
+            expected['refreshing'] = True
+            for source in expected['sources'].values():
+                source['age_seconds'] = 12
+            for source in ('agents', 'graph'):
+                expected['sources'][source].update(status='stale', error='upstream_unavailable')
+            assert store.snapshot(window) == expected
+    assert 'mail:m30' not in store._parts
+
+    data['agents']['agents'].pop()
+    data['agents']['agents'][0]['act_state'] = 'work'
+    recovered = store.snapshot('all')
+    assert roster_reads == [89, 100, 111, 112]
+    assert recovered['sources']['agents'] == dict(
+        status='available', observed_at=112, age_seconds=0, error=None)
+    assert recovered['sources']['graph'] == dict(
+        status='stale', observed_at=100, age_seconds=12, error='upstream_unavailable')
+    assert [agent['name'] for agent in recovered['agents']] == ['Alpha']
+    assert recovered['agents'][0]['act_state'] == 'work'
+    assert [(event['from'], event['to']) for event in recovered['timeline']['states']] == [
+        ('wait', 'work'), ('work', 'wait')]
+    with store._lock:
+        for window, prior in published.items():
+            cached = store.snapshot(window)
+            assert cached['agents'] == recovered['agents']
+            assert cached['timeline']['states'] == recovered['timeline']['states']
+            assert cached['sources']['agents'] == recovered['sources']['agents']
+            expected_mail_time = 112 if window == 'all' else prior['sources']['mail']['observed_at']
+            assert cached['sources']['mail']['observed_at'] == expected_mail_time
+
+
 def test_stopped_agent_cannot_keep_work_or_context():
     raw=inputs()['agents'];raw['agents'][0]['running']=False
     row=project_agents(raw)[0]
@@ -328,22 +579,34 @@ def test_real_roster_category_without_graph_state_remains_running():
 
 
 def test_concurrent_poll_does_not_repeat_or_iterate_partial_refresh():
-    import threading
-    started,release=threading.Event(),threading.Event();data=inputs();calls=[]
+    started, release, mail_read = threading.Event(), threading.Event(), threading.Event()
+    data = inputs()
+    calls = []
+
     def fetch(key):
         calls.append(key)
-        if key=='agents':started.set();assert release.wait(2)
+        if key == 'agents':
+            started.set()
+            assert release.wait(2)
+        if key == 'mail:day':
+            mail_read.set()
         return data[key]
-    store=SnapshotStore(fetch);worker=threading.Thread(target=store.snapshot)
+
+    store = SnapshotStore(fetch)
+    worker = threading.Thread(target=store.snapshot)
     worker.start()
     try:
         assert started.wait(2)
-        pending=store.snapshot()
-        assert pending['refreshing'] and pending['sources']['agents']['status']=='unavailable'
-        assert calls==['agents']
+        assert mail_read.wait(2)
+        pending = store.snapshot()
+        assert pending['refreshing'] and pending['sources']['agents']['status'] == 'unavailable'
+        assert sorted(calls) == ['agents', 'graph', 'mail:day']
     finally:
-        release.set();worker.join(3)
-    assert not worker.is_alive() and len(calls)==3
+        release.set()
+        worker.join(3)
+    assert not worker.is_alive()
+    assert store.snapshot()['sources']['agents']['status'] == 'available'
+    assert len(calls) == 3
 
 
 def test_metadata_keys_deduplicate_only_same_delivery_row():
