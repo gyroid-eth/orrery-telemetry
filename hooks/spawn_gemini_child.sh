@@ -428,6 +428,7 @@ DECODE_LAUNCH_ID="$("$PYTHON_BIN" -c 'import uuid; print(uuid.uuid4().hex)' 2>/d
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
+unset NO_COLOR
 cd $(printf '%q' "$WORKTREE_DIR") || exit 1
 export AGENT_NAME=$(printf '%q' "$CHILD_NAME")
 export PARENT_AGENT=$(printf '%q' "$PARENT_NAME")
@@ -510,6 +511,7 @@ exit "\$child_status"
 EOF
 chmod 700 "$RUNNER_FILE"
 
+unset NO_COLOR
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKTREE_DIR" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_NAME" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \

@@ -919,7 +919,7 @@ class RuntimeDelivery(RuntimeFiles):
         if before is not None:tmux['validate_socket'](path)
         def invoke(command):
             return subprocess.run(['tmux','-S',str(path),*command],capture_output=True,text=True,
-                timeout=5,env={k:v for k,v in os.environ.items() if k not in ('TMUX','TMUX_PANE')})
+                timeout=5,env={k:v for k,v in os.environ.items() if k not in ('TMUX','TMUX_PANE','NO_COLOR')})
         stale=False
         if before is not None and args and args[0]=='new-session':
             probe=invoke(('list-sessions','-F','#{session_name}'))
@@ -1057,6 +1057,7 @@ class RuntimeDelivery(RuntimeFiles):
             row.update(phase='exec-unknown',execution={'runner':{'pid':os.getpid(),'process_start':birth},'outcome':{'state':'pending','returncode':None}})
             self.save(self.launch_path,row,'launch_intent')
             env=dict(os.environ)
+            env.pop('NO_COLOR',None)
             for key in ('AGENTSTACK_PROJECT_KEY','PROJECT_KEY','PARENT_AGENT','CHILD_REGISTRATION_TOKEN','MCP_AGENT_MAIL_TOKEN','AGENTSTACK_PROXY_TOKEN_FILE','AGENTSTACK_PROXY_AGENT_NAME'):
                 env.pop(key,None)
             home=str(c.runtime_dir/'provider-home'/row['provider'])

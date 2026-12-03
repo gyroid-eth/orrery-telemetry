@@ -835,6 +835,10 @@ def _build_legacy_tmux_consumer(entry=None):
     raise RuntimeError('GLOBAL_TARGET_HELPER_UNAVAILABLE')
 
 def _tmux_run(args,**kwargs):
+    if args and args[0] == 'new-session':
+        env = kwargs.get('env')
+        kwargs['env'] = dict(os.environ if env is None else env)
+        kwargs['env'].pop('NO_COLOR', None)
     consumer=_legacy_tmux_consumer()
     if consumer is None:return subprocess.run(['tmux',*args],**kwargs)
     return consumer.command(args,**kwargs)
@@ -4880,7 +4884,8 @@ def _open_terminal_tmux(tmux_args: list[str], title: str) -> dict:
     adapter = _terminal_adapter()
     if adapter == "none":return _terminal_unsupported()
     try:
-        tmux_args = _legacy_terminal_argv(tmux_args)
+        argv = _legacy_terminal_argv(tmux_args)
+        tmux_args = ["env", "-u", "NO_COLOR", *argv] if tmux_args[:2] == ["tmux", "new-session"] else argv
         if adapter == "ghostty":
             cmd = [
                 "env", "-u", "TMUX", "-u", "TMUX_PANE",
@@ -4990,9 +4995,9 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
             launch_format += "|#{session_created}|#{pid}"
         staged[2:2] = ["-P", "-F", launch_format]
         wait_bin = shlex.quote(shutil.which("tmux") or "tmux")
-        staged[-1] = f"{wait_bin} wait-for {shlex.quote(channel)} || exit $?; " + staged[-1]
+        staged[-1] = f"unset NO_COLOR; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; " + staged[-1]
         creation_attempted = True
-        result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", *staged],
+        result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "NO_COLOR", *staged],
                                 capture_output=True, text=True, timeout=8)
         if result.returncode:
             raise RuntimeError("Detached Claude tmux preparation failed")
@@ -7805,6 +7810,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
     # Claude in Chrome defaults (possibly in the tmux server env) belong to
     # Claude children; a Codex child must not hand them on to its own spawns.
     inner = 'unset AGENTSTACK_CLAUDE_CHILD_CHROME AGENTSTACK_CLAUDE_CHILD_CHROME_DEVICE; ' + inner
+    inner = 'unset NO_COLOR; ' + inner
     tmux_environment = [
         argument
         for key, value in resume_environment.items()

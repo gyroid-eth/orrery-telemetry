@@ -432,7 +432,7 @@ def launch(client, wrapper_root, provider, cwd, *, session_id=None, persistent=N
             environment = {key: value for key, value in environment.items() if not SECRET_ENV.search(key)}
         for key in list(environment):
             if (key in {'AGENTSTACK_PROJECT_KEY', 'PROJECT_KEY', 'PARENT_AGENT', 'CHILD_REGISTRATION_TOKEN',
-                        'AGENTSTACK_RESERVED_IDENTITY', 'MCP_URL', 'MCP_AGENT_MAIL_TOKEN', 'OPENAI_API_KEY',
+                        'AGENTSTACK_RESERVED_IDENTITY', 'MCP_URL', 'MCP_AGENT_MAIL_TOKEN', 'OPENAI_API_KEY', 'NO_COLOR',
                         'AGENTSTACK_CLIENT_CONFIG', 'AGENTSTACK_GLOBAL_SERVER_CONFIG', 'AGENTSTACK_MCP_URL',
                         'AGENTSTACK_MAIL_ENV', 'AGENTSTACK_MANAGED_AGENTS_FILE',
                         'AGENTSTACK_CODEX_LAUNCH_BINDING', 'AGENTSTACK_CODEX_LAUNCH_ID', 'AGENTSTACK_CODEX_LAUNCH_KIND'}

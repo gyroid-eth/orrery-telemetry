@@ -590,6 +590,7 @@ LAUNCH_NOTE="$(mktemp "$RUNTIME_DIR/gemini-$CHILD_NAME.launch-note.XXXXXX" 2>/de
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
+unset NO_COLOR
 _ags_note() {
   local note=$(printf '%q' "$LAUNCH_NOTE")
   if [[ -f "\$note" ]]; then
@@ -685,6 +686,7 @@ exit "\$child_status"
 EOF
 chmod 700 "$RUNNER_FILE"
 
+unset NO_COLOR
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKSPACE_DIR" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_AGENT" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \

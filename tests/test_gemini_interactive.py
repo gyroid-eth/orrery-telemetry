@@ -1442,8 +1442,10 @@ def test_dashboard_resumes_exact_id_and_owner(managed, monkeypatch, tmp_path, st
         for name, value in zip(names, expected):
             assignments = [arg for arg in argv if arg.startswith(f"{name}=")]
             assert assignments == ([] if value is None else [f"{name}={value}"])
-        assert argv[-1].split("; ", 1)[0].endswith(" || exit $?")
-        assert " wait-for agentstack-resume-" in argv[-1]
+        clear_color, resume_gate, _ = argv[-1].split("; ", 2)
+        assert clear_color == "unset NO_COLOR"
+        assert resume_gate.endswith(" || exit $?")
+        assert " wait-for agentstack-resume-" in resume_gate
         assert f"--conversation {SID}" in argv[-1]
         assert "fixture-credential" not in str(argv)
         return SimpleNamespace(returncode=0, stdout="$1\n")
