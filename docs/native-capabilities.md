@@ -55,9 +55,7 @@ budget_limited` is unknown, not stalled.
 
 Supported formats are dsh-tui 0.16.1's English/Chinese approval and question
 panels (including folded questions), its interrupt footer, and Hermes
-d923a5eb's bundled English/Japanese approval and clarify panels. Hermes busy
-and idle classification uses the input frame and prompt symbols, independent
-of the profile/model name and translated placeholder text.
+d923a5eb's bundled English/Japanese classic approval and clarify panels.
 Missing, hidden, incomplete, offscreen or unsupported localized controls stay
 `act_state: null`. Each new capture replaces the previous observation; a missing
 control does not preserve the old activity. Display text is not authenticated
@@ -72,6 +70,14 @@ consent screens, hidden chrome and unsupported custom prompt shapes stay null.
 Multiline/wrapped input outside these complete shapes also stays unknown.
 Null means unknown, not idle, finished or ready. Activity never changes process
 liveness or stop eligibility.
+
+Hermes 0.22.2 `--tui` and `--native` (`--tui-native`) share the Ink status
+bar and composer. When the status bar is immediately above the current composer,
+a busy indicator with the `Ctrl+C to interrupt…` hint reports work, including
+the turn's elapsed time when visible. A `ready` status with an empty composer
+reports wait. Drafts, overlays, and incomplete controls stay unknown, including
+TUI approval and question screens.
+
 The existing Claude/Codex classification is unchanged. No new watcher, native
 patch, status file or provider call is introduced.
 These additions apply to legacy agent rows and graph nodes; the global runtime
@@ -89,8 +95,9 @@ include both views of a long command captured from the installed TUI.
 ## Context
 
 `dashboard.harness_context.parse_context(text, program)` receives an already
-captured pane and the actual runtime program (`dsh` or `hermes`). It observes
-the last twelve lines only and returns context percentage and display window.
+captured pane and the actual runtime program (`dsh` or `hermes`). It returns
+context percentage and display window. dsh and Hermes classic use the last
+twelve lines. Hermes Ink uses the status row adjacent to the current composer.
 It does not determine process lifetime, activity, model identity, billing or
 exact token counts. Hidden or truncated status returns nulls, never zero usage
 or a window guessed from a model name. The normal Claude/Codex parser remains
@@ -108,6 +115,10 @@ Source formats at the pinned runtime versions:
   wide status row: `☤ Qwen │ ~24K/128K │ [██░░░░░░░░] ~19%`. Narrow/medium
   rows without a complete capacity reading remain unknown. Native `~` readings
   are estimates; preserving a visible percentage does not make them exact.
+- Hermes Ink: a `ready` row directly above the empty composer supplies context
+  when it has a complete token pair and bar. The battery and right-hand label
+  are optional. The displayed percentage takes precedence over the rounded
+  token ratio. Busy or obscured composers yield unknown Ink context.
 
 These are observations of a terminal display, just like the existing native
 providers, not authenticated telemetry. Localized/custom/hover displays without

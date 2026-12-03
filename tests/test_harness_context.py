@@ -26,6 +26,36 @@ class NativeContext(unittest.TestCase):
                 self.assertEqual(parse_context(footer, 'hermes'),
                                  {'ctx_used': 19, 'ctx_window': '128K'})
 
+    def test_hermes_ink_ready_context_uses_an_explicit_percentage_if_present(self):
+        for occupancy, expected in [('14%', 14), ('~14% │ ◎ 74%', 14), ('', 15)]:
+            with self.subTest(occupancy=occupancy):
+                footer = f'─ ready │ model │ ~150.3k/1M │ [█░░░░░░░░░] {occupancy} ─  Notice'
+                self.assertEqual(parse_context(f'{footer}\nfixture ❯', 'hermes'),
+                                 {'ctx_used': expected, 'ctx_window': '1M'})
+        for pair in ('150.3k/', '150.3k/1'):
+            footer = f'─ ready │ model │ {pair} │ [█░░░░░░░░░] 14% ─'
+            self.assertEqual(parse_context(f'{footer}\nfixture ❯', 'hermes'),
+                             {'ctx_used': None, 'ctx_window': None})
+
+    def test_hermes_ink_context_with_optional_battery_and_right_label(self):
+        for battery, label in [('🔋 82% │ ', ' ─ Notice'), ('', ''), ('⚡ 82% │ ', '')]:
+            with self.subTest(battery=battery, label=label):
+                footer = f'─ {battery}ready │ model │ 19.2k/128K │ [██░░░░░░░░] 16%{label}'
+                text = f'\x1b[2m{footer}\x1b[0m\nfixture ❯\n \n'
+                self.assertEqual(parse_context(text, 'hermes'),
+                                 {'ctx_used': 16, 'ctx_window': '128K'})
+
+    def test_hermes_ink_context_needs_current_input_and_complete_metrics(self):
+        ready = '─ ready │ model │ 96k/128K │ [███████░░░] 75% ─ Notice'
+        cases = [ready, f'{ready}\nfixture ❯ draft', f'{ready}\n\nfixture ❯',
+                 f'{ready}\nfixture ❯\n```',
+                 '─ ready │ model │ 96k/128K │ [███████░░░] 7\nfixture ❯',
+                 '─ ready │ model ─ Notice │ 96k/128K │ [███████░░░] 75%\nfixture ❯']
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(parse_context(text, 'hermes'),
+                                 {'ctx_used': None, 'ctx_window': None})
+
     def test_ansi_and_current_footer_wins(self):
         text = 'ctx 90% (115k/128k)\nanswer\n\x1b[38;2;1;2;3mctx 2.0% (2.6k/128k)\x1b[0m'
         self.assertEqual(parse_context(text, 'dsh')['ctx_used'], 2)

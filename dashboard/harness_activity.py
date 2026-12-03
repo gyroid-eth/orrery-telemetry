@@ -7,10 +7,10 @@ observations, not authenticated events. Missing evidence stays unknown.
 import re
 
 try:
-    from .harness_context import parse_context
+    from .harness_context import hermes_ink_footer, parse_context
     from .question_screen import parse_question
 except ImportError:  # executable dashboard/server.py
-    from harness_context import parse_context
+    from harness_context import hermes_ink_footer, parse_context
     from question_screen import parse_question
 
 _ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)')
@@ -44,7 +44,11 @@ _HERMES_ANSWER = re.compile(
     r'|回答を入力して Enter を押してください|↑/↓ で選択、Enter で確定、Tab で次の質問)' + _COUNTDOWN)
 _HERMES_BUSY = re.compile(r'☤(?:\s+❯)?(?:\s.*)?')
 _HERMES_IDLE = re.compile(r'(?:[\w.-]+\s+)?❯(?:\s.*)?')
-_HERMES_INK_READY = re.compile(r'─ ready │ \S.*')
+# Kaomoji, emoji, and ASCII styles show a glyph plus a verb. The Braille
+# style can omit the verb, so its glyph alone is also a valid ticker.
+_HERMES_INK_TICKER = re.compile(r'(?:[^A-Za-z0-9\s].* +\S.*(?:…|\.\.\.)|[⠁-⣿])')
+_HERMES_INK_ELAPSED = re.compile(
+    r'(?:([0-9]{1,4})h(?: +|$))?(?:([0-9]{1,2})m(?: +|$))?(?:([0-9]{1,2})s)?')
 _HERMES_APPROVAL_PROMPT = re.compile(r'⚠\ufe0f?(?:\s+❯)?(?:\s.*)?')
 _HERMES_QUESTION_PROMPT = re.compile(r'[?✎](?:\s+❯)?(?:\s.*)?')
 _DSH_DURATION = r'(?:\d+h(?: \d+m)?(?: \d+s)?|\d+m(?: \d+s)?|\d+s)'
@@ -142,17 +146,37 @@ def _dsh_extended_input(lines):
     return False, None
 
 
-def _hermes_prompt(lines):
+def _hermes_ink_activity(lines):
+    footer = hermes_ink_footer(lines)
+    if not footer:
+        return None
+    composer, status = footer
+    phase = status['phase']
+    if not composer['interrupt']:
+        return ('wait', None, composer[0]) if phase == 'ready' else None
+    ticker, separator, elapsed = phase.rpartition(' · ')
+    if not _HERMES_INK_TICKER.fullmatch(ticker.rstrip() if separator else phase):
+        return None
+    duration = _HERMES_INK_ELAPSED.fullmatch(elapsed) if elapsed else None
+    if duration:
+        hours, minutes, seconds = duration.groups()
+        return 'work', (int(hours or 0), int(minutes or 0), int(seconds or 0)), composer[0]
+    return 'work', None, composer[0]
+
+
+def _hermes_classic_prompt(lines):
     rows = [line.strip() for line in lines if line.strip()]
     if len(rows) >= 3:
         top, prompt, bottom = rows[-3:]
         if top == bottom and re.fullmatch(r'─{8,}', top):
             return prompt
-    # The managed Ink TUI puts its ready status directly above the empty
-    # composer. Drafts and views with controls below it lack this pair.
-    if len(rows) >= 2 and rows[-1] == '❯' and _HERMES_INK_READY.fullmatch(rows[-2]):
-        return rows[-1]
     return None
+
+
+def _hermes_prompt(lines):
+    """Current composer used by the fresh launch readiness check."""
+    ink = _hermes_ink_activity(lines)
+    return ink[2] if ink else _hermes_classic_prompt(lines)
 
 
 def _input_activity(lines, program):
@@ -164,7 +188,7 @@ def _input_activity(lines, program):
     """
     rows = [line.strip() for line in lines if line.strip()]
     if program == 'hermes':
-        prompt = _hermes_prompt(lines)
+        prompt = _hermes_classic_prompt(lines)
         if prompt is not None and _HERMES_BUSY.fullmatch(prompt):
             return 'work'
         if prompt is not None and _HERMES_IDLE.fullmatch(prompt):
@@ -194,12 +218,24 @@ def parse_activity(text, program):
     Native turns remain working while awaiting a modal. A visible ordinary
     composer contradicts a modal: dsh hides it; Hermes changes its prompt icon.
     """
+    return observe_activity(text, program)[0]
+
+
+def observe_activity(text, program):
+    """Return activity and the displayed turn duration as (hours, minutes, seconds)."""
     if program not in ('dsh', 'hermes') or not isinstance(text, str):
-        return None
-    if parse_question(text, program):
-        return 'question'
+        return None, None
     raw_lines = text.replace('\r', '').splitlines()[-45:]
     lines = [_ANSI.sub('', line) for line in raw_lines]
+    if program == 'hermes' and (ink := _hermes_ink_activity(lines)):
+        activity, elapsed, _ = ink
+        return activity, elapsed
+    return _classic_activity(text, program, raw_lines, lines), None
+
+
+def _classic_activity(text, program, raw_lines, lines):
+    if parse_question(text, program):
+        return 'question'
     rows = [row.strip(_EDGES) for row in lines]
     raw_rows = [raw for row, raw in zip(rows, raw_lines) if row]
     rows = [row for row in rows if row]
@@ -249,7 +285,7 @@ def parse_activity(text, program):
         if rows[-1] in ('esc to interrupt', 'esc 中断'):
             return 'work'
     else:
-        prompt = _hermes_prompt(lines) or ''
+        prompt = _hermes_classic_prompt(lines) or ''
         if _HERMES_APPROVAL_PROMPT.fullmatch(prompt) and next(operations(_HERMES_CONFIRM), None) is not None:
             return 'ask'
         if _HERMES_QUESTION_PROMPT.fullmatch(prompt) and next(operations(_HERMES_ANSWER), None) is not None:

@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from dashboard.harness_activity import parse_activity
+from dashboard.harness_activity import observe_activity, parse_activity
 from dashboard import server
 from agentstack_mail.fresh_harness import readiness
 
@@ -246,6 +246,122 @@ def test_hermes_ink_ready_requires_a_current_empty_composer():
                   status + '\n ❯ first draft line\n ❯', screen.replace('ready', 'working'),
                   status + '\n ⚠️ Dangerous Command\n ❯'):
         assert readiness(root, other, 'hermes') == {'state': 'unknown', 'input_empty': False}
+
+
+_INK_BUSY = ' ─ ( •_•)>⌐■-■ reasoning…     · 2m 11s │ vendor/model │ 122.2k/1 ─  Notification'
+_INK_READY = ' ─ ready │ vendor/model │ 150.3k/1M │ [█░░░░░░░░░] 14%   ─  Notification'
+_INK_INTERRUPT = ' fixture-profile_2 ❯ Ctrl+C to interrupt…'
+_INK_IDLE = ' fixture-profile_2 ❯'
+
+
+@pytest.mark.parametrize('status,prompt,elapsed', [
+    (_INK_BUSY, _INK_INTERRUPT, (0, 2, 11)),
+    ('─ ಠ_ಠ reflecting…    · 9s │ model │ 138.6k/1M  ─  Queue update',
+     'fixture ❯ Ctrl+C to interrupt...', (0, 0, 9)),
+    ('─ (⌐■_■) planning… │ model ─  Notice · 8s │ draft',
+     '❯ Ctrl+C to interrupt…', None),
+    ('─ 🔋 88% │ ⠋ · 1h 2m │ model │ 138k tok', _INK_INTERRUPT, (1, 2, 0)),
+    ('─ | composing... · 0s │ model', _INK_INTERRUPT, (0, 0, 0)),
+    ('─ 🤔 thinking… · 2m… │ model', _INK_INTERRUPT, None),
+])
+def test_hermes_ink_work_observes_only_the_current_status_clock(status, prompt, elapsed):
+    screen = f'Transcript\n\n\x1b[2m{status}\x1b[0m\n{prompt}\n \n'
+    assert parse_activity(screen, 'hermes') == 'work'
+    assert observe_activity(screen, 'hermes') == ('work', elapsed)
+
+
+@pytest.mark.parametrize('status,prompt', [
+    (_INK_READY, _INK_IDLE),
+    ('─ ready │ model │ 12k tok', '❯'),
+    ('─ ⚡ 99% │ ready │ m', '0' + '_' * 63 + ' ❯'),
+])
+def test_hermes_ink_idle_with_an_empty_composer(status, prompt):
+    screen = f'{_INK_BUSY}\n{_INK_INTERRUPT}\n\n{status}\n{prompt}\n\n'
+    assert observe_activity(screen, 'hermes') == ('wait', None)
+    root = Path(__file__).resolve().parents[1]
+    assert readiness(root, screen, 'hermes') == {'state': 'idle', 'input_empty': True}
+
+
+@pytest.mark.parametrize('screen', [
+    _INK_INTERRUPT,
+    _INK_BUSY,
+    f'{_INK_BUSY}\n{_INK_IDLE}',
+    f'{_INK_READY}\n{_INK_INTERRUPT}',
+    f'{_INK_READY}\n{_INK_IDLE} draft text',
+    f'{_INK_READY}\n{_INK_IDLE} first draft line\n ❯',
+    f'{_INK_READY}\n\n{_INK_IDLE}',
+    f'{_INK_BUSY}\n{_INK_INTERRUPT}\nnew output',
+    f'```text\n{_INK_BUSY}\n{_INK_INTERRUPT}\n```',
+    f'> {_INK_BUSY}\n> {_INK_INTERRUPT}',
+    f'{_INK_BUSY}\n{_INK_INTERRUPT}\n{_INK_IDLE}',
+    f'{_INK_READY}\n{_INK_IDLE}\n─ ready │ model',
+    f'{_INK_BUSY}\n fixture ❯ Ctrl+C to',
+    f'{_INK_BUSY}\n fixture ❯ Ctrl+C to\n           interrupt…',
+    f'─ ( •_•) reasoning… · 9s │\n  model │ 14k tok\n{_INK_INTERRUPT}',
+    f'─ ( •_•) reasoning… · 9s │\n{_INK_INTERRUPT}',
+    f'─ relay output │ model\n{_INK_INTERRUPT}',
+    f'─ transcript continues… │ model\n{_INK_INTERRUPT}',
+    f'{_INK_READY}\n fixture/profile ❯',
+    f'{_INK_READY}\n <fixture> ❯',
+    f'{_INK_READY}\n _fixture ❯',
+    f'{_INK_READY}\n {"a" * 65} ❯',
+    f'{_INK_BUSY}\n ⚠️ Dangerous Command\n ↑/↓ to select, Enter to confirm',
+    f'{_INK_BUSY}\n Agent needs your input\n type your answer and press Enter',
+])
+def test_hermes_ink_rejects_stale_incomplete_or_non_composer_controls(screen):
+    assert observe_activity(screen, 'hermes') == (None, None)
+
+
+@pytest.mark.skipif(shutil.which('tmux') is None, reason='requires tmux')
+def test_hermes_ink_capture_joins_terminal_soft_wraps():
+    with tempfile.TemporaryDirectory(prefix='hermes-wrap-', dir='/tmp') as folder:
+        tmux = ['tmux', '-u', '-S', f'{folder}/tmux', '-f', '/dev/null']
+        script = 'import sys, time; print(sys.argv[1], flush=True); time.sleep(20)'
+        launch = ['new-session', '-d', '-x', '32', '-y', '12', '-s', 'Fixture',
+                  sys.executable, '-u', '-c', script, f'{_INK_BUSY}\n{_INK_INTERRUPT}']
+
+        def capture(*flags):
+            return subprocess.run(tmux + ['capture-pane', '-p', '-t', '=Fixture:', *flags],
+                                  check=True, capture_output=True, text=True, timeout=5).stdout
+
+        try:
+            subprocess.run(tmux + launch, check=True, timeout=5)
+            deadline = time.monotonic() + 5
+            joined = capture('-J')
+            while time.monotonic() < deadline and _INK_INTERRUPT not in joined:
+                time.sleep(0.01)
+                joined = capture('-J')
+            assert _INK_INTERRUPT not in capture()
+            assert observe_activity(joined, 'hermes') == ('work', (0, 2, 11))
+        finally:
+            subprocess.run(tmux + ['kill-server'], capture_output=True, timeout=5)
+
+
+def test_hermes_ink_runtime_exposes_elapsed_and_clears_it_on_wait(monkeypatch):
+    monkeypatch.setattr(server, '_NATIVE_CONTEXT_CACHE', {})
+    monkeypatch.setattr(server, '_human_wait_captures', {})
+    work = server._native_context_runtime('FixtureAgent', 1, '$1', 'hermes',
+                                          screen=f'{_INK_BUSY}\n{_INK_INTERRUPT}')
+    assert work == {'act_state': 'work', 'work_secs': 131, 'work_disp': '2m11s',
+                    'ctx_used': None, 'ctx_window': None}
+    wait = server._native_context_runtime('FixtureAgent', 2, '$2', 'hermes',
+                                          screen=f'{_INK_READY}\n{_INK_IDLE}')
+    assert wait == {'act_state': 'wait', 'ctx_used': 14, 'ctx_window': '1M'}
+
+
+@pytest.mark.parametrize('active,state', [
+    (f'{_INK_BUSY}\n{_INK_INTERRUPT}', 'work'),
+    (f'─ ready │ model │ 12k tok\n{_INK_IDLE}', 'wait'),
+    (f'{_INK_BUSY}\n⚠️ Dangerous Command\n↑/↓ to select, Enter to confirm', None),
+])
+def test_hermes_ink_runtime_ignores_context_from_an_old_ready_footer(monkeypatch, active, state):
+    monkeypatch.setattr(server, '_NATIVE_CONTEXT_CACHE', {})
+    monkeypatch.setattr(server, '_human_wait_captures', {})
+    old = '─ ready │ old-model │ 96k/128K │ [███████░░░] 75% ─ Notice'
+    screen = f'```text\n{old}\n{_INK_IDLE}\n```\n{active}'
+    value = server._native_context_runtime('FixtureAgent', 1, '$1', 'hermes', screen=screen)
+    assert value['act_state'] == state
+    assert (value['ctx_used'], value['ctx_window']) == (None, None)
 
 
 @pytest.mark.parametrize('program,file', [('hermes', 'hermes-idle.txt'), ('dsh', 'dsh-idle.txt')])
