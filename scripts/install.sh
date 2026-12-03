@@ -83,6 +83,7 @@ WORKTREE_ROOT_SETTING="${AGENTSTACK_WORKTREE_ROOT:-}"
 # nobody is there to answer.
 CODEX_SANDBOX_SETTING="${AGENTSTACK_CODEX_SANDBOX:-}"
 CHILD_SANDBOX_SETTING="${AGENTSTACK_CHILD_SANDBOX:-}"
+GEMINI_STANDALONE_SANDBOX_SETTING="${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}"
 CODEX_CHILD_APPROVAL_SETTING="${AGENTSTACK_CODEX_CHILD_APPROVAL:-}"
 CODEX_CHILD_CONFIG_OVERLAY_SETTING="${AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY:-}"
 CODEX_NETWORK_SETTING="${AGENTSTACK_CODEX_NETWORK:-}"
@@ -218,6 +219,10 @@ Options:
                          Append ;claude=SPEC, ;codex=SPEC, ;dsh=SPEC or ;hermes=SPEC to override.
   --child-sandbox MODE   on or off: use provider sandbox settings for delegated children
                          (default: existing env.sh, else off)
+  --gemini-standalone-sandbox MODE
+                         on, off, or inherit: terminal sandbox for standalone
+                         Antigravity in the Dashboard (default: existing env.sh,
+                         else inherit Antigravity settings)
   --codex-network MODE   on or off: sandbox network access for Codex children
                          (default: existing env.sh, else on)
   --codex-bin PATH       Codex CLI executable used by the dashboard and child
@@ -401,6 +406,15 @@ while [[ $# -gt 0 ]]; do
       fi
       CHILD_SANDBOX_SETTING="$2"
       OPTION_GIVEN="$OPTION_GIVEN AGENTSTACK_CHILD_SANDBOX"
+      shift 2
+      ;;
+    --gemini-standalone-sandbox)
+      case "${2-}" in
+        on|off) GEMINI_STANDALONE_SANDBOX_SETTING="$2" ;;
+        inherit) GEMINI_STANDALONE_SANDBOX_SETTING="" ;;
+        *) echo "error: --gemini-standalone-sandbox requires on, off, or inherit" >&2; exit 2 ;;
+      esac
+      OPTION_GIVEN="$OPTION_GIVEN AGENTSTACK_GEMINI_STANDALONE_SANDBOX"
       shift 2
       ;;
     --codex-network)
@@ -792,6 +806,7 @@ resolve_setting SPAWN_ROOTS_SETTING AGENTSTACK_SPAWN_ROOTS
 resolve_setting WORKTREE_ROOT_SETTING AGENTSTACK_WORKTREE_ROOT "$INSTALL_DIR/worktrees"
 resolve_setting CODEX_SANDBOX_SETTING AGENTSTACK_CODEX_SANDBOX workspace-write
 resolve_setting CHILD_SANDBOX_SETTING AGENTSTACK_CHILD_SANDBOX off
+resolve_setting GEMINI_STANDALONE_SANDBOX_SETTING AGENTSTACK_GEMINI_STANDALONE_SANDBOX ""
 resolve_setting CODEX_CHILD_APPROVAL_SETTING AGENTSTACK_CODEX_CHILD_APPROVAL never
 resolve_setting CODEX_CHILD_CONFIG_OVERLAY_SETTING AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY
 resolve_setting CODEX_NETWORK_SETTING AGENTSTACK_CODEX_NETWORK on
@@ -1135,6 +1150,10 @@ esac
 case "$CHILD_SANDBOX_SETTING" in
   on|off) ;;
   *) die "AGENTSTACK_CHILD_SANDBOX must be on or off" ;;
+esac
+case "$GEMINI_STANDALONE_SANDBOX_SETTING" in
+  on|off|"") ;;
+  *) die "AGENTSTACK_GEMINI_STANDALONE_SANDBOX must be on, off, or empty" ;;
 esac
 case "$CODEX_CHILD_APPROVAL_SETTING" in
   never|on-request|on-failure|untrusted) ;;
@@ -3358,6 +3377,7 @@ values = {
     "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
     "AGENTSTACK_CODEX_SANDBOX": "$CODEX_SANDBOX_SETTING",
     "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+    "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
     "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -5088,6 +5108,7 @@ render_launchd_plist() {
       __SPAWN_ROOTS__ "$SPAWN_ROOTS_SETTING"
       __WORKTREE_ROOT__ "$WORKTREE_ROOT_SETTING"
       __CHILD_SANDBOX__ "$CHILD_SANDBOX_SETTING"
+      __GEMINI_STANDALONE_SANDBOX__ "${GEMINI_STANDALONE_SANDBOX_SETTING:-}"
       __CODEX_CHILD_APPROVAL__ "$CODEX_CHILD_APPROVAL_SETTING"
       __CODEX_NETWORK__ "$CODEX_NETWORK_SETTING"
       __CHILD_DEFAULT_TOOLS__ "$CHILD_DEFAULT_TOOLS_SETTING"
@@ -5192,6 +5213,7 @@ env = {
     "AGENTSTACK_SPAWN_ROOTS": "$SPAWN_ROOTS_SETTING",
     "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
     "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+    "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
     "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -5722,6 +5744,7 @@ manifest = {
         "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
         "AGENTSTACK_CODEX_SANDBOX": "$CODEX_SANDBOX_SETTING",
         "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+        "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
         "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
         "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
         "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -5886,6 +5909,7 @@ main() {
   say "automatically open child terminals: $AUTO_OPEN_CHILD_SETTING (set AGENTSTACK_AUTO_OPEN_CHILD=0 on reinstall to disable auto-open while keeping Deck Open tmux)"
   report_setting_changes
   say "child sandbox: $CHILD_SANDBOX_SETTING"
+  say "Gemini standalone sandbox: ${GEMINI_STANDALONE_SANDBOX_SETTING:-inherit}"
   say "codex child approval: $CODEX_CHILD_APPROVAL_SETTING"
   say "codex child config overlay: ${CODEX_CHILD_CONFIG_OVERLAY_SETTING:-(disabled)}"
   say "codex network: $CODEX_NETWORK_SETTING"

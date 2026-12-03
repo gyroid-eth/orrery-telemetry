@@ -65,18 +65,21 @@ own default when `enableTerminalSandbox` is unset. ORRERY adds approvals only fo
 managed Mail, screen, and browser tools. The user's `allow`, `deny`, and `ask`
 rules are preserved.
 
-Set `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` to enable the terminal sandbox in
-`auto` mode. Set it to `off` to disable the terminal sandbox in `accept-edits`
-mode and add the `command(*)` allow rule. `AGENTSTACK_CHILD_SANDBOX=on` takes
-precedence over that `off` setting. Both launch and resume use the Dashboard
-process environment first and fall back to the literal `export` settings in
-the installation's `env.sh` when those variables are empty or unset.
+Run `scripts/install.sh --gemini-standalone-sandbox MODE` to configure the
+terminal sandbox for standalone Dashboard launches and resumes.
 
-When launchd on macOS or a service manager on Linux/WSL starts the Dashboard,
-it skips `~/.zshrc` and `~/.bashrc`, so add an `export` line for
-`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` to the installation's `env.sh`.
-`scripts/install.sh` regenerates `env.sh` without preserving this setting,
-so add the line again after rerunning the installer.
+- `on` enables the terminal sandbox in `auto` mode.
+- `off` disables the terminal sandbox in `accept-edits` mode and adds the `command(*)` allow rule. `AGENTSTACK_CHILD_SANDBOX=on` takes precedence over this setting.
+- `inherit` clears the override and uses Antigravity's own settings. This is the default for a new installation.
+
+The installer checks the option first, then `AGENTSTACK_GEMINI_STANDALONE_SANDBOX`
+in the installer process, then the existing `env.sh`, and finally the default.
+Use `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=` to clear this setting or
+`--reset-settings` to reset saved defaults together. The installer saves the
+setting in `env.sh` and the Dashboard service environment. It persists through
+reinstalls, updates, and `agentctl.sh restart`.
+Both launch and resume use the Dashboard process environment first and fall
+back to the literal `export` settings in `env.sh` when the variables are empty or unset.
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 

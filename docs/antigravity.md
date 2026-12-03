@@ -62,17 +62,20 @@ Dashboard から親なしで起動する Antigravity は、既定で
 使われます。ORRERY が追加で許可するのは、管理対象の ORRERY Mail・画面・
 ブラウザーのツールだけです。ユーザーの `allow`・`deny`・`ask` は保持されます。
 
-`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` を設定すると、`auto` モードで
-端末サンドボックスを有効にします。`off` を明示すると、`accept-edits`
-モードで端末サンドボックスを無効にし、`command(*)` を追加で許可します。
-`AGENTSTACK_CHILD_SANDBOX=on` はこの `off` 指定より優先します。
+`scripts/install.sh --gemini-standalone-sandbox MODE` で Dashboard の親なし起動と
+再開に使う端末サンドボックスを設定できます。
+
+- `on` は `auto` モードで端末サンドボックスを有効にします。
+- `off` は `accept-edits` モードで端末サンドボックスを無効にし、`command(*)` を追加で許可します。`AGENTSTACK_CHILD_SANDBOX=on` はこの指定より優先します。
+- `inherit` は上書きをクリアし、Antigravity 自身の設定を使います。初回インストール時の既定値です。
+
+installer はオプション、実行時の `AGENTSTACK_GEMINI_STANDALONE_SANDBOX`、既存の
+`env.sh`、既定値の順に参照します。`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=` で
+この設定だけをクリアできます。`--reset-settings` は保存済みの設定をまとめて初期化します。
+設定はインストール先の `env.sh` と Dashboard のサービス環境に保存され、再インストール、
+更新、`agentctl.sh restart` で引き継がれます。
 起動と再開の両方で、Dashboard プロセスの環境変数が優先され、空または
 未設定の場合はインストール先の `env.sh` の `export` 設定を参照します。
-
-常駐 Dashboard は macOS の launchd や Linux/WSL のサービス起動機構から起動し、
-`~/.zshrc` や `~/.bashrc` の設定を引き継がないため、インストール先の `env.sh` に
-`AGENTSTACK_GEMINI_STANDALONE_SANDBOX` の `export` 行を追記してください。
-`scripts/install.sh` はこの設定を保存せずに `env.sh` を再生成するため、再実行後は同じ行を追記し直してください。
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
