@@ -1,23 +1,75 @@
+<div align="center">
+
 # ORRERY Telemetry
 
-[English](README.en.md)
+**ORRERY の裏側を動かす、ローカル観測エンジン・ORRERY Mail・マルチハーネスランチャー。**
 
-ORRERY Telemetry は installer、agent の状態と履歴、ORRERY Mail を受け持ちます。
-最初の導入と日常の操作は、ブラウザーの cockpit から始めます。[クイックスタートと使い方](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
+エージェントの状態・履歴・利用枠の観測、エージェント間の自律メッセージ基盤（**ORRERY Mail**）、<br>
+スマホ中継サーバー、そして一括インストーラーをまとめたコアバックエンド repository です。
 
-- [Telemetry 単体の導入と使い方](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md)
-- [開発者向けの文書](docs/README.md) · [Dashboard API](docs/api.md)
-- [開発と試験](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md)
-- [ライセンス](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md)
+[English](README.en.md) · [ORRERY 本体（Cockpit）](https://github.com/gyroid-eth/orrery) · [導入ガイド](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める) · [Dashboard API](docs/api.md) · [開発者向け文書](docs/README.md) · [変更履歴](CHANGELOG.md)
 
-## Claude Code の context バーと USAGE
+</div>
 
-Claude Code の `statusLine` に同梱の helper を 1 行設定すると、ORRERY のダッシュボードとスマホの context バー、および USAGE の 5h・7d が表示されます。設定は任意です。
+<br>
 
-`~/.claude/settings.json` に次を足します。
+> **はじめて ORRERY を使う方へ**
+> 日常の操作と最初の導入は、ブラウザ画面を提供する本体 repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery) から始めるのがおすすめです（1 行インストーラーで Cockpit と Telemetry がまとめて入ります）。
+> → [**クイックスタートと使い方（ORRERY README）**](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める)
+
+---
+
+## この repository の役割
+
+ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery`](https://github.com/gyroid-eth/orrery) が操作画面（Cockpit）を、この **ORRERY Telemetry** がローカル実行基盤とデータ層を担います。
+
+![cockpit と Telemetry は同じ agent を見る 2 つの画面](https://raw.githubusercontent.com/gyroid-eth/orrery/master/docs/images/cockpit_telemetry_relation.svg)
+
+| コンポーネント | 役割 | 既定の待ち受け |
+| --- | --- | --- |
+| **Dashboard & API** | エージェントの稼働状態・会話履歴・関係図・利用枠・コンテキスト残量などを観測し、Cockpit と CLI へ HTTP API を提供 | `127.0.0.1:8770` |
+| **ORRERY Mail** | エージェント同士の依頼・報告・受信通知・ファイル予約（同時編集の衝突防止）を担うローカル MCP サーバー | loopback（既定 `127.0.0.1:18765`・`/mcp`） |
+| **Multi-harness Launcher & Hooks** | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes の起動・再起動・権限切替・会話引き継ぎを共通化 | ローカル `tmux` |
+| **Mobile Relay** | スマホ・タブレット向け画面の配信と、Tailscale 経由の安全な状態閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
+| **Installer & Diagnostics** | macOS / Ubuntu / WSL2 向け導入（`scripts/install.sh`）・診断（`agentstack-doctor`）・自己検査（`agentstack-selftest`） | ローカル CLI |
+
+---
+
+## リポジトリ構成
+
+| ディレクトリ | 役割 |
+| --- | --- |
+| `dashboard/` | ローカル HTTP API・Dashboard UI・Mobile Relay（`8770` / `8781`） |
+| `packages/agentstack_mail/` | 同梱 ORRERY Mail サーバー＆CLI（既定 `18765`） |
+| `hooks/` | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes 向けランチャー＆イベントフック |
+| `scripts/` | `install.sh`・更新・事前検査・診断スクリプト（`doctor.sh`・`selftest.py` ほか） |
+| `bin/` | `agentstack-mailctl`・`agentstack-mobile`・`agent-start` などの CLI 群 |
+| `tests/` | pytest 回帰・隔離テストスイート（実行方法は [CONTRIBUTING.md](CONTRIBUTING.md)） |
+
+---
+
+## 目的別ナビゲーション
+
+| やりたいこと | 参照先 |
+| --- | --- |
+| **ORRERY を丸ごと使い始めたい**（推奨） | [クイックスタートと使い方（ORRERY README）](https://github.com/gyroid-eth/orrery/blob/master/README.md#始める) |
+| **Telemetry 単体で導入・確認したい** | [Telemetry 単体の導入と使い方](https://github.com/gyroid-eth/orrery/blob/master/docs/getting-started.md) |
+| **HTTP API・フック・内部契約を調べたい** | [開発者向け文書](docs/README.md) · [Dashboard API リファレンス](docs/api.md) · [Hooks と運用 helper](docs/hooks.md) |
+| **開発に参加・テストを実行したい** | [開発と試験（CONTRIBUTING）](CONTRIBUTING.md) · [変更履歴（CHANGELOG）](CHANGELOG.md) |
+| **ライセンスと同梱コンポーネントの来歴を確認したい** | [ライセンス（LICENSE）](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md) |
+
+---
+
+## オプション：Claude Code の context バーと利用枠表示
+
+Claude Code の `statusLine` に同梱 helper を 1 行設定すると、データが取得できるときに ORRERY のダッシュボードとスマホ画面に **コンテキスト残量バー** や **5h / 7d の利用枠（USAGE）** が表示されます（設定は任意です）。
+
+`~/.claude/settings.json` に次を追加します。
 
 ```json
 "statusLine": {"type": "command", "command": "python3 ~/.agentstack/dashboard/claude_quota_observe.py"}
 ```
 
-install 先を変えた場合（`AGENTSTACK_HOME`）は、その install 先の `dashboard/claude_quota_observe.py` を指してください。Mac と WSL で同じ書き方です。自分の statusLine を既に使っている場合は、そのコマンドを `claude_quota_observe.py --exec` で包むと表示はそのまま残ります。会話の紐づけを確認できる場合、context バーは Claude の JSON から値を取得します。JSON の値を使えない場合は、ペインに `ctx: N% used` があればその値を使います。
+- `AGENTSTACK_HOME` で導入先を変更している場合は、その導入先の `dashboard/claude_quota_observe.py` を指定してください（macOS・WSL 共通）。
+- すでに独自の `statusLine` を使っている場合は、既存コマンドを `claude_quota_observe.py --exec` で包むと元の表示を保ったまま連携できます。
+- 会話の紐づけを確認できるときは Claude の JSON 出力からコンテキスト値を取得し、取得できない場合はペイン内の `ctx: N% used` を参照します。
