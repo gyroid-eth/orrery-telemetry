@@ -34,6 +34,7 @@ class SessionObservation:
         *,
         identity: Callable[[], object | None],
         fallback: Callable[[], SessionRows],
+        allow_reuse: bool = True,
     ) -> SessionRows:
         """Reuse only when the current endpoint has a verified identity.
 
@@ -49,7 +50,7 @@ class SessionObservation:
                     entry = self._entry
                     if entry is not None:
                         source, cached_key, observed, rows = entry
-                        if (key is not None and cached_key == key and source is loader
+                        if (allow_reuse and key is not None and cached_key == key and source is loader
                                 and 0 <= self._clock() - observed < self._ttl):
                             return self._copy(rows)
                         self._entry = None

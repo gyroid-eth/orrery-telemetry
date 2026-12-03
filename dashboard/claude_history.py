@@ -15,12 +15,21 @@ import re
 import stat
 
 try:
+    from .display_cache import _VersionedDisplayCache, file_version
     from .dsh_history import same_registered_project
 except ImportError:
+    from display_cache import _VersionedDisplayCache, file_version
     from dsh_history import same_registered_project
 
 
 CONVERSATION_RESUME_OPTION = "@agentstack_claude_conversation_resume"
+_ROSTER_RECEIPTS = _VersionedDisplayCache(2048)
+_ROSTER_TRANSCRIPT_HEADERS = _VersionedDisplayCache(2048)
+
+
+def invalidate_roster_cache():
+    _ROSTER_RECEIPTS.invalidate()
+    _ROSTER_TRANSCRIPT_HEADERS.invalidate()
 
 
 def conversation_resume_receipt(registration: dict, sid: str, path: str, *,
@@ -54,10 +63,13 @@ class ReceiptIndex:
     an index on SessionStart must invalidate an exported binding immediately.
     """
 
-    def __init__(self, directory: str):
+    def __init__(self, directory: str, *, roster=False):
         self.directory = directory
+        self.roster = roster
         self.records = {}
         self.owners = collections.defaultdict(set)
+        self._physical_dirs = {}
+        self._projects_match = {}
         try:
             entries = os.listdir(self.directory)
         except OSError:
@@ -66,7 +78,7 @@ class ReceiptIndex:
             if not re.fullmatch(r"[0-9]+\.json", entry):
                 continue
             aid = int(entry[:-5])
-            record = _history_regular_json(os.path.join(self.directory, entry))
+            record = self.read_record(entry)
             self.records[aid] = record
             if not record or record.get("schema_version") != 2 or record.get("binding_kind") != "self":
                 continue
@@ -81,9 +93,37 @@ class ReceiptIndex:
                 self.owners[("session", sid)].add(aid)
             if isinstance(path, str) and os.path.isabs(path):
                 try:
-                    self.owners[("path", os.path.realpath(path))].add(aid)
+                    self.owners[("path", self.transcript_realpath(path))].add(aid)
                 except (OSError, ValueError):
                     pass
+
+    def read_record(self, entry):
+        path = os.path.join(self.directory, entry)
+        if not self.roster:
+            return _history_regular_json(path)
+        return _ROSTER_RECEIPTS.get(path, lambda: file_version(path), lambda: _history_regular_json(path))
+
+    def physical_dir(self, path):
+        if path not in self._physical_dirs:
+            self._physical_dirs[path] = os.path.realpath(path)
+        return self._physical_dirs[path]
+
+    def transcript_realpath(self, path):
+        if self.roster:
+            directory, name = os.path.split(path)
+            if name not in ("", ".", ".."):
+                candidate = os.path.join(self.physical_dir(directory), name)
+                if not os.path.islink(candidate):
+                    return candidate
+        return os.path.realpath(path)
+
+    def projects_match(self, saved, expected):
+        if not self.roster or not isinstance(saved, str):
+            return same_registered_project(saved, expected)
+        key = (saved, expected)
+        if key not in self._projects_match:
+            self._projects_match[key] = same_registered_project(saved, expected)
+        return self._projects_match[key]
 
 
 _CLAUDE_BINDING_REASONS = {
@@ -130,6 +170,7 @@ def _claude_transcript_matches(path: str, session_id: str) -> bool:
 def history_binding(
     session: str, registration: dict | None, *, projects: str, index: ReceiptIndex,
     session_created: float | None = None, conversation_resume: tuple[str, int, str] | None = None,
+    stopped: bool = False,
 ) -> dict:
     """Export an exact legacy Claude receipt, never the heuristic resolver."""
     def unbound(reason):
@@ -149,7 +190,7 @@ def history_binding(
         record.get("schema_version") == 2 and record.get("binding_kind") == "self"
         and type(record.get("agent_id")) is int and record["agent_id"] == aid
         and record.get("agent_name") == session
-        and same_registered_project(record.get("project_key"), registration["project_key"])
+        and index.projects_match(record.get("project_key"), registration["project_key"])
         and record.get("registered_by") in ("", session)
         and record.get("provider") in (None, "claude")
         and record.get("program") in (None, registration["program"])
@@ -161,9 +202,9 @@ def history_binding(
     path = record.get("transcript_path")
     if not isinstance(path, str) or not os.path.isabs(path):
         return unbound("no_transcript")
-    root = os.path.realpath(projects)
+    root = index.physical_dir(projects) if index.roster else os.path.realpath(projects)
     try:
-        real_path = os.path.realpath(path)
+        real_path = index.transcript_realpath(path)
     except (OSError, ValueError):
         return unbound("no_transcript")
     # Only a top-level native transcript: not a subagent file, arbitrary path,
@@ -177,11 +218,20 @@ def history_binding(
     if (index.owners[("session", sid)] != {aid}
             or index.owners[("path", real_path)] != {aid}):
         return unbound("ambiguous_binding")
-    if not _claude_transcript_matches(real_path, sid):
+    def matches():
+        return _claude_transcript_matches(real_path, sid)
+
+    if stopped and index.roster:
+        # Keep competing-claim and path checks above live on every poll.
+        matched = _ROSTER_TRANSCRIPT_HEADERS.get((real_path, sid), lambda: file_version(real_path),
+                                                 lambda: matches() or None)
+    else:
+        matched = matches()
+    if not matched:
         return unbound("id_mismatch")
     # Do not publish a snapshot whose own receipt changed while we validated
     # the transcript (resume, /clear, failed rewrite, or explicit removal).
-    if _history_regular_json(os.path.join(index.directory, f"{aid}.json")) != record:
+    if index.read_record(f"{aid}.json") != record:
         return unbound("invalid_binding")
     receipt_ts = record.get("ts")
     receipt_epoch = None
