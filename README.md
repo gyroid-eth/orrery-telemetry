@@ -57,19 +57,3 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | **HTTP API・フック・内部契約を調べたい** | [開発者向け文書](docs/README.md) · [Dashboard API リファレンス](docs/api.md) · [Hooks と運用 helper](docs/hooks.md) |
 | **開発に参加・テストを実行したい** | [開発と試験（CONTRIBUTING）](CONTRIBUTING.md) · [変更履歴（CHANGELOG）](CHANGELOG.md) |
 | **ライセンスと同梱コンポーネントの来歴を確認したい** | [ライセンス（LICENSE）](LICENSE) · [第三者コンポーネントと同梱 Mail の来歴](docs/third-party.md) |
-
----
-
-## オプション：Claude Code の context バーと利用枠表示
-
-Claude Code の `statusLine` に同梱 helper を 1 行設定すると、データが取得できるときに ORRERY のダッシュボードとスマホ画面に **コンテキスト残量バー** や **5h / 7d の利用枠（USAGE）** が表示されます（設定は任意です）。
-
-`~/.claude/settings.json` に次を追加します。
-
-```json
-"statusLine": {"type": "command", "command": "python3 ~/.agentstack/dashboard/claude_quota_observe.py"}
-```
-
-- `AGENTSTACK_HOME` で導入先を変更している場合は、その導入先の `dashboard/claude_quota_observe.py` を指定してください（macOS・WSL 共通）。
-- すでに独自の `statusLine` を使っている場合は、既存コマンドを `claude_quota_observe.py --exec` で包むと元の表示を保ったまま連携できます。
-- 会話の紐づけを確認できるときは Claude の JSON 出力からコンテキスト値を取得し、取得できない場合はペイン内の `ctx: N% used` を参照します。

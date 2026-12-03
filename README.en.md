@@ -57,19 +57,3 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
 | **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
 | **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |
-
----
-
-## Optional: Claude Code context bar and USAGE
-
-Point Claude Code’s `statusLine` at the bundled helper with one line so the ORRERY dashboard and mobile view can show the **context bar** and **5h / 7d USAGE windows** when the corresponding data are available (optional).
-
-Add this to `~/.claude/settings.json`:
-
-```json
-"statusLine": {"type": "command", "command": "python3 ~/.agentstack/dashboard/claude_quota_observe.py"}
-```
-
-- If you installed elsewhere (`AGENTSTACK_HOME`), point to that install’s `dashboard/claude_quota_observe.py` (works identically on macOS and WSL).
-- If you already have your own `statusLine`, wrap your existing command with `claude_quota_observe.py --exec` to keep its output unchanged.
-- When the conversation binding is verified and valid JSON data are available, the context bar reads Claude’s JSON output; if the JSON value is unavailable, it falls back to `ctx: N% used` when present in the pane.
