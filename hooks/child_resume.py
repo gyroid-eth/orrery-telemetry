@@ -2337,28 +2337,32 @@ def _build_home_unlocked(
     work_dir: Path | None = None,
     screen_generation: str = "",
     workspace_trust: dict | None = None,
+    standalone: bool = False,
 ) -> Path:
     if not SAFE_NAME.fullmatch(child) or mcp_profile not in MCP_PROFILES:
         raise ValueError("invalid child identity or MCP profile")
     if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
         raise ValueError("the parent agent name cannot be given to the Mail proxy")
-    # A selection is applied on every build (spawn and resume) or the build
-    # fails: a child that asked for less must not silently get everything.
-    # child_tools.py is loaded only for a child that has a record; a missing
-    # helper then fails the build instead of skipping the selection.
-    tools = _child_tools()
+    # Child launches must apply the selected tools on both spawn and resume.
+    # Standalone launches keep the user's tool settings.
+    tools = None if standalone else _child_tools()
     tools_spec = None
-    record = tools_record_path(runtime_dir, child)
-    if record.exists() or record.is_symlink():
-        try:
-            tools_spec = tools.read_codex_record(os.fspath(record))
-        except tools.ToolsError as exc:
-            raise ValueError(str(exc)) from exc
+    if tools is not None:
+        record = tools_record_path(runtime_dir, child)
+        if record.exists() or record.is_symlink():
+            try:
+                tools_spec = tools.read_codex_record(os.fspath(record))
+            except tools.ToolsError as exc:
+                raise ValueError(str(exc)) from exc
     if tools_spec is not None and tools_spec["base"] == "mail-only" and mcp_profile != "orrery-only":
         raise ValueError("the tools record says mail-only but the MCP profile is " + mcp_profile)
     if not source.is_dir() or not runner.is_file() or not os.access(runner, os.X_OK):
         raise ValueError("current Codex home or MCP proxy is unavailable")
-    _read_private(token_file, "canonical child credential", MAX_TOKEN_BYTES)
+    saved_token = _read_private(token_file, "canonical registration credential", MAX_TOKEN_BYTES)
+    if standalone:
+        registered_token = os.environ.get("AGS_REGISTERED_REGISTRATION_TOKEN")
+        if not registered_token or not hmac.compare_digest(saved_token, os.fsencode(registered_token)):
+            raise ValueError("saved owner credential does not match the Codex registration")
     if home.resolve() == source.resolve():
         raise ValueError("generated and source Codex homes must differ")
 
@@ -2382,7 +2386,7 @@ def _build_home_unlocked(
     try:
         os.chmod(temporary, 0o700)
         sandbox_metadata = {".git", ".agents", ".codex"}
-        rules = codex_child_exec_rules()
+        rules = None if standalone else codex_child_exec_rules()
         if rules is not None:
             sandbox_metadata.add("rules")
             managed_source = (source.name.endswith(".codex-home") and
@@ -2429,13 +2433,14 @@ def _build_home_unlocked(
         if "agentstack" not in claimed:
             claimed.append("agentstack")
 
-        lines.extend(
-            [
-                "",
+        lines.append("")
+        if standalone:
+            lines.append("# ORRERY Mail uses a local proxy bound to this agent's registration.")
+        else:
+            lines.extend([
                 "# Written by spawn_child.sh: this child talks to ORRERY Mail through the",
                 "# local proxy, which authenticates every call with the child's own token.",
-            ]
-        )
+            ])
         for plugin_id in plugin_ids:
             lines.extend(
                 [
@@ -2540,15 +2545,16 @@ def _build_home_unlocked(
             config_text = _emit_toml(config)
         config = _toml().loads(config_text)
         _restore_codex_workspace_trust(config, work_dir, workspace_trust)
-        try:
-            selection = tools_spec or tools.normalize()
-            managed_screen = tools.screen_definition(
-                selection, runtime_dir, project_key, child, screen_generation,
-                mail_env=mail_env,
-            )
-            tools.codex_apply(config, selection, managed_screen=managed_screen)
-        except tools.ToolsError as exc:
-            raise ValueError(str(exc)) from exc
+        if tools is not None:
+            try:
+                selection = tools_spec or tools.normalize()
+                managed_screen = tools.screen_definition(
+                    selection, runtime_dir, project_key, child, screen_generation,
+                    mail_env=mail_env,
+                )
+                tools.codex_apply(config, selection, managed_screen=managed_screen)
+            except tools.ToolsError as exc:
+                raise ValueError(str(exc)) from exc
         if _toml().loads(config_text) != config:
             config_text = _emit_toml(config)
             _toml().loads(config_text)
@@ -2596,8 +2602,9 @@ def build_home(
     parent_agent: str = "",
     work_dir: Path | None = None,
     screen_generation: str = "",
+    standalone: bool = False,
 ) -> Path:
-    """Build only the canonical generated home while holding the child lock."""
+    """Build the canonical generated Codex home while holding its runtime lock."""
 
     _state, _token, expected_home, _mcp, lock_path = _paths(
         runtime_dir, child
@@ -2606,6 +2613,8 @@ def build_home(
         raise ValueError("generated Codex home is not canonical for this child")
     with _AgentLock(lock_path, exclusive=True):
         workspace_trust = None
+        if standalone and os.path.lexists(_state):
+            raise ValueError("the standalone Codex name already has child state")
         if _state.exists():
             state = _load_state(_state)
             _check_tools_change(state, _state)
@@ -2613,7 +2622,7 @@ def build_home(
                     and state.get("provider") == "codex" and state.get("retired_at")
                     and _retained_shape(state)):
                 workspace_trust = state.get("codex_workspace_trust")
-        if not parent_agent:
+        if not standalone and not parent_agent:
             # A resume rebuilds the home without being told the parent; the
             # launcher recorded it in the child's state.
             parent_agent = _recorded_parent(_state)
@@ -2635,6 +2644,7 @@ def build_home(
             work_dir=work_dir,
             screen_generation=screen_generation,
             workspace_trust=workspace_trust,
+            standalone=standalone,
         )
 
 
@@ -2746,6 +2756,7 @@ def main() -> int:
     build.add_argument("--overlay", default="")
     build.add_argument("--parent-agent", default="")
     build.add_argument("--work-dir", default="")
+    build.add_argument("--standalone", action="store_true")
     build.add_argument("--screen-generation", default="")
     args = parser.parse_args()
     try:
@@ -2852,6 +2863,7 @@ def main() -> int:
                 parent_agent=args.parent_agent,
                 work_dir=Path(args.work_dir).expanduser() if args.work_dir else None,
                 screen_generation=args.screen_generation,
+                standalone=args.standalone,
             )
             print(home)
     except (OSError, ValueError, ResumeStateError) as exc:

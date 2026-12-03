@@ -21,6 +21,16 @@ PROJECT = "/timestamp-fixture"
 BASE = int(datetime(2026, 8, 5, tzinfo=timezone.utc).timestamp())
 
 
+@pytest.fixture(autouse=True)
+def _local_lineage_state(monkeypatch, tmp_path):
+    runtime = tmp_path / "runtime"
+    state = runtime / "child-agents" / "Child.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"agent_name": "Child"}', encoding="utf-8")
+    monkeypatch.setattr(graph_data, "RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+
+
 def _iso(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).strftime(
         "%Y-%m-%d %H:%M:%S.%f"
