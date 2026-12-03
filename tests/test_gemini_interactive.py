@@ -956,7 +956,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
 
     def check_output(argv, **_kwargs):
         if argv[0] == "tmux":
-            return IDENTITY
+            return f"{IDENTITY}\t%4|1234"
         assert argv[-3:] == ["prepare", "52", IDENTITY]
         return "fixture-nonce"
 
@@ -969,6 +969,8 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
         assert added.parent == state_path.parent and added != cwd
         assert "PARENT_AGENT" not in env and "AGENTSTACK_PROXY_PARENT_AGENT" not in env
         assert env["AGENTSTACK_AGY_HISTORY_LAUNCH"] == "fixture-nonce"
+        assert env["AGENTSTACK_GEMINI_TMUX_PANE_OWNER"] == "%4|1234"
+        assert env["AGENTSTACK_GEMINI_DECODE_MODE"] == "managed"
         assert Path.cwd() == cwd.resolve()
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["trustedWorkspaces"] == [str(cwd.resolve()), str(added)]

@@ -145,6 +145,21 @@ def test_unsent_draft_does_not_count_as_work_or_override_model(draft_prompt):
     assert parsed["pane_model"] == "GPT-6.1-Sol"
 
 
+@pytest.mark.parametrize("draft", [
+    "  ```text\n  Claude Opus 4.6 and Gemini 4 Neon\n  ```\n",
+    "  ```text\n  Claude Opus 4.6 and Gemini 4 Neon\n",
+    "".join(f"  Continuation {index}: Claude Opus 4.6\n" for index in range(12)),
+], ids=["closed-fence", "open-fence", "long-draft"])
+@pytest.mark.parametrize("controls", ["", "  ← for agents · ? for shortcuts\n"])
+def test_multiline_draft_leaves_model_and_work_in_the_current_footer(draft, controls):
+    text = _WORK + "\n› Repro:\n" + draft + "  GPT-6.1 Terra max · ~/snippet\n"
+    assert server._parse_runtime(text)["pane_model"] is None
+    parsed = server._parse_runtime(text + "\n  GPT-6.1-Sol high · Context 40% left · ~/project\n" + controls)
+    assert _activity(parsed) == ("work", 1592, "26m32s")
+    assert parsed["pane_model"] == "GPT-6.1-Sol"
+    assert parsed["codex_card_effort"] == "high"
+
+
 def test_live_elapsed_time_disappears_after_reply(monkeypatch):
     active = _TRUNCATED + "\n" + _QUEUE
     footer = _composer("GPT-6.1 Terra")

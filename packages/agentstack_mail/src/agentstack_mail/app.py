@@ -66,7 +66,9 @@ from .search_query import (
     _quote_hyphenated_tokens as _quote_hyphenated_tokens,
     _sanitize_fts_query,
 )
-from .single_scope import InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope
+from .single_scope import (
+    InstanceScope, ScopeError, SINGLE_SCOPE_KEY, read_instance_scope, read_legacy_attachment_paths,
+)
 from .model_normalize import display_model, normalize_model
 from .db import (
     dispose_database_for_shutdown,
@@ -2497,7 +2499,7 @@ async def _get_legacy_project_by_identifier(identifier: str | None, *, exact_rec
                 f"Detected placeholder value '{identifier}' instead of a real project path. "
                 f"This typically means a hook or integration script hasn't been configured yet. "
                 f"Replace placeholder values in your .claude/settings.json or environment variables "
-                f"with actual project paths like '/Users/you/projects/myproject'.",
+                f"with actual project paths like '/data/projects/myproject'.",
                 recoverable=True,
                 data={
                     "parameter": "project_key",
@@ -4734,9 +4736,20 @@ async def _list_inbox(
             stmt = stmt.where(cast(Any, func.lower(Message.topic)) == topic.lower())
         result = await session.execute(stmt)
         rows = result.all()
+        mapped = {}
+        if project.__dict__.get("_instance_scope") is not None:
+            mapped = await read_legacy_attachment_paths(
+                session, [message.id for message, _, _ in rows if message.id is not None and message.attachments],
+            )
     messages: list[dict[str, Any]] = []
     for message, recipient_kind, sender_name in rows:
         payload = _message_to_dict(message, include_body=include_bodies)
+        if paths := mapped.get(message.id):
+            payload["attachments"] = [
+                {key: paths.get(value, value) if key in ("path", "original_path") and isinstance(value, str)
+                 else value for key, value in item.items()}
+                for item in message.attachments
+            ]
         payload["from"] = sender_name
         payload["kind"] = recipient_kind
         messages.append(payload)
@@ -10232,7 +10245,7 @@ def build_mcp_server() -> FastMCP:
         agent_name : str
             Agent identity who owns the reservations.
         extend_seconds : int
-            Seconds to extend from the later of now or current expiry (min 60s).
+            Seconds to extend from the current expiry (min 60s). Expired reservations must be acquired again.
         paths : Optional[list[str]]
             Restrict renewals to matching path patterns.
         file_reservation_ids : Optional[list[int]]
@@ -10280,6 +10293,7 @@ def build_mcp_server() -> FastMCP:
                     cast(Any, FileReservation.project_id) == project.id,
                     cast(Any, FileReservation.agent_id) == agent.id,
                     cast(Any, FileReservation.released_ts).is_(None),
+                    cast(Any, FileReservation.expires_ts) > now,
                 )
                 .order_by(asc(cast(Any, FileReservation.expires_ts)))
             )
@@ -10308,8 +10322,7 @@ def build_mcp_server() -> FastMCP:
                     if any(_reservation_paths_overlap(fr.path_pattern, path, instance=instance) for path in checked_paths)]
             for file_reservation in file_reservations:
                 old_exp = _aware_utc(file_reservation.expires_ts)
-                base = old_exp if old_exp > now else now
-                file_reservation.expires_ts = _aware_utc(base + timedelta(seconds=bump))
+                file_reservation.expires_ts = old_exp + timedelta(seconds=bump)
                 session.add(file_reservation)
                 updated.append({"id": file_reservation.id, "path_pattern": file_reservation.path_pattern,
                     "old_expires_ts": _iso(old_exp), "new_expires_ts": _iso(file_reservation.expires_ts)})

@@ -110,20 +110,20 @@ sys.exit(0 if recorded.returncode == 0 and guarded.returncode == 0 and proxied.r
 '''
 
 
-def prepare(client, provider, tmp_path):
+def prepare(client, provider, tmp_path, *, wrapper_root=ROOT):
     home = client.path.parent / 'providers' / provider
     home.parent.mkdir(mode=0o700, exist_ok=True);home.mkdir(mode=0o700, exist_ok=True)
-    instructions = runpy.run_path(str(ROOT / 'bin/lib/instruction_blocks.py'))
-    instructions['provider_instructions'](home, provider, ROOT, '', configure=True,
-                                         template_home=ROOT / 'templates/fresh')
+    instructions = runpy.run_path(str(wrapper_root / 'bin/lib/instruction_blocks.py'))
+    instructions['provider_instructions'](home, provider, wrapper_root, '', configure=True,
+                                         template_home=wrapper_root / 'templates/fresh')
     binary = tmp_path / ('fake-' + provider)
     binary.write_text('#!' + sys.executable + '\n' + NATIVE);binary.chmod(0o700)
     if provider == 'claude':
         _write_private(home / '.claude.json', {'mcpServers': {}})
     else:
         plugin = home / 'plugin'
-        shutil.copytree(ROOT / 'integrations/codex_app/plugin', plugin)
-        trust = runpy.run_path(str(ROOT / 'scripts/codex_plugin_trust.py'))
+        shutil.copytree(wrapper_root / 'integrations/codex_app/plugin', plugin)
+        trust = runpy.run_path(str(wrapper_root / 'scripts/codex_plugin_trust.py'))
         plugin_id = 'agentstack-codex-app@fresh-fixture'
         hook_hash = 'sha256:' + 'a' * 64
         hooks = []
@@ -131,6 +131,7 @@ def prepare(client, provider, tmp_path):
             for group in groups:
                 for handler in group['hooks']:
                     hooks.append(dict(key='synthetic-hook:'+str(len(hooks)), eventName=event,
+                        matcher=group.get('matcher'),
                         handler={k: handler[k] for k in ('type', 'command', 'async')},
                         isManaged=False, source='plugin', sourcePath=str(plugin/'hooks/hooks.json'),
                         pluginId=plugin_id, timeoutSec=handler['timeoutSec'], currentHash=hook_hash))
@@ -310,7 +311,9 @@ def test_resume_requires_bound_native_record_and_current_owner(tmp_path, damage)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('damage', ['instructions', 'unapproved', 'payload', 'wiring', 'revoked', 'unknown'])
+@pytest.mark.parametrize('damage', [
+    'instructions', 'unapproved', 'payload', 'wiring', 'shell-runner', 'key-read-runner', 'revoked', 'unknown',
+])
 def test_launch_refuses_unprepared_trust_revocation_and_unknown_prior_run(tmp_path, damage):
     async def run():
         async with live(tmp_path) as (runtime, people, client, _):
@@ -329,6 +332,18 @@ def test_launch_refuses_unprepared_trust_revocation_and_unknown_prior_run(tmp_pa
                 trust = runpy.run_path(str(ROOT / 'scripts/codex_plugin_trust.py'))
                 plan.update(declared_hooks=declared, payload_digest=trust['payload_digest'](home / 'plugin'))
                 path.write_text(canonical(plan))
+            elif damage in {'shell-runner', 'key-read-runner'}:
+                plugin = home / 'plugin'
+                name = ('run-shell-reservation-guard.sh' if damage == 'shell-runner'
+                        else 'run-key-read-guard.sh')
+                runner = plugin / 'scripts' / name
+                runner.write_bytes(runner.read_bytes() + b'\n# stale fixture runner\n')
+                path = home / 'hook-plan.json'
+                plan = json.loads(path.read_text())
+                trust = runpy.run_path(str(ROOT / 'scripts/codex_plugin_trust.py'))
+                plan['payload_digest'] = trust['payload_digest'](plugin)
+                path.write_text(canonical(plan))
+                trust['verify_approved_plan'](plan)
             elif damage == 'revoked':
                 await runtime.core.recover(people[0]['agent_id'], expected_generation=people[0]['credential_generation'], new_token='launch-new-synthetic-private-key')
             else:
@@ -337,8 +352,57 @@ def test_launch_refuses_unprepared_trust_revocation_and_unknown_prior_run(tmp_pa
                 _write_private(base / 'current.json', {'launch_id':run_id})
             result = await invoke(client, 'codex', binary, tmp_path)
             assert result.returncode == 2 and not (tmp_path / 'native-trace.json').exists()
+            if damage in {'unapproved', 'payload', 'wiring', 'shell-runner', 'key-read-runner'}:
+                assert 'CODEX_HOOK_CONFIGURE_REQUIRED' in result.stderr
             assert 'Traceback' not in result.stderr
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('damage', [
+    'shell-runner-mode', 'key-read-runner-mode', 'core-parser-missing',
+    'core-parser-unreadable', 'core-parser-symlink', 'plan-missing',
+])
+def test_codex_preflight_requires_usable_guard_and_approved_plan(tmp_path, monkeypatch, damage):
+    from types import SimpleNamespace
+
+    from agentstack_mail.fresh_launch import provider_setup
+    from agentstack_mail.storage_origin_contract import B1Error
+
+    (tmp_path / 'client').mkdir(mode=0o700)
+    client = SimpleNamespace(path=tmp_path / 'client/context.json', context={'root': str(tmp_path)})
+    root = ROOT
+    if damage.startswith('core-'):
+        root = tmp_path / 'private-install'
+        for folder in ('bin/lib', 'hooks', 'scripts', 'templates/fresh', 'integrations/codex_app/plugin'):
+            shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns('__pycache__'))
+    home, binary = prepare(client, 'codex', tmp_path, wrapper_root=root)
+    monkeypatch.setenv('AGENTSTACK_CODEX_BIN', str(binary))
+    path = home / 'hook-plan.json'
+    if damage.endswith('-mode'):
+        plugin = home / 'plugin'
+        name = ('run-shell-reservation-guard.sh' if damage == 'shell-runner-mode'
+                else 'run-key-read-guard.sh')
+        (plugin / 'scripts' / name).chmod(0o644)
+        # The synthetic approval starts with the non-executable mode.
+        trust = runpy.run_path(str(ROOT / 'scripts/codex_plugin_trust.py'))
+        plan = json.loads(path.read_text())
+        plan['payload_digest'] = trust['payload_digest'](plugin)
+        path.write_text(canonical(plan))
+        trust['verify_approved_plan'](plan)
+    elif damage == 'plan-missing':
+        path.unlink()
+    else:
+        parser = root / 'hooks/codex_shell_targets.py'
+        if damage == 'core-parser-missing':
+            parser.unlink()
+        elif damage == 'core-parser-symlink':
+            target = parser.rename(tmp_path / 'external-parser.py')
+            parser.symlink_to(target)
+        else:
+            parser.chmod(0o000)
+
+    with pytest.raises(B1Error, match='^CODEX_HOOK_CONFIGURE_REQUIRED$'):
+        provider_setup(client, root, 'codex')
 
 
 @pytest.mark.parametrize('bad', ['TEST_BAD_SESSION', 'TEST_BAD_NONCE'])

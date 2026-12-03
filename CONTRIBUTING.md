@@ -55,9 +55,12 @@ instructions and `docs/` run the full workflow because they contain commands
 and contracts. The WSL anchor and configuration helpers, the Codex App MCP
 server and its launcher also use the full workflow because they support
 multiple components.
-The `selected tests passed` check reports whether each planned job passed.
-PRs use Python 3.12. Pushes to master, the weekly run, and manual dispatch run
-all suites on the existing platforms, with Python 3.11, 3.12 and 3.14 on macOS.
+The `selected tests passed` check verifies each planned job, including each
+macOS Python version individually.
+PRs and pushes to `master` use Python 3.12 on macOS when that job runs.
+Pushes to `master`, the daily run at 18:17 UTC, and manual dispatch run all
+suites on the existing platforms. The daily and manual runs test Python 3.11,
+3.12 and 3.14 on macOS.
 
 Shadow verification is on by default. For a scoped code change, the macOS
 runner records both pytest timings and failures outside the selection in the
@@ -100,6 +103,38 @@ browser. It always passes `--use-mock-keychain --password-store=basic`, so
 macOS does not ask for the Chrome Safe Storage keychain password. It never
 reads or writes your normal Chrome profile, and `stop` removes the temporary
 profile. Set `ORRERY_TEST_BROWSER_BIN` to choose a specific browser executable.
+
+## S1 terminal submission tests
+
+Run the five-profile terminal regression on macOS, Linux, or WSL with tmux installed.
+The fixture runs a keyboard-driven editor in a fresh PTY for each case. It
+checks notification submission, retained drafts and retries, approval modals,
+and slash-command selection through the production pane protocol.
+For a selected `/exit` completion, S1 checks that the protocol submits exactly
+once when tmux exposes `pane_output_generation` (introduced in tmux 3.8).
+Without that format, S1 checks that the protocol refuses the completion
+without sending Enter.
+
+```bash
+PYTHONPATH=. .venv/bin/python -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
+```
+
+On Linux or WSL, set `ORRERY_S1_NATIVE=1` on the same command to add probes for installed
+`claude`, `codex`, `dsh`, `hermes`, and `agy` executables. The probes require
+bubblewrap and Linux user, network, and PID namespaces. Each CLI gets a fresh
+home, work directory, and network namespace, with its executable mounted
+read-only. Missing binaries, unavailable isolation, and a recognized sign-in
+screen are reported as skips. Executables from the managed installation are
+excluded from lookup. CLI launchers that require an installation tree outside
+the mounted system directories also skip. The deterministic PTY cases run
+independently of those prerequisites.
+
+Each case uses a unique tmux socket and ignores user tmux configuration.
+Each pane starts a watchdog that stays in its process group until the fixture
+releases a private lock. The watchdog signals its own group at teardown.
+Teardown also stops and reaps the tmux server and checks that the socket no
+longer answers. Fault injection covers missing pane PID replies and server
+shutdown timeouts.
 
 ## Regression priority: a truly fresh install first
 

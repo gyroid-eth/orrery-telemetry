@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import posixpath
 import re
 import secrets
 import threading
@@ -22,6 +23,11 @@ CATALOG_TTL = 300
 RECEIPT_TTL = 1800
 CATALOG_LIMIT = 24
 RECEIPT_LIMIT = 128
+DISCOVERED_DIRECTORY_LIMIT = 2048
+ROOT_LIMIT = 32
+BROWSE_LIMIT = 500
+SEARCH_LIMIT = 30
+BREADCRUMB_LIMIT = 64
 
 
 class SpawnError(ValueError):
@@ -33,6 +39,73 @@ class SpawnError(ValueError):
 def _text(value, limit):
     return (isinstance(value, str) and 0 < len(value) <= limit
             and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+
+def _directory_path(value):
+    return (_text(value, 4096) and value.startswith('/') and not value.startswith('//')
+            and posixpath.normpath(value) == value and all(not 0xd800 <= ord(char) <= 0xdfff for char in value))
+
+
+def _within(path, root):
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
+def _directory_scope(result):
+    roots = result.get('roots')
+    if not isinstance(roots, list) or not all(_directory_path(root) for root in roots):
+        raise SpawnError('folders_unavailable', 503)
+    path = result.get('path')
+    if path is not None and (not _directory_path(path) or not any(_within(path, root) for root in roots)):
+        raise SpawnError('folders_unavailable', 503)
+    home = result.get('home')
+    if not _directory_path(home) or not any(_within(home, root) for root in roots):
+        home = None
+    return path, list(dict.fromkeys(roots)), home
+
+
+@dataclass
+class Catalog:
+    expiry: float
+    epoch: str
+    configurable: bool
+    models: list
+    presets: list
+    preset_paths: list
+    home: str | None
+    discovered: list = field(default_factory=list)
+    indices: dict = field(init=False)
+
+    def __post_init__(self):
+        self.indices = {}
+        for index, path in enumerate(self.preset_paths):
+            if path is None:
+                continue
+            previous = self.indices.get(path)
+            if previous is None or (self.presets[index].get('native_browser')
+                                    and not self.presets[previous].get('native_browser')):
+                self.indices[path] = index
+
+    def directory(self, index):
+        if 0 <= index < len(self.presets):
+            return self.presets[index]
+        if len(self.presets) <= index < len(self.presets) + len(self.discovered):
+            return self.discovered[index - len(self.presets)]
+        raise SpawnError('invalid_directory', 400)
+
+    def register(self, path, label=None):
+        index = self.indices.get(path)
+        if index is None:
+            if len(self.discovered) >= DISCOVERED_DIRECTORY_LIMIT:
+                return None
+            index = self.indices[path] = len(self.presets) + len(self.discovered)
+            self.discovered.append({'path': path, 'label': posixpath.basename(path) or path})
+        item = self.directory(index)
+        if path == self.home:
+            return {**item, 'path': path, 'index': index, 'label': '~', 'home': True}
+        return {**item, 'path': path, 'index': index, **({'label': label} if label else {})}
+
+    def canonical_path(self, index):
+        return self.preset_paths[index] if index < len(self.presets) else self.directory(index)['path']
 
 
 def _matches_name(value):
@@ -241,6 +314,8 @@ def _failure_reason(response):
         return 'workspace_not_allowed'
     if code in ('spawn_pair_unavailable', 'url_selection_required'):
         return 'model_unavailable'
+    if code == 'launch_directory':
+        return 'launch_directory'
     error = response.get('error')
     error = error if isinstance(error, str) else ''
     detail = response.get('detail')
@@ -262,7 +337,7 @@ def _failure_reason(response):
 
 @dataclass
 class Receipt:
-    epoch: str
+    epoch: str | None
     expiry: float
     state: str = 'submitting'
     name: str | None = None
@@ -283,46 +358,218 @@ class Receipt:
 
 
 class MobileSpawn:
-    def __init__(self, catalog, launch, status, *, clock=time.monotonic):
+    def __init__(self, catalog, launch, status, *, directories=None, search=None, capability=None,
+                 clock=time.monotonic):
         self._fetch_catalog = catalog
         self._launch = launch
         self._status = status
+        self._directories = directories
+        self._search = search
+        self._capability = capability
+        self._epoch = None
+        self._last_directory = None
+        self._last_launch = 0
         self._clock = clock
         self._catalogs = OrderedDict()
         self._receipts = {}
         self._lock = threading.Lock()
+        self._capability_lock = threading.Lock()
+
+    def _set_epoch(self, epoch):
+        with self._lock:
+            if epoch != self._epoch:
+                self._epoch = epoch
+                self._catalogs.clear()
+                self._last_directory = None
+                self._last_launch = 0
+                for receipt in self._receipts.values():
+                    receipt.epoch = None
+
+    def capability(self):
+        # Serialize capability reads so an older response cannot restore a stale epoch.
+        with self._capability_lock:
+            try:
+                result = self._capability()
+            except SpawnError:
+                self._set_epoch(None)
+                raise
+            self._set_epoch(result['epoch'])
+            return result
+
+    def revoke(self):
+        with self._capability_lock:
+            self._set_epoch(None)
+
+    def _revalidate(self, epoch):
+        if self._capability is not None and self.capability()['epoch'] != epoch:
+            raise SpawnError('catalog_expired', 409)
+
+    def _check_generation(self, epoch):
+        if self._capability is not None and self._epoch != epoch:
+            raise SpawnError('catalog_expired', 409)
 
     def _prune(self):
         now = self._clock()
-        for token, (expiry, *_) in list(self._catalogs.items()):
-            if expiry <= now:
+        for token, catalog in list(self._catalogs.items()):
+            if catalog.expiry <= now:
                 del self._catalogs[token]
         for token, receipt in list(self._receipts.items()):
             if receipt.expiry <= now and receipt.state != 'submitting':
                 del self._receipts[token]
 
+    def _active_catalog(self, epoch, token):
+        self._check_generation(epoch)
+        catalog = self._catalogs.get(token)
+        if catalog is None or catalog.epoch != epoch:
+            raise SpawnError('catalog_expired', 409)
+        return catalog
+
+    def _scope(self, path):
+        return _directory_scope(self._directories(path, 'scope'))[0]
+
+    def _launch_scope(self, path):
+        try:
+            return self._scope(path) if self._directories is not None else path
+        except (OSError, ValueError, TypeError):
+            return None
+
     def catalog(self, epoch, *, configurable):
         source = self._fetch_catalog()
         models, directories = _catalog_choices(source)
+        # Keep the original preset for launch-time revalidation and publish its canonical path.
+        presets, preset_paths = [], []
+        roots, home = [], None
+        for item in directories:
+            path = item['path']
+            if self._directories is not None:
+                path, roots, home = _directory_scope(self._directories(path, 'scope'))
+            if path is not None:
+                presets.append(item)
+                preset_paths.append(path)
+        if self._directories is not None and not presets:
+            if not directories:
+                _, roots, home = _directory_scope(self._directories(None, 'scope'))
+            presets = [{'path': root, 'label': posixpath.basename(root) or root} for root in roots]
+            preset_paths = roots
         reason = ((source.get('browser') or {}).get('ego') or {}).get('reason') or ''
         token = secrets.token_hex(16)
         with self._lock:
+            last_path = self._last_directory
+        try:
+            if last_path is not None and self._scope(last_path) != last_path:
+                last_path = None
+        except (OSError, ValueError):
+            last_path = None
+        self._revalidate(epoch)
+        with self._lock:
+            self._check_generation(epoch)
             self._prune()
             if len(self._catalogs) >= CATALOG_LIMIT:
                 self._catalogs.popitem(last=False)
-            self._catalogs[token] = (self._clock() + CATALOG_TTL, epoch, configurable, models, directories)
+            catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, presets, preset_paths, home)
+            self._catalogs[token] = catalog
+            last = None
+            if last_path is not None and last_path == self._last_directory:
+                last = catalog.register(last_path)
         return {
             'catalog':token,
             'configurable':configurable,
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
                                   'url_index','workspace_restricted','relayed'}} for model in models],
-            'directories':directories,
+            'directories':[
+                {**item, 'path': path, **({'label': '~', 'home': True} if path == home else
+                 {'label': path if item['label'] == item['path'] else item['label']})}
+                for item, path in zip(presets, preset_paths)
+            ],
+            **({'folder_picker': True} if self._directories is not None and self._search is not None else {}),
+            **({'last_directory': last} if last is not None else {}),
             'browser_ego_reason':reason if isinstance(reason, str) else '',
         }
 
+    def folders(self, epoch, token, index=None, *, query=None, validate_only=False):
+        with self._lock:
+            self._prune()
+            catalog = self._active_catalog(epoch, token)
+            path = catalog.directory(index)['path'] if index is not None else None
+        if validate_only:
+            return {}
+        if self._directories is None or query is not None and self._search is None:
+            raise SpawnError('folders_unavailable', 503)
+
+        expected = catalog.canonical_path(index) if index is not None else None
+
+        if query is not None:
+            scope = self._scope(path)
+            if scope is None or scope != expected:
+                raise SpawnError('folder_unavailable', 404)
+            result = self._search(query, scope)
+            root, limit = scope, SEARCH_LIMIT
+        else:
+            result = self._directories(path, 'browse')
+            current, roots, _ = _directory_scope(result)
+            if index is not None and (current is None or current != expected):
+                raise SpawnError('folder_unavailable', 404)
+            root = max((root for root in roots if current is not None and _within(current, root)),
+                       key=len, default=None)
+            limit = BROWSE_LIMIT
+
+        rows = result.get('dirs')
+        if not isinstance(rows, list):
+            raise SpawnError('folders_unavailable', 503)
+        truncated = result.get('truncated') is True or len(rows) > limit
+        self._revalidate(epoch)
+        with self._lock:
+            self._prune()
+            self._active_catalog(epoch, token)
+            entries = []
+            response = {'directories': entries}
+            if query is None:
+                root_paths = roots[:ROOT_LIMIT]
+                if root is not None and root not in root_paths:
+                    root_paths[-1] = root
+                root_entries = [catalog.register(item) for item in root_paths]
+                folder = catalog.register(current) if current is not None else None
+                crumbs = [folder] if folder is not None else []
+                while crumbs and current != root and len(crumbs) < BREADCRUMB_LIMIT:
+                    current = posixpath.dirname(current)
+                    crumb = catalog.register(current)
+                    if crumb is None:
+                        break
+                    crumbs.append(crumb)
+                response.update(roots=[item for item in root_entries if item],
+                                breadcrumbs=list(reversed(crumbs)))
+                truncated |= len(roots) > ROOT_LIMIT or None in root_entries or root is not None and current != root
+                truncated |= root is not None and folder is None
+            for row in rows[:limit]:
+                if not isinstance(row, dict):
+                    continue
+                target, label = row.get('path'), row.get('name')
+                if root is None or not _directory_path(target) or not _within(target, root) or not _text(label, 255):
+                    continue
+                entry = catalog.register(target, label)
+                if entry is None:
+                    truncated = True
+                else:
+                    entries.append(entry)
+            return {**response, 'truncated': truncated}
+
+    def _remember(self, epoch, catalog_id, directory, accepted_at):
+        try:
+            if self._scope(directory['path']) != directory['path']:
+                return
+            self._revalidate(epoch)
+            with self._lock:
+                self._prune()
+                self._active_catalog(epoch, catalog_id)
+                if accepted_at >= self._last_launch:
+                    self._last_directory = directory['path']
+                    self._last_launch = accepted_at
+        except (OSError, ValueError):
+            pass
+
     def launch(self, epoch, value):
-        if (set(value) - {'browser', 'browser_mode', 'browser_auth'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        if (set(value) - {'browser', 'browser_mode', 'browser_auth', 'remember_directory'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
@@ -342,24 +589,28 @@ class MobileSpawn:
             raise SpawnError('invalid_task', 400)
         model_index, dir_index = value['model'], value['directory']
         role, effort, computer = value['role'], value['effort'], value['computer']
-        if (not _text(value['harness'],96) or type(model_index) is not int or type(dir_index) is not int
+        remember = value.get('remember_directory', False)
+        if (not _text(value['harness'],96) or type(model_index) is not int or type(dir_index) is not int or type(remember) is not bool
                 or (type(computer) is not bool and computer not in _COMPUTER_MODES) or type(browser) is not bool
                 or (role != '' and not _text(role, 40)) or (effort is not None and not _text(effort, 32))):
             raise SpawnError('invalid_launch', 400)
 
         with self._lock:
+            self._check_generation(epoch)
             self._prune()
             if previous := self._receipts.get(receipt_id):
                 if previous.epoch != epoch:
                     raise SpawnError('launch_unavailable', 409)
                 return previous.public()
-            catalog = self._catalogs.get(catalog_id)
-            if catalog is None or catalog[1] != epoch:
-                raise SpawnError('catalog_expired', 409)
-            _, _, configurable, models, directories = catalog
-            if not 0 <= model_index < len(models) or not 0 <= dir_index < len(directories):
+            catalog = self._active_catalog(epoch, catalog_id)
+            configurable = catalog.configurable
+            if not 0 <= model_index < len(catalog.models):
                 raise SpawnError('invalid_launch', 400)
-            model, directory = models[model_index], directories[dir_index]
+            try:
+                directory = catalog.directory(dir_index)
+            except SpawnError:
+                raise SpawnError('invalid_launch', 400) from None
+            model = catalog.models[model_index]
             route = next((item for item in model['harnesses'] if item['id'] == value['harness']), None)
             if (route is None or route.get('launch_blocked') or (effort is None and route['effort_required'])
                     or (effort is not None and effort not in route['efforts'])
@@ -374,9 +625,31 @@ class MobileSpawn:
             receipt = Receipt(epoch, self._clock() + RECEIPT_TTL)
             self._receipts[receipt_id] = receipt
 
+        remember = remember and self._directories is not None
+        canonical = self._launch_scope(directory['path'])
+        try:
+            self._revalidate(epoch)
+            # Capability verification can wait for I/O. Recheck the exact
+            # path we will forward before admitting the launch.
+            if (self._directories is not None and canonical is not None
+                    and canonical == catalog.canonical_path(dir_index)):
+                if self._launch_scope(canonical) != canonical:
+                    canonical = None
+                self._revalidate(epoch)
+            with self._lock:
+                self._prune()
+                self._active_catalog(epoch, catalog_id)
+        except SpawnError:
+            with self._lock:
+                del self._receipts[receipt_id]
+            raise
+
         status_until = None
         failure = None
         try:
+            if canonical is None or canonical != catalog.canonical_path(dir_index):
+                raise SpawnError('folder_unavailable', 404)
+            directory = {**directory, 'path': canonical}
             result = self._launch(_options(model, route, directory, task.strip(), role.strip(),
                                            effort or route['default_effort'],
                                            computer, browser, configurable, browser_mode=mode,
@@ -392,8 +665,12 @@ class MobileSpawn:
                 status_until = self._clock() + seconds
             else:
                 state, name = 'unknown', None
+        except SpawnError as error:
+            state, name, failure = 'failed', None, {'error_code': 'launch_directory', 'error': str(error)}
         except (ValueError, OSError, TypeError):
             state, name = 'unknown', None
+        if remember and state in {'ready', 'launching'}:
+            self._remember(epoch, catalog_id, directory, self._clock())
         with self._lock:
             receipt.state, receipt.name, receipt.status_until = state, name, status_until
             if failure is not None:
@@ -416,6 +693,8 @@ class MobileSpawn:
         except (ValueError, OSError, TypeError):
             result = {}
         with self._lock:
+            if receipt.epoch != epoch:
+                raise SpawnError('launch_unavailable', 404)
             if receipt.state in {'launching','unknown'}:
                 state = result.get('state')
                 if result.get('ok') is True and result.get('name') == name and state in {'ready','failed'}:

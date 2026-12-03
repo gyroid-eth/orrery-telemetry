@@ -10,28 +10,107 @@ live Mail, dashboard or user configuration is touched.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import pathlib
 import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 import pytest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_spawn_child_embed_task import (  # noqa: E402
-    _codex_handoff, _executable, _fake_launch_env,
-)
-from test_claude_child_chrome import (  # noqa: E402
-    ARGV_PROMPT, PRE_CHROME_INNER, _calls, _handoff, _new_session, _records, _log_text,
-)
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from _dashboard_http_fixture import install_offline_quotas  # noqa: E402
+from _env_isolation import is_inherited_stack_variable  # noqa: E402
 
-import dashboard.server as server  # noqa: E402
-from hooks import child_tools  # noqa: E402
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+def _set_test_environment(monkeypatch, state):
+    for key in tuple(os.environ):
+        if is_inherited_stack_variable(key) or key in {"AGENT_NAME", "PARENT_AGENT", "PROJECT_KEY"}:
+            monkeypatch.delenv(key)
+    test_home = state / "home"
+    mail = state / "mail"
+    test_home.mkdir(exist_ok=True)
+    mail.mkdir(exist_ok=True)
+    settings = {
+        "HOME": str(test_home),
+        "AGENTSTACK_HOME": str(state / "agentstack"),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.child-tools",
+        "AGENTSTACK_RUNTIME_DIR": str(state / "runtime"),
+        "AGENTSTACK_HOOKS_DIR": str(ROOT / "hooks"),
+        "AGENTSTACK_CHILD_RESUME_HELPER": str(ROOT / "hooks" / "child_resume.py"),
+        "AGENTSTACK_MAIL_HOME": str(mail),
+        "AGENTSTACK_MAIL_DB": str(mail / "fixture.sqlite3"),
+        "AGENTSTACK_MAIL_ENV": str(mail / "fixture.env"),
+        "AGENTSTACK_MCP_URL": "http://127.0.0.1:9/mcp",
+        "AGENTSTACK_PORT": "9",
+        "AGENTSTACK_CHILD_START_CHECK": "0",
+    }
+    if os.name == "nt":
+        settings["USERPROFILE"] = str(test_home)
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+
+
+def _load_fixture_dashboard(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
+
+
+def _isolated_server(shared, state, *, provider=False):
+    if shared.DB_PATH == str(state / "mail" / "fixture.sqlite3"):
+        return shared
+    # Preserve preloaded Dashboard instances and their settings for other tests.
+    if not provider:
+        return _load_fixture_dashboard("_child_tools_fixture_dashboard", "server.py")
+    core = _load_fixture_dashboard("_child_tools_fixture_provider_core", "server.py")
+    # The provider entry point installs its extensions onto its cached core.
+    # Give it the fixture core during loading and restore the original cache key.
+    with pytest.MonkeyPatch.context() as modules:
+        modules.setitem(sys.modules, "_orrery_provider_dashboard_core", core)
+        return _load_fixture_dashboard("_child_tools_fixture_provider", "provider_server.py")
+
+
+# The helper modules also import the Dashboard. Set the fixture paths before
+# loading any of them, including when this file is collected without conftest.
+_TEST_STATE = tempfile.TemporaryDirectory(prefix="child-tools-state-")
+_TEST_PATH = pathlib.Path(_TEST_STATE.name)
+with pytest.MonkeyPatch.context() as isolated:
+    _set_test_environment(isolated, _TEST_PATH)
+    from dashboard import provider_server as shared_provider
+    from dashboard import server as shared_server
+    from hooks import child_tools
+    import test_claude_resume_mail as resume_fixtures
+    from test_claude_child_chrome import (
+        ARGV_PROMPT, PRE_CHROME_INNER, _calls, _handoff, _new_session, _records, _log_text,
+    )
+    from test_claude_resume_mail import NAME, SID, child, resume  # noqa: F401
+    from test_spawn_child_embed_task import _codex_handoff, _executable, _fake_launch_env
+    server = _isolated_server(shared_server, _TEST_PATH)
+    provider_server = _isolated_server(shared_provider, _TEST_PATH, provider=True)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolated_child_tools_state():
+    with pytest.MonkeyPatch.context() as isolated:
+        _set_test_environment(isolated, _TEST_PATH)
+        isolated.setattr(resume_fixtures, "server", server)
+        for dashboard in (server, provider_server):
+            install_offline_quotas(dashboard, monkeypatch=isolated)
+        yield
+
+
 SPAWN = ROOT / "hooks" / "spawn_child.sh"
 POLICY = ROOT / "hooks" / "claude_chrome_policy.py"
 WINDOWS_MCP = {
@@ -1361,8 +1440,6 @@ def test_spawn_request_accepts_the_new_fields():
 # --------------------------------------------------------------------------- #
 # Claude resume restores the selection (or stops)
 # --------------------------------------------------------------------------- #
-from test_claude_resume_mail import NAME, SID, child, resume  # noqa: E402,F401
-
 RESUME_LAUNCH = "44444444-4444-4444-4444-444444444444"
 
 
@@ -1549,6 +1626,152 @@ def test_screen_standard_claude_launch_uses_generated_binding(tmp_path):
     definition = config["mcpServers"]["orrery-screen"]
     assert definition["args"] == ["-I", "-m", "agentstack_mail.screen_mcp"]
     assert set(definition["env"]) == {"AGENTSTACK_SCREEN_BINDING_FILE"}
+
+
+def test_screen_claude_launch_aborts_when_the_isolated_import_fails(tmp_path):
+    env, workdir = _env(tmp_path)
+    fake_python = tmp_path / "relay-python"
+    _executable(
+        fake_python,
+        '#!/bin/bash\n[[ "$1" == -I && "$2" == -c ]] || exit 99\n'
+        "printf '%s\n' 'ImportError: /fixture/private/settings token=fixture-secret' >&2\n"
+        'exit 17\n',
+    )
+    env["AGENTSTACK_SCREEN_PYTHON"] = str(fake_python)
+
+    result = _launch(tmp_path, env, workdir, "ScreenChild", "--tools", "screen:read:orrery-screen")
+
+    assert result.returncode != 0
+    assert "Error: SCREEN_RELAY_PYTHON_UNAVAILABLE" in result.stderr
+    assert "fixture-secret" not in result.stderr and "/fixture/private/settings" not in result.stderr
+    [probe] = [json.loads(line) for line in result.stderr.splitlines()
+               if line.startswith('{"event": "screen_relay_python_probe_failed"')]
+    assert probe["attempts"] == [
+        {"candidate": 1, "outcome": "exit", "exit_code": 17, "stderr": "ImportError"},
+    ]
+    assert not any(call and call[0] == "new-session" for call in _calls(env))
+    assert not (pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "computer-use").exists()
+
+
+@pytest.mark.parametrize("preloaded", [False, True], ids=["first-import", "cached-dashboards"])
+def test_dashboard_import_uses_fixture_mail_settings_before_collection(tmp_path, preloaded):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "listener-probe"
+    _executable(bin_dir / "lsof", '#!/bin/sh\nprintf "%s\\n" called >> "$CHILD_TOOLS_IMPORT_PROBE_MARKER"\nexit 1\n')
+    env = {key: value for key, value in os.environ.items()
+           if not is_inherited_stack_variable(key) and key != "PYTEST_ADDOPTS"}
+    inherited = tmp_path / "inherited"
+    inherited_home = inherited / "home"
+    inherited_home.mkdir(parents=True)
+    env.update({
+        "PATH": str(bin_dir) + os.pathsep + env["PATH"],
+        "PYTHONPATH": os.pathsep.join(map(str, (ROOT, ROOT / "tests", ROOT / "packages/agentstack_mail/src"))),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "CHILD_TOOLS_IMPORT_PROBE_MARKER": str(marker),
+        "CHILD_TOOLS_PRELOAD_DASHBOARD": "1" if preloaded else "0",
+        "HOME": str(inherited_home),
+        "AGENTSTACK_HOME": str(inherited),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.child-tools.inherited",
+        "AGENTSTACK_MAIL_HOME": str(inherited / "mail"),
+        "AGENTSTACK_MAIL_ENV": str(inherited / "mail.env"),
+        "AGENTSTACK_MCP_URL": "http://127.0.0.1:19/mcp",
+        "AGENTSTACK_RUNTIME_DIR": str(inherited / "runtime"),
+        "AGENTSTACK_PORT": "19",
+    })
+    if os.name == "nt":
+        env["USERPROFILE"] = str(inherited_home)
+    code = """
+import importlib
+import os
+from pathlib import Path
+import sys
+
+import pytest
+
+from _dashboard_http_fixture import require_offline_quotas
+
+parent_env = os.environ.copy()
+config = {
+    "DB_PATH": str(Path(parent_env["AGENTSTACK_HOME"]) / "inherited.sqlite3"),
+    "MAIL_ENV_PATH": parent_env["AGENTSTACK_MAIL_ENV"],
+    "MAIL_HOME": parent_env["AGENTSTACK_MAIL_HOME"],
+    "RUNTIME_DIR": parent_env["AGENTSTACK_RUNTIME_DIR"],
+    "MCP_HTTP_URL": parent_env["AGENTSTACK_MCP_URL"],
+    "PORT": int(parent_env["AGENTSTACK_PORT"]),
+}
+originals = {}
+if os.environ["CHILD_TOOLS_PRELOAD_DASHBOARD"] == "1":
+    os.environ["AGENTSTACK_MAIL_DB"] = config["DB_PATH"]
+    for name in ("dashboard.server", "dashboard.provider_server"):
+        original = importlib.import_module(name)
+        originals[name] = (original, original.QUOTA_SERVICE)
+    del os.environ["AGENTSTACK_MAIL_DB"]
+
+import test_child_tools as tests
+
+def check_originals():
+    for name, (original, quota_service) in originals.items():
+        assert importlib.import_module(name) is original, name
+        assert original.QUOTA_SERVICE is quota_service, name
+        for field, expected in config.items():
+            assert getattr(original, field) == expected, (name, field)
+    if originals:
+        assert tests.server is not originals["dashboard.server"][0]
+        assert tests.provider_server is not originals["dashboard.provider_server"][0]
+        assert sys.modules["_orrery_provider_dashboard_core"] is originals["dashboard.provider_server"][0]
+
+def check_fixture_dashboards():
+    state = tests._TEST_PATH
+    assert tests.provider_server is not tests.server
+    assert tests.provider_server._GEMINI_PROVIDER_RUNTIME_INSTALLED
+    for dashboard in (tests.server, tests.provider_server):
+        assert dashboard.DB_PATH == str(state / "mail" / "fixture.sqlite3")
+        assert dashboard.MAIL_ENV_PATH == str(state / "mail" / "fixture.env")
+        assert dashboard.MAIL_HOME == str(state / "mail")
+        assert dashboard.RUNTIME_DIR == str(state / "runtime")
+        assert dashboard.PERSISTENT_PROFILES_DIR == str(state / "home" / ".agentstack" / "profiles")
+        assert dashboard.MCP_HTTP_URL == "http://127.0.0.1:9/mcp"
+        assert (dashboard.BIND_HOST, dashboard.PORT) == ("127.0.0.1", 9)
+
+def check_parent_environment():
+    for key in ("HOME", "AGENTSTACK_HOME", "AGENTSTACK_RUNTIME_DIR", "AGENTSTACK_MAIL_HOME",
+                "AGENTSTACK_MAIL_ENV", "AGENTSTACK_MCP_URL", "AGENTSTACK_PORT"):
+        assert os.environ[key] == parent_env[key], key
+    assert "AGENTSTACK_MAIL_DB" not in os.environ
+
+check_originals()
+check_fixture_dashboards()
+check_parent_environment()
+
+class FixtureProbe:
+    calls = 0
+
+    def pytest_runtest_call(self, item):
+        check_originals()
+        check_fixture_dashboards()
+        assert os.environ["HOME"] == str(tests._TEST_PATH / "home")
+        assert os.environ["AGENTSTACK_HOME"] == str(tests._TEST_PATH / "agentstack")
+        assert os.environ["AGENTSTACK_MAIL_DB"] == tests.server.DB_PATH
+        assert os.environ["AGENTSTACK_MCP_URL"] == tests.server.MCP_HTTP_URL
+        assert os.environ["AGENTSTACK_PORT"] == str(tests.server.PORT)
+        assert tests.resume_fixtures.server is tests.server
+        for dashboard in (tests.server, tests.provider_server):
+            require_offline_quotas(dashboard)
+        self.calls += 1
+
+probe = FixtureProbe()
+node = tests.__file__ + "::test_api_preserves_explicit_screen_off_in_launcher_arguments"
+assert pytest.main(["-q", "--noconftest", "-o", "addopts=", "-n", "0", "-p", "no:cacheprovider", node],
+                   plugins=[probe]) == pytest.ExitCode.OK
+assert probe.calls == 1
+check_originals()
+check_parent_environment()
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                            capture_output=True, text=True, timeout=45)
+    assert not marker.exists(), marker.read_text() if marker.exists() else ""
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_screen_claude_resume_uses_a_new_generation(resume, monkeypatch, tmp_path):

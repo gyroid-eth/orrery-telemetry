@@ -15,6 +15,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
+import re
+import shlex
 import socket
 import shutil
 import sqlite3
@@ -25,6 +28,7 @@ import tempfile
 import types
 import unicodedata
 from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
 
 # Reading the plan must not leave bytecode caches in the installation or repo.
 sys.dont_write_bytecode = True
@@ -182,6 +186,49 @@ def _read_pidfile(path: Path) -> tuple[int, str] | None:
     return pid, runner
 
 
+def _writer_record(path: Path) -> tuple[bytes, list[int]]:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 4096):
+            raise ValueError("unsafe writer record")
+        data = stream.read(4097)
+        after = os.fstat(stream.fileno())
+    revision = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    if revision != [after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns]:
+        raise ValueError("writer record changed while reading")
+    return data, revision
+
+
+def writer_authority(pidfile: Path, runner: Path, *, bridge: bool) -> dict | None:
+    """Read the supported supervisor's live receipt without contacting its control path."""
+    if not pidfile.is_absolute() or not runner.is_absolute():
+        return None
+    try:
+        raw, revision = _writer_record(pidfile)
+        lines = raw.decode().splitlines()
+        pid = int(lines[0])
+        if pid <= 1 or not _pid_alive(pid):
+            return None
+        authority = {"pid": pid, "pidfile": str(pidfile), "runner": str(runner), "record": revision}
+        if bridge:
+            if lines != [str(pid)]:
+                return None
+            saved, saved_revision = _writer_record(pidfile.with_name(pidfile.name + ".identity.json"))
+            receipt = json.loads(saved)
+            if (receipt.get("pid") != pid or receipt.get("uid") != os.getuid()
+                    or receipt.get("command") != f"/bin/bash {runner}"
+                    or not isinstance(receipt.get("start"), str) or not receipt["start"]):
+                return None
+            authority.update(identity_record=saved_revision, start=receipt["start"])
+        elif lines != [str(pid), str(runner)]:
+            return None
+        return authority
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
 def _load_planner_package(package: Path, package_name: str):
     if not (package / "namespace_plan.py").is_file():
         return None
@@ -203,10 +250,10 @@ def _load_planner_package(package: Path, package_name: str):
     return sys.modules.get(f"{package_name}.namespace_plan")
 
 
-def _load_planning(home: Path, state: dict) -> types.ModuleType:
+def _load_planning(home: Path, state: dict, *, requires: str | None = None) -> types.ModuleType:
     """Load the pure planner bundled with the install, or from a checkout."""
     planner = _load_planner_package(home / "bin/lib/scope_namespace", "scope_namespace")
-    if planner is not None:
+    if planner is not None and (requires is None or hasattr(planner, requires)):
         return planner
     roots = [_source_root()]
     repo_root = state.get("repo_root")
@@ -215,7 +262,7 @@ def _load_planning(home: Path, state: dict) -> types.ModuleType:
     for root in roots:
         package = root / "packages/agentstack_mail/src/agentstack_mail"
         planner = _load_planner_package(package, "agentstack_mail")
-        if planner is not None:
+        if planner is not None and (requires is None or hasattr(planner, requires)):
             return planner
     raise PlannerUnavailable("The namespace planner is not available in this checkout.")
 
@@ -297,13 +344,13 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
             if not {"projects", "agents"}.issubset(tables):
                 raise PlanUnavailable("The Mail database has an unknown schema.")
             report["state"] = "readable"
-            scope_mode = "project"
+            metadata = {}
             if "namespace_metadata" in tables:
-                rows = connection.execute(
-                    "SELECT key, value FROM namespace_metadata WHERE key='scope_mode'").fetchall()
-                if rows and isinstance(rows[0][1], str):
-                    scope_mode = rows[0][1]
-            report["scope_mode"] = scope_mode
+                metadata = dict(connection.execute(
+                    "SELECT key, value FROM namespace_metadata WHERE key IN "
+                    "('scope_mode', 'legacy_project_keys_json', 'legacy_agent_ids_json')"))
+            scope_mode = metadata.get("scope_mode", "project")
+            report["scope_mode"] = scope_mode if isinstance(scope_mode, str) else "invalid"
             if "mail_instances" in tables:
                 row = connection.execute(
                     "SELECT instance_id FROM mail_instances ORDER BY id LIMIT 1").fetchone()
@@ -329,12 +376,21 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
                     "SELECT id, project_id, window_uuid, display_name, expires_ts "
                     "FROM window_identities ORDER BY id").fetchall()
             report["window_count"] = len(windows)
-            if scope_mode == "instance":
-                report["namespace_plan"] = "already-instance"
+            if scope_mode != "project":
+                planner = _load_planning(home, state, requires="instance_scope_aliases")
+                try:
+                    planner.instance_scope_aliases(metadata, len(projects))
+                except planner.PlanningError:
+                    report["namespace_plan"] = "invalid-instance"
+                    report["issues"].append(_issue(
+                        "SCOPE_STATE_INVALID",
+                        "Mail instance scope metadata or project layout is invalid.",
+                        "Restore a verified database with valid scope metadata before continuing.", "blocked"))
+                else:
+                    report["namespace_plan"] = "already-instance"
                 return report
-            if len(projects) < 2:
-                return report
-            report["namespace_plan"] = "ready"
+            if len(projects) > 1:
+                report["namespace_plan"] = "ready"
             _plan_names(agents, projects, report, home, state)
             _plan_windows(windows, projects, report, home, state)
     except PlanUnavailable:
@@ -349,30 +405,9 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
     return report
 
 
-def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None:
-    planner = _load_planning(home, state)
-    slugs = {pid: str(slug) for pid, slug, _key in projects}
-    records = [
-        planner.AgentRecord(agent_id=int(agent_id), source=slugs.get(project_id, "unknown"),
-                            name=str(name), retired=retired not in (None, ""))
-        for agent_id, project_id, name, retired in agents
-    ]
-    try:
-        plan = planner.plan_agent_names(records)
-    except planner.PlanningError as exc:
-        report["issues"].append(_issue(
-            "AGENT_NAME_INVALID",
-            f"An agent name cannot be used in the single namespace ({exc}).",
-            "Rename the offending agent in its original project, then run the plan again.",
-            "blocked"))
-        report["namespace_plan"] = "blocked"
-        return
-    if not plan.conflicts:
-        return
-    retired = {record.agent_id: record.retired for record in records}
-    names = {record.agent_id: record.name for record in records}
-    sources = {record.agent_id: record.source for record in records}
-    project_ids = {str(slug): pid for pid, slug, _key in projects}
+def plan_scope_agent_names(planner, records, project_ids):
+    """Plan retired groups jointly for inspection and the database transformation."""
+    plan = planner.plan_agent_names(records)
     by_id = {record.agent_id: record for record in records}
     # Plan retired groups together. Unrelated unresolved groups must not
     # invalidate otherwise usable names. If a proposal conflicts, remove its
@@ -380,10 +415,10 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
     # conflict with the remaining proposals.
     proposals = {}
     for group in plan.conflicts:
-        if any(not retired[agent_id] for agent_id in group):
+        if any(not by_id[agent_id].retired for agent_id in group):
             continue
         rename = {
-            agent_id: f"{names[agent_id]}__retired_p{project_ids[sources[agent_id]]}"
+            agent_id: f"{by_id[agent_id].name}__retired_p{project_ids[by_id[agent_id].source]}"
             for agent_id in group
         }
         try:
@@ -406,6 +441,33 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
             break
         for group in rejected:
             del proposals[group]
+    return plan, proposals
+
+
+def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None:
+    planner = _load_planning(home, state)
+    slugs = {pid: str(slug) for pid, slug, _key in projects}
+    records = [
+        planner.AgentRecord(agent_id=int(agent_id), source=slugs.get(project_id, "unknown"),
+                            name=str(name), retired=retired not in (None, ""))
+        for agent_id, project_id, name, retired in agents
+    ]
+    project_ids = {str(slug): pid for pid, slug, _key in projects}
+    try:
+        plan, proposals = plan_scope_agent_names(planner, records, project_ids)
+    except planner.PlanningError as exc:
+        report["issues"].append(_issue(
+            "AGENT_NAME_INVALID",
+            f"An agent name cannot be used in the single namespace ({exc}).",
+            "Rename the offending agent in its original project, then run the plan again.",
+            "blocked"))
+        report["namespace_plan"] = "blocked"
+        return
+    if not plan.conflicts:
+        return
+    retired = {record.agent_id: record.retired for record in records}
+    names = {record.agent_id: record.name for record in records}
+    sources = {record.agent_id: record.source for record in records}
     blocked = False
     for group in plan.conflicts:
         group_names = sorted({names[agent_id] for agent_id in group})
@@ -424,14 +486,16 @@ def _plan_names(agents, projects, report: dict, home: Path, state: dict) -> None
         }
         if live:
             entry["resolution"] = "rename-or-retire-one"
+            entry["live_agent_ids"] = [agent_id for agent_id in group if not retired[agent_id]]
             blocked = True
             report["collisions"]["agent_names"].append(entry)
             report["issues"].append(_issue(
                 "AGENT_NAME_COLLISION",
-                f"Agent name {entry['name']!r} is still live in projects "
+                f"Agent name {entry['name']!r} has a live member in a collision involving projects "
                 f"{', '.join(group_projects)}.",
-                "Retire or rename one of those agents in its original project "
-                "(retire_agent), then run the plan again.",
+                "Review the agent IDs in their original projects. Give the colliding identities "
+                "distinct names, or retire all live members of the group with owner approval "
+                "(retire_agent). Re-run the plan before cutover.",
                 "blocked"))
             continue
         rename = proposals.get(group)
@@ -504,23 +568,23 @@ def _plan_windows(windows, projects, report: dict, home: Path, state: dict) -> N
         report["namespace_plan"] = "blocked"
 
 
-def _installed_setting(settings: dict, state: dict, name: str) -> tuple[str, str, str]:
-    """Return (state, value, source) without silently preferring one file."""
+def _installed_setting(settings: dict, state: dict, name: str) -> tuple[str, str, str, str | None]:
+    """Return state, value, source and the saved value if the records disagree."""
     env_state, env_value = settings.get(name, ("absent", ""))
     saved = state.get("env") if isinstance(state.get("env"), dict) else {}
     has_saved = isinstance(saved.get(name), str)
     if env_state == "absent":
         if not has_saved:
-            return "absent", "", "none"
+            return "absent", "", "none", None
         stored = saved[name]
         return (("present-empty" if stored == "" else "present-value"), stored,
-                "install-state")
+                "install-state", None)
     if has_saved:
         stored = saved[name]
         expected = env_value if env_state == "present-value" else ""
         if stored != expected:
-            return env_state, env_value, "conflict"
-    return env_state, env_value, "env.sh"
+            return env_state, env_value, "conflict", stored
+    return env_state, env_value, "env.sh", None
 
 
 def _env_value(settings: dict, state: dict, name: str, default: str = "") -> str:
@@ -773,9 +837,151 @@ def inspect_persistent(settings: dict) -> tuple[list[dict], list[dict]]:
     return records, issues
 
 
+def _read_unit_manager(command: list[str]) -> str:
+    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        raise ValueError("the manager did not return the unit details")
+    return result.stdout
+
+
+def _recorded_unit(record: dict, user_home: Path) -> tuple[str, Path]:
+    launchd = record.get("kind") == "launchd"
+    name = record.get("label" if launchd else "unit")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+", name):
+        raise ValueError("the install record has no valid unit name")
+    directory = "Library/LaunchAgents" if launchd else ".config/systemd/user"
+    path = user_home / directory / (name + ".plist" if launchd else name)
+    if str(path) != record.get("path"):
+        raise ValueError("the install record names a different unit path")
+    return name, path
+
+
+def _launchd_supervision(record, home, user_home, loaded, *, bridge):
+    name, path = _recorded_unit(record, user_home)
+    raw, revision = _writer_record(path)
+    definition = plistlib.loads(raw)
+    args = (["/bin/bash", str(home / "integrations/codex_app/bin/run-bridge")] if bridge else
+            [str(home / "bin/agentstack-mailctl"), "start"])
+    if (not isinstance(definition, dict) or definition.get("Label") != name
+            or definition.get("ProgramArguments") != args
+            or definition.get("Program", args[0]) != args[0]
+            or definition.get("RunAtLoad") is not True or definition.get("KeepAlive") is not bridge):
+        raise ValueError("the launchd file differs from the installer definition")
+    policy = {"run_at_load": True, "keep_alive": bridge}
+    unit = {"name": name, "path": str(path), "file_policy": policy}
+    if not bridge:
+        interval = definition.get("StartInterval")
+        environment = definition.get("EnvironmentVariables")
+        if (type(interval) is not int or interval <= 0 or definition.get("AbandonProcessGroup") is not True
+                or not isinstance(environment, dict)
+                or environment.keys() != {"HOME", "AGENTSTACK_HOME", "AGENTSTACK_MAILCTL_SWEEP", "PATH"}
+                or environment.get("AGENTSTACK_HOME") != str(home)
+                or environment.get("HOME") != str(user_home) or environment.get("AGENTSTACK_MAILCTL_SWEEP") != "1"):
+            raise ValueError("the Mail activation policy differs from the installer definition")
+        policy.update(start_interval_seconds=interval, abandon_process_group=True)
+    if name in loaded:
+        target = f"gui/{os.getuid()}/{name}"
+        output = _read_unit_manager(["launchctl", "print", target])
+        # launchctl includes nested blocks with their own properties.
+        indents = re.findall(r"^[ \t]+(?=\S)", output, re.M)
+        if not indents:
+            raise ValueError("the loaded launchd job has no readable properties")
+        indent = re.escape(min(indents, key=len))
+        match = re.search(rf"\n{indent}arguments = \{{\n(.*?)\n{indent}\}}", output, re.S)
+        arguments = [line.strip() for line in match[1].splitlines()] if match else []
+        paths = re.findall(rf"^{indent}path = (.+)$", output, re.M)
+        programs = re.findall(rf"^{indent}program = (.+)$", output, re.M)
+        pids = re.findall(rf"^{indent}pid = (.*)$", output, re.M)
+        listed_pid = loaded[name]
+        if (not output.startswith(f"{target} = {{") or paths != [str(path)] or arguments != args
+                or (programs and programs != [args[0]])
+                or (listed_pid != "-" and (not listed_pid.isdecimal() or int(listed_pid) <= 1))
+                or len(pids) > 1 or any(not pid.isdecimal() or int(pid) <= 1 for pid in pids)
+                # The short-lived Mail sweep can exit between list and print.
+                or (bridge and pids != ([] if listed_pid == "-" else [listed_pid]))
+                or _writer_record(path)[1] != revision):
+            raise ValueError("the loaded launchd job differs from the recorded path, arguments or PID")
+        unit.update(manager_state="running" if pids else "loaded", pid=int(pids[0]) if pids else None)
+    return [unit]
+
+
+def _systemd_unit_fields(raw: bytes, section: str = "") -> dict[str, list[str]]:
+    fields: dict[str, list[str]] = {}
+    current = ""
+    for line in raw.decode().splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+        elif current == section and line and not line.startswith(("#", ";")):
+            key, value = line.split("=", 1)
+            fields.setdefault(key.strip(), []).append(value.strip())
+    return fields
+
+
+def _systemd_mail_supervision(record, home, user_home, loaded):
+    name, timer = _recorded_unit(record, user_home)
+    if not name.endswith(".timer"):
+        raise ValueError("the Mail activation record does not name a timer")
+    service = timer.with_suffix(".service")
+    timer_raw, timer_revision = _writer_record(timer)
+    service_raw, service_revision = _writer_record(service)
+    timing = _systemd_unit_fields(timer_raw, "Timer")
+    definition = _systemd_unit_fields(service_raw, "Service")
+    if (timing.get("Unit") != [service.name] or len(timing.get("OnBootSec", [])) != 1
+            or len(timing.get("OnUnitActiveSec", [])) != 1
+            or timing.keys() - {"Unit", "OnBootSec", "OnUnitActiveSec", "AccuracySec"}):
+        raise ValueError("the Mail timer does not target its recorded oneshot service")
+    arguments = [shlex.split(value) for value in definition.get("ExecStart", [])]
+    env = [shlex.split(value) for value in definition.get("Environment", [])]
+    expected_env = {f"HOME={user_home}", f"AGENTSTACK_HOME={home}", "AGENTSTACK_MAILCTL_SWEEP=1"}
+    assignments = [items[0] for items in env if len(items) == 1]
+    path_values = [value for value in assignments if value.startswith("PATH=")]
+    if (arguments != [[str(home / "bin/agentstack-mailctl"), "start"]]
+            or definition.get("Type") != ["oneshot"] or definition.get("KillMode") != ["process"]
+            or definition.get("Restart", ["no"]) != ["no"]
+            or definition.get("RemainAfterExit", ["no"]) != ["no"]
+            or len(env) != 4 or len(assignments) != 4 or len(path_values) != 1
+            or set(assignments) - set(path_values) != expected_env
+            or definition.keys() - {"Type", "KillMode", "Restart", "RemainAfterExit", "Environment",
+                                    "ExecStart", "StandardOutput", "StandardError"}):
+        raise ValueError("the Mail oneshot service differs from the installer definition")
+    units = [
+        {"name": name, "path": str(timer), "triggers": service.name, "file_policy": {
+            "on_boot": timing["OnBootSec"][0], "on_unit_active": timing["OnUnitActiveSec"][0],
+        }},
+        {"name": service.name, "path": str(service), "file_policy": {"type": "oneshot", "kill_mode": "process"}},
+    ]
+    if name in loaded or service.name in loaded:
+        properties = "Id,LoadState,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,Triggers"
+        for unit, path, revision in zip(units, (timer, service), (timer_revision, service_revision), strict=True):
+            output = _read_unit_manager(["systemctl", "--user", "show", "--all", "--no-pager",
+                                         f"--property={properties}", "--", unit["name"]])
+            fields = _systemd_unit_fields(output.encode())
+            active = fields.get("ActiveState", [])
+            enabled = fields.get("UnitFileState", [])
+            listed_state = loaded.get(unit["name"])
+            oneshot_states = {"inactive", "activating", "active", "deactivating"}
+            # The oneshot can finish between list-units and show. Its definition
+            # and timer target still have to match both observations.
+            state_changed = listed_state is not None and active != [listed_state] and (
+                path == timer or listed_state not in oneshot_states or not set(active) <= oneshot_states
+            )
+            if (fields.get("Id") != [unit["name"]] or fields.get("LoadState") != ["loaded"]
+                    or fields.get("FragmentPath") != [str(path)] or fields.get("DropInPaths") != [""]
+                    or fields.get("NeedDaemonReload") != ["no"] or len(active) != 1 or len(enabled) != 1
+                    or state_changed
+                    or (path == timer and fields.get("Triggers") != [service.name])
+                    or _writer_record(path)[1] != revision):
+                raise ValueError("the loaded systemd unit differs from the recorded file or timer target")
+            unit.update(manager_state=active[0], unit_file_state=enabled[0])
+    return units
+
+
 def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict],
                     persistent: list[dict], issues: list[dict]) -> list[dict]:
     writers: dict[str, dict] = {}
+    mail_services: list[tuple[str, str]] = []
+    autostart_records: list[dict] = []
 
     def add(identifier: str, kind: str, writer_state: str, path: str = "",
             role: str = "", detail: str = "") -> None:
@@ -802,8 +1008,10 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
             kind = service.get("kind") if isinstance(service.get("kind"), str) else "service"
             if role == "ORRERY Mail":
                 identifier = "mail-server"
+                mail_services.append((kind, path))
             elif role == "agent-mail-autostart":
                 identifier = "mail-autostart"
+                autostart_records.append(service)
             elif role == "mail-watcher":
                 identifier = "mail-watcher"
             else:
@@ -816,6 +1024,18 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
 
     prefix = _setting(settings, "AGENTSTACK_LABEL_PREFIX") or "org.agentstack"
     user_home = Path(os.path.expanduser("~"))
+    bridge_path = home / "integrations/codex_app/install-state.json"
+    bridge = _read_json(bridge_path)
+    bridge_launchd = bridge.get("launchd") if bridge else None
+    bridge_label = bridge_launchd.get("label") if isinstance(bridge_launchd, dict) else None
+    known_units = {bridge_label} if isinstance(bridge_label, str) else set()
+    for record in autostart_records:
+        for key in ("label", "unit"):
+            name = record.get(key)
+            if isinstance(name, str):
+                known_units.add(name)
+                if name.endswith(".timer"):
+                    known_units.add(name.removesuffix(".timer") + ".service")
     try:
         launchd_units = sorted((user_home / "Library/LaunchAgents").glob(f"{prefix}*.plist"))
     except OSError:
@@ -830,7 +1050,7 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
     except OSError:
         systemd_units = []
     for path in systemd_units:
-        add(path.stem, "systemd-user", "configured", str(path), "", "systemd user unit")
+        add(path.name, "systemd-user", "configured", str(path), "", "systemd user unit")
 
     manager = os.environ.get("AGENTSTACK_SCOPE_SERVICE_MANAGER")
     if manager not in {"launchd", "systemd"}:
@@ -838,8 +1058,9 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
     if manager == "launchd":
         command = ["launchctl", "list"]
     else:
-        command = ["systemctl", "--user", "list-units", "--all", "--type=service",
-                   "--type=timer", "--no-legend", "--no-pager"]
+        command = ["systemctl", "--user", "list-units", "--all", "--type=service,timer",
+                   "--no-legend", "--no-pager", "--full", "--plain"]
+    loaded = {}
     if shutil.which(command[0]) is None:
         issues.append(_writer_issue(
             f"{command[0]} is not available, so installed service state is unknown."))
@@ -854,17 +1075,62 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         else:
             for line in listed.stdout.splitlines():
                 fields = line.split()
+                if fields[:1] == ["●"]:
+                    fields = fields[1:]
                 if len(fields) < 3:
                     continue
                 if manager == "launchd":
                     pid, label = fields[0], fields[2]
                     writer_state = "running" if pid.isdigit() else "stopped"
+                    manager_value = pid
                 else:
                     label, active = fields[0], fields[2]
-                    label = label.removesuffix(".timer")
-                    writer_state = "running" if active == "active" else "stopped"
-                if label.startswith(prefix):
-                    add(label, manager, writer_state, "", "", f"{command[0]} list")
+                    writer_state = "stopped"
+                    if active == "active":
+                        writer_state = "configured" if label.endswith(".timer") else "running"
+                    manager_value = active
+                if label.startswith(prefix) or label in known_units:
+                    loaded[label] = manager_value
+                    kind = "launchd" if manager == "launchd" else "systemd-user"
+                    add(label, kind, writer_state, "", "", f"{command[0]} list")
+
+    def reconcile(identifier, record, *, is_bridge=False):
+        writer = writers[identifier]
+        kind = record.get("kind")
+        active_manager = "launchd" if kind == "launchd" else "systemd"
+        observations = loaded if manager == active_manager else {}
+        lookup = record.get("label" if kind == "launchd" else "unit")
+        names = {lookup} if isinstance(lookup, str) else set()
+        if kind == "systemd-user" and isinstance(lookup, str) and lookup.endswith(".timer"):
+            names.add(lookup.removesuffix(".timer") + ".service")
+        try:
+            if kind == "launchd":
+                units = _launchd_supervision(record, home, user_home, observations, bridge=is_bridge)
+            elif kind == "systemd-user" and not is_bridge:
+                units = _systemd_mail_supervision(record, home, user_home, observations)
+            else:
+                raise ValueError("the recorded supervisor kind is unsupported")
+        except (OSError, ValueError, ExpatError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if type(exc) is ValueError else "the unit definition or manager is unreadable"
+            # A configured file alone is not evidence about a loaded writer.
+            writer["supervision"] = {"status": "unverified", "reason": reason, "units": []}
+            if not names.isdisjoint(observations):
+                issues.append(_writer_issue(f"{identifier}: {reason}."))
+            return
+        matched = any("manager_state" in unit for unit in units)
+        writer["supervision"] = {"status": "matched" if matched else "configured", "units": units}
+        writer.update(kind=kind, path=record["path"])
+        if is_bridge and matched:
+            writer["state"] = "running" if units[0]["pid"] else "stopped"
+        for unit in units:
+            observed = writers.get(unit["name"])
+            if observed is not None and observed["kind"] == kind and unit["name"] != identifier:
+                del writers[unit["name"]]
+
+    if len(autostart_records) == 1:
+        reconcile("mail-autostart", autostart_records[0])
+    elif autostart_records:
+        issues.append(_writer_issue("mail-autostart has conflicting install records."))
 
     pidfile = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                               str(home / "mail-service"))) / "runtime/agentstack-mail.pid"
@@ -872,6 +1138,10 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
     if pid_info is not None:
         add("mail-server", "pidfile", "running" if _pid_alive(pid_info[0]) else "stopped",
             str(pidfile), "ORRERY Mail", "Mail pidfile")
+        if (not mail_services or mail_services == [("nohup", str(pidfile))]) and pid_info[1]:
+            authority = writer_authority(pidfile, Path(pid_info[1]), bridge=False)
+            if authority is not None:
+                writers["mail-server"]["authority"] = authority
 
     runtime = Path(_env_value(settings, state, "AGENTSTACK_RUNTIME_DIR",
                               str(home / "runtime")))
@@ -886,14 +1156,40 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
             "running" if record["running"] else "stopped",
             record["path"], "persistent agent", record["provider"])
 
-    bridge_path = home / "integrations/codex_app/install-state.json"
     if bridge_path.exists() or bridge_path.is_symlink():
-        bridge = _read_json(bridge_path)
         if bridge is None:
             issues.append(_writer_issue("The Codex App bridge record cannot be read."))
         else:
             add("codex-app-bridge", "integration", "configured",
                 str(bridge_path), "Codex App bridge", "integration record")
+            service = bridge.get("service")
+            runtime_dir = bridge.get("runtime_dir")
+            installed_bridge = (bridge.get("tool") == "agentstack-codex-app"
+                                and bridge.get("install_dir") == str(bridge_path.parent))
+            supervisor = (Path(runtime_dir) / "bridge-supervisor.pid"
+                          if isinstance(runtime_dir, str) and Path(runtime_dir).is_absolute() else None)
+            if (isinstance(service, dict) and service.get("kind") == "launchd"):
+                if (installed_bridge and isinstance(bridge_launchd, dict) and bridge_launchd.get("enabled") is True
+                        and all(service.get(key) == bridge_launchd.get(key) for key in ("label", "path"))):
+                    reconcile("codex-app-bridge", service, is_bridge=True)
+                else:
+                    issues.append(_writer_issue("codex-app-bridge has conflicting launchd install records."))
+                if supervisor is not None and any(os.path.lexists(path) for path in (
+                    supervisor, supervisor.with_name(supervisor.name + ".identity.json"),
+                )):
+                    add("codex-app-bridge-background", "pidfile", "configured", str(supervisor),
+                        "Codex App bridge", "unreconciled background supervisor record")
+                    issues.append(_writer_issue("codex-app-bridge has a background receipt alongside launchd."))
+            elif (installed_bridge
+                    and isinstance(service, dict) and service.get("kind") == "nohup"
+                    and supervisor is not None):
+                if service.get("pidfile") == str(supervisor):
+                    if manager == "launchd" and isinstance(bridge_label, str) and bridge_label in loaded:
+                        issues.append(_writer_issue("codex-app-bridge has a loaded launchd job alongside nohup."))
+                    else:
+                        authority = writer_authority(supervisor, bridge_path.parent / "bin/run-bridge", bridge=True)
+                        if authority is not None:
+                            writers["codex-app-bridge"].update(state="running", authority=authority)
     elif (home / "integrations/codex_app").is_dir():
         issues.append(_writer_issue(
             "The Codex App bridge directory exists without an install record."))
@@ -964,74 +1260,44 @@ def inspect_protection(home: Path, settings: dict, state: dict, sessions: list[d
             entry["sources"].append(source)
         entry["default_keep"] = entry["default_keep"] or default_keep
 
-    extra_state, extra_value, extra_source = _installed_setting(
-        settings, state, "AGENTSTACK_EXTRA_PROTECTED_ROOTS")
-    if extra_source in {"install-state", "conflict"}:
-        issues.append(_issue(
-            "PROTECTION_SETTINGS_INCOMPLETE" if extra_source == "install-state"
-            else "PROTECTION_SETTINGS_CONFLICT",
-            "AGENTSTACK_EXTRA_PROTECTED_ROOTS is not consistently recorded in env.sh "
-            "and install-state.json.",
-            "Write the same value to env.sh and install-state.json before migrating.",
-            "blocked"))
-    if extra_state != "absent":
-        for raw in _split_roots(extra_value):
-            root = _safe_root(raw)
-            if root is None:
-                issues.append({
-                    "code": "PROTECTION_SETTINGS_INVALID",
-                    "message": "An explicit extra protected root is not a literal absolute path.",
-                    "fix": "Fix AGENTSTACK_EXTRA_PROTECTED_ROOTS in env.sh or pass a valid value.",
-                    "severity": "blocked",
-                })
+    setting_states: dict[str, str] = {}
+    for name, category in (
+        ("AGENTSTACK_EXTRA_PROTECTED_ROOTS", "extra"),
+        ("AGENTSTACK_PROTECTED_ROOTS", "legacy"),
+        ("AGENTSTACK_PROJECT_KEY", "project-key"),
+    ):
+        setting_state, value, source, conflicting_value = _installed_setting(settings, state, name)
+        setting_states[category] = setting_state
+        if source in {"install-state", "conflict"}:
+            issues.append(_issue(
+                "PROTECTION_SETTINGS_INCOMPLETE" if source == "install-state"
+                else "PROTECTION_SETTINGS_CONFLICT",
+                f"{name} is not consistently recorded in env.sh and install-state.json.",
+                "Write the same value to env.sh and install-state.json before migrating.",
+                "blocked"))
+        primary_file = "install-state.json" if source == "install-state" else "env.sh"
+        values = [(value, primary_file)]
+        if conflicting_value is not None:
+            values.append((conflicting_value, "install-state.json"))
+        for recorded, filename in values:
+            if not recorded:
                 continue
-            add(root, "extra", True)
-
-    legacy_state, legacy_value, legacy_source = _installed_setting(
-        settings, state, "AGENTSTACK_PROTECTED_ROOTS")
-    if legacy_source in {"install-state", "conflict"}:
-        issues.append(_issue(
-            "PROTECTION_SETTINGS_INCOMPLETE" if legacy_source == "install-state"
-            else "PROTECTION_SETTINGS_CONFLICT",
-            "AGENTSTACK_PROTECTED_ROOTS is not consistently recorded in env.sh "
-            "and install-state.json.",
-            "Write the same value to env.sh and install-state.json before migrating.",
-            "blocked"))
-    if legacy_state != "absent":
-        for raw in _split_roots(legacy_value):
-            root = _safe_root(raw)
-            if root is None:
-                issues.append({
-                    "code": "PROTECTION_SETTINGS_INVALID",
-                    "message": "A saved legacy protected root is not a literal absolute path.",
-                    "fix": "Fix AGENTSTACK_PROTECTED_ROOTS in env.sh before migrating.",
-                    "severity": "blocked",
-                })
-                continue
-            add(root, "legacy", True)
-
-    project_state, project_key, project_source = _installed_setting(
-        settings, state, "AGENTSTACK_PROJECT_KEY")
-    if project_source in {"install-state", "conflict"}:
-        issues.append(_issue(
-            "PROTECTION_SETTINGS_INCOMPLETE" if project_source == "install-state"
-            else "PROTECTION_SETTINGS_CONFLICT",
-            "AGENTSTACK_PROJECT_KEY is not consistently recorded in env.sh "
-            "and install-state.json.",
-            "Write the same value to env.sh and install-state.json before migrating.",
-            "blocked"))
-    if project_key:
-        root = _safe_root(project_key)
-        if root is None:
-            issues.append({
-                "code": "PROTECTION_SETTINGS_INVALID",
-                "message": "The installed project key is not a literal absolute folder.",
-                "fix": "Set AGENTSTACK_PROJECT_KEY to an absolute folder before migrating.",
-                "severity": "blocked",
-            })
-        else:
-            git = _git_worktree(Path(root))
-            add(root, "project-key", (not git) or keep_legacy)
+            raw_roots = [recorded] if category == "project-key" else _split_roots(recorded)
+            for raw in raw_roots:
+                root = _safe_root(raw)
+                if root is None:
+                    issues.append(_issue(
+                        "PROTECTION_SETTINGS_INVALID",
+                        f"{name} in {filename} contains a root that is not a literal absolute path.",
+                        f"Set {name} in {filename} to a literal absolute path before migrating.",
+                        "blocked"))
+                    continue
+                # Carry both sides of a conflict, including Git project keys.
+                keep = (conflicting_value is not None or category != "project-key"
+                        or keep_legacy or not _git_worktree(Path(root)))
+                add(root, category, keep)
+                if conflicting_value is not None:
+                    add(root, f"{category}:{filename}", keep)
 
     ledger: list[dict] = []
     ledger_path = home / "protected-roots.json"
@@ -1091,8 +1357,8 @@ def inspect_protection(home: Path, settings: dict, state: dict, sessions: list[d
         "add": [path for path in keep if path not in ledger_paths],
         "drop": [entry["path"] for entry in current if not entry["default_keep"]],
         "ledger": sorted(path for path in ledger_paths if isinstance(path, str)),
-        "extra_state": extra_state,
-        "legacy_state": legacy_state,
+        "extra_state": setting_states["extra"],
+        "legacy_state": setting_states["legacy"],
         "issues": issues,
         "notes": notes,
     }
@@ -1216,8 +1482,9 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
             "namespace_plan": "unknown",
         }
 
-    if (known_install and settings and database.get("state") == "readable"
-            and database.get("scope_mode") != "instance"
+    already_instance = database["namespace_plan"] == "already-instance"
+    if (known_install and settings and database["state"] == "readable"
+            and not already_instance
             and _installed_setting(settings, state, "AGENTSTACK_PROJECT_KEY")[0]
             in {"absent", "present-empty"}):
         issues.append(_issue(
@@ -1230,20 +1497,28 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         sessions, session_notes, session_issues = inspect_sessions(settings)
         persistent, persistent_issues = inspect_persistent(settings)
         notes.extend(session_notes)
-        issues.extend(session_issues)
-        issues.extend(persistent_issues)
         writer_issues: list[dict] = []
         writers = inspect_writers(home, settings, state, sessions, persistent, writer_issues)
-        issues.extend(writer_issues)
+        for issue in session_issues + persistent_issues + writer_issues:
+            if already_instance and issue["code"] == "WRITER_STATE_UNVERIFIED":
+                notes.append(f"{issue['code']}: {issue['message']}")
+            else:
+                issues.append(issue)
     else:
         sessions, persistent, writers = [], [], []
         notes.append("Fresh installation: existing terminal sessions are not part of this install.")
     protection = inspect_protection(home, settings, state, sessions, persistent, keep_legacy)
-    issues.extend(protection.pop("issues", []))
+    for issue in protection.pop("issues"):
+        if already_instance and issue["code"] in {
+            "PROTECTION_SETTINGS_INCOMPLETE", "PROTECTION_SETTINGS_CONFLICT",
+        }:
+            notes.append(f"{issue['code']}: {issue['message']}")
+        else:
+            issues.append(issue)
 
     if not database["projects"] and not issues and not known_install:
         notes.append("No previous installation was found; a fresh install creates one project.")
-    if database.get("scope_mode") == "instance":
+    if already_instance:
         notes.append("Mail already reports scope_mode=instance; no migration is pending.")
 
     blocked = [item for item in issues if item.get("severity") != "unknown"]
@@ -1267,6 +1542,37 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     }
 
 
+def cutover_admission(plan: dict) -> dict:
+    """Read-only decision shared by the updater preflight and the isolated runner."""
+    def decision(result, reason, exit_code):
+        return {"result": result, "reason": reason, "exit_code": exit_code}
+
+    if plan.get("schema_version") != 1:
+        return decision("unknown", "PLAN_SCHEMA_UNKNOWN", EXIT_UNKNOWN)
+    database, mail = plan.get("database", {}), plan.get("mail", {})
+    if database.get("namespace_plan") == "invalid-instance":
+        return decision("blocked", "SCOPE_STATE_INVALID", EXIT_BLOCKED)
+    if plan.get("result") == "blocked":
+        return decision("blocked", "PLAN_BLOCKED", EXIT_BLOCKED)
+    if plan.get("result") != "ready":
+        return decision("unknown", "PLAN_UNKNOWN", EXIT_UNKNOWN)
+    if (database.get("state") == "readable" and database.get("scope_mode") == "instance"
+            and database.get("namespace_plan") == "already-instance"):
+        return decision("not-needed", "ALREADY_INSTANCE", EXIT_READY)
+    if plan.get("fresh_install") is True:
+        if database.get("state") == "absent" and mail.get("state") == "absent":
+            return decision("not-needed", "FRESH_INSTALL", EXIT_READY)
+        return decision("unknown", "EXISTING_MAIL_WITHOUT_INSTALL_RECORD", EXIT_UNKNOWN)
+    if mail.get("mode") != "auto":
+        return decision("blocked", "MAIL_AUTO_REQUIRED", EXIT_BLOCKED)
+    if (plan.get("fresh_install") is not False or database.get("state") != "readable"
+            or database.get("scope_mode") != "project" or mail.get("state") != "managed"
+            or mail.get("reachable") is not True or mail.get("db_mismatch") is not False
+            or not database.get("path") or database["path"] != mail.get("db")):
+        return decision("unknown", "MANAGED_PROJECT_SCOPE_REQUIRED", EXIT_UNKNOWN)
+    return decision("ready", "MANAGED_PROJECT_SCOPE", EXIT_READY)
+
+
 def _human(plan: dict) -> str:
     mail, database, protected = plan["mail"], plan["database"], plan["protected"]
     lines = [f"scope-migration: {plan['result']}"]
@@ -1285,7 +1591,8 @@ def _human(plan: dict) -> str:
                  f"scope={scope}")
     for project in database.get("projects", []):
         lines.append(f"    - project {project['slug']} ({project['agents']} agent(s))")
-    lines.append(f"  writers to stop: {len(plan['writers'])}")
+    writers_label = "observed writers" if database.get("namespace_plan") == "already-instance" else "writers to stop"
+    lines.append(f"  {writers_label}: {len(plan['writers'])}")
     for writer in plan["writers"]:
         detail = f" {writer['path']}" if writer.get("path") else ""
         lines.append(f"    - {writer['id']} [{writer['kind']}/{writer['state']}]{detail}")
@@ -1315,6 +1622,9 @@ def _human(plan: dict) -> str:
         lines.append("  notes:")
         for note in plan["notes"]:
             lines.append(f"    - {note}")
+    if "cutover" in plan:
+        admission = plan["cutover"]
+        lines.append(f"  cutover admission: {admission['result']} ({admission['reason']})")
     lines.append(f"  exit: {plan['exit_code']}")
     return "\n".join(lines)
 
@@ -1332,6 +1642,8 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser.add_argument("--mail-db")
     plan_parser.add_argument("--fresh-mcp-url", help="resolved Mail endpoint for a fresh installation only")
     plan_parser.add_argument("--mail-mode", choices=MAIL_MODES)
+    plan_parser.add_argument("--for-cutover", action="store_true",
+                             help="return the updater's strict cutover-admission status")
     plan_parser.add_argument("--keep-explicit", action="store_true",
                              help="the caller explicitly asked to keep the running Mail")
     plan_parser.add_argument(FLAG_KEEP_LEGACY, action="store_true",
@@ -1356,11 +1668,12 @@ def main(argv: list[str] | None = None) -> int:
                                "Run the plan again with --json and report the failure.", "unknown")],
             "notes": [],
         }
+    plan["cutover"] = cutover_admission(plan)
     if args.json:
         print(json.dumps(plan, indent=2, sort_keys=True, ensure_ascii=False))
     else:
         print(_human(plan))
-    return plan["exit_code"]
+    return plan["cutover"]["exit_code"] if args.for_cutover else plan["exit_code"]
 
 
 if __name__ == "__main__":

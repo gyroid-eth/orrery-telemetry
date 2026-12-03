@@ -386,8 +386,8 @@ PY
 }
 
 # Fetches /api/mail-watcher-health from the already-serving dashboard and
-# warns using the exact same watcher_running / status fields the cockpit
-# shows, so doctor cannot report "ok" while the cockpit shows the watcher red.
+# warns using the exact same watcher_running / status fields the desktop client
+# shows, so doctor cannot report "ok" while the desktop client shows the watcher red.
 report_mail_watcher_health() {
   local python_bin="$1"
   local port="$2"
@@ -428,7 +428,7 @@ PY
   # can report watcher_running=true with status=red (>50 pending signals) or
   # status=yellow (signals pending with no recent delivery) when the watcher
   # process is alive but not actually draining mail. Checking watcher_running
-  # alone left doctor reporting "ok" in exactly the case the cockpit shows red.
+  # alone left doctor reporting "ok" in exactly the case the desktop client shows red.
   if [[ "${orphans:-0}" != "0" ]]; then
     echo "warn: ${orphans} old Mail signals have no session (total=${signals}, actionable=${actionable}); notification files retained, Mail inbox unchanged" >&2
     printf '      preview with the installed env: source %q; %q %q; add --prune to remove only old signals whose sessions are still absent\n' "$INSTALL_DIR/env.sh" "$python_bin" "$INSTALL_DIR/dashboard/mail_signals.py" >&2
@@ -459,7 +459,7 @@ report_dashboard_service() {
   fi
 
   # Reuse the dashboard's own /api/mail-watcher-health judgment (same code the
-  # cockpit reads) instead of re-deriving it here: all items can be "ok" while
+  # desktop client reads) instead of re-deriving it here: all items can be "ok" while
   # the watcher is actually down, which is exactly what went unreported in the
   # 2026-10-05 two-user-on-one-Mac lock collision.
   if [[ "$endpoint_serving" -eq 1 ]]; then
@@ -718,14 +718,15 @@ PYPLUGIN
     enabled)
       echo "ok: Codex history binding plugin installed and enabled ($plugin_id)"
       local lifecycle_unknown="note: Codex lifecycle hook approval is unknown; open /hooks in Codex to review/approve the AgentStack hooks, then start a new Codex process before expecting BOUND history."
+      local core_home="${INSTALL_DIR:-${AGENTSTACK_HOME:-$HOME/.agentstack}}"
       local reservation_diagnostic="${SCRIPT_DIR:-}/codex-reservation-status.py"
-      [[ -f "$reservation_diagnostic" ]] || reservation_diagnostic="${INSTALL_DIR:-${AGENTSTACK_HOME:-$HOME/.agentstack}}/bin/lib/codex-reservation-status.py"
+      [[ -f "$reservation_diagnostic" ]] || reservation_diagnostic="$core_home/bin/lib/codex-reservation-status.py"
       if [[ -f "$reservation_diagnostic" ]]; then
         # Start the app-server under the child's login PATH, as the plugin
         # listing above does; doctor's own PATH may find a different node.
         set -- "$PYTHON_BIN" "$reservation_diagnostic" \
           --codex-binary "$codex_bin" --codex-home "$codex_home" \
-          --cwd "${AGENTSTACK_PROJECT_KEY:-$PWD}" --plugin-id "$plugin_id"
+          --cwd "${AGENTSTACK_PROJECT_KEY:-$PWD}" --plugin-id "$plugin_id" --core-home "$core_home"
         if [[ -n "${CHILD_SHELL:-}" ]]; then
           set -- env CLAUDECODE=1 AGENTSTACK_RESERVED_IDENTITY=1 AGENTSTACK_CODEX_BIN="$codex_bin" \
             "$CHILD_SHELL" -lc "${CODEX_CHILD_PATH_SETUP:-}"'; exec "$0" "$@"' "$@"

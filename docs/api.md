@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":69}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -101,7 +101,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–68 と、fresh の API 34–50、52、53、55–68 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–69 と、fresh の API 34–50、52、53、55–69 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
@@ -432,13 +432,44 @@ API 53 の Antigravity は `permission_source: "launch"` とともに権限を�
   両方の平均はログ末尾 64 KiB に含まれる有効な要求の出力 token 合計を、
   それらの所要秒数の合計で割った値です。`decode_active` は `false` です。
 
-- API 68 は稼働中の Hermes と Antigravity も対象にします。Hermes は完了した
+- API 69 は稼働中の Hermes と Antigravity も対象にします。Hermes は完了した
   モデル要求の出力 token と所要時間、Antigravity の対話セッションは観測できた
   モデル応答の出力 token と呼び出しの経過時間を使います。どちらも照合済みの
   会話と現在の起動に属するサイドカーのみを読み、`decode_source: "request"` と
   `decode_active: false` を返します。Antigravity の時間は観測値のため
   `decode_estimated: true` です。ヘッドレスの記録は保存され、legacy の
   対話 roster には含まれません。
+
+### コンテキスト交代の根拠データ（legacy、envelope version 1）
+
+POSIX の legacy Dashboard では、`GET /api/agents?scope=live` に `X-Orrery-Context-Rotation: 1` ヘッダーを付けると、応答のトップレベルに `context_rotation_evidence_version: 1` を返します。このヘッダーがなければ、従来の応答フィールドと観測経路を使います。根拠データの version は Dashboard 全体の API 世代とは独立しています。fresh と global ではこの根拠データは利用できません。
+
+`context_rotation_evidence` は、稼働中で管理下にある一時的な子、その現在の親・Mail 所有者・プロセス世代、および未完了の担当に対する安全な区切りの明示記録を照合できた行に付きます。常駐、独立セッション、子孫のいる親、作業中・停止済み・退役済み・停止状態・圧縮中・承認待ち・質問中は対象外です。入力待ちの表示だけでは担当の状態や区切りを確認できません。
+
+| フィールド | 意味 |
+| --- | --- |
+| `managed_ephemeral_child`、`has_children` | それぞれ `true` と `false`。子孫を確認した場合は記録を採用しません。 |
+| `mail_instance_id`、`mail_agent_id` | 現在の Mail インスタンスと、同インスタンス内の正の整数の登録 ID。 |
+| `assignment_id`、`assignment_state` | 操作者が指定した安定した担当 ID と `unfinished`。 |
+| `generation` | 現在の行の `session_action_revision`。 |
+| `checkpoint_safe`、`checkpoint_at` | `true` と申告の時刻（Unix 秒）。15 秒で失効し、ネイティブ transcript が変化した場合や記録を取り消した場合も無効になります。 |
+| `context` | `source`（`claude_statusline` または `codex_rollout`）、`ctx_used` と一致する `used_percent`、元の `observed_at`（Unix 秒）、照合済み `session_id` と `generation`。観測は 120 秒で失効します。 |
+| `git`、`reservation_paths` | 任意の Git スナップショット（`branch`、`head`、`has_uncommitted_changes`）と現在の Mail 所有者について確認した有効な予約の絶対パスまたはパターン。空リストは予約なしを示し、確認できない項目は省略します。 |
+
+ペイン由来の使用率は通常の `ctx_used` に引き続き表示できます。根拠データには検証済みのネイティブ観測だけを使います。ポーリングで同じ値を読み直しても元の観測時刻は変わりません。Codex CLI など、待機中に追加の観測が出ないハーネスでは、異なる時刻の 2 観測を要求する利用側に候補が現れない場合があります。
+
+操作者は、担当が引き続き必要で、子孫・進行中の作業・質問・承認待ち・未確定の外部書き込みがないことを確認した時点で区切りを記録します。現在の行の `session_action_revision`、`history_session_id`、照合済みの `transcript_path` を使います。Mail インスタンス ID と登録 ID は instance の一覧、または project モードでは認証済みの Mail 読み取り（`health_check`、`whois` など）で確認します。同じ担当には同じ ID を使います。
+
+```bash
+python3 -m dashboard.context_rotation_evidence \
+  --runtime-dir "$TELEMETRY_RUNTIME_DIR" \
+  --mail-instance-id "$MAIL_INSTANCE_ID" --mail-agent-id "$MAIL_AGENT_ID" \
+  --generation "$SESSION_ACTION_REVISION" --session-id "$NATIVE_SESSION_ID" \
+  --assignment-id "$ASSIGNMENT_ID" --transcript "$NATIVE_TRANSCRIPT" \
+  --confirm-safe-unfinished-leaf
+```
+
+checkout またはインストール先のルートで実行します。runtime には既存ディレクトリの物理絶対パスを指定します。helper は runtime 配下の所有者専用ディレクトリ `context-rotation-checkpoints` に権限 `0600` の記録をアトミックに保存します。数値のエージェント ID に対応する記録を削除すると取り消せます。信頼できる Git の作業ディレクトリを `--workdir` に渡すと Git の状態を記録します。変更フラグはワークツリーとインデックスが対象です。未保存のエディタ編集は別に確認してください。一覧 API は根拠を読み取るだけです。
 
 ### 単一スコープの読み取り（legacy、API 62）
 
@@ -1077,7 +1108,7 @@ API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止し�
 
 API 39から、snapshotのagentに任意の`work_disp`を含めます。稼働中かつ`act_state: work`で、上流の短い経過表示（例`2m05s`）を検証できたときだけです。停止・別状態・欠損・不正値では欄を付けず、表示側で経過を推測しません。
 
-API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。API 68 では Hermes と Antigravity の対話セッションにも同じ投影を適用します。
+API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。API 69 では Hermes と Antigravity の対話セッションにも同じ投影を適用します。
 
 API 47 の旧運用では、稼働中の Claude Code・Codex CLI・dsh・Hermes の現在の tmux 画面に compact の操作表示を確認できた場合、`/api/agents` とスマホの snapshot の該当行に `reader_phase: "compacting"` を含めます。経過表示があれば `reader_phase_elapsed`（例 `2m 05s`）も含めます。既存の画面観測を使い、スマホには状態と経過表示だけを渡します。
 
@@ -1103,6 +1134,19 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 
 本文と対応metadataは一緒に24h期限/LRU/byte予算で破棄します。scope変更で全失効、tapのcache hitも現在のcanonical revisionを再照合し、失敗時は古い本文を返しません。24hはcache範囲だけで、30d/全履歴の公開済eventも単件取得でき、古い本文はcache外です。reader停止でworkerをstop/joinして全内容を消します。新loopback APIもglobalでは501で、旧DBにfallbackしません。通常の閲覧ではターミナルや成果物は読みません。Terminalは下記の別opt-inです。本人認証と指定端末の制限は別で、配備時にはguideの実端末確認が必要です。
 
+## スマホの起動フォルダ選択（API 68）
+
+「Send from phone」が有効な場合、`GET /view/spawn` は `folder_picker: true` を返します。所有者認証付きのフォルダ取得経路は、どちらも同じ応答の32文字の `catalog` トークンと、現在のモバイルセッションの世代を照合します。
+
+- `GET /view/spawn/dirs?catalog=<token>&directory=<index>` は `roots`、ルートから現在地までの `breadcrumbs`、直下の `directories` を返します。`directory` の省略時は先頭の認可済みルートを開きます。
+- `GET /view/spawn/dir-search?catalog=<token>&directory=<index>&q=<name>` は発行済みフォルダの配下を検索します。検索語は255文字以内の空でないフォルダ名の一部を UTF-8 の URL クエリとして渡します。
+
+フォルダ行は Demo モードでも `index`、`label`、許可ルート内の正規化済み `path` を返します。スマホにはフォルダ名とパンくずが表示され、ユーザー名・ホスト名・カスタム伏字語には通常の Demo モードの画面マスクが適用されます。同じ正規化済みフォルダはカタログの番号と `native_browser: true` の許可を引き継ぎます。ルート32件、パンくず64件、直下500件、検索30件、カタログ内の追加登録2,048件を上限とし、切り詰め時は `truncated` を返します。不正なクエリや未発行の番号は400、カタログの失効や世代不一致は409、利用できないフォルダは404、上流の障害は503です。relay は手元の Dashboard のフォルダ API を使用します。`/api/fs/dirs` は `mode=browse` で認可済み `roots` を追加し、`mode=scope` で子フォルダを列挙せずにパスを解決して `roots` を返します。`mode` を省略した場合の応答項目は従来どおりです。
+
+既定候補、ルート、パンくず、一覧・検索結果、`last_directory` では、実際のホームディレクトリを指す項目だけが `home: true` を含みます。スマホはその項目を `~` と表示し、名前が `~` のフォルダでは通常どおりパスとツールチップを表示します。
+
+`POST /view/spawn` の `directory` は従来どおり整数です。利用可能な既定候補は元の順番で並び、番号は発行元のカタログでのみ使用できます。relay は選択先の正規化パスを再検証し、その後でセッション世代を照合してから起動を転送します。ローカルの `POST /api/spawn` には `require_spawn_root: true` を付けます。この指定では dry-run を含め、Dashboard の現在の許可ルート内にある正規化済みの絶対パスが必要です。`remember_directory: true` を指定した起動が受理されると、relay はフォルダ1件をメモリに保持します。Demo モードでも、同じセッション世代の次のカタログは再確認済みの `last_directory` を返します。世代の変更や失効で記録を消します。ブラウザのストレージには実パスを保存しません。利用可能な先頭の既定候補が初期選択です。
+
 ## スマホのTerminal（API 31）
 
 通常の閲覧契約は維持し、別opt-inのpane adapterを追加します。previewとwriteは既定オフで、readerの有効化と`--phone-policy-reviewed`による運用者の申告が必要です（端末限定は複数可の推奨で、製品によるpolicy検証ではありません）。`GET /view/terminal`はcapability、POSTは固定`/view/terminal/{targets,preview,prepare,commit,cancel,status}`だけです。targets/previewを含む全POSTに本人・固定外側Host・単一の一致Origin・有限JSONを要求し、queryや任意proxyは受けません。本文へowner/reader identityを渡せません。readerが固定loopback `/_mobile/terminal/<operation>`へcontract `orrery-mobile-pane-v1`、owner、reader epochを付与し、両側capability/API31を照合します。起動epochが変われば旧handle/intentは失効します。
@@ -1112,6 +1156,12 @@ metadata pageのloopback経路は`/api/mobile-mail-page`、固定24hの内部cac
 previewは既存shared helperのfresh legacy admissionとkernel birthを使い、socket/server/session/pane/UID/bridge incarnationを取得前後に照合します。未知helper/OS/対象は拒否し、Codex launch bindingや登録DBを使いません。固定captureは末尾120行・表示12KiB、収集64KiB・全体3秒、返却JSON全体は実serialized byteで16KiB以内です。ANSI/OSC/C0/C1/方向制御を除去し、literal textと観測時刻・除去/切詰めを返します。本文はcacheしません。収集上限超過では本文を破棄してACK位置を維持し、3秒で終端未着ならそのcontrol streamを隔離して再利用しません。
 
 端末の拡張previewは`X-ORRERY-Mobile-Preview: 120/12288`をloopback側で要求したときだけ有効です。新旧どちらかが古い場合は40行・6KiBを使い、新しいreaderは応答が宣言した上限で検証します。拡張時もJSON全体は16KiBまでで、引用符のescape等で収まらない場合は末尾をさらに短くします。relayはUTF-8で応答し、非ASCII文字を`\uXXXX`へ膨らませません。
+
+### モバイルから稼働中のターンに送信
+
+Reader は `GET /view/terminal` に `X-ORRERY-Mobile-Steer: 1` を付けます。応答が `enabled: true` と `steer: true` を返し、選択中のペインと対応エディタの稼働状態を確認できた場合は **Current turn** を表示します。既定は **Queue** です。Current turn の確認では `prepare` に `mode: "steer"` を付け、応答に同じモードがある場合だけ確認を進めます。対象は 4 KiB 以下の平文 1 行です。添付、参照、承認回答を含む入力は対象外です。
+
+relay は capability・prepare・commit・status・cancel に限り、単一の opt-in ヘッダーを受け付けて転送します。確定・照会・取消でも Steer のモードを保持し、ホストが送信前に実際のペインを再照合します。拒否時は下書きを保持します。結果が不明な場合は送信結果を照会できます。いずれの場合も自動再送は行いません。
 
 prepareは1行4KiB UTF-8を改変せず束縛します。pending最大16件、結果metadataは最大256件/10分、同pane同時送信1件・6件/分です。commitは一回claimし、同write lock内でfresh同一pane検査から全chunk/Enterのwriteまでを行い、lock解放後に全tmux ACKを待ちます。5秒以内の全ACKでaccepted、部分失敗/timeout/errorはunknownで再送・残chunk補送0です。statusは照会のみ。プログラムの同一性や実行完了は保証せず、shell化/既存buffer/外部writer/最終検査後raceは残ります。UIと有効化・停止手順は[mobile guide](https://github.com/gyroid-eth/orrery/blob/master/docs/mobile.md#スマホからpaneを確認して送る)を参照してください。
 

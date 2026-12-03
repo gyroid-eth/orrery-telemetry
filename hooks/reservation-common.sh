@@ -175,7 +175,7 @@ except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
     export AGENTSTACK_SESSION_ID="$SESSION_ID"
     MATCHED_ROOT=""
     if [[ -n "$PROTECTED_ROOTS" ]]; then
-        local remaining="$PROTECTED_ROOTS" root
+        local remaining="$PROTECTED_ROOTS" root match suffix
         # Split only on the protocol delimiter. An unquoted shell word would
         # expand literal [, *, or ? in a physical workspace into sibling paths.
         # This leaves the caller's IFS and pathname-expansion options untouched.
@@ -187,28 +187,58 @@ except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
             esac
             root="$(expand_path "$root")"
             [[ -z "$root" ]] && continue
-            root=$("${AGENTSTACK_PYTHON:-python3}" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$root") || {
-                echo "RESERVATION PATH INVALID: cannot resolve protected root" >&2
+            match=$("${AGENTSTACK_PYTHON:-python3}" -c '
+import os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+target = Path(sys.argv[2])
+try:
+    suffix = target.relative_to(root)
+except ValueError:
+    # POSIX realpath preserves spelling on case-insensitive volumes. Match
+    # the existing directory identity even when the target is a new file.
+    try:
+        root_stat = root.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        sys.exit(0)
+    ancestors = target.parents if target.is_symlink() else (target, *target.parents)
+    for ancestor in ancestors:
+        try:
+            if os.path.samestat(ancestor.stat(), root_stat):
+                suffix = target.relative_to(ancestor)
+                break
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    else:
+        sys.exit(0)
+# Reuse the same no-follow directory-entry spelling as the instance
+# resolver. Existing entries use stored spelling, missing tails stay literal.
+sys.path.insert(0, sys.argv[3])
+from protected_roots import physical_spelling
+print(root)
+print(physical_spelling(root, suffix.parts).relative_to(root))
+' "$root" "$FILE_PATH" "$(dirname "$PROJECT_CONTEXT_LIB")/../bin/lib") || {
+                echo "RESERVATION PATH INVALID: cannot compare protected root" >&2
                 return 2
             }
-            [[ "$root" != "/" ]] && root="${root%/}"
-            case "$FILE_PATH" in
-                "$root"|"${root%/}/"*)
-                    MATCHED_ROOT="$root"
-                    break
-                    ;;
-            esac
+            if [[ -n "$match" ]]; then
+                MATCHED_ROOT="${match%%$'\n'*}"
+                suffix="${match#*$'\n'}"
+                break
+            fi
         done
     fi
     [ -n "$MATCHED_ROOT" ] || return 1
 
-    REL_PATH="${FILE_PATH#"${MATCHED_ROOT%/}/"}"
-    if [[ "$REL_PATH" == "$FILE_PATH" ]]; then
+    if [[ "$suffix" == "." ]]; then
+        FILE_PATH="$MATCHED_ROOT"
         REL_PATH="$(basename "$FILE_PATH")"
+    else
+        FILE_PATH="${MATCHED_ROOT%/}/$suffix"
+        REL_PATH="$suffix"
     fi
-    # Managed agents may protect nested folders within the same Mail namespace.
-    # Scope matching stays root-based; reservation identity must not depend on
-    # the first matching root or two agents can edit one file concurrently.
+    # Managed agents use the same absolute key across nested protected roots.
     if [[ "${AGENTSTACK_PROTECTION_CONTEXT:-}" == "workspace-v1" ]]; then
         REL_PATH="$FILE_PATH"
     fi

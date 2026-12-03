@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 68
+API_GENERATION = 69
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -85,7 +85,7 @@ try:
     from dashboard import chrome_readiness, codex_models, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, dsh_history, hermes_history, spawn_failure, turn_outcome, turn_stalls
     from dashboard.display_cache import _TimedReuse
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation
+    from dashboard import context_observation, context_rotation_evidence
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     import chrome_readiness
@@ -98,6 +98,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_helpers
     import harness_context
     import context_observation
+    import context_rotation_evidence
     import harness_activity
     import dsh_history
     import hermes_history
@@ -1079,6 +1080,22 @@ def _parse_process_tree(
     return (names, children) if names else None
 
 
+def _read_process_tree():
+    if sys.platform != "win32":
+        try:
+            result = subprocess.run(
+                ["ps", "-axo", "pid=,ppid=,comm="],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if result.returncode == 0:
+                return _parse_process_tree(result.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def _process_tree_snapshot(*, fresh: bool = False) -> tuple[dict[int, str], dict[int, list[int]]] | None:
     """Return one cached host process tree, or None when it cannot be measured.
 
@@ -1092,20 +1109,7 @@ def _process_tree_snapshot(*, fresh: bool = False) -> tuple[dict[int, str], dict
         if not fresh and cached_at and now - cached_at < _PROCESS_TREE_TTL:
             return _PROCESS_TREE_CACHE.get("tree")  # type: ignore[return-value]
 
-        tree = None
-        if sys.platform != "win32":
-            try:
-                result = subprocess.run(
-                    ["ps", "-axo", "pid=,ppid=,comm="],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                )
-                if result.returncode == 0:
-                    tree = _parse_process_tree(result.stdout)
-            except (OSError, subprocess.SubprocessError):
-                tree = None
-
+        tree = _read_process_tree()
         _PROCESS_TREE_CACHE.update(ts=now, tree=tree)
         return tree
 
@@ -1223,19 +1227,22 @@ def _agent_process_pid(
     return None
 
 
-def _action_process_births(pids):
+def _action_process_births(pids, *, require_running=False):
     if not pids:
         return {}
+    columns = "pid=,stat=,lstart=" if require_running else "pid=,lstart="
     try:
-        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", "pid=,lstart="],
+        out = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-o", columns],
                              env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return {}
     births = {}
     for line in out.stdout.splitlines():
-        parts = line.split(maxsplit=1)
-        if len(parts) == 2 and parts[0].isascii() and parts[0].isdigit():
-            births[int(parts[0])] = parts[1].strip()
+        parts = line.split(maxsplit=2 if require_running else 1)
+        if require_running and (len(parts) != 3 or parts[1].startswith(("T", "t", "Z", "X"))):
+            continue
+        if len(parts) >= 2 and parts[0].isascii() and parts[0].isdigit():
+            births[int(parts[0])] = parts[-1].strip()
     return births
 
 
@@ -1291,6 +1298,58 @@ def _agent_process_alive(
         pid, unknown = _native_harness_pid(root, process_tree, program)
         return None if unknown else pid is not None
     return _agent_process_pid(root, process_tree, program) is not None
+
+
+def _rotation_active_panes(names):
+    fmt = SEP.join(("#{session_name}", "#{window_active}#{pane_active}", "#{pane_dead}",
+                    "#{session_id}", "#{pid}", "#{session_created}", "#{pane_id}", "#{pane_pid}",
+                    "#{AGENTSTACK_CODEX_LAUNCH_ID}"))
+    output = _tmux_stdout(["list-panes", "-a", "-F", fmt])
+    if not output:
+        return {}
+    sessions = {}
+    seen = set()
+    for line in output.splitlines():
+        parts = _split_tmux_fields(line)
+        if len(parts) != 9:
+            return {}
+        name, active, dead, sid, server, created, pane_id, pane_pid, marker = parts
+        if active != "11" or name not in names:
+            continue
+        if name in seen:
+            return {}
+        seen.add(name)
+        if dead == "0" and re.fullmatch(r"%[0-9]+", pane_id):
+            sessions[name] = dict(session_id=sid, server_pid=server, created=_to_int(created),
+                                  pane_id=pane_id, pane_pid=_to_int(pane_pid), codex_launch_id=marker)
+    return sessions
+
+
+def _rotation_launch_revisions(rows):
+    """Return process revisions and the active panes they were measured from."""
+    names = {row["name"]: row.get("program") for row in rows}
+    sessions = _rotation_active_panes(names)
+    if not sessions:
+        return {}
+    tree = _read_process_tree()
+    launches = {}
+    for name, session in sessions.items():
+        program = names[name]
+        if _agent_process_alive(session["pane_pid"], tree, program) is True:
+            fields = _action_launch_fields(session, program, tree)
+            if fields is not None:
+                launches[name] = fields
+    births = _action_process_births({pid for fields in launches.values() for pid in fields[3:5]}, require_running=True)
+    if not births:
+        return {}
+    # The old process can stay live after tmux selects a different pane.
+    current = _rotation_active_panes(launches)
+    return {
+        name: (revision, current[name])
+        for name, fields in launches.items()
+        if current.get(name) == sessions[name]
+        and (revision := _action_launch_revision(fields, births)) is not None
+    }
 
 
 def _codex_process_alive(
@@ -1418,6 +1477,10 @@ class _DisplayBusy(Exception):
     """A cold display request waited too long for a shared answer."""
 
 
+class _RotationAnswerExpired(Exception):
+    """A roster's opt-in evidence changed before delivery."""
+
+
 class _DisplayReuse:
     """Keep the last successful display result while one refresh runs per query."""
 
@@ -1436,6 +1499,12 @@ class _DisplayReuse:
         with self._lock:
             self._generation += 1
             self._entries.clear()
+
+    def discard(self, key, answer):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[1] is answer:
+                del self._entries[key]
 
     def get(self, key, compute, *, deadline: float | None = None):
         if deadline is None:
@@ -1511,7 +1580,7 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
-def _roster_response_body(reuse, history_days, scope):
+def _roster_response_body(reuse, history_days, scope, *, rotation=False):
     """Keep deferred enrichment inside the display generation contract.
 
     An answer can be invalidated after get() returns but before its lazy
@@ -1519,17 +1588,27 @@ def _roster_response_body(reuse, history_days, scope):
     """
     deadline = time.monotonic() + reuse.WAIT_LIMIT
     key = ("agents", history_days)
+
+    def compute():
+        if rotation:
+            return _AgentsAnswer(history_days, live_first=True, rotation=True)
+        return _AgentsAnswer(history_days, scope == "live")
+
     while True:
         with reuse._lock:
             generation = reuse._generation
-        answer = reuse.get(key, lambda: _AgentsAnswer(history_days, scope == "live"), deadline=deadline)
+        answer = reuse.get(key, compute, deadline=deadline)
         with reuse._lock:
             current = generation == reuse._generation
         if current:
-            body = answer.body(scope, deadline=deadline)
-            with reuse._lock:
-                if generation == reuse._generation:
-                    return body
+            try:
+                body = answer.body(scope, deadline=deadline)
+            except _RotationAnswerExpired:
+                reuse.discard(key, answer)
+            else:
+                with reuse._lock:
+                    if generation == reuse._generation:
+                        return body
         if time.monotonic() >= deadline:
             raise _DisplayBusy()
 
@@ -1553,14 +1632,26 @@ class _AgentsAnswer:
     rows, not projects.
     """
 
-    def __init__(self, history_days: float | None, live_first: bool = False) -> None:
+    rotation = None
+
+    def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False) -> None:
         defer = live_first and _INSTANCE_SCOPE is None and not GLOBAL_MODE and not FRESH_MODE
+        if rotation:
+            self.rotation = context_rotation_evidence.Evidence(
+                RUNTIME_DIR, open_mail=_db, read_private=_card_private_mapping,
+                read_claude=context_observation.claude_context, read_launches=_rotation_launch_revisions,
+                read_panes=_rotation_active_panes, clock=time.time,
+            )
         with _display_observation_scope():
-            self.payload = {
-                "ts": int(time.time()),
-                "history_days": history_days,
-                "agents": build_agents(history_days, defer_history=True) if defer else build_agents(history_days),
-            }
+            self.payload = {"ts": int(time.time()), "history_days": history_days}
+            if self.rotation is not None:
+                self.payload.update(
+                    agents=build_agents(history_days, rotation_evidence=self.rotation),
+                    context_rotation_evidence_version=context_rotation_evidence.VERSION,
+                )
+            else:
+                self.payload["agents"] = (build_agents(history_days, defer_history=True)
+                                          if defer else build_agents(history_days))
         if _INSTANCE_SCOPE is None:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
         else:
@@ -1573,6 +1664,13 @@ class _AgentsAnswer:
 
     def body(self, scope: str, *, deadline: float | None = None) -> bytes:
         scope = "live" if scope == "live" else ""
+        if self.rotation is not None:
+            payload = self._view("live")
+            rows = self.rotation.current_rows(payload["agents"], payload["ts"])
+            if rows is None:
+                raise _RotationAnswerExpired()
+            payload["agents"] = rows
+            return json.dumps(payload, ensure_ascii=False).encode()
         # Do not hold the serialization lock while enriching historical rows:
         # live followers can still consume the original lightweight snapshot.
         if scope != "live" and isinstance(self.payload["agents"], _DeferredAgentRows):
@@ -1618,6 +1716,7 @@ _STOPPED_BINDING_REUSE_SECONDS = 30.0
 
 
 _AGENTS_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
+_AGENTS_ROTATION_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 # /api/graph is reused the same way, for the same time.
 _GRAPH_REUSE = _DisplayReuse(AGENTS_REUSE_SECONDS)
 _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
@@ -1628,6 +1727,7 @@ def invalidate_display_reuse() -> None:
     global _GRAPH_CACHE
     _DISPLAY_SESSION_OBSERVATION.invalidate()
     _AGENTS_REUSE.invalidate()
+    _AGENTS_ROTATION_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
     with _parent_env_lock:
         _parent_env_memo.clear()
@@ -2649,7 +2749,7 @@ def _card_antigravity_permissions(plan, screen_launch, project, identity, *, sel
     return {**agent_card.antigravity_tool_permissions(spec, mode), "browser_mode": browser_mode}
 
 
-def _session_context_fields(row, session, registration, provenance):
+def _session_context_fields(row, session, registration, provenance, *, include_observed_at=False):
     """Overlay provider data on the pane fields after live-history verification."""
     if (row.get("running") is not True or not session or not registration
             or row.get("history_binding") != "bound" or row.get("reader_phase") == "compacting"):
@@ -2657,6 +2757,8 @@ def _session_context_fields(row, session, registration, provenance):
     sid, transcript = row.get("history_session_id"), row.get("transcript_path")
     program, created = row.get("program"), session.get("created")
     if program in ("claude", "claude-code"):
+        if include_observed_at:
+            return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created, include_observed_at=True)
         return context_observation.claude_context(RUNTIME_DIR, sid, transcript, created)
     if program in _CODEX_PROGRAMS and provenance:
         expected_at = provenance.get("expected_at")
@@ -2664,11 +2766,14 @@ def _session_context_fields(row, session, registration, provenance):
         if (type(expected_at) in (int, float) and 0 < expected_at <= now
                 and type(created) in (int, float) and 0 < created <= now):
             # Resume can temporarily retain the preceding history receipt.
+            if include_observed_at:
+                return context_observation.codex_context(sid, transcript, max(created, expected_at), include_observed_at=True)
             return context_observation.codex_context(sid, transcript, max(created, expected_at))
     return {}
 
 
-def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None):
+def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None,
+                       rotation_evidence=None):
     name, program = row["name"], row.get("program")
     channels = (program in {"claude", "claude-code"}
                 and _uses_claude_channels(session.get("pane_pid"), process_tree))
@@ -2718,12 +2823,14 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     cwd = agent_card.absolute_cwd(session.get("cwd")) if kind else None
     candidate_parent = agent_card.parent_name(session.get("parent_agent"), name) if kind else None
     parent = _card_session_env(name, session, "PARENT_AGENT", candidate_parent) or None
+    live_parent = parent
     parent_state = "child" if parent else "top" if row.get("parentless") is True else None
     model = effort = computer = browser = spec = None
     managed_screen = adoption = False
     effort_extra = {}
     decode = None
     provenance = {}
+    state = None
     permission_reason = (_PERMISSION_SETTINGS_MISSING if kind in {"claude", "codex", "antigravity", *harness_runtime.HARNESSES}
                          else _PERMISSION_UNSUPPORTED)
     if kind == "codex":
@@ -2906,6 +3013,20 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     elif session.get("mail_disabled") == "1":
         permission_reason = "Conversation-only resume has no saved permissions"
 
+    checkpoint = (rotation_evidence.checkpoint(row, registration, state, live_parent, resident_reason, kind, provenance)
+                  if rotation_evidence is not None else None)
+    if checkpoint is not None and not _card_session_env(name, session, "AGENTSTACK_RESERVED_IDENTITY", "1"):
+        checkpoint = None
+    if checkpoint is not None and kind == "codex":
+        marker = session.get("codex_launch_id", "")
+        if not (isinstance(marker, str) and re.fullmatch(r"[0-9a-f]{32}", marker)
+                and _card_session_env(name, session, "AGENTSTACK_CODEX_LAUNCH_ID", marker)):
+            checkpoint = None
+    if checkpoint is None:
+        context_fields = _session_context_fields(row, session, registration, provenance)
+    else:
+        context_fields = _session_context_fields(row, session, registration, provenance, include_observed_at=True)
+        rotation_evidence.record(row, registration, live_parent, kind, checkpoint, context_fields)
     return {
         **({"permission_resume_supported": not permission_reason, "permission_resume_reason": permission_reason}
            if permission_reason != _PERMISSION_UNSUPPORTED else {}),
@@ -2913,7 +3034,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
         "cwd": cwd, "model_id": model, "effort": effort, "harness_kind": kind, **effort_extra,
         **_decode_card(decode, running=row.get("running")),
         "ctx_window_tokens": harness_context.window_tokens(row.get("ctx_window")) if kind else None,
-        **_session_context_fields(row, session, registration, provenance),
+        **context_fields,
         **({"ctx_used": None, "ctx_window": None, "ctx_window_tokens": None} if kind == "antigravity" else {}),
         "computer_use": computer, "browser_use": browser, **observed,
         "parent_state": parent_state, "parent_agent": parent,
@@ -2992,7 +3113,8 @@ def _stalled_turn_fields(row: dict, now: float) -> dict:
 
 
 @_with_registration_batch
-def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False) -> list[dict]:
+def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_history: bool = False,
+                 rotation_evidence=None) -> list[dict]:
     """Roster rows for the DECK. Live tmux sessions always appear; agents known
     only to ORRERY Mail (gone / retired) appear when their last activity falls
     within `history_days` (None = every agent ever registered)."""
@@ -3056,7 +3178,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             reader_fields["reader_phase"] = "compacting"
             if phase[1]:
                 reader_fields["reader_phase_elapsed"] = phase[1]
-        pane_model = _pane_model_for(rt.get("pane_model"), (m or {}).get("program"))
         rows.append(
             {
                 "name": name,
@@ -3079,17 +3200,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 "requested_name": substitutions.get(name, ""),
                 "cmd": s["cmd"],
                 "live": live,
-                # pane のステータスバー由来を優先（warm pool claim で DB
-                # の model が実 model と乖離するケースを救う）。
-                "model": _display_model(pane_model) or
-                         (m or {}).get("model", ""),
-                "model_raw": pane_model or (m or {}).get("model_raw", ""),
+                **_agent_model_fields(rt.get("pane_model"), (m or {}).get("model_raw"), program,
+                                      registered_display=(m or {}).get("model")),
                 "program": program,
-                "provider": _provider_of(
-                    pane_model
-                    or (m or {}).get("model_raw")
-                    or (m or {}).get("model")
-                    or (m or {}).get("program")),
                 "ctx_window": (rt.get("ctx_window") if program in harness_runtime.HARNESSES else
                                rt.get("ctx_window") or _ctx_window(
                                    (m or {}).get("model_raw") or (m or {}).get("model"))),
@@ -3163,9 +3276,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     "category": "retired" if r["retired"] else "gone",
                     "running": False, "attached": False, "mail_linked": False,
                     "cmd": "", "live": "",
-                    "model": _display_model(r["model"]), "model_raw": r["model"],
+                    **_agent_model_fields(None, r["model"], r["program"]),
                     "program": r["program"] or "",
-                    "provider": _provider_of(r["model"]),
                     "ctx_window": None if r["program"] in harness_runtime.HARNESSES else _ctx_window(r["model"]),
                     "ctx_used": None, "act_state": None,
                     "work_disp": None, "last_disp": None,
@@ -3222,12 +3334,15 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     annotations = _annotations()
     observed_now = time.time()
     codex_catalog = ()
-    if any(rt.get("codex_card_model") and not codex_models.is_model_id(rt["codex_card_model"])
-           for rt in runtime_by_name.values()):
+    if any(row.get("program") in _CODEX_PROGRAMS
+           and (model := runtime_by_name.get(row["name"], {}).get("codex_card_model"))
+           and not codex_models.is_model_id(model) for row in rows):
         codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
     permission_browser_modes = None
     permission_browser_unavailable = {}
     permission_browser_personal = {}
+    card_fields = (_agent_card_fields if rotation_evidence is None
+                   else functools.partial(_agent_card_fields, rotation_evidence=rotation_evidence))
     record_timing("inputs")
     def enrich(row, *, deferred=False):
         nonlocal claude_history_index, permission_browser_modes
@@ -3273,9 +3388,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 registration = {"agent_id": registered["id"], "project_key": project_key,
                                 "program": registered["program"], "model": registered["model"]}
         screen_launch = screen_launches.get(name) if name not in unbound_panes else None
-        row.update(_agent_card_fields(row, session or {}, runtime_by_name.get(name, {}),
-                                      registration, codex_catalog, screen_launch=screen_launch,
-                                      process_tree=process_tree))
+        row.update(card_fields(row, session or {}, runtime_by_name.get(name, {}),
+                               registration, codex_catalog, screen_launch=screen_launch, process_tree=process_tree))
         row.update(_stalled_turn_fields(row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
@@ -3341,6 +3455,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         observe(row)
         record_timing("cards")
     _prune_observed({row["name"] for row in rows})
+    if rotation_evidence is not None:
+        rotation_evidence.attach(rows)
 
     order = {
         "agent": 0,
@@ -4226,7 +4342,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "work_disp": rt.get("work_disp"),    # work 中の経過（live）
             "work_secs": rt.get("work_secs"),
             "last_disp": rt.get("last_disp"),    # wait 中の直前ターン尺
-            "pane_model": rt.get("pane_model"),  # ステータスバー由来モデル
+            "pane_model": _pane_model_for(rt.get("pane_model"), program),
         }
 
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
@@ -4248,14 +4364,8 @@ def graph_payload(days: float, show_all: bool) -> dict:
          # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
                         else lv.get("ctx_window") or _ctx_window(n.get("model"))),
-         # モデル: pane 由来を優先 (warm pool claim で DB が乖離するケース)
-         #   display 形式に揃える (build_agents と同じ正規化)
-         "model": _display_model(_pane_model_for(lv.get("pane_model"), n.get("program")))
-                  or _display_gpt_model(n.get("model")) or n.get("model"),
-         "model_raw": _pane_model_for(lv.get("pane_model"), n.get("program")) or n.get("model") or "",
-         # provider: family ベースで anthropic / openai 等を判定（logo 用）
-         "provider": _provider_of(_pane_model_for(lv.get("pane_model"), n.get("program"))
-                                  or n.get("model") or n.get("program"))}
+         **_agent_model_fields(lv.get("pane_model"), n.get("model"), n.get("program"),
+                               registered_display=_display_gpt_model(n.get("model")) or n.get("model"))}
         for n in nodes
         if n["name"] in keep
     ]
@@ -8577,15 +8687,19 @@ try:
     from dashboard.terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, reader_compaction,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
+        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
 except ModuleNotFoundError:
     from terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, reader_compaction,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
+        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
+        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
     )
 # --------------------------------------------------------------------------- #
 # Agent runtime probe — コンテキスト残量(HP) + 動作状態を tmux ペインから読む
@@ -8642,48 +8756,8 @@ _WIN_TRUNC_RE = re.compile(
     r"(?im)^\s*Model:\s*[^\n]*\bwith\s+([\d.]+\s*[MK])\s+"
     r"con(?:t(?:e(?:x(?:t)?)?)?)?(?:[.…]{1,3})?\)?\s*$"
 )
-# 実モデル: pane のステータスバーに出る文字列を直読み。
-#   Claude Code: "| Opus 4.6 | ctx: 59% used"
-#   Codex:       "gpt-5.4 xhigh · Context 46% left"
-# 登録時 model 文字列は warm pool claim 等で書き換わるため信用しない。
-#   2026-09-04: Fable/Mythos を追加。未知の Claude family だと statusline を
-#   素通りし、末尾10行の会話中に出た "gpt-5.6" を実モデルと誤読して provider
-#   まで openai に化けた（ProOpus が cockpit で Codex 表示になった実害）。
-#   同時に、ctx 表示と同じ行（= statusline）を最優先で読むようにし、会話中の
-#   モデル名（"gpt-5.6-sol に委任"）を statusline より先に拾わないようにする。
-_CODEX_EFFORT = r"(?:low|medium|high|xhigh|max|ultra)"
-# Codex shows an ID ("gpt-5.6-terra medium · ~/dir") or a display name
-# ("GPT-6.1 Terra max · ~/dir"); an effort word must never be the variant.
-_CODEX_MODEL_FOOTER_RE = re.compile(
-    rf"^\s*gpt-\S+(?: (?!{_CODEX_EFFORT}\b)[a-z0-9_]+(?:-[a-z0-9_]+)*)?"
-    rf"\s+{_CODEX_EFFORT}\s+[·•]", re.IGNORECASE)
-_CODEX_WEEKLY_FIELD = r"weekly (?:100|[1-9]?\d)% left"
-_CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY_FIELD)
-_CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
-_CODEX_WRAPPED_FOOTER_RE = re.compile(
-    rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY_FIELD}")
-_CODEX_WEEKLY_CONTINUATION_RE = re.compile(rf"·\s*{_CODEX_WEEKLY_FIELD}")
-_CODEX_CONTEXT_FIELD = r"Context (?:100|[1-9]?\d)% (?:left|used)"
-_CODEX_CWD_FIELD = r"(?:~|(?:~?[/\\]|[A-Za-z]:[/\\])[^·]*)"
-_CODEX_STARTUP_MODEL_FIELDS_RE = re.compile(
-    rf" (?:{_CODEX_CONTEXT_FIELD}|(?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD}"
-    rf"(?: · (?:{_CODEX_WEEKLY_FIELD}|(?!weekly\b)\S.*))?)")
-_CODEX_TASK_FOOTER_FIELDS_RE = re.compile(
-    rf" (?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD} ·(?: (?!weekly\b)\S.*)?")
-_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?: +\d+%|$)")
-_CODEX_SHORTCUT_ROW_RE = re.compile(
-    r"  (?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
-    r"(?: +⚠ \d+ warnings? · f2 to view)?|⚠ \d+ warnings? · f2 to view)")
-_CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
 _CODEX_USAGE_WARNING_RE = re.compile(r" +⚠ weekly limit: only (?:100|[1-9]?\d)% left · /status")
 _NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
-_PANE_CODE_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_MODEL_PANE_RE = re.compile(
-    r"\b(Opus|Sonnet|Haiku|Fable|Mythos)\s+(\d+(?:\.\d+)?)\b"
-    r"|\b(gpt-\d+(?:\.\d+)?)(?:-([a-z0-9_]+(?:-[a-z0-9_]+)*)"
-    rf"| (?!{_CODEX_EFFORT}\b)([a-z0-9_]+(?:-[a-z0-9_]+)*)(?=\s+{_CODEX_EFFORT}\s+[·•]))?\b",
-    re.IGNORECASE,
-)
 _STATUSLINE_HINT_RE = re.compile(
     r"ctx:\s*\d+%\s*used|Context\s+\d+%\s*(?:left|used)"
     # Codex footer before any context is used: "gpt-5.6-terra medium · ~/dir"
@@ -8700,41 +8774,71 @@ _CLIPPED_CTX_STATUS_RE = re.compile(
     re.IGNORECASE)
 
 
-def _pane_model_from(tail: str) -> str | None:
-    """末尾行群から実モデル名を読む。statusline（ctx 表示・Codex footer・
-    ``Model:`` 行）だけを見る。会話本文は読まない。
+_MODEL_RULE = re.compile(r"[─━]{8,}(?: +[^─━\s][^\n]*? +[─━]+)?")
+_CLAUDE_MODEL_FIELD = re.compile(
+    r"(?:Claude )?(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)"
+    r"(?: \([\d.]+\s*[MK] context\))?", re.IGNORECASE)
+_CLAUDE_MODEL_MODE = re.compile(r"(?:⏵⏵ (?:auto mode|accept edits) on|⏸ manual mode on)(?:\s.*)?")
+_AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
+_AGY_MODEL_ID = r"gemini[- ]\d+(?:\.\d+)?(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
+_AGY_MODEL_FOOTER = re.compile(
+    r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
+    r"(?:(?:auto|plan|accept[- ]edits)\s+·\s+)?"
+    rf"(?P<model>{_AGY_MODEL_ID})(?: \((?P<label_effort>{_AGY_MODEL_EFFORT})\))?"
+    rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?", re.IGNORECASE)
+_HARNESS_MODEL_PROVIDER = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 
-    2026-09-07 WSL2 実害: statusline 未設定の Claude Code 親が「gpt-5.6-terra
-    の子に委任」と話しただけで、末尾全体フォールバックが gpt-5.6 を実モデルと
-    誤読し、cockpit で Codex 表示になった。statusline が無いペインは None を
-    返し、ORRERY Mail の登録（program / model）に判断を委ねる。"""
-    # Prefer the actual footer below the unindented Codex composer. Quoted
-    # footer-shaped text in an unsent draft must not override the real model.
-    for src in reversed(tail.splitlines()):
-        if re.fullmatch(r"›(?:\s+.*)?", src):
-            break
-        if not _STATUSLINE_HINT_RE.search(src):
-            continue
-        mm = _MODEL_PANE_RE.search(src)
-        if not mm:
-            continue
-        if mm.group(1):  # Claude family
-            return f"{mm.group(1).title()} {mm.group(2)}"
-        base, variant = mm.group(3), mm.group(4) or mm.group(5)
-        return f"{base}-{variant}" if variant else base
+
+def _model_composer(rows, glyph):
+    """A current input box immediately before its status, including wrapped drafts."""
+    if len(rows) < 3 or not _MODEL_RULE.fullmatch(rows[-1].strip()):
+        return False
+    for index in range(len(rows) - 3, -1, -1):
+        if _MODEL_RULE.fullmatch(rows[index].strip()):
+            prompt = re.fullmatch(rf"{glyph}(?:[ \t]+(.*))?", rows[index + 1])
+            return bool(prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""))
+    return False
+
+
+def _pane_model_from(rows):
+    """Read model fields from the current native status, outside the conversation."""
+    rows = [row.rstrip() for row in rows if row.strip()]
+    if rows and _CLAUDE_MODEL_MODE.fullmatch(rows[-1].strip()):
+        rows.pop()
+    if not rows:
+        return None
+    status = rows[-1].strip()
+    if _model_composer(rows[:-1], "❯"):
+        fields = [field.strip() for field in status.split("|")]
+        for model, metric in zip(fields, fields[1:]):
+            name = _CLAUDE_MODEL_FIELD.fullmatch(model.removeprefix("[").removesuffix("]"))
+            if name and (_CTX_RE.fullmatch(metric) or re.fullmatch(r"5h \d+% left", metric)):
+                return f"{name[1].title()} {name[2]}"
+    if (footer := _AGY_MODEL_FOOTER.fullmatch(status)) and _model_composer(rows[:-1], ">"):
+        model = footer["model"].lower().replace(" ", "-")
+        effort = (footer["effort"] or footer["label_effort"] or "").lower()
+        return model + "-" + effort if effort and not model.endswith("-" + effort) else model
     return None
 
 
 def _pane_model_for(pane_model: str | None, program: str | None) -> str | None:
-    """pane 由来モデルを採用してよいか。登録 program が示す vendor と食い違う
-    読み（claude-code の pane から gpt-*）は捨てて登録側に任せる。"""
-    if not pane_model:
-        return None
-    registered = _provider_of(program)
-    observed = _provider_of(pane_model)
-    if registered and observed and registered != observed:
-        return None
-    return pane_model
+    expected = _HARNESS_MODEL_PROVIDER.get(agent_card.HARNESS_KIND.get(program))
+    return pane_model if not expected or _provider_of(pane_model) == expected else None
+
+
+def _agent_model_fields(pane_model, registered_model, program, *, registered_display=None):
+    kind = agent_card.HARNESS_KIND.get(program)
+    expected = _HARNESS_MODEL_PROVIDER.get(kind)
+    model = _pane_model_for(pane_model, program)
+    if expected and _provider_of(registered_model) not in ("", expected):
+        registered_model = registered_display = None
+    raw = model or registered_model or ""
+    display = (_display_model(model) if model else registered_display or _display_model(raw))
+    if kind == "antigravity" and re.fullmatch(_AGY_MODEL_ID, raw, re.IGNORECASE):
+        label = re.sub(rf"[- ](?:{_AGY_MODEL_EFFORT})$", "", raw, flags=re.IGNORECASE)
+        display = label.replace("-", " ").title()
+    provider = "" if kind in harness_runtime.HARNESSES else expected or _provider_of(raw or registered_display or program)
+    return {"model": display, "model_raw": raw, "provider": provider}
 
 # 稼働経過時間。work 中: スピナー行の先頭尺。
 #   Claude: "(2m 24s · ↓ … tokens …)"（区切り · = U+00B7）
@@ -9226,6 +9330,12 @@ def _stop_turn_stall_monitor():
         _turn_stall_thread.join(timeout=4)
 
 
+def _model_screen_rows(text):
+    rows = normalize_terminal(text).splitlines()[-45:]
+    fenced_rows = _pane_fenced_rows(rows)
+    return rows[max(fenced_rows, default=-1) + 1:]
+
+
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     """Read the current control block; historical controls never outrank it.
 
@@ -9235,24 +9345,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     This is display observation only; compact admission uses terminal_state.
     """
     lines = text.splitlines()
-    fenced_rows = set()
-    fence = ""
-    opening = 0
-    explicit_opening = False
-    for index, line in enumerate(lines):
-        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
-        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
-            continue
-        delimiter, info = marker[1], marker[2].strip()
-        if fence and delimiter.startswith(fence) and not info:
-            fenced_rows.update(range(opening, index + 1))
-            fence = ""
-        elif not fence or (info and not explicit_opening):
-            opening, fence, explicit_opening = index, delimiter, bool(info)
-    # A clipped pane can start inside a fence. A lone, untagged delimiter
-    # may close that block. An info string identifies an unmatched opener.
-    if fence and explicit_opening:
-        fenced_rows.update(range(opening, len(lines)))
+    fenced_rows = _pane_fenced_rows(lines)
 
     def rule(line):
         # Newer Claude Code may label the input border with the session name
@@ -9294,120 +9387,49 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
-    def valid_inline_weekly_fields(row):
-        return all(_CODEX_WEEKLY_FIELD_RE.fullmatch(field.rstrip())
-                   for field in _CODEX_INLINE_WEEKLY_RE.findall(row))
-
     def chrome(line):
         row = line.strip()
-        if _CODEX_MODEL_FOOTER_RE.match(row) and not valid_inline_weekly_fields(row):
+        if _CODEX_MODEL_FOOTER_RE.match(row) and not codex_inline_weekly_valid(row):
             return False
         return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
                 or clipped_status(row) or usage_footer(row) or mode_footer(row)
                 or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
-    def codex_wrapped_chrome(suffix, *, allow_trailing_controls=True):
-        # Narrow panes can wrap the working directory and weekly usage across
-        # two extra rows. Join only indented rows after a model field separator.
-        rows = [row for row in suffix if row.strip()]
-        if (not rows or not _CODEX_MODEL_FOOTER_RE.match(rows[0]) or not rows[0].rstrip().endswith(" ·")
-                or not valid_inline_weekly_fields(rows[0])):
-            return False
-        for end in range(2, min(4, len(rows) + 1)):
-            continuation = rows[1:end]
-            if (all(row.startswith("  ") for row in continuation)
-                    and _CODEX_WRAPPED_FOOTER_RE.fullmatch(" ".join(row.strip() for row in continuation))):
-                return end == len(rows) or (allow_trailing_controls and all(chrome(row) for row in rows[end:]))
-        return False
-
-    def codex_task_continuation(row):
-        # Match the footer's two-column inset and exclude terminal controls,
-        # quoted lines, fences, and numbered options from free-form task text.
-        value = row[2:]
-        return (row.startswith("  ") and value and value[0].isalnum()
-                and not _NUMBERED_OPTION_RE.match(value)
-                and "·" not in value
-                and not value.lower().startswith(("waiting for startup", "would you like to ", "hooks need review"))
-                and not _CODEX_WEEKLY_FRAGMENT_RE.search(value.rstrip())
-                and not (_ASK_Q_RE.match(value) or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value)))
-
-    def terminal_columns(row):
-        return sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
-                   for char in row if unicodedata.category(char) not in {"Cf", "Me", "Mn"})
-
-    def plausible_task_wrap(rows, control_width):
-        # The status and control rows share the footer width. Wrapping the
-        # next word is plausible only if adding it exceeds that lower bound.
-        widths = [terminal_columns(row.rstrip()) for row in rows]
-        minimum_width = max(control_width, *widths)
-        return all(width + 1 + terminal_columns(row.split()[0]) > minimum_width
-                   for width, row in zip(widths[:-1], rows[1:]))
-
-    def codex_task_or_startup_chrome(suffix):
-        # The composer has a blank separator before the model row. Keep the
-        # expanded footer contiguous so that a separate block stays visible.
-        start = next((i for i, row in enumerate(suffix) if row.strip()), 0)
-        if start == 0:
-            return False
-        rows = suffix[start:]
-        while not rows[-1].strip():
-            rows.pop()
-        model = _CODEX_MODEL_FOOTER_RE.match(rows[0])
-        if (model is None or not rows[0].startswith("  ") or rows[0][2].isspace()
-                or any(not row.strip() for row in rows) or not valid_inline_weekly_fields(rows[0])):
-            return False
-
-        startup = shortcut = False
-        control_width = 0
-        for _ in range(2):
-            control = rows[-1].rstrip()
-            if control == _CODEX_STARTUP_ROW and not startup:
-                startup = True
-            elif _CODEX_SHORTCUT_ROW_RE.fullmatch(control) and not shortcut:
-                shortcut = True
-            else:
-                break
-            control_width = max(control_width, terminal_columns(control))
-            rows.pop()
-        fields = rows[0][model.end():].rstrip()
-        complete_model = _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(fields) is not None
-        if len(rows) == 1:
-            return startup and complete_model
-        if (startup and len(rows) == 2 and rows[1].startswith("  ·")
-                and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(rows[1].strip())):
-            return complete_model
-        if startup and codex_wrapped_chrome(rows, allow_trailing_controls=False):
-            head = fields.removesuffix(" ·")
-            return not head or _CODEX_STARTUP_MODEL_FIELDS_RE.fullmatch(head) is not None
-        return ((startup or shortcut) and 2 <= len(rows) <= 3
-                and _CODEX_TASK_FOOTER_FIELDS_RE.fullmatch(fields) is not None
-                and all(codex_task_continuation(row) for row in rows[1:])
-                and plausible_task_wrap(rows, control_width))
-
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
     composer = None
-    extended_codex_footer = False
-    for index in range(len(lines) - 1, max(-1, len(lines) - 17), -1):
-        # Draft lines are indented, even when they quote a Claude or Codex prompt.
+    verified_codex = None
+    for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
+        # Draft lines are indented, even when they quote a terminal prompt.
         prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
         if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             continue
         suffix = lines[index + 1:]
+        is_codex = lines[index].startswith("›")
+        if is_codex:
+            verified_codex = codex_composer_footer(suffix, prompt[1])
+            if verified_codex:
+                composer = index
+                break
+            # A model-shaped rejection cannot become an activity footer via
+            # the looser context-only and control-only display rules below.
+            if any(_CODEX_MODEL_FOOTER_RE.match(row) for row in suffix):
+                continue
+        if len(lines) - index > 16:
+            continue
         if not any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
                    or usage_footer(row) or mode_footer(row)
                    or row.strip().startswith("? for shortcuts") for row in suffix):
             continue
-        extended_codex_footer = lines[index].startswith("›") and (
-            codex_task_or_startup_chrome(suffix) or codex_wrapped_chrome(suffix))
-        if extended_codex_footer or all(chrome(row) for row in suffix):
+        if all(chrome(row) for row in suffix):
             composer = index
             break
-    codex_composer = (composer is not None and lines[composer].startswith('›')
-        and any(_CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
-            or _CODEX_MODEL_FOOTER_RE.match(row)
-            for row in lines[composer + 1:]))
+    extended_codex_footer = verified_codex is not None and verified_codex.extended
+    codex_composer = (composer is not None and lines[composer].startswith("›")
+                      and (verified_codex is not None or any(
+                          _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
+                          for row in lines[composer + 1:])))
     current = lines[:composer] if composer is not None else lines[:]
     while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
         current.pop()
@@ -9530,9 +9552,9 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
         or _WIN_TRUNC_RE.search(tail_for_model)
     )
     ctx_window = re.sub(r"\s+", "", w.group(1)).upper() if w else None
-    # ペイン由来の実モデル (steruslineから抽出。末尾10行に限定して
-    # スクロールバッファ内のコード片やテキスト中の誤マッチを避ける)
-    pane_model = _pane_model_from(tail_for_model)
+    model_rows = _model_screen_rows(text)
+    card_model, card_effort = codex_model_effort(text)
+    pane_model = card_model.replace(" ", "-") if card_model else _pane_model_from(model_rows)
     act, work_block = current_activity or _runtime_activity(text)
     act = act or "wait"
     work_secs = work_disp = last_disp = None
@@ -9551,7 +9573,6 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
         if ms:
             h, m, s = ms[-1]
             _, last_disp = _dur(int(h or 0), int(m or 0), int(s))
-    card_model, card_effort = codex_model_effort(tail_for_model)
     result = {"ctx_used": ctx_used, "act_state": act,
               "ctx_window": ctx_window, "work_secs": work_secs,
               "work_disp": work_disp, "last_disp": last_disp, "pane_model": pane_model}
@@ -9581,6 +9602,9 @@ def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
             if generations.get(name) != generation:
                 _rt_cache.pop(name, None)
                 _provider_captures.pop(name, None)
+        for name, (_, (_, generation), _) in list(_NATIVE_CONTEXT_CACHE.items()):
+            if generations.get(name) != generation:
+                _NATIVE_CONTEXT_CACHE.pop(name, None)
         for name, (generation, _, _) in list(_human_wait_captures.items()):
             if generations.get(name) != generation:
                 _human_wait_captures.pop(name, None)
@@ -9643,7 +9667,7 @@ def _runtime_screen(target, program=None):
 
 
 def _native_context_runtime(session, created, session_id, program, *, screen=_READ_RUNTIME_PANE):
-    """Native context/activity from one capture; missing evidence stays unknown."""
+    """Capture current context and activity, retaining only a verified model within its generation."""
     generation = (program, _runtime_generation(created, session_id))
     now = time.monotonic()
     with _rt_lock:
@@ -9659,6 +9683,9 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
                 screen = _runtime_screen(f'={session}:', program)
             if screen is not None:
                 result = harness_context.parse_context(screen, program)
+                model = harness_context.parse_model(_model_screen_rows(screen), program)
+                if model:
+                    result['pane_model'] = model
                 result['act_state'] = harness_activity.parse_activity(screen, program)
                 evidence = human_wait.observe(screen, program, result['act_state'])
                 phase = reader_compaction(screen, (program,))
@@ -9669,6 +9696,12 @@ def _native_context_runtime(session, created, session_id, program, *, screen=_RE
         except (OSError, subprocess.SubprocessError):
             pass
     with _rt_lock:
+        previous = _NATIVE_CONTEXT_CACHE.get(session)
+        if previous and previous[0] > now:
+            return previous[2] if previous[1] == generation else result
+        if (created and session_id and previous and previous[1] == generation
+                and not result.get('pane_model') and previous[2].get('pane_model')):
+            result['pane_model'] = previous[2]['pane_model']
         if len(_NATIVE_CONTEXT_CACHE) > 512:
             _NATIVE_CONTEXT_CACHE.clear()
         _NATIVE_CONTEXT_CACHE[session] = (now, generation, result)
@@ -10869,11 +10902,16 @@ def _is_within_root(path: str, root: str) -> bool:
 _SPAWN_DIR_SUGGESTION_CAP = 500
 
 
-def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
+def _valid_spawn_path_text(path):
+    return isinstance(path, str) and all(ord(char) >= 32 and ord(char) != 127 for char in path)
+
+
+def _resolve_spawn_directory(raw_path: str, *, roots: list[str] | None = None) -> tuple[str, str] | None:
     """Return the canonical path and its most specific configured root."""
-    roots = _spawn_roots()
-    raw_path = (raw_path or "").strip()
-    if not roots or "\0" in raw_path or ".." in raw_path.split(os.sep):
+    if roots is None:
+        roots = _spawn_roots()
+    raw_path = "" if raw_path is None else raw_path
+    if not roots or not _valid_spawn_path_text(raw_path) or ".." in raw_path.split(os.sep):
         return None
     target = os.path.realpath(os.path.expanduser(raw_path or roots[0]))
     allowed_roots = [root for root in roots if _is_within_root(target, root)]
@@ -10882,12 +10920,28 @@ def _resolve_spawn_directory(raw_path: str) -> tuple[str, str] | None:
     return target, max(allowed_roots, key=len)
 
 
-def spawn_directory_suggestions(raw_path: str) -> dict:
+def _spawn_root_matches(path) -> bool:
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    resolved = _resolve_spawn_directory(path)
+    return resolved is not None and resolved[0] == path
+
+
+_SPAWN_ROOT_ERROR = "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"
+
+
+def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
     """List visible child directories without allowing traversal outside configured roots."""
-    resolved = _resolve_spawn_directory(raw_path)
+    roots = _spawn_roots()
+    resolved = _resolve_spawn_directory(raw_path, roots=roots)
+    scope = {"roots": roots} if mode else {}
+    if mode and (home := _resolve_spawn_directory("~", roots=roots)) is not None:
+        scope["home"] = home[0]
     if resolved is None:
-        return {"path": None, "dirs": []}
+        return {"path": None, "dirs": [], **scope}
     target, root = resolved
+    if mode == 'scope':
+        return {"path": target, "dirs": [], **scope}
     dirs: list[dict[str, str]] = []
     try:
         with os.scandir(target) as entries:
@@ -10901,12 +10955,26 @@ def spawn_directory_suggestions(raw_path: str) -> dict:
                 except OSError:
                     continue
     except OSError:
-        return {"path": target, "dirs": []}
+        return {"path": target, "dirs": [], **scope}
     dirs.sort(key=lambda item: item["name"].lower())
     # The page filters these by the typed prefix, so the cap must be large
     # enough to hold a whole directory listing: capped at 20, a vault with
     # 25 top-level folders could never suggest the last five, whatever was typed.
-    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP}
+    return {"path": target, "dirs": dirs[:_SPAWN_DIR_SUGGESTION_CAP], "truncated": len(dirs) > _SPAWN_DIR_SUGGESTION_CAP, **scope}
+
+
+def _spawn_directory_suggestions_query(raw_query: str, *, strict: bool = False) -> dict:
+    fields = parse_qs(raw_query, keep_blank_values=True)
+    mode = (fields.get('mode') or [''])[0]
+    if (strict or 'mode' in fields) and (set(fields) - {'path', 'mode'}
+            or any(len(values) != 1 for values in fields.values())
+            or 'mode' in fields and (mode not in {'scope', 'browse'}
+                or len((fields.get('path') or [''])[0]) > 4096)):
+        raise ValueError('QUERY_INVALID')
+    if not strict and 'mode' not in fields:
+        path = next((value for value in fields.get('path', []) if value), '')
+        return spawn_directory_suggestions(path)
+    return spawn_directory_suggestions((fields.get('path') or [''])[0], mode=mode)
 
 
 def _spawn_directory_presets() -> list[str]:
@@ -10964,7 +11032,7 @@ def spawn_directory_search(query: str, under: str | None = None) -> dict:
         return {"dirs": [], "truncated": False}
     target = None
     if under is not None:
-        resolved = _resolve_spawn_directory(under) if under.strip() else None
+        resolved = _resolve_spawn_directory(under) if under else None
         if resolved is None:
             raise ValueError("QUERY_INVALID")
         target, root = resolved
@@ -11990,6 +12058,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
+        "require_spawn_root",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -12005,6 +12074,16 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     if "emoji" in payload and not isinstance(payload["emoji"], str):
         return None, {"ok": False, "error": "emoji must be a string"}
     standalone = payload.get("standalone", False)
+    require_spawn_root = payload.get("require_spawn_root", False)
+    if type(require_spawn_root) is not bool:
+        return None, {"ok": False, "error": "require_spawn_root must be boolean"}
+    work_dir = payload.get("dir")
+    if require_spawn_root and (not isinstance(work_dir, str) or not os.path.isabs(work_dir)):
+        return None, {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+    if work_dir is None or work_dir == "":
+        work_dir = SOURCE_REPO
+    if not _valid_spawn_path_text(work_dir):
+        return None, {"ok": False, "error": "dir must be a path without control characters"}
     request = {
         "dry_run": payload.get("dry_run", False),
         "standalone": standalone,
@@ -12015,7 +12094,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree": bool(payload.get("worktree")),
         "worktree_base": (payload.get("worktree_base") or "").strip(),
         "requested_name": (payload.get("name") or "").strip(),
-        "work_dir": os.path.expanduser((payload.get("dir") or SOURCE_REPO).strip()),
+        "work_dir": os.path.expanduser(work_dir),
     }
     if not standalone and (
             not request["parent"]
@@ -12168,6 +12247,8 @@ def do_spawn(payload: dict) -> dict:
     if not isinstance(payload, dict):
         return {"ok": False, "error": "spawn payload must be an object"}
     if FRESH_MODE:
+        if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
+            return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
         try:
             _fresh_backend().validate(payload, _spawn_roots())
             if not payload.get('name'):
@@ -12385,7 +12466,9 @@ def spawn_with_launch_spec(payload: dict, spec: SpawnLaunchSpec) -> dict:
     if not isinstance(spec, SpawnLaunchSpec):
         raise TypeError("spawn_with_launch_spec requires a SpawnLaunchSpec")
     if FRESH_MODE:
-        try:return asyncio.run(_fresh_backend().spawn(payload, spec, _spawn_roots()))
+        try:
+            return asyncio.run(_fresh_backend().spawn(
+                payload, spec, _spawn_roots(), cwd_allowed=_spawn_root_matches))
         except Exception as exc:return _fresh_failure(exc)
     handoff = {"transferred": False}
 
@@ -12485,6 +12568,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     worktree_base = request["worktree_base"]
     requested_name = request["requested_name"]
     work_dir = request["work_dir"]
+    require_spawn_root = payload.get("require_spawn_root") is True
     provider = spec.provider
     program = spec.program
     model_str = spec.model
@@ -12499,10 +12583,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False,
                 "error": f"standalone not supported for provider {provider}"}
     wsl = _is_wsl()
-    if _INSTANCE_SCOPE is not None and wsl:
+    if _INSTANCE_SCOPE is not None and wsl and not require_spawn_root:
         resolved = _resolve_spawn_directory(work_dir)
         if resolved is None:
-            return {"ok": False, "error": "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS"}
+            return {"ok": False, "error": _SPAWN_ROOT_ERROR}
         work_dir = resolved[0]
         request = {**request, "work_dir": work_dir}
     if wsl and {"screen:read:orrery-screen", "screen:operate:orrery-screen"}.intersection(spec.provider_args):
@@ -12515,7 +12599,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         return {"ok": False, "error": "name invalid"}
     if requested_name and _spawn_name_status(requested_name) != "available":
         return {"ok": False, "error": "name is occupied or cannot be verified"}
-    if not os.path.isdir(work_dir):
+    if not require_spawn_root and not os.path.isdir(work_dir):
         return {"ok": False, "error": f"dir does not exist: {work_dir}"}
     if not os.path.exists(spec.script):
         return {"ok": False, "error": f"spawn script missing: {spec.script}"}
@@ -12523,6 +12607,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     if not project_key:
         return {"ok": False, "error": "AGENTSTACK_PROJECT_KEY or AGENTSTACK_VAULT is not configured"}
 
+    if require_spawn_root and not _spawn_root_matches(work_dir):
+        return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
     if request["dry_run"]:
         return {
             "ok": True, "dry_run": True, "provider": provider,
@@ -12863,7 +12949,6 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         remove_spawn_credentials()
         return retained_registration_error(f"spawn token write failed: {e}")
 
-    args = _spawn_argv(request, spec, child_name, token_file)
     env = os.environ.copy()
     # Provider values first: the identity/context keys below always win.
     env.update(_spawn_env_overrides(payload, spec))
@@ -12925,6 +13010,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             log_fh.write(f"note: {spec.model_note}\n".encode())
         if "worktree_notice" in launch_notices:
             log_fh.write(f"note: {launch_notices['worktree_notice']}\n".encode())
+        if require_spawn_root and not _spawn_root_matches(work_dir):
+            remove_spawn_credentials(keep_owner_credential=True)
+            return retained_registration_error(_SPAWN_ROOT_ERROR, error_code="launch_directory")
+        args = _spawn_argv(request, spec, child_name, token_file)
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
 
@@ -13842,10 +13931,7 @@ class Handler(BaseHTTPRequestHandler):
                 name=(query.get('name') or [''])[0]
                 self._serve_portrait(name,(query.get('hi') or [''])[0] in ('1','true'));return
             elif path == '/api/fs/dirs':
-                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
-                if set(query)-{'path'} or len(query.get('path',[]))>1:
-                    raise ValueError('QUERY_INVALID')
-                payload={'ok':True,'runtime_mode':'global',**spawn_directory_suggestions((query.get('path') or [''])[0])}
+                payload={'ok':True,'runtime_mode':'global',**_spawn_directory_suggestions_query(urlparse(self.path).query, strict=True)}
             elif path == '/api/fs/dir-search':
                 payload={'ok':True,'runtime_mode':'global',**_spawn_directory_search_query(urlparse(self.path).query)}
             elif path == '/api/deliverables':
@@ -14044,9 +14130,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"name": name} if ok else {"error": "no available name found"}
             self._send(200 if ok else 409, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dirs":
-            query = parse_qs(urlparse(self.path).query)
-            payload = spawn_directory_suggestions((query.get("path") or [""])[0])
-            self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
+            try:
+                payload = _spawn_directory_suggestions_query(urlparse(self.path).query)
+            except ValueError:
+                self._send(400, b'{"error":"QUERY_INVALID"}', "application/json; charset=utf-8")
+            else:
+                self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/fs/dir-search":
             try:
                 payload = _spawn_directory_search_query(urlparse(self.path).query)
@@ -14063,11 +14152,16 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             history_days = _parse_history_days((q.get("days") or [""])[0])
             scope = (q.get("scope") or [""])[0]
-            # Every scope shares one roster observation for this window.
+            rotation = (q.get("scope") == ["live"] and os.name != "nt"
+                        and self.headers.get_all(context_rotation_evidence.HEADER) == ["1"]
+                        and _same_origin_request(self))
+            # The ordinary scopes share one roster observation for this window.
             # A live-first request can defer historical card details.
+            reuse = _AGENTS_ROTATION_REUSE if rotation else _AGENTS_REUSE
             body = self._display_answer(
-                _AGENTS_REUSE, ("agents", history_days), None,
-                project=lambda: _roster_response_body(_AGENTS_REUSE, history_days, scope),
+                reuse, ("agents", history_days), None,
+                project=lambda: _roster_response_body(reuse, history_days, scope, rotation=True)
+                if rotation else _roster_response_body(reuse, history_days, scope),
             )
             if body is not None:
                 self._send(200, body, "application/json; charset=utf-8")

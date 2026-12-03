@@ -4,6 +4,7 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -31,8 +32,8 @@ def test_instance_delivery_uses_one_primary_key_and_checks_both_instance_ids(tmp
     manager = DeliveryManager(tmp_path / "delivery.sqlite3", clock=MutableClock(),
                               scope=DeliveryScope(canonical, frozenset({canonical, alias}), current[0]),
                               mail_instance=lambda: current[0])
-    manager.observe(alias, owner, [1, 2])
-    assert manager.reconcile_absent(canonical, owner, [2]) == [1]
+    manager.observe(alias, owner, [1, 2], signal_generation="fixture-directory")
+    assert manager.reconcile_absent(canonical, owner, [2], signal_generation="fixture-directory") == [1]
     ready = manager.ready_ids(alias, owner, [2], coalesce_seconds=0,
                               base_backoff_seconds=2, max_backoff_seconds=30)
     assert manager.acquire(canonical, owner, ready, lease_owner="first", lease_seconds=30) == [2]
@@ -152,16 +153,55 @@ def test_expired_lease_and_failed_attempt_use_exponential_retry(tmp_path):
 def test_signal_disappearance_marks_active_turn_delivery_complete(tmp_path):
     clock = MutableClock()
     manager = _manager(tmp_path, clock)
-    manager.observe("/workspace/example", "Calm-Noether", [9, 10])
+    manager.observe("/workspace/example", "Calm-Noether", [9, 10], signal_generation="old-directory")
 
     assert manager.reconcile_absent(
-        "/workspace/example",
-        "Calm-Noether",
-        [10],
+        "/workspace/example", "Calm-Noether", [10], signal_generation="replacement-directory",
+    ) == []
+    assert manager.reconcile_absent(
+        "/workspace/example", "Calm-Noether", [10], signal_generation="old-directory",
     ) == [9]
     rows = {row["message_id"]: row for row in manager.rows()}
     assert rows[9]["status"] == "delivered"
     assert rows[10]["status"] == "pending"
+
+
+def test_upgrade_keeps_lease_without_signal_generation_retryable(tmp_path):
+    clock = MutableClock()
+    migration = Path(__file__).resolve().parents[1] / "schemas" / "migrations" / "001_delivery_state.sql"
+    db = tmp_path / "delivery.sqlite3"
+    now = clock().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute(
+            """
+            INSERT INTO codex_app_delivery_state
+                (project_key, agent_name, message_id, status, lease_owner, lease_expires_at,
+                 attempt_count, created_at)
+            VALUES ('/workspace/example', 'LeaseOwner', 42, 'leased', 'previous-owner', ?, 1, ?)
+            """,
+            (now, now),
+        )
+
+    manager = DeliveryManager(db, clock=clock)
+    assert manager.reconcile_absent(
+        "/workspace/example", "LeaseOwner", [], signal_generation="observed-directory",
+    ) == []
+    assert manager.rows()[0]["status"] == "leased"
+    ready = manager.ready_ids(
+        "/workspace/example", "LeaseOwner", [42], coalesce_seconds=0,
+        base_backoff_seconds=2, max_backoff_seconds=30,
+    )
+    assert ready == [42]
+    assert manager.acquire(
+        "/workspace/example", "LeaseOwner", ready, lease_owner="retry", lease_seconds=1,
+        signal_generation="observed-directory",
+    ) == [42]
+    clock.advance(1)
+    assert manager.reconcile_absent(
+        "/workspace/example", "LeaseOwner", [], signal_generation="observed-directory",
+    ) == [42]
+    assert manager.rows()[0]["attempt_count"] == 2
 
 
 def test_exhausted_attempt_moves_to_dead_letter(tmp_path):

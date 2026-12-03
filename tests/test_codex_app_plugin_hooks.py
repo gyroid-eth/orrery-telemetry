@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "integrations" / "codex_app" / "plugin" / "hooks" / "hooks.json"
@@ -23,7 +25,7 @@ def test_plugin_hooks_wire_every_p1_telemetry_event():
         "SubagentStop",
     }
     for event, groups in hooks.items():
-        assert len(groups) == (2 if event == "PreToolUse" else 1)
+        assert len(groups) == (3 if event == "PreToolUse" else 1)
         handler = groups[0]["hooks"][0]
         assert handler["type"] == "command"
         assert handler["async"] is False
@@ -38,15 +40,22 @@ def test_plugin_hooks_wire_every_p1_telemetry_event():
             assert handler["command"] == '"$PLUGIN_ROOT/scripts/run-hook.sh"'
 
 
-def test_plugin_shell_hook_is_synchronous_and_uses_the_core_key_guard():
-    group = json.loads(HOOKS.read_text())["hooks"]["PreToolUse"][1]
+@pytest.mark.parametrize(("runner", "timeout"), [
+    ("run-shell-reservation-guard.sh", 30),
+    ("run-key-read-guard.sh", 5),
+])
+def test_plugin_shell_hooks_are_synchronous_and_scoped(runner, timeout):
+    groups = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    command = f'"$PLUGIN_ROOT/scripts/{runner}"'
+    group, = [group for group in groups if any(hook["command"] == command for hook in group["hooks"])]
+    assert group["matcher"] == "^(Bash|exec_command|shell_command|shell)$"
     for name in ("Bash", "exec_command", "shell_command", "shell"):
         assert re.fullmatch(group["matcher"], name), name
     for name in ("apply_patch", "mcp__fixture__shell"):
         assert re.fullmatch(group["matcher"], name) is None, name
-    assert group["hooks"] == [{"type": "command", "command": '\"$PLUGIN_ROOT/scripts/run-key-read-guard.sh\"',
-                               "async": False, "timeoutSec": 5, "timeout": 5}]
-    assert (PLUGIN / "scripts/run-key-read-guard.sh").stat().st_mode & 0o111
+    assert group["hooks"] == [{"type": "command", "command": command, "async": False,
+                               "timeoutSec": timeout, "timeout": timeout}]
+    assert (PLUGIN / "scripts" / runner).stat().st_mode & 0o111
 
 
 def test_plugin_hooks_do_not_wire_cold_wake():

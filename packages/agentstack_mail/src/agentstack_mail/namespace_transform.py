@@ -896,7 +896,7 @@ def nullable_provenance(path: Path) -> None:
 
 
 def _signal_envelope(
-    source, resolved, relative, projects, agents, messages, recipients
+    signals, resolved, relative, projects, agents, messages, recipients
 ):
     parts = Path(relative).parts
     if (
@@ -914,7 +914,7 @@ def _signal_envelope(
     if agent is None:
         raise StateMigrationError("SIGNAL_AGENT_UNKNOWN")
     try:
-        payload = json.loads((source.signals / relative).read_text())
+        payload = json.loads((signals / relative).read_text())
     except (ValueError, UnicodeError):
         raise StateMigrationError("SIGNAL_PAYLOAD_INVALID") from None
     if not isinstance(payload, dict):
@@ -980,7 +980,13 @@ def _signal_envelope(
 def signal_envelopes(
     source: SourceBundle, resolved: dict, *, problems: list | None = None
 ) -> dict:
-    mail = mail_rows(source.mail)
+    return read_source_signal_envelopes(source.mail, source.signals, resolved, problems=problems)
+
+
+def read_source_signal_envelopes(
+    mail_path: Path, signals: Path, resolved: dict, *, problems: list | None = None,
+) -> dict:
+    mail = mail_rows(mail_path)
     projects = {row["slug"]: row["id"] for row in mail["projects"]}
     agents = {(row["project_id"], row["name"]): row["id"] for row in mail["agents"]}
     messages = {row["id"]: row for row in mail["messages"]}
@@ -988,10 +994,10 @@ def signal_envelopes(
         (row["message_id"], row["agent_id"]) for row in mail["message_recipients"]
     }
     result = {}
-    for relative in tree_manifest(source.signals):
+    for relative in tree_manifest(signals):
         try:
             result[relative] = _signal_envelope(
-                source, resolved, relative, projects, agents, messages, recipients
+                signals, resolved, relative, projects, agents, messages, recipients
             )
         except StateMigrationError as error:
             if problems is None:

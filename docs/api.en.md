@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":68}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":69}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.
@@ -102,7 +102,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` from legacy Dashboard API 62 describes the Mail scope. `project` uses the existing project and `instance` identifies a single Mail roster with `mail_instance_id`. Clients can treat a missing field on older legacy responses as `project`. Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`.
 
-The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–68, and fresh generations 34–50, 52, 53 and 55–68. In legacy mode it checks the generation before reading the selected scope.
+The ChatGPT read-only adapter supports legacy API generations 37–50, 52, 53 and 55–69, and fresh generations 34–50, 52, 53 and 55–69. In legacy mode it checks the generation before reading the selected scope.
 
 | Adapter and Dashboard | Result |
 |---|---|
@@ -435,7 +435,7 @@ average is unavailable, `decode_avg_tps` is `null`.
   Both averages divide total output tokens by the total elapsed seconds of
   usable requests in the last 64 KiB of the log. Their `decode_active` is `false`.
 
-- API 68 also covers running Hermes and Antigravity agents. Hermes uses the
+- API 69 also covers running Hermes and Antigravity agents. Hermes uses the
   reported output tokens and duration of completed model requests. Interactive
   Antigravity uses the observed model response's output tokens and elapsed
   invocation time. Both read a sidecar bound to the verified conversation
@@ -443,6 +443,37 @@ average is unavailable, `decode_avg_tps` is `null`.
   `decode_active: false`. Antigravity reports `decode_estimated: true` because
   its timing is observed. Headless samples are saved separately from the
   legacy interactive roster.
+
+### Context rotation evidence (legacy, envelope version 1)
+
+`GET /api/agents?scope=live` accepts the optional `X-Orrery-Context-Rotation: 1` header on the legacy POSIX dashboard. It adds `context_rotation_evidence_version: 1` to the response. Without the exact opt-in header, the roster keeps its ordinary fields and observation path. The envelope advertises its version independently of the dashboard API generation. Fresh and global modes leave this envelope unavailable.
+
+A row carries `context_rotation_evidence` only when the dashboard can verify a live, managed temporary child, its current parent, Mail owner, process generation, and a local declaration of a safe checkpoint for unfinished work. Persistent agents, independent sessions, and parents with descendants are excluded. Busy, stopped, retired, stalled, compacting, approval and question states exclude a child. A waiting prompt by itself supplies no checkpoint or assignment evidence.
+
+| Fields | Meaning |
+| --- | --- |
+| `managed_ephemeral_child`, `has_children` | `true` and `false` respectively. A known descendant invalidates the declaration. |
+| `mail_instance_id`, `mail_agent_id` | Current Mail instance and the positive numeric registration ID in that instance. |
+| `assignment_id`, `assignment_state` | Operator-supplied stable ID and `unfinished`. |
+| `generation` | The current row's `session_action_revision`. |
+| `checkpoint_safe`, `checkpoint_at` | `true` and the declaration's Unix timestamp. The checkpoint expires after 15 seconds. A change to the native transcript or withdrawal of the receipt also invalidates it. |
+| `context` | `source` (`claude_statusline` or `codex_rollout`), `used_percent` equal to `ctx_used`, original Unix `observed_at`, bound `session_id`, and matching `generation`. Samples expire after 120 seconds. |
+| `git`, `reservation_paths` | Optional Git snapshot with `branch`, `head`, and `has_uncommitted_changes`, and absolute active reservation paths or patterns verified for the current Mail owner. An empty reservation list means there are none. Unverified fields are omitted. |
+
+Pane fallback can still populate the ordinary `ctx_used` field while the envelope is absent. Repeated polling preserves the original native observation time. An idle harness such as Codex CLI can keep returning the same last sample, so consumers that require two distinct observations can remain without a candidate.
+
+An operator records a checkpoint after confirming that the assignment is still needed, the child has no descendants, and there is no active work, pending question, approval, or unconfirmed external write. Use the current row's `session_action_revision`, `history_session_id`, and bound `transcript_path`. Get the Mail instance and agent ID from the instance roster or authorized Mail reads such as `health_check` and `whois` in project mode. Keep the same assignment ID for the same work.
+
+```bash
+python3 -m dashboard.context_rotation_evidence \
+  --runtime-dir "$TELEMETRY_RUNTIME_DIR" \
+  --mail-instance-id "$MAIL_INSTANCE_ID" --mail-agent-id "$MAIL_AGENT_ID" \
+  --generation "$SESSION_ACTION_REVISION" --session-id "$NATIVE_SESSION_ID" \
+  --assignment-id "$ASSIGNMENT_ID" --transcript "$NATIVE_TRANSCRIPT" \
+  --confirm-safe-unfinished-leaf
+```
+
+Run this from the checkout or installed package root. Use the physical absolute path of the existing runtime directory. The helper atomically records a mode-`0600` receipt in the owner-only `context-rotation-checkpoints` subdirectory of the runtime. Deleting that numeric-agent receipt withdraws the checkpoint. Pass `--workdir` with a trusted local Git working directory to include its Git snapshot. The Git flag covers worktree and index changes. Unsaved editor buffers require separate confirmation. The roster request only reads evidence.
 
 ### Instance-scope reads (legacy, API 62)
 
@@ -1077,7 +1108,7 @@ See the [phone guide](https://github.com/gyroid-eth/orrery/blob/master/docs/en/m
 
 From API 39, snapshot agents optionally include `work_disp` only while running with `act_state: work` and a validated compact upstream duration such as `2m05s`. The field is omitted for stopped agents, other states, missing or invalid values. The viewer does not invent elapsed time.
 
-API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings. API 68 applies the same projection to interactive Hermes and Antigravity sessions.
+API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings. API 69 applies the same projection to interactive Hermes and Antigravity sessions.
 
 In legacy mode, API 47 adds optional `reader_phase: "compacting"` to `/api/agents` and the corresponding mobile snapshot row when the current tmux screen of a running Claude Code, Codex CLI, dsh, or Hermes agent shows a native compaction control. An observed timer is included as `reader_phase_elapsed` (for example, `2m 05s`). This uses existing screen sampling and sends only the phase and timer to the phone.
 
@@ -1103,6 +1134,19 @@ The loopback metadata page route is `/api/mobile-mail-page`. The internal fixed 
 
 Bodies and their metadata expire together under 24 h/LRU/byte limits. Scope changes invalidate everything. Every cache hit rechecks the current canonical revision; failure never returns stale content. 24 h limits caching, not detail viewing: published 30 d/all-history events remain readable one at a time, outside the cache. Reader shutdown stops/joins the worker and clears all content. All new loopback APIs return 501 in global mode, without legacy DB fallback. The ordinary viewing relay does not read terminals or deliverables. Terminal access is the separate opt-in below. Browser polling pauses in the background. Authentication and phone restriction remain separate; deployment requires the real-device checks in the guide.
 
+## Mobile launch folder picker (API 68)
+
+With Send from phone enabled, `GET /view/spawn` advertises `folder_picker: true`. Both owner-authenticated folder reads require the 32-character `catalog` token from that response and the current mobile session epoch.
+
+- `GET /view/spawn/dirs?catalog=<token>&directory=<index>` lists `roots`, `breadcrumbs` from the selected root through the current folder, and child `directories`. Omit `directory` to browse the first allowed root.
+- `GET /view/spawn/dir-search?catalog=<token>&directory=<index>&q=<name>` searches beneath an issued directory. The search term is a nonempty folder name fragment of up to 255 characters, encoded as a UTF-8 URL query value.
+
+Folder rows contain `index`, `label` and the canonical `path` inside an allowed root, including when Demo mode is on. The phone displays these folder names and breadcrumbs while applying the usual Demo screen masking to usernames, hostnames and custom terms. An authorized canonical folder retains its catalog index and `native_browser: true` wherever it appears. The limits are 32 roots, 64 breadcrumbs, 500 browse results, 30 search matches and 2,048 discovered folders per catalog. The response sets `truncated` when a limit cuts the list short. Malformed queries and unknown indices return 400, expired or mismatched catalogs 409, unavailable folders 404 and upstream failure 503. The relay reads only the local Dashboard folder APIs. `/api/fs/dirs` optionally accepts `mode=browse` to include the authorized `roots`, or `mode=scope` to resolve a path and read those roots without listing children. Requests without `mode` retain their existing response fields.
+
+Only entries for the actual home directory include `home: true` in presets, roots, breadcrumbs, browse and search results, and `last_directory`. The phone displays those entries as `~`. A folder named `~` has the usual path and tooltip.
+
+`POST /view/spawn` continues to accept an integer `directory`. The catalog lists available presets in their original order, and all indices are scoped to the catalog. The relay revalidates the selected canonical directory and then checks the session epoch before forwarding the launch. It sets `require_spawn_root: true` on its local `POST /api/spawn` call. That option requires a canonical absolute directory within the Dashboard's current spawn roots, including in dry runs. When the desktop accepts a launch with `remember_directory: true`, the relay remembers one folder in memory. The next catalog in the same session epoch offers the revalidated folder as `last_directory`, including in Demo mode. Session rotation or revocation clears it. The phone saves no paths to browser storage. The first available preset is selected initially.
+
 ## Mobile Terminal (API 31)
 
 The viewing contract remains; a separate pane adapter is opt-in. Preview and input are off by default and require reader opt-in plus the operator's `--phone-policy-reviewed` declaration (device restriction is recommended, allows multiple devices, and is not verified by the product). `GET /view/terminal` returns capability. POST is limited to `/view/terminal/{targets,preview,prepare,commit,cancel,status}`. Every POST, including targets/preview, requires the owner, fixed outer Host, exactly one matching Origin and finite JSON; queries and arbitrary proxying are refused. Phone JSON cannot supply owner/reader identity. The reader adds contract `orrery-mobile-pane-v1`, owner and reader epoch to fixed loopback `/_mobile/terminal/<operation>` calls and checks the API 31 capability. An adapter restart invalidates old handles/intents.
@@ -1112,6 +1156,12 @@ External JSON is `targets:{epoch,name}`, `preview:{epoch,choice}`, `prepare:{epo
 Preview uses fresh shared-helper legacy admission and kernel birth, comparing socket/server/session/pane/UID/bridge incarnation before and after capture. Unknown helpers, OS facts or targets are refused; no Codex launch binding or registration DB is used. Fixed capture is limited to the last 120 lines/12 KiB displayed UTF-8, 64 KiB collected and 3 seconds overall. The actual serialized JSON response is capped at 16 KiB. ANSI/OSC/C0/C1/directional controls are removed; literal text, observation time and removal/truncation flags are returned. No preview body is cached. Collection overflow discards the body while preserving the ACK queue position. Missing termination after 3 seconds quarantines that control stream rather than reusing uncertain synchronization.
 
 Expanded terminal previews require `X-ORRERY-Mobile-Preview: 120/12288` on the loopback request. If either side is older, previews keep the 40-line/6-KiB limits; the newer reader validates text against the declared limits. Expanded responses still fit within 16 KiB of serialized JSON, shortening the tail further when quote escaping requires it. The relay sends UTF-8 without expanding non-ASCII characters into `\uXXXX`.
+
+### Mobile current-turn input
+
+The reader opts in with `X-ORRERY-Mobile-Steer: 1` on `GET /view/terminal`. It offers **Current turn** when the response contains `enabled: true` and `steer: true`, the selected pane is verified, and the roster identifies a supported running editor. **Queue** remains the default. A Current turn review adds `mode: "steer"` to `prepare` and accepts an intent only when the response echoes that mode. The text must be one plain line of at most 4 KiB, with no attachments, references or approval selections.
+
+The relay accepts and forwards the single opt-in header only for capability, prepare, commit, status and cancel. A Steer intent retains its mode through commit, receipt checks and cancellation. The host verifies the live pane before attempting delivery. A refusal keeps the draft. An unknown outcome can be checked by receipt. Neither outcome automatically sends the text again.
 
 Prepare binds an unchanged UTF-8 line of at most 4 KiB. Limits are 16 pending confirmations, 256 result metadata entries/10 minutes, one simultaneous send per pane and 6 sends/minute per pane. Commit claims once and holds the same write lock from fresh pane validation through every chunk/Enter write, then releases it before awaiting all tmux ACKs. All ACKs within 5 seconds mean accepted; partial failure/timeout/error means unknown with no retries or remaining-chunk compensation. Status only queries. Program identity or task completion is not guaranteed: return to a shell, existing input, external writers and races after the final check remain possible. See the [mobile guide](https://github.com/gyroid-eth/orrery/blob/master/docs/en/mobile.md#inspect-a-pane-and-send-input-from-your-phone) for UI, enabling and disabling.
 

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -312,6 +313,8 @@ def _probe_key(candidates, explicit, mail_env):
     )
 
 
+_DISPLAY_PROBE_TIMEOUT = 8
+_LAUNCH_PROBE_TIMEOUT = 20
 _POSITIVE_TTL = 300.0
 _NEGATIVE_TTL = 30.0
 _PROBE_CACHE = {}
@@ -319,25 +322,67 @@ _PROBE_CACHE_MAX = 128
 _PROBE_LOCK = threading.Lock()
 
 
-def _probe_candidates(candidates, explicit, deadline):
-    for candidate in candidates:
+def _probe_stderr(stderr):
+    """Return a fixed classification without forwarding interpreter output."""
+    size = stderr.seek(0, os.SEEK_END)
+    stderr.seek(max(0, size - 4096))
+    output = stderr.read(4096)
+    if not output.strip():
+        return "empty"
+    for line in reversed(output.splitlines()):
+        if line == b"ModuleNotFoundError: No module named 'agentstack_mail'":
+            return "relay_package_missing"
+        kind = line.partition(b":")[0]
+        if kind in (b"ModuleNotFoundError", b"ImportError", b"PermissionError",
+                    b"SyntaxError", b"OSError", b"RuntimeError", b"AttributeError", b"ValueError"):
+            return kind.decode("ascii")
+    return "unclassified"
+
+
+def _probe_candidates(candidates, explicit, deadline, *, timeout):
+    failures = []
+    for index, candidate in enumerate(candidates, 1):
         if not candidate:
             continue
+        if explicit and not Path(explicit).is_absolute():
+            failures.append({"candidate": index, "outcome": "relative_explicit_path"})
+            continue
         binary = shutil.which(candidate)
-        if not binary or (explicit and not Path(explicit).is_absolute()):
+        if not binary:
+            failures.append({"candidate": index, "outcome": "executable_unavailable"})
             continue
-        timeout = 8 if deadline is None else min(8, deadline - time.monotonic())
-        if timeout <= 0:
+        if deadline is not None and deadline <= time.monotonic():
+            failures.append({"candidate": index, "outcome": "deadline_exhausted"})
             break
+        attempt = {"candidate": index}
         try:
-            result = subprocess.run([binary, "-I", "-c", "from agentstack_mail import screen_mcp"],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if result.returncode == 0:
-            return binary
-    return None
+            # Keep arbitrary stderr out of both logs and process memory. Only
+            # the bounded tail of a failed probe is consulted.
+            with tempfile.TemporaryFile() as stderr:
+                # Creating the temporary file can consume the caller's budget.
+                remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+                if remaining <= 0:
+                    failures.append({"candidate": index, "outcome": "deadline_exhausted"})
+                    break
+                try:
+                    result = subprocess.run([binary, "-I", "-c", "from agentstack_mail import screen_mcp"],
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                            stderr=stderr, timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    attempt.update(outcome="timeout", timeout_seconds=round(remaining, 3),
+                                   stderr=_probe_stderr(stderr))
+                else:
+                    if result.returncode == 0:
+                        return binary
+                    attempt.update(outcome="exit", exit_code=result.returncode, stderr=_probe_stderr(stderr))
+        except OSError as exc:
+            attempt.update(outcome="os_error", errno=exc.errno)
+        failures.append(attempt)
+    logging.getLogger(__name__).warning("%s", json.dumps({
+        "event": "screen_relay_python_probe_failed",
+        "attempts": failures,
+    }))
+    raise ScreenStateError("SCREEN_RELAY_PYTHON_UNAVAILABLE", 503)
 
 
 def _remember_probe(key, binary):
@@ -365,21 +410,26 @@ def _python(mail_env, *, deadline=None, allow_cached=False):
         str(Path(enroll).with_name("python")) if enroll else None,
         _deployment_python(mail_env or os.environ.get("AGENTSTACK_MAIL_ENV")),
     ]
+    if not allow_cached:
+        # Launches must finish the real isolated import. A cold FastMCP
+        # import can take longer than the display budget on a busy host.
+        return _probe_candidates(candidates, explicit, deadline, timeout=_LAUNCH_PROBE_TIMEOUT)
     key = _probe_key(candidates, explicit, mail_env or os.environ.get("AGENTSTACK_MAIL_ENV"))
     with _PROBE_LOCK:
-        if allow_cached:
-            hit = _PROBE_CACHE.get(key)
-            if hit is not None:
-                age = time.monotonic() - hit[0]
-                if age < (_POSITIVE_TTL if hit[1] else _NEGATIVE_TTL):
-                    if hit[1]:
-                        return hit[1]
-                    raise ScreenStateError("SCREEN_RELAY_PYTHON_UNAVAILABLE", 503)
-        binary = _probe_candidates(candidates, explicit, deadline)
+        hit = _PROBE_CACHE.get(key)
+        if hit is not None:
+            age = time.monotonic() - hit[0]
+            if age < (_POSITIVE_TTL if hit[1] else _NEGATIVE_TTL):
+                if hit[1]:
+                    return hit[1]
+                raise ScreenStateError("SCREEN_RELAY_PYTHON_UNAVAILABLE", 503)
+        try:
+            binary = _probe_candidates(candidates, explicit, deadline, timeout=_DISPLAY_PROBE_TIMEOUT)
+        except ScreenStateError:
+            _remember_probe(key, None)
+            raise
         _remember_probe(key, binary)
-    if binary is None:
-        raise ScreenStateError("SCREEN_RELAY_PYTHON_UNAVAILABLE", 503)
-    return binary
+        return binary
 
 
 def binding_path(store, target):

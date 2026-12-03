@@ -41,7 +41,7 @@ Coverage accepts a known witness even when another ACTIVE row has unknown rules.
 | Area | Legacy mode | Isolated schema5 |
 | --- | --- | --- |
 | Collision | Partial grants plus conflicts/holders | Atomic RESERVATION_CONFLICT for the whole batch; no conflicts array |
-| Expired renewal | Extend from max(old expiry, now), reviving it | Explicit selection rejects LEASE_EXPIRED; implicit selection includes ACTIVE only |
+| Expired renewal | Skip expired rows and report the number of active rows renewed | Explicit selection rejects LEASE_EXPIRED; implicit selection includes ACTIVE only |
 | Default cycle reason | macro-file_reservation | Empty string; start-session retains macro-session |
 | Auto-release | Releases specified reused own paths too | Releases only newly allocated leases |
 | Expiry/activity/collection | Existing app activity/grace/stale sweep and expiry cleanup | Derived fixed-width UTC expiry; no activity probe or collector |

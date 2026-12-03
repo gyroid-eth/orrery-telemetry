@@ -162,11 +162,23 @@ def task_text(path):
     finally:os.close(fd)
 
 
+def _handoff_cwd(cwd, cwd_allowed):
+    if cwd_allowed is None:
+        return Path(cwd).resolve(strict=True)
+    try:
+        resolved = Path(cwd).resolve(strict=True)
+        if resolved == Path(cwd) and cwd_allowed(str(resolved)):
+            return resolved
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raise B1Error('FRESH_SPAWN_DIRECTORY_OUTSIDE_ROOTS')
+
+
 async def handoff(parent, root, *, slot=None, name=None, cwd, task, resources, ttl=14400,
-                  unsafe_no_resources=False, prepare_only=False, transport=None):
+                  unsafe_no_resources=False, prepare_only=False, transport=None, cwd_allowed=None):
     base, ready, child = await selected_child(parent, slot, name)
     provider = {'claude-code':'claude'}.get(ready['program'],ready['program'])
-    cwd = Path(cwd).resolve(strict=True)
+    cwd = _handoff_cwd(cwd, cwd_allowed)
     if not cwd.is_dir() or type(ttl) is not int or ttl < 900:
         raise B1Error('FRESH_CHILD_ARGUMENTS_INVALID')
     if bool(resources) == bool(unsafe_no_resources):raise B1Error('FRESH_CHILD_RESOURCES_REQUIRED')
@@ -181,12 +193,22 @@ async def handoff(parent, root, *, slot=None, name=None, cwd, task, resources, t
                       parent_digest=parent.context_digest, child_context=str(child.path), child_digest=child.context_digest)
         if ready.get('standalone'):values['standalone'] = True
         path = base / 'task.json'
-        if not path.exists():_write_private(path, dict(values, request_id=str(uuid4()), spawn_id=str(uuid4())))
+        created_task = not path.exists()
+        if created_task:_write_private(path, dict(values, request_id=str(uuid4()), spawn_id=str(uuid4())))
         saved = read_task(base)
         if {key:saved.get(key) for key in values} != values:raise B1Error('FRESH_CHILD_INTENT_CONFLICT')
-        if paths:await child.call('reserve_files', dict(paths=paths, ttl_seconds=ttl, exclusive=True), request_id=saved['request_id'])
+        lease_ids = []
+        if paths:
+            reservation = dict(paths=paths, ttl_seconds=ttl, exclusive=True)
+            if cwd_allowed is not None:
+                reservation['reason'] = 'Fresh child handoff ' + saved['spawn_id']
+            reserved = await child.call('reserve_files', reservation, request_id=saved['request_id'])
+            if cwd_allowed is not None and created_task:
+                lease_ids = [row['id'] for row in reserved['reservations']
+                             if row['reason'] == reservation['reason']]
         if prepare_only:return dict(prepared=True, running=False, native_ready=False, name=ready['name'])
-        if (base / 'handoff.json').exists():return status(child, base)
+        handoff_path = base / 'handoff.json'
+        if handoff_path.exists():return status(child, base)
         tmux = runpy.run_path(str(root / 'bin/lib/runtime_tmux.py'))
         if transport is None:transport = tmux['legacy_transport']()
         if transport.identity is None:raise B1Error('FRESH_CHILD_TMUX_PREPARE_REQUIRED')
@@ -197,8 +219,24 @@ async def handoff(parent, root, *, slot=None, name=None, cwd, task, resources, t
             sys.executable, '-m', 'agentstack_mail.fresh_client', 'child-run', '--spawn-id', saved['spawn_id']])
         # Commit the attempt before the externally visible tmux operation. An
         # uncertain result is preserved and never automatically launches twice.
-        _write_private(base / 'handoff.json', dict(spawn_id=saved['spawn_id'], socket_path=str(transport.path),
-                                                session=pane_name))
+        _write_private(handoff_path, dict(spawn_id=saved['spawn_id'], socket_path=str(transport.path),
+                                         session=pane_name))
+        if cwd_allowed is not None:
+            try:
+                cwd = _handoff_cwd(cwd, cwd_allowed)
+            except B1Error as exc:
+                # No command ran. Roll back only this attempt's artifacts and leases.
+                for artifact in (handoff_path, path) if created_task else (handoff_path,):
+                    try:
+                        artifact.unlink(missing_ok=True)
+                    except OSError:
+                        exc.details['cleanup_incomplete'] = True
+                if lease_ids:
+                    try:
+                        await child.call('release_reservations', dict(file_reservation_ids=lease_ids))
+                    except (OSError, B1Error):
+                        exc.details['cleanup_incomplete'] = True
+                raise
         result = transport.command('new-session', '-d', '-s', pane_name, '-c', str(cwd), command)
         if result.returncode != 0:raise B1Error('FRESH_CHILD_LAUNCH_OUTCOME_UNKNOWN')
         return status(child, base)

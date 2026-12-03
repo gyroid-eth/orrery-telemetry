@@ -3513,10 +3513,8 @@ async def clear_notification_signal(
                     cleared = True
                 except FileNotFoundError:
                     pass
-            try:
-                per_msg_dir.rmdir()
-            except OSError:
-                pass  # not empty (raced with new emit or grace) or already gone
+            # Keep the directory identity available for the Bridge to verify
+            # that an absent signal was consumed from the same directory.
         return cleared
 
     try:

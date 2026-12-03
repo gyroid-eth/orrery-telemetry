@@ -1,5 +1,7 @@
 """CI narrows only known regular-file modifications and documentation."""
+import os
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,30 @@ from scripts import ci_test_scope
 
 
 ADAPTER = b"dashboard/quotas/codex.py"
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("ci_mode", ["selected", "shadow"])
+def test_non_pr_events_run_full_scope_without_shadow(event, ci_mode, tmp_path):
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
+    step = workflow.split("- name: Classify pull request changes\n", 1)[1]
+    script = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+    output = tmp_path / "output"
+    result = subprocess.run(
+        ["bash", "-eu", "-c", textwrap.dedent(script)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CI_MODE": ci_mode,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        check=True,
+        capture_output=True,
+    )
+    assert result.stderr == b""
+    assert output.read_text().splitlines() == ["scope=all", "shadow=false"]
 
 
 def record(path, status=b"M", old=b"100644", new=b"100644"):

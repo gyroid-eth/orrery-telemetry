@@ -305,7 +305,10 @@ def test_two_workspace_readers_send_in_turn_after_one_refreshes_its_choice(phone
 
     def send(name, draft):
         js(f"reader({name!r}).querySelector('.workspace-compose-button').click()")
-        wait(f"reader({name!r}).documentElement.dataset.workspaceComposer==='expanded'")
+        # The composer may expand before the new pane preview is verified.
+        wait(f"""reader({name!r}).documentElement.dataset.workspaceComposer==='expanded'
+            && !!reader({name!r}).querySelector('#terminal-text:enabled')
+            && !!reader({name!r}).querySelector('#terminal-image-add:enabled')""", 12)
         js(f"""(() => {{
             const field=reader({name!r}).querySelector('#terminal-text');
             field.value={draft!r};field.dispatchEvent(new Event('input',{{bubbles:true}}));
@@ -382,11 +385,10 @@ def test_model_list_opens_inside_tablet_sheet(phone):
     )
     js("OrreryMobileTerminal.close();document.getElementById('mobile-new-agent').click()")
     wait("!document.getElementById('spawn-editor').hidden")
-    assert js("document.querySelector('.spawn-folder .om-select-slot:not([aria-hidden])').textContent") == 'design'
-    js("document.querySelector('.spawn-folder .om-select-trigger').click()")
-    wait("document.querySelector('.spawn-folder .om-select-option:last-child').getBoundingClientRect().height > 0")
-    js("document.querySelector('.spawn-folder .om-select-option:last-child').click()")
-    assert js("document.querySelector('.spawn-folder .om-select-slot:not([aria-hidden])').textContent") == '~'
+    assert js("document.getElementById('spawn-folder-name').textContent") == 'design'
+    js("document.getElementById('spawn-folder-chip').click()")
+    js("document.querySelector('#spawn-folder-list [data-folder-index=\"1\"]').click()")
+    assert js("document.getElementById('spawn-folder-name').textContent") == '~'
     js("document.getElementById('spawn-model-chip').click()")
     wait("""(() => {
         const sheet = document.getElementById('spawn-settings');
@@ -441,7 +443,7 @@ def test_model_picker_search_and_local_connections_preserve_exact_launch_selecti
     js("document.getElementById('spawn-model-chip').click()")
     tabs = "#spawn-provider-tabs button"
     assert js(f"[...document.querySelectorAll('{tabs}')].map(tab=>tab.getAttribute('aria-label'))") == [
-        'Claude', 'Codex', 'Antigravity', 'DeepSeek', 'Local', 'Custom']
+        'Claude', 'Codex', 'Antigravity', 'DeepSeek', 'Custom', 'Local']
     for provider in ('Claude', 'Codex', 'DeepSeek', 'Custom', 'Antigravity'):
         js(f"document.querySelector('{tabs}[aria-label={provider}]').click()")
         assert js("document.querySelectorAll('#spawn-model-list input').length") == 1
@@ -478,7 +480,8 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
     client, js, wait, state = phone
     state['files'] = True
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
-    wait("document.querySelector('#terminal-image-add')?.disabled === false")
+    wait("""document.querySelector('#terminal-image-add')?.disabled === false
+        && document.querySelector('#terminal-file-image')?.ariaLabel === 'Choose a file'""")
     assert js("""(() => {
         const file = document.querySelector('#terminal-file-image');
         const photo = document.querySelector('#terminal-image-file');

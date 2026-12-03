@@ -148,3 +148,38 @@ def test_unmanaged_antigravity_checks_ledger_before_registration_or_mail(protect
     protected = {**event, "toolCall": {"name": "write_file", "args": {"Path": "protected/note.txt"}}}
     assert decision(protected) == "deny"
     assert decision(protected, outage) == "deny"
+
+
+@pytest.mark.parametrize("protection", [False, True], ids=["project", "instance"], indirect=True)
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+def test_expired_owned_reservation_cannot_be_renewed_or_authorize_edit(protection, kind):
+    service, project, ledger, _, env = protection
+    write_state(ledger, {"schema_version": 1, "state": "active",
+                         "roots": [{"path": str(project), "shared_id": None}]})
+    instance = call(service, "health_check")["scope_mode"] == "instance"
+    scope = {} if instance else {"project_key": str(project)}
+    paths = [str(project / "note.txt") if instance else "note.txt"]
+    owner = dict(scope, agent_name="EditorAlpha")
+    lease, = call(service, "file_reservation_paths", **owner, paths=paths, ttl_seconds=900)["granted"]
+
+    pre, _, event = edit_case(kind, project)
+    renewed = call(service, "renew_file_reservations", **owner, file_reservation_ids=[lease["id"]])
+    assert renewed["renewed"] == 1
+    assert renewed["file_reservations"][0]["new_expires_ts"] > renewed["file_reservations"][0]["old_expires_ts"]
+    assert run_hook(pre, event, env, project).returncode == 0
+
+    expired = "2000-01-01 00:00:00.000000"
+    with closing(sqlite3.connect(service["db"])) as conn, conn:
+        conn.execute("UPDATE file_reservations SET expires_ts=? WHERE id=?", (expired, lease["id"]))
+        conn.execute("UPDATE agents SET last_active_ts=? WHERE name='EditorAlpha'", (expired,))
+
+    result = run_hook(pre, event, env, project)
+    assert result.returncode == 2 and "has no reservation" in result.stderr, result.stderr
+    for selector in ({"paths": paths}, {"file_reservation_ids": [lease["id"]]}, {}):
+        result = call(service, "renew_file_reservations", **owner, **selector)
+        assert result["renewed"] == 0 and result["file_reservations"] == []
+        assert result["conflict_check"]["paths"] == selector.get("paths", [])
+    with closing(sqlite3.connect(service["db"])) as conn:
+        assert conn.execute("SELECT expires_ts, released_ts FROM file_reservations WHERE id=?",
+                            (lease["id"],)).fetchone() == (expired, None)
+        assert conn.execute("SELECT last_active_ts FROM agents WHERE name='EditorAlpha'").fetchone() == (expired,)

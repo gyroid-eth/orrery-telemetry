@@ -82,7 +82,7 @@ def test_missing_quoted_old_or_incomplete_evidence_stays_unknown(program, text):
 
 @pytest.mark.parametrize('program,working', [
     ('dsh', 'ctx 19% (24k/128k)\nesc to interrupt'),
-    ('hermes', '☤ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n☤ model │ 24k/128K │ 19%'),
+    ('hermes', '☤ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n☤ gpt-4o │ 24k/128K │ 19%'),
 ])
 def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, program, working):
     if program == 'hermes':
@@ -104,7 +104,8 @@ def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, progra
     value = server._native_context_runtime('ExampleAgent', 1, '$1', program)
     # dsh also reports the effort from its footer; Hermes does not.
     extra = {'dsh_card_effort': None} if program == 'dsh' else {}
-    assert value == {'ctx_used': 19, 'ctx_window': '128K', 'act_state': 'work', **extra}
+    model = {'pane_model': 'gpt-4o'} if program == 'hermes' else {}
+    assert value == {'ctx_used': 19, 'ctx_window': '128K', 'act_state': 'work', **extra, **model}
     assert server._native_context_runtime('ExampleAgent', 1, '$1', program) == value
     assert len(calls) == 1
     text[0] = 'status hidden'
@@ -117,7 +118,7 @@ def test_one_capture_cache_generation_and_unknown_transition(monkeypatch, progra
     clock[0] += server._RT_TTL + 1
     monkeypatch.setattr(server, '_tmux_run', lambda *a, **k: SimpleNamespace(returncode=1))
     assert server._native_context_runtime('ExampleAgent', 2, '$2', program) == {
-        'ctx_used': None, 'ctx_window': None, 'act_state': None}
+        'ctx_used': None, 'ctx_window': None, 'act_state': None, **model}
 
 
 @pytest.mark.parametrize('text,state', [

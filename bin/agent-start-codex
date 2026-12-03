@@ -3,9 +3,9 @@
 # current terminal tab, registered with ORRERY Mail so it shows up in the dashboard
 # and is click-to-jump-able. The Codex counterpart of `agent-start`.
 #
-# Unlike Claude Code, Codex has no hook system, so this launcher runs
-# `agentstack-codex-bootstrap` inside the session to register the agent and
-# assign an Adjective-Scientist name before exec'ing codex.
+# Legacy launches register and assign an Adjective-Scientist name through
+# `agentstack-codex-bootstrap` before exec'ing Codex. Managed launches use
+# the optional ORRERY plugin's reservation hooks once a human approves them.
 #
 # Directory selection (where codex runs):
 #   agent-start-codex [DIR]   use DIR explicitly

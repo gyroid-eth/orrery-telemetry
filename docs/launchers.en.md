@@ -8,3 +8,7 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="persistent-parentless-agents"></a><a id="claudecode-guard"></a><a id="dashboard-claude-resume"></a><a id="computer-use-for-children"></a>
 <a id="codex-specific-startup"></a><a id="mail-watcher-and-repl-injection"></a><a id="skills-2-and-file-reservations"></a><a id="delegate"></a>
 <a id="log"></a><a id="hooks-and-reservation-enforcement"></a><a id="related-documentation"></a>
+
+## Codex reservation hooks
+
+Managed Codex CLI launches use the optional ORRERY plugin to check reservations before native `apply_patch` and supported shell writes. After updating the core and refreshing the plugin, have a human review and approve the updated definitions in Codex `/hooks`, then start a new Codex process. See [supported shell operations and reservation behavior](hooks.en.md#managed-codex-cli-shell-writes).

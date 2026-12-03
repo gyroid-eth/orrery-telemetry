@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from .utils import sanitize_agent_name
 
+SINGLE_SCOPE_KEY = "/__orrery_global__"
+
 PLANNING_PHASES = ("planned", "prepared", "prevalidated", "quiesced", "final_verified")
 FINAL_CHECKS = frozenset(
     {
@@ -37,6 +39,37 @@ FINAL_CHECKS = frozenset(
 
 class PlanningError(ValueError):
     """Fixed diagnostics, without snapshot values or credentials."""
+
+
+def instance_scope_aliases(metadata: Mapping[str, str], project_count: int) -> dict[str, dict[str, int]] | None:
+    """Validate and decode the scope marker used by Mail and read-only preflight."""
+    mode = metadata.get("scope_mode", "project")
+    if mode == "project":
+        return None
+    if mode != "instance" or project_count != 1:
+        raise PlanningError("SCOPE_STATE_INVALID")
+    try:
+        keys = json.loads(metadata.get("legacy_project_keys_json", "[]"))
+        agents = json.loads(metadata.get("legacy_agent_ids_json", "{}"))
+    except (TypeError, ValueError) as exc:
+        raise PlanningError("SCOPE_STATE_INVALID") from exc
+    if (
+        not isinstance(keys, list)
+        or any(not isinstance(key, str) or not key or key != key.strip() or key == SINGLE_SCOPE_KEY for key in keys)
+        or not isinstance(agents, dict)
+        or set(keys) != set(agents)
+        or any(
+            not isinstance(names, dict)
+            or any(not name or type(agent_id) is not int or agent_id < 1 for name, agent_id in names.items())
+            or len({name.lower() for name in names}) != len(names)
+            for names in agents.values()
+        )
+    ):
+        raise PlanningError("SCOPE_STATE_INVALID")
+    return {
+        key: {name.lower(): agent_id for name, agent_id in names.items()}
+        for key, names in agents.items()
+    }
 
 
 def _json(value: Any) -> str:

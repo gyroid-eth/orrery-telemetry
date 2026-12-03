@@ -1,5 +1,7 @@
 """Pure terminal evidence shared by observation and explicit compact admission."""
 import re
+from typing import NamedTuple
+import unicodedata
 
 if __package__:
     from .question_screen import parse_agy_question, parse_codex_question
@@ -24,13 +26,38 @@ _CODEX_WARNING_FOOTER_RE = re.compile(r"⚠\s+\d+\s+warnings?\s+·\s+f2 to view"
 _CODEX_SHORTCUT_FOOTER_RE = re.compile(
     r"\? for shortcuts(?:\s+⚠\s+\d+\s+warnings?\s+·\s+f2 to view)?")
 _CODEX_CARD_MODEL = r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*"
+_CODEX_CARD_EFFORT = r"default|none|minimal|low|medium|high|xhigh|max|ultra"
 _CODEX_CARD_MODEL_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
-    r"\s+(?P<effort>default|none|minimal|low|medium|high|xhigh|max|ultra)"
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})"
     r"(?:\s+[·•]\s+\S[^\n]*)?", re.IGNORECASE)
 _CODEX_CARD_MODEL_ONLY_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL})(?:\s+[·•]\s+Context\s+\d+%\s+(?:left|used))?",
     re.IGNORECASE)
+CODEX_STATUS_MODEL_RE = re.compile(
+    rf"^\s*(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})\s+[·•]",
+    re.IGNORECASE)
+CODEX_PROMPT_ROWS = 45
+_CODEX_WEEKLY = r"weekly (?:100|[1-9]?\d)% left"
+_CODEX_WEEKLY_FIELD_RE = re.compile(_CODEX_WEEKLY)
+_CODEX_INLINE_WEEKLY_RE = re.compile(r"·\s*(weekly\b[^·]*)")
+_CODEX_WRAPPED_WEEKLY_RE = re.compile(rf"(?:(?:~?[/\\]|[A-Za-z]:[/\\])[^·]+ · )?{_CODEX_WEEKLY}")
+_CODEX_WEEKLY_CONTINUATION_RE = re.compile(rf"·\s*{_CODEX_WEEKLY}")
+_CODEX_CONTEXT_FIELD = r"Context (?:100|[1-9]?\d)% (?:left|used)"
+_CODEX_CWD_FIELD = r"(?:~|(?:~?[/\\]|[A-Za-z]:[/\\])[^·]*)"
+_CODEX_COMPLETE_FIELDS_RE = re.compile(
+    rf" (?:{_CODEX_CONTEXT_FIELD}|(?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD}"
+    rf"(?: · (?:{_CODEX_WEEKLY}|(?!weekly\b)\S.*))?)")
+_CODEX_TASK_FIELDS_RE = re.compile(
+    rf" (?:{_CODEX_CONTEXT_FIELD} · )?{_CODEX_CWD_FIELD} ·(?: (?!weekly\b)\S.*)?")
+_CODEX_WEEKLY_FRAGMENT_RE = re.compile(r"\bweekly(?: +\d+%|$)")
+_CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
+_CODEX_DISPLAY_SHORTCUT_RE = re.compile(
+    r"(?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
+    r"(?: +⚠ \d+ warnings? · f2 to view)?|⚠ \d+ warnings? · f2 to view)")
+_NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
+_PANE_CODE_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _WORK_RE = re.compile(
     r"esc to interrupt"
     r"|·\s*[↑↓]?\s*[\d.]+k?\s*tokens"
@@ -74,6 +101,27 @@ _STALL_WORK = re.compile(r"(?im)^\s*[•▌●]\s*(?:Working|Thinking)\b[^\n]*\(
 
 def normalize(text):
     return _ANSI.sub('', text).replace('\r','').replace('\xa0',' ')
+
+
+def pane_fenced_rows(lines):
+    fenced_rows = set()
+    fence = ""
+    opening = 0
+    explicit_opening = False
+    for index, line in enumerate(lines):
+        marker = _PANE_CODE_FENCE_RE.fullmatch(line)
+        if not marker or (marker[1][0] == "`" and "`" in marker[2]):
+            continue
+        delimiter, info = marker[1], marker[2].strip()
+        if fence and delimiter.startswith(fence) and not info:
+            fenced_rows.update(range(opening, index + 1))
+            fence = ""
+        elif not fence or (info and not explicit_opening):
+            opening, fence, explicit_opening = index, delimiter, bool(info)
+    # In a clipped pane an untagged delimiter may close an unseen opener.
+    if fence and explicit_opening:
+        fenced_rows.update(range(opening, len(lines)))
+    return fenced_rows
 
 _COMPACT_DURATION = re.compile(r'(?:[0-9]{1,4}h(?: [0-9]{1,3}m)?(?: [0-9]{1,2}s)?|[0-9]{1,3}m(?: [0-9]{1,2}s)?|[0-9]{1,2}s)')
 _CLAUDE_COMPACT = re.compile(r'[✢✳✶✻✽·]\s+Compacting conversation… \(([^()]+)\)')
@@ -359,36 +407,150 @@ def codex_footer_ready(rows):
                 or _CTX_CODEX_USED_RE.fullmatch(value))
 
 
+class CodexFooter(NamedTuple):
+    model: str | None
+    effort: str | None
+    extended: bool = False
+
+
+def codex_inline_weekly_valid(row):
+    return all(_CODEX_WEEKLY_FIELD_RE.fullmatch(field.rstrip()) for field in _CODEX_INLINE_WEEKLY_RE.findall(row))
+
+
+def _codex_task_continuation(row):
+    value = row[2:]
+    return (row.startswith("  ") and value and value[0].isalnum()
+            and not _NUMBERED_OPTION_RE.match(value)
+            and "·" not in value
+            and not value.lower().startswith(("waiting for startup", "would you like to ", "hooks need review"))
+            and not _CODEX_WEEKLY_FRAGMENT_RE.search(value.rstrip())
+            and not (_ASK_Q_RE.match(value) or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value)))
+
+
+def _terminal_columns(row):
+    return sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
+               for char in row if unicodedata.category(char) not in {"Cf", "Me", "Mn"})
+
+
+def _plausible_task_wrap(rows, control_width):
+    # Footer rows share a width. The next word must overflow the previous row.
+    widths = [_terminal_columns(row.rstrip()) for row in rows]
+    minimum_width = max(control_width, *widths)
+    return all(width + 1 + _terminal_columns(row.split()[0]) > minimum_width
+               for width, row in zip(widths[:-1], rows[1:]))
+
+
+def _extended_codex_footer(rows, model, separated, startup, shortcut, control_width):
+    fields = rows[0][model.end():].rstrip()
+    complete = _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields) is not None
+    if len(rows) == 1:
+        return separated and startup and complete
+    if (len(rows) == 2 and rows[1].startswith("  ·")
+            and _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(rows[1].strip())):
+        return (separated or not startup) and complete
+    if (2 <= len(rows) <= 3 and rows[0].rstrip().endswith(" ·")
+            and all(row.startswith("  ") for row in rows[1:])
+            and _CODEX_WRAPPED_WEEKLY_RE.fullmatch(" ".join(row.strip() for row in rows[1:]))):
+        head = fields.removesuffix(" ·")
+        return (separated or not startup) and (not head or _CODEX_COMPLETE_FIELDS_RE.fullmatch(head) is not None)
+    return (separated and (startup or shortcut) and 2 <= len(rows) <= 3
+            and _CODEX_TASK_FIELDS_RE.fullmatch(fields) is not None
+            and all(_codex_task_continuation(row) for row in rows[1:])
+            and _plausible_task_wrap(rows, control_width))
+
+
+def _codex_empty_prompt(prompt):
+    placeholder = "Ask Codex to do anything"
+    return (prompt in (None, "", placeholder)
+            or prompt.endswith("…") and placeholder.startswith(prompt[:-1]))
+
+
+def _legacy_codex_status_fields(fields):
+    if _CODEX_COMPLETE_FIELDS_RE.fullmatch(fields):
+        return True
+    if not fields.endswith("…"):
+        return False
+    clipped = fields[:-1].strip()
+    if "Context".startswith(clipped):
+        return True
+    match = re.fullmatch(r"Context (?:100|[1-9]?\d)(?:% *(?P<word>[a-z]*))?", clipped)
+    return bool(match and any(word.startswith(match["word"] or "") for word in ("left", "used")))
+
+
+def codex_composer_footer(suffix, prompt):
+    """Validate the native footer after a current Codex prompt."""
+    end = len(suffix)
+    while end and not suffix[end - 1].strip():
+        end -= 1
+    if not end:
+        return None
+    draft = not _codex_empty_prompt(prompt)
+    if draft:
+        start = next((i + 1 for i in range(end - 1, -1, -1) if not suffix[i].strip()), 0)
+        if any(row.strip() and not row.startswith("  ") for row in suffix[:start]):
+            return None
+    else:
+        start = next(i for i in range(end) if suffix[i].strip())
+    rows = suffix[start:end]
+    if not draft and len(rows) == 1 and not rows[0][0].isspace():
+        # Older and clipped captures can omit the inset. Native status fields
+        # can still identify the composer without proving model identity.
+        model = CODEX_STATUS_MODEL_RE.match(rows[0])
+        if (model and codex_inline_weekly_valid(rows[0])
+                and _legacy_codex_status_fields(rows[0][model.end():].rstrip())):
+            return CodexFooter(None, None)
+    if not re.match(r"  \S", rows[0]) or any(not row.strip() for row in rows):
+        return None
+    if not codex_inline_weekly_valid(rows[0]):
+        return None
+
+    startup = shortcut = False
+    control_width = 0
+    while len(rows) > 1:
+        control = rows[-1].rstrip()
+        if control == _CODEX_STARTUP_ROW and not startup:
+            startup = True
+        elif _CODEX_DISPLAY_SHORTCUT_RE.fullmatch(control.strip()) and not shortcut:
+            shortcut = True
+        else:
+            break
+        control_width = max(control_width, _terminal_columns(control))
+        rows.pop()
+    model = CODEX_STATUS_MODEL_RE.match(rows[0])
+    if (model and (start or not draft)
+            and _extended_codex_footer(rows, model, bool(start), startup, shortcut, control_width)):
+        return CodexFooter(model["model"], model["effort"].lower(), extended=True)
+
+    if startup or len(rows) > (1 if shortcut or draft else 2):
+        return None
+    if len(rows) == 2:
+        control = rows[1].strip()
+        if not codex_footer_ready([control]) or _CODEX_MODEL_FOOTER_RE.fullmatch(control):
+            return None
+    if draft and not shortcut:
+        # A model-shaped row inside a draft is text until a separate footer
+        # supplies a complete native context or workspace field.
+        if not (start and model and _CODEX_COMPLETE_FIELDS_RE.fullmatch(rows[0][model.end():].rstrip())):
+            return None
+    if match := _CODEX_CARD_MODEL_RE.fullmatch(rows[0].strip()):
+        return CodexFooter(match["model"], match["effort"].lower())
+    if shortcut and (match := _CODEX_CARD_MODEL_ONLY_RE.fullmatch(rows[0].strip())):
+        return CodexFooter(match["model"], None)
+    return None
+
+
 def codex_model_effort(text):
     """Read the current model and effort below a recognizable Codex composer."""
     rows = normalize(text).splitlines()
-    first = max(0, len(rows) - 12)
+    fenced = pane_fenced_rows(rows)
+    first = max(0, len(rows) - CODEX_PROMPT_ROWS)
     for index in range(len(rows) - 1, first - 1, -1):
         prompt = re.fullmatch(r"›(?:\s+(.*))?", rows[index].rstrip())
-        if not prompt:
-            continue
-        tail = [row for row in rows[index + 1:] if row.strip()]
-        if not tail or len(tail) > 2:
+        if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
+            footer = codex_composer_footer(rows[index + 1:], prompt[1])
+            if footer:
+                return footer.model, footer.effort
             break
-        if not tail[0].startswith("  "):
-            break
-        visible_controls = False
-        if len(tail) == 2:
-            controls = tail[1].strip().removeprefix("← for agents · ")
-            visible_controls = bool(_CODEX_SHORTCUT_FOOTER_RE.fullmatch(controls)
-                                    or _CODEX_WARNING_FOOTER_RE.fullmatch(controls))
-            if not codex_footer_ready([controls]) or _CODEX_MODEL_FOOTER_RE.fullmatch(controls):
-                break
-        if prompt[1] not in (None, "Ask Codex to do anything") and not visible_controls:
-            break
-        match = _CODEX_CARD_MODEL_RE.fullmatch(tail[0].strip())
-        if match:
-            return match["model"], match["effort"].lower()
-        if visible_controls:
-            match = _CODEX_CARD_MODEL_ONLY_RE.fullmatch(tail[0].strip())
-            if match:
-                return match["model"], None
-        break
     return None, None
 
 def compact_readiness(text,provider):
