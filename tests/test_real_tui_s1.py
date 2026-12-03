@@ -144,14 +144,20 @@ def test_uncertain_enter_preserves_owned_draft_without_resending(editor, monkeyp
     composer(terminal, profile)
 
 
-def test_slash_exit_respects_modal_and_the_selected_command(editor):
+@pytest.mark.parametrize("legacy_metadata", [False, True], ids=["native-metadata", "empty-generation"])
+def test_slash_exit_respects_modal_and_the_selected_command(editor, legacy_metadata):
     terminal, profile = editor
-    generation_available = has_output_generation(terminal)
+    generation_available = not legacy_metadata and has_output_generation(terminal)
+
+    def command(*args, **kwargs):
+        if legacy_metadata:
+            args = tuple(arg.replace("#{pane_output_generation}", "") for arg in args)
+        return terminal.command(*args, **kwargs)
 
     def exit_terminal():
         refused = []
         problem, interrupted = RUNTIME["submit_terminal_exit"](
-            terminal.command, lambda: True, terminal.pane,
+            command, lambda: True, terminal.pane,
             on_refusal=lambda reason, _: refused.append(reason),
         )
         assert not interrupted
@@ -165,6 +171,12 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor):
 
     terminal.send("C-g", "C-p")
     poll(lambda: "Press enter to confirm" not in terminal.screen(), description="dismissed approval")
+    if not generation_available and profile not in {"agy", "dsh"}:
+        assert exit_terminal() == (RUNTIME["EXIT_INPUT_UNCONFIRMED"], ["completion_generation_unavailable"])
+        assert terminal.events() == []
+        composer(terminal, profile)
+        return
+
     assert exit_terminal() == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"], ["completion_mismatch"])
     assert terminal.events() == [["paste", "/exit"]]
     if generation_available:
@@ -176,15 +188,31 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor):
 
     terminal.send("C-p")
     pasted = [["paste", "/exit"], ["paste", "/exit"]]
-    if generation_available:
-        assert exit_terminal() == (None, [])
-        assert terminal.events() == [*pasted, ["enter", "/exit"], ["submit", "/exit"]]
-        composer(terminal, profile)
-    else:
-        assert exit_terminal() == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"],
-                                   ["completion_generation_unavailable"])
-        assert terminal.events() == pasted
-        composer(terminal, profile, "/exit")
+    assert exit_terminal() == (None, [])
+    assert terminal.events() == [*pasted, ["enter", "/exit"], ["submit", "/exit"]]
+    composer(terminal, profile)
+
+
+@pytest.mark.parametrize("marker", ["▴", "▾"], ids=["scroll-up", "scroll-down"])
+def test_legacy_dsh_exit_refuses_a_scrollable_picker(terminal, marker):
+    terminal.start([*editor_argv(terminal, "dsh"), " " + marker])
+    composer(terminal, "dsh")
+
+    def command(*args, **kwargs):
+        args = tuple(arg.replace("#{pane_output_generation}", "") for arg in args)
+        return terminal.command(*args, **kwargs)
+
+    reasons = []
+    result = RUNTIME["submit_terminal_exit"](
+        command, lambda: True, terminal.pane,
+        on_refusal=lambda reason, _: reasons.append(reason),
+    )
+    assert result == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"], False)
+    assert reasons == ["completion_generation_unavailable"]
+    assert terminal.events() == [["paste", "/exit"]]
+    view = SUBMISSION["capture"](command, terminal.pane)
+    assert view.draft == view.selected_command == "/exit"
+    assert not view.has_output_generation and not view.command_menu.complete
 
 
 @pytest.mark.parametrize("pid_source", ["pid-file", "list-panes"])
@@ -436,7 +464,8 @@ def test_native_cli_offline(terminal, profile, monkeypatch):
         result = RUNTIME["submit_terminal_exit"](slash.command, lambda: True, slash.pane,
                                                  on_refusal=lambda reason, _: refused.append(reason))
         if not generation_available and refused == ["completion_generation_unavailable"]:
-            assert result == (RUNTIME["EXIT_COMMAND_UNCONFIRMED"], False)
+            refusal = "EXIT_INPUT_UNCONFIRMED" if profile not in {"agy", "dsh"} else "EXIT_COMMAND_UNCONFIRMED"
+            assert result == (RUNTIME[refusal], False)
             pane_state = slash.command("display-message", "-p", "-t", slash.pane, "#{pane_dead}")
             pane_state.check_returncode()
             assert pane_state.stdout.strip() == "0"

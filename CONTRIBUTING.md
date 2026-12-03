@@ -110,10 +110,10 @@ Run the five-profile terminal regression on macOS, Linux, or WSL with tmux insta
 The fixture runs a keyboard-driven editor in a fresh PTY for each case. It
 checks notification submission, retained drafts and retries, approval modals,
 and slash-command selection through the production pane protocol.
-For a selected `/exit` completion, S1 checks that the protocol submits exactly
-once when tmux exposes `pane_output_generation` (introduced in tmux 3.8).
-Without that format, S1 checks that the protocol refuses the completion
-without sending Enter.
+S1 checks that a verified `/exit` completion sends exactly one Enter. With an
+empty `pane_output_generation` field, dsh and Antigravity require a stable,
+fully visible single candidate that exactly matches the draft. Ambiguous or
+incomplete menus are refused.
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
