@@ -1055,6 +1055,7 @@ def test_wsl_gemini_headless_launcher_rejects_ego_before_registration(tmp_path, 
     env = {"PATH": str(tmp_path) + ":" + os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(root),
            "AGENTSTACK_HOME": str(tmp_path), "AGENTSTACK_PYTHON": str(adapter), "PARENT_AGENT": "Parent",
            "AGENTSTACK_PROJECT_KEY": "fixture", "AGENTSTACK_GEMINI_TASK_FILE": str(task),
+           "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.ego-headless",
            "AGENTSTACK_GEMINI_RESOURCES": "fixture"}
     if preregistered:
         launcher = "spawn_gemini_preregistered.sh"

@@ -687,9 +687,11 @@ def test_both_launch_paths_use_the_shared_model_catalog():
 def test_launcher_no_longer_hardcodes_full_auto():
     text = _SPAWN.read_text(encoding="utf-8")
     assert "--full-auto \\" not in text, "hardcoded --full-auto still in a launch line"
-    # Both launch paths take the probed flags from the child environment.
+    # Both launch paths share one permission snapshot between ego setup and Codex.
+    assert text.count('CODEX_CHILD_PERMISSION_FLAGS="$(codex_permission_flags)"') == 2
+    assert text.count('prepare_codex_ego "$CODEX_CHILD_PERMISSION_FLAGS"') == 2
+    assert text.count('-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$CODEX_CHILD_PERMISSION_FLAGS"') == 2
     assert text.count('$(printf "%s" "$AGENTSTACK_CODEX_PERMISSION_FLAGS")') == 2
-    assert text.count('-e "AGENTSTACK_CODEX_PERMISSION_FLAGS=$(codex_permission_flags)"') == 2
 
 
 def test_dead_child_fails_fast_instead_of_waiting_out_the_timeout():
