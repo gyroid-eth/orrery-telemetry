@@ -359,6 +359,7 @@ def test_installed_copy_e1_and_actual_uninstall_keep_private_bytes(home, tmp_pat
     library = home / 'bin/lib/install_examples.py'
     library.parent.mkdir(parents=True)
     shutil.copy2(ROOT / 'scripts/lib/install_examples.py', library)
+    shutil.copy2(ROOT / 'bin/lib/bundled_skill_links.py', library.parent)
     script = ('import importlib.util,sys; '
               's=importlib.util.spec_from_file_location("examples",sys.argv[1]); '
               'm=importlib.util.module_from_spec(s);s.loader.exec_module(m); '

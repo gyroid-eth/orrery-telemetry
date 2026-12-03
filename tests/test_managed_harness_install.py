@@ -46,6 +46,9 @@ class CAFixture:
         (self.repo / 'hooks').mkdir()
         shutil.copy2(ROOT / 'hooks/native_connections.py', self.repo / 'hooks/native_connections.py')
         shutil.copy2(ROOT / 'hooks/native_server_models.py', self.repo / 'hooks/native_server_models.py')
+        skill_links = self.repo / 'bin/lib/bundled_skill_links.py'
+        skill_links.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / 'bin/lib/bundled_skill_links.py', skill_links)
         shutil.copytree(ROOT / 'examples/native-harnesses', self.repo / 'examples/native-harnesses')
         target = self.repo / 'scripts/lib/managed_harness_install.py'
         target.parent.mkdir(parents=True)

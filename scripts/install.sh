@@ -2736,6 +2736,7 @@ copy_tree() {
 RUNTIME_SCHEMA_SOURCE="$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/schema_contract.py"
 RUNTIME_FIXTURE_SOURCE="$REPO_ROOT/packages/agentstack_mail/fixtures/global-server-s2a.json"
 RUNTIME_CLIENT_CONTRACT_SOURCES=(
+  "$REPO_ROOT/bin/lib/bundled_skill_links.py"
   "$REPO_ROOT/bin/lib/instruction_blocks.py"
   "$REPO_ROOT/bin/lib/harness_instructions.md"
   "$REPO_ROOT/bin/lib/instruction_contract.json"
@@ -2920,12 +2921,14 @@ install_payload() {
   else
     plan "skip hooks copy for --dashboard-only"
     plan "skip skills copy for --dashboard-only"
-    # Balance and native credential readers use the same internal reference.
+    # Dashboard catalog imports both native generators when configured.
     plan "copy internal credential reader -> $HOOKS_DIR/llm_secret_reader.py"
+    plan "copy native catalog helpers -> $HOOKS_DIR"
     if [[ "$DRY_RUN" != true ]]; then
       mkdir -p "$HOOKS_DIR"
       cp "$REPO_ROOT/hooks/llm_secret_reader.py" "$HOOKS_DIR/llm_secret_reader.py"
       cp "$REPO_ROOT/hooks/native_connections.py" "$HOOKS_DIR/native_connections.py"
+      cp "$REPO_ROOT/hooks/native_server_models.py" "$HOOKS_DIR/native_server_models.py"
     fi
   fi
   copy_core_tree "$REPO_ROOT/dashboard" "$DASHBOARD_DIR" "dashboard"
@@ -2953,7 +2956,6 @@ install_payload() {
     cp "$SCRIPT_DIR/lib/mail_required_features.json" "$BIN_DIR/lib/mail_required_features.json"
     cp "$SCRIPT_DIR/lib/mail_update_notice.py" "$BIN_DIR/lib/mail_update_notice.py"
     cp "$SCRIPT_DIR/lib/install_examples.py" "$BIN_DIR/lib/install_examples.py"
-    cp "$REPO_ROOT/bin/lib/bundled_skill_links.py" "$BIN_DIR/lib/bundled_skill_links.py"
     cp "$REPO_ROOT/bin/lib/agentstack-launch.sh" "$BIN_DIR/lib/agentstack-launch.sh"
     cp "$REPO_ROOT/bin/lib/agentstack-register.sh" "$BIN_DIR/lib/agentstack-register.sh"
     cp "$REPO_ROOT/bin/lib/runtime_client.py" "$BIN_DIR/lib/runtime_client.py"

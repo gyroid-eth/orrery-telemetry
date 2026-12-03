@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dashboard import managed_capabilities as capabilities
 from dashboard import managed_catalog as catalog
+from test_gemini_core_install_boundary import _run_install_payload
 
 
 class HermesCapabilities(unittest.TestCase):
@@ -133,25 +134,27 @@ class CustomProfile:
                                       'default_effort': None, 'effort_source': 'harness'})
 
     def test_installed_dashboard_only_import_and_metadata_from_root_directory(self):
-        installed = self.root / 'installed/dashboard'
-        installed.mkdir(parents=True)
+        installed = self.root / 'installed'
+        payload = _run_install_payload(installed, tier='tier0')
+        self.assertEqual(payload.returncode, 0, payload.stdout + payload.stderr)
         repo = Path(__file__).resolve().parents[1]
-        for name in ('managed_capabilities.py', 'managed_catalog.py', 'harness_helpers.py'):
-            shutil.copyfile(repo / 'dashboard' / name, installed / name)
-        (installed.parent / 'hooks').mkdir()
-        shutil.copyfile(repo / 'hooks/native_connections.py', installed.parent / 'hooks/native_connections.py')
-        shutil.copyfile(repo / 'hooks/native_server_models.py', installed.parent / 'hooks/native_server_models.py')
-        generator = installed.parent / 'integrations/hermes/thin_config.py'
-        generator.parent.mkdir(parents=True)
-        shutil.copyfile(repo / 'integrations/hermes/thin_config.py', generator)
+        # Managed harness opt-in adds the generators after the core payload.
+        for harness in ('dsh', 'hermes'):
+            relative = Path('integrations') / harness / 'thin_config.py'
+            (installed / relative).parent.mkdir(parents=True)
+            shutil.copyfile(repo / relative, installed / relative)
         self.template['hermes_source'] = os.environ.get('ORRERY_HERMES_TEST_SOURCE', str(self.source))
         expected = self.load()
-        script = '''import json,sys
-sys.path.insert(0,sys.argv[1])
+        script = '''import json,runpy,sys
+from pathlib import Path
+installed = Path(sys.argv[1])
+sys.path.insert(0,str(installed / 'dashboard'))
 def audit(event,args):
     if event in ('subprocess.Popen','socket.connect','socket.getaddrinfo'):
         raise AssertionError('No process, credential helper or network during catalog read')
 sys.addaudithook(audit)
+for harness in ('dsh', 'hermes'):
+    runpy.run_path(str(installed / 'integrations' / harness / 'thin_config.py'))
 import managed_catalog
 print(json.dumps(managed_catalog.load_effort_capability(json.loads(sys.argv[2]),
     harness='hermes',backend_id='deepseek',model='fixture-model')))

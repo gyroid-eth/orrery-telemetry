@@ -314,6 +314,9 @@ def test_real_static_admission_checks_each_connection_without_runtime_execution(
                 (product / 'hooks').mkdir()
                 copy2(Path(native_connections.__file__), product / 'hooks/native_connections.py')
                 copy2(Path(native_connections.__file__).with_name('native_server_models.py'), product / 'hooks/native_server_models.py')
+                skill_links = Path(module.__file__).resolve().parents[2] / 'bin/lib/bundled_skill_links.py'
+                (product / 'bin/lib').mkdir(parents=True)
+                copy2(skill_links, product / 'bin/lib')
             manifest = module.read(case.manifest)
             manifest['enabled'] = True
             manifest['harnesses'][harness]['python'] = sys.executable

@@ -175,6 +175,7 @@
   ],
   "owned_files": [
     "/home/alice/.agentstack/VERSION",
+    "/home/alice/.agentstack/bin/lib/bundled_skill_links.py",
     "/home/alice/.agentstack/env.sh",
     "/home/alice/.agentstack/install-state.json",
     "/home/alice/.agentstack/integrations/codex_app/plugin/scripts/record-codex-session-index.py",
