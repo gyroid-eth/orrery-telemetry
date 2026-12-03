@@ -22,6 +22,10 @@ class SupervisedWriter:
     pidfile: Path | None = None
     runner: Path | None = None
     launch_files: tuple[Path, ...] = ()
+    # Exact paths configured for this Mail controller. Defaults match mailctl's
+    # fixture launch. Neither value is inferred from the observed process.
+    mail_python: Path | None = None
+    mail_log: Path | None = None
 
 
 class WriterRecoveryError(RuntimeError):

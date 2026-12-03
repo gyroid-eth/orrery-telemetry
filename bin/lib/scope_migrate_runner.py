@@ -9,6 +9,7 @@ fixture copies so the verified backups remain available for a fresh retry.
 from __future__ import annotations
 
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+import ctypes
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -21,7 +22,9 @@ import re
 import shutil
 import sqlite3
 import stat
+import struct
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Callable, Iterator, Literal
@@ -29,7 +32,7 @@ from typing import Callable, Iterator, Literal
 from agentstack_mail.namespace_plan import fingerprint, validate_roster
 from agentstack_mail.namespace_state_io import atomic_json, database_manifest, tree_manifest
 from agentstack_mail.single_scope import legacy_attachment_archive_path
-from scripts.codex_plugin_ownership import OwnershipUnknown, process_identity
+from scripts.codex_plugin_ownership import process_identity
 
 from .scope_migrate import cutover_admission, writer_authority
 from .scope_migrate_data import ScopeReceipt, transform_working_pair
@@ -49,6 +52,75 @@ CandidateStatus = Literal["incomplete", "verified", "ambiguous"]
 
 class BackupError(RuntimeError):
     """A stop or backup precondition failed inside the fixture."""
+
+
+def _mail_process_arguments(pid: int) -> tuple[Path, tuple[str, ...]]:
+    """Read argument boundaries from the OS. ps flattens paths containing spaces."""
+    limit = 1024 * 1024
+    if sys.platform.startswith("linux"):
+        with Path(f"/proc/{pid}/cmdline").open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit or not data.endswith(b"\0"):
+            raise ValueError("Invalid Mail supervisor arguments")
+        args = data[:-1].split(b"\0")
+        executable = os.fsencode(os.readlink(f"/proc/{pid}/exe"))
+    elif sys.platform == "darwin":
+        # CTL_KERN / KERN_PROCARGS2 returns argc, the executable path,
+        # NUL padding, and argc NUL-terminated arguments before the environment.
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        sysctl = libc.sysctl
+        mib = (ctypes.c_int * 3)(1, 49, pid)
+        size = ctypes.c_size_t()
+        if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) != 0:
+            raise OSError(ctypes.get_errno(), "Cannot size Mail supervisor arguments")
+        if not 4 < size.value <= limit:
+            raise ValueError("Invalid Mail supervisor arguments")
+        buffer = ctypes.create_string_buffer(size.value)
+        if sysctl(mib, len(mib), buffer, ctypes.byref(size), None, 0) != 0:
+            raise OSError(ctypes.get_errno(), "Cannot read Mail supervisor arguments")
+        data = buffer.raw[:size.value]
+        if len(data) <= 4:
+            raise ValueError("Invalid Mail supervisor arguments")
+        argc = struct.unpack_from("=i", data)[0]
+        _, separator, rest = data[4:].partition(b"\0")
+        if not separator or argc not in (2, 5):
+            raise ValueError("Invalid Mail supervisor arguments")
+        args = rest.lstrip(b"\0").split(b"\0", argc)
+        if len(args) != argc + 1:
+            raise ValueError("Invalid Mail supervisor arguments")
+        args.pop()  # Discard the environment.
+        # The path in KERN_PROCARGS2 comes from the user stack. Use the
+        # kernel's executable vnode independently of those arguments.
+        proc_pidpath = libc.proc_pidpath
+        proc_pidpath.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+        proc_pidpath.restype = ctypes.c_int
+        image_buffer = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+        length = proc_pidpath(pid, image_buffer, len(image_buffer))
+        if length <= 0:
+            raise OSError(ctypes.get_errno(), "Cannot read Mail supervisor executable")
+        if length >= len(image_buffer):
+            raise ValueError("Invalid Mail supervisor executable")
+        executable = image_buffer.raw[:length]
+    else:
+        raise ValueError("Mail supervisor argument inspection is unavailable")
+    image = Path(os.fsdecode(executable))
+    if not image.is_absolute():
+        raise ValueError("Invalid Mail supervisor executable")
+    return image.resolve(strict=True), tuple(os.fsdecode(arg) for arg in args)
+
+
+def _mail_python_images(python: Path) -> set[Path]:
+    images = {python}
+    # A macOS framework Python launcher execs its bundled application binary.
+    # Accept that exact binary from the same framework version.
+    version = python.parent.parent
+    if (sys.platform == "darwin" and python.parent.name == "bin"
+            and version.parent.name == "Versions"
+            and version.parent.parent.name in {"Python.framework", "Python3.framework"}):
+        app = version / "Resources/Python.app/Contents/MacOS/Python"
+        if app.is_file():
+            images.add(app.resolve(strict=True))
+    return images
 
 
 @dataclass(frozen=True)
@@ -196,6 +268,41 @@ class _IsolatedBackupRunner:
         if paths[0].samefile(paths[1]):
             raise BackupError("Mail and delivery must be different SQLite files")
 
+    def _mail_logger_paths(self, writer: SupervisedWriter) -> tuple[Path, Path, Path]:
+        python = writer.mail_python or Path(sys.executable)
+        helper = Path(__file__).resolve().with_name("mail_log_runner.py")
+        log = writer.mail_log or writer.pidfile.with_name("agentstack-mail.log")
+        if not python.is_absolute() or not log.is_absolute():
+            raise ValueError("Mail logger paths must be absolute")
+        log = log.resolve()
+        if not log.is_relative_to(self.root) or log == self.root:
+            raise ValueError("Mail log must be inside the physical fixture directory")
+        return python.resolve(strict=True), helper.resolve(strict=True), log
+
+    def _mail_supervisor_matches(self, writer: SupervisedWriter, image: Path, argv: tuple[str, ...]) -> bool:
+        runner = os.fspath(writer.runner)
+        if len(argv) == 2:
+            return (argv[0] in ("/bin/bash", "bash") and argv[1] == runner
+                    and image == Path("/bin/bash").resolve(strict=True))
+        if len(argv) != 5 or argv[3:] != ("/bin/bash", runner):
+            return False
+        python_arg = argv[0]
+        helper, log = map(Path, argv[1:3])
+        if not helper.is_absolute() or not log.is_absolute():
+            return False
+        expected_python, expected_helper, expected_log = self._mail_logger_paths(writer)
+        images = _mail_python_images(expected_python)
+        if image not in images:
+            return False
+        if "/" in python_arg:
+            python = Path(python_arg)
+            if not python.is_absolute() or python.resolve(strict=True) not in images:
+                return False
+        elif (not re.fullmatch(r"python(?:3(?:\.[0-9]+)?)?", python_arg)
+              and python_arg not in {expected_python.name, Path(writer.mail_python or sys.executable).name}):
+            return False
+        return helper.resolve(strict=True) == expected_helper and log.resolve() == expected_log
+
     def _supervised_authority(self, name: str, writer: SupervisedWriter | None = None) -> tuple[dict, str]:
         writer = self._supervised[name] if writer is None else writer
         if writer.pidfile is None or writer.runner is None:
@@ -209,12 +316,18 @@ class _IsolatedBackupRunner:
             authority = writer_authority(writer.pidfile, writer.runner, bridge=bridge)
             if authority is None or authority["pid"] != writer.pid():
                 raise BackupError(f"Supervisor ownership is unresolved: {name}")
-            process = process_identity(authority["pid"])
-            commands = {f"/bin/bash {writer.runner}", f"bash {writer.runner}"}
-            if (process is None or process["uid"] != os.getuid() or process["command"] not in commands
-                    or (bridge and process["start"] != authority["start"])):
-                raise BackupError(f"Supervisor ownership is unresolved: {name}")
-        except (OSError, ValueError, OwnershipUnknown, subprocess.SubprocessError) as exc:
+            pid = authority["pid"]
+            process = process_identity(pid)
+            if process is None or process["uid"] != os.getuid():
+                raise ValueError("Supervisor process is missing or owned by another user")
+            if bridge:
+                commands = {f"/bin/bash {writer.runner}", f"bash {writer.runner}"}
+                if process["command"] not in commands or process["start"] != authority["start"]:
+                    raise ValueError("Bridge supervisor process changed")
+            elif (not self._mail_supervisor_matches(writer, *_mail_process_arguments(pid))
+                    or process_identity(pid) != process):
+                raise ValueError("Mail supervisor process changed")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise BackupError(f"Supervisor ownership is unresolved: {name}") from exc
         return authority, process["start"]
 
@@ -382,13 +495,17 @@ class _IsolatedBackupRunner:
         for path in (runner, *writer.launch_files):
             self._validate_file(path)
             files[str(path)] = _sha256(path)
-        return {"pidfile": str(pidfile), "runner": str(runner), "files": files}
+        binding = {"pidfile": str(pidfile), "runner": str(runner), "files": files}
+        if name == MAIL_WRITER and (writer.mail_python is not None or writer.mail_log is not None):
+            binding["mail_logger"] = list(map(str, self._mail_logger_paths(writer)))
+        return binding
 
     def _recovery_pid(
         self, name: str, record: dict, pinned: dict, *, allow_incomplete_stop: bool = False,
     ) -> int | None:
         binding = self._launch_binding(name)
-        if binding != {key: pinned.get(key) for key in binding}:
+        if (binding != {key: pinned.get(key) for key in binding}
+                or binding.get("mail_logger") != pinned.get("mail_logger")):
             raise BackupError(f"Recorded supervisor binding changed: {name}")
         pidfile = Path(binding["pidfile"])
         receipts = (pidfile, pidfile.with_name(pidfile.name + ".identity.json"))

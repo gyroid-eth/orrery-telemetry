@@ -31,6 +31,109 @@ MAIL, BRIDGE = migration.MAIL_WRITER, migration.DELIVERY_WRITER
 CODEX_APP_SRC = ROOT / "integrations/codex_app/src"
 
 
+@pytest.mark.parametrize("command,accepted", [
+    ("legacy", True),
+    ("logger", True),
+    ("bare-python", True),
+    ("wrong-log", False),
+    ("wrong-helper", False),
+    ("wrong-python", False),
+    ("wrong-bare-python", False),
+    ("empty-python", False),
+    ("wrong-image", False),
+    ("bare-wrong-image", False),
+    ("extra-argument", False),
+])
+def test_mail_scope_migration_checks_the_complete_supervisor_command(monkeypatch, command, accepted):
+    with migration.isolated_backup_runner() as runner:
+        script = runner.root / "run-agentstack-mail.sh"
+        script.touch()
+        pidfile = runner.root / "agentstack-mail.pid"
+        pidfile.write_text(f"{os.getpid()}\n{script}\n")
+        writer = SupervisedWriter(os.getpid, lambda: None, lambda: None, lambda: None, pidfile, script)
+        logger = ROOT / "bin/lib/mail_log_runner.py"
+        log = runner.root / "agentstack-mail.log"
+        if command == "wrong-log":
+            log = runner.root / "other.log"
+        if command == "wrong-helper":
+            logger = runner.root / "mail_log_runner.py"
+            logger.touch()
+        python = {
+            "wrong-python": "/bin/sh",
+            "wrong-bare-python": "sh",
+            "empty-python": "",
+            "bare-python": "python3",
+            "bare-wrong-image": "python3",
+        }.get(command, sys.executable)
+        argv = ("/bin/bash", str(script))
+        if command != "legacy":
+            argv = (python, str(logger), str(log), *argv)
+        if command == "extra-argument":
+            argv += ("extra",)
+        image = Path("/bin/bash" if command == "legacy" else sys.executable).resolve(strict=True)
+        if command in {"wrong-image", "bare-wrong-image"}:
+            image = Path("/bin/sh").resolve(strict=True)
+        monkeypatch.setattr(migration, "_mail_process_arguments", lambda pid: (image, argv))
+        monkeypatch.setattr(migration, "process_identity", lambda pid: {
+            "pid": pid, "uid": os.getuid(), "command": " ".join(argv), "start": "fixture-start",
+        })
+        if accepted:
+            authority, start = runner._supervised_authority(MAIL, writer)
+            assert authority["pid"] == os.getpid() and start == "fixture-start"
+        else:
+            with pytest.raises(migration.BackupError, match="Supervisor ownership is unresolved"):
+                runner._supervised_authority(MAIL, writer)
+
+
+@pytest.mark.parametrize("paths", ["default-python", "python-alias", "temp-alias", "configured"])
+def test_mail_scope_migration_accepts_configured_or_equivalent_logger_paths(paths):
+    with migration.isolated_backup_runner() as runner:
+        source, _ = legacy_fixture(runner)
+        storage = source.mail.with_name("storage.sqlite3")
+        source.mail.rename(storage)
+        source = replace(source, mail=storage)
+        prepare_old_signals(source)
+        mail = MailFixture(runner.root, source, isolated_environment(runner.root))
+        writer = controller(MAIL, mail)
+        if paths == "default-python":
+            python_bin = runner.root / "python-bin"
+            python_bin.mkdir()
+            (python_bin / "python3").symlink_to(sys.executable)
+            mail.env.pop("AGENTSTACK_PYTHON")
+            mail.env["PATH"] = f"{python_bin}:{mail.env['PATH']}"
+        if paths in {"python-alias", "configured"}:
+            python = runner.root / "Python alias"
+            python.symlink_to(sys.executable)
+            mail.env["AGENTSTACK_PYTHON"] = str(python)
+        if paths == "temp-alias":
+            if runner.root.is_relative_to("/private/tmp") and Path("/tmp").resolve() == Path("/private/tmp"):
+                alias = Path("/tmp") / runner.root.relative_to("/private/tmp")
+            else:
+                alias = runner.root / "temp alias"
+                alias.symlink_to(runner.root, target_is_directory=True)
+            mail.env["AGENTSTACK_MAIL_LOG"] = str(alias / mail.log.relative_to(runner.root))
+        if paths == "configured":
+            custom_log = runner.root / "custom Mail.log"
+            mail.env["AGENTSTACK_MAIL_LOG"] = str(custom_log)
+            mail.log = custom_log
+            writer = replace(writer, mail_python=python, mail_log=custom_log)
+        try:
+            assert mail.start() is not None
+            authority, start = runner._supervised_authority(MAIL, writer)
+            assert authority["pid"] == mail.pid() and start
+            if paths == "default-python":
+                image, argv = migration._mail_process_arguments(authority["pid"])
+                # Framework Python can re-exec itself with an absolute argv[0].
+                assert argv[0] == "python3" or Path(argv[0]).resolve() == image
+            if paths == "configured":
+                assert runner._launch_binding(MAIL, writer)["mail_logger"][-1] == str(custom_log)
+                with pytest.raises(migration.BackupError, match="Supervisor ownership is unresolved"):
+                    runner._supervised_authority(MAIL, replace(writer, mail_log=None))
+        finally:
+            if mail.pid() is not None:
+                mail.stop()
+
+
 @pytest.mark.parametrize(
     "boundary", ["config-error", "config-incomplete", "owner-before-launch", "launch-without-proof", "intent-only"],
 )
@@ -225,9 +328,11 @@ def require_private_pid_before_writing(runner, pidfile, *, identity=False):
     first, newline, body = runner.read_text().partition("\n")
     receipt = shlex.quote(str(pidfile))
     identity_check = f" && [[ -f {receipt}.identity.json ]]" if identity else ""
+    # Bridge records the runner shell. Mail records the logger that starts it.
+    supervisor_pid = "$$" if identity else "$PPID"
     gate = f"""
 for ((attempt=0; attempt<200; attempt++)); do
-    if [[ -f {receipt} ]] && read -r recorded_pid < {receipt} && [[ "$recorded_pid" == "$$" ]]{identity_check}; then
+    if [[ -f {receipt} ]] && read -r recorded_pid < {receipt} && [[ "$recorded_pid" == "{supervisor_pid}" ]]{identity_check}; then
         break
     fi
     sleep 0.05

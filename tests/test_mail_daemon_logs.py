@@ -342,8 +342,11 @@ wait "$child"
         AGENTSTACK_PYTHON=sys.executable,
         AGENTSTACK_MAIL_LOG_MAX_BYTES="1024",
         AGENTSTACK_MAIL_LOG_BACKUPS="3",
-        AGENTSTACK_MAIL_START_GRACE="10",
-        AGENTSTACK_MAIL_HEALTH_GRACE="2",
+        # This integration test checks rotation and shutdown. Allow the real
+        # subprocess stack to start under parallel CI without imposing a
+        # startup latency requirement.
+        AGENTSTACK_MAIL_START_GRACE="40",
+        AGENTSTACK_MAIL_HEALTH_GRACE="10",
         NO_PROXY="127.0.0.1",
         PYTHONPATH=os.pathsep.join([str(ROOT / "packages/agentstack_mail/src"), str(ROOT)]),
     )
@@ -352,14 +355,16 @@ wait "$child"
 
     def mailctl(action):
         return subprocess.run(["/bin/bash", str(MAILCTL), action], env=env,
-                              capture_output=True, text=True, timeout=25)
+                              capture_output=True, text=True, timeout=70)
 
     runtime = tmp_path / "runtime"
     log = runtime / "agentstack-mail.log"
     pids = []
     try:
         started = mailctl("start")
-        assert started.returncode == 0, started
+        assert started.returncode == 0, (
+            started.stdout, started.stderr, log.read_text(errors="replace") if log.exists() else ""
+        )
         assert (tmp_path / "log-settings").read_text() == expected
         wrapper_pid = int((runtime / "agentstack-mail.pid").read_text().splitlines()[0])
         server_pid, supervisor_pid = map(int, (tmp_path / "server-pids").read_text().split())
@@ -367,7 +372,9 @@ wait "$child"
         pids = [wrapper_pid, rendered_runner_pid, supervisor_pid, server_pid]
         assert len(set(pids)) == 4 and all(_pid_exists(pid) for pid in pids)
         observed_generations = set()
-        for _ in range(8):
+        expected_generations = {f"agentstack-mail.log.{index}" for index in range(1, 4)}
+        deadline = time.monotonic() + 10
+        while True:
             observed_generations.update(path.name for path in runtime.glob("agentstack-mail.log.*"))
             for path in runtime.glob("agentstack-mail.log*"):
                 try:
@@ -376,10 +383,10 @@ wait "$child"
                     continue
                 assert stat.S_IMODE(info.st_mode) == 0o600
                 assert info.st_size <= 1024
+            if expected_generations <= observed_generations or time.monotonic() >= deadline:
+                break
             time.sleep(0.06)
-        assert observed_generations == {
-            "agentstack-mail.log.1", "agentstack-mail.log.2", "agentstack-mail.log.3",
-        }
+        assert observed_generations == expected_generations
         assert mailctl("status").returncode == 0
     finally:
         stopped = mailctl("stop")
