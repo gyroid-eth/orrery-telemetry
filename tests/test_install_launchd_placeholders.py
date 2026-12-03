@@ -104,6 +104,17 @@ def test_systemd_writer_covers_the_template_environment_and_has_no_tokens(tmp_pa
     assert values["AGENTSTACK_GLOBAL_SERVER_CONFIG"] == (config or "")
 
 
+@pytest.mark.parametrize("writer", ["installer", "controller", "systemd"])
+@pytest.mark.parametrize("mode", ["on", "off", ""])
+def test_service_renderers_set_or_clear_gemini_standalone_sandbox(tmp_path, writer, mode):
+    name = "AGENTSTACK_GEMINI_STANDALONE_SANDBOX"
+    output = _render(tmp_path, writer, "legacy", "", {"GEMINI_STANDALONE_SANDBOX_SETTING": mode})
+    if writer == "systemd":
+        assert f'Environment="{name}={mode}"' in output.read_text().splitlines()
+    else:
+        assert plistlib.loads(output.read_bytes())["EnvironmentVariables"][name] == mode
+
+
 @pytest.mark.parametrize("writer,escaped", [
     ("installer", False), ("controller", False), ("systemd", False),
     ("installer", True), ("controller", True),
