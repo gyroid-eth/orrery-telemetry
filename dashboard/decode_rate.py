@@ -8,8 +8,12 @@ import os
 import stat
 import time
 
+try:
+    from .decode_sidecar import FRESH_SECONDS, REQUEST_SOURCES, read_decode_sidecar
+except ImportError:  # Installed dashboard script.
+    from decode_sidecar import FRESH_SECONDS, REQUEST_SOURCES, read_decode_sidecar
+
 TAIL_BYTES = 64 * 1024
-FRESH_SECONDS = 300
 MIN_TPS, MAX_TPS = 0.1, 5000.0
 
 
@@ -88,6 +92,12 @@ def dsh(data: dict, session_id: str) -> dict | None:
         return None
     return _result(data.get("tps"), data.get("avg_tps"), source=source,
                    at=data.get("at"), active=active, estimated=estimated)
+
+
+def request_sidecar(directory, session_id, launch_id):
+    """Read a completed request for a verified conversation and launch."""
+    return read_decode_sidecar(directory, session_id=session_id, launch_id=launch_id,
+                               allowed_sources=REQUEST_SOURCES)
 
 
 def _request_result(samples):

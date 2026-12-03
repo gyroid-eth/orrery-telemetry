@@ -19,6 +19,7 @@ import runpy
 import shlex
 import sys
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 THIN_CONFIG_CONTRACT = 1
 HELPER_MODEL_CONTRACT = 1
@@ -552,6 +553,7 @@ def generate(document):
            'HERMES_BUNDLED_LOCALES': str(Path(facts['source']) / 'locales'),
            'AGENTSTACK_LLM_KEY_DEFINITIONS': str(definitions),
            'AGENTSTACK_NATIVE_SESSION_FILE': str(state / 'native-session.json'),
+           'AGENTSTACK_DECODE_LAUNCH_ID': uuid4().hex,
            'AGENTSTACK_LLM_KEY_FILES': json.dumps([str(state / 'overlay/config.yaml'),
                 str(profile / 'config.yaml'), str(profile / '.env'), str(profile / 'auth.json'),
                 *facts['credential_files'], str(definitions)])}

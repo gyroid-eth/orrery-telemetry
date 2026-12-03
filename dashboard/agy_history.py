@@ -2,20 +2,27 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
 
 try:
+    from . import decode_rate, decode_sidecar
     from .dsh_history import _read, same_registered_project, unbound
 except ImportError:  # Installed dashboard or CLI entry point.
+    import decode_rate
+    import decode_sidecar
     from dsh_history import _read, same_registered_project, unbound
 
 
@@ -28,6 +35,234 @@ STATUS_TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
 GROUP = "orrery-reader"
 HOOKS = ("SessionStart", "PreInvocation")
 FIRST_TASK_LIMIT = 2 * 1024 * 1024
+DECODE_GROUP = "orrery-decode"
+DECODE_READER_GROUP = DECODE_GROUP + "-reader"
+DECODE_EVENTS = ("PreInvocation", "PostInvocation", "Stop")
+DECODE_TRANSCRIPT_BYTES = 64 * 1024
+DECODE_FLUSH_SECONDS = 0.15
+DECODE_PENDING = "pending.json"
+DECODE_INVOCATION_LIMIT = 64
+
+
+def decode_hooks(python, script, mode):
+    return {event: [{"type": "command", "command": shlex.join(
+        [python, str(script), "decode-hook", mode, event]), "timeout": 2}]
+        for event in DECODE_EVENTS}
+
+
+def decode_directory(runtime, name, nonce):
+    if not isinstance(nonce, str) or not LAUNCH.fullmatch(nonce):
+        raise ValueError("invalid decode launch")
+    return _index(runtime, name).with_name(f"{name}-{nonce}.decode")
+
+
+def _decode_binding(runtime, name, nonce, identity, sid):
+    index = _index(runtime, name)
+    launch = _read(index)
+    tmux = f'{name}|{launch["session_id"]}|{launch["created"]}|{launch["tmux_pid"]}'
+    if launch.get("launch_id") != nonce or launch.get("agent_name") != name or identity != tmux:
+        return None
+    path = _receipt(index, launch)
+    try:
+        receipt = _read(path)
+    except FileNotFoundError:
+        receipt = _read(_resume_proof(path))
+    if (receipt.get("conversation_id") != sid
+            or any(receipt.get(key) != value for key, value in launch.items())):
+        return None
+    return launch, _transcript(launch["home"], sid, receipt["transcript_path"])
+
+
+@contextmanager
+def _decode_transcript(path):
+    with decode_sidecar.open_directory(path.parent) as directory:
+        with decode_sidecar.open_owned_regular(directory, path.name) as fd:
+            yield fd, os.fstat(fd)
+
+
+def _cursor_anchor(fd, offset):
+    size = min(offset, 256)
+    data = os.pread(fd, size, offset - size)
+    if len(data) != size or (data and not data.endswith(b"\n")):
+        raise ValueError("incomplete decode transcript cursor")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _decode_cursor(path):
+    try:
+        with _decode_transcript(path) as (fd, info):
+            return [info.st_dev, info.st_ino, info.st_size, _cursor_anchor(fd, info.st_size)]
+    except FileNotFoundError:
+        # A first invocation can precede the initial transcript flush.
+        return [None, None, 0, None]
+
+
+def _new_decode_rows(path, cursor):
+    device, inode, offset, anchor = cursor
+    with _decode_transcript(path) as (fd, info):
+        available = info.st_size - offset
+        if (not 0 <= available <= DECODE_TRANSCRIPT_BYTES
+                or (inode is not None and ((info.st_dev, info.st_ino) != (device, inode)
+                                           or _cursor_anchor(fd, offset) != anchor))):
+            raise ValueError("decode transcript changed")
+        data = os.pread(fd, available, offset)
+    if len(data) != available or (data and not data.endswith(b"\n")):
+        return None
+    return [json.loads(line) for line in data.splitlines() if line.strip()]
+
+
+def _planner_start(value):
+    if type(value) in (int, float) and 0 < value <= 253402300799:
+        return value
+    if isinstance(value, str) and len(value) <= 40:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None:
+            return stamp.timestamp()
+    return None
+
+
+def _completed_planner(path, pending, final_steps, at):
+    deadline = time.monotonic() + DECODE_FLUSH_SECONDS
+    while True:
+        try:
+            rows = _new_decode_rows(path, pending["cursor"])
+        except FileNotFoundError:
+            rows = None
+        if rows is not None:
+            planners = []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("type") == "ERROR_MESSAGE":
+                    return None
+                if row.get("type") == "PLANNER_RESPONSE":
+                    planners.append(row)
+            if len(planners) > 1:
+                return None
+            if planners:
+                row = planners[0]
+                status = row.get("status")
+                if status not in ("ACTIVE", "DONE"):
+                    return None
+                if status == "DONE":
+                    index = row.get("step_index")
+                    invocation = row.get("invocation_num")
+                    started = _planner_start(row.get("created_at"))
+                    if (started is None or not math.floor(pending["wall"]) <= started <= at
+                            or (invocation is not None and (
+                                type(invocation) is not int or invocation != pending["invocation"]))
+                            or (index is not None and (type(index) is not int or index < pending["steps"]
+                                or (final_steps > pending["steps"] and index >= final_steps)))):
+                        return None
+                    return row.get("output_tokens")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.02, remaining))
+
+
+def observe_decode(runtime, name, nonce, identity, payload, event, *, tick, at):
+    """Observe a managed invocation using only its bound transcript and numeric evidence."""
+    if (not isinstance(payload, dict) or payload.get("hookEventName") != event or event not in DECODE_EVENTS
+            or payload.get("parentConversationId")):
+        return
+    sid = payload.get("conversationId")
+    if not isinstance(sid, str) or not UUID.fullmatch(sid):
+        return
+    bound = _decode_binding(runtime, name, nonce, identity, sid)
+    if bound is None:
+        return
+    launch, transcript = bound
+    workspaces = payload.get("workspacePaths")
+    if not isinstance(workspaces, list) or launch["workspace"] not in workspaces:
+        return
+    path = decode_directory(runtime, name, nonce)
+    with suppress(FileNotFoundError), decode_sidecar.open_directory(
+            path, create=event == "PreInvocation") as directory:
+        with decode_sidecar.try_lock(directory, ".invocation.lock"):
+            try:
+                pending = decode_sidecar.read_private_json(directory, DECODE_PENDING)
+            except FileNotFoundError:
+                pending = None
+            if event == "Stop":
+                if pending and pending.get("session") == sid:
+                    os.unlink(DECODE_PENDING, dir_fd=directory)
+                return
+            invocation, steps = payload.get("invocationNum"), payload.get("initialNumSteps")
+            if any(type(value) is not int or not 0 <= value < 2**53 for value in (invocation, steps)):
+                return
+            if not pending or pending.get("session") != sid:
+                pending = {}
+            overlaps = pending.get("overlap")
+            if "overlap" in pending and (overlaps is None or "seen" not in pending):
+                # A legacy overlap may have already forgotten completed IDs.
+                return
+            seen = pending.get("seen", [])
+            active = pending.get("invocation")
+            if active is not None and "seen" not in pending:
+                seen = [active]
+            state = dict(session=sid, seen=seen)
+            if event == "PreInvocation":
+                if invocation in seen or len(seen) >= DECODE_INVOCATION_LIMIT:
+                    # A replayed Post cannot disambiguate a reused ID. Wait for Stop.
+                    state["overlap"] = None
+                else:
+                    state["seen"] = [*seen, invocation]
+                    if overlaps is not None:
+                        state["overlap"] = [*overlaps, invocation]
+                    elif active is not None:
+                        state["overlap"] = [active, invocation]
+                    else:
+                        state["invocation"] = invocation
+                        try:
+                            state.update(steps=steps, file=transcript.name, cursor=_decode_cursor(transcript),
+                                         tick=tick, wall=at)
+                        except (OSError, ValueError):
+                            # Even an invocation with no usable cursor can overlap a later one.
+                            pass
+                decode_sidecar.write_private_json(directory, DECODE_PENDING, state)
+                return
+            if overlaps is not None:
+                if invocation in overlaps:
+                    remaining = [other for other in overlaps if other != invocation]
+                    if remaining:
+                        state["overlap"] = remaining
+                    decode_sidecar.write_private_json(directory, DECODE_PENDING, state)
+                return
+            if active != invocation:
+                return
+            # Retain previously seen IDs even if every invocation has finished.
+            decode_sidecar.write_private_json(directory, DECODE_PENDING, state)
+            if pending.get("tick") is None:
+                return
+            seconds = tick - pending["tick"]
+            if (not 0.5 <= seconds <= 600 or at < pending["wall"] or steps < pending["steps"]
+                    or transcript.name != pending["file"]):
+                return
+            tokens = _completed_planner(transcript, pending, steps, at)
+            if tokens is None:
+                return
+            request = f"{invocation}:{pending['steps']}:{pending['cursor']}:{transcript.name}"
+
+            def current(_):
+                return _decode_binding(runtime, name, nonce, identity, sid) == bound
+
+            decode_sidecar.publish_request(path, session_id=sid, launch_id=nonce, request_id=request,
+                                           tokens=tokens, seconds=seconds, at=at, estimated=True, fence=current)
+
+
+def _decode_hook(mode, event):
+    """Bound observer wall time independently of the native hook timeout."""
+    output = {"decision": "stop"} if event == "Stop" else {}
+    if os.environ.get("AGENTSTACK_GEMINI_DECODE_MODE") == mode:
+        try:
+            tick, at = time.monotonic(), time.time()
+            payload = sys.stdin.buffer.read(256 * 1024 + 1)
+            if len(payload) <= 256 * 1024:
+                subprocess.run([sys.executable, __file__, "decode-worker", event, str(tick), str(at)],
+                               input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=False, timeout=0.75)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    print(json.dumps(output))
 
 
 def _atomic_json(path, data):
@@ -233,7 +468,7 @@ def record(runtime, name, nonce, payload, *, authoritative=False):
         return True
 
 
-def binding(runtime, name, registration, session=None):
+def binding(runtime, name, registration, session=None, *, include_decode=False):
     if not registration or registration.get("program") not in PROGRAMS:
         return unbound("registration_missing")
     try:
@@ -269,12 +504,18 @@ def binding(runtime, name, registration, session=None):
         when = datetime.fromisoformat(timestamp)
         if when.tzinfo is None or when.timestamp() < launch["created"]:
             return unbound("invalid_receipt")
+        result = dict(history_binding="bound", history_binding_reason="",
+                      history_binding_reason_code="bound", transcript_path=str(transcript),
+                      history_session_id=sid, history_receipt_ts=timestamp,
+                      history_workspace=launch["workspace"])
+        if include_decode and session is not None:
+            nonce = launch["launch_id"]
+            sample = decode_rate.request_sidecar(decode_directory(runtime, name, nonce), sid, nonce)
+            if sample is not None:
+                result["_decode_sample"] = sample
         if _read(index) != launch or _read(path) != receipt:
             return unbound("launch_mismatch")
-        return dict(history_binding="bound", history_binding_reason="",
-                    history_binding_reason_code="bound", transcript_path=str(transcript),
-                    history_session_id=sid, history_receipt_ts=timestamp,
-                    history_workspace=launch["workspace"])
+        return result
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return unbound("receipt_unavailable")
 
@@ -293,9 +534,10 @@ def resume_workspace(runtime, name, registration, conversation, *, session=None)
 
 
 def configure(path, mode):
-    """Modify the single owned hook group in the existing provider config."""
+    """Modify the owned hook groups in the existing provider config."""
     command = shlex.join([sys.executable, str(Path(__file__).resolve()), "hook"])
     expected = {event: [{"type": "command", "command": command, "timeout": 2}] for event in HOOKS}
+    observer = decode_hooks(sys.executable, Path(__file__).resolve(), "reader")
     try:
         config = _read(path)
     except FileNotFoundError:
@@ -306,12 +548,16 @@ def configure(path, mode):
     if GROUP in config and current != expected:
         # Honor edited or disabled rules. Setup only owns its exact group.
         raise ValueError("existing ORRERY Reader hook group differs from the managed group")
-    if mode == "install" and current is None:
+    if DECODE_READER_GROUP in config and config[DECODE_READER_GROUP] != observer:
+        raise ValueError("existing ORRERY decode hook group differs from the managed group")
+    if mode == "install" and (current is None or DECODE_READER_GROUP not in config):
         path.parent.mkdir(parents=True, exist_ok=True)
         config[GROUP] = expected
+        config[DECODE_READER_GROUP] = observer
         _atomic_json(path, config)
-    elif mode == "uninstall" and current is not None:
-        del config[GROUP]
+    elif mode == "uninstall" and (current is not None or DECODE_READER_GROUP in config):
+        config.pop(GROUP, None)
+        config.pop(DECODE_READER_GROUP, None)
         _atomic_json(path, config)
 
 
@@ -352,6 +598,22 @@ def main():
     command = sys.argv[1]
     if command == "configure":
         configure(Path(sys.argv[3]).expanduser().absolute(), sys.argv[2])
+        return
+    if command == "decode-hook":
+        _decode_hook(*sys.argv[2:])
+        return
+    if command == "decode-worker":
+        try:
+            nonce = os.environ["AGENTSTACK_AGY_HISTORY_LAUNCH"]
+            identity = os.environ["AGENTSTACK_GEMINI_TMUX_IDENTITY"]
+            runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or
+                           Path.home() / ".agentstack/runtime").resolve()
+            event, tick, at = sys.argv[2:]
+            payload = json.loads(sys.stdin.buffer.read(256 * 1024 + 1))
+            observe_decode(runtime, os.environ["AGENT_NAME"], nonce, identity, payload, event,
+                           tick=float(tick), at=float(at))
+        except Exception:
+            pass  # The observer has no authority over the invocation.
         return
     runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or Path.home() / ".agentstack/runtime").resolve()
     name = os.environ.get("AGENT_NAME")

@@ -31,7 +31,9 @@ def managed(tmp_path, monkeypatch, request):
     cwd.mkdir()
     history = cwd.parent / "history.py"
     (cwd.parent / "agy_fixture_sibling.py").write_text("GROUP = 'orrery-reader'\n")
-    history.write_text("from agy_fixture_sibling import GROUP\nHOOKS = ('SessionStart', 'PreInvocation')\n"
+    history.write_text("from agy_fixture_sibling import GROUP\n"
+                       "from dashboard.agy_history import DECODE_GROUP, decode_hooks\n"
+                       "HOOKS = ('SessionStart', 'PreInvocation')\n"
                        "def binding(*args): return {}\n")
     monkeypatch.setattr(agy, "history_helper", lambda: history)
     runtime = cwd.parent / "runtime"
@@ -118,11 +120,37 @@ def test_one_workspace_is_trusted_without_changing_global_settings(managed, monk
     assert resume[-2:] == ["--conversation", SID]
     assert json.loads(resume[resume.index("--settings") + 1])["permissions"] == overlay["permissions"]
     hook = (cwd / ".agents/hooks.json")
-    assert set(json.loads(hook.read_text())["orrery-reader"]) == {"SessionStart", "PreInvocation"}
+    declarations = json.loads(hook.read_text())
+    assert set(declarations["orrery-reader"]) == {"SessionStart", "PreInvocation"}
+    assert set(declarations[agy_history.DECODE_GROUP]) == set(agy_history.DECODE_EVENTS)
     assert hook.stat().st_mode & 0o777 == 0o600
     hook.write_text("{}")
     with pytest.raises(ValueError, match="reservation hook"):
         agy.validate_plan(plan)
+
+
+@pytest.mark.parametrize("instance_scope", [False, True])
+@pytest.mark.parametrize("previous_timeout", [False, True])
+def test_resume_upgrades_the_exact_pre_observer_declaration(
+        managed, monkeypatch, instance_scope, previous_timeout):
+    _, cwd, state = managed
+    plan = state["gemini_launch"]
+    path = cwd / ".agents/hooks.json"
+    monkeypatch.setattr(agy, "_instance_active", lambda: instance_scope)
+    current = agy._configured_hooks(plan["python"])
+    legacy = agy._configured_hooks(
+        plan["python"], pre_timeout=agy.PREVIOUS_PRE_TOOL_TIMEOUT if previous_timeout else agy.GUARD_PRE_TOOL_TIMEOUT)
+    assert ("PostToolUse" in legacy["orrery-child"]) == instance_scope
+    legacy.pop(agy_history.DECODE_GROUP)
+    child_resume._atomic_json(path, legacy)
+    assert agy.validate_plan(plan) == cwd
+    assert json.loads(path.read_text()) == legacy
+    assert agy.validate_plan(plan, refresh_hooks=True) == cwd
+    assert json.loads(path.read_text()) == current
+    current[agy_history.DECODE_GROUP]["PreInvocation"][0]["timeout"] = 1
+    child_resume._atomic_json(path, current)
+    with pytest.raises(ValueError, match="reservation hook"):
+        agy.validate_plan(plan, refresh_hooks=True)
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
@@ -928,7 +956,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
 
     def check_output(argv, **_kwargs):
         if argv[0] == "tmux":
-            return IDENTITY
+            return f"{IDENTITY}\t%4|1234"
         assert argv[-3:] == ["prepare", "52", IDENTITY]
         return "fixture-nonce"
 
@@ -941,6 +969,8 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
         assert added.parent == state_path.parent and added != cwd
         assert "PARENT_AGENT" not in env and "AGENTSTACK_PROXY_PARENT_AGENT" not in env
         assert env["AGENTSTACK_AGY_HISTORY_LAUNCH"] == "fixture-nonce"
+        assert env["AGENTSTACK_GEMINI_TMUX_PANE_OWNER"] == "%4|1234"
+        assert env["AGENTSTACK_GEMINI_DECODE_MODE"] == "managed"
         assert Path.cwd() == cwd.resolve()
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["trustedWorkspaces"] == [str(cwd.resolve()), str(added)]
@@ -1303,7 +1333,7 @@ def test_permission_restart_uses_bound_conversation_and_projects_only_selected_t
     monkeypatch.setattr(server, "tmux_state", lambda: {NAME: live})
     monkeypatch.setattr(server, "_child_session_live", lambda *args: True)
 
-    def bound(runtime_dir, name, registration, session):
+    def bound(runtime_dir, name, registration, session, *, include_decode=False):
         assert (Path(runtime_dir), name, registration) == (runtime, NAME, REGISTRATION)
         assert session["session_id"] == live["session_id"]
         return {"history_binding": "bound", "history_session_id": SID}

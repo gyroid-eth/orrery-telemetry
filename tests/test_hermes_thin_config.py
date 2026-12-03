@@ -280,6 +280,10 @@ class ThinConfig(unittest.TestCase):
             native_profile_env={'HERMES_HOME': first['profile_home']})
         self.assertEqual(plan['argv'][-2:], ['--resume', 'session-exact-123'])
         self.assertNotIn('--query-file', plan['argv'])
+        self.assertEqual(first['env']['AGENTSTACK_NATIVE_SESSION_FILE'], plan['env']['AGENTSTACK_NATIVE_SESSION_FILE'])
+        for launch in (first, plan):
+            self.assertRegex(launch['env']['AGENTSTACK_DECODE_LAUNCH_ID'], '^[a-f0-9]{32}$')
+        self.assertNotEqual(first['env']['AGENTSTACK_DECODE_LAUNCH_ID'], plan['env']['AGENTSTACK_DECODE_LAUNCH_ID'])
         for value in ('', 'latest', '-c'):
             with self.assertRaisesRegex(ValueError, '^invalid_resume_session_id$'):
                 self.generate(resume_session_id=value)

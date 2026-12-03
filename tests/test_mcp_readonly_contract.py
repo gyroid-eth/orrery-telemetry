@@ -30,7 +30,7 @@ INSTANCE = "c0ffee00-1234-4567-89ab-123456789abc"
 
 
 def test_served_dashboard_generation_is_supported_by_both_readonly_modes():
-    assert all({67, 68, server.API_GENERATION} <= versions for versions in SUPPORTED_APIS.values())
+    assert all({67, 68, 69, server.API_GENERATION} <= versions for versions in SUPPORTED_APIS.values())
 
 
 @pytest.fixture

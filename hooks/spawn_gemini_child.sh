@@ -421,6 +421,7 @@ rm -f "$TASK_RAW_FILE"
 
 RESULT_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.ndjson"
 STDERR_LOG="$RUNTIME_DIR/gemini-$CHILD_NAME.stderr.log"
+DECODE_LAUNCH_ID="$("$PYTHON_BIN" -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null || true)"
 
 # The runner contains only paths and public identifiers. The owner token remains
 # in TOKEN_FILE and the MCP wrapper resolves its durable per-agent copy internally.
@@ -512,6 +513,7 @@ chmod 700 "$RUNNER_FILE"
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKTREE_DIR" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_NAME" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \
+  -e "AGENTSTACK_AGY_HEADLESS_DECODE_LAUNCH=$DECODE_LAUNCH_ID" \
   "/bin/bash $(printf '%q' "$RUNNER_FILE")"
 TMUX_STARTED=true
 

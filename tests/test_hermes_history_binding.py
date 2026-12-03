@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from dashboard import server
+from dashboard import mobile_projection, server
 
 
 NAME = 'HistoryHermes'
@@ -19,9 +19,9 @@ def write(path, value):
 
 @pytest.fixture
 def binding(tmp_path, monkeypatch):
-    root = tmp_path / 'product'
+    root = tmp_path.resolve() / 'product'
     runtime = root / 'runtime'
-    project = str(tmp_path / 'project')
+    project = str(tmp_path.resolve() / 'project')
     directory = runtime / 'child-agents' / (NAME + '.harness') / ('a' * 32)
     directory.mkdir(parents=True)
     home = root / 'harnesses/hermes/profiles/children' / hashlib.sha256(project.encode()).hexdigest() / NAME
@@ -160,10 +160,12 @@ def test_fresh_never_resolves_legacy_metadata(binding, monkeypatch):
     assert_unbound(resolve(), 'fresh_history_provider_unavailable')
 
 
-def test_agents_row_exposes_hermes_binding(binding, monkeypatch):
+@pytest.fixture
+def live_roster(monkeypatch):
     name = NAME
-    monkeypatch.setattr(server, 'tmux_state', lambda: {name: dict(name=name, created=100,
-        session_id='$1', activity=200, attached=False, client_tty=None, cmd='hermes', pane_pid=10, title='')})
+    pane = dict(name=name, created=100, session_id='$1', activity=200, attached=False,
+                client_tty=None, cmd='hermes', pane_pid=10, title='')
+    monkeypatch.setattr(server, 'tmux_state', lambda: {name: pane})
     mail = dict(model='fixture', model_raw='fixture', program='hermes', task='', last_active=150)
     monkeypatch.setattr(server, 'agentmail_state', lambda: ({name: mail}, {}))
     monkeypatch.setattr(server, '_process_tree_snapshot', lambda: ({}, {}))
@@ -176,8 +178,58 @@ def test_agents_row_exposes_hermes_binding(binding, monkeypatch):
     monkeypatch.setattr(server, '_resume_capability_for_row', lambda *a, **k: 'not_required')
     monkeypatch.setattr(server, '_provider_stall_view', lambda *a: None)
     monkeypatch.setattr(server, '_card_screen_launches', lambda: {})
+    monkeypatch.setattr(server, '_roster_tmux_observations', lambda *a: ({}, {}))
+    monkeypatch.setattr(server, '_roster_runtime', lambda *a: {'act_state': 'work'})
     monkeypatch.setattr(server.time, 'time', lambda: 1_000)
-    row = server.build_agents()[0]
+    return pane
+
+
+@pytest.fixture
+def decode_sample(binding):
+    launch_id = 'b' * 32
+    binding['event']['decode_launch_id'] = launch_id
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = launch_id
+    directory = binding['directory']
+    write(directory / 'native-session.json', binding['event'])
+    write(directory / 'launch.json', binding['plan'])
+    sample = dict(session_id=SID, launch_id=launch_id, tps=24, avg_tps=18, at=900,
+                  source='request', active=False, estimated=False)
+    write(directory / 'decode.json', sample)
+    return sample
+
+
+def agents():
+    return json.loads(server._AgentsAnswer(None).body('live'))
+
+
+def test_agents_row_exposes_hermes_binding(binding, monkeypatch, live_roster, decode_sample):
+    directory = binding['directory']
+    rate_path = directory / 'decode.json'
+    roster = agents()
+    row = roster['agents'][0]
+    assert {key: value for key, value in row.items() if key.startswith('decode_')} == {
+        'decode_tps': 24, 'decode_avg_tps': 18, 'decode_at': 900,
+        'decode_source': 'request', 'decode_active': False, 'decode_estimated': False,
+    }
+    assert '_decode_sample' not in row and '_decode_sample' not in resolve()
+    projected = mobile_projection.project_agents(roster)[0]
+    assert (projected['act_state'], projected['decode_tps'], projected['decode_active']) == ('work', 24, False)
+    assert 'decode_at' not in projected and 'decode_source' not in projected
+
+    rate_path.chmod(0o644)
+    assert 'decode_tps' not in agents()['agents'][0]
+    rate_path.unlink()
+    assert 'decode_tps' not in agents()['agents'][0]
+    write(rate_path, decode_sample)
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = 'c' * 32
+    write(directory / 'launch.json', binding['plan'])
+    stale = agents()['agents'][0]
+    assert stale['history_binding'] == 'bound' and 'decode_tps' not in stale
+    binding['plan']['env']['AGENTSTACK_DECODE_LAUNCH_ID'] = decode_sample['launch_id']
+    write(directory / 'launch.json', binding['plan'])
+    monkeypatch.setattr(server.time, 'time', lambda: 1_201)
+    assert 'decode_tps' not in agents()['agents'][0]
+    monkeypatch.setattr(server.time, 'time', lambda: 1_000)
     assert row['history_binding'] == 'bound'
     assert row['history_session_id'] == SID
     assert row['last_active'] == 200
@@ -191,6 +243,41 @@ def test_agents_row_exposes_hermes_binding(binding, monkeypatch):
         assert row['last_active'] == 400 and row['last_active_rel'] == '10m 前'
         assert row['mail_active'] == 150
         assert '_transcript_activity' not in row
+
+
+@pytest.mark.parametrize('mode', [0o770, 0o777])
+def test_roster_and_mobile_omit_decode_from_writable_directory(
+        binding, live_roster, decode_sample, mode):
+    binding['directory'].chmod(mode)
+    roster = agents()
+    [row] = roster['agents']
+    [projected] = mobile_projection.project_agents(roster)
+    assert row['history_binding'] == 'bound'
+    assert not any(key.startswith('decode_') for key in row)
+    assert not any(key.startswith('decode_') for key in projected)
+
+
+@pytest.mark.parametrize(('sample_at', 'visible'), [(970, False), (990, True), (995, True)])
+def test_exact_resume_preserves_history_but_fences_decode_by_current_pane(
+        binding, live_roster, decode_sample, sample_at, visible):
+    live_roster['created'] = 990
+    binding['source']['resume_session_id'] = SID
+    binding['event']['created_at'] = '1970-01-01T00:16:00+00:00'
+    directory = binding['directory']
+    write(directory / 'input.json', binding['source'])
+    write(directory / 'native-session.json', binding['event'])
+    write(directory / 'decode.json', dict(decode_sample, at=sample_at))
+
+    roster = agents()
+    [row] = roster['agents']
+    [projected] = mobile_projection.project_agents(roster)
+    assert row['history_binding'] == 'bound'
+    assert row['history_session_id'] == SID
+    assert row.get('decode_at') == (sample_at if visible else None)
+    assert projected.get('decode_tps') == (decode_sample['tps'] if visible else None)
+    without_pane = server._hermes_history_binding(NAME, include_decode=True)
+    assert without_pane['history_binding'] == 'bound'
+    assert '_decode_sample' not in without_pane
 
 
 def test_old_receipt_is_stale_for_new_launch_but_valid_for_exact_resume(binding):

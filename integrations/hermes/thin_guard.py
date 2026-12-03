@@ -5,13 +5,17 @@ Loading this plugin is Hermes's responsibility; no separate launch preflight.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
+from functools import lru_cache
+import json
+import math
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
+from threading import Lock
 from typing import NamedTuple
 
 
@@ -21,6 +25,111 @@ class HookResult(NamedTuple):
 
     def __bool__(self):
         return self.allowed
+
+
+_decode_lock = Lock()
+_decode_scope = None
+_decode_requests = {}
+_decode_expired_start = 0
+_decode_limit = 256
+_decode_finishes = frozenset({"stop", "tool_calls", "function_call", "end_turn", "tool_use", "stop_sequence"})
+
+
+@lru_cache(maxsize=1)
+def _decode_api():
+    return runpy.run_path(str(Path(__file__).resolve().parents[2] / 'dashboard/decode_sidecar.py'))
+
+
+def _decode_launch():
+    value = os.environ.get('AGENTSTACK_DECODE_LAUNCH_ID', '')
+    return value if re.fullmatch(r'[a-f0-9]{32}', value) else None
+
+
+def _bind_decode(path, session_id, launch_id):
+    global _decode_scope, _decode_expired_start
+    with _decode_lock:
+        scope = (path, session_id, launch_id)
+        if scope != _decode_scope:
+            _decode_requests.clear()
+            _decode_expired_start = 0
+            _decode_scope = scope
+
+
+def _decode_key(session_id, api_request_id):
+    if (_decode_scope is None or _decode_scope[1] != session_id
+            or not isinstance(api_request_id, str)
+            or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}', api_request_id) is None):
+        return False
+    try:
+        from agent.delegation_context import is_delegated_child_context
+        return not is_delegated_child_context()
+    except Exception:
+        return False
+
+
+def _request_time(value):
+    return type(value) in (int, float) and 0 < value <= 253402300799
+
+
+def _remember_request(request, started_at, eligible):
+    global _decode_expired_start
+    _decode_requests[request] = (started_at, eligible)
+    if len(_decode_requests) > _decode_limit:
+        stamp, _ = _decode_requests.pop(next(iter(_decode_requests)))
+        _decode_expired_start = max(_decode_expired_start, stamp)
+
+
+def decode_before(*, session_id=None, api_request_id=None, started_at=None, retry_count=0, **_):
+    with _decode_lock:
+        if not _decode_key(session_id, api_request_id) or not _request_time(started_at):
+            return
+        previous = _decode_requests.get(api_request_id)
+        if previous is not None:
+            _remember_request(api_request_id, previous[0], False)
+        else:
+            eligible = type(retry_count) is int and retry_count == 0 and started_at > _decode_expired_start
+            _remember_request(api_request_id, started_at, eligible)
+
+
+def decode_error(*, session_id=None, api_request_id=None, started_at=None, **_):
+    with _decode_lock:
+        if _decode_key(session_id, api_request_id):
+            previous = _decode_requests.get(api_request_id)
+            stamp = previous[0] if previous is not None else started_at
+            if _request_time(stamp):
+                _remember_request(api_request_id, stamp, False)
+
+
+def decode_after(*, session_id=None, api_request_id=None, started_at=None, ended_at=None,
+                 api_duration=None, usage=None, finish_reason=None, partial=False, **_):
+    with _decode_lock:
+        if not _decode_key(session_id, api_request_id):
+            return
+        path, _, launch_id = _decode_scope
+        previous = _decode_requests.get(api_request_id)
+        if previous is None or not previous[1]:
+            return
+        _remember_request(api_request_id, previous[0], False)
+        if (not _request_time(started_at) or started_at != previous[0]
+                or not _request_time(ended_at) or not _request_time(api_duration)
+                or not math.isclose(ended_at - started_at, api_duration, abs_tol=0.000001)
+                or partial or not isinstance(finish_reason, str) or finish_reason not in _decode_finishes
+                or not isinstance(usage, dict)):
+            return
+    try:
+        api = _decode_api()
+
+        def current(directory):
+            receipt = api['read_private_json'](directory, path.name)
+            return (receipt.get('harness') == 'hermes' and receipt.get('native_session_id') == session_id
+                    and receipt.get('decode_launch_id') == launch_id)
+
+        api['publish_request'](path.parent, session_id=session_id, launch_id=launch_id,
+                               request_id=api_request_id, tokens=usage.get('output_tokens'),
+                               seconds=api_duration, at=ended_at, estimated=False, fence=current)
+    except Exception:
+        # Telemetry must not change a Hermes response or expose observer input.
+        pass
 
 
 def _denial_reason(result):
@@ -123,6 +232,23 @@ def after(tool_name, result, args=None, status=None, session_id='', task_id='', 
         call_hook('release-file-reservation.sh', {**payload, 'tool_result': {'success': True}})
 
 
+def _write_session_receipt(path, value):
+    try:
+        api = _decode_api()
+    except FileNotFoundError:
+        # An older core has no sidecar publisher to synchronize with.
+        temporary = path.with_name(path.name + '.' + str(os.getpid()) + '.tmp')
+        try:
+            with temporary.open('w', encoding='utf-8') as handle:
+                os.chmod(temporary, 0o600)
+                json.dump(value, handle)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    else:
+        api['write_launch_receipt'](path, value)
+
+
 def session_started(session_id, **_):
     """Save only this CLI's event, never a delegated child or a shared MRU."""
     try:
@@ -140,18 +266,16 @@ def session_started(session_id, **_):
                 raise RuntimeError('FRESH_BOT_RESTART_REQUIRED')
         value = {'harness': 'hermes', 'native_session_id': session_id,
                  'created_at': datetime.now(timezone.utc).isoformat()}
-        temporary = path.with_name(path.name + '.' + str(os.getpid()) + '.tmp')
-        try:
-            with temporary.open('w', encoding='utf-8') as handle:
-                os.chmod(temporary, 0o600)
-                json.dump(value, handle)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        launch_id = _decode_launch()
+        if launch_id:
+            value['decode_launch_id'] = launch_id
+        _write_session_receipt(path, value)
         if os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh' or 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in os.environ:
             decision = call_hook('check-agent-registered.sh', dict(hook_event_name='SessionStart',
                 session_id=session_id, cwd=os.getcwd()))
             if not decision:raise RuntimeError('FRESH_NATIVE_SESSION_UNAVAILABLE')
+        if launch_id:
+            _bind_decode(path, session_id, launch_id)
     except Exception:
         if os.environ.get('AGENTSTACK_RUNTIME_MODE') == 'fresh' or 'AGENTSTACK_FRESH_CLIENT_CONTEXT' in os.environ:
             raise RuntimeError('FRESH_NATIVE_SESSION_UNAVAILABLE') from None
@@ -163,3 +287,7 @@ def register(ctx):
     ctx.register_hook('pre_tool_call', before)
     ctx.register_hook('post_tool_call', after)
     ctx.register_hook('on_session_start', session_started)
+    if _decode_launch():
+        ctx.register_hook('pre_api_request', decode_before)
+        ctx.register_hook('api_request_error', decode_error)
+        ctx.register_hook('post_api_request', decode_after)
