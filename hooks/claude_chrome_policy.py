@@ -230,6 +230,8 @@ def read_record(path: str, agent: str) -> dict | None:
         try:
             # Launch rules can change after a record has been saved.
             spec = tools.normalize_selection(state.get("base"), state.get("tools"))
+            if "personal_browser" in spec["tools"]:
+                tools.merge_chrome(spec, state["claude_chrome"], state.get("chrome_device"))
         except tools.ToolsError as exc:
             raise RecordError(f"invalid tools: {exc}") from exc
         if spec != {"base": state.get("base"), "tools": state.get("tools")}:
@@ -301,6 +303,8 @@ def prepare(directory: str, agent: str, launch_id: str, device: str,
         try:
             data = json.loads(spec_json)
             spec = tools.normalize(data.get("base"), data.get("tools"))
+            if "personal_browser" in spec["tools"]:
+                tools.merge_chrome(spec, chrome, device)
         except (ValueError, AttributeError, tools.ToolsError) as exc:
             raise RecordError(f"invalid tools: {exc}") from exc
         if not chrome and not tools.restrictive(spec):

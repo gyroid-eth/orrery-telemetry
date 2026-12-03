@@ -107,7 +107,7 @@ def test_browser_prefs_unreadable_is_empty(tmp_path, monkeypatch):
     path.write_text("{not json")
     path.chmod(0o600)
     monkeypatch.setattr(server, "BROWSER_PREFS_PATH", path)
-    assert server._browser_prefs() == {"public_profile": None, "login_profiles": []}
+    assert server._browser_prefs() == {"personal_browser": "chrome", "public_profile": None, "login_profiles": []}
 
 
 def test_browser_prefs_round_trip_and_permissions(tmp_path, monkeypatch):

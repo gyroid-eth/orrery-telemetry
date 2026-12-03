@@ -19,6 +19,7 @@ def run(body):
                  'spawnEffortInfo', 'resolveSpawnEffort', 'spawnEffectiveEffort',
                  'spawnSelectedProviderCapabilities', 'spawnProviderStandalone', 'spawnProviderRequirementsMissing',
                  'spawnProviderAcceptsResources', 'spawnProviderHasFixedEffort', 'buildSpawnPayload',
+                 'spawnBrowserTools', 'spawnBrowserStatus', 'renderSpawnBrowser', 'spawnBrowserBlocked',
                  'renderSpawnDshApproval']
     script = picker + '\nconst SpawnPicker=module.exports;\n' + '\n'.join(function(n) for n in functions)
     script += """
@@ -26,6 +27,12 @@ let spmSelectedProvider='deepseek',spmSelectedModel='fixture',spmSelectedHarness
 let spmSelectedEffort='',spmEffortExplicit=false,spmTerminalExplicit=false;
 let spmSelectedName='',spmSuggestedName='',spmIdentityState='auto',spmNameStatus=new Map();
 const controls={};const SPM=id=>controls[id]||(controls[id]={value:'',checked:false,disabled:false});
+let spmBrowserCatalog=null;
+const dashboardBrowserNames={chrome:'Google Chrome',brave:'Brave Browser'};
+const dashboardDemo=true;
+function Option(text,value){this.value=value;this.text=text;}
+controls['spm-browser-mode']={value:'',dataset:{},replaceChildren(...choices){this.choices=choices;}};
+controls['spm-browser-row']={hidden:true};
 controls['spm-task']={value:'Fixture task'};controls['spm-dir']={value:'/fixture'};
 controls['spm-helper']={value:'same',disabled:true};
 controls['spm-dsh-approval-mode']={value:'workspace-write',disabled:true};
@@ -70,6 +77,31 @@ console.log(JSON.stringify(payloads));
     assert [(p['provider'],p['model'],p['harness']) for p in result] == [
         (connection,'same-wire-model',harness)
         for connection in ('strata','strata-epyc') for harness in ('dsh','hermes')]
+
+
+def test_my_browser_payload_shares_tools_and_demo_never_prints_backend_details():
+    result=run('''
+spmBrowserCatalog={browser_modes:{hermes:['off','temporary','personal']},
+  browser:{personal:{id:'brave',status_by_harness:{hermes:{state:'approval',unavailable:false,
+    reason:'Unexpected fixture /private/path Person https://test.invalid'}}}}};
+SPM('spm-browser-mode').value='personal';
+SPM('spm-computer-use').value='operate';
+renderSpawnBrowser();
+const payload=buildSpawnPayload();
+const notice=SPM('spm-browser-notice').textContent;
+const approved=spawnBrowserBlocked();
+spmBrowserCatalog.browser.personal.status_by_harness.hermes.unavailable=true;
+const blocked=spawnBrowserBlocked();
+spmSelectedHarness='unknown';renderSpawnBrowser();
+console.log(JSON.stringify({payload,notice,approved,blocked,hidden:SPM('spm-browser-row').hidden}));
+''')
+    assert result['payload']['tools'] == {
+        'browser_mode':'personal', 'personal_browser':'brave',
+        'screen':{'access':'operate','server':'orrery-screen'},
+    }
+    assert result['notice'] == 'Brave Browser · Choose Allow when the browser asks to debug.'
+    assert result['approved'] is False and result['blocked'] is True and result['hidden'] is True
+    assert 'id="spm-browser-settings">Browser Settings ↗' in HTML
 
 
 def test_dsh_approvals_are_explained_and_reset_when_the_harness_changes():

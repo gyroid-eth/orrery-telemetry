@@ -575,9 +575,9 @@ def _workspace_mcp_snapshot(runtime, state, cwd):
     servers = legacy.get("mcpServers") if isinstance(legacy, dict) else None
     if isinstance(servers, dict) and set(legacy) == {"mcpServers"}:
         expected = {"orrery-mail": _mail_server()}
-        mode = _tool_selection(plan)["tools"].get("browser_mode")
-        if mode in ("temporary", "personal"):
-            name, definition = child_tools._browser_mcp(mode)
+        tools = _tool_selection(plan)["tools"]
+        if tools.get("browser_mode") in ("temporary", "personal"):
+            name, definition = child_tools.browser_mcp_for_tools(tools)
             expected[name] = definition
         screen = servers.get(child_tools.SCREEN_SERVER)
         generation = plan.get("screen_generation")
@@ -605,7 +605,7 @@ def validate_permission_selection(runtime, state, spec, *, allow_cached=False):
     child_tools.agy_validate_selection(spec, cwd=cwd if private_config else None)
     mode = spec["tools"].get("browser_mode")
     if mode in ("temporary", "personal"):
-        child_tools._browser_mcp(mode)
+        child_tools.browser_mcp_for_tools(spec["tools"])
     if not private_config:
         _workspace_mcp_snapshot(runtime, state, cwd)
     child_tools.check_screen_relay(spec, allow_cached=allow_cached)
@@ -662,7 +662,7 @@ def _managed_browser_approval_rules(home, cwd, config_dir, selection):
     mode = selection["tools"].get("browser_mode")
     if mode not in ("temporary", "personal"):
         return []
-    name, definition = child_tools._browser_mcp(mode)
+    name, definition = child_tools.browser_mcp_for_tools(selection["tools"])
     tools = _browser_tool_names(selection, name, definition)
     if not _matches_managed_mcp(home, cwd, config_dir, name, definition, tools):
         return []

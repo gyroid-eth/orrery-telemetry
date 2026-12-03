@@ -568,6 +568,7 @@
       'claude-sonnet-5', 'claude-opus-5', 'claude-haiku-4-5-20251001',
     ];
     var codexModels = ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'];
+    var browserStatus = { state: 'approval', reason: 'Choose Allow in Brave Browser.', unavailable: false };
     return {
       names: DEMO_SPAWN_SCIENTISTS.map(function (name) {
         return { name: name, portrait: true, status: 'available' };
@@ -579,6 +580,20 @@
       }),
       models: claudeModels.slice(),
       default_model: 'claude-opus-5-5',
+      browser_modes: {
+        'claude-code': ['off', 'temporary', 'personal', 'ego'],
+        codex: ['off', 'temporary', 'personal', 'ego'],
+      },
+      browser: {
+        public_profile: { id: 'demo-public', name: '[profile]' },
+        login_profiles: [],
+        personal: {
+          id: 'brave',
+          choices: [{ id: 'chrome', label: 'Google Chrome' }, { id: 'brave', label: 'Brave Browser' },
+                    { id: 'edge', label: 'Microsoft Edge' }],
+          status_by_harness: { 'claude-code': browserStatus, codex: browserStatus },
+        },
+      },
       providers: [
         { id: 'claude', label: 'Claude', program: 'claude-code',
           models: claudeModels.slice(), default_model: 'claude-opus-5-5',
@@ -644,6 +659,12 @@
     '/api/agent-history': agentHistory,
     '/api/edge-messages': edgeMessages,
     '/api/spawn-names': spawnNamesPayload,
+    '/api/browser-prefs': function () {
+      return { personal_browser: 'brave', public_profile: { id: 'demo-public', name: '[profile]' }, login_profiles: [] };
+    },
+    '/api/browser-profiles': function () {
+      return { profiles: [{ id: 'demo-public', name: '[profile]' }], ego: { state: 'ready' } };
+    },
     '/api/fs/dirs': spawnDirectorySuggestions,
     '/api/name-status': spawnNameStatus,
   };
@@ -664,8 +685,9 @@
   window.fetch = function (input, init) {
     var url = typeof input === 'string' ? input : (input && input.url) || '';
     var path = url.split('?')[0].replace(/^https?:\/\/[^/]+/, '');
+    var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
 
-    if (WRITES.indexOf(path) !== -1) {
+    if (WRITES.indexOf(path) !== -1 || (path === '/api/browser-prefs' && method !== 'GET')) {
       window.dispatchEvent(new CustomEvent('demo:blocked', { detail: path }));
       if (path === '/api/spawn') {
         return Promise.resolve(json({ ok: false, demo: true,

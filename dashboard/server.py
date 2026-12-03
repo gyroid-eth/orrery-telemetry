@@ -52,7 +52,7 @@ from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 71
+API_GENERATION = 72
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -10260,13 +10260,15 @@ def _valid_permission_request(permission):
         return False
     if "adopt" in permission and permission["adopt"] is not True:
         return False
-    fields = set(permission) - {"history_session_id", "adopt"}
+    fields = set(permission) - {"history_session_id", "adopt", "personal_browser"}
     if fields not in ({"computer_use"}, {"browser_mode"}, {"browser_use"}, {"computer_use", "browser_mode"}):
         return False
     sid = permission.get("history_session_id")
     return (isinstance(sid, str) and _PERMISSION_HISTORY_ID.fullmatch(sid) is not None
             and ("computer_use" not in fields or permission["computer_use"] in ("off", "view", "control"))
             and ("browser_mode" not in fields or permission["browser_mode"] in ("off", "temporary", "personal"))
+            and ("personal_browser" not in permission or (
+                permission.get("browser_mode") == "personal" and _valid_personal_browser(permission["personal_browser"])))
             and ("browser_use" not in fields or type(permission["browser_use"]) is bool))
 
 
@@ -10785,10 +10787,12 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             reason = _spawn_computer_catalog().get("computer_use_reason")
             if reason:
                 raise ValueError(reason)
+        if browser := permission.get("personal_browser"):
+            browser_warning = _check_selected_personal_browser(browser)["reason"]
         spec = selection.normalize(old["base"], selection.change_permission(
             old["tools"], permission, servers, managed_screen=wsl_agy))
         if (permission.get("browser_mode") == "personal"
-                and provider in _PERSONAL_BROWSER_HARNESSES):
+                and "personal_browser" not in permission and provider in _PERSONAL_BROWSER_HARNESSES):
             status = _personal_browser_status(
                 {provider}, selection, config if provider == "codex" else {},
                 allow_cached=False)
@@ -10802,6 +10806,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 keep_browser_off = permission["browser_mode"] == "off"
             elif "browser_use" in permission:
                 keep_browser_off = not permission["browser_use"]
+    elif tools is not _TOOLS_UNSET and (browser := spec["tools"].get("personal_browser")):
+        _check_selected_personal_browser(browser)
     if provider == "antigravity":
         agy = _gemini_interactive_module(str(Path(HOOKS_DIR) / "gemini_interactive.py"))
         # A check_only request is the display forecast; the same call without
@@ -11621,6 +11627,7 @@ def _native_browser_directories(dirs):
 
 
 BROWSER_PREFS_PATH = Path(RUNTIME_DIR) / "browser-prefs.json"
+_BROWSER_PREFS_LOCK = threading.Lock()
 _BROWSER_PROFILES_CACHE: tuple[float, list, str] = (0.0, [], "")
 _BROWSER_PROFILE_ID = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 
@@ -11634,8 +11641,12 @@ def _browser_profile_entry(value):
     return {"id": profile_id, "name": name if isinstance(name, str) and name else profile_id}
 
 
+def _valid_personal_browser(value):
+    return isinstance(value, str) and value in chrome_readiness.PERSONAL_BROWSERS
+
+
 def _browser_prefs():
-    """{public_profile, login_profiles}; unreadable is an empty preference."""
+    """Load the private browser settings, with Chrome as the legacy default."""
     try:
         info = BROWSER_PREFS_PATH.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -11648,15 +11659,19 @@ def _browser_prefs():
         raw = {}
     public = _browser_profile_entry(raw.get("public_profile"))
     logins = []
-    for value in raw.get("login_profiles") or []:
+    raw_logins = raw.get("login_profiles")
+    for value in raw_logins if isinstance(raw_logins, list) else []:
         entry = _browser_profile_entry(value)
         if entry and entry not in logins:
             logins.append(entry)
-    return {"public_profile": public, "login_profiles": logins[:8]}
+    browser = raw.get("personal_browser")
+    return {"personal_browser": browser if _valid_personal_browser(browser) else "chrome",
+            "public_profile": public, "login_profiles": logins[:8]}
 
 
-def _save_browser_prefs(public, logins):
-    data = {"version": 2, "public_profile": public, "login_profiles": logins[:8]}
+def _save_browser_prefs(public, logins, personal_browser="chrome"):
+    data = {"version": 3, "personal_browser": personal_browser,
+            "public_profile": public, "login_profiles": logins[:8]}
     BROWSER_PREFS_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".browser-prefs-", dir=BROWSER_PREFS_PATH.parent)
     try:
@@ -11672,10 +11687,45 @@ def _save_browser_prefs(public, logins):
     return data
 
 
-def _browser_profiles_cached():
+def _patch_browser_prefs(body):
+    fields = {"personal_browser", "public_profile", "login_profiles"}
+    if not body or set(body) - fields:
+        return 400, {"ok": False, "error": "invalid_browser_prefs"}
+    if "personal_browser" in body and not _valid_personal_browser(body["personal_browser"]):
+        return 400, {"ok": False, "error": "invalid_personal_browser"}
+
+    with _BROWSER_PREFS_LOCK:
+        merged = {**_browser_prefs(), **body}
+        if {"public_profile", "login_profiles"} & body.keys():
+            public = merged["public_profile"]
+            raw_logins = merged["login_profiles"]
+            raw_logins = [] if raw_logins is None else raw_logins
+            logins = ([_browser_profile_entry(value) for value in raw_logins]
+                      if isinstance(raw_logins, list) else None)
+            if (public is not None and _browser_profile_entry(public) is None
+                    or logins is None or any(entry is None for entry in logins)):
+                return 400, {"ok": False, "error": "invalid_browser_profile"}
+            public = _browser_profile_entry(public)
+            login_ids = {entry["id"] for entry in logins}
+            if len(login_ids) != len(logins):
+                return 400, {"ok": False, "error": "invalid_browser_profile"}
+            if public and public["id"] in login_ids:
+                return 400, {"ok": False, "error": "profile_in_both_lists"}
+            known = {entry["id"] for entry in _browser_profiles_cached(refresh=True)}
+            if not known:
+                return 409, {"ok": False, "error": "ego_not_running"}
+            if login_ids - known or (public and public["id"] not in known):
+                return 400, {"ok": False, "error": "ego_profile_missing"}
+            merged.update(public_profile=public, login_profiles=logins)
+        saved = _save_browser_prefs(
+            merged["public_profile"], merged["login_profiles"], merged["personal_browser"])
+    return 200, {"ok": True, **saved}
+
+
+def _browser_profiles_cached(*, refresh=False):
     global _BROWSER_PROFILES_CACHE
     now = time.time()
-    if now - _BROWSER_PROFILES_CACHE[0] < 60:
+    if not refresh and now - _BROWSER_PROFILES_CACHE[0] < 60:
         return _BROWSER_PROFILES_CACHE[1]
     tools = _child_tools_module()
     if tools.ego_state().get("state") != "ready":
@@ -11701,12 +11751,14 @@ def _browser_ego_state(*, profile_status=False):
 _PERSONAL_BROWSER_HARNESSES = ("codex", "dsh", "hermes", "antigravity")
 _PERSONAL_BROWSER_CACHE_TTL = 15.0
 _PERSONAL_BROWSER_CACHE: dict[tuple[bool, object], tuple[float, tuple[str, bool]]] = {}
+_MANAGED_BROWSER_CACHE = {}
 _PERSONAL_BROWSER_CACHE_LOCK = threading.Lock()
 
 
 def _reset_personal_browser_cache():
     with _PERSONAL_BROWSER_CACHE_LOCK:
         _PERSONAL_BROWSER_CACHE.clear()
+        _MANAGED_BROWSER_CACHE.clear()
 
 
 def _personal_browser_readiness(wsl, *, allow_cached):
@@ -11723,6 +11775,64 @@ def _personal_browser_readiness(wsl, *, allow_cached):
     with _PERSONAL_BROWSER_CACHE_LOCK:
         _PERSONAL_BROWSER_CACHE[key] = (time.monotonic(), result)
     return result
+
+
+def _managed_personal_status(browser, *, allow_cached):
+    wsl = _is_wsl()
+    key = (wsl, browser, chrome_readiness.personal_browser_status)
+    if allow_cached:
+        with _PERSONAL_BROWSER_CACHE_LOCK:
+            hit = _MANAGED_BROWSER_CACHE.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _PERSONAL_BROWSER_CACHE_TTL:
+            return hit[1]
+    result = chrome_readiness.personal_browser_status(browser, wsl=wsl)
+    with _PERSONAL_BROWSER_CACHE_LOCK:
+        _MANAGED_BROWSER_CACHE[key] = (time.monotonic(), result)
+    return result
+
+
+def _managed_personal_catalog(browser, tools, modes, config=None):
+    if FRESH_MODE or GLOBAL_MODE or (sys.platform != "darwin" and not _is_wsl()):
+        return None
+    wsl = _is_wsl()
+    choices = chrome_readiness.verified_browser_choices(wsl=wsl)
+    if browser in {choice["id"] for choice in choices}:
+        status = _managed_personal_status(browser, allow_cached=True)
+        if not status["unavailable"]:
+            try:
+                tools._windows_browser_npx() if wsl else tools._browser_npx()
+            except tools.ToolsError:
+                reason = ("My Browser needs Windows Node.js with npm." if wsl
+                          else "My Browser needs Node.js with npm.")
+                status = {"state": "unknown", "reason": reason, "unavailable": True}
+    else:
+        status = {"state": "unknown", "reason": "Choose a browser verified on this OS in Settings.",
+                  "unavailable": True}
+    statuses = {key: status for key in ("claude-code", *_PERSONAL_BROWSER_HARNESSES)
+                if key != "antigravity" or modes.get(key)}
+    if not status["unavailable"] and config:
+        try:
+            tools.check_managed_browser_config(config)
+        except tools.ToolsError as error:
+            for key in ("codex", "dsh", "hermes"):
+                statuses[key] = {"state": "unknown", "reason": str(error), "unavailable": True}
+    return {"id": browser, "choices": choices, "status_by_harness": statuses}
+
+
+def _check_selected_personal_browser(browser):
+    changed = "My Browser changed in Settings. Refresh and review the browser before launching."
+    if browser != _browser_prefs()["personal_browser"]:
+        raise ValueError(changed)
+    wsl = _is_wsl()
+    if ((sys.platform != "darwin" and not wsl) or
+            browser not in {choice["id"] for choice in chrome_readiness.verified_browser_choices(wsl=wsl)}):
+        raise ValueError("This My Browser choice has not been verified on this OS.")
+    status = _managed_personal_status(browser, allow_cached=False)
+    if browser != _browser_prefs()["personal_browser"]:
+        raise ValueError(changed)
+    if status["unavailable"]:
+        raise ValueError(status["reason"])
+    return status
 
 
 def _spawn_browser_catalog():
@@ -11745,6 +11855,8 @@ def _spawn_browser_catalog():
                            "public_profile": prefs["public_profile"],
                            "login_profiles": prefs["login_profiles"],
                            "login_profile_count": len(prefs["login_profiles"])}}
+    if personal := _managed_personal_catalog(prefs.get("personal_browser", "chrome"), tools, modes, config):
+        catalog["browser"]["personal"] = personal
     harnesses = {key for key in _PERSONAL_BROWSER_HARNESSES if "personal" in modes.get(key, ())}
     if status := _personal_browser_status(harnesses, tools, config, allow_cached=False):
         catalog["personal_browser_status"] = status
@@ -12595,7 +12707,9 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         tools_module.check_provider(spec, provider)
         if provider == "claude":
             tools_module.merge_chrome(spec, chrome, chrome_device)
-    except tools_module.ToolsError as exc:
+        if browser := spec["tools"].get("personal_browser"):
+            _check_selected_personal_browser(browser)
+    except ValueError as exc:
         return (), str(exc)
     args: list[str] = []
     if spec["base"] != "default":
@@ -12649,6 +12763,8 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "no-browser"]
     if "browser_mode" in tools:
         args += ["--tools", "browser-mode:" + tools["browser_mode"]]
+    if "personal_browser" in tools:
+        args += ["--tools", "browser-personal:" + tools["personal_browser"]]
     if "browser_profile" in tools:
         args += ["--tools", "browser-profile:" + tools["browser_profile"]]
     if "browser_auth" in tools:
@@ -14895,7 +15011,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._global_failure(exc)
             return
-        if path not in ("/api/jump", "/api/kill", "/api/exit",
+        if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
+                        "/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
@@ -14983,37 +15100,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403, b'{"ok":false,"error":"cross_origin_browser_prefs"}',
                            "application/json; charset=utf-8")
                 return
-            public = _browser_profile_entry(body.get("public_profile")) if body.get("public_profile") is not None else None
-            raw_logins = body.get("login_profiles") or []
-            logins = []
-            if not isinstance(raw_logins, list):
-                raw_logins = None
-            elif raw_logins:
-                for value in raw_logins:
-                    entry = _browser_profile_entry(value)
-                    if entry is None or entry in logins:
-                        logins = None
-                        break
-                    logins.append(entry)
-            if logins is None or (body.get("public_profile") is not None and public is None):
-                self._send(400, b'{"ok":false,"error":"invalid_browser_profile"}',
-                           "application/json; charset=utf-8")
-                return
-            if public and any(entry["id"] == public["id"] for entry in logins):
-                self._send(400, b'{"ok":false,"error":"profile_in_both_lists"}',
-                           "application/json; charset=utf-8")
-                return
-            known = {entry["id"] for entry in _browser_profiles_cached()}
-            if not known:
-                self._send(409, b'{"ok":false,"error":"ego_not_running"}',
-                           "application/json; charset=utf-8")
-                return
-            if (public and public["id"] not in known) or any(entry["id"] not in known for entry in logins):
-                self._send(400, b'{"ok":false,"error":"ego_profile_missing"}',
-                           "application/json; charset=utf-8")
-                return
-            saved = _save_browser_prefs(public, logins)
-            self._send(200, json.dumps({"ok": True, **saved}).encode(),
+            try:
+                status, result = _patch_browser_prefs(body)
+            except OSError:
+                status, result = 500, {"ok": False, "error": "browser_prefs_write_failed"}
+            self._send(status, json.dumps(result).encode(),
                        "application/json; charset=utf-8")
             return
         if path == "/api/spawn":

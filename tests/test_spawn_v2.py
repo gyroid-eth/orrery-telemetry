@@ -1670,6 +1670,7 @@ let spmBusy=false,spmReady=true,spmSelectedName='',spmDraftDir='',spmDraftRestor
 let spmProviders=[],reply,notice,watch;
 const SPM=()=>({classList:{add(){},remove(){}},value:'fixture task'});
 const buildSpawnPayload=()=>({task:'fixture task',dir:'/fixture',provider:'fixture',model:'fixture'});
+const spawnBrowserBlocked=()=>false, dashboardDemo=false;
 const spawnProviderRequirementsMissing=()=>null, saveSpawnTaskDraft=()=>true;
 const setSpawnStat=()=>{}, updateSpawnButton=()=>{}, closeSpawnModal=()=>{}, clearSpawnTaskDraft=()=>{};
 const spawnWatchLimitMs=()=>140000;
@@ -1704,6 +1705,7 @@ globalThis.setTimeout=()=>0;
 
 
 def test_invalid_override_remains_a_visible_provider_in_the_api(monkeypatch, isolated_codex_catalog):
+    monkeypatch.setattr(server, "_spawn_browser_catalog", lambda: {})
     monkeypatch.setenv("AGENTSTACK_CLAUDE_MODELS", "invalid")
     monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "Sunny\n\036Curie\n"})())
     monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
@@ -1773,6 +1775,7 @@ def test_api_omission_and_sol_use_the_same_cli_default(monkeypatch, version, exp
 
 
 def _stale_new_opus_catalog(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_spawn_browser_catalog", lambda: {})
     profile = tmp_path / "stale-claude"
     path = profile / "cache/model-catalog/cache.json"
     path.parent.mkdir(parents=True)
@@ -1856,6 +1859,7 @@ def test_ui_api_and_launcher_check_the_same_child_claude(monkeypatch, tmp_path):
     names = server.subprocess.run
     monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "Sunny\n\036Curie\n"})())
     monkeypatch.setattr(server, "_spawn_scientist_statuses", lambda *a: {})
+    monkeypatch.setattr(server, "_spawn_browser_catalog", lambda: {})
     claude = next(p for p in server.spawn_names_payload()["providers"] if p["id"] == "claude")
     assert claude["default_model"] == cli_default
     monkeypatch.setattr(server.subprocess, "run", names)
