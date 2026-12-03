@@ -15,6 +15,16 @@ fallback stands down when a watcher already holds the single-instance lock.
 """
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import os
+    import sys
+    from pathlib import Path
+
+    test_file = Path(__file__).resolve()
+    os.chdir(test_file.parents[1])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
+
+
 import importlib.util
 import os
 import pathlib
@@ -348,18 +358,6 @@ def test_dashboard_health_counts_a_systemd_watcher():
     assert "watcher_launchd or watcher_systemd or watcher_pidfile" in health
     assert 'result["watcher_mode"] = "systemd-user"' in health
 
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except Exception as error:  # noqa: BLE001
-                failures += 1
-                print(f"FAIL {name}: {error}")
-    sys.exit(1 if failures else 0)
 
 
 WATCHER = ROOT / "hooks" / "watch_agent_mail_signals.sh"
