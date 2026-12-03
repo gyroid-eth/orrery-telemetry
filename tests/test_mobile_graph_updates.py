@@ -100,9 +100,11 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
       testNetwork.update(snapshot);testNetwork.pause();
     }})()""")
     rings = "['Agent0','Agent1'].map(name => getComputedStyle(testNetwork.elements.node.get(name).grp.querySelector('.motion-ring')))"
-    assert js(f"{rings}.map(style => [style.opacity, style.animationName])") == [
-        ['0.9', 'motion-spin'], ['0.9', 'motion-spin'],
+    assert js(f"{rings}.map(style => [style.opacity, style.animationName, style.animationDuration,"
+              "style.getPropertyValue('--decode-spin')])") == [
+        ['0.9', 'motion-spin', '2.8s', '2.8s'], ['0.9', 'motion-spin', '2.8s', '2.8s'],
     ]
+    assert js("document.querySelector('#gsvg .node[data-decode-active]')===null")
     wait("Number(getComputedStyle(document.querySelector('#gsvg .selnode .ring')).opacity)>0")
     client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='reduce')])
     assert js(f"{rings}.map(style => [style.opacity, style.animationName])") == [
@@ -135,7 +137,7 @@ def test_working_ring_preserves_phase_when_the_phone_graph_updates(phone):
         testNetwork.update(snapshot);testNetwork.pause();
         await frame();await frame();
         const [after,end]=sample();
-        const difference=after-before-(end-start)/1500;
+        const difference=after-before-(end-start)/2800;
         drift.push(Math.abs(difference-Math.round(difference)));
       }
       return drift;
@@ -160,7 +162,7 @@ def decode_sample(js, name='Agent0'):
 def set_decode(js, tps=None, *, active=True, act_state='work'):
     js(f"""(() => {{
       const snapshot=structuredClone(testNetwork.snapshot);
-      const rate={'null' if tps is None else repr(tps)};
+      const rate={json.dumps(tps)};
       for(const agent of snapshot.agents){{
         agent.act_state={act_state!r};agent.decode_active={'true' if active else 'false'};
         if(rate===null)delete agent.decode_tps;
@@ -178,17 +180,118 @@ def test_mobile_decode_ring_varies_spin_and_glow_at_a_fixed_stroke_width(phone):
     client,js,wait,state=phone
     client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
     graph(js,wait,state)
-    samples={}
-    for tps in (4,16,100,800,1024):
+    for tps, spin, glow in [
+        (1, '4.60s', '0.040'),
+        (4, '4.60s', '0.040'),
+        (10, '3.70s', '0.106'),
+        (25, '2.79s', '0.172'),
+        (50, '2.11s', '0.222'),
+        (100, '1.43s', '0.272'),
+        (200, '0.74s', '0.322'),
+        (256, '0.50s', '0.340'),
+        (512, '0.50s', '0.340'),
+    ]:
         set_decode(js,tps)
-        settle(js)
-        samples[tps]=decode_sample(js)
-    assert samples[16]['duration']>samples[100]['duration']>samples[800]['duration']
-    assert abs(samples[4]['duration']-5)<1e-6 and samples[4]['glow']=='0.040'
-    assert abs(samples[1024]['duration']-.45)<1e-6 and samples[1024]['glow']=='0.340'
-    assert float(samples[16]['glow'])<float(samples[100]['glow'])<float(samples[800]['glow'])
-    assert all(abs(sample['width']-1.6)<1e-6 and sample['weight']=='' for sample in samples.values())
-    assert samples[16]['animation']=='motion-spin' and samples[1024]['animation']=='motion-spin'
+        sample=decode_sample(js)
+        assert sample['spin']==spin and sample['glow']==glow, (tps, sample)
+        assert sample['duration']==pytest.approx(float(spin[:-1]))
+        assert sample['width']==pytest.approx(1.6) and sample['weight']==''
+        assert sample['animation']=='motion-spin' and sample['measured']
+
+
+def test_decode_ring_rescales_current_time_when_duration_changes(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    samples=js("""(() => {
+      const snapshot=structuredClone(testNetwork.snapshot);
+      const agent=snapshot.agents[0];
+      const update=()=>testNetwork.update(snapshot);
+      agent.act_state='work';
+      delete agent.decode_tps;
+      update();
+      const ring=testNetwork.elements.node.get('Agent0').grp.querySelector('.motion-ring');
+      const animation=ring.getAnimations().find(a=>a.animationName==='motion-spin');
+      animation.currentTime=6123;
+      const sample=()=>[animation.currentTime,animation.effect.getTiming().duration,
+        animation.effect.getComputedTiming().progress,ring.getAnimations().includes(animation)];
+      const samples=[sample()];
+      for(const rate of [4,200,0]){
+        agent.decode_tps=rate;
+        update();
+        samples.push(sample());
+      }
+      return samples;
+    })()""")
+    initial_time, initial_duration, initial_phase, _ = samples[0]
+    assert [sample[1] for sample in samples] == [2800, 4600, 740, 2800]
+    for time, duration, phase, same_animation in samples[1:]:
+        assert same_animation
+        assert time == pytest.approx(initial_time * duration / initial_duration)
+        assert phase == pytest.approx(initial_phase)
+
+
+def test_sync_working_rings_preserves_custom_phase_during_a_restack(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    set_decode(js, 200)
+    assert js("""(() => {
+      const ring=name=>testNetwork.elements.node.get(name).grp.querySelector('.motion-ring');
+      const spin=name=>ring(name).getAnimations().find(a=>a.animationName==='motion-spin');
+      const snapshot=structuredClone(testNetwork.snapshot);
+      snapshot.agents[1].act_state='wait';
+      delete snapshot.agents[1].decode_tps;
+      testNetwork.update(snapshot);
+      const animation=spin('Agent0');
+      animation.currentTime=123;
+      const phase=animation.effect.getComputedTiming().progress;
+      testNetwork.syncWorkingRings(testNetwork.captureWorkingRingPhases());
+      const syncedTime=animation.currentTime;
+      snapshot.agents[1].act_state='work';
+      snapshot.agents[2].act_state='wait';
+      testNetwork.update(snapshot);
+      const after=spin('Agent0');
+      return [syncedTime,after.currentTime,after.effect.getComputedTiming().progress===phase,
+        spin('Agent1').startTime];
+    })()""") == [123, 123, True, 0]
+
+
+@pytest.mark.parametrize('change, duration, replaced, measured', [
+    pytest.param("delete snapshot.agents[0].decode_tps; snapshot.agents[2].act_state='question';",
+                 2800, False, False, id='fallback-and-restack'),
+    pytest.param('Object.assign(snapshot.agents[0], {decode_tps:50, ctx_used:41});',
+                 2110, True, True, id='speed-and-context-redraw'),
+    pytest.param("snapshot.graph.edges.push({source:'Agent0',target:'Agent1',kind:'to',count:1});",
+                 740, True, True, id='edge-rebuild'),
+])
+def test_decode_ring_preserves_phase_across_graph_mutation(phone, change, duration, replaced, measured):
+    client, js, wait, state = phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    graph(js, wait, state)
+    set_decode(js, 200)
+    result = js(f"""(() => {{
+      const node=()=>testNetwork.elements.node.get('Agent0').grp;
+      const spin=()=>node().querySelector('.motion-ring').getAnimations().find(a=>a.animationName==='motion-spin');
+      const snapshot=structuredClone(testNetwork.snapshot);
+      snapshot.agents.forEach((agent,index)=>Object.assign(agent,{{
+        mail_instance_id:'1'.repeat(32),mail_agent_id:index+1}}));
+      testNetwork.update(snapshot);
+      const original=node(), before=spin();
+      before.currentTime=1014;
+      const phase=before.effect.getComputedTiming().progress;
+      {change}
+      testNetwork.update(snapshot);testNetwork.pause();
+      const after=spin();
+      return {{phase, afterPhase:after.effect.getComputedTiming().progress, time:after.currentTime,
+        duration:after.effect.getTiming().duration, replaced:node()!==original,
+        measured:node().hasAttribute('data-decode-active')}};
+    }})()""")
+    assert result['duration'] == duration
+    assert result['replaced'] is replaced and result['measured'] is measured
+    assert result['phase'] == pytest.approx(274 / 740)
+    assert result['afterPhase'] == pytest.approx(result['phase'])
+    assert result['time'] == pytest.approx(result['phase'] * duration)
 
 
 def test_completed_decode_samples_update_working_rings_in_place(phone):
@@ -196,7 +299,7 @@ def test_completed_decode_samples_update_working_rings_in_place(phone):
     client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='no-preference')])
     graph(js,wait,state)
     set_decode(js,16,active=False)
-    assert decode_sample(js)['spin']=='3.86s'
+    assert decode_sample(js)['spin']=='3.23s'
     js("""window.decodeNodes=new Map([...testNetwork.elements.node].map(([name,entry])=>[name,entry.grp]));
       window.decodePositions=JSON.stringify([...testNetwork.map].map(([name,g])=>[name,g.x,g.y]));
       window.decodeView=document.querySelector('#gsvg').getAttribute('viewBox');""")
@@ -209,8 +312,8 @@ def test_completed_decode_samples_update_working_rings_in_place(phone):
     assert js('testNetwork.raf===0&&testNetwork.hot===0')
     settle(js)
     sample=decode_sample(js)
-    assert abs(sample['duration']-.65)<1e-6
-    assert sample['measured'] and sample['glow']=='0.327' and sample['filter']!='none'
+    assert sample['duration']==pytest.approx(.50)
+    assert sample['measured'] and sample['glow']=='0.340' and sample['filter']!='none'
 
 
 def test_missing_or_invalid_decode_rate_returns_working_rings_to_defaults(phone):
@@ -219,16 +322,17 @@ def test_missing_or_invalid_decode_rate_returns_working_rings_to_defaults(phone)
     graph(js,wait,state)
     set_decode(js,800,active=False)
     js("window.workingRing=testNetwork.elements.node.get('Agent0').grp")
-    for tps in (0,-10,'120',None):
+    for tps in (0,-10,'120',float('nan'),float('inf'),None):
         set_decode(js,tps)
         cleared=decode_sample(js)
         assert not cleared['measured'] and cleared['spin']==cleared['glow']==''
+        assert cleared['duration']==pytest.approx(2.8)
         set_decode(js,800,active=False)
     set_decode(js,active=False)
     settle(js)
     assert js("testNetwork.elements.node.get('Agent0').grp===workingRing")
     inactive=decode_sample(js)
-    assert abs(inactive['duration']-1.5)<1e-6 and abs(inactive['width']-1.6)<1e-6
+    assert inactive['duration']==pytest.approx(2.8) and inactive['width']==pytest.approx(1.6)
     assert inactive['filter']=='none'
     set_decode(js,800,active=False)
     set_decode(js,800,active=False,act_state='wait')
@@ -268,7 +372,7 @@ def test_expired_stale_snapshot_restores_default_spin_and_glow(phone):
     js(f'testNetwork.update({json.dumps(store.snapshot())});testNetwork.pause()')
     settle(js)
     measured = decode_sample(js)
-    assert measured['duration'] == pytest.approx(.65)
+    assert measured['duration'] == pytest.approx(.50)
     assert measured['filter'] != 'none' and measured['glow']
 
     clock[0] = 801.0
@@ -277,7 +381,7 @@ def test_expired_stale_snapshot_restores_default_spin_and_glow(phone):
     js(f'testNetwork.update({json.dumps(expired)});testNetwork.pause()')
     settle(js)
     fallback = decode_sample(js)
-    assert fallback['duration'] == pytest.approx(1.5)
+    assert fallback['duration'] == pytest.approx(2.8)
     assert fallback['animation'] == 'motion-spin' and fallback['filter'] == 'none'
     assert not fallback['measured'] and fallback['spin'] == fallback['glow'] == ''
 
@@ -294,7 +398,7 @@ def test_snapshot_fetch_failure_restores_the_working_ring(phone):
        "window.measuredObservation=testNetwork.snapshot.observed_at")
     settle(js)
     measured = decode_sample(js)
-    assert measured['duration'] == pytest.approx(1.22) and measured['filter'] != 'none'
+    assert measured['duration'] == pytest.approx(.50) and measured['filter'] != 'none'
 
     fail_snapshot_fetch(js, wait, elapsed_seconds=701)
     assert js("testNetwork.snapshot.observed_at===measuredObservation")
@@ -303,6 +407,6 @@ def test_snapshot_fetch_failure_restores_the_working_ring(phone):
     assert js("Object.keys(testNetwork.agents[0]).filter(key=>key.startsWith('decode_'))") == []
     settle(js)
     fallback = decode_sample(js)
-    assert fallback['duration'] == pytest.approx(1.5)
+    assert fallback['duration'] == pytest.approx(2.8)
     assert fallback['animation'] == 'motion-spin' and fallback['filter'] == 'none'
     assert not fallback['measured'] and fallback['spin'] == fallback['glow'] == ''
