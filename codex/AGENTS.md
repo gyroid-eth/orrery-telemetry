@@ -25,7 +25,7 @@ down the list or add a second registration or authentication ritual.
 | --- | --- | --- |
 | 1 | The canonical embedded task explicitly says that registration is already complete and that no ritual is required | Start the task immediately. Do not call `ensure_project`, `register_agent`, `agentstack-reregister`, or `fetch_inbox` merely as a startup ritual. Use the connection already provided only when the task actually requires communication. |
 | 2 | The provided tool descriptions and argument schemas show a bound ORRERY proxy | Use those proxy tools exactly as described. Do not run `agentstack-reregister` for yourself, register yourself again, or read a token file. Do not add caller identity, project, or token fields that the schema does not accept. (Pre-registering a **child** with `agentstack-preregister-child` is a different identity and stays allowed; see the delegate skill.) |
-| 3 | The connection is confirmed raw/direct and SessionStart explicitly says the shell registered the existing identity | Do not register again. Authenticate the model's separate raw MCP tool session using the raw procedure below. |
+| 3 | The connection is confirmed raw/direct and SessionStart explicitly says the shell registered the existing identity | Keep that identity and follow the raw tool schema as described below. |
 | 4 | The connection is confirmed raw/direct and an existing identity needs recovery | Resolve the existing name, then run the token-safe helper once. Never escape a failure by creating an alias or a new token. |
 | 5 | No existing identity or runtime binding resolves | Skip Mail registration/notifications and ask the operator to use the coordinated launcher. Keep editing guards in effect. |
 | 6 | The connection type or identity is unknown | Inspect the actual tool schema and startup notice. Do not infer proxy use from the server name, `PARENT_AGENT`, or `CODEX_HOME`, and do not fall back from a proxy failure to raw registration. |
@@ -60,14 +60,18 @@ because the proxy failed.
 ### 3. Raw/direct connection after shell registration
 
 The SessionStart hook has already registered the shell identity when it says
-that this session is registered and names the existing identity. That remote
-registration does not authenticate the model's separate raw HTTP MCP session.
-Do not call `register_agent` or the helper again. On the first raw
-`fetch_inbox` or `whois` call, read
-`${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}/agent_token_<name>` and
-pass its value as `registration_token`; later calls in that authenticated MCP
-session may omit it. This token-reading instruction applies only to a confirmed
-raw/direct connection, never to a bound proxy.
+that this session is registered and names the existing identity. Use that
+identity for raw calls. Do not call `register_agent` or the helper again.
+
+Check the provided schema for the raw `fetch_inbox` or `whois` tool you are
+calling. The legacy ORRERY Mail tools do not accept `registration_token`.
+When the schema omits that argument, call the tool without it and leave the
+token file unread.
+
+Only if the provided raw tool schema accepts `registration_token`, read
+`${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}/agent_token_<name>` once
+and pass its value as `registration_token` on the first such call. Follow the
+provided schema for later calls as well.
 
 ### 4. Recovering an existing identity over raw/direct MCP
 
@@ -85,8 +89,8 @@ In an explicit global context, exit 3 means `observed` without refreshing regist
 
 The helper restores the owner token from runtime state without printing it. A
 successful run prints `agentstack-reregister: registered <name>` and exits 0;
-do not call `register_agent` afterward. Authenticate the raw MCP session as in
-route 3. Codex sandboxes can hide launcher-exported variables, so an empty
+do not call `register_agent` afterward. Follow the raw tool schema as in route 3.
+Codex sandboxes can hide launcher-exported variables, so an empty
 `printenv CHILD_REGISTRATION_TOKEN` is not a token check; do not inspect it and
 let the helper use its approved runtime files.
 
