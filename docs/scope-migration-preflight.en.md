@@ -212,14 +212,90 @@ may cover other paths. The conversion is deferred with
 wait for it to expire before retrying. Production updates preserve the
 installed scope.
 
+## Apply during a maintenance window
+
+Run the command from the matching Telemetry checkout with its development
+virtual environment (including the ORRERY Mail package). The lightweight
+installed executable continues to provide `plan`. Update the installed Mail,
+Dashboard, launchers and optional Codex App bridge to scope-aware builds before
+the maintenance window.
+
+1. Run the strict preflight while managed Mail is up. Review the planned
+   canonical project, name and window conflicts, protections and writer
+   inventory. Record the absolute working directories whose protection should
+   survive the shutdown if they appear only in live panes. Add those folders
+   to the installed extra protected roots or ledger before stopping writers.
+2. Release active file reservations and drain legacy notification signals and
+   delivery leases. Stop all clients and writers, including PeerBridge,
+   Dashboard, Mail watcher, the optional Codex App bridge, other agent
+   sessions and Mail itself. Unload launchd jobs or stop the systemd units
+   and their timers so they cannot relaunch. Include remote peers, other
+   tmux sockets and any external supervisors in the stop window. Keep
+   configuration and archive changes on hold until verification finishes.
+3. Choose the surviving unarchived numeric ID from `database.projects` in the
+   plan. Omit `--canonical-project-id` when there is only one project. This
+   example selects ID 1.
+
+   ```sh
+   AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate apply \
+     --home "$HOME/.agentstack" --writers-stopped --canonical-project-id 1
+   ```
+
+   The command verifies physical paths and file ownership before creating a
+   backup. It rechecks the managed loopback deployment, writer inventory and
+   active reservations before publication, and holds SQLite write exclusion
+   across both database replacements and final verification. A blocked plan
+   leaves the installation and database files untouched. The command leaves
+   the existing `env.sh` and installer settings in place. The DB scope marker,
+   the pinned `connections/local.json` and the protected-folder ledger activate
+   instance scope. When present, the installed Codex App delivery database
+   is converted together with Mail. Without that integration there is no
+   delivery database to publish. A subsequent apply on a valid instance
+   installation returns `ALREADY_INSTANCE` without creating another backup.
+4. After `CUTOVER_COMPLETE`, restore normal supervision and start Mail first.
+   Check the pinned instance ID, instance-scope inbox and an existing identity
+   using its legacy key. Then start Dashboard, the bridge and the remaining
+   clients. Verify message delivery and the physical protected paths before
+   ending the maintenance window.
+
+### Recover or roll back
+
+Each attempted publication has a private backup directory under
+`scope-migration-backups` in the installation. Its `manifest.json` records
+original and candidate SHA-256 hashes, original modes and absent files.
+The backup includes both database files when present, their original WAL/SHM
+sidecars, the enrollment descriptor, protection ledger and the relevant
+installer and service settings. Keep the backup private.
+
+A failed publication or verification restores the originals and reports
+`CUTOVER_ROLLED_BACK`. If the process was interrupted during publication, an
+apply reports `CUTOVER_RECOVERY_REQUIRED` with the backup path. Keep all writers
+stopped and pass that path to the same checkout. Manual rollback is also
+available immediately after a successful cutover while the published files
+still match the manifest.
+
+```sh
+AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate rollback \
+  --home "$HOME/.agentstack" --writers-stopped --backup "$BACKUP"
+```
+
+Rollback checks that the manifest covers every installation target and verifies
+the checksums before restoring the original bytes and file modes. Changed
+files or newly queued notification signals block rollback so later messages
+and settings are preserved. Keep the backup and arrange an attended restore
+that accounts for those newer writes. After successful rollback, restore
+supervision and verify project-scope Mail before resuming clients.
+
 ## Current limits
 
-- Harness launch records come from the default tmux socket. For project-scope
-  migration, a missing tmux or server is `unknown` (`WRITER_STATE_UNVERIFIED`).
-- Mail reachability probes the loopback MCP URL only; a remote Mail is out of
-  scope.
-- The isolated runner verifies the database pair, windows, threads and
-  absolute reservation paths. Production service cutover and outage acceptance
-  still require an attended implementation and verification.
-- A non-WAL rollback journal (`-journal`) is not copied. Real Mail is WAL; a
-  non-WAL database passed with `--mail-db` is out of scope.
+- The online plan reads the default tmux socket. Offline apply accepts a
+  verified absence of that socket. A missing tmux executable, an unverified
+  service manager or a failed probe still blocks the operation.
+- Apply supports a local, installer-managed Mail deployment with a pinned
+  enrollment descriptor. It leaves service supervision and restarts to the
+  operator. Use physical, locally owned filesystem paths.
+- Drain the signal tree and any generation-bound bridge delivery leases
+  before apply. The isolated runner additionally exercises translation of
+  outstanding signals and generation-bound receipts.
+- Apply refuses a present SQLite rollback journal (`-journal`). Gracefully
+  close the writer and resolve any outstanding journal before retrying.

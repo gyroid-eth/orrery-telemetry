@@ -187,12 +187,74 @@ supervisor の識別情報に結び付け、停止直前に再検証します。
 期限が切れてから再試行してください。
 通常の updater は導入済みのスコープを維持します。
 
+## メンテナンス時間帯に切り替える
+
+対象の Telemetry チェックアウトから、ORRERY Mail パッケージを含む開発用仮想環境で
+実行します。導入済みの軽量 CLI では引き続き `plan` を使えます。停止時間帯に入る前に、
+Mail、Dashboard、ランチャー、導入済みなら Codex App ブリッジをスコープ対応版へ
+更新してください。
+
+1. 管理下 Mail の稼働中に厳密な事前検査を実行し、残すプロジェクト、名前・ウィンドウの衝突、
+   保護フォルダー、停止対象を確認します。稼働中のペインにしか現れない作業ディレクトリも
+   保護する場合は、停止前に導入済みの追加保護設定か台帳へ登録してください。
+2. 有効なファイル予約を解除し、旧スコープの通知シグナルと配送リースを処理し終えます。
+   PeerBridge、Dashboard、Mail watcher、Codex App ブリッジ、エージェントセッション、
+   Mail を含む全クライアント・書き込み元を止めます。launchd ジョブはアンロードし、
+   systemd はユニットとタイマーを止め、再起動を防いでください。リモート peer、
+   別の tmux ソケット、外部 supervisor も停止対象です。検証完了まで設定やアーカイブの
+   変更も控えてください。
+3. `database.projects` から残す未アーカイブの数値 ID を選びます。プロジェクトが 1 件だけ
+   なら `--canonical-project-id` は省略できます。以下は ID 1 の例です。
+
+   ```sh
+   AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate apply \
+     --home "$HOME/.agentstack" --writers-stopped --canonical-project-id 1
+   ```
+
+   実行段は控えを作る前に物理パスとファイルの所有者を検証し、公開前に管理下の loopback Mail、
+   停止対象、有効な予約を再確認します。DB の差し替えから最終検証まで SQLite の書き込みを
+   排他します。事前検査で停止条件があれば、導入先や DB を書き換えません。
+   既存の `env.sh` と導入設定を維持し、DB の scope marker、接続先を固定した
+   `connections/local.json`、保護フォルダー台帳を更新します。Codex App ブリッジが
+   導入済みなら配送 DB も変換します。ブリッジなしの環境では配送 DB を作りません。
+   正常な instance scope で再実行すると、控えを追加せず `ALREADY_INSTANCE` を返します。
+4. `CUTOVER_COMPLETE` 後に通常の監視設定を戻し、最初に Mail を起動します。固定した
+   instance ID、instance scope の受信箱、旧 project key を使う既存 ID を確認します。
+   次に Dashboard、ブリッジ、残りのクライアントを起動し、配送と物理パスの保護を
+   確認してから停止時間帯を終了します。
+
+### 復旧とロールバック
+
+公開を試みるごとに、導入先の `scope-migration-backups` に非公開の控えを作ります。
+`manifest.json` に元のファイルと公開候補の SHA-256、元の権限、存在しなかったファイルを
+記録します。控えには DB、存在する WAL/SHM、登録用の接続設定、保護台帳、関連する
+導入・サービス設定が含まれます。控えは非公開のまま保管してください。
+
+公開または検証に失敗すると元の状態を復元し、`CUTOVER_ROLLED_BACK` を返します。
+公開中にプロセスが中断された場合は、再実行時に `CUTOVER_RECOVERY_REQUIRED` と
+控えのパスを返します。全書き込み元を停止したまま、同じチェックアウトからそのパスを
+指定してください。成功直後も、公開したファイルがマニフェストと一致する間は
+手動ロールバックできます。
+
+```sh
+AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate rollback \
+  --home "$HOME/.agentstack" --writers-stopped --backup "$BACKUP"
+```
+
+ロールバックは、全対象がマニフェストにあり、控えのハッシュが一致することを確認してから、
+元のバイト列と権限を復元します。切替後にファイルの更新や新しい通知シグナルがあれば、
+新しいメッセージや設定を保持するため停止します。控えを保管し、更新分を考慮した復旧を
+担当者立ち会いで行ってください。ロールバックが成功したら通常の監視設定を復元し、
+クライアントを再開する前に project scope の Mail を確認します。
+
 ## いまの限界
 
-- 5 harness の起動記録は既定の tmux socket から読みます。project scope の移行時は、
-  tmux が無いか応答しない場合に `WRITER_STATE_UNVERIFIED` の `unknown` を返します。
-- Mail の到達確認は loopback の MCP URL だけです。remote の Mail は対象外です。
-- 隔離 runner は DB の統合、window の再採番、thread の分離、予約の絶対 path 化を
-  検証します。本番サービスの切替と停止時間の確認には、担当者立ち会いの実装・検証が必要です。
-- WAL 以外の rollback journal（`-journal`）はコピーしません。実 Mail は WAL なので
-  通常は問題ありませんが、`--mail-db` に非 WAL の DB を渡す場合は対象外です。
+- オンラインの事前検査は既定の tmux ソケットを調べます。停止中の実行段ではソケットが
+  ないと確かめられれば続行します。tmux 自体の欠落、サービスマネージャーの未確認、
+  プローブの異常は停止条件です。
+- 実行対象はローカルに導入・管理された Mail と、接続先を固定した登録用接続設定です。
+  サービスの監視設定と再起動は操作者が担当します。ローカルで所有する物理パスを使ってください。
+- 実行前に通知シグナルと世代に結び付いたブリッジの配送リースを処理してください。
+  隔離 runner では、未処理シグナルと世代に結び付いた配送記録の変換も検証します。
+- SQLite の rollback journal（`-journal`）が残っていれば停止します。書き込み元を
+  正常に終了し、ジャーナルの状態を解消してから再実行してください。

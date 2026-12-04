@@ -1,11 +1,4 @@
-"""Read-only preflight for the one-time project -> instance Mail migration.
-
-This is the PR5a planning entry point. It reads installed settings, the
-protected-folder ledger, unit/pid/launch records and the Mail database in
-read-only mode, then reports ``ready``, ``blocked`` or ``unknown``. It never
-writes a file, opens a Mail database for writing, stops a writer or changes a
-setting. PR5b and PR5c consume this plan; nothing here activates a scope.
-"""
+"""Preflight and attended cutover for the project -> instance Mail migration."""
 
 from __future__ import annotations
 
@@ -319,7 +312,7 @@ def _expired(value: object) -> bool:
     return moment <= datetime.now(timezone.utc)
 
 
-def inspect_database(path: Path, home: Path, state: dict) -> dict:
+def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = False) -> dict:
     """Read project, agent and window rows without changing the database."""
     report = {
         "path": str(path),
@@ -379,7 +372,7 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
             if scope_mode != "project":
                 planner = _load_planning(home, state, requires="instance_scope_aliases")
                 try:
-                    planner.instance_scope_aliases(metadata, len(projects))
+                    aliases = planner.instance_scope_aliases(metadata, len(projects))
                 except planner.PlanningError:
                     report["namespace_plan"] = "invalid-instance"
                     report["issues"].append(_issue(
@@ -388,11 +381,21 @@ def inspect_database(path: Path, home: Path, state: dict) -> dict:
                         "Restore a verified database with valid scope metadata before continuing.", "blocked"))
                 else:
                     report["namespace_plan"] = "already-instance"
+                    report["legacy_project_keys"] = sorted(aliases)
                 return report
             if len(projects) > 1:
                 report["namespace_plan"] = "ready"
             _plan_names(agents, projects, report, home, state)
             _plan_windows(windows, projects, report, home, state)
+            if offline:
+                report["canonical_project_ids"] = [row[0] for row in connection.execute(
+                    "SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")]
+                reservations = connection.execute(
+                    "SELECT expires_ts FROM file_reservations WHERE released_ts IS NULL")
+                if any(not _expired(expiry) for expiry, in reservations):
+                    report["issues"].append(_issue(
+                        "ACTIVE_RESERVATIONS", "Unreleased file reservations are still active.",
+                        "Release the reservations or wait for them to expire.", "blocked"))
     except PlanUnavailable:
         raise
     except Exception as exc:  # sqlite3.Error, OSError, ValueError
@@ -722,7 +725,7 @@ def _writer_issue(message: str) -> dict:
         "unknown")
 
 
-def inspect_sessions(settings: dict) -> tuple[list[dict], list[str], list[dict]]:
+def inspect_sessions(settings: dict, *, offline: bool = False) -> tuple[list[dict], list[str], list[dict]]:
     """Read live launch records without starting a tmux server."""
     sessions: list[dict] = []
     notes: list[str] = []
@@ -737,10 +740,15 @@ def inspect_sessions(settings: dict) -> tuple[list[dict], list[str], list[dict]]
         done = subprocess.run(
             [tmux, "list-panes", "-a", "-F",
              "#{session_name}\t#{pane_current_command}\t#{pane_current_path}"],
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=5,
+            **({"env": dict(os.environ, LC_ALL="C")} if offline else {}))
     except (OSError, subprocess.SubprocessError):
         done = None
     if done is None or done.returncode != 0:
+        if offline and done is not None and re.fullmatch(
+                r"(?:no server running on [^\r\n]+|error connecting to [^\r\n]+ \(No such file or directory\))",
+                done.stderr.strip()):
+            return sessions, notes, issues
         notes.append("No tmux server answered; live harness and watcher sessions were not inspected.")
         issues.append(_writer_issue(
             "No tmux server answered, so live harness and watcher sessions are unknown."))
@@ -978,7 +986,7 @@ def _systemd_mail_supervision(record, home, user_home, loaded):
 
 
 def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict],
-                    persistent: list[dict], issues: list[dict]) -> list[dict]:
+                    persistent: list[dict], issues: list[dict], *, offline: bool = False) -> list[dict]:
     writers: dict[str, dict] = {}
     mail_services: list[tuple[str, str]] = []
     autostart_records: list[dict] = []
@@ -1020,6 +1028,8 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
             if kind == "nohup" and path:
                 pid_info = _read_pidfile(Path(path))
                 writer_state = "running" if pid_info and _pid_alive(pid_info[0]) else "stopped"
+                if offline and pid_info is None and os.path.lexists(path):
+                    issues.append(_writer_issue(f"{identifier} has an unreadable PID record."))
             add(identifier, kind, writer_state, path, role, "install record")
 
     prefix = _setting(settings, "AGENTSTACK_LABEL_PREFIX") or "org.agentstack"
@@ -1053,7 +1063,7 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         add(path.name, "systemd-user", "configured", str(path), "", "systemd user unit")
 
     manager = os.environ.get("AGENTSTACK_SCOPE_SERVICE_MANAGER")
-    if manager not in {"launchd", "systemd"}:
+    if offline or manager not in {"launchd", "systemd"}:
         manager = "launchd" if sys.platform == "darwin" else "systemd"
     if manager == "launchd":
         command = ["launchctl", "list"]
@@ -1090,6 +1100,10 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                         writer_state = "configured" if label.endswith(".timer") else "running"
                     manager_value = active
                 if label.startswith(prefix) or label in known_units:
+                    if offline and (manager == "launchd" or manager_value not in {"inactive", "failed"}):
+                        issues.append(_issue(
+                            "ACTIVE_WRITER", f"Writer unit {label} can still run.",
+                            "Unload the job or stop the systemd unit and its triggers.", "blocked"))
                     loaded[label] = manager_value
                     kind = "launchd" if manager == "launchd" else "systemd-user"
                     add(label, kind, writer_state, "", "", f"{command[0]} list")
@@ -1135,6 +1149,8 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
     pidfile = Path(_env_value(settings, state, "AGENTSTACK_MAIL_DIR",
                               str(home / "mail-service"))) / "runtime/agentstack-mail.pid"
     pid_info = _read_pidfile(pidfile)
+    if offline and pid_info is None and os.path.lexists(pidfile):
+        issues.append(_writer_issue("Mail has an unreadable PID record."))
     if pid_info is not None:
         add("mail-server", "pidfile", "running" if _pid_alive(pid_info[0]) else "stopped",
             str(pidfile), "ORRERY Mail", "Mail pidfile")
@@ -1147,6 +1163,8 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                               str(home / "runtime")))
     watcher_pidfile = runtime / "mail-watcher.lock/watcher.pid"
     watcher = _read_pidfile(watcher_pidfile)
+    if offline and watcher is None and os.path.lexists(watcher_pidfile):
+        issues.append(_writer_issue("The Mail watcher has an unreadable PID record."))
     if watcher is not None:
         add("mail-watcher", "pidfile", "running" if _pid_alive(watcher[0]) else "stopped",
             str(watcher_pidfile), "watcher", "watcher pidfile")
@@ -1190,6 +1208,13 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                         authority = writer_authority(supervisor, bridge_path.parent / "bin/run-bridge", bridge=True)
                         if authority is not None:
                             writers["codex-app-bridge"].update(state="running", authority=authority)
+                        elif offline and (os.path.lexists(supervisor)
+                                          or os.path.lexists(supervisor.with_name(supervisor.name + ".identity.json"))):
+                            issues.append(_writer_issue("The Codex App background supervisor is unverified."))
+                elif offline:
+                    issues.append(_writer_issue("The Codex App background supervisor record is inconsistent."))
+            elif offline:
+                issues.append(_writer_issue("The configured Codex App supervisor is unverified."))
     elif (home / "integrations/codex_app").is_dir():
         issues.append(_writer_issue(
             "The Codex App bridge directory exists without an install record."))
@@ -1370,7 +1395,7 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
 
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
                keep_explicit: bool = False, keep_legacy: bool = False,
-               fresh_mcp_url: str | None = None) -> dict:
+               fresh_mcp_url: str | None = None, *, offline: bool = False) -> dict:
     home = home.expanduser().resolve()
     issues: list[dict] = []
     notes: list[str] = []
@@ -1451,7 +1476,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
                     "Restore the database or correct AGENTSTACK_MAIL_DB, then re-run.",
                     "unknown"))
         try:
-            database = inspect_database(db_path, home, state)
+            database = inspect_database(db_path, home, state, **({"offline": True} if offline else {}))
         except PlanUnavailable as exc:
             database = {
                 "path": str(db_path), "state": "unreadable", "scope_mode": "project",
@@ -1494,19 +1519,26 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
             "blocked"))
 
     if known_install:
-        sessions, session_notes, session_issues = inspect_sessions(settings)
+        offline_options = {"offline": True} if offline else {}
+        sessions, session_notes, session_issues = inspect_sessions(settings, **offline_options)
         persistent, persistent_issues = inspect_persistent(settings)
         notes.extend(session_notes)
         writer_issues: list[dict] = []
-        writers = inspect_writers(home, settings, state, sessions, persistent, writer_issues)
+        writers = inspect_writers(home, settings, state, sessions, persistent, writer_issues,
+                                  **offline_options)
         for issue in session_issues + persistent_issues + writer_issues:
-            if already_instance and issue["code"] == "WRITER_STATE_UNVERIFIED":
+            if already_instance and not offline and issue["code"] == "WRITER_STATE_UNVERIFIED":
                 notes.append(f"{issue['code']}: {issue['message']}")
             else:
                 issues.append(issue)
     else:
         sessions, persistent, writers = [], [], []
         notes.append("Fresh installation: existing terminal sessions are not part of this install.")
+    if offline and (mail["running"] or mail["reachable"] or any(
+            writer["state"] == "running" for writer in writers)):
+        issues.append(_issue(
+            "ACTIVE_WRITER", "Mail or a writer is still running.",
+            "Keep all writers stopped throughout the cutover.", "blocked"))
     protection = inspect_protection(home, settings, state, sessions, persistent, keep_legacy)
     for issue in protection.pop("issues"):
         if already_instance and issue["code"] in {
@@ -1542,7 +1574,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     }
 
 
-def cutover_admission(plan: dict) -> dict:
+def cutover_admission(plan: dict, *, offline: bool = False) -> dict:
     """Read-only decision shared by the updater preflight and the isolated runner."""
     def decision(result, reason, exit_code):
         return {"result": result, "reason": reason, "exit_code": exit_code}
@@ -1565,9 +1597,10 @@ def cutover_admission(plan: dict) -> dict:
         return decision("unknown", "EXISTING_MAIL_WITHOUT_INSTALL_RECORD", EXIT_UNKNOWN)
     if mail.get("mode") != "auto":
         return decision("blocked", "MAIL_AUTO_REQUIRED", EXIT_BLOCKED)
+    expected_reachability = not offline
     if (plan.get("fresh_install") is not False or database.get("state") != "readable"
             or database.get("scope_mode") != "project" or mail.get("state") != "managed"
-            or mail.get("reachable") is not True or mail.get("db_mismatch") is not False
+            or mail.get("reachable") is not expected_reachability or mail.get("db_mismatch") is not False
             or not database.get("path") or database["path"] != mail.get("db")):
         return decision("unknown", "MANAGED_PROJECT_SCOPE_REQUIRED", EXIT_UNKNOWN)
     return decision("ready", "MANAGED_PROJECT_SCOPE", EXIT_READY)
@@ -1632,7 +1665,7 @@ def _human(plan: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agentstack-scope-migrate",
-        description="Read-only preflight for the project -> instance Mail migration.")
+        description="Plan or perform an attended project -> instance Mail migration.")
     parser.add_argument("--json", action="store_true", help="print the machine-readable plan")
     commands = parser.add_subparsers(dest="command", required=True)
     plan_parser = commands.add_parser("plan", help="inspect and print the migration plan")
@@ -1648,7 +1681,34 @@ def main(argv: list[str] | None = None) -> int:
                              help="the caller explicitly asked to keep the running Mail")
     plan_parser.add_argument(FLAG_KEEP_LEGACY, action="store_true",
                              help="also carry Git project and session folders into protection")
+    for command in ("apply", "rollback"):
+        action = commands.add_parser(command, help=f"{command} an offline cutover from a source checkout")
+        action.add_argument("--home", required=True, help="the installed Telemetry directory")
+        action.add_argument("--writers-stopped", action="store_true", required=True,
+                            help="confirm the operator has stopped all writers and disabled their triggers")
+        if command == "apply":
+            action.add_argument("--canonical-project-id", type=int,
+                                help="the surviving unarchived project ID (required for multiple projects)")
+            action.add_argument(FLAG_KEEP_LEGACY, action="store_true",
+                                help="also carry the legacy Git project folder into protection")
+        else:
+            action.add_argument("--backup", type=Path, required=True,
+                                help="path to the private backup reported by apply")
     args = parser.parse_args(argv)
+    if args.command != "plan":
+        root = _source_root()
+        if not (root / "scripts/lib/scope_migrate_apply.py").is_file():
+            print("CUTOVER_SOURCE_REQUIRED: run this command from the matching source checkout.", file=sys.stderr)
+            return EXIT_BLOCKED
+        sys.path[:0] = [str(root), str(root / "packages/agentstack_mail/src")]
+        try:
+            from scripts.lib.scope_migrate_apply import run
+        except ImportError:
+            print("CUTOVER_DEPENDENCIES_REQUIRED: use the checkout's Mail-capable Python environment.",
+                  file=sys.stderr)
+            return EXIT_UNKNOWN
+
+        return run(args)
     try:
         plan = build_plan(Path(args.home), args.mail_db, args.mail_mode,
                           args.keep_explicit, getattr(args, "keep_legacy_project_protected"),
