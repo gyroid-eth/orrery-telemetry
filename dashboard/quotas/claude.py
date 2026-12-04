@@ -1,8 +1,10 @@
 """Claude quota adapter for status-line observations.
 
 Claude exposes subscription rate limits to status-line commands after the first
-API response in a session. ORRERY does not overwrite a user's statusLine
-configuration; it reads a snapshot only when one has been observed.
+API response in a session. The legacy Tier1 installer enables the bundled
+observer when the operator approves the settings merge. The merge can wrap
+an existing command with --exec. This adapter reads the observer's quota
+snapshot when available.
 """
 
 from __future__ import annotations

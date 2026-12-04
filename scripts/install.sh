@@ -1391,10 +1391,22 @@ run() {
 }
 
 resolve_python_candidate() {
-  case "$1" in
-    */*) printf '%s\n' "$1" ;;
-    *) command -v "$1" 2>/dev/null || true ;;
-  esac
+  local candidate="$1"
+  local normalized
+  if [[ "$candidate" != */* ]]; then
+    candidate="$(command -v "$candidate" 2>/dev/null)" || return 0
+  fi
+  # Resolve directory symlinks before processing .., but keep the venv executable.
+  if [[ -x "$candidate" ]] && normalized="$("$candidate" -c '
+import os, sys
+
+parent, name = os.path.split(sys.argv[1])
+print(os.path.join(os.path.realpath(parent), name))
+' "$candidate" 2>/dev/null)" && [[ "$normalized" == /* ]]; then
+    printf '%s\n' "$normalized"
+  elif [[ "$candidate" == /* ]]; then
+    printf '%s\n' "$candidate"
+  fi
 }
 
 python_version() {
@@ -2072,7 +2084,7 @@ resolve_native_mail_connection() {
       NATIVE_MAIL_MANAGEMENT_SOCKET="$(normalize_path "$NATIVE_MAIL_MANAGEMENT_SOCKET")"
     fi
   else
-    NATIVE_MAIL_MANAGEMENT_SOCKET="$($PYTHON_BIN - "$NATIVE_MAIL_STATE_ROOT" <<'PY'
+    NATIVE_MAIL_MANAGEMENT_SOCKET="$("$PYTHON_BIN" - "$NATIVE_MAIL_STATE_ROOT" <<'PY'
 import hashlib
 import os
 import sys
@@ -3182,6 +3194,8 @@ safe_merge_settings() {
     --settings "$CLAUDE_SETTINGS"
     --template "$template"
     --hooks-dir "$HOOKS_DIR"
+    --dashboard-dir "$DASHBOARD_DIR"
+    --python-bin "$PYTHON_BIN"
     --bin-dir "$BIN_DIR"
     --skills-dir "$SKILLS_DIR"
     --claude-skills-dir "$CLAUDE_SKILLS_DIR"
@@ -3358,7 +3372,7 @@ write_env_file() {
   AGENTSTACK_INSTALL_GEMINI_MODEL="${GEMINI_MODEL_SETTING:-}" \
   AGENTSTACK_INSTALL_GEMINI_EFFORT="${GEMINI_EFFORT_SETTING:-}" \
   AGENTSTACK_INSTALL_DASHBOARD_ORIGINS="${DASHBOARD_ALLOWED_ORIGINS_SETTING:-}" \
-  "$PYTHON_BIN" - "$ENV_FILE" <<PY
+  "$PYTHON_BIN" - "$ENV_FILE" "$PYTHON_BIN" <<PY
 import os
 import pathlib
 import shlex
@@ -3423,7 +3437,7 @@ values = {
     "AGENTSTACK_DASHBOARD_LOG_BACKUPS": "$DASHBOARD_LOG_BACKUPS",
     "AGENTSTACK_DASHBOARD_RESTART_DELAY": "$DASHBOARD_RESTART_DELAY",
     "AGENTSTACK_VAULT": "$VAULT_SETTING",
-    "AGENTSTACK_PYTHON": "$PYTHON_BIN",
+    "AGENTSTACK_PYTHON": sys.argv[2],
     "AGENTSTACK_RUNTIME_MODE": "${AGENTSTACK_RUNTIME_MODE:-legacy}",
     "AGENTSTACK_GLOBAL_SERVER_CONFIG": "${AGENTSTACK_GLOBAL_SERVER_CONFIG:-}",
     "AGENTSTACK_PATH": "$PATH_VALUE",

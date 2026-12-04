@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely merge ORRERY Telemetry hooks and permissions into Claude settings."""
+"""Safely merge ORRERY Telemetry hooks, permissions, and statusLine."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import stat
@@ -22,6 +23,10 @@ from typing import Any, Optional, Tuple
 HOOKS_TOKEN = "__AGENTSTACK_HOOKS_DIR__"
 BIN_TOKEN = "__AGENTSTACK_BIN_DIR__"
 SKILLS_TOKEN = "__AGENTSTACK_SKILLS_DIR__"
+CLAUDE_OBSERVER = "claude_quota_observe.py"
+STATUS_LINE_REDIRECT = re.compile(r"[0-9]*(<<<|<<-|<<|<>|<&|>>|>&|>\||[<>])")
+STATUS_LINE_BACKTICKS = re.compile(r"`(?:\\[\s\S]|[^`\\])*`")
+STATUS_LINE_SEPARATORS = ";&|()\n"
 IRREVERSIBLE_SESSION_END_WORDS = ("retire", "kill", "hard_delete")
 PERMISSION_KINDS = ("allow", "deny", "additionalDirectories")
 PRODUCT_MCP_PREFIX = "mcp__orrery-mail__"
@@ -41,6 +46,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--settings", required=True, help="Claude settings.json path")
     parser.add_argument("--template", help="settings.template.json path")
     parser.add_argument("--hooks-dir", required=True, help="Installed hooks directory")
+    parser.add_argument("--dashboard-dir", help="Installed dashboard directory (defaults beside hooks)")
+    parser.add_argument("--python-bin", default="python3", help="Python interpreter for the Claude statusLine")
     parser.add_argument("--bin-dir", help="Installed bin directory (for permission rules)")
     parser.add_argument(
         "--skills-dir",
@@ -67,12 +74,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--installed-entries",
-        help="Per-settings-file hook history used to respect deliberate removals",
+        help="Per-settings-file history used to respect deliberate removals",
     )
     parser.add_argument(
         "--restore-removed",
         action="store_true",
-        help="Re-add template entries even if they were removed on purpose",
+        help="Re-add managed settings entries even if they were removed on purpose",
     )
     return parser.parse_args()
 
@@ -325,6 +332,18 @@ def absolute_path(raw: str) -> pathlib.Path:
     return pathlib.Path(os.path.abspath(os.path.expanduser(raw)))
 
 
+def status_line_interpreter(raw: str) -> str:
+    if "/" not in raw:
+        return raw
+    parent, name = os.path.split(os.path.expanduser(raw))
+    try:
+        parent = os.path.realpath(parent, strict=True)
+    except OSError:
+        # Keep the original traversal if the directory cannot be resolved.
+        parent = os.path.join(os.getcwd(), parent)
+    return os.path.join(parent, name)
+
+
 def require_physical_settings_path(path: pathlib.Path) -> None:
     if path.resolve() != path:
         raise MergeError(f"recorded settings path now resolves to a different location: {path}")
@@ -340,40 +359,63 @@ def history_keys(raw: Any) -> set[HookKey]:
     return keys
 
 
-def load_hook_history(
+def load_install_history(
     path: pathlib.Path | None, legacy_target: pathlib.Path | None,
-) -> tuple[dict[pathlib.Path, set[HookKey]], dict[str, Any]]:
-    """Read the hooks previously seen in each settings file."""
+) -> tuple[dict[pathlib.Path, set[HookKey]], dict[str, Any], dict[str, Any]]:
+    """Read the installation history by physical settings file."""
     if path is None or not path.is_file():
-        return {}, {}
+        return {}, {}, {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}, {}
+        return {}, {}, {}
     if not isinstance(data, dict):
-        return {}, {}
+        return {}, {}, {}
     recovered = data.get("uninstall_recoveries", {})
     if not isinstance(recovered, dict):
         recovered = {}
+    status_lines = data.get("status_lines_by_settings", {})
+    if not isinstance(status_lines, dict):
+        status_lines = {}
     by_path = data.get("installed_entry_keys_by_settings")
     if isinstance(by_path, dict):
         seen = {pathlib.Path(raw): history_keys(keys) for raw, keys in by_path.items() if raw}
-        return seen, recovered
+        return seen, status_lines, recovered
     # The old file had no target. Only a single recorded settings path can
     # establish where its history belongs.
     if legacy_target is not None:
-        return {legacy_target: history_keys(data.get("installed_entry_keys"))}, recovered
-    return {}, recovered
+        return {legacy_target: history_keys(data.get("installed_entry_keys"))}, status_lines, recovered
+    return {}, status_lines, recovered
 
 
 def serialize_history_keys(keys: set[HookKey]) -> list[str]:
     return sorted("\t".join((event, matcher or "", command)) for event, matcher, command in keys)
 
 
-def confirmed_hook_recoveries(raw: Any, settings_raw: bytes | None) -> set[HookKey]:
+def install_history_data(
+    hooks: dict[pathlib.Path, set[HookKey]],
+    status_lines: dict[str, Any],
+    recoveries: dict[str, Any],
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "installed_entry_keys_by_settings": {
+            str(path): serialize_history_keys(keys) for path, keys in hooks.items() if keys
+        },
+    }
+    if status_lines:
+        data["status_lines_by_settings"] = status_lines
+    if recoveries:
+        data["uninstall_recoveries"] = recoveries
+    return data
+
+
+def confirmed_recoveries(
+    raw: Any, settings_raw: bytes | None,
+) -> tuple[set[HookKey], dict[str, Any] | None]:
     if not isinstance(raw, dict):
-        return set()
+        return set(), None
     confirmed = history_keys(raw.get("confirmed_entry_keys"))
+    status_line = status_line_ownership(raw.get("confirmed_status_line"))
     # Older recoveries stored the pending receipt directly. Its hash can
     # establish that a settings write succeeded before history was published.
     pending = raw.get("pending", raw)
@@ -382,12 +424,284 @@ def confirmed_hook_recoveries(raw: Any, settings_raw: bytes | None) -> set[HookK
         and pending.get("settings_sha256") == sha256_bytes(settings_raw)
     ):
         confirmed.update(history_keys(pending.get("removed_entry_keys")))
-    return confirmed
+        status_line = status_line_ownership(pending.get("removed_status_line")) or status_line
+    return confirmed, status_line
 
 
 def canonical_hook_key(key: HookKey) -> tuple[str, frozenset[str] | None, str]:
     event, matcher, command = key
     return event, canonical_matcher(matcher), command
+
+
+def status_line_command(value: Any) -> str | None:
+    if isinstance(value, dict) and value.get("type") == "command":
+        command = value.get("command")
+        if isinstance(command, str) and command.strip():
+            return command
+    return None
+
+
+def _runs_claude_observer(argv: list[str]) -> bool:
+    words = iter(argv)
+    executable = next(words, "")
+    while executable:
+        if executable in ("exec", "command") or pathlib.Path(executable).name == "env":
+            executable = next(words, "")
+            if executable == "--":
+                executable = next(words, "")
+        elif re.match(r"[A-Za-z_][A-Za-z_0-9]*=", executable):
+            executable = next(words, "")
+        else:
+            break
+    name = pathlib.Path(executable).name
+    if name == CLAUDE_OBSERVER:
+        return True
+    if not name.startswith("python"):
+        return False
+    for arg in words:
+        if arg == "--":
+            return pathlib.Path(next(words, "")).name == CLAUDE_OBSERVER
+        if arg == "-" or arg.startswith(("-c", "-m")):
+            return False
+        if arg in ("-W", "-X", "--check-hash-based-pycs"):
+            next(words, None)
+        elif not arg.startswith("-"):
+            return pathlib.Path(arg).name == CLAUDE_OBSERVER
+    return False
+
+
+class _StatusLineShell:
+    """Read command words without evaluating shell expansions or running code."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self.position = 0
+        self.found_observer = False
+
+    def _line_end(self) -> int:
+        end = self.source.find("\n", self.position)
+        return len(self.source) if end < 0 else end
+
+    def _skip_here_document(self, delimiter: str, strip_tabs: bool) -> None:
+        while self.position < len(self.source):
+            end = self._line_end()
+            line = self.source[self.position:end]
+            self.position = min(end + 1, len(self.source))
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                return
+        raise ValueError("unterminated here-document")
+
+    def _skip_inline_spacing(self) -> None:
+        while self.position < len(self.source):
+            if self.source[self.position] in " \t":
+                self.position += 1
+            elif self.source.startswith("\\\n", self.position):
+                self.position += 2
+            else:
+                break
+
+    def _read_word(self) -> str:
+        start = self.position
+        word = []
+        double_quoted = False
+        inherited_quote = False
+        parameter_quotes: list[tuple[bool, bool]] = []
+        while self.position < len(self.source):
+            char = self.source[self.position]
+            if not double_quoted and not parameter_quotes and char in " \t<>" + STATUS_LINE_SEPARATORS:
+                break
+            self.position += 1
+            in_quotes = double_quoted or inherited_quote
+            if char == "'" and not in_quotes:
+                end = self.source.index("'", self.position)
+                word.append(self.source[self.position:end])
+                self.position = end + 1
+            elif char == '"':
+                double_quoted = not double_quoted
+            elif char == "\\":
+                following = self.source[self.position:self.position + 1]
+                if not following:
+                    raise ValueError("incomplete shell escape")
+                if not in_quotes or following in '\\$`"\n' or (parameter_quotes and following == "}"):
+                    self.position += 1
+                    if following != "\n":
+                        word.append(following)
+                else:
+                    word.append(char)
+            elif char == "$" and self.source.startswith("{", self.position):
+                self.position += 1
+                # Keep separators inside the parameter word, even when its
+                # alternate value contains another expansion.
+                parameter_quotes.append((double_quoted, inherited_quote))
+                inherited_quote = in_quotes
+                double_quoted = False
+                word.append("${")
+            elif char == "}" and parameter_quotes and not double_quoted:
+                double_quoted, inherited_quote = parameter_quotes.pop()
+                word.append(char)
+            elif char == "$" and self.source.startswith("(", self.position):
+                self.position += 1
+                # A command substitution starts with a fresh quoting context.
+                self.read_commands(in_substitution=True)
+                word.append("$()")
+            elif char == "`":
+                quoted = STATUS_LINE_BACKTICKS.match(self.source, self.position - 1)
+                if quoted is None:
+                    raise ValueError("unterminated backtick substitution")
+                self.position = quoted.end()
+                word.append(quoted[0])
+            else:
+                word.append(char)
+        if double_quoted or parameter_quotes or self.position == start:
+            raise ValueError("incomplete shell word")
+        return "".join(word)
+
+    def read_commands(self, *, in_substitution: bool = False) -> None:
+        argv = []
+        here_documents = []
+        groups = 0
+        while self.position < len(self.source):
+            self._skip_inline_spacing()
+            if self.position == len(self.source):
+                break
+            char = self.source[self.position]
+            if char == "#":
+                self.position = self._line_end()
+            elif redirect := STATUS_LINE_REDIRECT.match(self.source, self.position):
+                self.position = redirect.end()
+                self._skip_inline_spacing()
+                operand = self._read_word()
+                if redirect[1] in ("<<", "<<-"):
+                    here_documents.append((operand, redirect[1] == "<<-"))
+            elif char in STATUS_LINE_SEPARATORS:
+                self.found_observer = self.found_observer or _runs_claude_observer(argv)
+                argv.clear()
+                self.position += 1
+                if char == "\n":
+                    for delimiter, strip_tabs in here_documents:
+                        self._skip_here_document(delimiter, strip_tabs)
+                    here_documents.clear()
+                elif char == "(":
+                    groups += 1
+                elif char == ")":
+                    if in_substitution and groups == 0:
+                        return
+                    groups -= 1
+            else:
+                argv.append(self._read_word())
+        if in_substitution or here_documents:
+            raise ValueError("incomplete shell command")
+        self.found_observer = self.found_observer or _runs_claude_observer(argv)
+
+
+def references_claude_observer(command: str) -> bool:
+    shell = _StatusLineShell(command)
+    try:
+        shell.read_commands()
+    except (ValueError, RecursionError):
+        return False
+    return shell.found_observer
+
+
+def status_line_ownership(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    command = status_line_command(value.get("managed_status_line")) or ""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    if len(argv) < 2 or pathlib.Path(argv[1]).name != CLAUDE_OBSERVER:
+        return None
+    original = status_line_command(value.get("original_status_line"))
+    if (value.get("mode") == "set" and len(argv) == 2) or (
+        value.get("mode") == "wrap" and original and argv[2:] == ["--exec", "/bin/sh", "-c", original]
+    ):
+        return value
+    return None
+
+
+def status_line_matches(current: Any, ownership: dict[str, Any]) -> bool:
+    # Compare JSON values independent of key order, with numeric and boolean types intact.
+    return json.dumps(current, sort_keys=True) == json.dumps(
+        ownership["managed_status_line"], sort_keys=True
+    )
+
+
+def status_line_installation(raw: Any, current: Any) -> tuple[dict[str, Any], bool]:
+    if not isinstance(raw, dict):
+        return {}, False
+    pending = raw.get("pending")
+    if isinstance(pending, dict):
+        owned = status_line_ownership(pending.get("status_line"))
+        if owned and status_line_matches(current, owned):
+            return pending, True
+    installed = raw.get("installed")
+    return (installed if isinstance(installed, dict) else {}), False
+
+
+def status_line_history_targets(path: pathlib.Path, hooks_dir: pathlib.Path) -> set[SettingsTarget]:
+    """Find settings targets with their own statusLine receipts in this install's journal."""
+    hooks_dir = absolute_path(str(hooks_dir))
+    _, status_lines, _ = load_install_history(path, None)
+    targets = set()
+    for raw_path, entry in status_lines.items():
+        settings = pathlib.Path(raw_path)
+        if not settings.is_absolute() or not isinstance(entry, dict):
+            continue
+        for record in (entry.get("pending"), entry.get("installed")):
+            if (
+                isinstance(record, dict) and record.get("hooks_dir") == str(hooks_dir)
+                and status_line_ownership(record.get("status_line"))
+            ):
+                targets.add((settings, hooks_dir))
+                break
+    return targets
+
+
+def merge_status_line(
+    settings: dict[str, Any],
+    dashboard_dir: pathlib.Path,
+    python_bin: str,
+    previous: dict[str, Any] | None,
+    restore_removed: bool,
+) -> dict[str, Any]:
+    current = settings.get("statusLine")
+    command = status_line_command(current)
+    installed = None
+    if previous and status_line_matches(current, previous):
+        installed = current
+        original = previous["original_status_line"] if previous["mode"] == "wrap" else None
+    else:
+        if "statusLine" in settings and (command is None or references_claude_observer(command)):
+            return {}
+        if previous and not restore_removed and (
+            command is None or command == status_line_command(previous.get("original_status_line"))
+        ):
+            return {"status_line": previous, "respected_status_line_removal": True}
+        original = current
+
+    argv = [status_line_interpreter(python_bin), str(dashboard_dir / CLAUDE_OBSERVER)]
+    ownership: dict[str, Any]
+    if original is None:
+        ownership = {"mode": "set"}
+    else:
+        argv.extend(("--exec", "/bin/sh", "-c", original["command"]))
+        ownership = {"mode": "wrap", "original_status_line": original}
+    managed = {**(installed or original or {"type": "command"}), "command": shlex.join(argv)}
+    ownership["managed_status_line"] = managed
+    settings["statusLine"] = managed
+    return {"status_line": ownership}
+
+
+def remove_status_line(settings: dict[str, Any], owned: dict[str, Any] | None) -> bool:
+    if owned is None or not status_line_matches(settings.get("statusLine"), owned):
+        return False
+    if owned["mode"] == "wrap":
+        settings["statusLine"] = owned["original_status_line"]
+    else:
+        del settings["statusLine"]
+    return True
 
 
 def merge_template_entries(
@@ -772,9 +1086,17 @@ def serialize_hook_keys(keys: set[HookKey]) -> list[dict[str, str | None]]:
     return [entry_key(*key) for key in ordered]
 
 
+def recorded_status_line(records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for record in reversed(records):
+        owned = status_line_ownership(record.get("status_line"))
+        if owned:
+            return owned
+    return None
+
+
 def archived_record(target: SettingsTarget, records: list[dict[str, Any]]) -> dict[str, Any]:
     entries, permissions, skills_dirs = read_ownership(records)
-    return {
+    archived: dict[str, Any] = {
         "ownership_version": 1,
         "settings_path": str(target[0]),
         "hooks_dir": str(target[1]),
@@ -782,6 +1104,10 @@ def archived_record(target: SettingsTarget, records: list[dict[str, Any]]) -> di
         "permissions": {"owned": {kind: sorted(rules) for kind, rules in permissions.items()}},
         "skills_dirs": {"owned": sorted(skills_dirs)},
     }
+    owned = recorded_status_line(records)
+    if owned:
+        archived["status_line"] = owned
+    return archived
 
 
 def should_remove_command(
@@ -975,10 +1301,16 @@ def atomic_write_settings(
 def atomic_write_json(path: pathlib.Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    json.loads(tmp.read_text(encoding="utf-8"))
-    os.replace(tmp, path)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = pathlib.Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def print_diff(settings_path: pathlib.Path, before: str, after: str) -> None:
@@ -1028,6 +1360,7 @@ def run() -> int:
         require_physical_settings_path(requested_settings)
     settings_path = requested_settings if args.pinned_settings else requested_settings.resolve()
     hooks_dir = absolute_path(args.hooks_dir)
+    dashboard_dir = absolute_path(args.dashboard_dir) if args.dashboard_dir else hooks_dir.parent / "dashboard"
     bin_dir = pathlib.Path(args.bin_dir).expanduser() if args.bin_dir else None
     skills_dir = pathlib.Path(args.skills_dir).expanduser() if args.skills_dir else None
     claude_skills_dir = (
@@ -1052,19 +1385,40 @@ def run() -> int:
         if "settings_path" not in legacy and "hooks_dir" not in legacy:
             records = [legacy]
     owned_entries, owned_permissions, owned_skills_dirs = read_ownership(records)
+    owned_status_line = recorded_status_line(records)
     history_path = absolute_path(args.installed_entries) if args.installed_entries else None
     recorded_paths = {scope[0] for scope in targets}
     if records:
         recorded_paths.add(settings_path)
     legacy_target = next(iter(recorded_paths)) if len(recorded_paths) == 1 else None
-    history, recoveries = load_hook_history(history_path, legacy_target)
-    recovered = confirmed_hook_recoveries(recoveries.get(str(settings_path)), before_raw)
+    history, status_lines, recoveries = load_install_history(history_path, legacy_target)
+    settings_key = str(settings_path)
+    recovered, recovered_status_line = confirmed_recoveries(recoveries.get(settings_key), before_raw)
+    installation, pending_install_completed = status_line_installation(
+        status_lines.get(settings_key), original.get("statusLine")
+    )
+    remembered_status_line = status_line_ownership(installation.get("status_line"))
+    if recovered_status_line is not None:
+        if owned_status_line == recovered_status_line:
+            owned_status_line = None
+        # A later install can write the same command as the one already removed.
+        if remembered_status_line == recovered_status_line and not pending_install_completed:
+            status_lines.pop(settings_key)
+            installation, remembered_status_line = {}, None
+    if (
+        remembered_status_line
+        and (not args.remove or installation.get("hooks_dir") == str(hooks_dir))
+        and status_line_matches(original.get("statusLine"), remembered_status_line)
+    ):
+        # The settings write may have completed before the merge result was saved.
+        owned_status_line = remembered_status_line
     recovered_keys = {canonical_hook_key(key) for key in recovered}
     seen_hooks = {
         key for key in history.get(settings_path, set()) | owned_entries
         if canonical_hook_key(key) not in recovered_keys
     }
 
+    removed_status_line = None
     if args.remove:
         constrained = args.manifest is not None or args.existing_result is not None
         allowed_keys = owned_entries if constrained else None
@@ -1078,6 +1432,9 @@ def run() -> int:
         details["permissions"] = {
             "removed": remove_permissions(merged, owned_permissions)
         }
+        if remove_status_line(merged, owned_status_line):
+            removed_status_line = owned_status_line
+            details["removed_status_line"] = removed_status_line["mode"]
         operation = "remove"
     else:
         template_path = pathlib.Path(args.template).expanduser()
@@ -1111,6 +1468,10 @@ def run() -> int:
         details["permissions"] = merge_permissions(
             merged, template_permissions
         )
+        details.update(merge_status_line(
+            merged, dashboard_dir, args.python_bin, owned_status_line or remembered_status_line,
+            args.restore_removed,
+        ))
         details["permissions"]["migrated_legacy"] = migrated_permissions
         # A complete snapshot supersedes legacy additions and revoked claims.
         details["ownership_version"] = 1
@@ -1138,54 +1499,66 @@ def run() -> int:
         print_diff(settings_path, before_text, after_text)
         return 0
 
-    history_data = None
-    pending_keys = set()
-    if history_path is not None:
-        if operation == "merge":
-            seen_hooks |= {
-                key_tuple(key) for key in details["added_entries"] + details["skipped_existing"]
-            }
-            recoveries.pop(str(settings_path), None)
-        else:
-            pending_keys = {key_tuple(key) for key in details["removed_entries"]}
-            removed = {canonical_hook_key(key) for key in recovered | pending_keys}
-            seen_hooks = {key for key in seen_hooks if canonical_hook_key(key) not in removed}
-            if recovered or pending_keys:
-                receipt: dict[str, Any] = {"confirmed_entry_keys": serialize_history_keys(recovered)}
-                if pending_keys:
-                    receipt["pending"] = {
-                        "settings_sha256": sha256_bytes(after_text.encode("utf-8")),
-                        "removed_entry_keys": serialize_history_keys(pending_keys),
-                    }
-                recoveries[str(settings_path)] = receipt
-            else:
-                recoveries.pop(str(settings_path), None)
-        history[settings_path] = seen_hooks
-        history_data = {
-            "installed_entry_keys_by_settings": {
-                str(path): serialize_history_keys(keys)
-                for path, keys in history.items() if keys
-            },
-        }
-        if recoveries:
-            history_data["uninstall_recoveries"] = recoveries
-
     backup = None
     if changed:
         require_physical_settings_path(settings_path)
         backup = make_backup(settings_path, backup_dir)
-    if history_path is not None and history_data is not None and pending_keys:
+
+    pending = False
+    if history_path is not None:
+        if operation == "merge":
+            merged_status_line = details.get("status_line")
+            if merged_status_line:
+                installed_status_line = {"hooks_dir": str(hooks_dir), "status_line": merged_status_line}
+                if changed and not details.get("respected_status_line_removal") and not status_line_matches(
+                    original.get("statusLine"), merged_status_line
+                ):
+                    # The exact managed statusLine proves publication even after edits to other keys.
+                    status_lines[settings_key] = {"installed": installation, "pending": installed_status_line}
+                    atomic_write_json(history_path, install_history_data(history, status_lines, recoveries))
+                status_lines[settings_key] = {"installed": installed_status_line}
+            seen_hooks |= {
+                key_tuple(key) for key in details["added_entries"] + details["skipped_existing"]
+            }
+            recoveries.pop(settings_key, None)
+        else:
+            pending_keys = {key_tuple(key) for key in details["removed_entries"]}
+            removed = {canonical_hook_key(key) for key in recovered | pending_keys}
+            seen_hooks = {key for key in seen_hooks if canonical_hook_key(key) not in removed}
+            confirmed: dict[str, Any] = {"confirmed_entry_keys": serialize_history_keys(recovered)}
+            if recovered_status_line:
+                confirmed["confirmed_status_line"] = recovered_status_line
+            pending = bool(pending_keys or removed_status_line)
+            if pending:
+                pending_receipt: dict[str, Any] = {
+                    "settings_sha256": sha256_bytes(after_text.encode("utf-8")),
+                    "removed_entry_keys": serialize_history_keys(pending_keys),
+                }
+                if removed_status_line:
+                    pending_receipt["removed_status_line"] = removed_status_line
+                recoveries[settings_key] = {**confirmed, "pending": pending_receipt}
+            elif recovered or recovered_status_line:
+                recoveries[settings_key] = confirmed
+            else:
+                recoveries.pop(settings_key, None)
+        history[settings_path] = seen_hooks
+
+    if history_path is not None and pending:
         # A pending receipt precedes the settings write so an interrupted
         # write can be retried safely.
-        atomic_write_json(history_path, history_data)
+        atomic_write_json(history_path, install_history_data(history, status_lines, recoveries))
     if changed:
         atomic_write_settings(settings_path, after_text, before_raw)
-    if history_path is not None and history_data is not None:
-        if pending_keys:
-            recoveries[str(settings_path)] = {
+    if history_path is not None:
+        if pending:
+            recoveries[settings_key] = {
                 "confirmed_entry_keys": serialize_history_keys(recovered | pending_keys),
             }
-        atomic_write_json(history_path, history_data)
+            if removed_status_line:
+                recoveries[settings_key]["confirmed_status_line"] = removed_status_line
+                if remembered_status_line == removed_status_line:
+                    status_lines.pop(settings_key)
+        atomic_write_json(history_path, install_history_data(history, status_lines, recoveries))
 
     result = build_result(
         operation,

@@ -108,7 +108,8 @@ def remove_claude_settings():
     install_dir = manifest_path.parent
     runtime = install_dir / "runtime"
     merge_result = runtime / "settings-merge-result.json"
-    if not data.get("settings_merge") and not merge_result.is_file():
+    history = runtime / "settings-installed-entries.json"
+    if not data.get("settings_merge") and not merge_result.is_file() and not history.is_file():
         return None
     if not merge_tool.exists():
         raise RuntimeError(f"missing settings merge helper: {merge_tool}")
@@ -119,6 +120,8 @@ def remove_claude_settings():
     runtime_records = read_records(str(merge_result), missing_ok=True)
     records = manifest_records + runtime_records
     targets = helper["records_by_target"](records)
+    for target in sorted(helper["status_line_history_targets"](history, install_dir / "hooks")):
+        targets.setdefault(target, [])
     if any(helper["settings_target"](record) is None for record in records):
         raise RuntimeError("manifest or runtime settings record is missing settings_path/hooks_dir")
     try:
@@ -143,7 +146,7 @@ def remove_claude_settings():
             "--existing-result",
             str(merge_result),
             "--installed-entries",
-            str(runtime / "settings-installed-entries.json"),
+            str(history),
             "--result-json",
             str(runtime / "settings-remove-result.json"),
         ]
