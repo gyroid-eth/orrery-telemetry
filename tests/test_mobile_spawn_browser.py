@@ -152,6 +152,10 @@ def test_open_code_go_icon_and_provider_order(phone):
 @pytest.mark.parametrize('reason, message', [
     ('unsupported_tools', NO_CAUSE + 'Turn off optional tools or choose another harness.'),
     ('model_unavailable', NO_CAUSE + 'Choose another model or harness.'),
+    ({'failure_reason':'browser_setup', 'failure_stage':'settings',
+      'failure_text':'ego lite needs a configured profile in Telemetry Settings for this sign-in choice.'},
+     'Launch settings: ego lite needs a configured profile in Telemetry Settings for this sign-in choice.\n'
+     'Check Browser settings on your computer or turn off Browser.'),
     ('/fixture/private configuration', NO_CAUSE + 'Check the launch settings and try again.'),
     ({'failure_reason':'check_settings', 'failure_stage':'workspace',
       'failure_text':'agentstack: cannot resolve repository metadata for invocation target'},
@@ -216,6 +220,92 @@ def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego)
     wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
     [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
     assert posted['browser_mode'] == 'temporary' and 'browser' not in posted and 'browser_auth' not in posted
+
+
+def open_ego_profile_choices(js, wait):
+    js("document.querySelector('#spawn-browser').click()")
+    wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
+    js(f"{browser_choice('ego lite')}.click()")
+
+
+@pytest.mark.parametrize(('public', 'login_count', 'available', 'login_hint'), [
+    (False, 0, None, 'Configure a login profile in Settings'),
+    (False, 1, 'login', 'acts as you'),
+    (True, 2, 'public', 'Multiple profiles — use Desktop'),
+])
+def test_ego_profile_choices_follow_mobile_catalog(phone, public, login_count, available, login_hint):
+    _, js, wait, state = phone
+    shim_notice = 'On WSL2, ego lite uses a private Windows shim for each managed child.'
+    browser = {'public_profile': {'id':'fixture-public'} if public else None, 'login_profile_count': login_count,
+               'ego': {'state':'ready', 'reason':shim_notice}}
+    open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':['off', 'ego']},
+                                      'browser':browser})
+    open_ego_profile_choices(js, wait)
+    for auth, disabled, hint in (
+        ('public', not public, 'public profile' if public else 'Set public profile in Settings'),
+        ('login', login_count != 1, login_hint),
+    ):
+        button = f"document.querySelector('[data-ego-auth={auth}]')"
+        assert js(f"{button}.disabled") is disabled
+        assert js(f"{button}.querySelector('small').textContent") == hint
+        if disabled:
+            js(f"{button}.click()")
+    assert js("document.querySelector('#spawn-review-button').disabled")
+    if available is None:
+        assert js("document.querySelector('#spawn-ego-reason').textContent") == 'Configure an ego lite profile in Settings.'
+        js("document.querySelector('#spawn-editor').requestSubmit()")
+        assert js("document.querySelector('#spawn-review').hidden")
+        assert not [body for operation, body in state['calls'] if operation == 'spawn']
+    else:
+        assert js("document.querySelector('#spawn-ego-reason').textContent") == shim_notice
+        js(f"document.querySelector('[data-ego-auth={available}]').click()")
+        assert not js("document.querySelector('#spawn-review-button').disabled")
+        js("document.querySelector('#spawn-editor').requestSubmit()")
+        state['spawn_receipt'] = {'state':'ready', 'name':'FixtureCurie'}
+        js("document.querySelector('#spawn-confirm').click()")
+        wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
+        [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
+        assert (posted['browser_mode'], posted['browser_auth']) == ('ego', available)
+        assert 'browser_profile' not in posted
+
+
+def test_ego_public_default_and_hints_follow_catalog_reload(phone):
+    _, js, wait, state = phone
+    source = local_catalog()
+    source['providers'][0].update(id='opencode-go', label='OpenCode Go')
+    source['browser_modes'] = {'hermes':['off', 'ego']}
+    source['browser'] = {'public_profile':None, 'login_profile_count':1}
+    public = "document.querySelector('[data-ego-auth=public]')"
+
+    def reload_catalog():
+        state['spawn_catalog'] = MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True)
+        js("""new Promise(resolve => {
+          const sheet = document.querySelector('#spawn-sheet');
+          if (!sheet.open) return resolve(true);
+          sheet.addEventListener('close', () => resolve(true), {once:true});
+          document.querySelector('#spawn-close').click();
+        })""")
+        js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+        wait("!document.querySelector('#spawn-editor').hidden")
+
+    reload_catalog()
+    js("""const task=document.querySelector('#spawn-task');task.value='Review the benchmark.';
+      task.dispatchEvent(new Event('input'));""")
+    open_ego_profile_choices(js, wait)
+    assert js(f"{public}.getAttribute('aria-pressed')") == 'false'
+    assert js("document.querySelector('#spawn-review-button').disabled")
+
+    source['browser']['public_profile'] = {'id':'fixture-public'}
+    reload_catalog()
+    open_ego_profile_choices(js, wait)
+    assert js(f"{public}.querySelector('small').textContent") == 'public profile'
+    assert js(f"{public}.getAttribute('aria-pressed')") == 'true'
+    assert not js("document.querySelector('#spawn-review-button').disabled")
+
+    source['browser']['public_profile'] = None
+    reload_catalog()
+    assert js(f"{public}.getAttribute('aria-pressed')") == 'false'
+    assert js(f"{public}.disabled&&document.querySelector('#spawn-review-button').disabled")
 
 
 @pytest.mark.parametrize(('modes', 'fallback'), [

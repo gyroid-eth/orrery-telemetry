@@ -161,8 +161,8 @@ def test_mobile_preserves_workspace_restriction_and_uses_fixed_rejection_reason(
     value = dict(payload(catalog), harness='hermes', effort=None, computer=False, browser=False)
     assert store.launch('a'*32, value) == {
         'state':'failed', 'failure_reason':'workspace_not_allowed',
-        'failure_stage':'launcher',
-        'failure_text':'The launcher stopped. Details are in dashboard/logs/spawn.log on the computer.'}
+        'failure_stage':'settings',
+        'failure_text':'The launch folder cannot be used. Choose another folder.'}
     assert launches[0]['tools'] == {'screen_off':True, 'browser_off':True}
 
 
@@ -455,3 +455,42 @@ def test_catalog_carries_the_ego_unavailable_reason():
     store = MobileSpawn(lambda: source, lambda _: {'ok': True}, lambda _: {})
     catalog = store.catalog('a' * 32, configurable=True)
     assert catalog['browser_ego_reason'].startswith('ego lite is waiting')
+    assert 'browser_ego_profiles' not in catalog
+
+
+@pytest.mark.parametrize(('browser', 'expected'), [
+    ({'public_profile': None}, {'public':False, 'login':False, 'login_count':0}),
+    ({'public_profile': {'id':'fixture-profile'}, 'login_profile_count':2},
+     {'public':True, 'login':False, 'login_count':2}),
+    ({'login_profiles': [{'id':'fixture-profile'}]}, {'public':False, 'login':True, 'login_count':1}),
+    ({'login_profile_count': True}, {'public':False, 'login':False, 'login_count':0}),
+])
+def test_catalog_exposes_only_ego_profile_availability(browser, expected):
+    store = MobileSpawn(lambda: {**local_catalog(), 'browser':browser}, None, None)
+    catalog = store.catalog('a' * 32, configurable=True)
+    assert catalog['browser_ego_profiles'] == expected
+    assert 'fixture-profile' not in json.dumps(catalog)
+
+
+@pytest.mark.parametrize(('result', 'reason'), [
+    ({'failure': {'code':'browser_setup'}}, 'browser_setup'),
+    ({'failure': {'code':'ego_profile_setup'}}, 'browser_setup'),
+    ({'failure': {'code':'launch_folder'}}, 'launch_directory'),
+    ({'error':'ego_public_profile_required: set the public profile in Settings'}, 'browser_setup'),
+    ({'error':'ego_public_profile_required: set the public profile in Settings',
+      'failure':{'code':'launcher_exit'}}, 'browser_setup'),
+    ({'result':{'error':'ego_public_profile_required: set the public profile in Settings',
+                'failure':{'code':'launcher_exit', 'registration_retained':True}}}, 'check_graph'),
+    ({'error':'ego_public_profile_required: set the public profile in Settings',
+      'failure':{'code':'launcher_exit'}, 'cleanup_incomplete':True}, 'check_graph'),
+    ({'error':'ego_not_running'}, 'browser_setup'),
+    ({'error':'My Browser changed in Settings.'}, 'browser_setup'),
+    ({'error':'Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS'}, 'launch_directory'),
+])
+def test_mobile_receipt_classifies_preflight_without_launcher_details(result, reason):
+    receipt = relay.mobile_spawn.Receipt('a' * 32, 0.0, state='failed')
+    receipt.failed({**result, 'detail':'private fixture detail'})
+    public = receipt.public()
+    assert (public['failure_reason'], public['failure_stage']) == (reason, 'settings')
+    assert 'spawn.log' not in public['failure_text']
+    assert 'private fixture detail' not in json.dumps(public)

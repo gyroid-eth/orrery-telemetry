@@ -54,9 +54,10 @@
       browserMode = mode;
       browserChosen = true;
       if (mode === 'ego') {
-        if (!browserAuth && selectedModel()?.provider === 'opencode-go') browserAuth = 'public';
+        if (!browserAuth && selectedModel()?.provider === 'opencode-go' && egoAuthAvailable('public')) {
+          browserAuth = 'public';
+        }
         syncBrowser(chosenRoute());
-        paintEgoAuth();
         canReview();
         return;
       }
@@ -73,16 +74,24 @@
   if (egoAuth) browserMenu.append(egoAuth);
   for (const button of egoAuth?.querySelectorAll('[data-ego-auth]') || []) {
     button.onclick = () => {
+      if (!egoAuthAvailable(button.dataset.egoAuth)) return;
       browserAuth = button.dataset.egoAuth;
       paintEgoAuth();
       canReview();
     };
   }
+  function egoAuthAvailable(auth) {
+    const profiles = catalog?.browser_ego_profiles;
+    return Boolean(auth) && (!profiles || profiles[auth] === true);
+  }
   function paintEgoAuth() {
     if (!egoAuth) return;
+    if (!egoAuthAvailable(browserAuth)) browserAuth = '';
     egoAuth.hidden = browserMode !== 'ego';
     for (const button of egoAuth.querySelectorAll('[data-ego-auth]')) {
-      const selected = button.dataset.egoAuth === browserAuth;
+      const auth = button.dataset.egoAuth;
+      const selected = auth === browserAuth;
+      button.disabled = !egoAuthAvailable(auth);
       button.setAttribute('aria-pressed', String(selected));
       button.style.background = selected ? 'var(--control-active)' : '';
       button.style.boxShadow = selected ? 'inset 0 0 0 1px var(--amber)' : '';
@@ -90,6 +99,14 @@
       if (label) {
         if (button.dataset.label === undefined) button.dataset.label = label.textContent;
         label.textContent = button.dataset.label + (selected ? ' ✓' : '');
+      }
+      const hint = button.querySelector('small');
+      if (hint) {
+        if (hint.dataset.defaultText === undefined) hint.dataset.defaultText = hint.textContent;
+        hint.textContent = !button.disabled ? hint.dataset.defaultText
+          : auth === 'public' ? 'Set public profile in Settings'
+          : catalog.browser_ego_profiles.login_count > 1 ? 'Multiple profiles — use Desktop'
+          : 'Configure a login profile in Settings';
       }
     }
   }
@@ -131,7 +148,7 @@
   const providerOrder = [...providerIcons.keys()];
   const failureReasons = new Map([
     ['unsupported_tools', 'Turn off optional tools or choose another harness.'],
-    ['browser_setup', 'Turn off Browser or set up Chrome on your computer.'],
+    ['browser_setup', 'Check Browser settings on your computer or turn off Browser.'],
     ['model_unavailable', 'Choose another model or harness.'],
     ['launch_directory', 'Choose another launch folder.'],
     ['workspace_not_allowed', 'This connection cannot launch in that folder. Choose an allowed workspace.'],
@@ -352,7 +369,10 @@
 
   function paintEgoReason(next) {
     if (!egoReason) return;
-    const reason = next?.browser_ego_reason || catalog?.browser_ego_reason || '';
+    const profiles = catalog?.browser_ego_profiles;
+    const profilesMissing = browserModes(next)?.includes('ego') && profiles && !profiles.public && !profiles.login;
+    const reason = next?.browser_ego_reason ||
+      (profilesMissing ? 'Configure an ego lite profile in Settings.' : catalog?.browser_ego_reason || '');
     egoReason.hidden = !reason;
     egoReason.textContent = reason;
   }
@@ -402,6 +422,8 @@
       return;
     }
     if ('browserMode' in browser.dataset) {
+      browserMode = 'off';
+      browserAuth = '';
       delete browser.dataset.browserMode;
       browser.setAttribute('role', 'switch');
       browser.setAttribute('aria-label', 'Browser');
@@ -447,7 +469,7 @@
     reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !chosenFolder()
       || (next.effort_required && !effort.value)
       || (browserMode === 'personal' && next.personal_browser_status?.unavailable === true)
-      || (browserMode === 'ego' && !browserAuth);
+      || (browserMode === 'ego' && !egoAuthAvailable(browserAuth));
   }
 
   function updateRoute() {
