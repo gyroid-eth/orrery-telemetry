@@ -6,11 +6,21 @@ watchers; this tool is the blessed primitive, so its contract is pinned here:
 sender filter, after-id filter, oldest-first hand-over, timeout exit 124, and
 unreachable-server exit 1.
 
-Runnable two ways (no third-party dependency required):
+Runnable two ways (pytest and the repository test dependencies required):
     python3 tests/test_await_reply.py
     pytest tests/test_await_reply.py
 """
 from __future__ import annotations
+
+if __name__ == "__main__":
+    import os
+    import sys
+    from pathlib import Path
+
+    test_file = Path(__file__).resolve()
+    os.chdir(test_file.parents[1])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
+
 
 import http.server
 import importlib.util
@@ -160,20 +170,3 @@ def test_unreachable_server_exits_1():
         "--agent-name", "Me", "--timeout", "0.5", "--interval", "0.1",
     ])
     assert code == 1, code
-
-
-def main() -> int:
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
-    return 1 if failures else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

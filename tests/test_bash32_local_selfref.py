@@ -21,11 +21,21 @@ This test scans the shell scripts and fails if any `local`/`declare` statement
 references, in a later initializer, a name it declares earlier in the SAME
 statement. Split such declarations into separate lines.
 
-Runnable two ways (no third-party dependency required):
-    python3 tests/test_bash32_local_selfref.py   # plain script, prints PASS/FAIL
-    pytest tests/test_bash32_local_selfref.py     # under pytest if available
+Runnable two ways (pytest and the repository test dependencies required):
+    python3 tests/test_bash32_local_selfref.py
+    pytest tests/test_bash32_local_selfref.py
 """
 from __future__ import annotations
+
+if __name__ == "__main__":
+    import os
+    import sys
+    from pathlib import Path
+
+    test_file = Path(__file__).resolve()
+    os.chdir(test_file.parents[1])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
+
 
 import os
 import pathlib
@@ -129,21 +139,3 @@ tmux new-session "$pane_command"'test -z "${NO_COLOR+x}"'
             capture_output=True,
         )
     assert result.returncode == 0, result.stderr
-
-
-def _main() -> int:
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except AssertionError as e:
-                failures += 1
-                print(f"FAIL {name}: {e}")
-    print(f"\n{'ALL PASSED' if not failures else f'{failures} FAILED'}")
-    return 1 if failures else 0
-
-
-if __name__ == "__main__":
-    sys.exit(_main())

@@ -11,11 +11,21 @@ one. Nothing compared the two answers, so nobody noticed they were identical.
 Showing somebody else's history is worse than showing none: it reads as a real
 record of what that agent did. So the weaker claim yields.
 
-Runnable two ways:
+Runnable two ways (pytest and the repository test dependencies required):
     python3 tests/test_transcript_ownership.py
     pytest tests/test_transcript_ownership.py
 """
 from __future__ import annotations
+
+if __name__ == "__main__":
+    import os
+    import sys
+    from pathlib import Path
+
+    test_file = Path(__file__).resolve()
+    os.chdir(test_file.parents[1])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
+
 
 import importlib.util
 import json
@@ -129,18 +139,6 @@ def test_the_same_agent_may_reclaim_its_own_transcript():
     assert server._claim_transcript("/t/a.jsonl", PARENT, 100, exact=False)
     assert server._claim_transcript("/t/a.jsonl", PARENT, 5, exact=False)
 
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
-    raise SystemExit(1 if failures else 0)
 
 
 def test_a_legacy_index_record_is_not_exact_authority(tmp_path, monkeypatch):

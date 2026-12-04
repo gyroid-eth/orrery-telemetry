@@ -254,10 +254,17 @@ local agent_name="$1"
 local state_file="$CHILD_STATE_DIR/$agent_name.json"
 ```
 
-Before pushing shell changes, run the tests (pure stdlib, no dependencies):
+Before pushing shell changes, create the repository-local `.venv` and install
+the dependencies in [Test environment](#test-environment). From the repository
+root, pass the Bash 3.2 guard and the test files affected by your change to
+one pytest invocation. A test failure makes the command exit with a nonzero
+status. This example checks the launchers and Mail watcher.
 
 ```bash
-for t in tests/test_*.py; do python3 "$t"; done
+PYTHONPATH=. .venv/bin/python -m pytest -q \
+  tests/test_bash32_local_selfref.py tests/test_await_reply.py \
+  tests/test_codex_launch.py tests/test_mail_watcher_service.py \
+  tests/test_transcript_ownership.py
 ```
 
 `tests/test_bash32_local_selfref.py` fails the build on any self-referencing

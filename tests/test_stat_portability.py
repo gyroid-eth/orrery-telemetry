@@ -35,6 +35,16 @@ Runnable two ways:
 """
 from __future__ import annotations
 
+if __name__ == "__main__":
+    import os
+    import sys
+    from pathlib import Path
+
+    test_file = Path(__file__).resolve()
+    os.chdir(test_file.parents[1])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
+
+
 import pathlib
 import re
 
@@ -90,16 +100,3 @@ def test_the_lint_would_catch_the_bug_it_was_written_for():
     assert _offending_lines(reintroduced)
     fixed = "mode=\"$(stat -c '%a' \"$F\" 2>/dev/null || stat -f '%Lp' \"$F\" 2>/dev/null)\""
     assert not _offending_lines(fixed)
-
-
-if __name__ == "__main__":
-    failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"PASS {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
-    raise SystemExit(1 if failures else 0)
