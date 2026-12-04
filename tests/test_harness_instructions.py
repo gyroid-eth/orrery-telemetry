@@ -45,6 +45,36 @@ def test_native_rendered_reservation_guidance_matches_managed_guard():
     assert b'project-relative paths' not in reservations
 
 
+@pytest.mark.parametrize('program', ['dsh', 'hermes'])
+@pytest.mark.parametrize('instance', [False, True], ids=['project', 'instance'])
+def test_native_harnesses_render_auto_release_guidance(tmp_path, monkeypatch, program, instance):
+    from hooks import harness_child
+
+    install = tmp_path / 'install'
+    for relative in ('bin/lib/instruction_blocks.py', 'bin/lib/harness_instructions.md',
+                     'bin/lib/instance_scope.py', 'codex/AGENTS.md'):
+        target = install / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
+    if instance:
+        descriptor = install / 'connections/local.json'
+        descriptor.parent.mkdir()
+        descriptor.write_text('{"scope_mode":"instance","canonical_project_key":"/fixture/project",'
+                              '"expected_server_instance_id":"fixture"}', encoding='utf-8')
+    monkeypatch.setattr(harness_child, 'ROOT', install)
+
+    output = harness_child.write_instructions(
+        tmp_path, '/fixture/project', tools={'base':'default', 'tools':{}}, program=program).read_bytes()
+    reservations = output.split(b'## File reservations', 1)[1].split(b'## Messaging Other Agents', 1)[0]
+    assert (b'agentstack-protected-roots' in reservations) == instance
+    guidance = b' '.join(reservations.split())
+    assert b"automatically releases a file's reservation" in guidance
+    assert b'about 90 seconds after the last successful `Write` or `Edit` regardless of TTL' in guidance
+    assert b'reserve the file again before editing it after a pause' in guidance
+    assert (b'releases the entire legacy glob reservation covering that file' in guidance) == (not instance)
+    assert len(output.split()) < 1000
+
+
 def test_neutral_identity_and_all_shared_sections_are_kept_byte_for_byte():
     output = render()
     assert not any(word in output.lower() for word in (b'codex', b'claude-code', b'claude code'))
