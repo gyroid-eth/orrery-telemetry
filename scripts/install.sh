@@ -3620,6 +3620,13 @@ if target.exists():
         if not isinstance(pinned, str) or not pinned:
             raise SystemExit(f"refusing to replace invalid enrollment authority pin: {target}")
         profile["expected_server_instance_id"] = pinned
+    mode = existing.get("scope_mode", "project")
+    if mode == "instance":
+        for name in ("scope_mode", "canonical_project_key", "legacy_project_keys", "legacy_deliverable_roots"):
+            if name in existing:
+                profile[name] = existing[name]
+    elif mode != "project":
+        raise SystemExit(f"refusing to replace an unknown Mail scope: {target}")
 payload = (
     json.dumps(
         profile,

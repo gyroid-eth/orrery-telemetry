@@ -362,7 +362,14 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
         assert connection_profile_path.stat().st_mode & 0o777 == 0o600
 
         pinned_instance = "11111111-2222-4333-8444-555555555555"
-        connection_profile["expected_server_instance_id"] = pinned_instance
+        scope = {
+            "scope_mode": "instance",
+            "expected_server_instance_id": pinned_instance,
+            "canonical_project_key": env["AGENTSTACK_PROJECT_KEY"],
+            "legacy_project_keys": [str(home / "old-project")],
+            "legacy_deliverable_roots": [str(home / "deliverables")],
+        }
+        connection_profile.update(scope)
         connection_profile_path.write_text(
             json.dumps(connection_profile) + "\n", encoding="utf-8"
         )
@@ -377,12 +384,8 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
             timeout=180,
         )
         assert reinstalled.returncode == 0, reinstalled.stdout + reinstalled.stderr
-        assert (
-            json.loads(connection_profile_path.read_text(encoding="utf-8"))[
-                "expected_server_instance_id"
-            ]
-            == pinned_instance
-        )
+        refreshed = json.loads(connection_profile_path.read_text(encoding="utf-8"))
+        assert {key: refreshed[key] for key in scope} == scope
 
         manifest = json.loads(
             (home / ".agentstack" / "install-state.json").read_text(
