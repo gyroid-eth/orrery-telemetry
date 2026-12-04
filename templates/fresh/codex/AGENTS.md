@@ -52,9 +52,12 @@ read the file into your context.
 ## Handoffs and failures
 
 Send pointers and concise findings through ORRERY Mail. Do not drive another
-agent through terminal keystrokes or a built-in collaboration substitute. A
-complete notification body needs no fetch; fetch truncated notifications before
-acting. Do not poll inboxes in a loop or read mailbox directories as a substitute.
+agent through terminal keystrokes or a built-in collaboration substitute. Act directly on a
+complete notification and call the ORRERY Mail `fetch_inbox` tool before acting
+on a truncated notification.
+Always use the ORRERY Mail `fetch_inbox` tool for these notifications because
+the built-in `FetchInboxMessage` reads the Remote Control `session-inbox`.
+Do not poll inboxes in a loop or read mailbox directories as a substitute.
 
 After sending your completion report or a question that blocks your work, end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop.
 

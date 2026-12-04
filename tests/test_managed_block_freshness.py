@@ -91,7 +91,7 @@ def test_setup_output_is_current(tmp_path, install):
 
 @pytest.mark.parametrize("provider,filename", [("claude", "CLAUDE.md"), ("codex", "AGENTS.md")])
 @pytest.mark.parametrize("scope", ["project", "instance"])
-@pytest.mark.parametrize("archive_renderer", ["literal-v2", "literal-v3"])
+@pytest.mark.parametrize("archive_renderer", ["literal-v2", "literal-v3", "before-notice-tool"])
 def test_apply_replaces_archived_block_without_receipt_or_personal_text_changes(
     tmp_path, install, provider, filename, scope, archive_renderer,
 ):
@@ -106,17 +106,24 @@ def test_apply_replaces_archived_block_without_receipt_or_personal_text_changes(
     lib = install / "bin/lib"
     renderer = runpy.run_path(str(lib / "instruction_blocks.py"))
     catalog = json.loads((lib / "instruction_templates.json").read_bytes())
-    archived = next(
-        item for item in catalog
-        if item["provider"] == provider and item["renderer_id"] == "literal-v2"
-        and item.get("scope_mode", "project") == scope
-    )
     project = PROJECT if scope == "project" else ""
-    template = archived["template"].encode()
-    if archive_renderer == "literal-v3":
-        template = renderer["_without_identity_diagnostics"](template)
-    old_block = renderer["render"](provider, template, str(install), project, archive_renderer)
-    assert b"On the first raw" in old_block
+    if archive_renderer == "before-notice-tool":
+        archived = next(item for item in catalog if item["provider"] == provider and "base_template_id" in item)
+        templates = renderer["_archived_coordination_templates"](catalog, archived)
+        template = templates[0 if scope == "project" else 1]["template"].encode()
+        old_block = renderer["render"](provider, template, str(install), project, "literal-v3")
+        assert b"Fetch inbox to read the rest." in old_block
+    else:
+        archived = next(
+            item for item in catalog
+            if item["provider"] == provider and item["renderer_id"] == "literal-v2"
+            and item.get("scope_mode", "project") == scope
+        )
+        template = archived["template"].encode()
+        if archive_renderer == "literal-v3":
+            template = renderer["_without_identity_diagnostics"](template)
+        old_block = renderer["render"](provider, template, str(install), project, archive_renderer)
+        assert b"On the first raw" in old_block
     messages = [message.encode() for message in renderer["MESSAGES"].values()]
     assert all((message in old_block) == (archive_renderer == "literal-v2") for message in messages)
 
@@ -141,6 +148,7 @@ def test_apply_replaces_archived_block_without_receipt_or_personal_text_changes(
     block = printed.stdout.encode()
     assert all(message not in block for message in messages)
     assert b"__ORRERY_IDENTITY_" not in block
+    assert b"`FetchInboxMessage` reads the Remote Control `session-inbox`" in block
     assert b"legacy ORRERY Mail tools do not accept `registration_token`" in block
     assert b"Only if the provided raw tool schema accepts `registration_token`, read" in block
     recovery = block.split(b"### 4. Recovering", 1)[1].split(b"### 5. Sessions", 1)[0]

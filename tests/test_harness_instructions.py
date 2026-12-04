@@ -1,6 +1,7 @@
 """Native instructions share coordination rules without borrowing an identity."""
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -61,6 +62,8 @@ def test_neutral_identity_and_all_shared_sections_are_kept_byte_for_byte():
     for heading in (b'## Coordination (ORRERY Mail)', b'## File reservations', b'## Waiting For Replies',
                     b'## Reading Notifications', b'## Canonical coordination paths are fail-closed'):
         assert heading in output
+    assert b'`FetchInboxMessage` reads the Remote Control `session-inbox`' in output
+    assert b'Call the ORRERY Mail fetch_inbox tool to read the rest.' in output
     assert renderer.parse(output)[2] == 'harness'
 
 
@@ -107,11 +110,11 @@ def test_managed_blocks_omit_identity_diagnostics(provider, name):
     assert all(message.encode() not in output for message in renderer.MESSAGES.values())
 
 
-@pytest.mark.parametrize('provider,name,digest', [
-    ('claude', 'CLAUDE.md', 'cc20a3f62868e27e031f1214f1d4fbba900a8009302ce62c8229a8735d889d35'),
-    ('codex', 'AGENTS.md', 'c6eaf2267db1e23adfb0187c108c3c637f7c1d15f36e8a90030c21e002127594'),
+@pytest.mark.parametrize('provider,digest', [
+    ('claude', 'cc20a3f62868e27e031f1214f1d4fbba900a8009302ce62c8229a8735d889d35'),
+    ('codex', 'c6eaf2267db1e23adfb0187c108c3c637f7c1d15f36e8a90030c21e002127594'),
 ])
-def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
+def test_archived_program_output_matches_scope_adjusted_baseline(provider, digest):
     # Reviewed against af1e33d0: each provider template adds exactly four lines
     # requiring physical absolute paths in managed workspace-v1 sessions,
     # the same paths for renew/release, unchanged legacy paths/globs, and no
@@ -120,7 +123,10 @@ def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
     # rule, and #611 tells agents to end their turn after a completion report
     # or a blocking question. #393 keeps both identity diagnostics in hooks.
     # #791 makes raw token reads conditional on the provided tool schema.
-    output = renderer.render(provider, (ROOT / provider / name).read_bytes(), '/fixture/install', '/fixture/project')
+    catalog = json.loads((ROOT / 'bin/lib/instruction_templates.json').read_bytes())
+    entry = next(item for item in catalog if item['provider'] == provider and 'base_template_id' in item)
+    project, _ = renderer._archived_coordination_templates(catalog, entry)
+    output = renderer.render(provider, project['template'].encode(), '/fixture/install', '/fixture/project')
     assert hashlib.sha256(output).hexdigest() == digest
 
 

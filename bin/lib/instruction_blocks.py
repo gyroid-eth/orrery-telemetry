@@ -164,15 +164,48 @@ def _without_identity_diagnostics(template):
     )
 
 
+_COORDINATION = (b'## Coordination (ORRERY Mail)\n', b'### Shared boundaries\n')
+_READING_NOTIFICATIONS = (b'## Reading Notifications\n', b'## Showing Files\n')
+
+
+def _section_slice(template, headings):
+    start, end = headings
+    begin = template.index(start)
+    return slice(begin, template.index(end, begin + len(start)))
+
+
+def _replace_section(template, headings, content):
+    section = _section_slice(template, headings)
+    return template[:section.start] + content + template[section.stop:]
+
+
 def _instance_provider_template(catalog, provider, project_template):
     archived = next(item['template'].encode() for item in catalog
                     if item['provider'] == provider and item.get('scope_mode') == 'instance')
     template = _without_identity_diagnostics(archived)
-    start = b'## Coordination (ORRERY Mail)\n'
-    end = b'### Shared boundaries\n'
-    guidance = project_template[project_template.index(start):project_template.index(end)]
+    guidance = project_template[_section_slice(project_template, _COORDINATION)]
     guidance = guidance.replace(b'AGENTSTACK_PROJECT_KEY="__AGENTSTACK_PROJECT_KEY__" ', b'')
-    return template[:template.index(start)] + guidance + template[template.index(end):]
+    template = _replace_section(template, _COORDINATION, guidance)
+    reading = project_template[_section_slice(project_template, _READING_NOTIFICATIONS)]
+    return _replace_section(template, _READING_NOTIFICATIONS, reading)
+
+
+def _archived_coordination_templates(catalog, item):
+    # These releases changed only coordination guidance from the earlier
+    # literal-v3 blocks. Reuse the archived bytes and verify both scope IDs.
+    provider = item['provider']
+    base = next(record['template'].encode() for record in catalog
+                if record['provider'] == provider and record['template_id'] == item['base_template_id'])
+    project = _replace_section(_without_identity_diagnostics(base), _COORDINATION,
+                               item['coordination'].encode())
+    instance = _instance_provider_template(catalog, provider, project)
+    templates = []
+    for template, expected in ((project, item['template_id']), (instance, item['instance_template_id'])):
+        if sha(template) != expected:
+            raise Refused('INSTRUCTION_ARCHIVE_INVALID', expected)
+        templates.append({'template_id': expected, 'template': template.decode(),
+                          'renderer_id': item['renderer_id']})
+    return templates
 
 
 def acl(path):
@@ -536,6 +569,9 @@ class Engine:
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:
+                continue
+            if 'base_template_id' in item:
+                templates.extend(_archived_coordination_templates(self.catalog, item))
                 continue
             templates.append(item)
             if item['renderer_id'] == 'literal-v2':
