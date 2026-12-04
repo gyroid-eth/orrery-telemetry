@@ -28,6 +28,10 @@ Legacy relative paths and globs are accepted unchanged; the proxy does not
 infer a cwd from the namespace or protected roots.
 Use the actual schema; do not add caller or project fields. Renew long edits
 and release reservations when done.
+By default, the hook automatically releases a file's reservation about 90
+seconds after the last successful `Write` or `Edit` regardless of TTL, so
+reserve the file again before editing it after a pause.
+This releases the entire legacy glob reservation covering that file.
 A conflicting reservation means stop and coordinate, not overwrite.
 Reserve even when a shell write is outside the editing guard.
 
@@ -71,6 +75,10 @@ Follow the actual tool schema. A bound proxy uses `reserve_files`,
 `renew_reservations`, and `release_reservations`. On an authenticated raw
 connection, use the reservation tools with your agent name and the absolute
 key. The active Mail instance determines the coordination scope.
+
+By default, the hook automatically releases a file's reservation about 90
+seconds after the last successful `Write` or `Edit` regardless of TTL, so
+reserve the file again before editing it after a pause.
 
 Reserve shared files through the managed connection even for shell edits.
 On conflict, coordinate with the current holder before editing. For a task in
