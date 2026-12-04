@@ -308,3 +308,50 @@ def test_current_work_indicator_below_wrapped_weekly_warning(status, seconds):
     text = f"{_WRAPPED_WARNING}{status}\n\n{_COMPOSER}"
     parsed = server._parse_runtime(text)
     assert (parsed["act_state"], parsed["work_secs"]) == ("work", seconds)
+
+
+@pytest.mark.parametrize("status", [_WORK_ROW.strip(), _BACKGROUND_WAIT])
+@pytest.mark.parametrize("placement", ["before-footer", "after-footer"])
+@pytest.mark.parametrize("composer", [_COMPOSER, _WRAPPED_FOOTER, _STARTUP_COMPOSER])
+def test_native_wrapped_warning_below_empty_prompt_retains_only_current_work(status, placement, composer):
+    if placement == "before-footer":
+        head, footer = composer.split("\n\n", 1)
+        decorated = f"{head}\n\n{_WRAPPED_WARNING}{footer}"
+    else:
+        decorated = composer + _WRAPPED_WARNING
+    assert server._runtime_activity(f"{status}\n\n{decorated}") == ("work", status)
+    reply = "  Closed the previous command."
+    assert server._runtime_activity(f"{status}\n{reply}\n\n{decorated}") == ("wait", "")
+
+
+def test_warning_inside_a_codex_draft_does_not_prove_an_extended_footer():
+    text = _WRAPPED_FOOTER.replace("› Ask Codex to do anything", "› Draft this example", 1)
+    text = text.replace("\n\n", "\n  " + _WRAPPED_WARNING, 1)
+    # There is no blank boundary between the warning and the model-looking
+    # draft text, so ignoring the warning would authorize a fake footer.
+    text = text.replace("left · /status\n\n", "left · /status\n")
+    assert server._runtime_activity(_WORK_ROW + text, unknown=None) == (None, "")
+
+
+def test_split_work_indicator_with_a_warning_below_the_codex_prompt():
+    status = "•\n  Working (10s • esc to interrupt)"
+    screen = f"{status}\n\n{_COMPOSER}{_WRAPPED_WARNING}"
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 10)
+
+
+@pytest.mark.parametrize("placement", ["before-footer", "after-footer"])
+@pytest.mark.parametrize("wrapped_draft", [False, True])
+def test_codex_draft_with_a_native_warning_and_background_wait(placement, wrapped_draft):
+    draft = "› Keep my unsent draft"
+    if wrapped_draft:
+        draft += "\n  with a continuation"
+    footer = _WRAPPED_FOOTER.split("\n\n", 1)[1]
+    if placement == "before-footer":
+        decoration = _WRAPPED_WARNING.rstrip() + "\n" + footer
+    else:
+        decoration = footer + _WRAPPED_WARNING
+    screen = f"{_BACKGROUND_WAIT}\n\n{draft}\n\n{decoration}"
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 610)
+    assert server._runtime_activity(screen.replace(_BACKGROUND_WAIT, "• Finished the task.")) == ("wait", "")
