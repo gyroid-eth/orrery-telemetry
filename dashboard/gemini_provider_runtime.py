@@ -855,7 +855,7 @@ def _install_spawn(base: Any, integration: _Integration) -> None:
                 tools.agy_validate_selection(selection, cwd=cwd)
                 mode = selection["tools"].get("browser_mode")
                 if mode in ("temporary", "personal"):
-                    tools._browser_mcp(mode)
+                    tools.browser_mcp_for_tools(selection["tools"])
             except (OSError, tools.ToolsError) as exc:
                 return {"ok": False, "error": str(exc)}
 

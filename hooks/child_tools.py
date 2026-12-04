@@ -48,6 +48,7 @@ the table does not know approves nothing rather than more.
 
 Usage (the launcher and the dashboard):
   child_tools.py parse --provider P [--base B] [--tools SPEC]... [--chrome 0|1] [--chrome-device D]
+  child_tools.py check-personal-browser --spec JSON
   child_tools.py claude-plan --spec JSON --cwd DIR --chrome 0|1 [--claude-json PATH]
   child_tools.py claude-config --spec JSON --cwd DIR --out PATH --runner R --child NAME
       --project-key K --token-file T --mcp-url U --mail-env E --runtime-dir D
@@ -83,7 +84,7 @@ ACCESS = ("read", "operate")
 BROWSER_MODES = ("off", "temporary", "personal", "ego")
 BROWSER_AUTHS = ("public", "login")
 TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
-              "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
+              "personal_browser", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
 # profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
 PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 _EGO_CACHE: dict[tuple[str, str, bool], tuple[float, dict]] = {}
@@ -96,6 +97,31 @@ _EGO_ANCHOR_LOCK = threading.Lock()
 
 class ToolsError(ValueError):
     """The selection is invalid or cannot be applied as requested."""
+
+
+@lru_cache(maxsize=1)
+def _personal_browser_registry():
+    path = Path(__file__).resolve().parents[1] / "dashboard" / "chrome_readiness.py"
+    return runpy.run_path(str(path))
+
+
+def valid_personal_browser(browser):
+    return isinstance(browser, str) and browser in _personal_browser_registry()["PERSONAL_BROWSERS"]
+
+
+def check_personal_browser(browser):
+    """Repeat readiness before a managed launch or a recorded relaunch."""
+    if not browser:
+        return
+    wsl = sys.platform == "linux" and running_in_wsl()
+    if sys.platform != "darwin" and not wsl:
+        raise ToolsError("My Browser is available on macOS and WSL2.")
+    registry = _personal_browser_registry()
+    if browser not in {choice["id"] for choice in registry["verified_browser_choices"](wsl=wsl)}:
+        raise ToolsError("This My Browser choice has not been verified on this OS.")
+    status = registry["personal_browser_status"](browser, wsl=wsl)
+    if status["unavailable"]:
+        raise ToolsError(status["reason"])
 
 
 class EgoError(ToolsError):
@@ -884,6 +910,10 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
         result["browser_mode"] = mode
 
     mode = tools.get("browser_mode")
+    if "personal_browser" in tools:
+        if mode != "personal" or not valid_personal_browser(tools["personal_browser"]):
+            raise ToolsError("personal_browser requires browser_mode personal and an ID of chrome, brave or edge")
+        result["personal_browser"] = tools["personal_browser"]
     if mode == "ego" and "browser_profile" not in tools and "browser_auth" not in tools:
         raise ToolsError("ego lite needs a profile id or a sign-in choice")
     if "browser_profile" in tools:
@@ -1031,6 +1061,10 @@ def parse_cli(values: list[str]) -> dict:
                 if "browser_mode" in tools:
                     raise ToolsError("Select one Browser mode")
                 tools["browser_mode"] = rest
+            elif kind == "browser-personal":
+                if "personal_browser" in tools:
+                    raise ToolsError("--tools browser-personal given twice")
+                tools["personal_browser"] = rest
             elif kind == "browser-profile":
                 if not rest or not PROFILE_ID_RE.fullmatch(rest):
                     raise ToolsError("--tools browser-profile needs one profile id")
@@ -1104,7 +1138,7 @@ def check_provider(spec: dict, provider: str) -> None:
     elif provider in ("gemini", "antigravity", "agy") and sys.platform in {"darwin", "linux"}:
         names = tools.get("mcp", [])
         screen = tools.get("screen")
-        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth"}
+        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth", "personal_browser"}
                 or (screen and screen["server"] != SCREEN_SERVER)
                 or any(name != SCREEN_SERVER for name in names)):
             raise ToolsError("Antigravity supports only the managed Computer use selection")
@@ -1121,6 +1155,10 @@ def merge_chrome(spec: dict, chrome: bool, device: str, *, provider="claude") ->
     Both may be given only when they agree on the deviceId."""
     browser = spec["tools"].get("browser")
     mode = spec["tools"].get("browser_mode")
+    if "personal_browser" in spec["tools"]:
+        if chrome or device:
+            raise ToolsError("My Browser cannot be combined with Claude in Chrome or a device ID")
+        return False, ""
     if mode == "ego" and (chrome or device):
         raise ToolsError("ego lite cannot be combined with Claude in Chrome")
     if (spec["tools"].get("browser_off") or mode in ("off", "temporary")) and (chrome or device):
@@ -1211,6 +1249,9 @@ def _describe(spec: dict, provider: str = "claude") -> list[str]:
         parts.append("Chrome extension plugin")
     if tools.get("browser_mode") == "ego":
         parts.append("ego lite browser")
+    if personal := tools.get("personal_browser"):
+        label = _personal_browser_registry()["PERSONAL_BROWSERS"][personal][0]
+        parts.append(f"My Browser ({label}, chrome-devtools MCP)")
     screen = tools.get("screen")
     if screen is not None:
         where = f"MCP server {screen['server']}" if screen["server"] else "computer use"
@@ -1351,9 +1392,13 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     spec = normalize(spec["base"], spec["tools"], platform=platform)
     tools = spec["tools"]
     mode = tools.get("browser_mode")
+    personal = tools.get("personal_browser")
     if mode == "ego" and (reason := ego_harness_reason("claude", legacy_new_spawn=legacy_ego_spawn)):
         raise ToolsError(reason)
-    chrome = chrome or "browser" in tools or mode == "personal"
+    if personal:
+        chrome, _ = merge_chrome(spec, chrome, "")
+    else:
+        chrome = chrome or "browser" in tools or mode == "personal"
     mail_only = spec["base"] == "mail-only"
     settings = _load_claude_settings(claude_json)
     servers: dict[str, dict] = {}
@@ -1407,12 +1452,12 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
         allowed += [f"mcp__{name}__{tool}" for tool in exposed]
         disallowed += [f"mcp__{name}__{tool}" for tool in hidden]
 
-    if mode == "temporary":
-        name, definition = _browser_mcp(mode)
+    if mode == "temporary" or personal:
+        name, definition = browser_mcp_for_tools(tools)
         if name in servers:
             raise ToolsError("Select one browser server")
         servers[name] = definition
-    if (mail_only or tools.get("browser_off") or mode in ("off", "temporary", "ego")) and not chrome:
+    if (mail_only or personal or tools.get("browser_off") or mode in ("off", "temporary", "ego")) and not chrome:
         flags.append("--no-chrome")
     if allowed:
         flags += ["--allowed-tools", ",".join(allowed)]
@@ -1522,6 +1567,34 @@ def _temporary_browser_runtime(home=None):
     raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
 
 
+def check_managed_browser_config(codex_config):
+    servers = (codex_config or {}).get("mcp_servers") or {}
+    if not isinstance(servers, dict):
+        raise ToolsError("The inherited MCP configurations are invalid.")
+    restrictions = {"enabled_tools", "disabled_tools", "tools", "default_tools_approval_mode"}
+    if any(isinstance(value, dict) and _codex_chrome_server(name, value)
+           and restrictions.intersection(value) for name, value in servers.items()):
+        raise ToolsError("An inherited browser MCP has tool restrictions. Configure My Browser separately.")
+
+
+def _managed_browser_mcp(browser, codex_config=None):
+    check_managed_browser_config(codex_config)
+    check_personal_browser(browser)
+    wsl = sys.platform == "linux" and running_in_wsl()
+    runtime = _windows_browser_npx() if wsl else _browser_npx()
+    try:
+        directory = _personal_browser_registry()["personal_browser_directory"](browser, wsl=wsl)
+    except ValueError as error:
+        raise ToolsError(str(error)) from error
+    return _browser_mcp_definition(runtime, ["--autoConnect", f"--userDataDir={directory}"])
+
+
+def _browser_mcp_definition(runtime, options):
+    package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
+    args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
+    return "chrome-devtools", {**runtime, "args": args}
+
+
 def _browser_mcp(mode, codex_config=None):
     if mode == "personal" and codex_config is not None:
         configured = _native_codex_browser(codex_config, explicit=True)
@@ -1535,9 +1608,14 @@ def _browser_mcp(mode, codex_config=None):
     else:
         runtime = (_windows_browser_npx() if sys.platform == "linux" and running_in_wsl() else _browser_npx())
         options = ["--autoConnect"]
-    package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
-    args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
-    return "chrome-devtools", {**runtime, "args": args}
+    return _browser_mcp_definition(runtime, options)
+
+
+def browser_mcp_for_tools(tools, codex_config=None):
+    if personal := tools.get("personal_browser"):
+        return _managed_browser_mcp(personal, codex_config)
+    mode = tools["browser_mode"]
+    return _browser_mcp(mode) if codex_config is None else _browser_mcp(mode, codex_config)
 
 
 def launch_browser_modes(codex_config, *, home=None, unavailable=None,
@@ -1639,7 +1717,7 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
     if (spec['base'] == 'default' and mode is None and not tools.get('browser_off')) or 'browser' in tools:
         codex_browser = _native_codex_browser(codex_config or {})
     if mode in ('temporary', 'personal'):
-        name, definition = _browser_mcp(mode, codex_config)
+        name, definition = browser_mcp_for_tools(tools, codex_config)
         if name in names:
             raise ToolsError("Select one browser server")
         servers[name] = definition
@@ -1759,7 +1837,7 @@ def agy_launch_config(mail_command, spec, *, runtime, project, child, mail_env, 
     servers = {"orrery-mail": {"command": mail_command, "args": []}}
     mode = spec["tools"].get("browser_mode")
     if mode in ("temporary", "personal"):
-        name, definition = _browser_mcp(mode)
+        name, definition = browser_mcp_for_tools(spec["tools"])
         servers[name] = definition
     if sys.platform != "darwin" and not (sys.platform == "linux" and running_in_wsl()):
         return {"mcpServers": servers}, None
@@ -1890,7 +1968,10 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
             raise ToolsError("Disable the separately configured Chrome extension before changing Browser use")
         changed.pop("browser", None)
         changed.pop("browser_off", None)
+        changed.pop("personal_browser", None)
         changed["browser_mode"] = permission["browser_mode"]
+        if "personal_browser" in permission:
+            changed["personal_browser"] = permission["personal_browser"]
         if permission["browser_mode"] != "ego":
             changed.pop("browser_profile", None)
             changed.pop("browser_auth", None)
@@ -1898,6 +1979,7 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
     elif permission.get("browser_use") is True:
         changed.pop("browser_off", None)
         changed.pop("browser_mode", None)
+        changed.pop("personal_browser", None)
         changed.pop("browser_profile", None)
         changed.pop("browser_auth", None)
         changed.setdefault("browser", {})
@@ -1907,6 +1989,7 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
             raise ToolsError("Disable the separately configured Chrome extension before setting Browser Off")
         changed.pop("browser", None)
         changed.pop("browser_mode", None)
+        changed.pop("personal_browser", None)
         changed.pop("browser_profile", None)
         changed.pop("browser_auth", None)
         removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
@@ -2005,8 +2088,10 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
             }
             config["mcp_servers"] = servers
     browser_server = None
-    if mode == "temporary":
-        browser_server, definition = _browser_mcp(mode)
+    personal = tools.get("personal_browser")
+    if mode == "temporary" or personal:
+        browser_server, definition = (_managed_browser_mcp(personal, config) if personal
+                                      else _browser_mcp(mode))
         servers[browser_server] = definition
         config["mcp_servers"] = servers
         names.append(browser_server)
@@ -2196,6 +2281,10 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
                          r"the returned Windows path with `wslpath -u`. Never pass raw Linux paths "
                          r"such as `/tmp/...` or `/mnt/c/...` directly. Windows interprets them under "
                          r"`C:\tmp\...` or `C:\mnt\c\...`. `nodejs` output can arrive on stderr.")
+    elif personal := spec["tools"].get("personal_browser"):
+        label = _personal_browser_registry()["PERSONAL_BROWSERS"][personal][0]
+        head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
+                 "asks for debugging approval, wait for the operator to choose Allow.")
     elif mode:
         head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
         if mode == "personal" and provider != "claude":
@@ -2348,6 +2437,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--chrome", default="0")
     p.add_argument("--chrome-device", default="")
     p.add_argument("--gemini-interactive", action="store_true")
+    check_personal = sub.add_parser("check-personal-browser")
+    check_personal.add_argument("--spec", required=True)
     validate_defaults = sub.add_parser("validate-defaults")
     validate_defaults.add_argument("selection")
     defaults = sub.add_parser("defaults")
@@ -2434,6 +2525,9 @@ def main(argv: list[str]) -> int:
             chrome, device = merge_chrome(spec, args.chrome == "1", args.chrome_device, provider=args.provider)
             sys.stdout.write(json.dumps(spec, sort_keys=True, separators=(",", ":"))
                              + "\t" + ("1" if chrome else "0") + "\t" + device + "\n")
+            return 0
+        if args.command == "check-personal-browser":
+            check_personal_browser(_spec_arg(args.spec)["tools"].get("personal_browser"))
             return 0
         if args.command == "claude-plan":
             result = claude_plan(_spec_arg(args.spec), cwd=args.cwd,

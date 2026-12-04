@@ -79,6 +79,9 @@ function setSpawnStat(message){status=message;}
 // provider capability gate (#34): not under test here, so it never blocks
 function spawnProviderRequirementsMet(){return true;}
 function updateSpawnProviderRequirementStatus(){}
+// personal browser readiness gate (#722): not under test here, so it never blocks
+function renderSpawnBrowser(){}
+function spawnBrowserBlocked(){return false;}
 const reason='Native Windows launch catalog / spawn is not supported. Use WSL2, the primary Windows path.';
 async function fetch(){return {ok:true,json:async()=>({unavailable:reason})};}
 (async()=>{

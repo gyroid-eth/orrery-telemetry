@@ -287,7 +287,7 @@ def test_spawn_catalog_reports_my_chrome_health_for_managed_browser_harnesses(mo
     monkeypatch.setattr(tools, 'native_codex_config', lambda **_: {})
     monkeypatch.setattr(tools, 'ego_state', lambda: {'state': 'unavailable', 'version': '', 'binary': ''}, raising=False)
     monkeypatch.setattr(tools, 'launch_browser_modes', lambda _, **options: modes)
-    monkeypatch.setattr(server.chrome_readiness, '_windows_state', lambda: status)
+    monkeypatch.setattr(server.chrome_readiness, '_windows_state', lambda browser=None: status)
 
     catalog = server._spawn_browser_catalog()
     assert catalog['browser_modes'] == modes
@@ -377,7 +377,10 @@ def test_mac_my_chrome_distinguishes_missing_and_stopped(monkeypatch, tmp_path, 
     monkeypatch.setattr(probe.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(returncode=1))
     (applications['system'] / 'Brave Browser.app').mkdir(parents=True)
     if installed_in:
-        (applications[installed_in] / 'Google Chrome.app').mkdir(parents=True)
+        executable = applications[installed_in] / 'Google Chrome.app/Contents/MacOS/Google Chrome'
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        executable.chmod(0o700)
 
     reason, unavailable = probe.personal_browser_reason(wsl=False)
     assert guidance in reason
@@ -1358,13 +1361,16 @@ _UI_FUNCTIONS = (
     "normalizeSpawnProviders", "spawnModelTone", "renderSpawnProviders",
     "selectSpawnProvider", "renderSpawnModels", "selectSpawnModel",
     "spawnSelectedModel", "spawnSelectedHarness", "renderSpawnHarnesses",
-    "renderSpawnDshApproval", "spawnEgoAvailability", "renderSpawnEgo",
+    "renderSpawnDshApproval",
     "spawnEffortInfo", "resolveSpawnEffort", "spawnEffectiveEffort",
     "spawnModelEfforts", "renderSpawnEfforts", "paintSpawnEffortDefault", "renderSpawnEngineNote",
     "updateSpawnButton", "setSpawnDraftStatus", "setSpawnStat", "buildSpawnPayload",
 )
 
 _UI_HARNESS = r"""
+function renderSpawnBrowser() {}
+function spawnBrowserBlocked() { return false; }
+function spawnBrowserTools() { return {}; }
 const els={};
 function makeEl(id){
   const classes=new Set();

@@ -19,13 +19,21 @@ def run(body):
                  'spawnEffortInfo', 'resolveSpawnEffort', 'spawnEffectiveEffort',
                  'spawnSelectedProviderCapabilities', 'spawnProviderStandalone', 'spawnProviderRequirementsMissing',
                  'spawnProviderAcceptsResources', 'spawnProviderHasFixedEffort', 'buildSpawnPayload',
-                 'renderSpawnDshApproval', 'spawnEgoAvailability', 'renderSpawnEgo']
+                 'spawnBrowserTools', 'spawnBrowserStatus', 'renderSpawnBrowser', 'spawnBrowserBlocked',
+                 'renderSpawnDshApproval', 'spawnBrowserHarness', 'spawnEgoUnavailableReason',
+                 'renderSpawnHarnesses', 'updateSpawnButton', 'spawnProviderRequirementsMet']
     script = picker + '\nconst SpawnPicker=module.exports;\n' + '\n'.join(function(n) for n in functions)
     script += """
 let spmSelectedProvider='deepseek',spmSelectedModel='fixture',spmSelectedHarness='hermes';
 let spmSelectedEffort='',spmEffortExplicit=false,spmTerminalExplicit=false;
 let spmSelectedName='',spmSuggestedName='',spmIdentityState='auto',spmNameStatus=new Map();
 const controls={};const SPM=id=>controls[id]||(controls[id]={value:'',checked:false,disabled:false});
+let spmBrowserCatalog=null;
+const dashboardBrowserNames={chrome:'Google Chrome',brave:'Brave Browser'};
+const dashboardDemo=true;
+function Option(text,value){this.value=value;this.text=text;}
+controls['spm-browser-mode']={value:'',dataset:{},replaceChildren(...choices){this.choices=choices;}};
+controls['spm-browser-row']={hidden:true};
 controls['spm-task']={value:'Fixture task'};controls['spm-dir']={value:'/fixture'};
 controls['spm-helper']={value:'same',disabled:true};
 controls['spm-dsh-approval-mode']={value:'workspace-write',disabled:true};
@@ -40,29 +48,93 @@ let spmProviders=normalizeSpawnProviders({providers:[{id:'deepseek',models:[{id:
 
 def test_ego_picker_reacts_to_parent_and_dsh_approval():
     hermes, dsh = run('''
-const spmBrowserCatalog={browser_modes:{hermes:['off'],dsh:['off']},browser:{
- public_profile:{id:'Profile 5'},login_profile_count:1,ego:{
+spmBrowserCatalog={browser_modes:{hermes:['off'],dsh:['off','temporary']},browser:{
+ public_profile:{id:'public-profile'},login_profiles:[{id:'login-profile'}],
+ personal:{id:'brave',status_by_harness:{dsh:{state:'ready'}}},ego:{
  harness_reasons:{hermes:'requires a managed local terminal',dsh:'requires full access'},
  parented_harness_reasons:{dsh:'requires full access'},dsh_full_access_reason:''}}};
-const select=SPM('spm-ego-auth');
-const state=()=>{renderSpawnEgo();return [select.disabled,SPM('spm-ego-hint').textContent];};
+const select=SPM('spm-browser-mode');
+const state=()=>{
+  renderSpawnBrowser();
+  return [select.choices.map(option=>option.value),SPM('spm-browser-notice').textContent];
+};
 const standalone=state();
 SPM('spm-parent').value='FixtureParent';
-const parented=state();select.value='public';
+const parented=state();select.value='ego-public';
 const hermes=buildSpawnPayload();SPM('spm-parent').value='';
-const cleared=state();
+const cleared=[state(),buildSpawnPayload()];
 spmSelectedHarness='dsh';const defaultDsh=state();
 SPM('spm-dsh-approval-mode').value='danger-full-access';
-const full=state();select.value='login';const dsh=buildSpawnPayload();
+const full=state();select.value='ego-login-0';const dsh=buildSpawnPayload();
 console.log(JSON.stringify([[standalone,parented,hermes,cleared],[defaultDsh,full,dsh]]));
 ''')
-    assert hermes[:2] == [[True, 'requires a managed local terminal'], [False, '']]
+    assert hermes[:2] == [
+        [['', 'off'], 'requires a managed local terminal'],
+        [['', 'off', 'ego-public', 'ego-login-0'], ''],
+    ]
     assert hermes[2]['parent'] == 'FixtureParent'
     assert hermes[2]['tools'] == {'browser_mode': 'ego', 'browser_auth': 'public'}
-    assert hermes[3][0] is True
-    assert dsh[:2] == [[True, 'requires full access'], [False, '']]
+    assert hermes[3][0] == hermes[0]
+    assert 'tools' not in hermes[3][1]
+    assert dsh[:2] == [
+        [['', 'off', 'temporary', 'personal'], 'requires full access'],
+        [['', 'off', 'temporary', 'personal', 'ego-public', 'ego-login-0'], ''],
+    ]
     assert dsh[2]['dsh_approval_mode'] == 'danger-full-access'
-    assert dsh[2]['tools'] == {'browser_mode': 'ego', 'browser_auth': 'login'}
+    assert dsh[2]['tools'] == {
+        'browser_mode': 'ego', 'browser_auth': 'login', 'browser_profile': 'login-profile',
+    }
+    assert 'id="spm-ego-auth"' not in HTML
+
+
+def test_harness_chip_refreshes_browser_choices_and_submit_state():
+    result = run('''
+function renderSpawnEfforts() {}
+function updateSpawnProviderRequirementStatus() {}
+const esc = value => value;
+const spmBusy = false, spmReady = true;
+const provider = spmProviders[0];
+provider.models[0].harnesses.push({id:'dsh',available:true});
+const root = controls['spm-harnesses'] = {
+  set innerHTML(html){
+    this.buttons = Array.from(html.matchAll(/data-harness="([^"]+)"/g), ([,harness]) => ({
+      dataset:{harness},click(){this.onclick();}
+    }));
+  },
+  querySelectorAll(){return this.buttons;}
+};
+const clickHarness = harness => root.buttons.find(button => button.dataset.harness === harness).click();
+const select = SPM('spm-browser-mode'), submit = SPM('spm-spawn');
+spmBrowserCatalog = {browser_modes:{dsh:['off','ego'],hermes:['off']},browser:{
+  public_profile:{id:'public-profile'},ego:{
+    harness_reasons:{hermes:'requires a managed local terminal'},parented_harness_reasons:{}
+  },
+  personal:{id:'brave',status_by_harness:{
+    dsh:{state:'ready',unavailable:false},hermes:{state:'stopped',unavailable:true}
+  }}
+}};
+spmSelectedHarness = 'dsh';
+renderSpawnHarnesses(provider);
+select.value = 'ego-public';
+const initial = buildSpawnPayload();
+clickHarness('hermes');
+const hermes = {payload:buildSpawnPayload(),value:select.value,
+  choices:select.choices.map(option => option.value),notice:SPM('spm-browser-notice').textContent};
+select.value = 'personal';
+updateSpawnButton();
+const blocked = submit.disabled;
+clickHarness('dsh');
+console.log(JSON.stringify({initial,hermes,blocked,
+  returned:{disabled:submit.disabled,choices:select.choices.map(option => option.value)}}));
+''')
+    assert result['initial']['tools'] == {'browser_mode': 'ego', 'browser_auth': 'public'}
+    assert result['hermes']['payload']['harness'] == 'hermes'
+    assert 'tools' not in result['hermes']['payload']
+    assert result['hermes']['value'] == ''
+    assert result['hermes']['choices'] == ['', 'off', 'personal']
+    assert result['hermes']['notice'] == 'requires a managed local terminal'
+    assert result['blocked'] is True
+    assert result['returned'] == {'disabled': False, 'choices': ['', 'off', 'personal', 'ego-public']}
 
 
 @pytest.mark.parametrize('default,value,explicit,expected', [
@@ -97,6 +169,31 @@ console.log(JSON.stringify(payloads));
     assert [(p['provider'],p['model'],p['harness']) for p in result] == [
         (connection,'same-wire-model',harness)
         for connection in ('strata','strata-epyc') for harness in ('dsh','hermes')]
+
+
+def test_my_browser_payload_shares_tools_and_demo_never_prints_backend_details():
+    result=run('''
+spmBrowserCatalog={browser_modes:{hermes:['off','temporary','personal']},
+  browser:{personal:{id:'brave',status_by_harness:{hermes:{state:'approval',unavailable:false,
+    reason:'Unexpected fixture /private/path Person https://test.invalid'}}}}};
+SPM('spm-browser-mode').value='personal';
+SPM('spm-computer-use').value='operate';
+renderSpawnBrowser();
+const payload=buildSpawnPayload();
+const notice=SPM('spm-browser-notice').textContent;
+const approved=spawnBrowserBlocked();
+spmBrowserCatalog.browser.personal.status_by_harness.hermes.unavailable=true;
+const blocked=spawnBrowserBlocked();
+spmSelectedHarness='unknown';renderSpawnBrowser();
+console.log(JSON.stringify({payload,notice,approved,blocked,hidden:SPM('spm-browser-row').hidden}));
+''')
+    assert result['payload']['tools'] == {
+        'browser_mode':'personal', 'personal_browser':'brave',
+        'screen':{'access':'operate','server':'orrery-screen'},
+    }
+    assert result['notice'] == 'Brave Browser · Choose Allow when the browser asks to debug.'
+    assert result['approved'] is False and result['blocked'] is True and result['hidden'] is True
+    assert 'id="spm-browser-settings">Browser Settings ↗' in HTML
 
 
 def test_dsh_approvals_are_explained_and_reset_when_the_harness_changes():
