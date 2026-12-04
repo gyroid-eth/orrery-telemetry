@@ -94,9 +94,9 @@ class ClaudeQuotaRoute:
             # held across reads would then outlive the account it belongs to,
             # so each read answers with what it just observed.
             self._clear_identity()
-        new_complete_account = account.status == "ok" or (
-            account.reason == "no_windows_returned"
-            and account.observed_at != self._account_floor
+        new_complete_account = (
+            (account.status == "ok" or account.reason == "no_windows_returned")
+            and (not self._has_account_catalog or account.observed_at != self._account_floor)
         )
         if new_complete_account:
             # The complete endpoint is the catalog authority. A new answer,
@@ -113,8 +113,8 @@ class ClaudeQuotaRoute:
             if self._account_floor is None:
                 self._account_floor = account.observed_at
 
-        self._age_registry(now)
         account_windows = self._windows(account, now)
+        self._age_registry(now, account_windows)
         observed_windows = self._windows(observed, now)
         self._index_account_windows(account_windows)
         if self._account_floor is not None:
@@ -131,9 +131,7 @@ class ClaudeQuotaRoute:
         self._expire_registry(now)
         buckets = tuple(self._window_registry.values())
 
-        account_failed = account.status == "unavailable" or (
-            account.status == "stale" and account.reason != "account_refresh_scheduled"
-        )
+        account_failed = account.status in {"stale", "unavailable"}
         observer_failed = observed.reason == "statusline_observation_failed"
         observer_degrades = observer_failed and account.status != "ok"
         degraded = account_failed or observer_degrades
@@ -166,9 +164,16 @@ class ClaudeQuotaRoute:
             partial=partial,
         )
 
-    def _age_registry(self, now: float) -> None:
+    def _age_registry(self, now: float, account_windows: tuple[QuotaBucket, ...]) -> None:
+        # A newer value for the same account window and reset remains current
+        # while that window's account snapshot is still current.
+        current = {
+            (bucket.id, bucket.resets_at)
+            for bucket in account_windows
+            if bucket.value_status == "current"
+        }
         self._window_registry = {
-            bucket_id: self._aged(bucket, now, previous=True)
+            bucket_id: self._aged(bucket, now, previous=(bucket_id, bucket.resets_at) not in current)
             for bucket_id, bucket in self._window_registry.items()
         }
 

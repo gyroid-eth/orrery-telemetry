@@ -220,12 +220,13 @@ class ClaudeAccountQuotaProvider:
 
     def _retained_or_unavailable(self, observed_at: int, reason: str) -> QuotaSnapshot:
         if self._last_authenticated is not None:
+            if reason == "account_refresh_scheduled":
+                if self._last_authenticated.buckets:
+                    return replace(self._last_authenticated, reason=reason)
+                # The empty result still establishes the account freshness floor.
+                return self._last_authenticated
             if self._last_authenticated.buckets:
                 return self._last_authenticated.with_status("stale", reason)
-            # Preserve the authenticated empty response's original observation
-            # time and reason as the account freshness floor.
-            if reason == "account_refresh_scheduled":
-                return self._last_authenticated
             return replace(self._last_authenticated, reason=reason)
         return self._unavailable(observed_at, reason)
 
