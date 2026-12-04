@@ -12,6 +12,7 @@ import shlex
 import signal
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -1324,6 +1325,10 @@ def test_context_follows_verified_codex_launch_compact_and_same_name_new_session
 @pytest.mark.parametrize(("collision", "evidence"), [
     (False, "valid"), (True, "valid"), (True, "wrong-marker"),
     (True, "global-only"), (True, "wrong-receipt"), (True, "missing-marker"),
+    (True, "public-receipt"), (True, "symlink-receipt"), (True, "index-unavailable"),
+    (False, "public-receipt"), (False, "index-symlink"), (True, "index-symlink"),
+    (True, "runtime-symlink"), (False, "writable-index"), (False, "writable-runtime"),
+    (True, "invalid-last-reason"),
 ])
 def test_roster_context_with_same_name_in_another_project(binding_env, monkeypatch, collision, evidence):
     """A verified live child is not ambiguous merely because an old project used its name."""
@@ -1352,6 +1357,20 @@ def test_roster_context_with_same_name_in_another_project(binding_env, monkeypat
     receipt = binding_env["runtime"] / "session_index" / f"{AGENT_ID}.json"
     if evidence == "wrong-receipt":
         receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "project_key": "other-project"}))
+    elif evidence in {"public-receipt", "invalid-last-reason"}:
+        receipt.chmod(0o644)
+        if evidence == "invalid-last-reason":
+            launch.write_text(json.dumps({**json.loads(launch.read_text()), "last_reason": []}))
+    elif evidence == "symlink-receipt":
+        target = receipt.rename(receipt.with_name("receipt-target.json"))
+        receipt.symlink_to(target)
+    elif evidence in {"index-symlink", "runtime-symlink"}:
+        directory = receipt.parent if evidence == "index-symlink" else binding_env["runtime"]
+        target = directory.rename(directory.with_name("receipt-store"))
+        directory.symlink_to(target, target_is_directory=True)
+    elif evidence in {"writable-index", "writable-runtime"}:
+        directory = receipt.parent if evidence == "writable-index" else binding_env["runtime"]
+        directory.chmod(0o775)
     pane_marker = {"wrong-marker": "f" * 32, "missing-marker": ""}.get(evidence, marker)
     key = "AGENTSTACK_CODEX_LAUNCH_ID"
     session = {"created": 100, "title": "", "cmd": "codex", "attached": False,
@@ -1359,6 +1378,7 @@ def test_roster_context_with_same_name_in_another_project(binding_env, monkeypat
     local = "" if evidence == "global-only" else f"{key}={pane_marker}"
     session["_display_environment"] = {key: local}
     monkeypatch.setattr(server, "_display_tmux_state", lambda: {AGENT: session})
+    monkeypatch.setattr(server, "tmux_state", lambda: {AGENT: session})
     monkeypatch.setattr(server, "_roster_tmux_observations",
                         lambda *_: ({}, {AGENT: {key: local}}))
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
@@ -1376,26 +1396,116 @@ def test_roster_context_with_same_name_in_another_project(binding_env, monkeypat
                    "_name_substitutions", "_persistent_profiles"):
         monkeypatch.setattr(server, helper, dict)
 
+    decode_reads = []
+    decode_for = server._decode_for
+
+    def track_decode(kind, path, session_id):
+        decode_reads.append((kind, path, session_id))
+        return decode_for(kind, path, session_id)
+
+    monkeypatch.setattr(server, "_decode_for", track_decode)
     row, = server.build_agents()
-    assert row["history_binding"] == ("unconfirmed" if evidence == "wrong-receipt" else "bound")
-    if evidence == "valid":
+    invalid_receipt = evidence in {
+        "wrong-receipt", "public-receipt", "symlink-receipt", "index-symlink",
+        "runtime-symlink", "writable-index", "writable-runtime", "invalid-last-reason",
+    }
+    if evidence in {"valid", "index-unavailable"}:
+        assert decode_reads == [("codex", str(binding_env["transcript"]), SESSION_ID)]
         assert row["project_key"] == str(binding_env["project"])
         assert row["ctx_used"] == 50
         assert row["ctx_window_tokens"] == 100000
     else:
-        assert row["project_key"] is None
+        assert row["project_key"] == (None if collision else str(binding_env["project"]))
         assert row["ctx_used"] is None
+        assert not decode_reads
+    assert row["history_binding"] == ("unconfirmed" if invalid_receipt else "bound")
+    light_row = server.history_binding_row(AGENT)
+    assert light_row is not None
+    for field in ("history_binding", "history_binding_reason_code", "transcript_path", "history_session_id"):
+        assert light_row[field] == row.get(field)
+    if invalid_receipt:
+        assert light_row["transcript_path"] is None
+        assert light_row["history_session_id"] is None
+    if evidence == "invalid-last-reason":
+        assert light_row["history_binding_reason_code"] == "hook_not_observed"
 
     # NETWORK must apply the same launch admission for a colliding name.
     node = {"name": AGENT, "program": "codex", "last_active": 101}
     monkeypatch.setattr(server, "_raw_graph", lambda: {"nodes": [node]})
     monkeypatch.setattr(server, "_graph_keep", lambda *_: ({AGENT}, 101, {AGENT: session}, {}, None))
     monkeypatch.setattr(server, "_agent_process_alive", lambda *_: True)
-    monkeypatch.setattr(server, "_agent_runtime", lambda *_: {"ctx_used": None})
+    pane_context = 12 if evidence == "index-unavailable" else None
+    monkeypatch.setattr(server, "_agent_runtime", lambda *_: {"ctx_used": pane_context})
+    if evidence == "index-unavailable":
+        # A scoped fallback lookup still succeeds without the collision index.
+        monkeypatch.setattr(server, "_batched_registrations", lambda: None)
+        assert server._resume_registration(AGENT, {"codex"})["agent_id"] == AGENT_ID
     graph_row, = server.graph_payload(7, False)["nodes"]
-    assert graph_row["ctx_used"] == row["ctx_used"]
+    assert graph_row["ctx_used"] == (pane_context if evidence == "index-unavailable" else row["ctx_used"])
     if evidence == "valid":
         assert graph_row["ctx_window"] == row["ctx_window"]
+
+
+@pytest.mark.parametrize(("entry", "link", "case"), [
+    ("tmp", "private/tmp", "standard"),
+    ("var", "/private/var", "standard"),
+    ("etc", "private/etc", "standard"),
+    ("tmp", "private/tmp", "foreign-owner"),
+    ("tmp", "private/var", "unexpected-target"),
+    ("shortcut", "private/tmp", "unknown-entry"),
+    ("tmp", "private/tmp", "non-darwin"),
+    ("tmp", "private/tmp", "index-symlink"),
+    ("var", "private/var", "receipt-symlink"),
+])
+def test_darwin_codex_receipt_root_alias(binding_env, tmp_path, monkeypatch, entry, link, case):
+    launch, marker = _prepare_child(binding_env, now=100)
+    assert _record(binding_env, launch, marker) == "bound"
+
+    filesystem = tmp_path / "filesystem"
+    canonical_entry = "tmp" if case == "unknown-entry" else entry
+    index = filesystem / "private" / canonical_entry / "runtime" / "session_index"
+    index.parent.mkdir(parents=True)
+    (binding_env["runtime"] / "session_index").rename(index)
+    if case == "index-symlink":
+        target = index.rename(index.with_name("actual_index"))
+        index.symlink_to(target.name, target_is_directory=True)
+    elif case == "receipt-symlink":
+        receipt = index / f"{AGENT_ID}.json"
+        target = receipt.rename(index / "actual_receipt.json")
+        receipt.symlink_to(target.name)
+    (filesystem / entry).symlink_to(link, target_is_directory=True)
+
+    # Substitute the filesystem root and the simulated OS entry's owner only.
+    # The directory walk, readlink and symlink refusal use real descriptors.
+    filesystem_info = filesystem.stat()
+    open_path = os.open
+    lstat_path = os.lstat
+
+    def open_fixture_root(path, flags, *args, **kwargs):
+        return open_path(filesystem if path == "/" else path, flags, *args, **kwargs)
+
+    def lstat_system_entry(path, *, dir_fd=None):
+        info = lstat_path(path, dir_fd=dir_fd)
+        if path == entry and dir_fd is not None and os.path.samestat(os.fstat(dir_fd), filesystem_info):
+            fields = list(info)
+            fields[stat.ST_UID] = 1 if case == "foreign-owner" else 0
+            return os.stat_result(fields)
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server.sys, "platform", "linux" if case == "non-darwin" else "darwin")
+        patch.setattr(server.os, "open", open_fixture_root)
+        patch.setattr(server.os, "lstat", lstat_system_entry)
+        patch.setattr(server, "SESSION_INDEX_DIR", f"/{entry}/runtime/session_index")
+        binding = server._codex_history_binding(AGENT, now=200)
+        if case == "standard":
+            assert binding["history_binding"] == "bound"
+            assert binding["transcript_path"] == str(binding_env["transcript"])
+            provenance, reason = server._codex_resume_provenance(AGENT, transcript_path=binding["transcript_path"])
+            assert reason is None and provenance["launch_origin"] == "child"
+        else:
+            assert binding["history_binding"] == "unconfirmed"
+            assert "transcript_path" not in binding
 
 
 def test_startup_expectation_invalidates_an_unclaimed_resume_fallback(

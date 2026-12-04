@@ -366,6 +366,10 @@ def test_graph_reads_the_bound_context_and_keeps_pane_fallback(tmp_path, monkeyp
     pane = {"ctx_used": 12}
     monkeypatch.setattr(server, "_agent_runtime", lambda *_: pane)
     monkeypatch.setattr(server, "_resume_registration", lambda *_: {"agent_id": 1})
+    if provider == "codex":
+        index = server._RegistrationIndex()
+        index.project_by_name[name] = "fixture-project"
+        monkeypatch.setattr(server, "_batched_registrations", lambda: index)
     monkeypatch.setattr(server, "_history_binding_fields", lambda *_, **__: binding)
     monkeypatch.setattr(server, "_card_codex_provenance",
                         lambda *_: {"launch_origin": "standalone", "expected_at": 1})
