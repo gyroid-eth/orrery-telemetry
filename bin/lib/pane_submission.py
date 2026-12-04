@@ -139,13 +139,24 @@ CODEX_EFFORT_FOOTER = re.compile(
     r'[^·\n]+\s+(?:default|none|minimal|low|medium|high|xhigh|max|ultra)(?:\s+·(?:\s+.*)?)?', re.I)
 # Codex marks the viewport edge with a dim arrow, even flush against the text.
 CODEX_SCROLL_ARROW = re.compile(rf'{DIM.pattern}([↑↓])(?:{SGR.pattern})*[ \t]*$')
-NOTICE_TRAILER = re.compile(r'\s*(?:\.{3}\s+)?(?:Fetch inbox to read the rest\.|Please call fetch_inbox to read it\.)$')
 NOTICE_HEAD = re.compile(r'^ORRERY Mail notification: message (?:#(?P<id>[1-9][0-9]*) )?from ')
 NOTICE_PREFIX = 'ORRERY Mail notification: message from '  # older captures
 NOTICE_COMPLETE = '. Body (complete; no inbox fetch needed): '
 NOTICE_PREVIEW = '. Body preview: '
-NOTICE_PREVIEW_END = ' ... Fetch inbox to read the rest.'
-NOTICE_FETCH = '. Please call fetch_inbox to read it.'
+NOTICE_PREVIEW_HINT = 'Call the ORRERY Mail fetch_inbox tool to read the rest.'
+NOTICE_FETCH_HINT = 'Please call the ORRERY Mail fetch_inbox tool to read it.'
+LEGACY_NOTICE_PREVIEW_HINT = 'Fetch inbox to read the rest.'
+LEGACY_NOTICE_FETCH_HINT = 'Please call fetch_inbox to read it.'
+NOTICE_PREVIEW_END = ' ... ' + NOTICE_PREVIEW_HINT
+NOTICE_FETCH = '. ' + NOTICE_FETCH_HINT
+NOTICE_TRAILER = re.compile(
+    r'\s*(?:\.{3}\s+)?(?:(?:'
+    + '|'.join(map(re.escape, (NOTICE_PREVIEW_HINT, LEGACY_NOTICE_PREVIEW_HINT)))
+    + r')|(?:\.\s+)?(?:'
+    + '|'.join(map(re.escape, (NOTICE_FETCH_HINT, LEGACY_NOTICE_FETCH_HINT)))
+    + r'))$'
+)
+NOTICE_BODY = re.compile('|'.join(map(re.escape, (NOTICE_COMPLETE, NOTICE_PREVIEW))))
 
 
 @dataclass(frozen=True)
@@ -1404,15 +1415,46 @@ def _claude_notice_rows(height, start):
     return min(CLAUDE_NOTICE_MAX_ROWS, max(current, room))
 
 
+def _notice_body_marker(text):
+    marker = NOTICE_BODY.search(text)
+    if marker is not None and marker[0] == NOTICE_PREVIEW:
+        complete = next((match for match in NOTICE_BODY.finditer(text, marker.end())
+                         if match[0] == NOTICE_COMPLETE), None)
+        # A preview can open with a quote of the complete body marker.
+        if complete is not None and (
+                not text.endswith((' ' + NOTICE_PREVIEW_HINT, ' ' + LEGACY_NOTICE_PREVIEW_HINT))
+                or text[marker.end():complete.start()].strip()):
+            return complete
+    return marker
+
+
+def _legacy_notice_text(text):
+    if not NOTICE_HEAD.match(text):
+        return text
+    if text.endswith(NOTICE_FETCH):
+        return text.removesuffix(NOTICE_FETCH_HINT) + LEGACY_NOTICE_FETCH_HINT
+    if NOTICE_PREVIEW in text and text.endswith(' ' + NOTICE_PREVIEW_HINT):
+        return text.removesuffix(NOTICE_PREVIEW_HINT) + LEGACY_NOTICE_PREVIEW_HINT
+    return text
+
+
 def _claude_notice_variants(text, *, resuming=False):
     base = notice_prefix(text)
     if not base:
         return ()
-    head, separator, body = text.partition(NOTICE_COMPLETE)
-    if not separator and text.endswith(NOTICE_PREVIEW_END):
-        head, separator, body = text.removesuffix(NOTICE_PREVIEW_END).partition(NOTICE_PREVIEW)
-    if not separator:
-        return (text,) if text.endswith(NOTICE_FETCH) else ()
+    marker = _notice_body_marker(text)
+    fetch_trailer = next((trailer for trailer in (NOTICE_FETCH, '. ' + LEGACY_NOTICE_FETCH_HINT)
+                          if text.endswith(trailer)), '')
+    if fetch_trailer and (marker is None or marker[0] == NOTICE_PREVIEW):
+        head, body = text.removesuffix(fetch_trailer), ''
+    elif marker is not None and (marker[0] == NOTICE_COMPLETE or
+                                 text.endswith((NOTICE_PREVIEW_HINT, LEGACY_NOTICE_PREVIEW_HINT))):
+        head, body = text[:marker.start()], text[marker.end():]
+        if marker[0] == NOTICE_PREVIEW:
+            body = NOTICE_TRAILER.sub('', body)
+        fetch_trailer = NOTICE_FETCH
+    else:
+        return ()
     # Fixed cuts let a retry reconstruct the exact transmitted text after a
     # resize. The pane receipt binds that text to the full original notice.
     # Keep a useful amount of the body; a 24-character fragment is not.  The
@@ -1429,20 +1471,22 @@ def _claude_notice_variants(text, *, resuming=False):
     else:
         sender_part, separator, subject = rest.partition(': ')
         prefix = f'{base}{sender_part}'
-    fetch = [head + NOTICE_FETCH]
+    fetch = [head + fetch_trailer]
     if separator:
-        fetch.extend(f'{prefix}: {subject[:cut].rstrip()}…{NOTICE_FETCH}'
+        fetch.extend(f'{prefix}: {subject[:cut].rstrip()}…{fetch_trailer}'
                      for cut in (80, 60, 40, 30, 20, 12, 8, 4) if cut < len(subject))
-        fetch.append(prefix + NOTICE_FETCH)
+        fetch.append(prefix + fetch_trailer)
         sender = rest.split(' [', 1)[0].split(': ', 1)[0].strip()
         if sender:
             # Last resort: keep the sender and the inbox hint, drop the
             # importance tag and subject so a 55-column editor still fits.
-            fetch.append(f'{base}{sender}{NOTICE_FETCH}')
+            fetch.append(f'{base}{sender}{fetch_trailer}')
     variants = [text, *previews, *fetch]
     if resuming and 24 < len(body):
         # Only an existing receipt can name this older, shorter shape.
         variants.append(head + NOTICE_PREVIEW + body[:24].rstrip() + NOTICE_PREVIEW_END)
+    if resuming:
+        variants.extend(map(_legacy_notice_text, tuple(variants)))
     return tuple(dict.fromkeys(variants))
 
 
@@ -1478,6 +1522,9 @@ def _same_clipped_prefix(view, text):
     rows = [line for line in rows if line]
     if not width or not rows:
         return False
+    # Only count the matched portion before the trailer, even when the
+    # captured row shows just a prefix of that trailer.
+    content_end = len(NOTICE_TRAILER.sub('', text.rstrip()))
     # The visible slice sits at the end of the notice. Repeated Japanese
     # phrases make the same row appear many times, so try the last
     # occurrences first instead of the first few.
@@ -1503,7 +1550,7 @@ def _same_clipped_prefix(view, text):
             # does not fit after the last visible row.
             if _row_width(rows[-1]) + _row_width(remaining[0]) <= width:
                 continue
-            if visible_cells(''.join(rows)) < 24:
+            if visible_cells(text[start:min(cursor, content_end)]) < 24:
                 continue
             return True
     return False
@@ -1668,13 +1715,29 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             # These commands need picker proof. Refuse before pasting when the
             # terminal cannot provide the guarded key state or the full menu.
             return defer('refused', 'completion_generation_unavailable')
+
+        def stored_digest():
+            try:
+                return os.pread(fd, hashlib.sha256().digest_size, 0)
+            except OSError:
+                # A fixture lock may be a pipe or /dev/null; it cannot own a
+                # receipt, so no clipped draft can be claimed from it.
+                return b''
+
         original = text
         variants = (_claude_notice_variants(text, resuming=resuming)
                     if before.editor == 'claude' and claim_handoff is not None else ())
-        if resuming and variants:
-            stored = os.pread(fd, hashlib.sha256().digest_size, 0)
-            text = next((candidate for candidate in variants[1:]
-                         if _notice_paste_digest(before, candidate, original=original) == stored), original)
+        if resuming and NOTICE_HEAD.match(original):
+            legacy = _legacy_notice_text(original)
+            if (variants or legacy != original) and (stored := stored_digest()):
+                originals = dict.fromkeys((original, legacy))
+                candidates = dict.fromkeys((original, legacy, *variants))
+                for source in originals:
+                    matching = next((candidate for candidate in candidates if
+                                     _notice_paste_digest(before, candidate, original=source) == stored), None)
+                    if matching is not None:
+                        original, text = source, matching
+                        break
         digest = _notice_paste_digest(before, text, original=original)
         sized_notice = bool(variants and before.claude_notice_size is not None)
 
@@ -1687,14 +1750,6 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if marker and int(marker[1] or 0) == text.count('\n'):
                     return digest + view.claude_paste.encode()
             return b''
-
-        def stored_digest():
-            try:
-                return os.pread(fd, len(digest), 0)
-            except OSError:
-                # A fixture lock may be a pipe or /dev/null; it cannot own a
-                # receipt, so no clipped draft can be claimed from it.
-                return b''
 
         def same_draft(view):
             if view.editor != before.editor or view.waiting or view.selected:

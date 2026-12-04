@@ -1,5 +1,6 @@
 """Selection evidence for the terminal submission used by the Mail watcher."""
 
+import hashlib
 import itertools
 import json
 import os
@@ -253,7 +254,7 @@ def test_claude_pastes_only_the_notice_that_fits_the_viewport(monkeypatch, tmp_p
     if layout == 'room-for-full':
         assert pasted == notice
         return
-    assert 'Body preview: ' in pasted and pasted.endswith('Fetch inbox to read the rest.')
+    assert 'Body preview: ' in pasted and pasted.endswith(submission['NOTICE_PREVIEW_END'])
     assert len(pasted) < len(notice)
 
     # Retain the receipt from a paste whose last admission check was interrupted.
@@ -1413,6 +1414,37 @@ def _clipped_hermes_fixture(submission, notice, *, width=64):
     return pending, idle
 
 
+@pytest.mark.parametrize(('separator', 'hint_name', 'visible_body_cells'), [
+    (' ... ', 'NOTICE_PREVIEW_HINT', 0),
+    (' ... ', 'NOTICE_PREVIEW_HINT', 25),
+    ('. ', 'NOTICE_FETCH_HINT', 23),
+    ('. ', 'NOTICE_FETCH_HINT', 24),
+])
+def test_hermes_needs_identity_evidence_before_a_clipped_notice_trailer(
+        separator, hint_name, visible_body_cells):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    width = 44
+    head = 'ORRERY Mail notification: message #42 from Sender [normal]: Subject'
+    if hint_name == 'NOTICE_PREVIEW_HINT':
+        head += submission['NOTICE_PREVIEW']
+    hint = submission[hint_name]
+    hint_column = visible_body_cells + len(separator) if visible_body_cells else 0
+    padding = (hint_column - 2 - len(head) - len(separator)) % width
+    body = 'A' * (width + padding)
+    notice = head + body + separator + hint
+    other = notice.replace('#42', '#43').replace(body, 'B' * len(body))
+    visible = _wrapped_hermes_rows(notice, width)[-2].strip()
+    assert len(visible) - len(visible.lstrip('A')) == visible_body_cells
+    assert hint[:12] in visible and hint not in visible
+    screen = [' ☤ fixture · 2%', '─' * width, visible, '─' * width]
+    metadata = f'{FIXTURE_SOCKET}\t100\t%1\t200\t0\t0\t0\t1\thermes'
+    view = submission['frame'](metadata, screen, '%1')
+    assert view is not None and view.hermes and view.bottom_clipped
+    assert not submission['same_notice'](view, other, allow_clipped=True)
+    assert not submission['ready'](view, other)
+    assert submission['ready'](view, notice) is (visible_body_cells >= 24)
+
+
 @pytest.mark.parametrize('owned', [True, False])
 def test_watcher_recovers_only_its_own_clipped_hermes_draft(monkeypatch, tmp_path, owned):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
@@ -1823,7 +1855,7 @@ def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypat
     assert result == 'accepted' and not waits and pasted
     if pasted[0] != CLAUDE_400:
         assert 'Body preview: ' in pasted[0]
-        body = pasted[0].split('Body preview: ', 1)[1].rsplit(' ... Fetch', 1)[0]
+        body = pasted[0].split('Body preview: ', 1)[1].removesuffix(submission['NOTICE_PREVIEW_END'])
         assert len(body) >= 120
     # The same text is wrapped over several rows and the prompt moves up; a
     # one-line, fixed-prompt screen would not exercise the height estimate.
@@ -1837,6 +1869,45 @@ def test_claude_keeps_a_400_character_japanese_mail_long_at_85_columns(monkeypat
     result, pasted, waits = _submit_claude_at(
         monkeypatch, tmp_path, 85, 32, 3, short)
     assert result == 'accepted' and not waits and pasted == [short]
+
+
+def test_claude_shortens_the_subject_of_a_bodyless_notice_to_fit(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    head = 'ORRERY Mail notification: message #44060 from Sender [high]: '
+    subject = '件' * 73
+    notice = head + subject + submission['NOTICE_FETCH']
+
+    result, pasted, waits = _submit_claude_at(monkeypatch, tmp_path, 55, 6, 2, notice)
+
+    assert result == 'accepted' and not waits
+    [short] = pasted
+    assert short.startswith(head + '件')
+    assert short.endswith('…' + submission['NOTICE_FETCH'])
+    assert subject not in short
+
+
+@pytest.mark.parametrize('hint_name', [None, 'NOTICE_PREVIEW_HINT', 'LEGACY_NOTICE_PREVIEW_HINT'])
+def test_claude_keeps_a_literal_preview_marker_in_a_complete_notice_subject(monkeypatch, tmp_path, hint_name):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
+    subject = 'Parser. Body preview: fixture'
+    body = '確認してください。' * 100
+    if hint_name:
+        body += ' ' + submission[hint_name]
+    notice = formatter({'id':42, 'from':'Sender', 'importance':'high', 'subject':subject, 'body_md':body})
+    head = 'ORRERY Mail notification: message #42 from Sender [high]: ' + subject
+    assert notice == head + submission['NOTICE_COMPLETE'] + body
+
+    original, *shortened = submission['_claude_notice_variants'](notice)
+    assert original == notice and shortened
+    assert all(submission['NOTICE_COMPLETE'] not in candidate for candidate in shortened)
+
+    result, pasted, waits = _submit_claude_at(monkeypatch, tmp_path, 85, 32, 3, notice)
+
+    assert result == 'accepted' and not waits
+    [short] = pasted
+    assert short.startswith(head + submission['NOTICE_PREVIEW'] + '確認')
+    assert short.endswith(submission['NOTICE_PREVIEW_END'])
 
 
 @pytest.mark.parametrize('editor', ['claude', 'codex', 'dsh', 'hermes', 'agy'])
@@ -1870,17 +1941,107 @@ def test_claude_short_forms_keep_the_message_id_and_old_receipts_still_work():
     def body_cut(variant):
         if 'Body preview: ' not in variant:
             return None
-        return len(variant.split('Body preview: ', 1)[1].rsplit(' ... Fetch', 1)[0])
+        return len(submission['NOTICE_TRAILER'].sub('', variant.split('Body preview: ', 1)[1]))
 
     assert 24 not in {body_cut(variant) for variant in variants}
     resumed = submission['_claude_notice_variants'](notice, resuming=True)
-    assert 24 in {body_cut(variant) for variant in resumed}
+    oldest = [variant for variant in resumed if body_cut(variant) == 24]
+    assert any(variant.endswith(submission['LEGACY_NOTICE_PREVIEW_HINT']) for variant in oldest)
+    assert all(not variant.endswith((submission['LEGACY_NOTICE_PREVIEW_HINT'],
+                                     submission['LEGACY_NOTICE_FETCH_HINT'])) for variant in variants)
     old = notice.replace('message #44060 from', 'message from')
     assert all(variant.startswith('ORRERY Mail notification: message from ')
                for variant in submission['_claude_notice_variants'](old))
     assert submission['_notice_paste_digest'](
         submission['Frame'](Path('/tmp/fixture.sock'), 100, '%1', 200, '', False,
                             editor='claude'), notice)
+
+
+@pytest.mark.parametrize('hint_name', [
+    'LEGACY_NOTICE_PREVIEW_HINT', 'LEGACY_NOTICE_FETCH_HINT', 'NOTICE_PREVIEW_HINT', 'NOTICE_FETCH_HINT',
+])
+def test_notice_hints_do_not_prove_clipped_draft_identity(hint_name):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    hint = submission[hint_name]
+    unique = 'A specific notification with enough identifying content'
+    notice = f'ORRERY Mail notification: message #12 from Sender. {unique} {hint}'
+    frame = submission['Frame']
+
+    def capture(draft):
+        return frame(FIXTURE_SOCKET, 100, '%1', 200, draft, False,
+                     editor='claude', bracketed=True, scrolled=True)
+
+    assert submission['NOTICE_TRAILER'].sub('', notice).endswith(unique)
+    assert not submission['same_notice'](capture(hint), notice, allow_clipped=True)
+    assert submission['same_notice'](capture(f'{unique} {hint}'), notice, allow_clipped=True)
+
+
+@pytest.mark.parametrize('shape', [
+    'complete-to-24', 'watcher-preview', 'runtime-preview', 'runtime-preview-quoted-complete', 'fetch-only',
+])
+@pytest.mark.parametrize('receipt_matches', [True, False])
+def test_notice_retry_can_verify_pre_upgrade_receipts(monkeypatch, tmp_path, shape, receipt_matches):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    submit = submission['submit']
+    frame = submission['Frame']
+    editor = 'codex' if shape == 'fetch-only' else 'claude'
+    header = 'ORRERY Mail notification: message #12 from Sender [normal]: Subject'
+    preview = header + '. Body preview: ' + 'The identifying content is more than 24 cells.'
+    old_hint = submission['LEGACY_NOTICE_PREVIEW_HINT']
+    new_hint = submission['NOTICE_PREVIEW_HINT']
+    if shape == 'complete-to-24':
+        body = 'Unique data for message number 12. ' * 20
+        current_source = header + submission['NOTICE_COMPLETE'] + body
+        old_source = current_source
+        old_text = header + '. Body preview: ' + body[:24].rstrip() + ' ... ' + old_hint
+    elif shape == 'fetch-only':
+        old_source = old_text = header + '. ' + submission['LEGACY_NOTICE_FETCH_HINT']
+        current_source = header + submission['NOTICE_FETCH']
+    elif shape == 'runtime-preview-quoted-complete':
+        formatter = runpy.run_path(str(ROOT / 'bin/lib/runtime_delivery.py'))['format_notification']
+        body = submission['NOTICE_COMPLETE'].strip() + ' ' + '確認してください。' * 300
+        current_source = formatter({'id':12, 'from':'Sender', 'subject':'Subject', 'body_md':body})
+        assert current_source.startswith(header + submission['NOTICE_PREVIEW'] + submission['NOTICE_COMPLETE'])
+        assert current_source.endswith(' ' + new_hint)
+        old_source = old_text = current_source.removesuffix(new_hint) + old_hint
+    else:
+        separator = ' ... ' if shape == 'watcher-preview' else ' '
+        old_source = old_text = preview + separator + old_hint
+        current_source = preview + separator + new_hint
+
+    pending = frame(FIXTURE_SOCKET, 100, '%1', 200, old_text, False, editor=editor, bracketed=True)
+    empty = frame(FIXTURE_SOCKET, 100, '%1', 200, '', False, editor=editor, bracketed=True)
+    lock = tmp_path / 'pane.lock'
+    receipt_text = old_text if old_text == old_source else f'{old_source}\0{old_text}'
+    provider = '' if editor == 'codex' else 'claude\0'
+    receipt = hashlib.sha256(f'{provider}{pending.process}\0{receipt_text}'.encode()).digest()
+    lock.write_bytes(receipt if receipt_matches else bytes(len(receipt)))
+
+    keys = []
+    waits = []
+    clock = itertools.count()
+    monkeypatch.setitem(submit.__globals__, 'try_lock', lambda _: os.open(lock, os.O_RDWR))
+    monkeypatch.setitem(submit.__globals__, 'capture', lambda *_, **__: empty if keys else pending)
+    monkeypatch.setitem(submit.__globals__, 'time', SimpleNamespace(
+        monotonic=lambda: next(clock) * .05, sleep=lambda _: None))
+
+    def command(*args):
+        assert args == ('send-keys', '-t', '%1', 'C-m')
+        keys.append(args[-1])
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    result = submit(command, lambda: True, '%1', current_source, on_wait=waits.append,
+                    claim_handoff=lambda *, resuming: resuming)
+    assert (result, keys, waits) == (('accepted', ['C-m'], []) if receipt_matches
+                                    else ('refused', [], ['editor_not_empty']))
+    if shape == 'runtime-preview-quoted-complete':
+        for source in (current_source, old_source):
+            _, *shortened = submission['_claude_notice_variants'](source)
+            previews = [candidate for candidate in shortened if submission['NOTICE_PREVIEW'] in candidate]
+            assert previews
+            for candidate in previews:
+                assert candidate.count(submission['NOTICE_PREVIEW']) == 1
+                assert candidate.startswith(header + submission['NOTICE_PREVIEW'] + submission['NOTICE_COMPLETE'])
 
 
 @pytest.mark.parametrize('delayed', ['paste', 'enter'])

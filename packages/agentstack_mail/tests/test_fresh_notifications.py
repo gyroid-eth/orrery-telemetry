@@ -260,7 +260,7 @@ sys.exit(0 if all(r['rc']==0 for r in results) else 17)
             assert result.returncode == 0, result.stderr
             observed = json.loads((tmp_path/'native-trace.json').read_text())
             delivered = 0 if transcript_first else 1
-            assert 'Body preview:' in observed[delivered]['stdout'] and 'Fetch inbox' in observed[delivered]['stdout']
+            assert 'Body preview:' in observed[delivered]['stdout'] and 'Call the ORRERY Mail fetch_inbox tool to read the rest.' in observed[delivered]['stdout']
             assert all(row['stdout'] == '' for i,row in enumerate(observed) if i != delivered)
             assert observed[0]['receipt'] is transcript_first
             assert observed[0]['candidate'] is (not transcript_first)

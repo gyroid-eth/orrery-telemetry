@@ -311,8 +311,16 @@ def test_runtime_code_has_no_legacy_claude_fallback():
             catalog = json.loads(path.read_text(encoding="utf-8"))
             assert isinstance(catalog, list) and catalog
             for item in catalog:
-                base_fields = {"provider", "template_id", "renderer_id", "template"}
                 assert item["provider"] in {"claude", "codex"}
+                if "base_template_id" in item:
+                    assert set(item) == {"provider", "template_id", "renderer_id",
+                                         "base_template_id", "instance_template_id", "coordination"}
+                    assert item["renderer_id"] == "literal-v3"
+                    project, instance = _instruction_blocks._archived_coordination_templates(catalog, item)
+                    assert project["template_id"] == item["template_id"]
+                    assert instance["template_id"] == item["instance_template_id"]
+                    continue
+                base_fields = {"provider", "template_id", "renderer_id", "template"}
                 assert isinstance(item["template"], str)
                 assert hashlib.sha256(item["template"].encode()).hexdigest() == item["template_id"]
                 if "scope_mode" in item:

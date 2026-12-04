@@ -674,8 +674,8 @@ SHAPE=legacy deliver_worker "$1/4.signal" ProbeAgent mtime-1 Sender "fixture" no
     legacy = (tmp_path / 'notice-legacy.txt').read_text()
     assert complete.startswith('ORRERY Mail notification: message #44060 from Sender [normal]: fixture. Body (complete; ')
     assert preview.startswith('ORRERY Mail notification: message #44061 from Sender [normal]: fixture. Body preview: ')
-    assert preview.endswith(' ... Fetch inbox to read the rest.')
-    assert fetch.startswith('ORRERY Mail notification: message #44062 from Sender [normal]: fixture. Please call fetch_inbox to read it.')
+    assert preview.endswith(' ... Call the ORRERY Mail fetch_inbox tool to read the rest.')
+    assert fetch.startswith('ORRERY Mail notification: message #44062 from Sender [normal]: fixture. Please call the ORRERY Mail fetch_inbox tool to read it.')
     assert legacy.startswith('ORRERY Mail notification: message from Sender [normal]: fixture. Body (complete; ')
 
 

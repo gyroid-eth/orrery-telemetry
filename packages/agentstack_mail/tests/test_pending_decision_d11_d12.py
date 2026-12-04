@@ -1377,7 +1377,7 @@ def _assert_injection_commands(commands: list[str], *, expected_count: int) -> N
     assert all(command.startswith("tmux submit-input %1 ") for command in attempts)
     pattern = re.compile(
         r"submitted %1 ORRERY Mail notification: message #[1-9][0-9]* from GreenCastle \[high\]: "
-        r"D12 completion delivery\. Please call fetch_inbox to read it\."
+        r"D12 completion delivery\. Please call the ORRERY Mail fetch_inbox tool to read it\."
     )
     assert all(pattern.fullmatch(command) for command in submitted)
 

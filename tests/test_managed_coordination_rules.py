@@ -82,7 +82,7 @@ def test_both_blocks_carry_the_operational_rules_learned_in_production():
             "agentstack-await-reply --agent-name",
             "## Reading Notifications",
             "Body (complete; no inbox fetch needed)",
-            "Fetch inbox to read the rest",
+            "Call the ORRERY Mail fetch_inbox tool to read the rest",
         ):
             assert phrase in text, (path.name, phrase)
     claude = (ROOT / "claude" / "CLAUDE.md").read_text(encoding="utf-8")
@@ -117,11 +117,21 @@ def test_notification_shapes_in_the_blocks_match_the_watcher():
     watcher = (ROOT / "hooks" / "watch_agent_mail_signals.sh").read_text(encoding="utf-8")
     for phrase in (
         "Body (complete; no inbox fetch needed)",
-        "Fetch inbox to read the rest",
-        "Please call fetch_inbox to read it",
+        "Call the ORRERY Mail fetch_inbox tool to read the rest",
+        "Please call the ORRERY Mail fetch_inbox tool to read it",
     ):
         assert phrase in watcher, phrase
-        assert phrase in (ROOT / "claude" / "CLAUDE.md").read_text(encoding="utf-8"), phrase
+    for path in ('claude/CLAUDE.md', 'codex/AGENTS.md'):
+        section = _read(path).split('## Reading Notifications\n', 1)[1].split('## Showing Files', 1)[0]
+        assert 'Body (complete; no inbox fetch needed)' in section
+        assert 'Call the ORRERY Mail fetch_inbox tool to read the rest.' in section
+        assert 'Please call the ORRERY Mail fetch_inbox tool to read it.' in section
+        assert '`FetchInboxMessage` reads the Remote Control `session-inbox`' in section
+        assert 'Always use the ORRERY Mail `fetch_inbox` tool' in section
+
+    for path in ('templates/fresh/claude/CLAUDE.md', 'templates/fresh/codex/AGENTS.md'):
+        assert '`FetchInboxMessage` reads the Remote Control `session-inbox`' in _read(path)
+        assert 'Always use the ORRERY Mail `fetch_inbox` tool' in _read(path)
 
 
 def test_delegate_skill_reads_bare_model_words_as_models_not_names():
