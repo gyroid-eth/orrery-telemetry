@@ -244,14 +244,15 @@ the maintenance window.
    The command verifies physical paths and file ownership before creating a
    backup. It rechecks the managed loopback deployment, writer inventory and
    active reservations before publication, and holds SQLite write exclusion
-   across both database replacements and final verification. A blocked plan
+   across database replacements and final verification. A blocked plan
    leaves the installation and database files untouched. The command leaves
    the existing `env.sh` and installer settings in place. The DB scope marker,
    the pinned `connections/local.json` and the protected-folder ledger activate
    instance scope. When present, the installed Codex App delivery database
-   is converted together with Mail. Without that integration there is no
-   delivery database to publish. A subsequent apply on a valid instance
-   installation returns `ALREADY_INSTANCE` without creating another backup.
+   is converted together with Mail. If the integration is installed but its
+   delivery database has not been created, it remains absent. A subsequent
+   apply on a valid instance installation returns `ALREADY_INSTANCE` without
+   creating another backup.
 4. After `CUTOVER_COMPLETE`, restore normal supervision and start Mail first.
    Check the pinned instance ID, instance-scope inbox and an existing identity
    using its legacy key. Then start Dashboard, the bridge and the remaining
@@ -282,8 +283,10 @@ AGENTSTACK_PYTHON="$PWD/.venv/bin/python" bin/agentstack-scope-migrate rollback 
 Rollback checks that the manifest covers every installation target and verifies
 the checksums before restoring the original bytes and file modes. Changed
 files or newly queued notification signals block rollback so later messages
-and settings are preserved. Keep the backup and arrange an attended restore
-that accounts for those newer writes. After successful rollback, restore
+and settings are preserved. If the delivery database was absent at cutover,
+rollback removes any delivery database created afterward to restore that absence.
+Keep the backup and arrange an attended restore that accounts for those newer
+writes. After successful rollback, restore
 supervision and verify project-scope Mail before resuming clients.
 
 ## Current limits
