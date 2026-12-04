@@ -856,7 +856,13 @@ def test_auto_switches_to_a_newer_build(tmp_path):
         health = _wait_health(stack.mail_url)
         old_pid = stack.pid()
 
-        switched = stack.install("fixture-new", extra=AUTO)
+        # This integration test exercises a successful switch, not the default
+        # outage admission threshold (covered by the deterministic gate tests).
+        # Its isolated candidate can be slow on a contended CI runner.
+        switched = stack.install(
+            "fixture-new",
+            extra={**AUTO, "AGENTSTACK_MAIL_UPDATE_OUTAGE_BUDGET": "120"},
+        )
         assert switched.returncode == 0, switched.stdout + switched.stderr
         assert "Mail is unavailable for about" in switched.stdout
         # Every switch says how to check running sessions, however short.
