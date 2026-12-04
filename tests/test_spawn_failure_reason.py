@@ -71,6 +71,48 @@ def test_errors_map_to_fixed_codes_without_their_text(error, code, stage, status
     _assert_private_absent(failure)
 
 
+@pytest.mark.parametrize(("prefix", "code"), [
+    ("ego_public_profile_required:", "ego_profile_setup"),
+    ("ego_profile_required:", "ego_profile_setup"),
+    ("ego_profile_missing:", "ego_profile_setup"),
+    ("ego lite needs ", "ego_profile_setup"),
+    ("ego_not_running:", "browser_setup"),
+    ("ego_timeout:", "browser_setup"),
+    ("ego_shim_path:", "browser_setup"),
+    ("On WSL2, ego lite ", "browser_setup"),
+    ("ego lite on WSL2 ", "browser_setup"),
+    ("Windows interop is unavailable for My Browser.", "browser_setup"),
+    ("My Browser changed in Settings.", "browser_setup"),
+    ("This My Browser choice has not been verified on this OS.", "browser_setup"),
+    ("Start Microsoft Edge on Windows.", "browser_setup"),
+    ("ORRERY cannot read Brave Browser's debugging status.", "browser_setup"),
+    ("Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS", "launch_folder"),
+    ("This connection is available only in its configured workspaces.", "launch_folder"),
+])
+def test_setup_errors_report_a_fixed_settings_reason(prefix, code):
+    failure = spawn_failure.describe({"error": prefix + " " + PRIVATE[0]})
+    assert (failure["code"], failure["stage"]) == (code, "settings")
+    assert spawn_failure.LOG_HINT not in failure["text"]
+    _assert_private_absent(failure["text"])
+    _assert_private_absent(spawn_failure.log_line("FixtureCurie", "claude", failure))
+
+
+@pytest.mark.parametrize("error_code", ["launch_directory", "connection_workspace_not_allowed"])
+def test_directory_error_code_survives_unrecognized_error_text(error_code):
+    failure = spawn_failure.describe({"error_code": error_code, "error": PRIVATE[0]})
+    assert (failure["code"], failure["stage"]) == ("launch_folder", "settings")
+    assert spawn_failure.LOG_HINT not in failure["text"]
+    _assert_private_absent(failure)
+    assert spawn_failure.describe({"error_code": [error_code]})["code"] == "launcher_exit"
+
+
+def test_unavailable_claude_cli_uses_its_fixed_name():
+    failure = spawn_failure.describe({"error": "could not find the claude a child would run " + PRIVATE[0]})
+    assert (failure["code"], failure["cli"], failure["stage"]) == ("cli_missing", "Claude", "startup")
+    assert failure["text"] == "Claude could not be found on the computer."
+    assert spawn_failure.describe({"error": "not_running"})["code"] == "browser_setup"
+
+
 def test_launcher_line_is_validated_field_by_field():
     assert spawn_failure.parse_line("[launch-failure] code=early_exit cli=Claude seconds=2 exit=1") == {
         "code": "early_exit", "cli": "Claude", "seconds": 2, "exit_status": 1}

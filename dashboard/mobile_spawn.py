@@ -297,14 +297,19 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
 def _failure_detail(response):
     """The stage and fixed sentence of a failed launch, rebuilt here.
 
-    Only the record's code, integers and fixed names are used; an older
-    Telemetry without the record is mapped from its error by fixed patterns.
+    Only the record's code, integers and fixed names are used. An older
+    Telemetry's generic failure can be refined by fixed error patterns.
     Launcher text never reaches the phone.
     """
     result = response.get('result')
     if isinstance(result, dict):
         response = {**response, **result}
-    record = spawn_failure.public(response.get('failure'), legacy_result=response)
+    failure = response.get('failure')
+    if isinstance(failure, dict) and failure.get('code') == 'launcher_exit':
+        inferred = spawn_failure.describe(response)
+        if inferred['code'] != 'launcher_exit':
+            return inferred['stage'], inferred['text']
+    record = spawn_failure.public(failure, legacy_result=response)
     return record['stage'], record['text']
 
 
@@ -325,20 +330,20 @@ def _failure_reason(response):
         return 'model_unavailable'
     if code == 'launch_directory':
         return 'launch_directory'
+    for code in (failure.get('code') if isinstance(failure, dict) else None,
+                 spawn_failure.describe(response)['code']):
+        if code in ('browser_setup', 'ego_profile_setup', 'codex_browser_config'):
+            return 'browser_setup'
+        if code == 'launch_folder':
+            return 'launch_directory'
     error = response.get('error')
     error = error if isinstance(error, str) else ''
     detail = response.get('detail')
     lines = detail.splitlines() if isinstance(detail, str) else []
     if error == 'unsupported_mcp_selection' or 'Harness prepare failed: unsupported_mcp_selection' in lines:
         return 'unsupported_tools'
-    if error.startswith(('My Chrome requires ', 'Install Node.js to use Chrome DevTools')):
-        return 'browser_setup'
-    if any(line.startswith('child_resume: tools.browser for a Codex child needs ') for line in [error, *lines]):
-        return 'browser_setup'
     if error.startswith(('configured URL/model selection is unavailable', 'model not allowed', 'unsupported model')):
         return 'model_unavailable'
-    if error.startswith(('dir must ', 'dir does not exist:', 'working directory ', 'work_dir ')):
-        return 'launch_directory'
     if error.startswith('spawn launcher did not finish readiness checks'):
         return 'check_graph'
     return 'check_settings'
@@ -460,7 +465,16 @@ class MobileSpawn:
                 _, roots, home = _directory_scope(self._directories(None, 'scope'))
             presets = [{'path': root, 'label': posixpath.basename(root) or root} for root in roots]
             preset_paths = roots
-        reason = ((source.get('browser') or {}).get('ego') or {}).get('reason') or ''
+        browser = source.get('browser') or {}
+        reason = (browser.get('ego') or {}).get('reason') or ''
+        ego_profiles = None
+        if any(key in browser for key in ('public_profile', 'login_profile_count', 'login_profiles')):
+            login_count = browser.get('login_profile_count')
+            if type(login_count) is not int or login_count < 0:
+                logins = browser.get('login_profiles')
+                login_count = len(logins) if isinstance(logins, list) else 0
+            ego_profiles = {'public': bool(browser.get('public_profile')), 'login': login_count == 1,
+                            'login_count': login_count}
         token = secrets.token_hex(16)
         with self._lock:
             last_path = self._last_directory
@@ -494,6 +508,7 @@ class MobileSpawn:
             **({'folder_picker': True} if self._directories is not None and self._search is not None else {}),
             **({'last_directory': last} if last is not None else {}),
             'browser_ego_reason':reason if isinstance(reason, str) else '',
+            **({'browser_ego_profiles': ego_profiles} if ego_profiles is not None else {}),
         }
 
     def folders(self, epoch, token, index=None, *, query=None, validate_only=False):

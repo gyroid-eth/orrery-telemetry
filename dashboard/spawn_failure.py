@@ -31,6 +31,7 @@ TEXTS = {
                                             "Add the credential, then try again."),
     "tools_unavailable": ("settings", "The selected tools cannot be used with this harness."),
     "browser_setup": ("settings", "The browser for this agent is not set up on the computer."),
+    "ego_profile_setup": ("settings", "ego lite needs a configured profile in Telemetry Settings for this sign-in choice."),
     "codex_browser_config": ("settings", "Codex Browser requires [mcp_servers.chrome-devtools] "
                                          "or a chrome-devtools-mcp server in config.toml."),
     "codex_hook_review": ("settings", "The current ORRERY hooks need review. Open Codex /hooks, "
@@ -67,24 +68,45 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 _PROVIDER = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _EXIT_IN_ERROR = re.compile(r"\((?:spawn launcher|worktree checkout) exited with status (-?\d{1,6})\)\s*(?:;|$)"
                             r"|^(?:spawn launcher|worktree checkout) exited with status (-?\d{1,6})\b")
+_CLAUDE_CLI_MISSING = "could not find the claude a child would run"
+_PERSONAL_BROWSER_ERRORS = tuple(
+    prefix.format(app=app)
+    for app in ("Google Chrome", "Brave Browser", "Microsoft Edge")
+    for prefix in ("{app} was not found ", "Start {app} on ", "Remote debugging is unavailable in {app} ",
+                   "ORRERY cannot read {app}'s debugging status.", "ORRERY cannot check {app} on ",
+                   "{app}'s DevTools did not respond ", "ORRERY could not check {app} on ")
+)
 
 # Fixed prefixes of dashboard and launcher errors (never their free text).
 _ERROR_CODES = (
-    (("dir must ", "dir does not exist:", "working directory ", "work_dir "), "launch_folder"),
+    (("dir must ", "dir does not exist:", "working directory ", "work_dir ",
+      "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS",
+      "This connection is available only in its configured workspaces."), "launch_folder"),
     (("name invalid", "name is occupied", "no available agent name"), "agent_name"),
     (("configured URL/model selection is unavailable", "model not allowed", "unsupported model",
       "model and harness are unavailable", "unsupported harness", "unsupported helper model", "provider not allowed",
       "effort not supported", "effort required"),
      "model_unavailable"),
     (("unsupported_mcp_selection",), "tools_unavailable"),
-    (("My Chrome requires ", "Install Node.js to use Chrome DevTools"), "browser_setup"),
+    (("ego_public_profile_required:", "ego_profile_required:", "ego_profile_missing:", "ego lite needs "),
+     "ego_profile_setup"),
+    (("ego_not_running", "ego_not_installed:", "ego_interop_unavailable:", "ego_timeout:", "ego_error:",
+      "ego_platform_unsupported:", "ego_shim_path:", "On WSL2, ego lite ", "ego lite ",
+      "ego-browser.exe is not installed ", "The ego lite shim ", "My Browser ", "This My Browser choice ",
+      "My Chrome requires ", "Install Node.js to use Chrome DevTools", "Temporary Chrome needs ",
+      "Windows interop is unavailable", "Windows interop could not resolve the My Browser data directory.",
+      "Windows did not report a local browser data directory.",
+      "An inherited browser MCP has tool restrictions.", "Chrome is not running on ",
+      "Chrome's remote debugging is unavailable on ", "Chrome's DevTools did not respond ",
+      "ORRERY cannot read Chrome's debugging status.", "ORRERY cannot check Windows Chrome from WSL.",
+      "ORRERY could not check Chrome on ", *_PERSONAL_BROWSER_ERRORS), "browser_setup"),
     (("child_resume: tools.browser for a Codex child needs ",), "codex_browser_config"),
     (("register_agent ", "set_contact_policy failed", "invalid child name from register",
       "parent registration token unavailable"), "registration"),
     (("worktree checkout",), "checkout"),
     (("agentstack: cannot resolve repository metadata",), "git_metadata"),
     (("agentstack: ",), "workspace"),
-    (("Error: no usable Codex CLI found",), "cli_missing"),
+    (("Error: no usable Codex CLI found", _CLAUDE_CLI_MISSING), "cli_missing"),
     (("Claude Code's first-run setup",), "cli_setup"),
     (("Claude Code is asking a one-time question",), "cli_question"),
     (("spawn launcher did not finish readiness checks",), "not_ready"),
@@ -116,6 +138,12 @@ _FRESH_ERRORS = {
     "FRESH_SPAWN_PREPARED_NOT_CONFIRMED": "launch_unconfirmed",
     "FRESH_DASHBOARD_UNAVAILABLE": "dashboard_unavailable",
 }
+_RESULT_ERROR_CODES = {
+    "launch_directory": "launch_folder",
+    "connection_workspace_not_allowed": "launch_folder",
+    "spawn_pair_unavailable": "model_unavailable",
+    "url_selection_required": "model_unavailable",
+}
 
 
 def parse_line(line: str) -> dict | None:
@@ -146,6 +174,8 @@ def from_log(text: str) -> dict | None:
 def _code_from_error(error: str) -> str:
     if error in _FRESH_ERRORS:
         return _FRESH_ERRORS[error]
+    if error == "not_running":
+        return "browser_setup"
     for prefixes, code in _ERROR_CODES:
         if error.startswith(prefixes):
             return code
@@ -190,9 +220,11 @@ def describe(result: dict) -> dict:
     """The public failure record for a failed launch result."""
     result = result if isinstance(result, dict) else {}
     failure = _known_fields(result.get("launch_failure"))
-    error = result.get("error") if isinstance(result.get("error"), str) else ""
+    error = result["error"].strip() if isinstance(result.get("error"), str) else ""
     if not failure:
-        failure["code"] = _code_from_error(error.strip())
+        error_code = result.get("error_code")
+        code = _RESULT_ERROR_CODES.get(error_code) if isinstance(error_code, str) else None
+        failure["code"] = code or _code_from_error(error)
         detail = result.get("detail") if isinstance(result.get("detail"), str) else ""
         if failure["code"] == "launcher_exit":
             for line in detail.splitlines():
@@ -200,6 +232,8 @@ def describe(result: dict) -> dict:
                 if code:
                     failure["code"] = code
                     break
+    if failure["code"] == "cli_missing" and error.startswith(_CLAUDE_CLI_MISSING):
+        failure.setdefault("cli", "Claude")
     if "exit_status" not in failure:
         match = _EXIT_IN_ERROR.search(error)
         if match:
