@@ -167,7 +167,7 @@ def _read_record(path):
 
 
 def _may_be_absent(name):
-    return name == "protected-roots.json" or name.endswith(SIDECARS)
+    return name in {"protected-roots.json", "delivery.sqlite3"} or name.endswith(SIDECARS)
 
 
 def _lock_region(name):
@@ -202,7 +202,9 @@ def _validate_manifest(home, record):
         original, candidate = item["original"], item["candidate"]
         if not (_snapshot_record_valid(original) or original is None and _may_be_absent(name)):
             raise CutoverError("CUTOVER_MANIFEST_INVALID")
-        if name in DATABASES or name in {"local.json", "protected-roots.json"}:
+        if name == "delivery.sqlite3" and original is None:
+            valid_candidate = candidate is None
+        elif name in DATABASES or name in {"local.json", "protected-roots.json"}:
             valid_candidate = _snapshot_record_valid(candidate)
         elif name.endswith(SIDECARS):
             valid_candidate = candidate is None
@@ -394,7 +396,7 @@ def _database_locks(paths):
                 stream, _ = stack.enter_context(_regular(path, write=True))
                 locked.hold(stream, region)
             except FileNotFoundError:
-                if region != "shm":
+                if region != "shm" and name != "delivery.sqlite3":
                     raise
             except OSError as error:
                 raise CutoverError("CUTOVER_SQLITE_BUSY_OR_UNVERIFIED") from error
@@ -422,12 +424,18 @@ def _verify_originals(backup, files):
             raise CutoverError("CUTOVER_BACKUP_HASH_MISMATCH")
 
 
-def _verify_current(files, *, staged=False, mixed=False, locked=None):
-    for item in files.values():
+def _verify_current(files, *, staged=False, mixed=False, locked=None, restoring=False):
+    for name, item in files.items():
         allowed = [item["candidate"]] if staged else [item["original"]]
         if mixed:
             allowed.append(item["candidate"])
-        if _snapshot(Path(item["path"]), locked=locked) not in allowed:
+        current = _snapshot(Path(item["path"]), locked=locked)
+        if (restoring and name == "delivery.sqlite3"
+                and item["original"] is None and item["candidate"] is None):
+            # Recovery restores absence even if a delivery DB appeared later.
+            # The snapshot still verifies that any stray file is safe to remove.
+            continue
+        if current not in allowed:
             raise CutoverError("CUTOVER_SOURCE_CHANGED")
 
 
@@ -443,7 +451,7 @@ def _restore(backup, record, locked, signals):
     files = record["files"]
     _check_signals(signals)
     _verify_originals(backup, files)
-    _verify_current(files, mixed=True, locked=locked)
+    _verify_current(files, mixed=True, locked=locked, restoring=True)
     for name in sorted(files, key=lambda name: (not name.startswith(tuple(DATABASES)), name)):
         item = files[name]
         path = _file_path(item["path"])
@@ -475,13 +483,14 @@ def _copy_database(backup, stage, name):
 
 def _stage(home, backup, stage, plan, files, archive, canonical_id):
     mail = _copy_database(backup, stage, "mail.sqlite3")
-    if "delivery.sqlite3" in files:
+    has_delivery = "delivery.sqlite3" in files and files["delivery.sqlite3"]["original"] is not None
+    if has_delivery:
         delivery = _copy_database(backup, stage, "delivery.sqlite3")
         if has_generation_bound_leases(delivery):
             raise CutoverError("CUTOVER_DELIVERY_LEASES_PENDING")
     else:
         # The shared converter always attaches a delivery participant. A
-        # non-Bridge install uses an empty, disposable participant.
+        # missing delivery DB uses an empty, disposable participant.
         delivery = stage / "unused-delivery.sqlite3"
         with connection(delivery, write=True) as db:
             db.execute("CREATE TABLE codex_app_delivery_state "
@@ -516,7 +525,7 @@ def _stage(home, backup, stage, plan, files, archive, canonical_id):
     _write(stage / "protected-roots.json", payload=_json_bytes(roots))
     _verify_scope(stage, mail, plan)
     candidates = {"mail.sqlite3": mail}
-    if "delivery.sqlite3" in files:
+    if has_delivery:
         candidates["delivery.sqlite3"] = delivery
     candidates.update({"local.json": stage / "connections/local.json",
                        "protected-roots.json": stage / "protected-roots.json"})
@@ -677,7 +686,7 @@ def rollback(home, backup):
         _verify_originals(backup, files)
         with _database_locks(paths) as locked:
             _verify_current(files, mixed=record["phase"] == "publishing",
-                            staged=record["phase"] == "committed", locked=locked)
+                            staged=record["phase"] == "committed", locked=locked, restoring=True)
             _check_signals(signals)
             _phase(backup, record, "publishing")
             _restore(backup, record, locked, signals)

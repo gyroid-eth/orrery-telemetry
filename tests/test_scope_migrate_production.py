@@ -165,6 +165,136 @@ def test_apply_backs_up_wal_and_activates_scope_then_is_a_byte_for_byte_noop(ins
     assert _files(target.root) == migrated
 
 
+def _without_delivery(target):
+    target.source.delivery.unlink()
+    state_path = target.bridge / "install-state.json"
+    state = json.loads(state_path.read_text())
+    state["service"] = {"kind": "disabled"}
+    _json(state_path, state)
+
+
+@pytest.mark.parametrize("stray_delivery", [False, True])
+def test_apply_and_rollback_preserve_absent_bridge_delivery(installation, stray_delivery):
+    target = installation
+    _without_delivery(target)
+    before = _files(target.root)
+    applied = _run(target)
+    assert applied.returncode == 0, applied.stderr
+    assert "CUTOVER_COMPLETE" in applied.stdout
+    assert not target.source.delivery.exists()
+    backup, = (target.home / cutover.BACKUPS).glob("run-*")
+    manifest = json.loads((backup / "manifest.json").read_text())
+    assert manifest["files"]["delivery.sqlite3"] == {
+        "path": str(target.source.delivery), "original": None, "candidate": None,
+    }
+    assert not (backup / "delivery.sqlite3").exists()
+    assert read_scope(target.home).canonical_project_key == target.projects[1]
+    if stray_delivery:
+        target.source.delivery.write_bytes(b"created after cutover\n")
+        target.source.delivery.chmod(0o600)
+    rolled_back = _run(target, "rollback", "--backup", backup)
+    assert rolled_back.returncode == 0, rolled_back.stderr
+    assert "CUTOVER_ROLLED_BACK" in rolled_back.stdout
+    assert not target.source.delivery.exists()
+    assert _files(target.root, skip_backup=True) == before
+
+
+def test_apply_and_rollback_preserve_present_bridge_delivery(installation):
+    target = installation
+    before = _files(target.root)
+    applied = _run(target)
+    assert applied.returncode == 0, applied.stderr
+    assert "CUTOVER_COMPLETE" in applied.stdout
+    backup, = (target.home / cutover.BACKUPS).glob("run-*")
+    manifest = json.loads((backup / "manifest.json").read_text())
+    delivery = manifest["files"]["delivery.sqlite3"]
+    assert cutover._snapshot_record_valid(delivery["original"])
+    assert cutover._snapshot_record_valid(delivery["candidate"])
+    assert query(target.source.delivery, "SELECT DISTINCT project_key FROM codex_app_delivery_state") == [
+        (target.projects[1],)]
+    rolled_back = _run(target, "rollback", "--backup", backup)
+    assert rolled_back.returncode == 0, rolled_back.stderr
+    assert "CUTOVER_ROLLED_BACK" in rolled_back.stdout
+    assert _files(target.root, skip_backup=True) == before
+
+
+@pytest.mark.parametrize("blocker", ["pidfile", "identity", "enabled-launchd", "loaded-job"])
+def test_disabled_bridge_with_conflicting_writer_evidence_blocks_before_backup(installation, blocker):
+    target = installation
+    _without_delivery(target)
+    state_path = target.bridge / "install-state.json"
+    state = json.loads(state_path.read_text())
+    label = "org.example.bridge"
+    state["launchd"] = {"enabled": blocker == "enabled-launchd", "label": label}
+    _json(state_path, state)
+    if blocker in {"pidfile", "identity"}:
+        name = "bridge-supervisor.pid" + (".identity.json" if blocker == "identity" else "")
+        receipt = target.source.delivery.parent / name
+        receipt.write_text("unverified supervisor receipt\n")
+    elif blocker == "loaded-job":
+        if sys.platform == "darwin":
+            stub, output = "launchctl", f"- 0 {label}"
+        else:
+            stub, output = "systemctl", f"{label} loaded active running Bridge"
+        (target.stubs / stub).write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(output)}\n")
+    before = _files(target.root)
+    result = _run(target)
+    assert result.returncode == 2, result.stderr
+    assert "WRITER_STATE_UNVERIFIED" in result.stderr or "ACTIVE_WRITER" in result.stderr
+    assert not (target.home / cutover.BACKUPS).exists()
+    assert _files(target.root) == before
+
+
+@pytest.mark.parametrize("originally_absent", [False, True])
+def test_rollback_rejects_delivery_candidate_inconsistent_with_original_absence(installation, originally_absent):
+    target = installation
+    if originally_absent:
+        _without_delivery(target)
+    applied = _run(target)
+    assert applied.returncode == 0, applied.stderr
+    backup, = (target.home / cutover.BACKUPS).glob("run-*")
+    manifest_path = backup / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    files = manifest["files"]
+    files["delivery.sqlite3"]["candidate"] = files["mail.sqlite3"]["candidate"] if originally_absent else None
+    _json(manifest_path, manifest)
+    before = _files(target.root)
+    result = _run(target, "rollback", "--backup", backup)
+    assert result.returncode == 2 and "CUTOVER_MANIFEST_INVALID" in result.stderr
+    assert _files(target.root) == before
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_recovery_removes_delivery_created_during_absent_bridge_cutover(installation, monkeypatch, interrupted):
+    target = installation
+    _without_delivery(target)
+    before = _files(target.root)
+    write = cutover._write
+
+    def fail_publish(path, **kwargs):
+        if path == target.home / "connections/local.json":
+            target.source.delivery.write_bytes(b"created during cutover\n")
+            target.source.delivery.chmod(0o600)
+            if interrupted:
+                raise SystemExit(99)
+            raise OSError("injected publish failure")
+        return write(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cutover, "_write", fail_publish)
+        with pytest.raises(SystemExit if interrupted else cutover.CutoverError,
+                           match="99" if interrupted else "CUTOVER_ROLLED_BACK"):
+            cutover.apply(target.home, canonical_id=1)
+    backup, = (target.home / cutover.BACKUPS).glob("run-*")
+    if interrupted:
+        rolled_back = _run(target, "rollback", "--backup", backup)
+        assert rolled_back.returncode == 0, rolled_back.stderr
+        assert "CUTOVER_ROLLED_BACK" in rolled_back.stdout
+    assert json.loads((backup / "manifest.json").read_text())["phase"] == "rolled-back"
+    assert not target.source.delivery.exists()
+    assert _files(target.root, skip_backup=True) == before
+
+
 @pytest.mark.parametrize("installation", ["AGENT_NAME_COLLISION"], indirect=True)
 def test_collision_blocks_before_any_write(installation):
     before = _files(installation.root)
@@ -421,13 +551,18 @@ def test_rollback_refuses_signals_added_since_apply(installation):
     assert _files(target.root) == before
 
 
-def test_rollback_refuses_modified_database_and_preserves_writes(installation):
+@pytest.mark.parametrize("database", ["mail", "delivery"])
+def test_rollback_refuses_modified_database_and_preserves_writes(installation, database):
     target = installation
     result = _run(target)
     assert result.returncode == 0, result.stderr
     backup, = (target.home / cutover.BACKUPS).glob("run-*")
-    with closing(sqlite3.connect(target.source.mail)) as db, db:
-        db.execute("UPDATE messages SET subject='New write after cutover' WHERE id=101")
+    with closing(sqlite3.connect(getattr(target.source, database))) as db, db:
+        if database == "mail":
+            db.execute("UPDATE messages SET subject='New write after cutover' WHERE id=101")
+        else:
+            db.execute("UPDATE codex_app_delivery_state SET message_id=999 WHERE message_id=101")
+            assert db.total_changes > 0
     before = _files(target.root)
     result = _run(target, "rollback", "--backup", backup)
     assert result.returncode == 2 and "CUTOVER_SOURCE_CHANGED" in result.stderr

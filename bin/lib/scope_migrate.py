@@ -1213,6 +1213,15 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                             issues.append(_writer_issue("The Codex App background supervisor is unverified."))
                 elif offline:
                     issues.append(_writer_issue("The Codex App background supervisor record is inconsistent."))
+            elif (installed_bridge and isinstance(service, dict) and service.get("kind") == "disabled"
+                    and supervisor is not None
+                    and not service.get("pidfile") and not service.get("process_identity")
+                    and not (isinstance(bridge_launchd, dict) and bridge_launchd.get("enabled"))
+                    and (bridge_label is None or isinstance(bridge_label, str) and bridge_label not in loaded)
+                    and not any(os.path.lexists(path) for path in (
+                        supervisor, supervisor.with_name(supervisor.name + ".identity.json"),
+                    ))):
+                writers["codex-app-bridge"]["state"] = "stopped"
             elif offline:
                 issues.append(_writer_issue("The configured Codex App supervisor is unverified."))
     elif (home / "integrations/codex_app").is_dir():

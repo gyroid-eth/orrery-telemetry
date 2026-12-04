@@ -3543,8 +3543,9 @@ write_native_mail_env() {
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
-  mkdir -p "$(dirname "$NATIVE_MAIL_ENV")" "$NATIVE_MAIL_SERVICE_ROOT/runtime"
   umask 077
+  mkdir -p "$(dirname "$NATIVE_MAIL_ENV")" "$NATIVE_MAIL_SERVICE_ROOT/runtime"
+  chmod 700 "$(dirname "$NATIVE_MAIL_ENV")"
   emit_native_mail_env "$NATIVE_MAIL_ENV" "$host" "$port" "$path" \
     "$NATIVE_MAIL_STATE_ROOT" "$NATIVE_MAIL_MANAGEMENT_SOCKET"
 }
@@ -3686,7 +3687,9 @@ initialize_native_mail_state() {
 write_fresh_mail_runner() {
   plan "render prepared fresh Mail runner $NATIVE_MAIL_RUNNER"
   [[ "$DRY_RUN" != true ]] || return
+  umask 077
   mkdir -p "$(dirname "$NATIVE_MAIL_ENV")" "$NATIVE_MAIL_SERVICE_ROOT/runtime"
+  chmod 700 "$(dirname "$NATIVE_MAIL_ENV")"
   "$PYTHON_BIN" - "$NATIVE_MAIL_ENV" "$AGENTSTACK_FRESH_SERVER_CONFIG" "$ORRERY_FRESH_MAIL_INSTANCE_ID" <<'PY'
 from pathlib import Path
 import sys
