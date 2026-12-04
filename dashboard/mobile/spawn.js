@@ -221,16 +221,83 @@
 
   const selectedModel = () => catalog?.models[modelIndex];
   const providerFor = item => item.locality === 'local' ? 'local' : item.provider;
-  const modelLabel = item => item.model + (Number.isInteger(item.url_index) ? ' (URL ' + (item.url_index + 1) + ')' : '');
+  const modelLabel = item => (item.label || item.model) + (Number.isInteger(item.url_index) ? ' (URL ' + (item.url_index + 1) + ')' : '');
   const modelSource = item => providerFor(item) === 'local' && item.provider !== 'local' ? item.provider_label : '';
+
+  function modelGeneration(id) {
+    const gpt = id.match(/^gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)$/);
+    if (gpt) return ['gpt-' + gpt[2], gpt[1].split('.').map(Number)];
+    // Claude supports both ID layouts. A dated snapshot shares its generation.
+    const familyFirst = id.match(/^claude-([a-z][a-z0-9]*)-(\d+(?:[.-]\d+)*?)(?:-\d{8})?$/);
+    if (familyFirst) return ['claude-' + familyFirst[1], familyFirst[2].split(/[.-]/).map(Number)];
+    const versionFirst = id.match(/^claude-(\d+(?:[.-]\d+)*)-([a-z][a-z0-9]*)(?:-\d{8})?$/);
+    if (versionFirst) return ['claude-' + versionFirst[2], versionFirst[1].split(/[.-]/).map(Number)];
+    return [];
+  }
+
+  function compareGenerations(left, right) {
+    for (let i = 0; i < Math.max(left.length, right.length); i++) {
+      const difference = (left[i] ?? 0) - (right[i] ?? 0);
+      if (difference) return difference;
+    }
+    return 0;
+  }
+
+  function buildModelGroups() {
+    modelGroups.clear();
+    for (const [index, item] of catalog.models.entries()) {
+      const key = providerFor(item);
+      if (!modelGroups.has(key)) modelGroups.set(key, {
+        label:key === 'local' ? 'Local' : item.provider_label, entries:[], current:[], older:[],
+      });
+      const group = modelGroups.get(key);
+      if (key === 'local' || key === 'opencode-go') {
+        group.current.push(index);
+        continue;
+      }
+      const [family, version] = modelGeneration(item.model);
+      group.entries.push({index, family, version});
+    }
+    for (const group of modelGroups.values()) {
+      const newest = new Map();
+      for (const {family, version} of group.entries) {
+        if (family && (!newest.has(family) || compareGenerations(version, newest.get(family)) > 0)) {
+          newest.set(family, version);
+        }
+      }
+      for (const {index, family, version} of group.entries) {
+        const older = catalog.models[index].overflow === true
+          || (family && compareGenerations(version, newest.get(family)) < 0);
+        (older ? group.older : group.current).push(index);
+      }
+    }
+  }
+
+  function defaultModelFor(group) {
+    const choices = group.current.length ? group.current : group.older;
+    const preferred = choices.find(index => catalog.models[index].default);
+    if (preferred !== undefined) return preferred;
+    const family = group.entries.find(({index}) => catalog.models[index].default)?.family;
+    const replacement = family && group.entries.find(entry =>
+      entry.family === family && group.current.includes(entry.index));
+    return replacement?.index ?? choices[0];
+  }
 
   function renderModels() {
     const group = modelGroups.get(providerFor(selectedModel()));
     const query = modelSearch.value.trim().toLowerCase();
     const list = document.createDocumentFragment();
-    for (const index of group.indices) {
+    const overflow = !query && group.older.length ? document.createElement('details') : null;
+    if (overflow) {
+      overflow.className = 'spawn-model-overflow';
+      overflow.open = group.older.includes(modelIndex);
+      const summary = document.createElement('summary');
+      summary.textContent = `More models (${group.older.length})`;
+      overflow.append(summary);
+    }
+    for (const [position, index] of [...group.current, ...group.older].entries()) {
       const item = catalog.models[index], name = modelLabel(item), source = modelSource(item);
-      if (query && !`${name} ${source}`.toLowerCase().includes(query)) continue;
+      if (query && !`${name} ${item.model} ${source}`.toLowerCase().includes(query)) continue;
       const row = document.createElement('label');
       row.className = 'spawn-model-choice';
       row.title = source ? `${name} — ${source}` : name;
@@ -253,8 +320,10 @@
         detail.textContent = source;
         row.append(detail);
       }
-      list.append(row);
+      const target = overflow && position >= group.current.length ? overflow : list;
+      target.append(row);
     }
+    if (overflow) list.append(overflow);
     modelList.setAttribute('aria-label', group.label + ' models');
     modelEmpty.hidden = list.childElementCount !== 0;
     modelList.replaceChildren(list);
@@ -262,12 +331,6 @@
   }
 
   function renderProviders() {
-    modelGroups.clear();
-    for (const [index, item] of catalog.models.entries()) {
-      const key = providerFor(item);
-      if (!modelGroups.has(key)) modelGroups.set(key, {label:key === 'local' ? 'Local' : item.provider_label, indices:[]});
-      modelGroups.get(key).indices.push(index);
-    }
     const order = [...providerOrder.filter(key => modelGroups.has(key)),
       ...[...modelGroups.keys()].filter(key => key !== 'local' && !providerOrder.includes(key))];
     if (modelGroups.has('local')) order.push('local');
@@ -297,7 +360,7 @@
         if (key === providerFor(selectedModel())) return;
         providerTabs.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
         tab.setAttribute('aria-pressed', 'true');
-        modelIndex = group.indices.find(index => catalog.models[index].default) ?? group.indices[0];
+        modelIndex = defaultModelFor(group);
         modelSearch.value = '';
         renderModels();
         updateModel();
@@ -831,8 +894,9 @@
       const restoreModel = catalog.models.findIndex(item => item.provider === previousModel?.provider
         && item.model === previousModel.model && item.url_index === previousModel.url_index);
       const restoreDir = previousDir && [...folderChoices.values()].find(item => item.path === previousDir);
-      const defaultModel = catalog.models.findIndex(item => item.default);
-      modelIndex = restoreModel >= 0 ? restoreModel : Math.max(0, defaultModel);
+      buildModelGroups();
+      const defaultProvider = providerFor(catalog.models.find(item => item.default) ?? catalog.models[0]);
+      modelIndex = restoreModel >= 0 ? restoreModel : defaultModelFor(modelGroups.get(defaultProvider));
       if (restoreDir) directory.value = String(restoreDir.index);
       renderProviders();
       paintFolderSelection();
@@ -1008,10 +1072,8 @@
 
   modelChip.onclick = () => {
     dismissToolHelp();
-    if (modelSearch.value) {
-      modelSearch.value = '';
-      renderModels();
-    }
+    modelSearch.value = '';
+    renderModels();
     settings.showModal();
     modelChip.setAttribute('aria-expanded', 'true');
     const anchor = positionModelSheet();
