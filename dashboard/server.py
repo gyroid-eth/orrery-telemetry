@@ -3949,6 +3949,23 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             record_timing("cards")
         live_tmux = row["running"] and row["surface"] == "tmux"
         binding = pane_bindings.get(name)
+        registration = None
+        if registrations is not None and project_key and row.get("project_key") in (None, project_key):
+            registered = registrations.by_project.get((project_key, name))
+            if registered is not None and registered["program"] == program:
+                candidate = {"agent_id": registered["id"], "project_key": project_key,
+                             "program": registered["program"], "model": registered["model"]}
+                if row.get("project_key") == project_key:
+                    registration = candidate
+                elif (_INSTANCE_SCOPE is None and live_tmux and session and program in _CODEX_PROGRAMS
+                      and _codex_pane_launch_matches(name, session, candidate)):
+                    # Establish ownership with a private receipt for the observed
+                    # pane launch before granting the card access to its rollout.
+                    binding = _codex_history_binding(name, now=observed_now,
+                                                     pane_launch_id=session["codex_launch_id"])
+                    if binding["history_binding"] == "bound":
+                        row["project_key"] = project_key
+                        registration = candidate
         if binding is None:
             binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
                                               session_state=session, reuse_stopped=not deferred and owner is None,
@@ -3965,22 +3982,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         row.update(_decode_card(sample, running=row["running"]))
         if not deferred:
             record_timing("transcripts")
-        registration = None
-        if registrations is not None and project_key and row.get("project_key") in (None, project_key):
-            registered = registrations.by_project.get((project_key, name))
-            if registered is not None and registered["program"] == program:
-                candidate = {"agent_id": registered["id"], "project_key": project_key,
-                             "program": registered["program"], "model": registered["model"]}
-                if row.get("project_key") == project_key:
-                    registration = candidate
-                elif (_INSTANCE_SCOPE is None and live_tmux and session
-                      and program in _CODEX_PROGRAMS and row.get("history_binding") == "bound"
-                      and _codex_pane_launch_matches(name, session, candidate)):
-                    # The scoped history binding verifies the receipt. A matching
-                    # session-local launch also proves which same-named registration
-                    # owns this live pane; the historical name index alone cannot.
-                    row["project_key"] = project_key
-                    registration = candidate
         screen_launch = screen_launches.get(name) if name not in unbound_panes else None
         def read_card(**options):
             return card_fields(row, session or {}, runtime_by_name.get(name, {}), registration, codex_catalog,
@@ -4952,6 +4953,11 @@ def graph_payload(days: float, show_all: bool) -> dict:
 
     def bound_context(name, program, session):
         nonlocal claude_index
+        index = None
+        if program in _CODEX_PROGRAMS and _INSTANCE_SCOPE is None:
+            index = _batched_registrations()
+            if index is None:
+                return {}
         registration = _resume_registration(name, {program})
         if registration is None:
             return {}
@@ -4967,11 +4973,9 @@ def graph_payload(days: float, show_all: bool) -> dict:
         if not binding or binding.get("history_binding") != "bound":
             return {}
         row.update(binding)
-        if program in _CODEX_PROGRAMS and _INSTANCE_SCOPE is None:
-            index = _batched_registrations()
-            if (index is not None and name in index.project_by_name and index.project_by_name[name] is None
-                    and not _codex_pane_launch_matches(name, session, registration)):
-                return {}
+        if (index is not None and name in index.project_by_name and index.project_by_name[name] is None
+                and not _codex_pane_launch_matches(name, session, registration)):
+            return {}
         provenance = _card_codex_provenance(row, session, registration) if program in _CODEX_PROGRAMS else {}
         return _session_context_fields(row, session, registration, provenance)
 
@@ -6720,12 +6724,14 @@ def _child_resume_module():
     return module
 
 
-def _read_private_regular(path: str, label: str, limit: int) -> bytes:
+def _read_private_regular(path: str, label: str, limit: int, *, dir_fd: int | None = None) -> bytes:
     """Read one owner-only regular file without following a final symlink."""
 
     try:
-        info = os.lstat(path)
+        info = os.lstat(path, dir_fd=dir_fd)
     except OSError as exc:
+        if dir_fd is not None and isinstance(exc, FileNotFoundError):
+            raise
         raise _PrivateFileError("unavailable", f"{label} is unavailable") from exc
     if not stat.S_ISREG(info.st_mode):
         raise _PrivateFileError("type", f"{label} is not a regular file")
@@ -6737,7 +6743,7 @@ def _read_private_regular(path: str, label: str, limit: int) -> bytes:
         raise _PrivateFileError("permissions", f"{label} permissions must be 0600")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, flags)
+        descriptor = os.open(path, flags, dir_fd=dir_fd)
     except OSError as exc:
         raise _PrivateFileError("unavailable", f"{label} is unavailable") from exc
     try:
@@ -7480,30 +7486,15 @@ def _codex_resume_provenance(
     registration = registration or _codex_registration(session)
     transcript_path = transcript_path or _codex_transcript_path(session)
     if registration is not None and transcript_path:
-        receipt_path = os.path.join(
-            SESSION_INDEX_DIR, f"{registration['agent_id']}.json"
-        )
         try:
-            os.lstat(receipt_path)
+            receipt = _read_codex_receipt(registration["agent_id"])
         except FileNotFoundError:
             pass
-        except OSError:
+        except _PrivateFileError as exc:
+            return None, _private_file_capability(exc, unavailable="config_unrestorable")
+        except (OSError, ValueError, RecursionError):
             return None, "config_unrestorable"
         else:
-            try:
-                receipt = json.loads(
-                    _read_private_regular(
-                        receipt_path,
-                        "Codex session receipt",
-                        _CODEX_CHILD_STATE_MAX_BYTES,
-                    ).decode("utf-8")
-                )
-            except _PrivateFileError as exc:
-                return None, _private_file_capability(
-                    exc, unavailable="config_unrestorable"
-                )
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                return None, "config_unrestorable"
             identity_matches = (
                 isinstance(receipt, dict)
                 and receipt.get("schema_version") == 2
@@ -8718,6 +8709,53 @@ def _resolve_codex_rollout(session: str, recorded_path: str) -> str | None:
     return str(path) if path is not None else None
 
 
+@contextlib.contextmanager
+def _codex_receipt_directory(path: Path):
+    """Pin the receipt directory, allowing only the standard Darwin root aliases."""
+    if os.name != "posix" or not path.is_absolute() or ".." in path.parts:
+        raise _PrivateFileError("type", "Codex receipt directory requires a physical absolute path")
+
+    uid = os.getuid()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        parts = path.parts[1:]
+        if sys.platform == "darwin" and path.anchor == "/" and parts and parts[0] in {"etc", "tmp", "var"}:
+            entry = parts[0]
+            info = os.lstat(entry, dir_fd=fd)
+            if stat.S_ISLNK(info.st_mode):
+                expected = f"private/{entry}"
+                if info.st_uid != 0 or os.readlink(entry, dir_fd=fd) not in (expected, f"/{expected}"):
+                    raise _PrivateFileError("type", "Codex receipt root alias is unsafe")
+                # Walk the known physical path with the same no-follow checks.
+                parts = ("private", *parts)
+        for part in parts:
+            info = os.fstat(fd)
+            # Root-owned sticky directories such as the system temp directory
+            # protect the entries owned by the dashboard user.
+            shared_temp = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+            if info.st_uid not in (0, uid) or (info.st_mode & 0o022 and not shared_temp):
+                raise _PrivateFileError("permissions", "Codex receipt directory ancestor is unsafe")
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        if info.st_uid != uid or info.st_mode & 0o022:
+            raise _PrivateFileError("permissions", "Codex receipt directory is unsafe")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _read_codex_receipt(agent_id: int):
+    with _codex_receipt_directory(Path(SESSION_INDEX_DIR)) as directory:
+        raw = _read_private_regular(
+            f"{agent_id}.json", "Codex session receipt", _CODEX_CHILD_STATE_MAX_BYTES,
+            dir_fd=directory,
+        )
+    return json.loads(raw.decode("utf-8"))
+
+
 def _verified_codex_index(
     session: str,
     registration: dict,
@@ -8727,12 +8765,14 @@ def _verified_codex_index(
     *,
     cache_files=False,
 ) -> str | None:
-    """Validate one receipt against registration, launch, and rollout header."""
+    """Validate one private receipt against registration, launch, and rollout header."""
 
     agent_id = registration["agent_id"]
     project_key = registration["project_key"]
-    index_path = os.path.join(SESSION_INDEX_DIR, f"{agent_id}.json")
-    record = _read_roster_history_json(index_path, cache_files=cache_files)
+    try:
+        record = _read_codex_receipt(agent_id)
+    except (OSError, ValueError, RecursionError):
+        return None
     if not isinstance(record, dict):
         return None
 
@@ -8815,7 +8855,8 @@ def _read_roster_history_json(path, *, cache_files):
     return read()
 
 
-def _codex_history_binding(session: str, *, now: float | None = None, cache_files=False) -> dict:
+def _codex_history_binding(session: str, *, now: float | None = None, cache_files=False,
+                           pane_launch_id: str | None = None) -> dict:
     """Return visible binding state for the current launch, never a guess."""
 
     registration = _codex_registration(session)
@@ -8862,6 +8903,7 @@ def _codex_history_binding(session: str, *, now: float | None = None, cache_file
         and launch.get("project_key") == registration["project_key"]
         and isinstance(launch.get("launch_id"), str)
         and bool(launch.get("launch_id"))
+        and (pane_launch_id is None or launch["launch_id"] == pane_launch_id)
         and launch_kind in {"startup", "resume"}
         and resume_fields_valid
         and type(launch.get("binding_conflicted")) is bool
@@ -8927,8 +8969,7 @@ def _codex_history_binding(session: str, *, now: float | None = None, cache_file
         index_target = fallback_launch_id, resume_session_id, fallback_receipt_id
     if index_target is not None:
         try:
-            transcript = (_verified_codex_index(session, registration, *index_target, cache_files=True)
-                          if cache_files else _verified_codex_index(session, registration, *index_target))
+            transcript = _verified_codex_index(session, registration, *index_target, cache_files=cache_files)
         except _ResumeCapabilityError as exc:
             return {"history_binding": "unconfirmed", "history_binding_reason_code": exc.code,
                     "history_binding_reason": str(exc)}
@@ -8942,7 +8983,7 @@ def _codex_history_binding(session: str, *, now: float | None = None, cache_file
             }
 
     reason = launch.get("last_reason")
-    if reason not in _CODEX_BINDING_REASONS or reason == "disabled":
+    if not isinstance(reason, str) or reason not in _CODEX_BINDING_REASONS or reason == "disabled":
         reason = "receipt_missing" if reason == "bound" else "hook_not_observed"
     observed_at = time.time() if now is None else float(now)
     expected_at = launch.get("expected_at")

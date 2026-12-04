@@ -63,9 +63,9 @@ def _index_record(project_key: str, transcript: Path, **overrides: object) -> di
 
 
 def _write_index(index_dir: Path, agent_id: int, record: dict) -> None:
-    (index_dir / f"{agent_id}.json").write_text(
-        json.dumps(record), encoding="utf-8"
-    )
+    path = index_dir / f"{agent_id}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    path.chmod(0o600)
 
 
 @pytest.fixture()
@@ -208,7 +208,6 @@ def _write_archive(binding, *, recorded=None):
     archive.write_bytes(_compress(lines[0] + lines[1][:12]) + _compress(lines[1][12:] + lines[2]))
     _write_index(binding["index_dir"], AGENT_ID, _index_record(
         binding["project"], recorded or plain, launch_origin="standalone"))
-    (binding["index_dir"] / f"{AGENT_ID}.json").chmod(0o600)
     return archive
 
 
