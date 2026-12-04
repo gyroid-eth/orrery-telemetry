@@ -449,9 +449,15 @@ def test_localhost_probes_ipv6_after_an_unsuccessful_ipv4_probe(tmp_path, ipv4_r
 
     with _mail(tmp_path / "ipv4", ipv4_response, overrides={PREFIX: "0"}) as (ipv4, port):
         ipv4.wait_for(lambda: ipv4.events("ready"))
-        settings = {"AGENTSTACK_MAIL_HTTP_HOST": "localhost", f"{PREFIX}_TIMEOUT": "0.7"}
+        settings = {
+            "AGENTSTACK_MAIL_HTTP_HOST": "localhost",
+            f"{PREFIX}_TIMEOUT": "0.7",
+            # Give the IPv6 stub time to import and bind under parallel CI load.
+            f"{PREFIX}_START_GRACE": "2.0",
+        }
         with _mail(tmp_path / "ipv6", "healthy", port=port, settings=settings,
                    overrides={"WATCHDOG_FIXTURE_HOST": "::1"}) as (ipv6, _):
+            ipv6.wait_for(lambda: ipv6.events("ready"))
             ipv6.wait_for(lambda: len(ipv6.events("probe")) >= 5)
             assert len(ipv4.events("probe")) >= 5
             assert len(ipv6.pids()) == 1
