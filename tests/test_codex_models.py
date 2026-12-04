@@ -57,6 +57,27 @@ def test_fresh_cache_adds_gpt6_and_unknown_future_models_without_changing_defaul
     assert "ultra" in provider["model_efforts"]["gpt-6-sol"]
 
 
+@pytest.mark.parametrize("use_priority", [False, True])
+def test_listed_models_come_first_and_use_stable_cache_priority(use_priority):
+    listed = [
+        ("gpt-6.1-sol", 8), ("gpt-fixture", True), ("gpt-6.2-astra", 2),
+        ("gpt-6.2-sol", 1), ("gpt-6.1-terra", 2), ("gpt-unranked", None),
+    ]
+    rows = [row(model, **({"priority": priority} if use_priority and priority is not None else {}))
+            for model, priority in listed]
+    cache([*rows, row("gpt-hidden", visibility="hide", priority=0)])
+    expected = (["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+                 "gpt-fixture", "gpt-unranked"]
+                if use_priority else [model for model, _ in listed])
+
+    assert list(models.discover_models()) == expected
+    catalog = models.resolve_catalog()
+    assert catalog.models[:len(expected)] == tuple(expected)
+    assert "gpt-6-luna" in catalog.models[len(expected):]
+    assert "gpt-hidden" not in catalog.models
+    assert catalog.default_model == models.DEFAULT_MODEL
+
+
 def test_discovery_uses_only_selected_catalog_file(monkeypatch):
     path = cache([row("gpt-future")], identity="opaque-not-an-authorization-proof")
     real_open = models.os.open

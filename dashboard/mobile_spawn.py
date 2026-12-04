@@ -171,9 +171,17 @@ def _catalog_choices(value):
         options = provider.get('models')
         if not isinstance(options, list):
             continue
+        effort_required = isinstance(capabilities, dict) and capabilities.get('effort_required') is True
+        model_efforts = provider.get('model_efforts')
+        efforts = provider.get('efforts')
+        overflow = provider.get('overflow_models')
+        overflow = {item for item in overflow if isinstance(item, str)} if isinstance(overflow, list) else set()
+        families = {}
+        ungrouped_ids = set()
         for model in options:
             if not isinstance(model, dict) or not _text(model.get('id'), 256):
                 continue
+            model_id = model['id']
             harnesses = model.get('harnesses', provider.get('harnesses'))
             if not isinstance(harnesses, list):
                 continue
@@ -229,12 +237,30 @@ def _catalog_choices(value):
             if url_key is not None and not _text(url_key, 256):
                 continue
             locality = model.get('locality') or provider.get('locality')
-            models.append({'provider': provider_id, 'provider_label': label,
-                           **({'locality': 'local'} if locality == 'local' else {}),
-                           **({'workspace_restricted': True} if provider.get('workspace_restricted') is True else {}),
-                           **({'relayed': True} if provider.get('relayed') is True else {}),
-                           'model': model['id'], 'default': model.get('default') is True,
-                           'harnesses': routes, 'url_index': index, 'url_key': url_key})
+            choice = {'provider': provider_id, 'provider_label': label,
+                      **({'locality': 'local'} if locality == 'local' else {}),
+                      **({'workspace_restricted': True} if provider.get('workspace_restricted') is True else {}),
+                      **({'relayed': True} if provider.get('relayed') is True else {}),
+                      'model': model_id, 'default': model.get('default') is True,
+                      'harnesses': routes, 'url_index': index, 'url_key': url_key}
+            if model_id in overflow or model.get('overflow') is True:
+                choice['overflow'] = True
+            fixed = isinstance(model_efforts, dict) and model_efforts.get(model_id) == []
+            family, _, suffix = model_id.rpartition('-')
+            if effort_required and not fixed and family and isinstance(efforts, list) and suffix in efforts:
+                choice['label'] = family
+                key = (family, index, url_key)
+                if key in families:
+                    if choice['default']:
+                        families[key]['default'] = True
+                    continue
+                families[key] = choice
+            else:
+                ungrouped_ids.add(model_id)
+            models.append(choice)
+        for (family, _, _), choice in families.items():
+            if family in ungrouped_ids:
+                choice['label'] = f'{family} (per-effort)'
     native_browser = value.get('native_browser_dirs')
     native_browser = {path for path in native_browser if isinstance(path, str)} if isinstance(native_browser, list) else set()
     dirs = []
@@ -485,7 +511,7 @@ class MobileSpawn:
             'configurable':configurable,
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
-                                  'url_index','workspace_restricted','relayed'}} for model in models],
+                                  'url_index','workspace_restricted','relayed','label','overflow'}} for model in models],
             'directories':[
                 {**item, 'path': path, **({'label': '~', 'home': True} if path == home else
                  {'label': path if item['label'] == item['path'] else item['label']})}

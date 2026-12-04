@@ -186,6 +186,86 @@ def test_standalone_antigravity_lists_and_launches_fixed_effort_models():
     assert submitted[0]['model'] == model and 'effort' not in submitted[0]
 
 
+def test_antigravity_catalog_groups_effort_variants_and_keeps_the_native_launch_id():
+    first = 'gemini-4-neon-high'
+    fixed = 'gemini-pro-orchestrator-low'
+    provider = {
+        'id':'gemini', 'efforts':['low','high'], 'model_efforts':{fixed:[]},
+        'capabilities':{'standalone':True, 'effort_required':True},
+        'models':[{'id':first}, {'id':'gemini-4-neon-low', 'default':True},
+                  {'id':fixed}, {'id':'gemini-fixture-extra'}],
+        'overflow_models':[fixed],
+        'harnesses':[{'id':'antigravity', 'available':True, 'default':True}],
+    }
+    submitted = []
+    def launch(body):
+        submitted.append(body)
+        return {'ok':True, 'child_name':'FixtureCurie'}
+
+    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]}, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=False)
+    neon, pinned, other = catalog['models']
+    assert (neon['model'], neon['label'], neon['default']) == (first, 'gemini-4-neon', True)
+    assert 'overflow' not in neon
+    assert pinned['model'] == fixed and pinned['overflow'] is True and 'label' not in pinned
+    assert pinned['harnesses'][0]['effort_required'] is False
+    assert other['model'] == 'gemini-fixture-extra' and 'label' not in other
+    request = dict(payload(catalog, configurable=False), harness='antigravity', effort='low')
+    assert store.launch('a'*32, request) == {'state':'ready', 'name':'FixtureCurie'}
+    assert submitted[0]['model'] == first and submitted[0]['effort'] == 'low'
+
+
+@pytest.mark.parametrize('unsuffixed_first', [True, False])
+def test_antigravity_keeps_unsuffixed_and_effort_family_launches_separate(unsuffixed_first):
+    base = 'gemini-4-neon'
+    representative = base + '-xhigh'
+    other_variant = base + '-medium'
+    provider = {
+        'id':'gemini', 'capabilities':{'standalone':True, 'effort_required':True},
+        'efforts':['low','high','medium','xhigh'],
+        'model_efforts':{base:['low','high'], representative:['medium','xhigh'],
+                         other_variant:['medium','xhigh']},
+        'harnesses':[{'id':'antigravity', 'available':True, 'default':True}],
+    }
+    ids = [base, representative, other_variant] if unsuffixed_first else [representative, base, other_variant]
+    provider['models'] = [{'id':model, 'default':model == other_variant} for model in ids]
+    submitted = []
+
+    def launch(body):
+        submitted.append(body)
+        return {'ok':True, 'child_name':'FixtureCurie'}
+
+    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]}, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=False)
+    assert [model['model'] for model in catalog['models']] == ids[:2]
+    native = next(model for model in catalog['models'] if model['model'] == base)
+    grouped = next(model for model in catalog['models'] if model['model'] == representative)
+    assert 'label' not in native and native['default'] is False
+    assert grouped['label'] == f'{base} (per-effort)' and grouped['default'] is True
+    assert native['harnesses'][0]['efforts'] == ['low','high']
+    assert grouped['harnesses'][0]['efforts'] == ['medium','xhigh']
+
+    chosen_efforts = {base:'high', representative:'medium'}
+    for index, model in enumerate(ids[:2]):
+        request = dict(payload(catalog, configurable=False), harness='antigravity',
+                       model=index, effort=chosen_efforts[model], receipt=f'{index + 1:032x}')
+        assert store.launch('a'*32, request) == {'state':'ready', 'name':'FixtureCurie'}
+    assert [(body['model'], body['effort']) for body in submitted] == [
+        (model, chosen_efforts[model]) for model in ids[:2]
+    ]
+
+
+def test_catalog_serializes_only_true_overflow_flags():
+    provider = {**CATALOG['providers'][0],
+                'models':[{'id':'fixture-listed'}, {'id':'fixture-marked', 'overflow':True},
+                          {'id':'fixture-current', 'overflow':False}],
+                'overflow_models':['fixture-listed']}
+    store = MobileSpawn(lambda: {**CATALOG, 'providers':[provider]}, None, None)
+    listed, marked, current = store.catalog('a'*32, configurable=False)['models']
+    assert listed['overflow'] is True and marked['overflow'] is True
+    assert 'overflow' not in current
+
+
 def test_standalone_antigravity_forwards_only_offered_managed_tools():
     provider = {'id':'gemini','label':'Antigravity','efforts':['low','high'],
                 'capabilities':{'standalone':True, 'resources_required':True, 'effort_required':True},
