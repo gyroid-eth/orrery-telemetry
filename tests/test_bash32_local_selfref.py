@@ -37,8 +37,12 @@ if __name__ == "__main__":
     os.execv(sys.executable, [sys.executable, "-m", "pytest", str(test_file), *sys.argv[1:]])
 
 
+import os
 import pathlib
 import re
+import subprocess
+import sys
+import tempfile
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _SCAN_DIRS = ("hooks", "bin", "scripts")
@@ -108,3 +112,30 @@ def test_no_selfreferencing_local():
         "Self-referencing `local`/`declare` breaks on macOS bash 3.2. "
         "Split into separate statements:\n  " + "\n  ".join(violations)
     )
+
+
+def test_top_level_launch_scrubs_no_color_from_tmux_client_and_pane():
+    script = r'''
+set -euo pipefail
+source "$1"
+ags_load_env
+
+export AGENTSTACK_PROJECT_WORK_DIR="$HOME"
+restore_workspace="$(ags_tmux_restore_workspace_command)"
+# Reproduce the generated launcher's double-quoted pane command.
+eval "pane_command=\"$restore_workspace\""
+tmux() {
+    [[ "$1" == new-session && -z "${NO_COLOR+x}" ]] || return 1
+    # A running server can pass NO_COLOR back to the pane.
+    NO_COLOR=1 /bin/bash -c "$2"
+}
+tmux new-session "$pane_command"'test -z "${NO_COLOR+x}"'
+'''
+    with tempfile.TemporaryDirectory() as directory:
+        result = subprocess.run(
+            ["/bin/bash", "-c", script, "bash", str(_ROOT / "bin/lib/agentstack-launch.sh")],
+            env={"HOME": directory, "PATH": os.defpath, "NO_COLOR": "1"},
+            text=True,
+            capture_output=True,
+        )
+    assert result.returncode == 0, result.stderr

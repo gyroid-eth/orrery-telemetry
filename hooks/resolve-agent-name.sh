@@ -13,12 +13,12 @@ _ags_client="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/lib/runtime_cl
 ags_client_select "$@" && _ags_selected_rc=0 || _ags_selected_rc=$?
 [[ "$_ags_selected_rc" == 0 || "$_ags_selected_rc" == 125 ]] || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
 if [[ "$_ags_selected_rc" == 0 ]]; then
-  _ags_mode="$(python3 "$_ags_client" mode)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
+  _ags_mode="$("${AGENTSTACK_PYTHON:-python3}" "$_ags_client" mode)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
   if [[ "$_ags_mode" == "global" ]]; then
-    _ags_row="$(python3 "$_ags_client" observe)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
-    RESOLVED_AGENT="$(printf '%s' "$_ags_row" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+    _ags_row="$("${AGENTSTACK_PYTHON:-python3}" "$_ags_client" observe)" || { RESOLVED_AGENT_SRC="identity-conflict"; return 1 2>/dev/null || exit 1; }
+    RESOLVED_AGENT="$(printf '%s' "$_ags_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
     RESOLVED_AGENT_SRC="global-context"
-    RUNTIME_DIR="$(printf '%s' "$_ags_row" | python3 -c 'import json,sys; print(json.load(sys.stdin)["runtime_dir"])')"
+    RUNTIME_DIR="$(printf '%s' "$_ags_row" | "${AGENTSTACK_PYTHON:-python3}" -c 'import json,sys; print(json.load(sys.stdin)["runtime_dir"])')"
     return 0 2>/dev/null || exit 0
   fi
 fi
@@ -128,7 +128,7 @@ if [ -z "$RESOLVED_AGENT" ] && [ "$RESOLVED_AGENT_SRC" != "identity-conflict" ] 
                 INDEX_RESULT=$(
                     AGENTSTACK_LOOKUP_SESSION="$AGENTSTACK_SESSION_ID" \
                     AGENTSTACK_LOOKUP_DIR="$SESSION_INDEX_DIR" \
-                    python3 - <<'INDEXPY' 2>/dev/null
+                    "${AGENTSTACK_PYTHON:-python3}" - <<'INDEXPY' 2>/dev/null
 import json
 import os
 import pathlib

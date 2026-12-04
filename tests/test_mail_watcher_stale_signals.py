@@ -12,6 +12,7 @@ import time
 
 import pytest
 from _installed_client_payload import copy_client_library
+from _tmux_prompt_editor import editor_command
 
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=(ROOT/'hooks/watch_agent_mail_signals.sh').read_text()
@@ -36,12 +37,23 @@ def watcher(tmp_path):
     commands=tmp_path/'bin';commands.mkdir();failure=tmp_path/'failure'
     wrapper=commands/'tmux'
     wrapper.write_text('#!'+shutil.which('python3')+'\n'+f'''
-import os,sys,time
+import os,subprocess,sys,time
 from pathlib import Path
 failure=Path({str(failure)!r})
-if 'list-sessions' in sys.argv and failure.exists():
-    if failure.read_text()=='timeout':time.sleep(7)
+try:
+    scenario = failure.read_text()
+except FileNotFoundError:
+    scenario = ""
+if 'list-sessions' in sys.argv and scenario in ("permission", "timeout"):
+    if scenario == "timeout":time.sleep(7)
     print('permission denied',file=sys.stderr);sys.exit(1)
+phase, _, pane = scenario.partition(":")
+if ((phase == "capture" and sys.argv[-2:] == ["-S", "-5"])
+        or (phase in ("paste-buffer", "send-keys")
+            and any(arg == phase or arg.startswith(phase + " ") for arg in sys.argv[3:]))):
+    subprocess.run([{tmux!r}, *sys.argv[1:3], "join-pane", "-d", "-s", pane, "-t", "=Control:"],
+                   check=True, timeout=5)
+    failure.unlink()
 os.execv({tmux!r},[{tmux!r},*sys.argv[1:]])
 ''');wrapper.chmod(0o755)
     with tempfile.TemporaryDirectory(prefix='orws-',dir='/private/tmp' if Path('/private/tmp').is_dir() else None) as socket_root:
@@ -103,8 +115,51 @@ import time;time.sleep(30)
     assert not list((runtime/'notify-locks').glob('*.lock'))
 
 
-@pytest.mark.parametrize("initial_mode", ["", "auto · "], ids=["model-only", "mode-then-model-only"])
-def test_interactive_antigravity_notification_with_model_only_footer(watcher, initial_mode):
+@pytest.mark.parametrize("phase", ["capture", "paste-buffer", "send-keys"])
+def test_moving_the_recipient_pane_to_another_session_defers_delivery(watcher, phase):
+    signal, run, runtime, failure, tmux = watcher
+    agent = "FixtureRecipient"
+    received = runtime.parent / "received"
+    pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-x", "150", "-s", agent,
+                editor_command(received, glyph="›")).stdout.strip()
+    # Keep the original session alive after its editor pane moves.
+    spare = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", pane, "sleep 300").stdout.strip()
+    deadline = time.monotonic() + 10
+    while not tmux("capture-pane", "-p", "-t", pane).stdout.rstrip().endswith("›"):
+        assert time.monotonic() < deadline
+        time.sleep(.03)
+    failure.write_text(f"{phase}:{pane}")
+    pending = signal(agent, 100)
+
+    result = run()
+    assert not failure.exists(), result.stdout
+    assert tmux("display-message", "-p", "-t", pane, "#{session_name}").stdout.strip() == "Control"
+    state = json.loads((runtime / "notify-state.json").read_text())
+    assert pending.exists() and not received.exists(), (state, result.stdout)
+    assert state[f"{agent}:100"]["wait_reason"] == "pane_changed", (state, result.stdout)
+    if phase != "send-keys":
+        assert "ORRERY Mail notification" not in tmux("capture-pane", "-p", "-t", pane).stdout
+
+    tmux("join-pane", "-s", pane, "-t", f"={agent}:")
+    tmux("kill-pane", "-t", spare)
+    state[f"{agent}:100"]["last_attempt_epoch"] = 0
+    (runtime / "notify-state.json").write_text(json.dumps(state))
+    result = run()
+    assert not pending.exists(), result.stdout
+    assert len(received.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(("initial_footer", "final_footer", "transcript"), [
+    pytest.param("Gemini 4 Neon (Low) · low", "Gemini 4 Neon (Low) · low", "", id="model-only"),
+    pytest.param("auto · Gemini 4 Neon (Low) · low", "Gemini 4 Neon (Low) · low", "",
+                 id="mode-then-model-only"),
+    pytest.param("accept-edits · Gemini 4 Neon (High) · high", "Gemini 4 Neon (High) · high",
+                 "Progress 100%\r\nPrice in $\r\n",
+                 id="shell-like-transcript"),
+    pytest.param("plan", "plan", "Progress 100%\r\nPrice in $\r\n", id="plan-only"),
+    pytest.param("? for shortcuts  plan", "plan", "Progress 100%\r\nPrice in $\r\n", id="plan-with-hint"),
+])
+def test_interactive_antigravity_notification_with_footer(watcher, initial_footer, final_footer, transcript):
     signal, run, runtime, _, tmux = watcher
     hooks = runtime.parent / "hooks"
     for name in ("gemini_interactive.py", "child_resume.py", "child_tools.py"):
@@ -115,9 +170,8 @@ def test_interactive_antigravity_notification_with_model_only_footer(watcher, in
 import json, os, sys, textwrap, tty
 from pathlib import Path
 
-received, mode = sys.argv[1:]
+received, initial_footer, final_footer, transcript = sys.argv[1:]
 border = "─" * 80
-model = "Gemini 4 Neon (Low) · low"
 hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
 begin, end = b"\x1b[200~", b"\x1b[201~"
 tty.setraw(0)
@@ -127,9 +181,9 @@ def draw(text, footer, *, draft=False):
     lines = textwrap.wrap(text, width=76)
     screen = [border, "> " + lines[0], *["  " + line for line in lines[1:]], border, footer]
     column = 2 + len(lines[-1]) if draft else 2
-    os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(screen) + f"\x1b[2A\r\x1b[{column}C").encode())
+    os.write(1, ("\x1b[2J\x1b[H" + transcript + "\r\n".join(screen) + f"\x1b[2A\r\x1b[{column}C").encode())
 
-draw(hint, mode + model)
+draw(hint, initial_footer)
 while True:
     raw = bytearray()
     while end not in raw:
@@ -137,21 +191,21 @@ while True:
     pasted, _, early = raw.partition(end)
     assert pasted.startswith(begin) and not early, "Enter must wait for the visible draft"
     text = pasted[len(begin):].decode()
-    draw(text, mode + model, draft=True)
+    draw(text, initial_footer, draft=True)
     assert os.read(0, 1) == b"\r"
     with Path(received).open("a", encoding="utf-8") as output:
         output.write(json.dumps(text) + "\n")
-    draw(hint, model)
+    draw(hint, final_footer)
 """, encoding="utf-8")
     agent = "FixtureAgy"
     tmux("new-session", "-d", "-x", "100", "-y", "28", "-s", agent,
-         shlex.join([sys.executable, str(worker), str(received), initial_mode]))
+         shlex.join([sys.executable, str(worker), str(received), initial_footer, final_footer, transcript]))
     tmux("set-environment", "-t", agent, "AGENTSTACK_GEMINI_INTERACTIVE", "1")
     target = f"={agent}:"
     deadline = time.monotonic() + 10
     while True:
         screen = tmux("capture-pane", "-p", "-t", target).stdout
-        if initial_mode + "Gemini 4 Neon (Low) · low" in screen:
+        if initial_footer in screen.splitlines():
             break
         assert time.monotonic() < deadline, screen
         time.sleep(.03)
@@ -174,6 +228,33 @@ while True:
         "ORRERY Mail notification: message #100 from FixtureSender [normal]: fixture. "
         "Please call fetch_inbox to read it."
     ]
+
+
+@pytest.mark.parametrize(("banner", "prompt"), [
+    ("", "user@host ~ %"),
+    ("", "$"),
+    ("accept-edits · Gemini 4 Neon (High) · high", "$"),
+    ("Progress 100%\nplan", "$"),
+])
+def test_bare_shell_retains_the_signal_without_pasting(watcher, banner, prompt):
+    signal, run, runtime, _, tmux = watcher
+    agent = "FixtureShell"
+    launcher = shlex.join(["env", f"PS1={prompt} ", "/bin/bash", "--noprofile", "--norc", "-i"])
+    tmux("new-session", "-d", "-s", agent, f"printf '%s\\n' {shlex.quote(banner)}; exec {launcher}")
+    deadline = time.monotonic() + 10
+    while True:
+        before = tmux("capture-pane", "-p", "-t", f"={agent}:").stdout
+        if before.rstrip().endswith(prompt):
+            break
+        assert time.monotonic() < deadline, before
+        time.sleep(.03)
+
+    pending = signal(agent, 100)
+    result = run()
+    state = json.loads((runtime / "notify-state.json").read_text())
+    assert state[f"{agent}:100"]["last_result"] == "bare_shell", (state, result.stdout)
+    assert pending.exists()
+    assert tmux("capture-pane", "-p", "-t", f"={agent}:").stdout == before
 
 
 @pytest.mark.parametrize('mode',['permission','timeout'])

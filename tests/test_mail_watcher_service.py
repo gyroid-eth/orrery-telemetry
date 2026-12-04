@@ -564,11 +564,29 @@ def test_watcher_stops_for_a_pidfile_symlink_pointing_at_someone_elses_file():
 
 
 def _spawn_fake_watcher() -> "subprocess.Popen":
-    # A real process whose command line names the script, as an old watcher's does.
+    # Keep the watcher identity in argv, but block in a shell builtin rather
+    # than spawning sleep: killing the shell must not leave a child behind.
     return subprocess.Popen(
-        ["/bin/bash", "-c", "sleep 60; true", "watch_agent_mail_signals.sh"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ["/bin/bash", "-c", "read -r line", "watch_agent_mail_signals.sh"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+
+
+def test_fake_watcher_blocks_without_child_processes():
+    with _spawn_fake_watcher() as old:
+        try:
+            assert old.stdin is not None
+            assert old.poll() is None
+            processes = subprocess.check_output(
+                ["ps", "-axo", "pid=,ppid="], text=True, timeout=5,
+            )
+            assert not any(
+                int(parent) == old.pid
+                for _, parent in (line.split() for line in processes.splitlines() if line.strip())
+            )
+        finally:
+            old.kill()
+            old.wait()
 
 
 def test_watcher_defers_to_a_live_legacy_holder():
@@ -582,13 +600,13 @@ def test_watcher_defers_to_a_live_legacy_holder():
         own_lock = pathlib.Path(td) / "own-lock"
         legacy = pathlib.Path(td) / "legacy-lock"
         legacy.mkdir()
-        old = _spawn_fake_watcher()
-        try:
-            (legacy / "watcher.pid").write_text(f"{old.pid}\n", encoding="utf-8")
-            r = _acquire_lock_against(own_lock, os.getpid(), legacy_lock=legacy)
-        finally:
-            old.kill()
-            old.wait()
+        with _spawn_fake_watcher() as old:
+            try:
+                (legacy / "watcher.pid").write_text(f"{old.pid}\n", encoding="utf-8")
+                r = _acquire_lock_against(own_lock, os.getpid(), legacy_lock=legacy)
+            finally:
+                old.kill()
+                old.wait()
         assert r.returncode == 1
         assert "still running on the old shared lock" in r.stdout
         assert "acquired=" not in r.stdout

@@ -48,6 +48,7 @@ the table does not know approves nothing rather than more.
 
 Usage (the launcher and the dashboard):
   child_tools.py parse --provider P [--base B] [--tools SPEC]... [--chrome 0|1] [--chrome-device D]
+  child_tools.py check-personal-browser --spec JSON
   child_tools.py claude-plan --spec JSON --cwd DIR --chrome 0|1 [--claude-json PATH]
   child_tools.py claude-config --spec JSON --cwd DIR --out PATH --runner R --child NAME
       --project-key K --token-file T --mcp-url U --mail-env E --runtime-dir D
@@ -66,22 +67,24 @@ import re
 import shlex
 import shutil
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 BASES = ("default", "mail-only")
 ACCESS = ("read", "operate")
 BROWSER_MODES = ("off", "temporary", "personal", "ego")
 BROWSER_AUTHS = ("public", "login")
 TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
-              "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
+              "personal_browser", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
 # profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
 PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 _EGO_CACHE: dict[tuple[str, str, bool], tuple[float, dict]] = {}
@@ -94,6 +97,31 @@ _EGO_ANCHOR_LOCK = threading.Lock()
 
 class ToolsError(ValueError):
     """The selection is invalid or cannot be applied as requested."""
+
+
+@lru_cache(maxsize=1)
+def _personal_browser_registry():
+    path = Path(__file__).resolve().parents[1] / "dashboard" / "chrome_readiness.py"
+    return runpy.run_path(str(path))
+
+
+def valid_personal_browser(browser):
+    return isinstance(browser, str) and browser in _personal_browser_registry()["PERSONAL_BROWSERS"]
+
+
+def check_personal_browser(browser):
+    """Repeat readiness before a managed launch or a recorded relaunch."""
+    if not browser:
+        return
+    wsl = sys.platform == "linux" and running_in_wsl()
+    if sys.platform != "darwin" and not wsl:
+        raise ToolsError("My Browser is available on macOS and WSL2.")
+    registry = _personal_browser_registry()
+    if browser not in {choice["id"] for choice in registry["verified_browser_choices"](wsl=wsl)}:
+        raise ToolsError("This My Browser choice has not been verified on this OS.")
+    status = registry["personal_browser_status"](browser, wsl=wsl)
+    if status["unavailable"]:
+        raise ToolsError(status["reason"])
 
 
 class EgoError(ToolsError):
@@ -121,18 +149,30 @@ def ego_reason(state) -> str:
     }.get(state, "ego lite is unavailable.")
 
 
-def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox="off", standalone=False) -> str:
+def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standalone=False,
+                       managed_resume=False) -> str:
     """WSL support depends on the launch path, independently of app health."""
     if not ego_on_wsl():
         return ""
-    if provider not in ("claude", "claude-code"):
-        label = {"codex": "Codex", "dsh": "dsh", "hermes": "Hermes", "gemini": "Antigravity",
-                 "antigravity": "Antigravity", "agy": "Antigravity"}.get(provider, "this harness")
-        return f"ego lite on WSL2 is unavailable for {label}: its launcher has no managed Windows shim."
-    if not legacy_new_spawn:
-        return "ego lite on WSL2 requires a new Claude launch in legacy mode."
-    if not standalone and sandbox != "off":
+    provider = {"claude-code": "claude", "codex-cli": "codex",
+                "gemini": "antigravity", "agy": "antigravity"}.get(provider, provider)
+    if provider not in {"claude", "codex", "dsh", "hermes", "antigravity"}:
+        return "ego lite on WSL2 requires a supported managed child launcher."
+    if not (legacy_new_spawn or managed_resume):
+        return "ego lite on WSL2 requires a managed legacy launch."
+    if managed_resume and provider == "claude":
+        return "ego lite on WSL2 is unavailable on Claude resume; start a new managed child."
+    if sandbox is None:
+        return ""
+    if provider == "claude" and not standalone and sandbox != "off":
         return "ego lite on WSL2 is unavailable with the Claude child sandbox enabled."
+    if provider in {"codex", "dsh"} and sandbox != "danger-full-access":
+        label = "Codex" if provider == "codex" else "dsh"
+        return f"ego lite on WSL2 cannot use Windows interop with the {label} {sandbox} policy."
+    if provider == "hermes" and sandbox != "local":
+        return "ego lite on WSL2 requires the managed local Hermes terminal backend."
+    if provider == "antigravity" and sandbox != "off":
+        return "ego lite on WSL2 requires the Antigravity terminal sandbox to be explicitly off."
     return ""
 
 
@@ -364,31 +404,292 @@ def _ego_profiles(binary, *, timeout=3.0) -> list[dict]:
     return profiles
 
 
-def prepare_ego_shim(spec, runtime, *, provider, sandbox, standalone=False) -> str:
-    """Validate the live profile again before giving a WSL child its private PATH."""
+def check_ego_launch(spec, *, provider, sandbox, standalone=False, managed_resume=False):
+    """Resolve the verified Windows binary and current profile for this launch."""
     tools = spec["tools"]
     if tools.get("browser_mode") != "ego" or not ego_on_wsl():
         return ""
-    if reason := ego_harness_reason(provider, sandbox=sandbox, standalone=standalone):
+    if reason := ego_harness_reason(provider, sandbox=sandbox, standalone=standalone,
+                                    legacy_new_spawn=not managed_resume, managed_resume=managed_resume):
         raise ToolsError(reason)
     binary = _require_ego_binary()
     profile = tools.get("browser_profile")
     if not profile or profile not in {row["id"] for row in _ego_profiles(binary)}:
         raise ToolsError("ego_profile_missing: the selected profile is no longer in ego lite")
-    parent = Path(runtime).resolve() / "child-agents"
+    return binary
+
+
+class EgoShim(NamedTuple):
+    path: str
+    device: int
+    inode: int
+    file_device: int | None = None
+    file_inode: int | None = None
+
+
+_EGO_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_EGO_NAME_EVENTS = 0x40 | 0x80 | 0x100 | 0x200  # IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE
+
+
+@contextmanager
+def _watch_ego_creation(parent_fd):
+    """Detect a name replacement before the first open on Linux, where mkdir returns no FD."""
+    if os.uname().sysname != "Linux":
+        yield None
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    watch_fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if watch_fd < 0:
+        raise ToolsError("ego_shim_path: could not watch shim creation")
+    try:
+        path = os.fsencode(f"/proc/self/fd/{parent_fd}")
+        if libc.inotify_add_watch(watch_fd, path, _EGO_NAME_EVENTS) < 0:
+            raise ToolsError("ego_shim_path: could not watch the shim parent")
+        yield watch_fd
+    finally:
+        os.close(watch_fd)
+
+
+def _check_ego_creation_events(watch_fd, name):
+    if watch_fd is None:
+        return
+    import struct
+    header = struct.Struct("iIII")  # inotify_event: wd, mask, cookie, len
+    expected = os.fsencode(name)
+    events = []
+    while True:
+        try:
+            data = os.read(watch_fd, 65536)
+        except BlockingIOError:
+            break
+        offset = 0
+        while offset < len(data):
+            _watch, mask, _cookie, length = header.unpack_from(data, offset)
+            offset += header.size
+            if mask & (0x4000 | 0x8000):  # IN_Q_OVERFLOW, IN_IGNORED
+                raise ToolsError("ego_shim_path: shim creation could not be verified")
+            if data[offset:offset + length].rstrip(b"\0") == expected:
+                events.append(mask & _EGO_NAME_EVENTS)
+            offset += length
+    if events != [0x100]:  # IN_CREATE
+        raise ToolsError("ego_shim_path: the shim directory was replaced during creation")
+
+
+@contextmanager
+def _ego_shim_parent(parent, *, create=False):
+    """Walk and create directories without following any component symlink."""
+    if not parent.is_absolute() or '..' in parent.parts:
+        raise ToolsError("ego_shim_path: the runtime path must be canonical")
+    fd = os.open(parent.anchor, _EGO_DIRECTORY_FLAGS)
+    try:
+        for part in parent.parts[1:]:
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=fd)
+            try:
+                next_fd = os.open(part, _EGO_DIRECTORY_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                raise ToolsError("ego_shim_path: the runtime path must contain only real directories") from exc
+            os.close(fd)
+            fd = next_fd
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _check_ego_shim_dir(parent_fd, name, shim_fd, shim):
+    try:
+        current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError as exc:
+        raise ToolsError("ego_shim_path: the shim directory was replaced") from exc
+    opened = os.fstat(shim_fd)
+    if (not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (shim.device, shim.inode)
+            or not os.path.samestat(current, opened)):
+        raise ToolsError("ego_shim_path: the shim directory was replaced")
+
+
+def _check_ego_shim_file(shim_fd, shim):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    identity = shim.file_device, shim.file_inode
+    try:
+        expected = os.stat("ego-browser", dir_fd=shim_fd, follow_symlinks=False)
+        if not stat.S_ISREG(expected.st_mode) or (expected.st_dev, expected.st_ino) != identity:
+            raise ToolsError("ego_shim_path: the shim executable was replaced")
+        handle = os.open("ego-browser", flags, dir_fd=shim_fd)
+        try:
+            opened = os.fstat(handle)
+            current = os.stat("ego-browser", dir_fd=shim_fd, follow_symlinks=False)
+        finally:
+            os.close(handle)
+    except OSError as exc:
+        raise ToolsError("ego_shim_path: the shim executable was replaced") from exc
+    if (not stat.S_ISREG(current.st_mode) or (opened.st_dev, opened.st_ino) != identity
+            or not os.path.samestat(current, opened)):
+        raise ToolsError("ego_shim_path: the shim executable was replaced")
+
+
+def _remove_ego_shim(parent_fd, name, shim_fd, shim):
+    _check_ego_shim_dir(parent_fd, name, shim_fd, shim)
+    if shim.file_inode is not None:
+        _check_ego_shim_file(shim_fd, shim)
+        _check_ego_shim_dir(parent_fd, name, shim_fd, shim)
+        os.unlink("ego-browser", dir_fd=shim_fd)
+    _check_ego_shim_dir(parent_fd, name, shim_fd, shim)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+def prepare_ego_shim(spec, runtime, *, provider, sandbox, standalone=False, managed_resume=False) -> EgoShim | None:
+    """Prepare a private shim after verifying the effective launch policy."""
+    binary = check_ego_launch(spec, provider=provider, sandbox=sandbox, standalone=standalone,
+                              managed_resume=managed_resume)
+    if not binary:
+        return None
+    parent = Path(runtime).absolute() / "child-agents"
     if os.pathsep in str(parent):
         raise ToolsError("The ego lite shim directory contains a PATH separator.")
-    parent.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="ego-browser-", dir=parent))
-    try:
-        shim = directory / "ego-browser"
-        command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "ego-exec", binary])
-        shim.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
-        shim.chmod(0o700)
-    except OSError:
-        shutil.rmtree(directory)
-        raise
-    return str(directory)
+    with _ego_shim_parent(parent, create=True) as fd:
+        name = "ego-browser-" + uuid.uuid4().hex
+        shim = None
+        shim_fd = None
+        try:
+            with _watch_ego_creation(fd) as watch_fd:
+                os.mkdir(name, 0o700, dir_fd=fd)
+                try:
+                    shim_fd = os.open(name, _EGO_DIRECTORY_FLAGS, dir_fd=fd)
+                except OSError as exc:
+                    raise ToolsError("ego_shim_path: the shim directory was replaced") from exc
+                _check_ego_creation_events(watch_fd, name)
+            created = os.fstat(shim_fd)
+            if (created.st_uid != os.getuid() or not stat.S_ISDIR(created.st_mode)
+                    or stat.S_IMODE(created.st_mode) != 0o700 or os.listdir(shim_fd)):
+                raise ToolsError("ego_shim_path: the new shim directory must be private and empty")
+            shim = EgoShim(str(parent / name), created.st_dev, created.st_ino)
+            _check_ego_shim_dir(fd, name, shim_fd, shim)
+            command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "ego-exec", binary])
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            handle = os.open("ego-browser", flags, 0o700, dir_fd=shim_fd)
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                executable = os.fstat(stream.fileno())
+                shim = shim._replace(file_device=executable.st_dev, file_inode=executable.st_ino)
+                _check_ego_shim_dir(fd, name, shim_fd, shim)
+                stream.write(f'#!/bin/sh\nexec {command} "$@"\n')
+                os.fchmod(stream.fileno(), 0o700)
+            if parent.resolve(strict=True) != parent or not os.path.samestat(parent.stat(), os.fstat(fd)):
+                raise ToolsError("ego_shim_path: the runtime directory changed while preparing the shim")
+            _check_ego_shim_file(shim_fd, shim)
+            _check_ego_shim_dir(fd, name, shim_fd, shim)
+        except BaseException:
+            if shim is not None:
+                with suppress(OSError, ToolsError):
+                    _remove_ego_shim(fd, name, shim_fd, shim)
+            raise
+        finally:
+            if shim_fd is not None:
+                os.close(shim_fd)
+        return shim
+
+
+def needs_windows_interop(spec):
+    tools = (spec or {}).get("tools", {})
+    return (tools.get("browser_mode") in {"ego", "personal"} or "browser" in tools
+            or bool(tools.get("chrome_extension")) or bool(tools.get("screen"))
+            or SCREEN_SERVER in tools.get("mcp", ()))
+
+
+def _path_without_ego_shim(path, inherited):
+    normalized = os.path.normpath(inherited)
+    original = None
+    with suppress(OSError):
+        original = os.stat(inherited)
+    kept = []
+    for part in path.split(os.pathsep):
+        if os.path.normpath(part) == normalized:
+            continue
+        if original is not None:
+            with suppress(OSError):
+                if os.path.samestat(os.stat(part or "."), original):
+                    continue
+        kept.append(part)
+    return os.pathsep.join(kept)
+
+
+def ego_launch_environment(env, shim=None, *, keep_interop=False):
+    """Strip an inherited child's shim before installing the current child's own."""
+    env = dict(env)
+    inherited = env.pop("AGENTSTACK_EGO_SHIM_DIR", "")
+    if inherited:
+        env["PATH"] = _path_without_ego_shim(env.get("PATH", ""), inherited)
+    if not (shim or keep_interop):
+        env.pop("WSL_INTEROP", None)
+    if shim:
+        verify_ego_shim(shim)
+        env["AGENTSTACK_EGO_SHIM_DIR"] = shim.path
+        env["PATH"] = shim.path + os.pathsep + env.get("PATH", os.defpath)
+    return env
+
+
+def ego_shell_environment(spec=None, *, keep_interop=False):
+    # The login shell starts after tmux supplies its global environment.
+    helper = shlex.quote(str(Path(__file__).with_name("ego_launch_environment.sh").resolve()))
+    mode = " interop" if keep_interop or needs_windows_interop(spec) else ""
+    return f". {helper} && ags_ego_launch_environment{mode} || exit 1; "
+
+
+@contextmanager
+def _open_ego_shim(shim):
+    path = Path(shim.path)
+    if path.parent.name != "child-agents" or not re.fullmatch(r"ego-browser-[0-9a-f]{32}", path.name):
+        raise ToolsError("ego_shim_path: invalid shim directory")
+    with _ego_shim_parent(path.parent) as parent_fd:
+        try:
+            shim_fd = os.open(path.name, _EGO_DIRECTORY_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ToolsError("ego_shim_path: the shim directory was replaced") from exc
+        try:
+            yield parent_fd, path.name, shim_fd
+        finally:
+            os.close(shim_fd)
+
+
+def verify_ego_shim(shim):
+    with _open_ego_shim(shim) as (parent_fd, name, shim_fd):
+        _check_ego_shim_dir(parent_fd, name, shim_fd, shim)
+        _check_ego_shim_file(shim_fd, shim)
+        _check_ego_shim_dir(parent_fd, name, shim_fd, shim)
+
+
+def discard_ego_shim(shim):
+    if shim is not None:
+        with suppress(FileNotFoundError), _open_ego_shim(shim) as (parent_fd, name, shim_fd):
+            _remove_ego_shim(parent_fd, name, shim_fd, shim)
+
+
+def ego_shell_prefix(spec, runtime, *, provider, sandbox, standalone=False, managed_resume=False):
+    """Check the launch now and create the shim only inside the owned pane."""
+    if not check_ego_launch(spec, provider=provider, sandbox=sandbox, standalone=standalone,
+                            managed_resume=managed_resume):
+        return ""
+    helper = [sys.executable, "-B", str(Path(__file__).resolve())]
+    command = [*helper, "ego-prepare", "--receipt",
+               "--spec", json.dumps(spec, separators=(",", ":")), "--runtime-dir", str(runtime),
+               "--provider", provider, "--sandbox", sandbox]
+    if standalone:
+        command.append("--standalone")
+    if managed_resume:
+        command.append("--managed-resume")
+    return (
+        f'_ags_ego_receipt=$({shlex.join(command)}) && [ -n "$_ags_ego_receipt" ] || exit 1; '
+        '_ags_ego_dir=${_ags_ego_receipt#* }; '
+        f'_ags_ego_cleanup() {{ {shlex.join(helper)} ego-discard --receipt "$_ags_ego_receipt" '
+        '>/dev/null 2>&1 || :; }; trap _ags_ego_cleanup EXIT; '
+        f'{shlex.join(helper)} ego-verify --receipt "$_ags_ego_receipt" || exit 1; '
+        'export AGENTSTACK_EGO_SHIM_DIR="$_ags_ego_dir" PATH="$_ags_ego_dir:$PATH"; '
+    )
 
 
 def _exec_ego_shim(binary, args):
@@ -609,6 +910,10 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
         result["browser_mode"] = mode
 
     mode = tools.get("browser_mode")
+    if "personal_browser" in tools:
+        if mode != "personal" or not valid_personal_browser(tools["personal_browser"]):
+            raise ToolsError("personal_browser requires browser_mode personal and an ID of chrome, brave or edge")
+        result["personal_browser"] = tools["personal_browser"]
     if mode == "ego" and "browser_profile" not in tools and "browser_auth" not in tools:
         raise ToolsError("ego lite needs a profile id or a sign-in choice")
     if "browser_profile" in tools:
@@ -756,6 +1061,10 @@ def parse_cli(values: list[str]) -> dict:
                 if "browser_mode" in tools:
                     raise ToolsError("Select one Browser mode")
                 tools["browser_mode"] = rest
+            elif kind == "browser-personal":
+                if "personal_browser" in tools:
+                    raise ToolsError("--tools browser-personal given twice")
+                tools["personal_browser"] = rest
             elif kind == "browser-profile":
                 if not rest or not PROFILE_ID_RE.fullmatch(rest):
                     raise ToolsError("--tools browser-profile needs one profile id")
@@ -829,7 +1138,7 @@ def check_provider(spec: dict, provider: str) -> None:
     elif provider in ("gemini", "antigravity", "agy") and sys.platform in {"darwin", "linux"}:
         names = tools.get("mcp", [])
         screen = tools.get("screen")
-        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth"}
+        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth", "personal_browser"}
                 or (screen and screen["server"] != SCREEN_SERVER)
                 or any(name != SCREEN_SERVER for name in names)):
             raise ToolsError("Antigravity supports only the managed Computer use selection")
@@ -846,6 +1155,10 @@ def merge_chrome(spec: dict, chrome: bool, device: str, *, provider="claude") ->
     Both may be given only when they agree on the deviceId."""
     browser = spec["tools"].get("browser")
     mode = spec["tools"].get("browser_mode")
+    if "personal_browser" in spec["tools"]:
+        if chrome or device:
+            raise ToolsError("My Browser cannot be combined with Claude in Chrome or a device ID")
+        return False, ""
     if mode == "ego" and (chrome or device):
         raise ToolsError("ego lite cannot be combined with Claude in Chrome")
     if (spec["tools"].get("browser_off") or mode in ("off", "temporary")) and (chrome or device):
@@ -936,6 +1249,9 @@ def _describe(spec: dict, provider: str = "claude") -> list[str]:
         parts.append("Chrome extension plugin")
     if tools.get("browser_mode") == "ego":
         parts.append("ego lite browser")
+    if personal := tools.get("personal_browser"):
+        label = _personal_browser_registry()["PERSONAL_BROWSERS"][personal][0]
+        parts.append(f"My Browser ({label}, chrome-devtools MCP)")
     screen = tools.get("screen")
     if screen is not None:
         where = f"MCP server {screen['server']}" if screen["server"] else "computer use"
@@ -1076,9 +1392,13 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     spec = normalize(spec["base"], spec["tools"], platform=platform)
     tools = spec["tools"]
     mode = tools.get("browser_mode")
+    personal = tools.get("personal_browser")
     if mode == "ego" and (reason := ego_harness_reason("claude", legacy_new_spawn=legacy_ego_spawn)):
         raise ToolsError(reason)
-    chrome = chrome or "browser" in tools or mode == "personal"
+    if personal:
+        chrome, _ = merge_chrome(spec, chrome, "")
+    else:
+        chrome = chrome or "browser" in tools or mode == "personal"
     mail_only = spec["base"] == "mail-only"
     settings = _load_claude_settings(claude_json)
     servers: dict[str, dict] = {}
@@ -1132,12 +1452,12 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
         allowed += [f"mcp__{name}__{tool}" for tool in exposed]
         disallowed += [f"mcp__{name}__{tool}" for tool in hidden]
 
-    if mode == "temporary":
-        name, definition = _browser_mcp(mode)
+    if mode == "temporary" or personal:
+        name, definition = browser_mcp_for_tools(tools)
         if name in servers:
             raise ToolsError("Select one browser server")
         servers[name] = definition
-    if (mail_only or tools.get("browser_off") or mode in ("off", "temporary", "ego")) and not chrome:
+    if (mail_only or personal or tools.get("browser_off") or mode in ("off", "temporary", "ego")) and not chrome:
         flags.append("--no-chrome")
     if allowed:
         flags += ["--allowed-tools", ",".join(allowed)]
@@ -1247,6 +1567,34 @@ def _temporary_browser_runtime(home=None):
     raise ToolsError(WSL_TEMPORARY_BROWSER_MISSING)
 
 
+def check_managed_browser_config(codex_config):
+    servers = (codex_config or {}).get("mcp_servers") or {}
+    if not isinstance(servers, dict):
+        raise ToolsError("The inherited MCP configurations are invalid.")
+    restrictions = {"enabled_tools", "disabled_tools", "tools", "default_tools_approval_mode"}
+    if any(isinstance(value, dict) and _codex_chrome_server(name, value)
+           and restrictions.intersection(value) for name, value in servers.items()):
+        raise ToolsError("An inherited browser MCP has tool restrictions. Configure My Browser separately.")
+
+
+def _managed_browser_mcp(browser, codex_config=None):
+    check_managed_browser_config(codex_config)
+    check_personal_browser(browser)
+    wsl = sys.platform == "linux" and running_in_wsl()
+    runtime = _windows_browser_npx() if wsl else _browser_npx()
+    try:
+        directory = _personal_browser_registry()["personal_browser_directory"](browser, wsl=wsl)
+    except ValueError as error:
+        raise ToolsError(str(error)) from error
+    return _browser_mcp_definition(runtime, ["--autoConnect", f"--userDataDir={directory}"])
+
+
+def _browser_mcp_definition(runtime, options):
+    package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
+    args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
+    return "chrome-devtools", {**runtime, "args": args}
+
+
 def _browser_mcp(mode, codex_config=None):
     if mode == "personal" and codex_config is not None:
         configured = _native_codex_browser(codex_config, explicit=True)
@@ -1260,13 +1608,19 @@ def _browser_mcp(mode, codex_config=None):
     else:
         runtime = (_windows_browser_npx() if sys.platform == "linux" and running_in_wsl() else _browser_npx())
         options = ["--autoConnect"]
-    package = f"chrome-devtools-mcp@{CHROME_DEVTOOLS_VERSION}"
-    args = [*runtime.get("args", ()), "-y", package, *options, "--no-usage-statistics"]
-    return "chrome-devtools", {**runtime, "args": args}
+    return _browser_mcp_definition(runtime, options)
+
+
+def browser_mcp_for_tools(tools, codex_config=None):
+    if personal := tools.get("personal_browser"):
+        return _managed_browser_mcp(personal, codex_config)
+    mode = tools["browser_mode"]
+    return _browser_mcp(mode) if codex_config is None else _browser_mcp(mode, codex_config)
 
 
 def launch_browser_modes(codex_config, *, home=None, unavailable=None,
-                         legacy_new_spawn=True, sandbox="off", standalone=False):
+                         legacy_new_spawn=True, sandbox="off", standalone=False,
+                         ego_sandboxes=None, managed_resume=False):
     choices = {key: ["off"] for key in ("claude-code", "codex", "dsh", "hermes")}
     try:
         _temporary_browser_runtime(home)
@@ -1315,9 +1669,15 @@ def launch_browser_modes(codex_config, *, home=None, unavailable=None,
                 choices["antigravity"].append("personal")
     ego = ego_state(home)
     ego_unavailable = {}
+    ego_sandboxes = ego_sandboxes or {}
     for key, modes in choices.items():
-        reason = ego_harness_reason(key, legacy_new_spawn=legacy_new_spawn, sandbox=sandbox,
-                                    standalone=standalone)
+        effective_sandbox = ego_sandboxes.get(key, {
+            "codex": "workspace-write", "dsh": "workspace-write", "hermes": "inherit",
+            "antigravity": "inherit",
+        }.get(key, sandbox))
+        reason = ego_harness_reason(key, legacy_new_spawn=legacy_new_spawn,
+                                    sandbox=effective_sandbox, standalone=standalone,
+                                    managed_resume=managed_resume)
         reason = reason or ego_reason(ego["state"])
         if reason:
             ego_unavailable[key] = reason
@@ -1334,12 +1694,12 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
                 transports=("stdio", "http"),
                 tool_filtering=False, tool_approval=False,
                 managed_screen: dict | None = None,
-                platform: str | None = None) -> dict:
+                platform: str | None = None, managed_ego=False) -> dict:
     """Project the same selection; refuse any promise the CLI cannot express."""
     spec = normalize(spec.get('base'), spec.get('tools'), platform=platform)
     tools = spec['tools']
-    if tools.get('browser_mode') == 'ego' and (reason := ego_harness_reason('native')):
-        raise ToolsError(reason)
+    if tools.get('browser_mode') == 'ego' and ego_on_wsl() and not managed_ego:
+        raise ToolsError("ego lite on WSL2 requires a managed native launch.")
     screen = tools.get('screen')
     if screen and screen['server'] is None:
         raise ToolsError('native_mcp_selection_unsupported: built-in computer use')
@@ -1357,7 +1717,7 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
     if (spec['base'] == 'default' and mode is None and not tools.get('browser_off')) or 'browser' in tools:
         codex_browser = _native_codex_browser(codex_config or {})
     if mode in ('temporary', 'personal'):
-        name, definition = _browser_mcp(mode, codex_config)
+        name, definition = browser_mcp_for_tools(tools, codex_config)
         if name in names:
             raise ToolsError("Select one browser server")
         servers[name] = definition
@@ -1477,7 +1837,7 @@ def agy_launch_config(mail_command, spec, *, runtime, project, child, mail_env, 
     servers = {"orrery-mail": {"command": mail_command, "args": []}}
     mode = spec["tools"].get("browser_mode")
     if mode in ("temporary", "personal"):
-        name, definition = _browser_mcp(mode)
+        name, definition = browser_mcp_for_tools(spec["tools"])
         servers[name] = definition
     if sys.platform != "darwin" and not (sys.platform == "linux" and running_in_wsl()):
         return {"mcpServers": servers}, None
@@ -1608,11 +1968,20 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
             raise ToolsError("Disable the separately configured Chrome extension before changing Browser use")
         changed.pop("browser", None)
         changed.pop("browser_off", None)
+        changed.pop("personal_browser", None)
         changed["browser_mode"] = permission["browser_mode"]
+        if "personal_browser" in permission:
+            changed["personal_browser"] = permission["personal_browser"]
+        if permission["browser_mode"] != "ego":
+            changed.pop("browser_profile", None)
+            changed.pop("browser_auth", None)
         removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
     elif permission.get("browser_use") is True:
         changed.pop("browser_off", None)
         changed.pop("browser_mode", None)
+        changed.pop("personal_browser", None)
+        changed.pop("browser_profile", None)
+        changed.pop("browser_auth", None)
         changed.setdefault("browser", {})
         return changed
     elif "browser_use" in permission:
@@ -1620,6 +1989,9 @@ def change_permission(tools: dict, permission: dict, definitions: dict | None, *
             raise ToolsError("Disable the separately configured Chrome extension before setting Browser Off")
         changed.pop("browser", None)
         changed.pop("browser_mode", None)
+        changed.pop("personal_browser", None)
+        changed.pop("browser_profile", None)
+        changed.pop("browser_auth", None)
         removed.update(name for name in mcp if _codex_chrome_server(name, definition(name)))
 
     for key, values in (("mcp", mcp), ("approve_all", tools.get("approve_all", ()))):
@@ -1716,8 +2088,10 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
             }
             config["mcp_servers"] = servers
     browser_server = None
-    if mode == "temporary":
-        browser_server, definition = _browser_mcp(mode)
+    personal = tools.get("personal_browser")
+    if mode == "temporary" or personal:
+        browser_server, definition = (_managed_browser_mcp(personal, config) if personal
+                                      else _browser_mcp(mode))
         servers[browser_server] = definition
         config["mcp_servers"] = servers
         names.append(browser_server)
@@ -1907,6 +2281,10 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
                          r"the returned Windows path with `wslpath -u`. Never pass raw Linux paths "
                          r"such as `/tmp/...` or `/mnt/c/...` directly. Windows interprets them under "
                          r"`C:\tmp\...` or `C:\mnt\c\...`. `nodejs` output can arrive on stderr.")
+    elif personal := spec["tools"].get("personal_browser"):
+        label = _personal_browser_registry()["PERSONAL_BROWSERS"][personal][0]
+        head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
+                 "asks for debugging approval, wait for the operator to choose Allow.")
     elif mode:
         head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
         if mode == "personal" and provider != "claude":
@@ -2058,6 +2436,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--tools", action="append", default=[])
     p.add_argument("--chrome", default="0")
     p.add_argument("--chrome-device", default="")
+    p.add_argument("--gemini-interactive", action="store_true")
+    check_personal = sub.add_parser("check-personal-browser")
+    check_personal.add_argument("--spec", required=True)
     validate_defaults = sub.add_parser("validate-defaults")
     validate_defaults.add_argument("selection")
     defaults = sub.add_parser("defaults")
@@ -2089,11 +2470,18 @@ def main(argv: list[str]) -> int:
     cfg.add_argument("--screen-generation", default="")
     cfg.add_argument("--program", default="claude-code", choices=("claude-code","dsh","hermes"))
     cfg.add_argument("--ego-legacy-spawn", action="store_true")
-    ego = sub.add_parser("ego-prepare")
-    ego.add_argument("--spec", required=True)
-    ego.add_argument("--runtime-dir", required=True)
-    ego.add_argument("--sandbox", required=True)
-    ego.add_argument("--standalone", action="store_true")
+    for action in ("ego-prepare", "ego-shell-prefix"):
+        ego = sub.add_parser(action)
+        ego.add_argument("--spec", required=True)
+        ego.add_argument("--runtime-dir", required=True)
+        ego.add_argument("--sandbox", required=True)
+        ego.add_argument("--provider", default="claude")
+        ego.add_argument("--standalone", action="store_true")
+        ego.add_argument("--managed-resume", action="store_true")
+        if action == "ego-prepare":
+            ego.add_argument("--receipt", action="store_true")
+    for action in ("ego-verify", "ego-discard"):
+        sub.add_parser(action).add_argument("--receipt", required=True)
     agy = sub.add_parser("agy-config")
     for name in ("--out", "--runner", "--child", "--project-key", "--runtime-dir", "--mail-env"):
         agy.add_argument(name, required=True)
@@ -2131,9 +2519,15 @@ def main(argv: list[str]) -> int:
             tools = parse_cli(args.tools)
             spec = normalize(args.base or None, tools)
             check_provider(spec, args.provider)
+            if (args.provider in {"gemini", "agy", "antigravity"} and not args.gemini_interactive
+                    and ego_on_wsl() and spec["tools"].get("browser_mode") == "ego"):
+                raise ToolsError("ego lite on WSL2 requires a managed interactive Antigravity launch.")
             chrome, device = merge_chrome(spec, args.chrome == "1", args.chrome_device, provider=args.provider)
             sys.stdout.write(json.dumps(spec, sort_keys=True, separators=(",", ":"))
                              + "\t" + ("1" if chrome else "0") + "\t" + device + "\n")
+            return 0
+        if args.command == "check-personal-browser":
+            check_personal_browser(_spec_arg(args.spec)["tools"].get("personal_browser"))
             return 0
         if args.command == "claude-plan":
             result = claude_plan(_spec_arg(args.spec), cwd=args.cwd,
@@ -2144,9 +2538,27 @@ def main(argv: list[str]) -> int:
                 flags = claude_sandbox_flags(flags, sandbox=args.child_sandbox == "on")
             sys.stdout.write(shlex.join(flags) + "\n")
             return 0
-        if args.command == "ego-prepare":
-            print(prepare_ego_shim(_spec_arg(args.spec), args.runtime_dir, provider="claude",
-                                   sandbox=args.sandbox, standalone=args.standalone))
+        if args.command in ("ego-prepare", "ego-shell-prefix"):
+            prepare = prepare_ego_shim if args.command == "ego-prepare" else ego_shell_prefix
+            result = prepare(_spec_arg(args.spec), args.runtime_dir, provider=args.provider,
+                             sandbox=args.sandbox, standalone=args.standalone,
+                             managed_resume=args.managed_resume)
+            if isinstance(result, EgoShim):
+                identity = f"{result.device}:{result.inode}:{result.file_device}:{result.file_inode}"
+                print(f"{identity} {result.path}" if args.receipt else result.path)
+            elif result:
+                print(result)
+            return 0
+        if args.command in ("ego-verify", "ego-discard"):
+            match = re.fullmatch(r"([0-9]+):([0-9]+):([0-9]+):([0-9]+) (.+)", args.receipt, re.DOTALL)
+            if not match:
+                raise ToolsError("ego_shim_path: invalid shim receipt")
+            *identity, path = match.groups()
+            shim = EgoShim(path, *map(int, identity))
+            if args.command == "ego-verify":
+                verify_ego_shim(shim)
+            else:
+                discard_ego_shim(shim)
             return 0
         if args.command == "claude-config":
             spec = _spec_arg(args.spec)

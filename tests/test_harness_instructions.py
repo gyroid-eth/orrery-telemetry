@@ -24,7 +24,7 @@ def test_native_task_rules_are_short_and_omit_orrery_child_creation_procedures()
     # A compact launch document, without changing native helper capabilities.
     assert len(output.split()) < 1000
     assert not any(command in output for command in (
-        b'agentstack-preregister-child', b'spawn_child.sh', b'### Raw/direct connection and recovery',
+        b'agentstack-preregister-child', b'spawn_child.sh', b'### 3. Raw/direct connection after shell registration',
         b'## Deterministic daemon development'))
     for rule in (b'private scratch', b'outside the project', b'ttl_seconds', b'600',
                  b'reserve_files', b'renew_reservations', b'release_reservations',
@@ -108,8 +108,8 @@ def test_managed_blocks_omit_identity_diagnostics(provider, name):
 
 
 @pytest.mark.parametrize('provider,name,digest', [
-    ('claude', 'CLAUDE.md', 'a1cf765deaa588be21d28bd6b18f9a1f4de47ec8bd31fd7fb2f80c02872a9ba4'),
-    ('codex', 'AGENTS.md', 'd05a4f9709e1e0a386ff727537c7e854b5c4050b4bcc3bb2488e1f44387ea661'),
+    ('claude', 'CLAUDE.md', 'cc20a3f62868e27e031f1214f1d4fbba900a8009302ce62c8229a8735d889d35'),
+    ('codex', 'AGENTS.md', 'c6eaf2267db1e23adfb0187c108c3c637f7c1d15f36e8a90030c21e002127594'),
 ])
 def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
     # Reviewed against af1e33d0: each provider template adds exactly four lines
@@ -119,8 +119,21 @@ def test_program_output_matches_scope_adjusted_baseline(provider, name, digest):
     # (show_files before the final message). #607 adds the shared tool-refusal
     # rule, and #611 tells agents to end their turn after a completion report
     # or a blocking question. #393 keeps both identity diagnostics in hooks.
+    # #791 makes raw token reads conditional on the provided tool schema.
     output = renderer.render(provider, (ROOT / provider / name).read_bytes(), '/fixture/install', '/fixture/project')
     assert hashlib.sha256(output).hexdigest() == digest
+
+
+@pytest.mark.parametrize('provider,name', [('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md')])
+def test_raw_registration_guidance_requires_the_provided_token_argument(provider, name):
+    template = (ROOT / provider / name).read_bytes()
+    output = renderer.render(provider, template, '/fixture/install', '/fixture/project')
+    route = output.split(b'### 3. Raw/direct', 1)[1].split(b'### 4. Recovering', 1)[0]
+    assert b'raw `fetch_inbox` or `whois`' in route
+    assert b'legacy ORRERY Mail tools do not accept `registration_token`' in route
+    assert b'call the tool without it and leave the\ntoken file unread' in route
+    assert b'Only if the provided raw tool schema accepts `registration_token`, read\n' in route
+    assert b'/agent_token_<name>` once\nand pass its value as `registration_token` on the first such call' in route
 
 
 def test_installed_layout_can_render_without_the_source_checkout(tmp_path):

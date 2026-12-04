@@ -430,7 +430,7 @@ def test_supported_fresh_generations_still_require_fresh_contract(api):
     assert data.scope["includes_unobserved"] is True
 
 
-@pytest.mark.parametrize("api", [67, 68, 69, 70, 71])
+@pytest.mark.parametrize("api", [67, 68, 69, 70, 71, 72])
 def test_legacy_snapshot_accepts_recent_generations(api):
     data = snapshot(FakeDashboard({**LEGACY, "api": api}, AGENTS_LEGACY), "legacy", project_key=PROJECT)
     assert data.scope["kind"] == "legacy_project"

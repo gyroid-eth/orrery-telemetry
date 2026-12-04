@@ -314,6 +314,58 @@ def test_gemini_saved_xhigh_can_be_cleared_without_disabling_launch_overrides(tm
     assert "--effort medium" in launch.stdout
 
 
+@pytest.mark.parametrize("saved,args,live,expected", [
+    (None, (), None, ""),
+    (None, ("--gemini-standalone-sandbox", "on"), None, "on"),
+    ("on", ("--gemini-standalone-sandbox", "off"), "on", "off"),
+    ("off", ("--gemini-standalone-sandbox", "inherit"), "on", ""),
+    ("on", (), None, "on"),
+    ("on", (), "off", "off"),
+    ("on", (), "", ""),
+    ("on", ("--reset-settings",), "on", ""),
+])
+def test_gemini_standalone_sandbox_precedence(tmp_path, saved, args, live, expected):
+    name = "AGENTSTACK_GEMINI_STANDALONE_SANDBOX"
+    setting = "GEMINI_STANDALONE_SANDBOX_SETTING"
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    env_file = home / ".agentstack/env.sh"
+    if saved is None:
+        args = ("--project-key", str(project), *args)
+    else:
+        # Model an upgrade from a previous install with a manual override.
+        env_file.parent.mkdir()
+        env_file.write_text(f"export AGENTSTACK_PROJECT_KEY={shlex.quote(str(project))}\n"
+                            f"export AGENTSTACK_CHOSEN_SETTINGS=''\nexport {name}={saved}\n")
+    env = {name: live} if live is not None else {}
+    resolved, chosen = _resolve_like_the_installer(home, setting, "CHOSEN_SETTINGS", args=args, env=env)
+    assert resolved == expected
+    assert (name in chosen.split()) == bool(expected)
+    _write_env_sh_like_the_installer(home, {
+        setting: resolved, "CHOSEN_SETTINGS": chosen, "PROJECT_KEY": str(project),
+    })
+    assert f"export {name}={shlex.quote(expected)}" in env_file.read_text().splitlines()
+    assert _resolve_like_the_installer(home, setting) == [expected]
+
+
+@pytest.mark.parametrize("args,environment,error", [
+    (("--gemini-standalone-sandbox", "invalid"), {}, "--gemini-standalone-sandbox requires on, off, or inherit"),
+    (("--gemini-standalone-sandbox",), {}, "--gemini-standalone-sandbox requires on, off, or inherit"),
+    ((), {"AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "invalid"},
+     "AGENTSTACK_GEMINI_STANDALONE_SANDBOX must be on, off, or empty"),
+])
+def test_invalid_gemini_standalone_sandbox_is_rejected_before_writing(tmp_path, args, environment, error):
+    home, _ = _previous_install(tmp_path)
+    env_file = home / ".agentstack/env.sh"
+    before = env_file.read_bytes()
+    result = _dry_run(home, *args, **environment)
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert env_file.read_bytes() == before
+
+
 def test_reinstall_preserves_codex_full_access(tmp_path):
     home, _ = _previous_install(tmp_path, CODEX_SANDBOX_SETTING="danger-full-access")
     assert _resolve_like_the_installer(home, "CODEX_SANDBOX_SETTING") == ["danger-full-access"]
@@ -1251,6 +1303,42 @@ def test_background_services_drop_legacy_roots_and_export_only_extras(tmp_path):
     assert result.stdout.splitlines() == ["/extra", "unset"]
     installer = _installer_functions("start_supervised_background")
     assert installer.index('unset AGENTSTACK_PROTECTED_ROOTS') < installer.index('nohup "$PYTHON_BIN"')
+
+
+@pytest.mark.parametrize("mode", ["on", "off", ""])
+def test_gemini_standalone_sandbox_reaches_supervised_background(tmp_path, mode):
+    name = "AGENTSTACK_GEMINI_STANDALONE_SANDBOX"
+    _write_env_sh_like_the_installer(tmp_path, {"GEMINI_STANDALONE_SANDBOX_SETTING": mode})
+    env_file = tmp_path / ".agentstack/env.sh"
+    probe = f"import os; print(os.environ[{name!r}])"
+    installer = _installer_functions("start_supervised_background")
+    script = (
+        "plan() { :; }\n"
+        "stop_supervised_background() { :; }\n"
+        "kill() { [[ \"$1\" == -0 ]]; }\n"
+        # Keep the capture pipe open until the background probe has exited.
+        f'nohup() {{ "$PYTHON_BIN" -c {shlex.quote(probe)} >&3; }}\n'
+        "exec 3>&1\n" + installer + "\nstart_supervised_background\n"
+    )
+    env = _scrubbed_env(tmp_path, DRY_RUN="false", RUNTIME_DIR=str(tmp_path / "runtime"),
+                        ENV_FILE=str(env_file), DASHBOARD_DIR=str(tmp_path), PYTHON_BIN=sys.executable,
+                        DASHBOARD_LOG=str(tmp_path / "dashboard.log"), **{name: "off"})
+    installed = subprocess.run([BASH, "-ec", script], env=env, capture_output=True, text=True, timeout=10)
+    assert installed.returncode == 0, installed.stderr
+    assert installed.stdout == mode + "\n"
+
+    dashboard = ROOT / "dashboard"
+    controller = (dashboard / "agentctl.sh").read_text()
+    controller = controller[:controller.index('\ncase "${1:-status}" in')].replace(
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"', f"HERE={shlex.quote(str(dashboard))}"
+    )
+    restarted = subprocess.run(
+        [BASH, "-c", controller + f'\nexport_background_env\nexec "$PYTHON" -c {shlex.quote(probe)}'],
+        env=_scrubbed_env(tmp_path, AGENTSTACK_ENV_FILE=str(env_file), **{name: "off"}),
+        capture_output=True, text=True, timeout=10,
+    )
+    assert restarted.returncode == 0, restarted.stderr
+    assert restarted.stdout == mode + "\n"
 
 # Issue354: preserve existing nondefault values even with an incomplete record.
 def _issue354_old_env(tmp_path, monkeypatch, record):

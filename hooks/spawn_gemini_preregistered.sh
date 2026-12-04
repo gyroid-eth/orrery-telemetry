@@ -17,6 +17,9 @@ set -euo pipefail
 
 PROG="spawn_gemini_preregistered.sh"
 HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+EGO_LAUNCH_ENV_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ego_launch_environment.sh"
+. "$EGO_LAUNCH_ENV_HELPER" || exit 1
+ags_ego_launch_environment interop
 AGENTSTACK_HOME_DIR="${AGENTSTACK_HOME:-$(cd "$HOOKS_DIR/.." && pwd)}"
 # Use this launcher version's workspace policy even when cleanup hooks differ.
 PROJECT_CONTEXT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/project-context.sh"
@@ -111,8 +114,15 @@ EFFORT_OPTION=""
 if [[ -n "$EFFORT" ]]; then
   EFFORT_OPTION="--effort $(printf '%q' "$EFFORT")"
 fi
+INTEROP_MODE=""
 if [[ ${#GEMINI_TOOLS[@]} -gt 0 ]]; then
-  "$PYTHON_BIN" "$HOOKS_DIR/child_tools.py" parse --provider gemini "${GEMINI_TOOLS[@]}" >/dev/null || exit 2
+  interactive_options=()
+  [[ "$INTERACTIVE" != 1 ]] || interactive_options=(--gemini-interactive)
+  selection="$("$PYTHON_BIN" "$HOOKS_DIR/child_tools.py" parse --provider gemini \
+    ${interactive_options[@]+"${interactive_options[@]}"} "${GEMINI_TOOLS[@]}")" || exit 2
+  if [[ "$INTERACTIVE" == 1 ]]; then
+    INTEROP_MODE="$(ags_ego_interop_mode "$selection")"
+  fi
 fi
 
 command -v tmux >/dev/null 2>&1 || { echo "$PROG: tmux not found" >&2; exit 1; }
@@ -579,6 +589,7 @@ if [[ "$INTERACTIVE" == 1 ]]; then
     interactive_args+=(--no-worktree)
   fi
   AGENT_NAME="$CHILD_NAME" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" \
+    AGENTSTACK_CHILD_SANDBOX="$CHILD_SANDBOX" AGENTSTACK_GEMINI_STANDALONE_SANDBOX="${GEMINI_STANDALONE_SANDBOX:-}" \
     "$PYTHON_BIN" "$INTERACTIVE_HELPER" prepare "$CHILD_TOKEN_FILE" "$WORKSPACE_DIR" "$GEMINI_BIN" "$MODEL" "$EFFORT" ${interactive_args[@]+"${interactive_args[@]}"}
   INTERACTIVE_PREPARED=true
   RESERVATION_TOKEN="$DURABLE_TOKEN"
@@ -590,6 +601,7 @@ LAUNCH_NOTE="$(mktemp "$RUNTIME_DIR/gemini-$CHILD_NAME.launch-note.XXXXXX" 2>/de
 cat > "$RUNNER_FILE" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
+unset NO_COLOR
 _ags_note() {
   local note=$(printf '%q' "$LAUNCH_NOTE")
   if [[ -f "\$note" ]]; then
@@ -616,12 +628,13 @@ export AGENTSTACK_MAIL_ENV=$(printf '%q' "$MAIL_ENV")
 export AGENTSTACK_MAIL_HTTP_BEARER_MODE=$(printf '%q' "$HTTP_BEARER_MODE")
 export AGENTSTACK_PYTHON=$(printf '%q' "$PYTHON_BIN")
 ${AGENTSTACK_DSH_NODE:+export AGENTSTACK_DSH_NODE=$(printf '%q' "$AGENTSTACK_DSH_NODE")}
-${WSL_INTEROP:+export WSL_INTEROP=$(printf '%q' "$WSL_INTEROP")}
 ${WSL_DISTRO_NAME:+export WSL_DISTRO_NAME=$(printf '%q' "$WSL_DISTRO_NAME")}
 export AGENTSTACK_EXTRA_PROTECTED_ROOTS=$(printf '%q' "$AGENTSTACK_EXTRA_PROTECTED_ROOTS")
 . $(printf '%q' "$PROJECT_CONTEXT_HELPER") || { _ags_note workspace "\$?"; exit 1; }
 AGENTSTACK_LAUNCH_SHELL_LOG=$(printf '%q' "$LAUNCH_NOTE") \
   agentstack_apply_workspace_context "\$PWD" "\$AGENTSTACK_PROJECT_KEY" || { _ags_note workspace "\$?"; exit 1; }
+. $(printf '%q' "$EGO_LAUNCH_ENV_HELPER") && ags_ego_launch_environment $(printf '%q' "$INTEROP_MODE") || exit 1
+$(if [[ "$INTEROP_MODE" == interop && -n "${WSL_INTEROP:-}" ]]; then printf 'export WSL_INTEROP=%q' "$WSL_INTEROP"; fi)
 git_excludes_file=$(printf '%q' "$GIT_EXCLUDES_FILE")
 git_config_count="\${GIT_CONFIG_COUNT:-0}"
 case "\$git_config_count" in
@@ -685,6 +698,7 @@ exit "\$child_status"
 EOF
 chmod 700 "$RUNNER_FILE"
 
+unset NO_COLOR
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKSPACE_DIR" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_AGENT" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \

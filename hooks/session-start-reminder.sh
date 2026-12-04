@@ -497,7 +497,9 @@ if [ "$MAIL_SERVER_ANSWERING" = 1 ]; then
             echo "実際に提供された schema 自体が raw/direct の場合だけ managed raw/direct 経路を使います。proxy call の失敗を raw 判定の根拠にしないでください。"
         else
             echo "proxy 設定は hook から確認できません。server 名や環境変数だけで raw と決めず、提供された tool schema を確認してください。"
-            echo "raw/direct schema なら shell 登録済みなので再登録は不要です。model 側 MCP 認証は別のため、初回の raw fetch_inbox/whois だけ $RUNTIME_DIR/agent_token_${SHELL_REGISTERED_AGENT} を読み、registration_token に渡してください。"
+            echo "raw/direct schema なら shell 登録済みの identity を使ってください。再登録は不要です。"
+            echo "従来の ORRERY Mail の fetch_inbox と whois は registration_token を受け付けません。引数にない場合は token file を読まず、registration_token を渡さずに呼び出してください。"
+            echo "実際の raw tool schema が registration_token を受け付ける場合に限り、初回の該当する呼び出しで $RUNTIME_DIR/agent_token_${SHELL_REGISTERED_AGENT} を一度だけ読み、その値を registration_token に渡してください。"
             echo "bound proxy schema なら caller identity/project/token を追加せず、その schema の引数だけで使ってください。"
         fi
     elif [ -n "$RESOLVED_AGENT" ]; then

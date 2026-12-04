@@ -73,8 +73,10 @@ def picker_cases():
 
 
 def submit_picker(protocol, monkeypatch, before, view, text, *,
-                  moves=(), after=None, generation='10', race=None, verified_view=None, prepare_mcp=False):
-    stage = before
+                  moves=(), after=None, generation='10', race=None, verified_view=None,
+                  before_verified_capture=None, prepare_mcp=False, discard_unsubmitted=False,
+                  initial_capture=None):
+    stage = before if initial_capture is None else initial_capture
     after = before if after is None else after
     moves = iter(moves)
     admitted, keys, attempted, reasons = [], [], [], []
@@ -94,16 +96,21 @@ def submit_picker(protocol, monkeypatch, before, view, text, *,
         if args[0] == 'display-message':
             verifying = args.count(';') == 2
             snapshot = verified_view if verifying and verified_view is not None and stage is view else stage
+            if verifying and before_verified_capture is not None:
+                snapshot = before_verified_capture(snapshot)
             observed_generation = snapshot.get('generation', generation)
             output = capture_reply(args, fixture_metadata(snapshot), snapshot['lines'], generation=observed_generation,
                                    changed=race == 'capture' and verifying, preparing=prepare_mcp)
+            if stage is initial_capture:
+                stage = before
         elif args[0] == 'load-buffer':
             assert input == text
         elif args[0] == 'paste-buffer':
             stage = view
-        elif args[0] == 'if-shell':
-            assert admitted and protocol['KEY_STATE'] in args[4]
-            assert args[6] == f'display-message -p {protocol["KEY_REFUSED"]}'
+        elif args[0] in ('if-shell', 'send-keys'):
+            if args[0] == 'if-shell':
+                assert admitted and protocol['KEY_STATE'] in args[4]
+                assert args[6] == f'display-message -p {protocol["KEY_REFUSED"]}'
             key = effect_key(args)
             attempted.append(key)
             if race == 'dispatch':
@@ -118,7 +125,8 @@ def submit_picker(protocol, monkeypatch, before, view, text, *,
     scope = protocol['submit'].__globals__
     monkeypatch.setitem(scope, 'try_lock', lambda _: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setitem(scope, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
-    result = protocol['submit'](command, admit, '%1', text, on_wait=reasons.append, prepare_mcp=prepare_mcp)
+    result = protocol['submit'](command, admit, '%1', text, on_wait=reasons.append, prepare_mcp=prepare_mcp,
+                                discard_unsubmitted=discard_unsubmitted)
     return result, keys, attempted, reasons
 
 
@@ -145,15 +153,131 @@ def test_look_up_and_submit_measured_picker_candidates(protocol, monkeypatch, ha
     assert result == ('accepted' if accepted else 'unknown'), reasons
 
 
-@pytest.mark.parametrize('harness', PICKERS)
-@pytest.mark.parametrize('generation', [None, '', 'invalid'])
-def test_watchers_refuse_missing_output_generation_in_every_picker(protocol, monkeypatch, harness, generation):
+@pytest.mark.parametrize(('harness', 'generation'), [
+    (harness, generation)
+    for harness in PICKERS
+    for generation in (None, '', 'invalid')
+    if (harness, generation) != ('agy', '')
+])
+def test_watchers_refuse_unverifiable_picker_input(protocol, monkeypatch, harness, generation):
     fixture = PICKERS[harness]
     name = 'log-navigation' if harness == 'agy' else 'log'
     case = next(item for item in fixture['cases'] if item['case'] == name)
     result, keys, attempted, reasons = submit_picker(
         protocol, monkeypatch, fixture['before'], case['view'], case['text'], generation=generation)
     assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def agy_completed_slash(snapshot, text, *, separator=True):
+    draft = '> ' + text + (' ' if separator else '')
+    return {
+        'meta': [*snapshot['meta'][:2], str(len(draft)), *snapshot['meta'][3:]],
+        'lines': [snapshot['lines'][0], draft, snapshot['lines'][2], '? for shortcuts    plan'],
+    }
+
+
+@pytest.mark.parametrize('direction', ['Down', 'Up', None])
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_legacy_tmux_agy_completes_exact_candidate_before_enter(protocol, monkeypatch, direction, wrapped):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    selected = case['moves'][0]
+    start = case['view']
+    if direction == 'Up':
+        lines = list(start['lines'])
+        lines[3] = selected['lines'][3]
+        lines[5] = lines[5].replace('  /changelog', '> /changelog', 1)
+        start = dict(start, lines=lines)
+    elif direction is None:
+        start = selected
+    if wrapped:
+        start, selected = [
+            dict(snapshot, lines=[*snapshot['lines'][:5], '                セッション履歴を記録します',
+                                  *snapshot['lines'][5:]])
+            for snapshot in (start, selected)
+        ]
+    completed = agy_completed_slash(selected, case['text'])
+    metadata, lines = protocol['capture_text'](
+        capture_reply([], fixture_metadata(selected), selected['lines'], generation=''))
+    view = protocol['frame'](metadata, lines.splitlines(), '%1')
+    assert protocol['picker_key'](view, case['text']) == 'Tab'
+    assert not protocol['ready'](view, case['text'])
+    assert protocol['observed_key_command'](
+        '%1', view, 'C-m', picker_before=view, picker_text=case['text']) is None
+
+    expected = [*([direction] if direction else []), 'Tab', 'C-m']
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], start, case['text'],
+        moves=[*([selected] if direction else []), completed], generation='')
+    assert (result, keys, attempted, reasons) == ('accepted', expected, expected, [])
+
+
+@pytest.mark.parametrize('effect,reason', [
+    ('wrong-command', 'completion_mismatch'),
+    ('no-separator', 'completion_mismatch'),
+    ('menu-still-open', 'completion_mismatch'),
+    ('no-key-state', 'completion_generation_unavailable'),
+])
+def test_legacy_tmux_agy_refuses_enter_after_unverified_tab(protocol, monkeypatch, effect, reason):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    selected = case['moves'][0]
+    if effect == 'menu-still-open':
+        completed = selected
+    else:
+        completed = agy_completed_slash(
+            selected, '/logout' if effect == 'wrong-command' else case['text'],
+            separator=effect != 'no-separator')
+        if effect == 'no-key-state':
+            completed['generation'] = None
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], case['view'], case['text'],
+        moves=[selected, completed], generation='')
+    assert (result, keys, attempted, reasons) == ('unknown', ['Down', 'Tab'], ['Down', 'Tab'], [reason])
+
+
+def test_legacy_tmux_agy_rechecks_completed_draft_before_enter(protocol, monkeypatch):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    selected = case['moves'][0]
+    completed = agy_completed_slash(selected, case['text'])
+    saw_completion = False
+
+    def redraw_before_enter(snapshot):
+        nonlocal saw_completion
+        if snapshot is completed:
+            if saw_completion:
+                return agy_completed_slash(selected, '/logout')
+            saw_completion = True
+        return snapshot
+
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], case['view'], case['text'],
+        moves=[selected, completed], generation='', before_verified_capture=redraw_before_enter)
+    assert saw_completion
+    assert (result, keys, attempted, reasons) == (
+        'unknown', ['Down', 'Tab'], ['Down', 'Tab'], ['completion_mismatch'],
+    )
+
+
+@pytest.mark.parametrize('selected', [False, True])
+def test_legacy_tmux_agy_refuses_keys_for_incomplete_multi_candidate_picker(protocol, monkeypatch, selected):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    snapshot = case['moves'][0] if selected else case['view']
+    clipped = dict(snapshot, lines=[*snapshot['lines'][:6], '  ↓ 1 more', *snapshot['lines'][6:]])
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], clipped, case['text'], generation='')
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def test_legacy_tmux_agy_does_not_enter_slash_prefix_without_observing_completion(protocol, monkeypatch):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, fixture['before'], agy_completed_slash(case['view'], case['text']),
+        case['text'], generation='')
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_unverified'])
 
 
 def agy_single_slash(text):
@@ -278,6 +402,46 @@ def test_picker_refuses_when_the_generation_changes(protocol, monkeypatch, race,
     assert (result, keys, observed, reasons) == ('unknown', [], attempted, [reason])
 
 
+@pytest.mark.parametrize('last_with_generation', ['initial', 'before-verification'])
+def test_picker_refuses_first_arrow_if_generation_disappears(protocol, monkeypatch, last_with_generation):
+    fixture = PICKERS['agy']
+    case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
+    before, view = fixture['before'], case['view']
+    without_generation = dict(view, generation='')
+    if last_with_generation == 'initial':
+        view = without_generation
+    else:
+        before = dict(before, generation='')
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, case['text'], verified_view=without_generation)
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+@pytest.mark.parametrize('last_with_generation', ['initial', 'before-verification'])
+@pytest.mark.parametrize('generation', ['', None], ids=['no-generation', 'no-key-state'])
+def test_slash_without_picker_refuses_enter_if_generation_disappears(
+        protocol, monkeypatch, last_with_generation, generation):
+    fixture = PICKERS['agy']
+    text = '/help'
+    view = agy_completed_slash(fixture['before'], text, separator=False)
+    before = fixture['before']
+    if last_with_generation == 'initial':
+        view = dict(view, generation='')
+    else:
+        before = dict(before, generation='')
+    final = dict(view, generation=generation)
+    metadata, lines = protocol['capture_text'](
+        capture_reply([], fixture_metadata(final), final['lines'], generation=generation))
+    observed = protocol['frame'](metadata, lines.splitlines(), '%1')
+    assert not observed.selected and observed.draft == text
+    assert not observed.has_output_generation
+    assert (observed.key_state is None) == (generation is None)
+
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, text, verified_view=final)
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
 def test_picker_refuses_enter_if_generation_disappears_after_a_move(protocol, monkeypatch):
     fixture = PICKERS['agy']
     case = next(item for item in fixture['cases'] if item['case'] == 'log-navigation')
@@ -287,6 +451,59 @@ def test_picker_refuses_enter_if_generation_disappears_after_a_move(protocol, mo
     assert (result, keys, attempted, reasons) == (
         'unknown', ['Down'], ['Down'], ['completion_generation_unavailable'],
     )
+
+
+def test_slash_generation_loss_after_the_lock_capture_refuses_before_paste(protocol, monkeypatch):
+    initial = PICKERS['agy']['before']
+    before = dict(initial, generation=None)
+    view = dict(agy_completed_slash(before, '/help', separator=False), generation=None)
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, '/help', initial_capture=initial, discard_unsubmitted=True)
+    assert (result, keys, attempted, reasons) == ('refused', [], [], ['completion_generation_unavailable'])
+
+
+def test_slash_generation_loss_survives_a_temporary_change_to_the_draft(protocol, monkeypatch):
+    before = dict(PICKERS['agy']['before'], generation='')
+    view = agy_completed_slash(before, '/help', separator=False)
+    changed = dict(agy_completed_slash(before, '/helper', separator=False), generation=None)
+
+    def drop_generation(snapshot):
+        if snapshot is view and 'generation' not in view:
+            view['generation'] = None
+            return changed
+        return snapshot
+
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, '/help', before_verified_capture=drop_generation)
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def test_generation_loss_blocks_slash_cleanup_even_if_generation_returns(protocol, monkeypatch):
+    before = PICKERS['agy']['before']
+    view = agy_single_slash('/exit')
+    dropped = False
+
+    def drop_generation_once(snapshot):
+        nonlocal dropped
+        if snapshot is view and not dropped:
+            dropped = True
+            return dict(view, generation='')
+        return snapshot
+
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, '/exit', before_verified_capture=drop_generation_once,
+        discard_unsubmitted=True)
+    assert dropped
+    assert (result, keys, attempted, reasons) == ('unknown', [], [], ['completion_generation_unavailable'])
+
+
+def test_generation_guard_still_allows_cleanup_of_a_mismatched_slash_candidate(protocol, monkeypatch):
+    before = PICKERS['agy']['before']
+    view = agy_single_slash('/exit')
+    view['lines'][3] = view['lines'][3].replace('/exit', '/exit-other')
+    result, keys, attempted, reasons = submit_picker(
+        protocol, monkeypatch, before, view, '/exit', discard_unsubmitted=True)
+    assert (result, keys, attempted, reasons) == ('unknown', ['BSpace'], ['BSpace'], ['completion_mismatch'])
 
 
 def test_antigravity_navigates_to_the_exact_delegate_candidate(protocol, monkeypatch):

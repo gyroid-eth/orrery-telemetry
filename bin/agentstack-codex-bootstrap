@@ -21,11 +21,26 @@
 #   AGENTSTACK_HOOKS_DIR            dir of watch_agent_mail_signals.sh (optional)
 #   AGENTSTACK_CODEX_MODEL          model label to register (default "codex")
 
+# A separate xtrace FD bypasses stdout/stderr redirection. Only pass public
+# arguments to this wrapper and let the invoked command read credentials.
+ags_bootstrap_without_xtrace() {
+  local trace_enabled=0 command_status=0
+  if [[ $- == *x* ]]; then
+    set +x
+    trace_enabled=1
+  fi
+  "$@" || command_status=$?
+  if [[ "$trace_enabled" == "1" ]]; then
+    set -x
+  fi
+  return "$command_status"
+}
+
 WORK_DIR="${1:-.}"
 if [ -n "${BASH_SOURCE:-}" ]; then _ags_bootstrap_src="${BASH_SOURCE[0]}"; else _ags_bootstrap_src="$0"; fi
 SCRIPT_DIR="$(cd "$(dirname "$_ags_bootstrap_src")" && pwd)"
 . "$SCRIPT_DIR/lib/global-client-loader.sh" || { return 2 2>/dev/null || exit 2; }
-ags_client_bootstrap "$SCRIPT_DIR/../env.sh" --continue "$@" || { return 2 2>/dev/null || exit 2; }
+ags_bootstrap_without_xtrace ags_client_bootstrap "$SCRIPT_DIR/../env.sh" --continue "$@" || { return 2 2>/dev/null || exit 2; }
 ags_client_select "$@" && _ags_selected_rc=0 || _ags_selected_rc=$?
 [[ "$_ags_selected_rc" == 0 || "$_ags_selected_rc" == 125 ]] || { return "$_ags_selected_rc" 2>/dev/null || exit "$_ags_selected_rc"; }
 if [[ "$_ags_selected_rc" == 0 ]]; then
@@ -173,7 +188,9 @@ finalize_agent_name() {
     ags_record_managed_agent "$MANAGED_FILE" "${AGENT_NAME:-}"
   fi
   export AGENT_NAME="${AGENT_NAME:-}"
-  [[ -n "${CHILD_REGISTRATION_TOKEN:-}" ]] && export CHILD_REGISTRATION_TOKEN
+  if [[ "${CHILD_REGISTRATION_TOKEN+x}" == "x" ]]; then
+    export CHILD_REGISTRATION_TOKEN
+  fi
   return 0
 }
 
@@ -191,10 +208,10 @@ if [[ -z "$PROJECT_KEY" ]]; then
 fi
 
 # Ensure the MCP token is available for the Codex MCP client and our curl calls.
-ags_mail_load_token
+ags_bootstrap_without_xtrace ags_mail_load_token
 
 # 1. health check — degrade gracefully if ORRERY Mail is down.
-if ! ags_mcp_call "health_check" >/dev/null 2>&1; then
+if ! ags_bootstrap_without_xtrace ags_mcp_call "health_check" >/dev/null 2>&1; then
   if [[ "$REQUIRE_FRESH_BINDING" == "1" ]]; then
     echo "⚠️  ORRERY Mail unreachable at $MCP_URL; refusing to start a reserved/resumed Codex session without a fresh history binding expectation." >&2
     return 1 2>/dev/null || exit 1
@@ -287,7 +304,7 @@ fi
 REGISTERED_AGENT_NAME=""
 REGISTER_STATUS=1
 if [[ "$TMUX_PREFLIGHT_CONFLICT" != "1" ]]; then
-  if ags_register_session "$PROJECT_KEY" "$CODEX_PROGRAM" "$CODEX_MODEL" "cx" "$WORK_DIR" "$CANDIDATE_AGENT_NAME" "$REGISTER_MODE" >/dev/null 2>&1; then
+  if ags_bootstrap_without_xtrace ags_register_session "$PROJECT_KEY" "$CODEX_PROGRAM" "$CODEX_MODEL" "cx" "$WORK_DIR" "$CANDIDATE_AGENT_NAME" "$REGISTER_MODE" >/dev/null 2>&1; then
     REGISTER_STATUS=0
     REGISTERED_AGENT_NAME="${AGS_REGISTERED_AGENT_NAME:-}"
   else
@@ -369,6 +386,33 @@ if [[ -n "${TMUX:-}" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" != "1" 
 fi
 RESUME_STATE_BEGUN=0
 RESUME_HELPER="${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}"
+if [[ -n "$REGISTERED_AGENT_NAME" && "$CODEX_LAUNCH_KIND" == "startup" ]]; then
+  # Give a standalone CLI the same bound Mail proxy as a launched child.
+  CODEX_PROXY_RUNNER="${AGENTSTACK_MCP_PROXY:-${AGENTSTACK_HOME_DIR:-$SCRIPT_DIR/..}/integrations/codex_app/plugin/scripts/run-mcp.sh}"
+  if CODEX_TOKEN_FILE="$(ags_registration_token_file "$AGENT_NAME")" &&
+     CODEX_SOURCE_HOME="$(CDPATH= cd -- "${CODEX_HOME:-$HOME/.codex}" && pwd -P)" &&
+     AGENT_CODEX_HOME="$(
+       export AGS_REGISTERED_REGISTRATION_TOKEN
+       "${AGENTSTACK_PYTHON:-python3}" "$RESUME_HELPER" build-home --standalone \
+         --runtime-dir "$RUNTIME_DIR" \
+         --home "$RUNTIME_DIR/child-agents/$AGENT_NAME.codex-home" \
+         --source "$CODEX_SOURCE_HOME" \
+         --runner "$CODEX_PROXY_RUNNER" \
+         --child "$AGENT_NAME" \
+         --project-key "$PROJECT_KEY" \
+         --token-file "$CODEX_TOKEN_FILE" \
+         --mcp-url "$MCP_URL" \
+         --mail-env "$MAIL_ENV" \
+         --bearer-mode "${AGENTSTACK_MAIL_HTTP_BEARER_MODE:-}" \
+         --python-bin "${AGENTSTACK_PYTHON:-}" \
+         --mcp-profile inherit \
+         --work-dir "$WORK_DIR"
+     )" && [[ -n "$AGENT_CODEX_HOME" ]]; then
+    export CODEX_HOME="$AGENT_CODEX_HOME" AGENTSTACK_RESERVED_IDENTITY=1
+  else
+    echo "⚠️  Could not prepare a per-agent Codex home with bound ORRERY Mail for '$AGENT_NAME'; continuing with the existing Codex home." >&2
+  fi
+fi
 if [[ "$CODEX_LAUNCH_KIND" == "resume" && "$CODEX_LAUNCH_ORIGIN" == "child" ]]; then
   if [[ ! -f "$RESUME_HELPER" ]] || ! \
      "${AGENTSTACK_PYTHON:-python3}" "$RESUME_HELPER" begin-resume \
@@ -395,11 +439,14 @@ fi
 # registration and a fresh binding expectation have succeeded.  This is the
 # final bootstrap operation before the caller's `&& codex resume ...`.
 if [[ "$CODEX_LAUNCH_KIND" == "resume" ]]; then
-  if ! UNRETIRE_RESULT="$(
-    ags_mcp_call "unretire_agent" \
-      "project_key=$PROJECT_KEY" "agent_name=$AGENT_NAME"
-  )" || \
-     printf '%s' "$UNRETIRE_RESULT" | ags_mcp_has_error; then
+  ags_bootstrap_unretire() {
+    local result
+    result="$(
+      ags_mcp_call "unretire_agent" "project_key=$PROJECT_KEY" "agent_name=$AGENT_NAME"
+    )" || return 1
+    ! printf '%s' "$result" | ags_mcp_has_error
+  }
+  if ! ags_bootstrap_without_xtrace ags_bootstrap_unretire; then
     if [[ "$RESUME_STATE_BEGUN" == "1" ]]; then
       "${AGENTSTACK_PYTHON:-python3}" "$RESUME_HELPER" cancel-resume \
         --runtime-dir "$RUNTIME_DIR" \

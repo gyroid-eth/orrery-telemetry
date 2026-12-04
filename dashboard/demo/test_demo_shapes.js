@@ -50,7 +50,7 @@ const REAL_SINCE_KEYS = [
 const REAL_SINCE_TOP_KEYS = ['ok', 'now', 'since', 'messages'];
 const REAL_SPAWN_NAMES_KEYS = [
   'names', 'adjectives', 'naming', 'dirs', 'models', 'default_model',
-  'providers',
+  'providers', 'browser', 'browser_modes',
 ];
 const REAL_SPAWN_NAME_KEYS = ['name', 'portrait', 'status'];
 const REAL_SPAWN_PROVIDER_KEYS = [
@@ -390,6 +390,10 @@ check('[' + STORY_ID + '] deliverables match the server’s shape and the badge 
 check('[' + STORY_ID + '] launch picker endpoints match server.py response shapes', () => {
   const catalog = P.spawnNames();
   sameKeys(catalog, REAL_SPAWN_NAMES_KEYS, 'spawn-names payload');
+  sameKeys(catalog.browser.personal, ['id', 'choices', 'status_by_harness'], 'My Browser capability');
+  if (!catalog.browser.personal.choices.some(entry => entry.id === catalog.browser.personal.id)
+      || catalog.browser.personal.status_by_harness['claude-code'].state !== 'approval')
+    throw new Error('My Browser must offer a fixture choice and a consent state');
   if (!catalog.names.length || !catalog.adjectives.length || !catalog.dirs.length)
     throw new Error('launch picker is empty');
   catalog.names.forEach((row) =>

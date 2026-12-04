@@ -150,10 +150,65 @@ health check、短命な operation lock を追加します。
 ~/.agentstack/bin/agentstack-mailctl restart
 ```
 
-controller は意図的に、自前の 2 段目の supervision layer を追加しません。
+クラッシュ後の再起動は、render された runner が担当します。
 command の異なる live な PID、owned PID file のない健全な endpoint、
 別の database を報告する endpoint は、止められたり再利用されたりせず、
 拒否されます。
+
+### 常駐サービスのログ
+
+管理下の service.env では `AGENTSTACK_MAIL_LOG_RICH_ENABLED` と
+`AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` の既定値は `false` です。受信箱の応答内容は
+ツールログに記録しません。supervised-background の起動・再起動では、macOS の
+StartInterval による定期起動も含め、呼び出し元の環境変数、インストール済みの
+`env.sh`、render 済み `service.env` の順に優先します。
+
+直接 launchd が管理するサービスは `agentstack-mail-service foreground` を起動し、
+ジョブの `EnvironmentVariables`、`service.env`、既定値 `false` の順に優先します。
+`env.sh` は読み込まず、`mailctl restart` の呼び出し元環境変数も
+`launchctl kickstart` には渡りません。詳細ログを有効にするにはジョブの環境または
+render 済み service environment に値を設定します。これらは所有権を検証するため、
+封印済みの稼働中ファイルを直接編集せず、文書化された render と人が承認する
+切り替え手順を使ってください。
+
+supervised-background サービスの `agentstack-mail.log` は、使用中の 1 本と
+バックアップ 3 世代をそれぞれ 5 MiB に制限します。標準出力と標準エラーは改行が
+なくても、受信したバイト数に応じてローテーションします。
+`AGENTSTACK_MAIL_LOG_MAX_BYTES`（1,024〜67,108,864 バイト）と
+`AGENTSTACK_MAIL_LOG_BACKUPS`（1〜10 世代）で上限を変更できます。無効な値や
+範囲外の値には既定値を使います。起動時には上限を超えたログの末尾を残し、世代数を
+超えたバックアップを削除します。ログファイルのパーミッションは `0600` です。
+
+### 応答しなくなった管理下の Mail を自動復旧する
+
+`AGENTSTACK_MAIL_HEALTH_WATCHDOG=1` を設定してサービスを再起動すると、
+自動復旧が有効になります。既定値は `0` です。直接 launchd が起動する場合も、
+launchd や systemd のタイマーを含め `agentstack-mailctl` がバックグラウンドで
+起動する場合も、foreground supervisor が同じ監視を行います。
+バックグラウンド起動では、呼び出し元の環境変数、インストール済みの `env.sh`、
+render 済みの `service.env` の順に優先します。直接 launchd が起動する場合は、
+承認済みの render 手順を通じてジョブの環境または `service.env` に設定します。
+
+監視は loopback の `/health/liveness` で管理下の子プロセスの HTTP 応答を確認します。
+データベースへのアクセスや認証情報の送信は行いません。`localhost` では IPv4 と
+IPv6 に確認時間を配分します。現在の子プロセスから正常な
+応答があれば連続失敗回数をリセットします。再起動時は子プロセスグループに
+SIGTERM を送り、最大 10 秒待ってから、終了していなければ SIGKILL を送ります。
+
+| 設定 | 既定値 |
+| --- | --- |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE` | 子プロセス起動後 210 秒 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL` | 確認間隔 10 秒 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_TIMEOUT` | 1 回の確認につき 2 秒 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_FAILURES` | 連続 3 回の失敗（最小 2 回） |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_COOLDOWN` | 自動再起動の間隔 60 秒 |
+| `AGENTSTACK_MAIL_HEALTH_WATCHDOG_MAX_RESTARTS` | 障害ごとに 3 回まで自動再起動 |
+
+失敗と復旧判断は `mail_health_watchdog` イベントとしてログに記録されます。
+再起動回数が上限に達した後も確認を続け、5 分間正常な応答が続けば自動復旧を再開します。
+回数がリセットされる前に再起動した子プロセスが終了した場合は、運用者が手動で
+サービスを再起動するまで待機します。OS が子プロセスの起動を拒否した場合は、
+同じ再起動回数の上限内で間隔を空けて再試行し、上限に達したら手動再起動を待ちます。
 
 ### reboot 後の再起動
 

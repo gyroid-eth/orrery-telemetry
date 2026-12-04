@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Callable
 
@@ -341,8 +342,9 @@ def project_mail(raw, window):
 class SnapshotStore:
     """Single-flight bounded snapshots, retaining failed observations as stale.
 
-    fetch takes an internal route key, never a user URL. This layer has no
-    knowledge of credentials, Mail file paths, panes, or provider helpers.
+    fetch takes an internal route key, never a user URL, and supports
+    overlapping reads of different keys. This layer has no knowledge of
+    credentials, Mail file paths, panes, or provider helpers.
     """
     def __init__(self, fetch: Callable, *, clock=time.time, refresh_seconds=10):
         self.fetch, self.clock, self.refresh_seconds = fetch, clock, refresh_seconds
@@ -353,17 +355,30 @@ class SnapshotStore:
         self._state_seq = 0
         self._published = OrderedDict()
 
-    def _refresh(self, key, projector, now):
-        part = self._parts.setdefault(key, {'attempted': None, 'observed': None, 'value': None, 'error': None})
-        if part['attempted'] is not None and now - part['attempted'] < self.refresh_seconds:
+    def _refresh_due(self, key, now):
+        part = self._parts.get(key, {})
+        attempted = part.get('attempted')
+        return part.get('retry_on_poll', False) or attempted is None or now - attempted >= self.refresh_seconds
+
+    @staticmethod
+    def _unexpected_source_error(error: BaseException | None) -> BaseException | None:
+        return None if isinstance(error, (OSError, ValueError, TypeError)) else error
+
+    def _refresh(self, key, projector, now, *, read=None) -> BaseException | None:
+        """Record the source outcome and retain its exception until publication."""
+        if not self._refresh_due(key, now):
             return
-        part['attempted'] = now
+        # Replace this part so a failed composition can restore its prior value.
+        part = {'observed': None, 'value': None, 'error': None,
+                **self._parts.get(key, {}), 'attempted': now}
+        part.pop('retry_on_poll', None)
+        self._parts[key] = part
         try:
-            raw = self.fetch(key)
+            raw = self.fetch(key) if read is None else read()
             value = projector(raw)
-        except (OSError, TimeoutError, ValueError, TypeError):
+        except BaseException as exc:
             part['error'] = 'upstream_unavailable'
-            return
+            return exc
         part.update(value=value, observed=now, error=None, instance=raw.get('mail_instance_id'))
         if key == 'agents':
             previous_ids=set(self._previous)
@@ -386,6 +401,44 @@ class SnapshotStore:
                     if 'mail_instance_id' in agent:event.update(mail_instance_id=agent['mail_instance_id'],mail_agent_id=agent['mail_agent_id'])
                     self._states.appendleft(event)
             self._previous = next_states
+
+    def _publish(self, window, now, *, shared, completed):
+        # Shared observations affect every cached roster and its source metadata.
+        # Replace the cache together so concurrent readers see coherent snapshots.
+        published = self._published.copy()
+        if completed:
+            published.setdefault(window, None)
+            published.move_to_end(window)
+        evicted = published.popitem(last=False)[0] if len(published) > 4 else None
+        for cached_window in published:
+            if shared or cached_window == window:
+                published[cached_window] = self._compose(cached_window, now)
+        self._published = published
+        if evicted is not None:
+            self._parts.pop('mail:' + evicted, None)
+
+    def _discard_unpublished_sources(self, prior_parts):
+        # Successful source reads only become observations once they compose.
+        # Keep the failed attempt time and allow a new read on the next poll.
+        for key, part in self._parts.items():
+            prior = prior_parts.get(key)
+            if part is not prior and part['error'] is None:
+                self._parts[key] = {'observed': None, 'value': None, **(prior or {}), 'attempted': part['attempted'],
+                                    'error': 'upstream_unavailable', 'retry_on_poll': True}
+
+    def _publish_failed_sources(self):
+        # Keep the previous payload and its sample times when composition fails.
+        published = self._published.copy()
+        for window, snapshot in self._published.items():
+            sources = snapshot['sources'].copy()
+            for name, source in sources.items():
+                key = 'mail:' + window if name == 'mail' else name
+                error = self._parts.get(key, {}).get('error')
+                if error is not None:
+                    status = 'stale' if source['observed_at'] is not None else 'unavailable'
+                    sources[name] = {**source, 'status': status, 'error': error}
+            published[window] = {**snapshot, 'sources': sources}
+        self._published = published
 
     def _source(self, key, now):
         part = self._parts.get(key, {})
@@ -422,8 +475,8 @@ class SnapshotStore:
         # Concurrent browser polls share the prior snapshot rather than create
         # a queue of repeated expensive agents/graph observations.
         acquired = self._lock.acquire(blocking=False)
-        now = self.clock()
         if not acquired:
+            now = self.clock()
             # Only published immutable values are visible to concurrent readers.
             # In particular do not iterate a state deque another refresh writes.
             cached = self._published.get(window)
@@ -442,19 +495,45 @@ class SnapshotStore:
                 if stamp is not None and now-stamp>30:source['status']='stale'
             return result
         try:
-            self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True), now)
-            self._refresh('graph', lambda raw: project_graph(raw, retain_decode_at=True), now)
-            self._refresh('mail:' + window, lambda raw: project_mail(raw, window), now)
-            result = self._compose(window, now)
-            self._published[window] = result
-            self._published.move_to_end(window)
-            while len(self._published)>4:
-                evicted,_=self._published.popitem(last=False)
-                self._parts.pop('mail:'+evicted,None)
-            return self._client_snapshot(result)
+            now = self.clock()
+            # The roster read overlaps graph and Mail. Only this thread updates
+            # the store and publishes the coherent result.
+            agents_due = self._refresh_due('agents', now)
+            shared = agents_due or self._refresh_due('graph', now)
+            prior_parts = self._parts.copy()
+            prior_states = (self._previous, self._states.copy(), self._state_seq) if agents_due else None
+            roster_error = None
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                agents = worker.submit(self.fetch, 'agents') if agents_due else None
+                graph_error = self._refresh('graph', lambda raw: project_graph(raw, retain_decode_at=True), now)
+                foreground_error = self._unexpected_source_error(graph_error)
+                if foreground_error is None:
+                    mail_error = self._refresh('mail:' + window, lambda raw: project_mail(raw, window), now)
+                    foreground_error = self._unexpected_source_error(mail_error)
+                if agents is not None:
+                    roster_error = self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True),
+                                                 now, read=agents.result)
+            error = (foreground_error if foreground_error is not None
+                     else self._unexpected_source_error(roster_error))
+            try:
+                self._publish(window, self.clock(), shared=shared, completed=error is None)
+            except BaseException:
+                self._discard_unpublished_sources(prior_parts)
+                if prior_states is not None:
+                    self._previous, self._states, self._state_seq = prior_states
+                self._publish_failed_sources()
+                raise
+            finally:
+                if foreground_error is not None and roster_error is not None:
+                    raise foreground_error from roster_error
+                if error is not None:
+                    raise error
+            return self._client_snapshot(self._published[window])
         finally:
-            if acquired:
-                self._lock.release()
+            # An aborted new window does not enter the published LRU.
+            if window not in self._published:
+                self._parts.pop('mail:' + window, None)
+            self._lock.release()
 
     def _compose(self, window, now):
         value = lambda key: self._parts.get(key, {}).get('value')

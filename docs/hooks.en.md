@@ -45,6 +45,7 @@ The installer distributes the endpoint and transport credential selector in the 
 - For reregistration, the hook takes the model from `CLAUDE_CHILD_MODEL`, `AGENTSTACK_CLAUDE_MODEL`, the SessionStart model ID, or the verified profile's model ID, in that order. It falls back to `claude-code` when all four are missing.
 - **Behavior:** Resolves identity in the order `AGENT_NAME` → pane metadata → exact tmux session and checks ORRERY Mail liveness. It reregisters a verified Claude identity from the shell using its owner token. It then tells the model to use only the first matching route: an embedded task that explicitly says registration is complete and no ritual is required, the bound proxy shown by the provided tool schema, or raw/direct MCP. An embedded task is not excluded merely because there is no parent. Shell registration and authentication of a raw model-side MCP tool session are separate.
 - **Route boundary:** A child proxy configuration artifact is only a hint that makes the reminder more specific; the descriptions and argument schemas of the tools actually provided to the model remain authoritative. A bound proxy is never told to run the helper, register again, or read a token file, and a proxy failure does not trigger automatic raw/helper fallback. Only an existing identity on confirmed raw/direct MCP uses the token-safe helper, separately from new raw registration. A generic registration failure is not labelled as a stale token.
+- **After raw/direct registration**, check the argument schema of `fetch_inbox` or `whois`. Legacy ORRERY Mail calls omit `registration_token` and leave the token file unread. Pass the token on the first applicable call only if the provided schema accepts it.
 
 ### `check-file-reservation.sh`
 
@@ -163,7 +164,9 @@ By default, a target declaration through `--resources` is required, and conflict
 
 `AGENTSTACK_CHILD_DEFAULT_TOOLS` applies to new Claude, Codex, dsh and Hermes launches that omit `--base` / `--tools` / `--codex-mcp` on the CLI or `base` / `tools` in the standard `/api/spawn`. The final directory and provider determine which default items are usable. Omissions appear in spawn output and first instructions. Explicit selections and resume retain their fail-closed path. See [defaults](https://github.com/gyroid-eth/orrery/blob/master/docs/en/delegation.md#installer-defaults).
 
-Generated Chrome DevTools MCP configurations for My Chrome and Temporary Chrome pin `1.10.1`. Update the pin at release time after checking `tools/list` against the classification table.
+Generated Chrome DevTools MCP configurations for My Browser and Temporary Chrome pin `1.10.1`. Update the pin at release time after checking `tools/list` against the classification table.
+
+Explicit My Browser selection uses `--tools browser-mode:personal,browser-personal:<id>` with `chrome` (Google Chrome), `brave` (Brave Browser), or `edge` (Microsoft Edge). The previous My Chrome discovery only looked in Chrome's data root. Selecting a brand makes both preflight and MCP use the same stable browser's `DevToolsActivePort`, with the host's Node runtime reading the marker on macOS or Windows Node reading it from WSL2. The catalog offers the brands verified for the active OS. Enable remote debugging in that browser's Inspect page and respond there when it requests approval. Keep using `--claude-chrome` or the device option for a legacy Claude extension launch. Temporary Chrome opens its own isolated data directory.
 
 When a Claude child opens the one-time Chrome extension question, the terminal stays open and the desktop client shows it under **need you**. Answer in that terminal and Claude continues with the task supplied at launch.
 

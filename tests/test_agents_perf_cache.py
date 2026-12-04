@@ -4,7 +4,9 @@ from __future__ import annotations
 import cProfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import gc
+import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import logging
@@ -17,11 +19,14 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+import weakref
 
 import pytest
 
 from dashboard import server
+from test_codex_transcript_prefers_session_index import _compress
 from test_legacy_default_tmux_compatibility import native_default  # noqa: F401 (fixture)
 
 
@@ -76,7 +81,7 @@ def roster_world(tmp_path, monkeypatch):
             "CLAUDE_PROJECTS": str(projects), "ANNOT_PATH": str(runtime / "annotations.json"),
             "CODEX_LAUNCH_DIR": str(runtime / "codex_launches"),
             "LEGACY_ANNOT_PATH": str(runtime / "legacy.json"), "ABS_CLAUDE": str(tmp_path / "claude"),
-            "_INSTANCE_SCOPE": None, "_observed": {}, "_TPATH_CACHE": {},
+            "_INSTANCE_SCOPE": None, "_observed": {}, "_TPATH_CACHE": server.OrderedDict(),
             "_RESUME_CAPABILITY_CACHE": {}, "_STOPPED_BINDING_REUSE": server._TimedReuse(30),
             "_AGENTS_REUSE": server._RosterReuse(), "_AGENTS_ROTATION_REUSE": server._RosterReuse(),
         }.items():
@@ -107,14 +112,18 @@ def http():
     thread = threading.Thread(target=listener.serve_forever)
     thread.start()
 
-    def get(path="/api/agents", *, rotation=False):
+    def request_json(path="/api/agents", *, rotation=False, body=None):
         headers = {server.context_rotation_evidence.HEADER: "1"} if rotation else {}
-        request = Request(f"http://127.0.0.1:{listener.server_port}{path}", headers=headers)
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode()
+        request = Request(f"http://127.0.0.1:{listener.server_port}{path}", data=data, headers=headers)
         with urlopen(request, timeout=10) as response:
             return json.load(response)
 
     try:
-        yield get
+        yield request_json
     finally:
         listener.shutdown()
         listener.server_close()
@@ -128,6 +137,15 @@ def private_json(path, record):
 
 def named_rows(payload):
     return {row["name"]: row for row in payload["agents"]}
+
+
+def prime_claude_no_history(runtime, names, monkeypatch):
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **_: subprocess.CompletedProcess(args, 1, "", ""))
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    for name in names:
+        agent_id = int(name.removeprefix("Worker")) + 1
+        (runtime / "session_index" / f"{agent_id}.json").unlink(missing_ok=True)
+        assert server._resume_capability(name, "claude-code", category="retired") == "no_history"
 
 
 def install_codex_history(db, runtime, target):
@@ -146,6 +164,855 @@ def install_codex_history(db, runtime, target):
                                         "binding_expected": True, "claimed_session_id": sid})
     with sqlite3.connect(db) as con:
         con.execute("UPDATE agents SET program='codex-cli', model='gpt-5.6-sol' WHERE id=2")
+
+
+@pytest.fixture
+def mixed_roster(roster_world, monkeypatch):
+    def create(counts, *, running=3):
+        stopped = sum(counts.values())
+        db, runtime, transcripts, sessions = roster_world(stopped, running=running)
+        project = runtime.parent
+        hooks = project / "hooks"
+        hooks.mkdir()
+        for script in ("child_resume.py", "child_tools.py", "claude_chrome_policy.py",
+                       "native_connections.py", "gemini_interactive.py"):
+            (hooks / script).symlink_to(Path(__file__).resolve().parents[1] / "hooks" / script)
+        monkeypatch.setattr(server, "HOOKS_DIR", str(hooks))
+        monkeypatch.setattr(server, "_is_wsl", lambda: True)
+        monkeypatch.setattr(server._child_tools_module(), "running_in_wsl", lambda: False)
+        monkeypatch.setattr(server._child_tools_module(), "ego_on_wsl", lambda: False)
+        monkeypatch.setattr(server.chrome_readiness, "personal_browser_reason", lambda **_: ("", False))
+        Path(server.ABS_CLAUDE).touch()
+        launcher = project / "launch-native"
+        launcher.write_text("NATIVE_RESUME_CONTRACT=1\n")
+        monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+        children = runtime / "child-agents"
+        codex_launches = Path(server.CODEX_LAUNCH_DIR)
+        codex_launches.mkdir()
+        (runtime / "dsh-history").mkdir()
+        (runtime / "agy-history").mkdir()
+        (project / "bin").mkdir()
+        (project / "codex").mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(project / "codex"))
+        monkeypatch.setenv("PATH", f"{project / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+        monkeypatch.setenv("AGENTSTACK_MCP_PROXY", str(project / "bin" / "fixture-proxy"))
+        for name in ("codex", "agentstack-codex-bootstrap", "fixture-proxy"):
+            executable = project / "bin" / name
+            executable.touch(mode=0o700)
+        (hooks / "cleanup-child-agent.sh").touch()
+        project_hash = hashlib.sha256(os.fsencode(project)).hexdigest()
+        workspace_id = [project.stat().st_dev, project.stat().st_ino]
+        created_at = datetime.fromtimestamp(time.time() - 600, timezone.utc).isoformat()
+        expires_at = datetime.fromtimestamp(time.time() + 86400 * 30, timezone.utc).isoformat()
+        rows = {}
+        with sqlite3.connect(db) as con:
+            i = 0
+            for program, count in counts.items():
+                for j in range(count):
+                    name, agent_id = f"Worker{i:04d}", i + 1
+                    i += 1
+                    rows.setdefault(program, []).append(name)
+                    con.execute("UPDATE agents SET program=?, retired_at=last_active_ts WHERE id=?",
+                                (program, agent_id))
+                    receipt = runtime / "session_index" / f"{agent_id}.json"
+                    record = json.loads(receipt.read_text())
+                    sid = record["session_id"]
+                    identity = dict(agent_name=name, agent_id=agent_id, program=program,
+                                    project_key=str(project))
+                    if program == "claude-code":
+                        if j % 4 == 1:
+                            receipt.unlink()
+                        if j % 2 == 0:
+                            token = runtime / f"agent_token_{name}"
+                            token.write_text("fixture-token")
+                            token.chmod(0o600)
+                        continue
+                    if program == "codex-cli" and j % 4 != 1:
+                        target = transcripts / f"{sid}.jsonl"
+                        target.write_text(json.dumps({"type": "session_meta",
+                                           "payload": {"id": sid, "cwd": str(project)}}) + "\n")
+                        common = dict(identity, provider="codex", launch_id=f"launch-{agent_id}",
+                                      receipt_id=f"receipt-{agent_id}")
+                        private_json(receipt, dict(record, **common, launch_origin="standalone"))
+                        private_json(codex_launches / f"{agent_id}.json",
+                                     dict(common, schema_version=1, launch_kind="startup",
+                                          binding_conflicted=False, history_mode="enabled",
+                                          binding_expected=True, claimed_session_id=sid))
+                        (runtime / f"agent_token_{name}").touch(mode=0o600)
+                        (runtime / f"agent_token_{name}").write_text("fixture-token")
+                        continue
+                    receipt.unlink()
+                    if program not in {"dsh", "hermes", "antigravity"}:
+                        continue
+                    token = runtime / f"agent_token_{name}"
+                    token.write_text("fixture-token")
+                    token.chmod(0o600)
+                    (children / f".{name}.resume.lock").touch(mode=0o600)
+                    state = dict(identity, schema_version=1, launch_origin="child",
+                                 registration_token="fixture-token", retired_at=created_at,
+                                 resume_expires_at=expires_at, parent_agent="FixtureParent")
+                    if program == "antigravity":
+                        plan = dict(cwd=str(project), workspace_file_id=workspace_id, binary=sys.executable,
+                                    python=sys.executable, model="gemini", effort="high", tools=[], worktree=False)
+                        private_json(children / f"{name}.json", dict(state, provider=program, gemini_launch=plan))
+                        if j % 4 != 1:
+                            home = project / "agy"
+                            transcript = (home / ".gemini/antigravity-cli/brain" / sid
+                                          / ".system_generated/logs/transcript.jsonl")
+                            transcript.parent.mkdir(parents=True)
+                            transcript.write_text("{}\n")
+                            nonce = f"{agent_id:032x}"
+                            index = runtime / "agy-history" / f"{name}.json"
+                            launch = dict(identity, schema=1, launch_id=nonce, home=str(home),
+                                          created=int(time.time()) - 1200, workspace=str(project))
+                            private_json(index, launch)
+                            private_json(index.with_name(f"{name}-{nonce}.json"),
+                                         dict(launch, conversation_id=sid, transcript_path=str(transcript),
+                                              received_at=created_at))
+                        continue
+                    generation = f"{agent_id:032x}"
+                    directory = children / (name + ".harness") / generation
+                    directory.mkdir(parents=True, mode=0o700)
+                    private_json(children / f"{name}.json",
+                                 dict(state, provider=program, harness=program, harness_backend="strata",
+                                      harness_state_dir=str(directory)))
+                    source = dict(identity, backend_id="strata", state_dir=str(directory),
+                                  runtime_dir=str(runtime), product_root=str(project), cwd=str(project),
+                                  model="strata-model", resume_session_id=sid, parent_agent="FixtureParent")
+                    private_json(directory / "native-session.json",
+                                 dict(agent_name=name, harness=program, native_session_id=sid, created_at=created_at))
+                    if program == "dsh":
+                        home = runtime / "native/dsh" / name
+                        transcript = home / "sessions" / "workspace" / sid / "session.jsonl"
+                        transcript.parent.mkdir(parents=True)
+                        transcript.write_text("{}\n")
+                        launch = dict(identity, schema_version=1, provider="dsh", launch_id=generation,
+                                      state_dir=str(directory), native_home=str(home))
+                        private_json(runtime / "dsh-history" / f"{name}.json", launch)
+                        private_json(directory / "dsh-history.json",
+                                     dict(launch, created_at=created_at, session_id=sid, conflicted=False,
+                                          transcript_path=str(transcript), device=transcript.stat().st_dev,
+                                          inode=transcript.stat().st_ino))
+                    else:
+                        home = project / "harnesses/hermes/profiles/children" / project_hash / name
+                        home.mkdir(parents=True)
+                        source["native_profile_env"] = {"HERMES_HOME": str(home)}
+                        private_json(directory / "launch.json", dict(program=program, cwd=str(project),
+                                     profile_home=str(home), env={**source["native_profile_env"],
+                                     "AGENTSTACK_NATIVE_SESSION_FILE": str(directory / "native-session.json")}))
+                        with closing(sqlite3.connect(home / "state.db")) as native_db, native_db:
+                            native_db.executescript(
+                                "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT);"
+                                "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+                                "content TEXT, timestamp REAL, tool_calls TEXT, tool_call_id TEXT, tool_name TEXT);")
+                            native_db.execute("INSERT INTO sessions VALUES (?, 'cli')", (sid,))
+                    private_json(directory / "input.json", source)
+        return db, runtime, transcripts, sessions, rows
+    return create
+
+
+def test_mixed_http_benchmark(mixed_roster, http, monkeypatch, caplog):
+    profile = os.environ.get("ORRERY_PROFILE_AGENTS") == "1"
+    counts = {"claude-code": 350, "codex-cli": 39, "dsh": 123, "hermes": 48,
+              "antigravity": 37, "selftest": 16}
+    if not profile:
+        counts = dict.fromkeys(counts, 3)
+    _, runtime, _, sessions, names = mixed_roster(counts)
+    server.invalidate_display_reuse()
+    negatives = names["claude-code"][1::4][:24] if profile else ()
+    if negatives:
+        prime_claude_no_history(runtime, negatives, monkeypatch)
+        live_name = next(iter(sessions))
+        live_id = int(live_name.removeprefix("Worker")) + 1
+        live_receipt = json.loads((runtime / "session_index" / f"{live_id}.json").read_text())
+        live_transcript = Path(live_receipt["transcript_path"])
+        read = server._read_claude_selfref_prefix
+        reads = []
+
+        def counted_read(path):
+            reads.append(path)
+            return read(path)
+
+        monkeypatch.setattr(server, "_read_claude_selfref_prefix", counted_read)
+    assert http("/api/version")["api"] == server.API_GENERATION
+    with caplog.at_level(logging.DEBUG):
+        durations = []
+        for _ in range(5 if profile else 2):
+            start = time.perf_counter()
+            payload = http()
+            durations.append((time.perf_counter() - start) * 1000)
+            if len(durations) == 1:
+                cold = payload
+            assert payload == cold
+        append_durations = []
+        if profile:
+            assert not reads
+            for _ in range(4):
+                with live_transcript.open("a") as handle:
+                    handle.write(json.dumps({"agent_name": live_name}) + "\n")
+                start = time.perf_counter()
+                assert http() == cold
+                append_durations.append((time.perf_counter() - start) * 1000)
+                assert reads == [str(live_transcript)]
+                reads.clear()
+        with monkeypatch.context() as uncached:
+            uncached.setattr(server._VersionedDisplayCache, "get", lambda self, key, version, build: build())
+            assert http() == cold
+    rows = named_rows(cold)
+    assert len(rows) == sum(counts.values()) + 3
+    assert all(rows[name]["resume_capability"] == "no_history" for name in negatives)
+    for program, program_names in names.items():
+        assert all(rows[name]["program"] == program and rows[name]["category"] == "retired"
+                   for name in program_names)
+    assert rows[names["dsh"][0]]["history_binding"] == "bound"
+    assert rows[names["hermes"][0]]["history_binding"] == "bound"
+    assert rows[names["antigravity"][0]]["history_binding"] == "bound"
+    for program in ("claude-code", "codex-cli", "dsh", "hermes", "antigravity"):
+        assert rows[names[program][0]]["resume_capability"] == "ready"
+    for program in ("claude-code", "codex-cli", "antigravity"):
+        assert rows[names[program][1]]["history_binding"] != "bound"
+    if profile:
+        print("HTTP elapsed ms (cold, then warm):", [round(value, 1) for value in durations])
+        print("HTTP elapsed ms (warm after live appends):", [round(value, 1) for value in append_durations])
+        for message in caplog.messages:
+            if "/api/agents refresh" in message:
+                print(message)
+        with cProfile.Profile() as profiler:
+            server._AgentsAnswer(30).body("")
+        pstats.Stats(profiler).strip_dirs().sort_stats("cumulative").print_stats(36)
+
+
+def test_file_backed_displays_version_a_symlink_and_its_physical_target(tmp_path):
+    target = tmp_path / "settings.json"
+    link = tmp_path / "settings-link.json"
+    link.symlink_to(target)
+    missing = server._file_target_version(link)
+    private_json(target, {"mode": "off"})
+    original = server._file_target_version(link)
+    assert original != missing
+    link_version = server.file_version(link)
+    stamp = target.stat()
+    private_json(target, {"mode": "new"})
+    os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert server.file_version(link) == link_version
+    assert server._file_target_version(link) != original
+    target.unlink()
+    assert server._file_target_version(link) == missing
+
+
+def test_retired_rows_reuse_enrichment_but_active_and_finished_panes_do_not(mixed_roster, http, monkeypatch):
+    db, _, _, panes, names = mixed_roster(dict.fromkeys(
+        ("claude-code", "codex-cli", "dsh", "hermes", "antigravity", "selftest"), 2))
+    apps = {}
+    monkeypatch.setattr(server, "_codex_app_runtimes", lambda: apps)
+    calls = {}
+
+    def track(target, attribute):
+        original = getattr(target, attribute)
+        seen = calls[attribute] = []
+
+        def recorded(row_or_name, *args, **kwargs):
+            seen.append(row_or_name["name"] if isinstance(row_or_name, dict) else row_or_name)
+            return original(row_or_name, *args, **kwargs)
+
+        monkeypatch.setattr(target, attribute, recorded)
+
+    for attribute in ("_agent_card_fields", "_resume_capability_for_row", "_claude_row_mail_fields"):
+        track(server, attribute)
+    track(server.agent_card, "permission_controls")
+
+    initial = http()
+    retired = {name for program_names in names.values() for name in program_names}
+    for seen in calls.values():
+        assert retired <= set(seen)
+        seen.clear()
+    assert http() == initial
+    for seen in calls.values():
+        assert set(seen) == set(panes)
+
+    claude, codex = names["claude-code"][0], names["codex-cli"][0]
+    panes[claude] = dict(next(iter(panes.values())), session_id="$2")
+    apps[codex] = dict(state="working", model="gpt-5.6-sol",
+                       last_seen_at=datetime.fromtimestamp(time.time(), timezone.utc).isoformat())
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET retired_at=NULL WHERE name IN (?, ?)", (claude, codex))
+    for expected_state in ("working", "dormant"):
+        apps[codex]["state"] = expected_state
+        for seen in calls.values():
+            seen.clear()
+        rows = named_rows(http())
+        assert rows[claude]["running"] and rows[claude]["act_state"] == "work"
+        assert rows[codex]["surface"] == "codex-app"
+        assert rows[codex]["running"] is (expected_state == "working")
+        for seen in calls.values():
+            assert {claude, codex} <= set(seen)
+
+    panes.pop(claude)
+    apps.clear()
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET retired_at=last_active_ts WHERE name IN (?, ?)", (claude, codex))
+    rows = named_rows(http())
+    assert all(rows[name]["category"] == "retired" and rows[name]["running"] is False for name in (claude, codex))
+
+
+def test_stopped_native_updates_manifest_launch_and_history_immediately(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"dsh": 1, "hermes": 1}, running=0)
+    dsh, hermes = names["dsh"][0], names["hermes"][0]
+    manifest = runtime / "manifest.json"
+    source_manifest = runtime / "connections.json"
+    manifest.symlink_to(source_manifest)
+    monkeypatch.setenv("AGENTSTACK_MANAGED_SPAWN_CONFIG", str(manifest))
+
+    def manifest_with(level):
+        return {"backends": {"strata": {"kind": "strata", "efforts": ["low", level], "default_effort": level}}}
+
+    private_json(source_manifest, manifest_with("high"))
+    rows = named_rows(http())
+    assert rows[dsh]["resume_capability"] == "ready"
+    assert rows[dsh]["efforts"] == ["low", "high"]
+    stamp = source_manifest.stat()
+    # Same pathname, size and mtime. The target's ctime still changes.
+    private_json(source_manifest, manifest_with("maxx"))
+    os.utime(source_manifest, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert named_rows(http())[dsh]["efforts"] == ["low", "maxx"]
+
+    children = runtime / "child-agents"
+    state = json.loads((children / f"{dsh}.json").read_text())
+    directory = Path(state["harness_state_dir"])
+    workspace = runtime / "workspace"
+    workspace.mkdir()
+    launch = directory / "input.json"
+    config = json.loads(launch.read_text())
+    private_json(launch, dict(config, model="edited-model", cwd=str(workspace)))
+    changed = named_rows(http())[dsh]
+    assert (changed["model_id"], changed["cwd"]) == ("edited-model", str(workspace))
+    workspace.rmdir()
+    changed = named_rows(http())[dsh]
+    assert changed["resume_capability"] == "cwd_missing"
+    assert changed["model_id"] is None
+    workspace.mkdir()
+    assert named_rows(http())[dsh]["resume_capability"] == "ready"
+
+    transcript = Path(rows[dsh]["transcript_path"])
+    transcript.write_text("")
+    assert named_rows(http())[dsh]["history_binding_reason_code"] == "artifact_changed"
+    transcript.write_text("{}\n")
+    assert named_rows(http())[dsh]["model_id"] == "edited-model"
+
+    with closing(sqlite3.connect(rows[hermes]["transcript_path"])) as native_db:
+        native_db.execute("PRAGMA journal_mode=WAL")
+        native_db.execute("DELETE FROM sessions")
+        native_db.commit()
+        assert named_rows(http())[hermes]["history_binding_reason_code"] == "history_unavailable"
+        native_db.execute("INSERT INTO sessions VALUES (?, 'cli')", (rows[hermes]["history_session_id"],))
+        native_db.commit()
+        assert named_rows(http())[hermes]["history_binding"] == "bound"
+
+
+def test_stopped_retention_and_decode_deadlines_follow_the_clock(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"dsh": 1}, running=0)
+    name = names["dsh"][0]
+    children = runtime / "child-agents"
+    path = children / f"{name}.json"
+    state = json.loads(path.read_text())
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    clock = [now]
+    helper = server._child_resume_module()
+    monkeypatch.setattr(helper, "_utc_now", lambda _: clock[0])
+    monkeypatch.setattr(server.time, "time", lambda: clock[0].timestamp())
+    private_json(path, dict(state, resume_expires_at=(now + timedelta(minutes=7)).isoformat()))
+    directory = Path(state["harness_state_dir"])
+    event = json.loads((directory / "native-session.json").read_text())
+    private_json(directory / "decode.json", {
+        "at": now.timestamp(), "session_id": event["native_session_id"], "source": "stream",
+        "active": True, "estimated": True, "tps": 25,
+    })
+    private_json(directory / "effort-applied.json", {"at": now.timestamp(), "revision": 1, "value": "high"})
+    original = named_rows(http())[name]
+    assert (original["resume_capability"], original["decode_tps"], original["effort"]) == ("ready", 25, "high")
+    assert named_rows(http())[name] == original
+    clock[0] += timedelta(minutes=7)
+    expired = named_rows(http())[name]
+    assert expired["resume_capability"] == "retention_expired"
+    assert "decode_tps" not in expired
+    assert expired["effort"] is None
+    assert expired["last_active_rel"] != original["last_active_rel"]
+
+
+@pytest.mark.parametrize(("effort", "stamp"), [
+    ("INVALID!", 10**400),
+    ("high", 10**400),
+    ("high", float("inf")),
+    ("high", float("-inf")),
+    ("high", float("nan")),
+    ("high", "invalid"),
+], ids=["invalid-effort-and-overflow", "overflow", "infinity", "negative-infinity", "nan", "text"])
+def test_malformed_effort_timestamp_preserves_http_parity(mixed_roster, http, monkeypatch, effort, stamp):
+    _, runtime, _, _, names = mixed_roster({"dsh": 1}, running=0)
+    name = names["dsh"][0]
+    now = float(time.time())
+    monkeypatch.setattr(server.time, "time", lambda: now)
+    original = http()
+    assert named_rows(original)[name]["history_binding"] == "bound"
+    state = json.loads((runtime / "child-agents" / f"{name}.json").read_text())
+    private_json(Path(state["harness_state_dir"]) / "effort-applied.json",
+                 {"value": effort, "at": stamp, "revision": 1})
+    assert http() == original
+    assert http() == original
+    with monkeypatch.context() as uncached:
+        uncached.setattr(server._VersionedDisplayCache, "get", lambda self, key, version, build: build())
+        assert http() == original
+
+
+def test_stopped_enrichment_returns_independent_nested_values(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"claude-code": 1, "dsh": 1}, running=0)
+    claude, dsh = names["claude-code"][0], names["dsh"][0]
+    manifest = runtime / "manifest.json"
+    private_json(manifest, {"backends": {"strata": {"kind": "strata", "efforts": ["low", "high"]}}})
+    monkeypatch.setenv("AGENTSTACK_MANAGED_SPAWN_CONFIG", str(manifest))
+    monkeypatch.setattr(server, "_permission_browser_catalog", lambda: (
+        {"claude-code": ["off", "personal"]}, {"temporary": {"reason": "Fixture unavailable"}}, {}))
+
+    original = http()
+    expected = named_rows(original)
+    for cold in (True, False):
+        if cold:
+            server.invalidate_display_reuse()
+        rows = {row["name"]: row for row in server.build_agents()}
+        assert rows == expected
+        browser = rows[claude]["permission_controls"]["browser_use"]
+        browser["observation_reason"] = "Edited by caller"
+        browser["options"].append("caller-option")
+        browser["unavailable"]["temporary"]["reason"] = "Edited nested value"
+        rows[dsh]["efforts"].append("caller-effort")
+        assert http() == original
+
+    assert {row["name"]: row for row in server.build_agents()} == expected
+
+
+def test_roster_field_cache_detaches_saved_values_from_the_builder():
+    cache = server._RosterFieldCache(1)
+    raw = {"controls": {"options": [("off", {"reason": "Fixture"})]}}
+    first = cache.get("Worker", lambda: 1, lambda: raw)
+    raw["controls"]["options"][0][1]["reason"] = "builder-edit"
+    first["controls"]["options"].append("caller-edit")
+    assert cache.get("Worker", lambda: 1, lambda: raw) == {
+        "controls": {"options": [("off", {"reason": "Fixture"})]},
+    }
+
+
+@pytest.mark.parametrize("mail_edit", [False, True])
+def test_retired_claude_rechecks_a_negative_scan_after_an_in_place_append(mixed_roster, http, monkeypatch, mail_edit):
+    db, runtime, _, _, names = mixed_roster({"claude-code": 1}, running=0)
+    name = names["claude-code"][0]
+    index = runtime / "session_index" / "1.json"
+    receipt = json.loads(index.read_text())
+    transcript = Path(receipt["transcript_path"])
+    prime_claude_no_history(runtime, [name], monkeypatch)
+
+    read = server._read_claude_selfref_prefix
+    reads = []
+
+    def counted_read(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(server, "_read_claude_selfref_prefix", counted_read)
+    assert named_rows(http())[name]["resume_capability"] == "no_history"
+    assert not reads
+    mtime = transcript.parent.stat().st_mtime_ns
+    with transcript.open("a") as handle:
+        handle.write(json.dumps({"agent_name": name, "cwd": receipt["cwd"]}) + "\n")
+    if mail_edit:
+        with sqlite3.connect(db) as con:
+            con.execute("UPDATE agents SET task_description='Edited task' WHERE id=1")
+    assert transcript.parent.stat().st_mtime_ns == mtime
+    fresh = named_rows(http())[name]
+    assert fresh["history_binding"] == "unbound"
+    assert (fresh["resume_capability"], fresh["resume_mode"]) == ("ready", "mail")
+    assert reads == [str(transcript)]
+    reads.clear()
+    assert named_rows(http())[name] == fresh
+    assert not reads
+
+
+def test_retired_claude_negative_polls_share_changed_transcript_reads(mixed_roster, http, monkeypatch):
+    _, runtime, transcripts, sessions, names = mixed_roster({"claude-code": 24}, running=1)
+    negatives = names["claude-code"]
+    live_name = next(iter(sessions))
+    live_index = runtime / "session_index" / "25.json"
+    live_transcript = Path(json.loads(live_index.read_text())["transcript_path"])
+    retired_transcript = Path(json.loads((runtime / "session_index" / "1.json").read_text())["transcript_path"])
+    # Both legacy scan windows have plenty of unchanged files to choose from.
+    for i in range(130):
+        (transcripts / f"other-{i:04d}.jsonl").write_text("{}\n")
+    prime_claude_no_history(runtime, negatives, monkeypatch)
+    initial = http()
+    assert all(named_rows(initial)[name]["resume_capability"] == "no_history" for name in negatives)
+
+    read = server._read_claude_selfref_prefix
+    reads = []
+
+    def counted_read(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(server, "_read_claude_selfref_prefix", counted_read)
+    assert http() == initial
+    assert not reads
+    for _ in range(2):
+        with live_transcript.open("a") as handle:
+            handle.write(json.dumps({"agent_name": live_name}) + "\n")
+        assert http() == initial
+        assert reads == [str(live_transcript)]
+        reads.clear()
+
+    with retired_transcript.open("a") as handle:
+        handle.write(json.dumps({"agent_name": negatives[0]}) + "\n")
+    fresh = named_rows(http())
+    assert fresh[negatives[0]]["resume_capability"] == "ready"
+    assert all(fresh[name]["resume_capability"] == "no_history" for name in negatives[1:])
+    assert reads == [str(retired_transcript)]
+    reads.clear()
+
+    discovered = transcripts / "00000000-2222-4222-8333-000000000001.jsonl"
+    discovered.write_text(json.dumps({"cwd": str(runtime.parent), "sender_name": negatives[1]}) + "\n")
+    assert named_rows(http())[negatives[1]]["resume_capability"] == "ready"
+    assert reads == [str(discovered)]
+
+
+def test_shared_claude_transcript_scores_match_the_legacy_scoring(tmp_path):
+    path = tmp_path / "sample.jsonl"
+    path.write_text('"sender_name":"Worker1":"Worker1"\n'
+                    '{"agent_name": "Worker1", "sender_name":"Worker2"}\n'
+                    '"Worker1"Worker1"Worker2"\n'
+                    '"agent_name":"agent_name":"agent_name"\n')
+    names = {"Worker1", "Worker2", "agent_name", "Absent"}
+    scores = server._claude_transcript_scores(str(path), server._file_target_version(path), names)
+    assert {name: scores.get(name, 0) for name in names} == {
+        name: server._ownership_score(path.read_text(), name) for name in names
+    }
+
+
+def test_retired_claude_checks_an_unchanged_transcript_promoted_after_deletion(mixed_roster, http, monkeypatch):
+    _, runtime, transcripts, _, names = mixed_roster({"claude-code": 1}, running=0)
+    name = names["claude-code"][0]
+    receipt = json.loads((runtime / "session_index" / "1.json").read_text())
+    matching = Path(receipt["transcript_path"])
+    with matching.open("a") as handle:
+        handle.write(json.dumps({"agent_name": name}) + "\n")
+    now = time.time()
+    os.utime(matching, (now - 600, now - 600))
+    for i in range(120):
+        path = transcripts / f"newer-{i:03d}.jsonl"
+        path.write_text("{}\n")
+        os.utime(path, (now - 240 + i, now - 240 + i))
+    prime_claude_no_history(runtime, [name], monkeypatch)
+    assert named_rows(http())[name]["resume_capability"] == "no_history"
+
+    reads = []
+    read = server._read_claude_selfref_prefix
+
+    def counted_read(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(server, "_read_claude_selfref_prefix", counted_read)
+    (transcripts / "newer-119.jsonl").unlink()
+    assert named_rows(http())[name]["resume_capability"] == "ready"
+    assert reads == [str(matching)]
+    assert named_rows(http())[name]["resume_capability"] == "ready"
+    assert reads == [str(matching)]
+
+
+def test_retired_claude_retains_bounded_search_evidence_and_releases_it(mixed_roster, monkeypatch):
+    _, runtime, transcripts, _, names = mixed_roster({"claude-code": 25}, running=0)
+    fresh = transcripts / "changing.jsonl"
+    fresh.touch()
+    for i in range(613 - 26):
+        (transcripts / f"filler-{i:04d}.jsonl").write_text("{}\n")
+    server.invalidate_display_reuse()
+    inventory_refs = set()
+    inventory = server._claude_transcript_file_versions
+
+    def tracked_inventory():
+        snapshot = inventory()
+        inventory_refs.add(weakref.ref(snapshot))
+        return snapshot
+
+    monkeypatch.setattr(server, "_claude_transcript_file_versions", tracked_inventory)
+    negatives = names["claude-code"]
+    for name in negatives[:24]:
+        with fresh.open("a") as handle:
+            handle.write("{}\n")
+        prime_claude_no_history(runtime, [name], monkeypatch)
+
+    gc.collect()
+    assert len(server._TPATH_CACHE) == 24
+    assert len(inventory_refs) >= 24
+    retained = [ref() for ref in inventory_refs if ref() is not None]
+    assert len(retained) <= 4
+    assert sum(len(snapshot.versions) for snapshot in retained) <= 4 * 613
+    del retained
+
+    monkeypatch.setattr(server, "_TPATH_CACHE_MAX", 24)
+    prime_claude_no_history(runtime, [negatives[0]], monkeypatch)
+    prime_claude_no_history(runtime, [negatives[24]], monkeypatch)
+    assert len(server._TPATH_CACHE) == 24
+    assert negatives[0] in server._TPATH_CACHE
+    assert negatives[1] not in server._TPATH_CACHE
+    assert all(len(hit.negative_search.scores) <= 200 for hit in server._TPATH_CACHE.values())
+    assert server._claim_transcript(str(fresh), negatives[0], 1, exact=True)
+    server.invalidate_display_reuse()
+    gc.collect()
+    assert not server._TPATH_CACHE
+    assert server._TPATH_OWNER == {str(fresh): (negatives[0], 1, True)}
+    assert all(ref() is None for ref in inventory_refs)
+
+
+def test_annotation_invalidation_preserves_receipt_transcript_ownership(roster_world, http, monkeypatch):
+    _, runtime, _, _ = roster_world(2, running=0)
+    owner, other = "Worker0000", "Worker0001"
+    receipt = json.loads((runtime / "session_index" / "1.json").read_text())
+    (runtime / "session_index" / "2.json").unlink()
+    marker = "Synthetic conversation visible to its receipt owner"
+    with Path(receipt["transcript_path"]).open("a") as transcript:
+        transcript.write(json.dumps({
+            "type": "user", "sessionId": receipt["session_id"], "agent_name": other,
+            "message": {"content": marker},
+        }) + "\n")
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    monkeypatch.setattr(server, "_tmux_run", lambda args, **_: subprocess.CompletedProcess(args, 1, "", ""))
+
+    owned = http(f"/api/history?session={owner}")
+    assert owned["ok"]
+    assert [event["text"] for event in owned["events"]] == [marker]
+
+    def assert_other_history_denied():
+        with pytest.raises(HTTPError) as refused:
+            http(f"/api/history?session={other}")
+        assert refused.value.code == 400
+        with refused.value as response:
+            payload = json.load(response)
+        assert payload["ok"] is False
+        assert "events" not in payload and marker not in json.dumps(payload)
+
+    assert_other_history_denied()
+    annotated = http("/api/annotate", body={"name": other, "role": "Reviewer"})
+    assert annotated["ok"] and annotated["annot"]["role"] == "Reviewer"
+    assert_other_history_denied()
+
+
+def test_stopped_claude_rechecks_launch_settings_mail_and_permission_catalog(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"claude-code": 1}, running=0)
+    name = names["claude-code"][0]
+    children = runtime / "child-agents"
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    private_json(children / f"{name}.json", {
+        "agent_name": name, "agent_id": 1, "project_key": str(runtime.parent), "program": "claude-code",
+        "launch_origin": "child", "provider": "claude", "schema_version": 1,
+        "registration_token": "fixture-token", "parent_agent": "FixtureParent",
+        "retired_at": now.isoformat(), "resume_expires_at": (now + timedelta(days=30)).isoformat(),
+    })
+    (children / f".{name}.resume.lock").touch(mode=0o600)
+    initial = named_rows(http())[name]
+    session_id = initial["history_session_id"]
+    launch = children / f"{name}.claude-launch.{session_id}.json"
+    record = dict(version=4, agent_name=name, session_id=session_id, launch_id="fixture-launch",
+                  claude_chrome=False, chrome_device="", standalone=False, base="mail-only",
+                  tools={"browser_mode": "off", "mcp": ["fixture-tool"]})
+    private_json(launch, record)
+    settings = runtime.parent / "claude.json"
+    actual = runtime.parent / "settings-target.json"
+    settings.symlink_to(actual)
+    executable = {"command": sys.executable}
+    private_json(actual, {"mcpServers": {"fixture-tool": executable}})
+    catalog = {"claude-code": ["off", "personal"]}
+    monkeypatch.setattr(server, "_permission_browser_catalog", lambda: (catalog, {}, {}))
+
+    def row():
+        return named_rows(http())[name]
+
+    current = row()
+    assert (current["resume_capability"], current["resume_mode"], current["browser_use"]) == ("ready", "mail", False)
+    assert current["permission_controls"]["browser_use"]["options"] == ["off", "personal"]
+    if sys.platform != "darwin":
+        assert "view" in current["permission_controls"]["computer_use"]["unavailable"]
+    catalog["claude-code"] = ["off", "temporary"]
+    private_json(actual, {"mcpServers": {"fixture-tool": executable, "cua-driver": executable}})
+    current = row()
+    assert current["permission_controls"]["browser_use"]["options"] == ["off", "temporary"]
+    assert "unavailable" not in current["permission_controls"]["computer_use"]
+
+    private_json(actual, {"mcpServers": {}})
+    assert row()["resume_capability"] == "config_unrestorable"
+    private_json(actual, {"mcpServers": {"fixture-tool": executable}})
+    private_json(launch, dict(record, tools={"browser_mode": "personal"}))
+    assert row()["browser_use"] is True
+    (runtime / f"agent_token_{name}").unlink()
+    conversation = row()
+    assert conversation["resume_mode"] == "conversation_only"
+    assert conversation["mail_reason"] == "credential_absent"
+    assert conversation["permission_resume_supported"] is False
+    (runtime / "session_index" / "1.json").unlink()
+    unbound = row()
+    assert unbound["history_binding"] == "unbound"
+    assert unbound["resume_capability"] == "verification_required"
+
+
+def test_stopped_codex_rechecks_launch_receipt_and_cli(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    monkeypatch.setenv("PATH", str(runtime.parent / "bin"))
+
+    def row():
+        return named_rows(http())[name]
+
+    ready = row()
+    assert ready["resume_capability"] == "ready"
+    assert row() == ready
+    cli = runtime.parent / "bin" / "codex"
+    cli.chmod(0o600)
+    assert row()["resume_capability"] == "cli_missing"
+    cli.chmod(0o700)
+    assert row()["resume_capability"] == "ready"
+    launch = Path(server.CODEX_LAUNCH_DIR) / "1.json"
+    record = json.loads(launch.read_text())
+    private_json(launch, dict(record, history_mode="disabled", binding_expected=False))
+    disabled = row()
+    assert disabled["history_binding"] == "disabled"
+    assert disabled["resume_capability"] == "no_history"
+    private_json(launch, record)
+    assert row()["resume_capability"] == "ready"
+    transcript = Path(ready["transcript_path"])
+    record = json.loads(transcript.read_text())
+    private_json(transcript, {**record, "payload": {**record["payload"], "cwd": str(runtime / "absent")}})
+    assert row()["resume_capability"] == "cwd_missing"
+
+
+def test_stopped_codex_child_rechecks_shared_tools_config_and_browser_probe(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    children = runtime / "child-agents"
+    receipt = runtime / "session_index" / "1.json"
+    record = json.loads(receipt.read_text())
+    private_json(receipt, dict(record, launch_origin="child", codex_mcp_profile="inherit"))
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    private_json(children / f"{name}.json", {
+        "agent_name": name, "agent_id": 1, "project_key": str(runtime.parent), "program": "codex-cli",
+        "launch_origin": "child", "provider": "codex", "schema_version": 1, "codex_mcp_profile": "inherit",
+        "registration_token": "fixture-token", "parent_agent": "FixtureParent",
+        "retired_at": now.isoformat(), "resume_expires_at": (now + timedelta(days=30)).isoformat(),
+    })
+    (children / f".{name}.resume.lock").touch(mode=0o600)
+    tools_record = children / f"{name}.tools.json"
+    private_json(tools_record, {"version": 1, "base": "default", "tools": {"mcp": ["fixture-tool"]}})
+    config = runtime.parent / "codex" / "config.toml"
+
+    def capability():
+        return named_rows(http())[name]["resume_capability"]
+
+    assert capability() == "config_unrestorable"
+    config.write_text('[mcp_servers.fixture-tool]\ncommand = "fixture"\n')
+    assert capability() == "ready"
+    config.unlink()
+    assert capability() == "config_unrestorable"
+
+    tools = server._child_tools_module()
+    browser_available = [True]
+
+    def browser():
+        if not browser_available[0]:
+            raise tools.ToolsError("Temporary browser unavailable")
+        return {"command": "npx"}, []
+
+    monkeypatch.setattr(tools, "_temporary_browser_runtime", lambda *_: browser())
+    private_json(tools_record, {"version": 1, "base": "default", "tools": {"browser_mode": "temporary"}})
+    assert capability() == "ready"
+    browser_available[0] = False
+    assert capability() == "config_unrestorable"
+
+
+def test_retired_codex_archive_matches_uncached_and_rechecks_corruption(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"codex-cli": 1}, running=0)
+    name = names["codex-cli"][0]
+    index = json.loads((runtime / "session_index" / "1.json").read_text())
+    plain = Path(index["transcript_path"])
+    archive = plain.with_suffix(".jsonl.zst")
+    archive.write_bytes(_compress(plain.read_bytes()))
+    plain.unlink()
+    initial = http()
+    row = named_rows(initial)[name]
+    assert row["transcript_path"] == str(archive)
+    assert row["resume_capability"] == "ready"
+    assert http() == initial
+    with monkeypatch.context() as uncached:
+        uncached.setattr(server._VersionedDisplayCache, "get", lambda self, key, version, build: build())
+        assert http() == initial
+    archive.write_bytes(archive.read_bytes()[:-1])
+    row = named_rows(http())[name]
+    assert row["history_binding_reason_code"] == "compressed_history_invalid"
+    assert row["resume_capability"] == "compressed_history_invalid"
+
+
+def test_stopped_gemini_rechecks_workspace_and_global_mcp(mixed_roster, http, monkeypatch):
+    _, runtime, _, _, names = mixed_roster({"antigravity": 1}, running=0)
+    name = names["antigravity"][0]
+    home = runtime / "fixture-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".gemini" / "config" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+
+    def row():
+        return named_rows(http())[name]
+
+    assert row()["resume_capability"] == "ready"
+    private_json(config, {"mcpServers": {"cua-driver": {"command": sys.executable}}})
+    assert row()["resume_capability"] == "config_unrestorable"
+    config.unlink()
+    assert row()["resume_capability"] == "ready"
+
+    workspace = runtime / "gemini-workspace"
+    workspace.mkdir()
+    state = runtime / "child-agents" / f"{name}.json"
+    saved = json.loads(state.read_text())
+    saved["gemini_launch"].update(cwd=str(workspace), workspace_file_id=[workspace.stat().st_dev, workspace.stat().st_ino])
+    private_json(state, saved)
+    assert row()["cwd"] == str(workspace)
+    assert row()["resume_capability"] == "ready"
+    workspace.rename(workspace.with_name("former-workspace"))
+    workspace.mkdir()
+    current = row()
+    assert current["resume_capability"] == "config_unrestorable"
+    assert current["permission_resume_supported"] is False
+
+
+def test_stopped_legacy_claude_refreshes_mail_ownership_and_schema(mixed_roster, http, monkeypatch):
+    db, runtime, _, _, names = mixed_roster({"claude-code": 1}, running=0)
+    name = names["claude-code"][0]
+    with sqlite3.connect(db) as con:
+        con.execute("ALTER TABLE agents ADD COLUMN registration_token TEXT")
+        con.execute("UPDATE agents SET registration_token='fixture-token'")
+    private_json(runtime / "child-agents" / f"{name}.json",
+                 {"agent_name": name, "project_key": str(runtime.parent), "registration_token": "fixture-token"})
+    parameters = {"name"}
+    monkeypatch.setattr(server, "_MCP_TOOL_PARAMETER_CACHE", {})
+    monkeypatch.setattr(server, "_mcp_jsonrpc", lambda method, _: {
+        "ok": method == "tools/list",
+        "result": {"tools": [{"name": "register_agent",
+                              "inputSchema": {"properties": dict.fromkeys(parameters, {})}}]},
+    })
+
+    def row():
+        return named_rows(http())[name]
+
+    assert row()["mail_reason"] == "mail_schema_unsupported"
+    parameters.add("existing_agent_id")
+    assert row()["resume_mode"] == "mail"
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET registration_token=''")
+    assert row()["resume_capability"] == "credential_missing"
 
 
 @pytest.mark.parametrize("instance", [False, True])

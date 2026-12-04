@@ -51,6 +51,7 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 - 再登録時のモデルは `CLAUDE_CHILD_MODEL`、`AGENTSTACK_CLAUDE_MODEL`、SessionStart のモデル ID、確認済みプロフィールのモデル ID の順に選びます。いずれも無い場合は `claude-code` を使います。
 - **動作:** identity を `AGENT_NAME` → pane metadata → exact tmux session の順で解決し、ORRERY Mail の liveness を確認します。確認済みの Claude identity を owner token で shell 側から再登録します。そのうえで、登録済み・儀式不要を明示した embedded task、提供 tool schema が示す bound proxy、raw/direct 接続の順に最初に一致した経路だけを使うよう案内します。embedded task は parent の有無だけで除外しません。shell 登録と raw MCP tool session の認証は別です。
 - **経路の境界:** child proxy の設定 artifact は案内を具体化する hint にだけ使い、model に実際に提供された tool の説明と引数 schema を優先します。bound proxy では helper・再登録・token file 読取を指示せず、障害時も raw/helper へ自動 fallback させません。raw/direct の既存 identity だけ token-safe helper に進み、新規 raw 登録とは分けます。generic な登録失敗を stale token と断定しません。
+- **raw/direct の登録後:** `fetch_inbox` と `whois` の引数 schema を確認します。従来の ORRERY Mail では `registration_token` を渡さず、token file も読みません。schema が `registration_token` を受け付ける場合だけ、最初の該当する呼び出しで token を渡します。
 
 ### `check-file-reservation.sh`
 
@@ -178,7 +179,9 @@ source 専用 helper で、`RESOLVED_AGENT` と解決 source を caller へ返�
 
 `AGENTSTACK_CHILD_DEFAULT_TOOLS` は、CLI で `--base` / `--tools` / `--codex-mcp` を、標準の `/api/spawn` で `base` / `tools` を省略した Claude・Codex・dsh・Hermes の新規起動に適用します。最終の作業フォルダと provider で確認して使えない既定項目だけを外し、spawn 出力と最初の指示に残します。明示選択と resume は既存の fail-closed 経路です。[既定の道具](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#installer-の既定の道具)。
 
-子の My Chrome と一時ブラウザー用に自動生成する Chrome DevTools MCP は `1.10.1` に固定し、リリース時に `tools/list` と分類表を確認して固定版を更新します。
+子の My Browser と一時ブラウザー用に自動生成する Chrome DevTools MCP は `1.10.1` に固定し、リリース時に `tools/list` と分類表を確認して固定版を更新します。
+
+My Browser を明示するには `--tools browser-mode:personal,browser-personal:<id>` を使います。ID は Google Chrome の `chrome`、Brave Browser の `brave`、Microsoft Edge の `edge` です。従来の My Chrome は Chrome のデータフォルダーだけを探索していました。ブラウザーを明示すると、起動前の確認と MCP が同じブラウザーの安定版の `DevToolsActivePort` を参照します。macOS では macOS の Node.js、WSL2 では Windows の Node.js を使います。カタログに並ぶのは、その OS で動作確認済みのブラウザーです。選んだブラウザーの Inspect ページでリモートデバッグを有効にし、接続許可を求められたらブラウザー上で応答します。従来の Claude 拡張機能は `--claude-chrome` または device 指定を使います。Temporary Chrome には専用の一時データフォルダーを使います。
 
 Claude in Chrome の起動時の質問は、子の端末を開いたまま デスクトップクライアント の「need you」に表示します。端末で利用者が答えると、Claude は起動時に受け取った依頼を続けます。
 

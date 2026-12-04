@@ -83,6 +83,7 @@ WORKTREE_ROOT_SETTING="${AGENTSTACK_WORKTREE_ROOT:-}"
 # nobody is there to answer.
 CODEX_SANDBOX_SETTING="${AGENTSTACK_CODEX_SANDBOX:-}"
 CHILD_SANDBOX_SETTING="${AGENTSTACK_CHILD_SANDBOX:-}"
+GEMINI_STANDALONE_SANDBOX_SETTING="${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}"
 CODEX_CHILD_APPROVAL_SETTING="${AGENTSTACK_CODEX_CHILD_APPROVAL:-}"
 CODEX_CHILD_CONFIG_OVERLAY_SETTING="${AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY:-}"
 CODEX_NETWORK_SETTING="${AGENTSTACK_CODEX_NETWORK:-}"
@@ -218,6 +219,10 @@ Options:
                          Append ;claude=SPEC, ;codex=SPEC, ;dsh=SPEC or ;hermes=SPEC to override.
   --child-sandbox MODE   on or off: use provider sandbox settings for delegated children
                          (default: existing env.sh, else off)
+  --gemini-standalone-sandbox MODE
+                         on, off, or inherit: terminal sandbox for standalone
+                         Antigravity in the Dashboard (default: existing env.sh,
+                         else inherit Antigravity settings)
   --codex-network MODE   on or off: sandbox network access for Codex children
                          (default: existing env.sh, else on)
   --codex-bin PATH       Codex CLI executable used by the dashboard and child
@@ -401,6 +406,15 @@ while [[ $# -gt 0 ]]; do
       fi
       CHILD_SANDBOX_SETTING="$2"
       OPTION_GIVEN="$OPTION_GIVEN AGENTSTACK_CHILD_SANDBOX"
+      shift 2
+      ;;
+    --gemini-standalone-sandbox)
+      case "${2-}" in
+        on|off) GEMINI_STANDALONE_SANDBOX_SETTING="$2" ;;
+        inherit) GEMINI_STANDALONE_SANDBOX_SETTING="" ;;
+        *) echo "error: --gemini-standalone-sandbox requires on, off, or inherit" >&2; exit 2 ;;
+      esac
+      OPTION_GIVEN="$OPTION_GIVEN AGENTSTACK_GEMINI_STANDALONE_SANDBOX"
       shift 2
       ;;
     --codex-network)
@@ -792,6 +806,7 @@ resolve_setting SPAWN_ROOTS_SETTING AGENTSTACK_SPAWN_ROOTS
 resolve_setting WORKTREE_ROOT_SETTING AGENTSTACK_WORKTREE_ROOT "$INSTALL_DIR/worktrees"
 resolve_setting CODEX_SANDBOX_SETTING AGENTSTACK_CODEX_SANDBOX workspace-write
 resolve_setting CHILD_SANDBOX_SETTING AGENTSTACK_CHILD_SANDBOX off
+resolve_setting GEMINI_STANDALONE_SANDBOX_SETTING AGENTSTACK_GEMINI_STANDALONE_SANDBOX ""
 resolve_setting CODEX_CHILD_APPROVAL_SETTING AGENTSTACK_CODEX_CHILD_APPROVAL never
 resolve_setting CODEX_CHILD_CONFIG_OVERLAY_SETTING AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY
 resolve_setting CODEX_NETWORK_SETTING AGENTSTACK_CODEX_NETWORK on
@@ -963,6 +978,20 @@ DASHBOARD_LOG_BACKUPS="${AGENTSTACK_DASHBOARD_LOG_BACKUPS:-}"
 resolve_setting DASHBOARD_LOG_BACKUPS AGENTSTACK_DASHBOARD_LOG_BACKUPS 3
 DASHBOARD_RESTART_DELAY="${AGENTSTACK_DASHBOARD_RESTART_DELAY:-}"
 resolve_setting DASHBOARD_RESTART_DELAY AGENTSTACK_DASHBOARD_RESTART_DELAY 5
+# Keep only explicit Mail overrides in env.sh. The immutable Mail service
+# env supplies its own defaults, including for the offline candidate check.
+MAIL_ENV_OVERRIDE_KEYS="AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS
+AGENTSTACK_MAIL_HEALTH_WATCHDOG AGENTSTACK_MAIL_HEALTH_WATCHDOG_START_GRACE AGENTSTACK_MAIL_HEALTH_WATCHDOG_INTERVAL
+AGENTSTACK_MAIL_HEALTH_WATCHDOG_TIMEOUT AGENTSTACK_MAIL_HEALTH_WATCHDOG_FAILURES AGENTSTACK_MAIL_HEALTH_WATCHDOG_COOLDOWN
+AGENTSTACK_MAIL_HEALTH_WATCHDOG_MAX_RESTARTS"
+for mail_setting in $MAIL_ENV_OVERRIDE_KEYS; do
+  resolve_setting "$mail_setting" "$mail_setting" ""
+  if [[ -n "${!mail_setting}" ]]; then
+    export "$mail_setting"
+  else
+    unset "$mail_setting"
+  fi
+done
 LABEL="$LABEL_PREFIX.agentdashboard"
 URL="http://127.0.0.1:$PORT/"
 ACTIVE_SERVICE_KIND=""
@@ -1135,6 +1164,10 @@ esac
 case "$CHILD_SANDBOX_SETTING" in
   on|off) ;;
   *) die "AGENTSTACK_CHILD_SANDBOX must be on or off" ;;
+esac
+case "$GEMINI_STANDALONE_SANDBOX_SETTING" in
+  on|off|"") ;;
+  *) die "AGENTSTACK_GEMINI_STANDALONE_SANDBOX must be on, off, or empty" ;;
 esac
 case "$CODEX_CHILD_APPROVAL_SETTING" in
   never|on-request|on-failure|untrusted) ;;
@@ -2973,6 +3006,7 @@ install_payload() {
     cp "$SCRIPT_DIR/lib/wslconfig.py" "$BIN_DIR/lib/wslconfig.py"
     cp "$SCRIPT_DIR/lib/mail_required_features.json" "$BIN_DIR/lib/mail_required_features.json"
     cp "$SCRIPT_DIR/lib/mail_update_notice.py" "$BIN_DIR/lib/mail_update_notice.py"
+    cp "$REPO_ROOT/bin/lib/mail_log_runner.py" "$BIN_DIR/lib/mail_log_runner.py"
     cp "$SCRIPT_DIR/lib/install_examples.py" "$BIN_DIR/lib/install_examples.py"
     cp "$REPO_ROOT/bin/lib/agentstack-launch.sh" "$BIN_DIR/lib/agentstack-launch.sh"
     cp "$REPO_ROOT/bin/lib/agentstack-register.sh" "$BIN_DIR/lib/agentstack-register.sh"
@@ -3358,6 +3392,7 @@ values = {
     "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
     "AGENTSTACK_CODEX_SANDBOX": "$CODEX_SANDBOX_SETTING",
     "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+    "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
     "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -3401,6 +3436,9 @@ values.update({
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",
     "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "$MAIL_HTTP_BEARER_MODE",
 })
+for key in """$MAIL_ENV_OVERRIDE_KEYS""".split():
+    if os.environ.get(key):
+        values[key] = os.environ[key]
 if os.environ["AGENTSTACK_INSTALL_PRESERVE_LEGACY_PROTECTED_ROOTS"] == "true":
     values.update({"AGENTSTACK_PROTECTED_ROOTS": os.environ["AGENTSTACK_INSTALL_LEGACY_PROTECTED_ROOTS"]})
 if values['AGENTSTACK_RUNTIME_MODE']=='fresh':
@@ -3520,6 +3558,8 @@ values = {
     "AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR": str(root / "signals"),
     "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE": "passthrough",
     "AGENTSTACK_MAIL_MANAGEMENT_SOCKET": management_socket,
+    "AGENTSTACK_MAIL_LOG_RICH_ENABLED": "false",
+    "AGENTSTACK_MAIL_TOOLS_LOG_ENABLED": "false",
 }
 payload = "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
 if target.exists() and target.read_text(encoding="utf-8") != payload:
@@ -3599,7 +3639,8 @@ initialize_native_mail_state() {
   fi
   local bootstrap_pid attempts=0
   AGENTSTACK_MAIL_ENV_FILE="$NATIVE_MAIL_ENV" \
-    "$NATIVE_MAIL_VENV/bin/agentstack-mail" >> "$NATIVE_MAIL_LOG" 2>&1 &
+    "$PYTHON_BIN" "$BIN_DIR/lib/mail_log_runner.py" "$NATIVE_MAIL_LOG" \
+    "$NATIVE_MAIL_VENV/bin/agentstack-mail" &
   bootstrap_pid=$!
   while ! mcp_endpoint_listening && [[ "$attempts" -lt 150 ]]; do
     sleep 0.2
@@ -3630,6 +3671,7 @@ from pathlib import Path
 import sys
 path=Path(sys.argv[1])
 payload='AGENTSTACK_RUNTIME_MODE=fresh\nAGENTSTACK_FRESH_SERVER_CONFIG='+sys.argv[2]+'\nORRERY_FRESH_MAIL_INSTANCE_ID='+sys.argv[3]+'\n'
+payload+='AGENTSTACK_MAIL_LOG_RICH_ENABLED=false\nAGENTSTACK_MAIL_TOOLS_LOG_ENABLED=false\n'
 if '\n' in sys.argv[2] or '\r' in sys.argv[2]:raise SystemExit('FRESH_SERVICE_CONFIG_INVALID')
 if path.exists() and path.read_text()!=payload:raise SystemExit('FRESH_SERVICE_RENDER_CONFLICT')
 path.write_text(payload);path.chmod(0o600)
@@ -5088,6 +5130,7 @@ render_launchd_plist() {
       __SPAWN_ROOTS__ "$SPAWN_ROOTS_SETTING"
       __WORKTREE_ROOT__ "$WORKTREE_ROOT_SETTING"
       __CHILD_SANDBOX__ "$CHILD_SANDBOX_SETTING"
+      __GEMINI_STANDALONE_SANDBOX__ "${GEMINI_STANDALONE_SANDBOX_SETTING:-}"
       __CODEX_CHILD_APPROVAL__ "$CODEX_CHILD_APPROVAL_SETTING"
       __CODEX_NETWORK__ "$CODEX_NETWORK_SETTING"
       __CHILD_DEFAULT_TOOLS__ "$CHILD_DEFAULT_TOOLS_SETTING"
@@ -5192,6 +5235,7 @@ env = {
     "AGENTSTACK_SPAWN_ROOTS": "$SPAWN_ROOTS_SETTING",
     "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
     "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+    "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
     "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -5722,6 +5766,7 @@ manifest = {
         "AGENTSTACK_WORKTREE_ROOT": "$WORKTREE_ROOT_SETTING",
         "AGENTSTACK_CODEX_SANDBOX": "$CODEX_SANDBOX_SETTING",
         "AGENTSTACK_CHILD_SANDBOX": "$CHILD_SANDBOX_SETTING",
+        "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "${GEMINI_STANDALONE_SANDBOX_SETTING:-}",
         "AGENTSTACK_CODEX_CHILD_APPROVAL": "$CODEX_CHILD_APPROVAL_SETTING",
         "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "$CODEX_CHILD_CONFIG_OVERLAY_SETTING",
         "AGENTSTACK_CODEX_NETWORK": "$CODEX_NETWORK_SETTING",
@@ -5886,6 +5931,7 @@ main() {
   say "automatically open child terminals: $AUTO_OPEN_CHILD_SETTING (set AGENTSTACK_AUTO_OPEN_CHILD=0 on reinstall to disable auto-open while keeping Deck Open tmux)"
   report_setting_changes
   say "child sandbox: $CHILD_SANDBOX_SETTING"
+  say "Gemini standalone sandbox: ${GEMINI_STANDALONE_SANDBOX_SETTING:-inherit}"
   say "codex child approval: $CODEX_CHILD_APPROVAL_SETTING"
   say "codex child config overlay: ${CODEX_CHILD_CONFIG_OVERLAY_SETTING:-(disabled)}"
   say "codex network: $CODEX_NETWORK_SETTING"

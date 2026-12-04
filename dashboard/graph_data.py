@@ -88,6 +88,7 @@ def _default_mail_db() -> str:
 
 
 DB_PATH = _env_path("AGENTSTACK_MAIL_DB") or _default_mail_db()
+RUNTIME_DIR = _env_path("AGENTSTACK_RUNTIME_DIR", "~/.agentstack/runtime")
 # ORRERY Mail project human_key。未設定なら PROJECT_ID fallback で degrade する。
 PROJECT_HUMAN_KEY = (
     os.environ.get("AGENTSTACK_PROJECT_KEY", "").strip()
@@ -731,6 +732,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         #   - high/urgent 限定 → 通常のやり取りを除外
         #   - 親 inception < 子 inception → 逆向き/相互エッジを構造的に排除
         #     （親は必ず子より先に存在する）
+        #   - 子の状態ファイル → 単独起動のエージェントに親を誤認しない
         message_epoch = _sql_epoch("m.created_ts")
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
@@ -766,6 +768,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 spawn.append(
                     {"source": parent, "target": child, "type": "spawn"}
                 )
+        child_state_dir = os.path.join(RUNTIME_DIR, "child-agents")
         for r in cur:
             child = r["child"]
             if child in seen:
@@ -775,6 +778,8 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 (r["imp"] or "").lower() in ("high", "urgent")
                 and r["p_inc"] and r["c_inc"]
                 and r["p_inc"] < r["c_inc"]
+                and os.path.basename(child) == child
+                and os.path.isfile(os.path.join(child_state_dir, f"{child}.json"))
             ):
                 spawn.append(
                     {"source": r["parent"], "target": child,

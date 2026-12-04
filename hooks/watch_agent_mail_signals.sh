@@ -947,26 +947,65 @@ deliver_worker() {
         fi
     fi
 
-    # bare shell には inject しない (Claude REPL でないため)。
-    # busy 判定はあえて行わない: 2026-05-22 に busy-skip を入れたところ、busy な
-    # agent (特に game 進行役の NavyMaxwell は "Running scheduled task" 等で常時
-    # busy 表示) へ通知が届かず game が止まる副作用が出た。hang は run_to timeout +
-    # worker 切り離しで構造的に防げており、busy pane への send-keys はもう安全
-    # (Claude が input をキューし、ターン完了後に処理する = むしろ望ましい挙動)。
-    # したがって busy でも inject する (旧 watcher と同じ配送方針に戻す)。
+    # Keep the observed session and process with the pane ID. tmux keeps the
+    # ID when a pane joins another session.
+    local pane_identity observed_session pane_id
+    pane_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name" \
+        '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' 2>/dev/null) || pane_identity=""
+    IFS='|' read -r _ _ observed_session _ pane_id _ <<< "$pane_identity"
+    if [[ "$observed_session" != "$session_name" || ! "$pane_id" =~ ^%[0-9]+$ ]]; then
+        state_mark_result "$agent_name" "$msg_key" "inject_failed" "watcher" "pane_not_found"
+        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
+        return 0
+    fi
+
+    # Leave editor readiness and busy handling to the submission protocol.
     local last_lines rc=0
-    last_lines=$(run_to "$TMUX_TIMEOUT" tmux capture-pane -t "$session_name" -p -S -5 2>/dev/null) || rc=$?
+    last_lines=$(run_to "$TMUX_TIMEOUT" tmux capture-pane -t "$pane_id" -p -S -5 2>/dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
         # capture が時間内に返らない = server stall。inject せず後で再試行。
         state_mark_result "$agent_name" "$msg_key" "capture_timeout" "watcher" "capture_timeout"
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
-    if echo "$last_lines" | grep -qE '(\$ ?$|% ?$)' && \
-       ! echo "$last_lines" | grep -qE '(❯|Claude|claude|ctx:|Sonnet|Opus|Haiku|›)'; then
-        state_mark_result "$agent_name" "$msg_key" "bare_shell" "watcher" "bare_shell"
-        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-        return 0
+    local shell_prompt='[$%][[:blank:]]*$'
+    if grep -qE "$shell_prompt" <<< "$last_lines"; then
+        # Transcript lines can end in $ or %. An exact foreground executable
+        # identifies a known editor. Wrappers can report node, Python or even
+        # a shell, so check the editor markers and the actual cursor row.
+        local pane_metadata foreground_command cursor_row cursor_lines cursor_line cursor_tail
+        pane_metadata=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "$pane_id" \
+            '#{pane_current_command}|#{cursor_y}' 2>/dev/null) || pane_metadata=""
+        IFS='|' read -r foreground_command cursor_row <<< "$pane_metadata"
+        case "${foreground_command##*/}" in
+            agy|gemini|dsh|hermes|claude|codex) ;;
+            *)
+                local bare_shell=true
+                if [[ "$cursor_row" =~ ^[0-9]+$ ]] &&
+                   cursor_lines=$(run_to "$TMUX_TIMEOUT" tmux capture-pane -t "$pane_id" \
+                       -p -S "$cursor_row" 2>/dev/null); then
+                    cursor_line="${cursor_lines%%$'\n'*}"
+                    cursor_tail="${cursor_lines#*$'\n'}"
+                    # The active shell prompt overrides stale scrollback.
+                    # A mode footer without a model only counts below a
+                    # framed Antigravity prompt, never by itself.
+                    local agy_footer='^[[:blank:]]*((\? for shortcuts|esc to cancel)[[:blank:]]{2,})?(auto|plan|accept[- ]edits)([[:blank:]]+·[[:blank:]]+.+)?[[:blank:]]*$'
+                    local agy_prompt='^[[:blank:]]*>([[:blank:]]|$)'
+                    if [[ ! "$cursor_line" =~ $shell_prompt ]] &&
+                       { grep -qE '(❯|Claude|claude|ctx:|Sonnet|Opus|Haiku|›|»|Gemini|Antigravity|⌘|☤)' <<< "$last_lines" ||
+                         { [[ "$cursor_line" =~ $agy_prompt ]] &&
+                           grep -qE '^[[:blank:]]*[╭╰]?[─━]{8,}[╮╯]?[[:blank:]]*$' <<< "${cursor_tail%%$'\n'*}" &&
+                           grep -iqE "$agy_footer" <<< "$cursor_tail"; }; }; then
+                        bare_shell=false
+                    fi
+                fi
+                if [[ "$bare_shell" == true ]]; then
+                    state_mark_result "$agent_name" "$msg_key" "bare_shell" "watcher" "bare_shell"
+                    release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
+                    return 0
+                fi
+                ;;
+        esac
     fi
 
     local prompt notice_id=""
@@ -1001,15 +1040,6 @@ deliver_worker() {
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
-    # Pin the pane once. Both commands must address the same pane even if the
-    # active pane changes. The tmux admission wrapper checks that pane again.
-    local pane_id
-    pane_id=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name" '#{pane_id}' 2>/dev/null) || pane_id=""
-    if [[ ! "$pane_id" =~ ^%[0-9]+$ ]]; then
-        state_mark_result "$agent_name" "$msg_key" "inject_failed" "watcher" "pane_not_found"
-        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-        return 0
-    fi
     local paste_file submit_rc=0 diagnostic_file submit_reason="" pane_owner=""
     local diagnostic attempt paste_stage=not_reached submit_stage=not_reached confirm_stage=not_reached
     paste_file=$(mktemp "${TMPDIR:-/tmp}/agentstack-notify.XXXXXX") || paste_file=""
@@ -1025,7 +1055,7 @@ deliver_worker() {
     # captures its diagnostic without making the watcher wait for pipe EOF.
     local retry waiting_for_echo=false timeout=$((TMUX_TIMEOUT + 2))
     local -a submit_args
-    submit_args=(submit-input "$pane_id" "$paste_file")
+    submit_args=(submit-input "$pane_id" "$paste_file" --mail-target "$pane_identity")
     if [[ -n "$signal_identity" ]]; then
         submit_args+=(--notice "$signal_file" "$signal_identity" "$agent_name:$msg_key")
         timeout=$((TMUX_TIMEOUT + 9))

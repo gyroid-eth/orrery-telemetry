@@ -9,6 +9,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+import pytest
+
 from agentstack_codex_app.hook_entry import (
     append_spool,
     forward_event,
@@ -151,7 +153,17 @@ def test_surface_filter_accepts_only_matching_codex_desktop_transcript(tmp_path)
     )
 
 
-def test_hook_entry_script_fails_open_and_spools_without_bridge(tmp_path):
+@pytest.mark.parametrize(
+    ("event_name", "agent_id", "reserved"),
+    [
+        ("UserPromptSubmit", None, False),
+        ("SessionStart", None, True),
+        ("SubagentStart", "subagent-example", True),
+    ],
+)
+def test_hook_entry_spools_without_bridge_unless_identity_is_reserved(
+    tmp_path, event_name, agent_id, reserved
+):
     script = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -163,9 +175,11 @@ def test_hook_entry_script_fails_open_and_spools_without_bridge(tmp_path):
     environment = os.environ.copy()
     environment["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = str(runtime)
     environment["CODEX_HOME"] = str(tmp_path / ".codex")
+    environment["AGENTSTACK_RESERVED_IDENTITY"] = "1" if reserved else "0"
+    payload = dict(_raw_event(transcript), hook_event_name=event_name, agent_id=agent_id)
     result = subprocess.run(
         [sys.executable, str(script)],
-        input=json.dumps(_raw_event(transcript)),
+        input=json.dumps(payload),
         text=True,
         capture_output=True,
         env=environment,
@@ -174,8 +188,10 @@ def test_hook_entry_script_fails_open_and_spools_without_bridge(tmp_path):
     assert result.returncode == 0
     assert result.stdout == ""
     spool = runtime / "hook-events.jsonl"
-    assert spool.exists()
-    assert "private prompt" not in spool.read_text(encoding="utf-8")
+    if reserved:
+        assert not spool.exists()
+    else:
+        assert "private prompt" not in spool.read_text(encoding="utf-8")
 
 
 def test_hook_entry_skips_cli_and_ephemeral_payloads_without_spooling(tmp_path):

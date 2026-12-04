@@ -290,6 +290,71 @@ def test_a_lease_freed_by_a_finished_worker_does_not_start_a_second_one(tmp_path
     assert not (leases / "ProbeAgent-777.lock").exists(), "the handler kept a lease it did not use"
 
 
+@pytest.mark.parametrize(("metadata", "cursor_line", "screen", "expected"), [
+    pytest.param("/bin/dsh|8", "", "dsh output\nProgress 100%", "success", id="dsh-foreground"),
+    pytest.param("hermes|8", "", "Hermes output\nPrice in $", "success", id="hermes-foreground"),
+    pytest.param("node|8", "│ ⌘ ", "Progress 100%\n│ ⌘ ", "success", id="dsh-wrapped"),
+    pytest.param("bash|8", "☤ ", "Price in $\n☤ ", "success", id="hermes-wrapped"),
+    pytest.param("", "", "Gemini 4 Neon\nuser@host ~ %", "bare_shell", id="unavailable-foreground"),
+])
+def test_shell_like_output_is_checked_on_the_submitted_pane(tmp_path, metadata, cursor_line, screen, expected):
+    source = WATCHER.read_text(encoding="utf-8")
+    # Run the worker with fake tmux commands so foreground names and failures
+    # are reproducible without installing providers or contacting Mail.
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        show-environment) : ;;
+        display-message)
+            case "$5" in
+                '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}')
+                    printf '300|$1|ProbeAgent|1700000000|%%1|400\n'
+                    ;;
+                '#{pane_current_command}|#{cursor_y}')
+                    [[ "$4" == %1 && -n "$METADATA" ]] || return 1
+                    printf '%s\n' "$METADATA"
+                    ;;
+            esac
+            ;;
+        capture-pane)
+            [[ "$3" == %1 ]] || return 1
+            if [[ "$6" == -5 ]]; then
+                printf '%s\n' "$SCREEN"
+            else
+                [[ "$6" == 8 ]] || return 1
+                printf '%s\n' "$CURSOR_LINE"
+            fi
+            ;;
+        submit-input)
+            [[ "$2" == %1 ]] || return 1
+            cp "$3" "$STATE_DIR/submitted"
+            ;;
+    esac
+}
+METADATA="$2" CURSOR_LINE="$3" SCREEN="$4"
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 0
+'''
+    result = subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path), metadata, cursor_line, screen],
+                            capture_output=True, text=True, check=True, timeout=20)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["ProbeAgent:777"]["last_result"] == expected, (state, result.stderr)
+    submitted = tmp_path / "submitted"
+    if expected == "success":
+        assert submitted.read_text().startswith("ORRERY Mail notification: message #777")
+    else:
+        assert not submitted.exists()
+
+
 def test_the_watcher_logs_repeated_submission_reasons_once(tmp_path):
     source = WATCHER.read_text(encoding="utf-8")
     script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
@@ -306,7 +371,7 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input)
             if [[ -z "$REASON" ]]; then return 0; fi
@@ -355,11 +420,11 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input)
             if [[ "$REASON" == "enter_not_confirmed" ]]; then
-                if [[ "${8:-}" != "--retry-pending" ]]; then
+                if [[ "${!#}" != "--retry-pending" ]]; then
                     printf '%s\n' submission:paste:attempted submission:paste:written \
                         submission:submit:C-m:attempted submission:submit:C-m:sent >&2
                 fi
@@ -419,16 +484,18 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input)
             count=$((count + 1))
             if (( count == 1 )); then
-                [[ "$#" == 7 && "$7" == 'ProbeAgent:777' ]] || return 90
+                [[ "$#" == 9 && "$4" == '--mail-target' &&
+                   "$5" == '300|$1|ProbeAgent|1700000000|%1|400' &&
+                   "$9" == 'ProbeAgent:777' ]] || return 90
                 printf '%s\n' submission:paste:written draft_not_confirmed >&2
                 return 4
             fi
-            [[ "$#" == 8 && "$8" == '--retry-pending' ]] || return 91
+            [[ "$#" == 10 && "${!#}" == '--retry-pending' ]] || return 91
             if (( count == 2 )); then
                 printf '%s\n' prior_delivery_unconfirmed >&2
                 return 4
@@ -522,7 +589,7 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input) printf '%s\n' submission:confirm:read >&2 ;;
     esac
@@ -553,7 +620,7 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input) printf '%s\n' notice_will_not_fit >&2; return 3 ;;
     esac
@@ -590,7 +657,7 @@ tmux() {
     case "$1" in
         list-sessions) echo ProbeAgent ;;
         capture-pane) echo 'Claude Code' ;;
-        display-message) printf '%%1\n' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;
         submit-input) cp "$3" "$PROBE/notice-${SHAPE}.txt" ;;
     esac

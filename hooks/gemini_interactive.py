@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import hashlib
 import json
 import os
@@ -12,6 +12,7 @@ import re
 import runpy
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -495,6 +496,9 @@ def prepare(runtime, name, project, parent, *, source, cwd, binary, model, effor
         plan["standalone"] = True
     elif not worktree:
         plan["worktree"] = False
+    selection = _tool_selection(plan)
+    child_tools.check_ego_launch(selection, provider=PROGRAM, sandbox=ego_sandbox(standalone),
+                                 standalone=standalone)
     path = None if uses_launch_config(plan) else _guard_config(cwd)
     if path is None:
         validate_launch_config(plan)
@@ -575,9 +579,9 @@ def _workspace_mcp_snapshot(runtime, state, cwd):
     servers = legacy.get("mcpServers") if isinstance(legacy, dict) else None
     if isinstance(servers, dict) and set(legacy) == {"mcpServers"}:
         expected = {"orrery-mail": _mail_server()}
-        mode = _tool_selection(plan)["tools"].get("browser_mode")
-        if mode in ("temporary", "personal"):
-            name, definition = child_tools._browser_mcp(mode)
+        tools = _tool_selection(plan)["tools"]
+        if tools.get("browser_mode") in ("temporary", "personal"):
+            name, definition = child_tools.browser_mcp_for_tools(tools)
             expected[name] = definition
         screen = servers.get(child_tools.SCREEN_SERVER)
         generation = plan.get("screen_generation")
@@ -605,7 +609,7 @@ def validate_permission_selection(runtime, state, spec, *, allow_cached=False):
     child_tools.agy_validate_selection(spec, cwd=cwd if private_config else None)
     mode = spec["tools"].get("browser_mode")
     if mode in ("temporary", "personal"):
-        child_tools._browser_mcp(mode)
+        child_tools.browser_mcp_for_tools(spec["tools"])
     if not private_config:
         _workspace_mcp_snapshot(runtime, state, cwd)
     child_tools.check_screen_relay(spec, allow_cached=allow_cached)
@@ -662,7 +666,7 @@ def _managed_browser_approval_rules(home, cwd, config_dir, selection):
     mode = selection["tools"].get("browser_mode")
     if mode not in ("temporary", "personal"):
         return []
-    name, definition = child_tools._browser_mcp(mode)
+    name, definition = child_tools.browser_mcp_for_tools(selection["tools"])
     tools = _browser_tool_names(selection, name, definition)
     if not _matches_managed_mcp(home, cwd, config_dir, name, definition, tools):
         return []
@@ -714,14 +718,23 @@ def terminal_mode(sandbox: bool | None):
     return ["--mode", "auto", "--sandbox"] if sandbox else ["--mode", "accept-edits"]
 
 
+def _terminal_sandbox(standalone):
+    sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
+    if standalone and not sandbox:
+        sandbox = {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
+    return sandbox
+
+
+def ego_sandbox(standalone):
+    return {True: "on", False: "off", None: "inherit"}[_terminal_sandbox(standalone)]
+
+
 def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, screen_mode=None, parent=None,
             selection=None, steer_mode=None):
     if (prompt is None) == (conversation is None):
         raise ValueError("Provide the first task or an existing conversation")
     standalone = plan.get("standalone") is True
-    sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
-    if standalone and not sandbox:
-        sandbox = {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
+    sandbox = _terminal_sandbox(standalone)
     home = Path.home()
     settings = terminal_settings(home, sandbox)
     if steer_mode is not None:
@@ -759,6 +772,8 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     if prompt is not None:
         prompt = _prompt_with_mcp_tools(prompt, managed_mail=bool(mail_rules), parent=parent,
                                         browser_mode=selection["tools"].get("browser_mode"))
+        if selection["tools"].get("browser_mode") == "ego" and child_tools.ego_on_wsl():
+            prompt += "\n\n" + child_tools.prompt_text(selection, PROGRAM, standalone=standalone)
     extra = []
     if config_dir is not None:
         settings["trustedWorkspaces"].append(str(config_dir))
@@ -931,6 +946,44 @@ def _run_managed_resume(argv, *, env, runtime, name, identity, servers, previous
     return result
 
 
+@contextmanager
+def _ego_shim(spec, runtime, *, standalone, managed_resume):
+    if spec["tools"].get("browser_mode") != "ego" or not child_tools.ego_on_wsl():
+        yield None
+        return
+
+    def terminate(signum, _frame):
+        with suppress(OSError, child_tools.ToolsError):
+            child_tools.discard_ego_shim(shim)
+        signal.signal(signum, previous[signum])
+        os.kill(os.getpid(), signum)
+
+    shim = None
+    previous = {signum: signal.getsignal(signum) for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+    watched = {signum for signum, handler in previous.items() if handler != signal.SIG_IGN}
+    # Publish the cleanup handlers before a pending signal can see a live shim.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
+    try:
+        try:
+            shim = child_tools.prepare_ego_shim(
+                spec, runtime, provider=PROGRAM, sandbox=ego_sandbox(standalone),
+                standalone=standalone, managed_resume=managed_resume)
+            for signum in watched:
+                signal.signal(signum, terminate)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        yield shim
+    finally:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
+        try:
+            with suppress(OSError, child_tools.ToolsError):
+                child_tools.discard_ego_shim(shim)
+        finally:
+            for signum in watched:
+                signal.signal(signum, previous[signum])
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
 def run(runtime, name, task_file=None, conversation=None):
     path, token, _child_home, _mcp, _lock = child_resume._paths(runtime, name)
     state = child_resume._load_state(path)
@@ -960,7 +1013,8 @@ def run(runtime, name, task_file=None, conversation=None):
         if not state.get("resume_in_progress_at"):
             raise ValueError("Antigravity resume was not prepared")
 
-    env = dict(os.environ, AGENT_NAME=name, AGENTSTACK_RESERVED_IDENTITY="1",
+    env = dict(child_tools.ego_launch_environment(os.environ, keep_interop=True),
+               AGENT_NAME=name, AGENTSTACK_RESERVED_IDENTITY="1",
                AGENTSTACK_GEMINI_TMUX_IDENTITY=identity, AGENTSTACK_GEMINI_TMUX_PANE_OWNER=pane_owner,
                AGENTSTACK_GEMINI_DECODE_MODE="managed")
     env.pop("AGENTSTACK_GEMINI_STEER_READY", None)
@@ -985,11 +1039,17 @@ def run(runtime, name, task_file=None, conversation=None):
     status_path = _status_path(runtime, name)
     status_path.unlink(missing_ok=True)
     config_dir = workspace_mcp = written_mcp = mcp = None
+    ego_cleanup = ExitStack()
     try:
         if not private_config:
             write_tool_refusal_rule(cwd)
         changed = permission_selection(runtime, state, conversation) if conversation else None
         spec = changed["selection"] if changed else _tool_selection(plan)
+        standalone = plan.get("standalone") is True
+        ego_shim = ego_cleanup.enter_context(_ego_shim(
+            spec, runtime, standalone=standalone, managed_resume=conversation is not None))
+        env = child_tools.ego_launch_environment(env, ego_shim,
+                                                keep_interop=child_tools.needs_windows_interop(spec))
         screen_mode = "off"
         if conversation and not private_config:
             if changed:
@@ -1065,6 +1125,8 @@ def run(runtime, name, task_file=None, conversation=None):
         finally:
             if config_dir is not None:
                 shutil.rmtree(config_dir, ignore_errors=True)
+            ego_cleanup.close()
+            env = child_tools.ego_launch_environment(env)
             status_path.unlink(missing_ok=True)
             subprocess.run(["/bin/bash", str(_home() / "hooks" / "cleanup-child-agent.sh"), name],
                            env=env, check=False)
@@ -1418,7 +1480,8 @@ def main():
     if args.action == "exec-headless":
         sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"
         settings = json.dumps(terminal_settings(Path.home(), sandbox), separators=(",", ":"))
-        os.execvp(args.binary, [args.binary, *terminal_mode(sandbox), "--settings", settings, *args.arguments])
+        env = child_tools.ego_launch_environment(os.environ)
+        os.execvpe(args.binary, [args.binary, *terminal_mode(sandbox), "--settings", settings, *args.arguments], env)
     runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or _home() / "runtime")
     if args.action in {"ready", "wake-ready"}:
         startup = _startup_state(runtime, args.name, args.identity)

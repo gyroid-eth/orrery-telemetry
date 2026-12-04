@@ -1,52 +1,79 @@
-# 開発者向け文書
+# ORRERY Telemetry 開発者向けドキュメント
 
-[English](README.en.md) · [Telemetry README](../README.md) · [ORRERY の利用者向けガイド](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md)
+[English](README.en.md) · [Telemetry README](../README.md) · [ORRERY 利用者向けガイド](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md) · [開発と試験](../CONTRIBUTING.md) · [変更履歴](../CHANGELOG.md)
 
-## API と実行契約
+> **はじめて ORRERY を使う方へ**: 導入・日常操作・スマホ閲覧などの利用者向けガイドは [ORRERY 本体のドキュメント](https://github.com/gyroid-eth/orrery/blob/master/docs/README.md) に集約されています。この目次では **ORRERY Telemetry の内部 API・実行契約・フック・設計文書** を案内します。
 
-- [API reference](api.md)
-- [Hooks と運用 helper](hooks.md)
-- [ORRERY Mail extraction](agentstack-mail.md)
-- [決定的daemonの正規bindingと通知](daemon-agents.md)
-- [tmux consumer の共有境界](runtime-tmux.md)
-- [ローカル HTTP の信頼境界](local-http-security.md)
-- [Embedded interaction notifications](embedded-tour-events.md)
-- [Native context and helper models](native-capabilities.md)
-- [Native catalog and effort capabilities](managed-catalog.md)
-- [OpenCode Go の接続と利用枠](managed-catalog.md#現在の組合せ)
+---
 
-## 移行と受け入れ計画
+## まず読む現役リファレンス（API と実行契約）
 
-- [絶対 path の正規化と予約 adapter](absolute-reservations.md)
+実装や不具合調査で最初に参照する現役の仕様・契約です。
+
+| ドキュメント | 主な内容 |
+| --- | --- |
+| [API reference](api.md) | Dashboard HTTP API（`8770`）のエンドポイント・応答契約・API 世代の更新ルール |
+| [Hooks と運用 helper](hooks.md) | 各ハーネス向けフック・ランチャー・運用補助スクリプトの仕様 |
+| [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・運用・抜出し契約 |
+| [ローカル HTTP の信頼境界](local-http-security.md) | loopback 待ち受け・認証・アクセス境界のセキュリティ契約 |
+| [tmux consumer の共有境界](runtime-tmux.md) | `tmux` セッションと観測コンシューマー間の共有仕様 |
+| [決定的 daemon の正規 binding と通知](daemon-agents.md) | 常駐デーモンの正規登録バインディングと通知契約 |
+| [Native catalog and effort capabilities](managed-catalog.md) | Native モデルカタログ・Effort 能力（[OpenCode Go の接続と利用枠](managed-catalog.md#現在の組合せ)） |
+| [Native context and helper models](native-capabilities.md) | Native コンテキスト管理とヘルパーモデルの仕様 |
+| [Embedded interaction notifications](embedded-tour-events.md) | 初回ガイド（Your first flight）の組み込み操作イベント通知契約 |
+
+---
+
+## 設計ノートと来歴
+
+アーキテクチャの背景・プロバイダ固有の設計判断・第三者コンポーネントの来歴です。
+
+### デザイン・ライセンス来歴
+- [デザイン言語](design.md) — Telemetry Dashboard の配色・タイポグラフィ・UI 原則
+- [第三者コンポーネント](third-party.md) — 同梱 ORRERY Mail と第三者ソフトウェアの来歴・ライセンス
+
+### ORRERY Mail 設計ノート
+- [ORRERY Mail claim and enrollment design](agentstack-mail-claim-enrollment-design.md) — エージェント登録・claim の設計
+- [ORRERY Mail performance gate design](agentstack-mail-performance-gate.md) — 性能回帰ゲートの設計と計測基準
+- [ORRERY Mail の build 差し替え: 設計メモ](agentstack-mail-update-design.md) — オンラインで候補を準備し、短い停止・起動を挟んで差し替える設計メモ
+
+### ハーネス・プラットフォーム別設計
+- [dsh の標準 CLI 起動](dsh-thin.md) — `dsh` 標準起動経路の設計
+- [DeepSeek の表示と残高](dsh-stage-a.md) — DeepSeek 残高・モデル表示の設計
+- [Codex plugin 導入処理の再利用](codex-plugin-lifecycle.md) — Codex プラグイン導入ライフサイクルの共有設計
+- [ネイティブ Windows での起動境界](windows-spawn.md) — ネイティブ Windows 起動の境界仕様
+- [Windows Codex child launcher（PR1）](windows-codex-launcher.md) — Windows 向け Codex 子ランチャーの設計
+
+---
+
+## 移行計画・旧 URL（折りたたみ）
+
+<details>
+<summary>移行計画・受け入れ設計メモ（14 件・内部開発履歴）</summary>
+
+`project` スコープから `instance` スコープへの移行計画、隔離 global テスト・受け入れ契約の履歴文書です。
+
+- [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
+- [project → instance の事前検査（PR5a）](scope-migration-preflight.md)
 - [空の Mail へ切り替える手順（準備中）](fresh-global-update.md)
-- [global client の子・再開の準備](global-child-client.md)
-- [global 子 client の契約表](global-child-client-contract.md)
-- [隔離 global client の起動と配送](global-delivery-client.md)
+- [Mail と配送の記録を統合する候補](namespace-state-migration.md)
+- [絶対 path の正規化と予約 adapter](absolute-reservations.md)
+- [global server の S1 / S2a 準備](global-server.md)
 - [隔離 global server の message と通知（S2b）](global-messages.md)
 - [隔離 global 予約・contact welcome（S2c）](global-reservations.md)
-- [global runtime client の4a準備](global-runtime-client.md)
-- [global server の S1 / S2a 準備](global-server.md)
-- [project → instance の事前検査（PR5a）](scope-migration-preflight.md)
-- [Mail と配送の記録を統合する候補](namespace-state-migration.md)
-- [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
+- [global runtime client の 4a 準備](global-runtime-client.md)
+- [隔離 global client の起動と配送](global-delivery-client.md)
+- [global client の子・再開の準備](global-child-client.md)
+- [global 子 client の契約表](global-child-client-contract.md)
 - [R2-Tb v3: 起動・終了 lifecycle と red fixture](r2-tb-lifecycle-plan-v3.md)
 - [保存元を維持する B1（未公開）](storage-origin-b1.md)
 
-## 設計と来歴
-
-- [ORRERY Mail claim and enrollment design](agentstack-mail-claim-enrollment-design.md)
-- [ORRERY Mail performance gate design](agentstack-mail-performance-gate.md)
-- [ORRERY Mail の build 差し替え: 設計メモ](agentstack-mail-update-design.md)
-- [Codex plugin 導入処理の再利用](codex-plugin-lifecycle.md)
-- [デザイン言語](design.md)
-- [DeepSeekの表示と残高](dsh-stage-a.md)
-- [dsh の標準 CLI 起動](dsh-thin.md)
-- [第三者コンポーネント](third-party.md)
-- [Windows Codex child launcher（PR1）](windows-codex-launcher.md)
-- [ネイティブ Windows での起動境界](windows-spawn.md)
+</details>
 
 <details>
-<summary>利用者向けガイドの旧 URL</summary>
+<summary>利用者向けガイドの旧 URL（ORRERY 本体へ移行済み・18 件）</summary>
+
+以下の利用者向けガイドは `gyroid-eth/orrery` へ移行済みです。各ファイルは新しい URL への案内ページです。
 
 - [ORRERY Mail の更新と復旧](agentstack-mail-update.md)
 - [Gemini を使う](antigravity.md)

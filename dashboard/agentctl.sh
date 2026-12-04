@@ -61,6 +61,13 @@ if [[ "$EXTRA_PROTECTED_ROOTS_GIVEN" == x ]]; then
   export AGENTSTACK_EXTRA_PROTECTED_ROOTS="$EXTRA_PROTECTED_ROOTS_LIVE"
 fi
 
+# Like the installed systemd unit, the controller uses the saved sandbox
+# setting even when the invoking shell still exports a value from before a reset.
+if declare -F agentstack_installed_env_value >/dev/null; then
+  _ags_saved_sandbox="$(agentstack_installed_env_value AGENTSTACK_GEMINI_STANDALONE_SANDBOX "$ENV_FILE" --shell)" || exit 2
+  [[ -z "$_ags_saved_sandbox" ]] || eval "$_ags_saved_sandbox"
+fi
+
 LABEL_PREFIX="${AGENTSTACK_LABEL_PREFIX:-org.agentstack}"
 LABEL="$LABEL_PREFIX.agentdashboard"
 PLIST_TEMPLATE="$HERE/agentdashboard.plist.template"
@@ -87,6 +94,7 @@ SPAWN_DIRS_SETTING="${AGENTSTACK_SPAWN_DIRS:-}"
 SPAWN_ROOTS_SETTING="${AGENTSTACK_SPAWN_ROOTS:-}"
 WORKTREE_ROOT_SETTING="${AGENTSTACK_WORKTREE_ROOT:-$HERE/../worktrees}"
 CHILD_SANDBOX_SETTING="${AGENTSTACK_CHILD_SANDBOX:-off}"
+GEMINI_STANDALONE_SANDBOX_SETTING="${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}"
 CODEX_CHILD_APPROVAL_SETTING="${AGENTSTACK_CODEX_CHILD_APPROVAL:-}"
 CODEX_NETWORK_SETTING="${AGENTSTACK_CODEX_NETWORK:-}"
 CHILD_DEFAULT_TOOLS_SETTING="${AGENTSTACK_CHILD_DEFAULT_TOOLS:-}"
@@ -151,6 +159,7 @@ render_plist() {
     -e "s|__SPAWN_DIRS__|$(xml_sed_escape "$SPAWN_DIRS_SETTING")|g" \
     -e "s|__SPAWN_ROOTS__|$(xml_sed_escape "$SPAWN_ROOTS_SETTING")|g" \
     -e "s|__CHILD_SANDBOX__|$(xml_sed_escape "$CHILD_SANDBOX_SETTING")|g" \
+    -e "s|__GEMINI_STANDALONE_SANDBOX__|$(xml_sed_escape "${GEMINI_STANDALONE_SANDBOX_SETTING:-}")|g" \
     -e "s|__CODEX_CHILD_APPROVAL__|$(xml_sed_escape "$CODEX_CHILD_APPROVAL_SETTING")|g" \
     -e "s|__CODEX_NETWORK__|$(xml_sed_escape "$CODEX_NETWORK_SETTING")|g" \
     -e "s|__CODEX_ADD_DIRS__|$(xml_sed_escape "$CODEX_ADD_DIRS_SETTING")|g" \
@@ -241,6 +250,7 @@ export_background_env() {
   export AGENTSTACK_SPAWN_ROOTS="$SPAWN_ROOTS_SETTING"
   export AGENTSTACK_WORKTREE_ROOT="$WORKTREE_ROOT_SETTING"
   export AGENTSTACK_CHILD_SANDBOX="$CHILD_SANDBOX_SETTING"
+  export AGENTSTACK_GEMINI_STANDALONE_SANDBOX="${GEMINI_STANDALONE_SANDBOX_SETTING:-}"
   export AGENTSTACK_CODEX_CHILD_APPROVAL="$CODEX_CHILD_APPROVAL_SETTING"
   export AGENTSTACK_CODEX_NETWORK="$CODEX_NETWORK_SETTING"
   export AGENTSTACK_CHILD_DEFAULT_TOOLS="$CHILD_DEFAULT_TOOLS_SETTING"

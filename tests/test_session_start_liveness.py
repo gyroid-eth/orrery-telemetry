@@ -137,6 +137,7 @@ def _run_hook(mcp_url: str, tmp_path: Path) -> str:
         env={
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(tmp_path),
+            "TMUX_TMPDIR": str(tmp_path),
             "AGENTSTACK_MCP_URL": mcp_url,
             "AGENTSTACK_RUNTIME_DIR": str(tmp_path / "runtime"),
             "AGENTSTACK_HOOKS_DIR": str(REPO_ROOT / "hooks"),
@@ -203,6 +204,7 @@ ags_register_session() {
         env={
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(tmp_path),
+            "TMUX_TMPDIR": str(tmp_path),
             "AGENT_NAME": "RouteAgent",
             "AGENTSTACK_PROJECT_KEY": "/fixture/project",
             "AGENTSTACK_MCP_URL": mcp_url,
@@ -375,7 +377,7 @@ def test_bound_proxy_reminder_does_not_prescribe_raw_registration(
     assert "fetch_inbox (agent_name=" not in output
 
 
-def test_raw_registered_reminder_keeps_model_auth_separate(
+def test_raw_registered_reminder_gates_token_reads_on_the_tool_schema(
     mail_like_server: http.server.HTTPServer,
     tmp_path: Path,
 ) -> None:
@@ -384,9 +386,16 @@ def test_raw_registered_reminder_keeps_model_auth_separate(
         f"http://{host}:{port}/mcp", tmp_path, proxy_config=False
     )
     assert "shell hook で登録済み" in output
-    assert "raw/direct schema なら shell 登録済みなので再登録は不要" in output
-    assert "model 側 MCP 認証は別" in output
-    assert "registration_token に渡してください" in output
+    assert "raw/direct schema なら shell 登録済みの identity を使ってください。再登録は不要" in output
+    assert "従来の ORRERY Mail の fetch_inbox と whois は registration_token を受け付けません" in output
+    assert "token file を読まず、registration_token を渡さずに呼び出してください" in output
+    token_path = tmp_path / "runtime" / "agent_token_RouteAgent"
+    assert (
+        "実際の raw tool schema が registration_token を受け付ける場合に限り、"
+        f"初回の該当する呼び出しで {token_path} を一度だけ読み、"
+        "その値を registration_token に渡してください。"
+    ) in output
+    assert "fixture-owner-token" not in output
     assert "ensure_project ->" not in output
     assert "agentstack-reregister" not in output
 

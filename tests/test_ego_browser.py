@@ -5,8 +5,13 @@ import http.client
 import json
 import os
 import shlex
+import shutil
+import signal
 import stat
 import subprocess
+import sys
+import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,7 +112,7 @@ def test_browser_prefs_unreadable_is_empty(tmp_path, monkeypatch):
     path.write_text("{not json")
     path.chmod(0o600)
     monkeypatch.setattr(server, "BROWSER_PREFS_PATH", path)
-    assert server._browser_prefs() == {"public_profile": None, "login_profiles": []}
+    assert server._browser_prefs() == {"personal_browser": "chrome", "public_profile": None, "login_profiles": []}
 
 
 def test_browser_prefs_round_trip_and_permissions(tmp_path, monkeypatch):
@@ -181,7 +186,7 @@ fi
     prompt = child_tools.prompt_text(_ego_spec(), "claude")
     assert f"{shlex.quote(str(binary))} nodejs" in prompt
     assert "wslpath" not in prompt
-    assert child_tools.prepare_ego_shim(_ego_spec(), tmp_path, provider="claude", sandbox="off") == ""
+    assert child_tools.prepare_ego_shim(_ego_spec(), tmp_path, provider="claude", sandbox="off") is None
     assert not (tmp_path / "child-agents").exists()
 
 
@@ -346,23 +351,40 @@ def test_wsl_failures_keep_distinct_states(wsl_ego, monkeypatch, profile_state):
     assert not invalidated
 
 
-@pytest.mark.parametrize("harness", ["codex", "dsh", "hermes", "antigravity", "gemini"])
-def test_wsl_catalog_and_validation_refuse_harnesses_without_a_shim(wsl_ego, monkeypatch, harness):
-    tools_module = server._child_tools_module()
-    monkeypatch.setattr(tools_module, "running_in_wsl", lambda: True)
+@pytest.mark.parametrize(("harness", "key", "sandbox", "allowed"), [
+    ("claude", "claude-code", "off", True),
+    ("codex", "codex", "read-only", False),
+    ("codex", "codex", "workspace-write", False),
+    ("codex", "codex", "danger-full-access", True),
+    ("dsh", "dsh", "auto-review", False),
+    ("dsh", "dsh", "workspace-write", False),
+    ("dsh", "dsh", "danger-full-access", True),
+    ("hermes", "hermes", "inherit", False),
+    ("hermes", "hermes", "local", True),
+    ("gemini", "antigravity", "inherit", False),
+    ("gemini", "antigravity", "on", False),
+    ("gemini", "antigravity", "off", True),
+])
+def test_wsl_spawn_preflight_matches_catalog_policy(wsl_ego, monkeypatch, tmp_path, harness, key, sandbox, allowed):
+    profile = {"id": "Profile 5", "name": "Public"}
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_ego_launch_sandboxes", lambda **_: {key: sandbox})
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": profile, "login_profiles": []})
+    monkeypatch.setattr(child_tools, "browser_profiles", lambda *, strict: [profile])
+    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
     spec = _ego_spec()
-    reason = child_tools.ego_harness_reason(harness)
-    assert "no managed Windows shim" in reason
-    with pytest.raises(child_tools.ToolsError, match="no managed Windows shim"):
-        child_tools.check_provider(spec, harness)
+    reason = child_tools.ego_harness_reason(harness, sandbox=sandbox)
+    assert bool(reason) is not allowed
     args, error = server._spawn_tools_args(spec, harness, False, "")
-    assert args == () and error == reason
+    assert (bool(args), error) == (allowed, reason or None)
+    modes = child_tools.launch_browser_modes({}, home=tmp_path, ego_sandboxes={key: sandbox})
+    assert ("ego" in modes[key]) is allowed
 
 
 @pytest.mark.parametrize("legacy,sandbox,standalone,allowed,reason", [
     (True, "off", False, True, ""), (True, "on", False, False, "sandbox enabled"),
-    (True, "on", True, True, ""), (False, "off", False, False, "new Claude launch"),
-    (False, "on", True, False, "new Claude launch"),
+    (True, "on", True, True, ""), (False, "off", False, False, "managed legacy launch"),
+    (False, "on", True, False, "managed legacy launch"),
 ])
 def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, legacy, sandbox,
                                            standalone, allowed, reason):
@@ -374,8 +396,8 @@ def test_wsl_catalog_and_claude_launch_modes(wsl_ego, monkeypatch, tmp_path, leg
     assert ("ego" in modes["claude-code"]) is allowed
     assert all("ego" not in modes[key] for key in ("dsh", "hermes", "codex", "antigravity"))
     assert reason in unavailable["ego"]["reason"]
-    assert "Hermes" in unavailable["ego"]["harness_reasons"]["hermes"]
-    with pytest.raises(child_tools.ToolsError, match="new Claude launch"):
+    assert unavailable["ego"]["harness_reasons"]["hermes"]
+    with pytest.raises(child_tools.ToolsError, match="managed legacy launch"):
         child_tools.claude_plan(_ego_spec(), cwd=str(tmp_path), chrome=False,
                                 claude_json=str(tmp_path / "claude.json"))
 
@@ -407,8 +429,40 @@ def test_wsl_non_legacy_mode_does_not_offer_or_preflight_ego(wsl_ego, monkeypatc
     monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
     monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
     assert "ego" not in server._spawn_browser_catalog()["browser_modes"]["claude-code"]
-    assert "new Claude launch in legacy mode" in server._spawn_tools_args(
+    assert "requires a managed legacy launch" in server._spawn_tools_args(
         {**_ego_spec(), "standalone": True}, "claude", False, "")[1]
+
+
+@pytest.mark.parametrize("child_sandbox", ["off", "on"])
+def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, monkeypatch, child_sandbox):
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: child_sandbox)
+    monkeypatch.setattr(server.codex_models, "read_launcher_setting", lambda key, **_: None)
+    monkeypatch.setattr(child_tools, "native_codex_config", lambda **_: {})
+    monkeypatch.setattr(child_tools, "ego_state", lambda home=None: {"state": "ready"})
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"public_profile": None, "login_profiles": []})
+    monkeypatch.setattr(server, "_personal_browser_status", lambda *args, **kwargs: {})
+
+    ego = server._spawn_browser_catalog()["browser"]["ego"]
+    assert set(ego["harness_reasons"]) == {"codex", "dsh", "hermes", "antigravity"}
+    expected = {"dsh"} if child_sandbox == "off" else {*ego["harness_reasons"], "claude-code"}
+    assert set(ego["parented_harness_reasons"]) == expected
+    assert ego["dsh_full_access_reason"] == ""
+    assert server._ego_launch_sandboxes(standalone=False, dsh_approval_mode="danger-full-access")["dsh"] == "danger-full-access"
+
+
+def test_wsl_mobile_keeps_standalone_ego_policy_for_native_harnesses():
+    source = {"providers": [{"id": "strata", "models": [{"id": "fixture"}], "harnesses": [
+        {"id": key, "available": True} for key in ("dsh", "hermes")]}], "dirs": ["/fixture"],
+        "browser_modes": {"dsh": ["off"], "hermes": ["off"]}, "browser": {"ego": {
+            "harness_reasons": {"hermes": "requires local terminal", "dsh": "requires full access"},
+            "parented_harness_reasons": {"dsh": "requires full access"}, "dsh_full_access_reason": "",
+        }}}
+    model, = MobileSpawn(lambda: source, None, None).catalog("fixture", configurable=True)["models"]
+    routes = {route["id"]: route for route in model["harnesses"]}
+    assert routes["dsh"]["browser_modes"] == routes["hermes"]["browser_modes"] == ["off"]
+    assert "Full access in Desktop" in routes["dsh"]["browser_ego_reason"]
+    assert "parent agent in Desktop" in routes["hermes"]["browser_ego_reason"]
 
 
 @pytest.mark.parametrize("entry,standalone,sandbox", [
@@ -524,7 +578,8 @@ ego-browser --version
         assert {"enabled": sandbox == "on"} in sandbox_settings
 
 
-def test_managed_shim_is_private_and_only_added_to_selected_child_path(wsl_ego, tmp_path, monkeypatch):
+@pytest.mark.parametrize("replacement", [None, "symlink", "directory", "file"])
+def test_managed_shim_is_private_and_only_added_to_selected_child_path(wsl_ego, tmp_path, monkeypatch, replacement):
     binary, _, _, _ = wsl_ego
     profile_calls = []
 
@@ -534,15 +589,17 @@ def test_managed_shim_is_private_and_only_added_to_selected_child_path(wsl_ego, 
 
     monkeypatch.setattr(child_tools, "_ego_profiles", profiles)
     # The synthetic interpreter shows exactly what the executable shim forwards.
+    python = sys.executable
     interpreter = _executable(tmp_path / "Python With Spaces", '#!/bin/sh\nprintf "%s\\n" "$@"\ncat\n')
     monkeypatch.setattr(child_tools.sys, "executable", str(interpreter))
-    runtime = tmp_path / "Runtime With Spaces"
+    runtime = tmp_path.resolve() / "Runtime With Spaces"
     off = child_tools.normalize(tools={"browser_mode": "off"})
-    assert child_tools.prepare_ego_shim(off, runtime, provider="claude", sandbox="off") == ""
+    assert child_tools.prepare_ego_shim(off, runtime, provider="claude", sandbox="off") is None
     with pytest.raises(child_tools.ToolsError, match="sandbox enabled"):
         child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="on")
     assert not runtime.exists()
-    shim_dir = Path(child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off"))
+    shim = child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off")
+    shim_dir = Path(shim.path)
     assert profile_calls == [str(binary)]
     assert stat.S_IMODE(shim_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE((shim_dir / "ego-browser").stat().st_mode) == 0o700
@@ -554,17 +611,41 @@ if command -v ego-browser; then
 fi
 """)
     _executable(tmp_path / "cleanup-child-agent.sh", "#!/bin/sh\nexit 0\n")
-    launcher = (Path(child_tools.__file__).with_name("spawn_child.sh")).read_text()
+    launcher_path = Path(child_tools.__file__).with_name("spawn_child.sh")
+    launcher = launcher_path.read_text()
     scrub_path = launcher.split('\nif [[ "${AGENTSTACK_FRESH_CLIENT_CONTEXT', 1)[0]
     function = launcher.split("\nclaude_child_launch_command() {", 1)[1].split("\n}\n", 1)[0]
-    driver = scrub_path + "\nclaude_child_launch_command() {" + function + "\n}\neval \"$(claude_child_launch_command)\""
+    driver = tmp_path / "launch.sh"
+    driver.write_text(scrub_path + "\nclaude_child_launch_command() {" + function
+                      + "\n}\neval \"$(claude_child_launch_command)\"")
+    (tmp_path / 'ego_launch_environment.sh').symlink_to(launcher_path.with_name('ego_launch_environment.sh'))
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"), "CHILD_SHELL": str(shell),
-           "CLAUDE_CHILD_BIN": str(claude), "AGENTSTACK_HOOKS_DIR": str(tmp_path)}
-    assert subprocess.check_output(["/bin/bash", "-c", driver], env=env, text=True) == ""
-    nested = {**env, "PATH": f"{shim_dir}:{env['PATH']}", "AGENTSTACK_EGO_SHIM_DIR": str(shim_dir)}
-    assert subprocess.check_output(["/bin/bash", "-c", driver], env=nested, text=True) == ""
-    selected = subprocess.check_output(["/bin/bash", "-c", driver],
-                                       env={**env, "CLAUDE_CHILD_EGO_BIN_DIR": str(shim_dir)}, text=True)
+           "CLAUDE_CHILD_BIN": str(claude), "AGENTSTACK_HOOKS_DIR": str(tmp_path),
+           "HOOKS_DIR": str(launcher_path.parent), "AGENTSTACK_PYTHON": python}
+    assert subprocess.check_output(["/bin/bash", driver], env=env, text=True) == ""
+    nested = {**env, "PATH": f"{shim_dir}:{shim_dir}:{env['PATH']}", "AGENTSTACK_EGO_SHIM_DIR": str(shim_dir)}
+    assert subprocess.check_output(["/bin/bash", driver], env=nested, text=True) == ""
+    if replacement == "file":
+        (shim_dir / "ego-browser").rename(shim_dir / "original")
+        outside = _executable(shim_dir / "ego-browser", "do not run or delete this")
+    elif replacement:
+        shim_dir.rename(runtime / "original")
+        target = runtime / "outside" if replacement == "symlink" else shim_dir
+        outside = _executable(target / "ego-browser", "do not run or delete this")
+        if replacement == "symlink":
+            shim_dir.symlink_to(target, target_is_directory=True)
+    identity = f"{shim.device}:{shim.inode}:{shim.file_device}:{shim.file_inode}"
+    result = subprocess.run(["/bin/bash", driver],
+                            env={**env, "CLAUDE_CHILD_EGO_BIN_DIR": shim.path,
+                                 "CLAUDE_CHILD_EGO_RECEIPT": f"{identity} {shim.path}"},
+                            capture_output=True, text=True, timeout=10)
+    if replacement:
+        assert result.returncode == 1 and "ego_shim_path" in result.stderr
+        assert not result.stdout
+        assert outside.read_text() == "do not run or delete this"
+        return
+    assert result.returncode == 0, result.stderr
+    selected = result.stdout
     assert selected.splitlines() == [str(shim_dir / "ego-browser"), "-B", child_tools.__file__, "ego-exec",
                                      str(binary), "nodejs", "a b", "$argument", 'console.log("公開用")']
     assert not shim_dir.exists()
@@ -596,3 +677,394 @@ def test_wsl_disappeared_profile_does_not_create_a_shim(wsl_ego, tmp_path, monke
     with pytest.raises(child_tools.ToolsError, match="ego_profile_missing"):
         child_tools.prepare_ego_shim(_ego_spec(), tmp_path, provider="claude", sandbox="off")
     assert not (tmp_path / "child-agents").exists()
+
+
+@pytest.mark.parametrize(("provider", "sandbox"), [
+    ("codex", "danger-full-access"),
+    ("dsh", "danger-full-access"),
+    ("hermes", "local"),
+])
+@pytest.mark.parametrize("resume", [False, True], ids=["spawn", "resume"])
+@pytest.mark.parametrize("tamper", [False, True], ids=["intact", "receipt-tampered"])
+def test_wsl_ego_pane_prepares_and_cleans_up_its_own_shim(wsl_ego, tmp_path, monkeypatch,
+                                                       provider, sandbox, resume, tamper):
+    binary, _, _, _ = wsl_ego
+    runtime = tmp_path.resolve() / "private runtime"
+    shim_exec = _executable(tmp_path / "fixture python", '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    adapter = tmp_path / "policy fixture.py"
+    adapter.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from hooks import child_tools\n"
+        "child_tools.ego_on_wsl = lambda: True\n"
+        "child_tools._require_ego_binary = lambda: os.environ['FIXTURE_PE']\n"
+        "child_tools._ego_profiles = lambda _: [{'id': 'Profile 5'}]\n"
+        "sys.executable = os.environ['FIXTURE_SHIM_EXEC']\n"
+        "if sys.argv[1] == 'ego-verify' and os.environ['FIXTURE_TAMPER']:\n"
+        "    shim = Path(sys.argv[3].partition(' ')[2])\n"
+        "    shim.rename(shim.with_suffix('.original'))\n"
+        "    shim.symlink_to(os.environ['FIXTURE_TAMPER'], target_is_directory=True)\n"
+        "raise SystemExit(child_tools.main(sys.argv))\n")
+    monkeypatch.setattr(child_tools, "__file__", str(adapter))
+    monkeypatch.setattr(child_tools, "_require_ego_binary", lambda: str(binary))
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "Profile 5"}])
+    prefix = child_tools.ego_shell_prefix(
+        _ego_spec(), runtime, provider=provider, sandbox=sandbox, managed_resume=resume)
+    assert not runtime.exists()
+    outside = tmp_path / "outside"
+    if tamper:
+        _executable(outside / "ego-browser", "do not run or delete this")
+    command = prefix + 'test "$(command -v ego-browser)" = "$AGENTSTACK_EGO_SHIM_DIR/ego-browser" && ego-browser --version'
+    result = subprocess.run(
+        ["/bin/bash", "-uc", command], capture_output=True, text=True, timeout=10,
+        env={"PATH": os.defpath, "PYTHONPATH": str(Path(server.__file__).resolve().parents[1]),
+             "PYTHONDONTWRITEBYTECODE": "1", "FIXTURE_PE": str(binary), "FIXTURE_SHIM_EXEC": str(shim_exec),
+             "FIXTURE_TAMPER": str(outside) if tamper else ""})
+    if tamper:
+        assert result.returncode == 1 and "ego_shim_path" in result.stderr
+        assert not result.stdout
+        assert (outside / "ego-browser").read_text() == "do not run or delete this"
+        return
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-3:] == ["ego-exec", str(binary), "--version"]
+    assert list((runtime / "child-agents").iterdir()) == []
+
+
+def test_wsl_antigravity_resume_replaces_inherited_shim(wsl_ego, tmp_path, monkeypatch):
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "Profile 5"}])
+    old = str(tmp_path / "parent")
+    selected = child_tools.prepare_ego_shim(
+        _ego_spec(), tmp_path.resolve(), provider="antigravity", sandbox="off", managed_resume=True)
+    try:
+        env = {"PATH": old + ":" + old + ":/usr/bin:" + old,
+               "AGENTSTACK_EGO_SHIM_DIR": old, "WSL_INTEROP": "/run/WSL/fixture"}
+        child_env = child_tools.ego_launch_environment(env, selected)
+        assert child_env["PATH"] == selected.path + ":/usr/bin"
+        assert child_env["AGENTSTACK_EGO_SHIM_DIR"] == selected.path
+        assert child_env["WSL_INTEROP"] == env["WSL_INTEROP"]
+        assert child_tools.ego_launch_environment(env, keep_interop=True) == {
+            "PATH": "/usr/bin", "WSL_INTEROP": "/run/WSL/fixture"}
+        assert child_tools.ego_launch_environment(env) == {"PATH": "/usr/bin"}
+        assert child_tools.ego_launch_environment(child_env) == {"PATH": "/usr/bin"}
+    finally:
+        child_tools.discard_ego_shim(selected)
+    assert list((tmp_path / "child-agents").iterdir()) == []
+
+
+def test_wsl_antigravity_resume_checks_ego_before_reopening_mail(wsl_ego, tmp_path, monkeypatch):
+    plan = {"standalone": True}
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setattr(server, "_gemini_resume_material", lambda _: (
+        {}, {"gemini_launch": plan}, tmp_path / "helper.py", tmp_path, "fixture"))
+    monkeypatch.setattr(server, "_gemini_interactive_module", lambda _path: {
+        "permission_selection": lambda *args: None,
+        "_tool_selection": lambda _: _ego_spec(),
+    })
+    monkeypatch.setattr(server, "_ego_launch_sandboxes", lambda **_: {"antigravity": "on"})
+
+    result = server._do_resume_gemini("Fixture", open_terminal=False)
+
+    assert result["ok"] is False
+    assert "terminal sandbox to be explicitly off" in result["error"]
+
+
+@pytest.mark.parametrize(("program", "settings", "sandbox"), [
+    ("dsh", {"dsh_approval_mode": "danger-full-access"}, "danger-full-access"),
+    ("hermes", {"child_sandbox": False}, "local"),
+])
+def test_wsl_native_resume_uses_saved_policy_in_launch_command(wsl_ego, tmp_path, monkeypatch, program, settings, sandbox):
+    spec = _ego_spec()
+    (tmp_path / "input.json").write_text(json.dumps({
+        "agent_name": "Fixture", "program": program, "cwd": str(tmp_path),
+        "runtime_dir": str(tmp_path), "tools": spec, "resume_session_id": "fixture", **settings,
+    }))
+    (tmp_path / "launch.json").write_text(json.dumps({
+        "argv": ["/fixture/native-cli", "--resume", "fixture"], "cwd": str(tmp_path),
+    }))
+    seen = []
+
+    def prefix(selection, runtime, **policy):
+        seen.append((selection, runtime, policy))
+        return "fixture-shim; "
+
+    monkeypatch.setattr(harness_child.child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(harness_child.child_tools, "ego_shell_prefix", prefix)
+    command = harness_child.command(tmp_path, "Fixture")
+    assert seen == [(spec, str(tmp_path), {"provider": program, "sandbox": sandbox, "managed_resume": True})]
+    assert command.startswith(child_tools.ego_shell_environment(spec)
+                              + "(fixture-shim; env /fixture/native-cli --resume fixture); ")
+
+
+def test_switching_browser_off_removes_the_saved_ego_profile():
+    tools = {**_ego_spec()["tools"], "browser_auth": "login"}
+    selected = child_tools.change_permission(tools, {"browser_mode": "off"}, {})
+    assert child_tools.normalize(tools=selected)["tools"] == {"browser_mode": "off"}
+
+
+@pytest.mark.parametrize("component", ["child-agents", "runtime", "ancestor"])
+def test_wsl_shim_refuses_symlinks_in_runtime_chain(wsl_ego, tmp_path, monkeypatch, component):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if component == "ancestor":
+        (tmp_path / "alias").symlink_to(outside, target_is_directory=True)
+        runtime = tmp_path / "alias" / "runtime"
+    else:
+        runtime = tmp_path / "runtime"
+        if component == "runtime":
+            runtime.symlink_to(outside, target_is_directory=True)
+        else:
+            runtime.mkdir()
+            (runtime / "child-agents").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "Profile 5"}])
+
+    with pytest.raises(child_tools.ToolsError, match="ego_shim_path"):
+        child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off")
+
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_inherited_shim_aliases_are_removed_from_python_and_posix_path(tmp_path, exists):
+    shim = tmp_path / "shim with spaces"
+    alias = tmp_path / "alias"
+    if exists:
+        _executable(shim / "ego-browser", '#!/bin/sh\nexit 0\n')
+        alias.symlink_to(shim, target_is_directory=True)
+    entries = [str(shim), f"{shim}/.", f"{shim}//", f"{shim}/.//."]
+    if exists:
+        entries.append(str(alias))
+    env = {"PATH": ":".join([*entries, os.defpath]), "AGENTSTACK_EGO_SHIM_DIR": str(shim),
+           "WSL_INTEROP": "/run/WSL/fixture"}
+    assert child_tools.ego_launch_environment(env) == {"PATH": os.defpath}
+    helper = Path(child_tools.__file__).with_name("ego_launch_environment.sh")
+    result = subprocess.run(["/bin/sh", "-uc", '. "$1"; ags_ego_launch_environment; '
+                             'printf "%s\\n" "$PATH"; ! command -v ego-browser', "sh", str(helper)],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == os.defpath
+
+
+@pytest.mark.parametrize("replacement", ["symlink", "directory"])
+@pytest.mark.parametrize("stage", ["mkdir", "open", "write", "discard"])
+def test_wsl_shim_rechecks_leaf_identity_before_publish_and_cleanup(wsl_ego, tmp_path, monkeypatch, replacement, stage):
+    runtime = tmp_path.resolve() / "runtime"
+    parent = runtime / "child-agents"
+    target = tmp_path / "outside"
+    kept = tmp_path / "original"
+    (target / "notice").parent.mkdir(mode=0o700)
+    (target / "notice").write_text("leave this unchanged")
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "Profile 5"}])
+
+    def replace():
+        path, = parent.glob("ego-browser-*")
+        path.rename(kept)
+        if replacement == "symlink":
+            path.symlink_to(target, target_is_directory=True)
+            return target
+        target.rename(path)
+        return path
+
+    if stage == "discard":
+        shim = child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off")
+        outside = replace()
+        with pytest.raises(child_tools.ToolsError, match="ego_shim_path"):
+            child_tools.discard_ego_shim(shim)
+    else:
+        changed = []
+        if stage == "mkdir":
+            original_mkdir = os.mkdir
+
+            def mkdir(path, *args, **kwargs):
+                original_mkdir(path, *args, **kwargs)
+                if str(path).startswith("ego-browser-") and kwargs.get("dir_fd") is not None:
+                    changed.append(replace())
+
+            monkeypatch.setattr(os, "mkdir", mkdir)
+        elif stage == "open":
+            original_open = os.open
+
+            def open_file(path, flags, *args, **kwargs):
+                if str(path).startswith("ego-browser-") and kwargs.get("dir_fd") is not None:
+                    changed.append(replace())
+                return original_open(path, flags, *args, **kwargs)
+
+            monkeypatch.setattr(os, "open", open_file)
+        else:
+            original_chmod = os.fchmod
+
+            def chmod(fd, mode):
+                original_chmod(fd, mode)
+                changed.append(replace())
+
+            monkeypatch.setattr(os, "fchmod", chmod)
+        with pytest.raises(child_tools.ToolsError, match="ego_shim_path"):
+            child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off")
+        outside, = changed
+
+    assert (outside / "notice").read_text() == "leave this unchanged"
+    assert list(outside.iterdir()) == [outside / "notice"]
+    assert (kept / "ego-browser").exists() == (stage in {"write", "discard"})
+
+
+@pytest.mark.skipif(os.uname().sysname != "Linux", reason="the WSL2 creation watch uses Linux inotify")
+def test_wsl_shim_rejects_even_an_empty_private_directory_swapped_before_open(wsl_ego, tmp_path, monkeypatch):
+    runtime = tmp_path.resolve() / "runtime"
+    target = tmp_path / "private replacement"
+    target.mkdir(mode=0o700)
+    original = tmp_path / "original"
+    original_mkdir = os.mkdir
+    changed = []
+
+    def mkdir(path, *args, **kwargs):
+        original_mkdir(path, *args, **kwargs)
+        if str(path).startswith("ego-browser-") and kwargs.get("dir_fd") is not None:
+            child = runtime / "child-agents" / path
+            child.rename(original)
+            target.rename(child)
+            changed.append(child)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "Profile 5"}])
+
+    with pytest.raises(child_tools.ToolsError, match="replaced during creation"):
+        child_tools.prepare_ego_shim(_ego_spec(), runtime, provider="claude", sandbox="off")
+
+    swapped, = changed
+    assert list(swapped.iterdir()) == list(original.iterdir()) == []
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is unavailable")
+def test_native_pane_drops_tmux_global_shim_and_interop(tmp_path, monkeypatch):
+    result = tmp_path / "pane-env.json"
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "cleanup-child-agent.sh").write_text(":\n")
+    monkeypatch.setattr(harness_child, "ROOT", tmp_path)
+    emitter = "import json, os, sys; json.dump(dict(os.environ), open(sys.argv[1], 'w'))"
+    (tmp_path / "input.json").write_text(json.dumps({"agent_name": "Fixture", "cwd": str(tmp_path)}))
+    (tmp_path / "launch.json").write_text(json.dumps({
+        "cwd": str(tmp_path), "argv": [sys.executable, "-c", emitter, str(result)],
+    }))
+    command = harness_child.command(tmp_path, "Fixture")
+    shim = str(tmp_path / "parent shim")
+    env = {"PATH": f"{shim}:{shim}:{os.defpath}:{shim}", "HOME": str(tmp_path), "SHELL": "/bin/bash",
+           "AGENTSTACK_EGO_SHIM_DIR": shim, "WSL_INTEROP": "/run/WSL/fixture"}
+
+    with tempfile.TemporaryDirectory(prefix="ego-tmux-") as directory:
+        tmux = [shutil.which("tmux"), "-S", directory + "/socket", "-f", "/dev/null"]
+        try:
+            subprocess.run([*tmux, "new-session", "-d", "-s", "fixture", command], env=env, check=True, timeout=5)
+            for _ in range(100):
+                if (tmp_path / "native-exit.status").exists():
+                    break
+                time.sleep(0.02)
+        finally:
+            subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
+
+    captured = json.loads(result.read_text())
+    assert "AGENTSTACK_EGO_SHIM_DIR" not in captured and "WSL_INTEROP" not in captured
+    assert shim not in captured["PATH"].split(":")
+
+
+@pytest.mark.parametrize(("program", "settings"), [("dsh", {"dsh_approval_mode": "danger-full-access"}),
+                                                   ("hermes", {"parent_agent": "Parent"})])
+def test_native_resume_rejects_missing_ego_profile_before_mail_or_tmux(wsl_ego, tmp_path, monkeypatch, program, settings):
+    document = {"program": program, "resume_session_id": "fixture-id", **settings}
+    spec = _ego_spec()
+    forbidden = lambda *args, **kwargs: pytest.fail("preflight must run before resume mutations")
+    module = SimpleNamespace(native_tools_selection=lambda *args: spec, begin_resume=forbidden)
+    monkeypatch.setattr(server, "_child_resume_module", lambda: module)
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_native_resume_material", lambda *args: (
+        {"agent_id": 42, "project_key": "fixture"}, {"parent_agent": settings.get("parent_agent")}, document))
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: "off")
+    monkeypatch.setattr(server, "_register_claude_resume", forbidden)
+    monkeypatch.setattr(server, "_launch_claude_resume_tmux", forbidden)
+    monkeypatch.setattr(server, "_standard_catalog_module", lambda: SimpleNamespace(thin_launcher=lambda: harness_child))
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [])
+    monkeypatch.setattr(harness_child, "child_tools", child_tools)
+
+    result = server._do_resume_native("Fixture", program)
+
+    assert result["ok"] is False
+    assert result["error"].startswith("ego_profile_missing:")
+
+
+_EGO_SIGNAL_RUNNER = """
+import os, signal, sys
+from pathlib import Path
+from hooks import child_tools, gemini_interactive
+runtime = Path(sys.argv[1])
+child_tools.ego_on_wsl = lambda: True
+child_tools._require_ego_binary = lambda: '/fixture/ego-browser.exe'
+child_tools._ego_profiles = lambda _: [{'id': 'Profile 5'}]
+spec = {'tools': {'browser_mode': 'ego', 'browser_profile': 'Profile 5'}}
+with gemini_interactive._ego_shim(spec, runtime, standalone=False, managed_resume=False) as shim:
+    assert Path(shim.path, 'ego-browser').is_file()
+    if sys.argv[2] == 'tmux':
+        (runtime / 'ready').touch()
+        signal.pause()
+    else:
+        os.kill(os.getpid(), int(sys.argv[2]))
+"""
+
+
+@pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGINT, signal.SIGTERM])
+def test_wsl_antigravity_signal_removes_shim(wsl_ego, tmp_path, signum):
+    result = subprocess.run([sys.executable, "-B", "-c", _EGO_SIGNAL_RUNNER, str(tmp_path.resolve()), str(int(signum))],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == -signum, result.stderr
+    assert list((tmp_path / "child-agents").iterdir()) == []
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is unavailable")
+def test_wsl_antigravity_tmux_hangup_removes_shim(tmp_path):
+    runtime = tmp_path.resolve()
+    env = {"PATH": os.defpath, "HOME": str(runtime), "SHELL": "/bin/bash",
+           "PYTHONPATH": str(Path(child_tools.__file__).resolve().parents[1])}
+    command = "exec " + shlex.join([sys.executable, "-B", "-c", _EGO_SIGNAL_RUNNER, str(runtime), "tmux"])
+    with tempfile.TemporaryDirectory(prefix="ego-tmux-") as directory:
+        tmux = [shutil.which("tmux"), "-S", directory + "/socket", "-f", "/dev/null"]
+        try:
+            subprocess.run([*tmux, "new-session", "-d", "-s", "fixture", command], env=env, check=True, timeout=5)
+            for _ in range(100):
+                if (runtime / "ready").exists():
+                    break
+                time.sleep(0.02)
+            assert (runtime / "ready").exists()
+            subprocess.run([*tmux, "kill-session", "-t", "fixture"], env=env, check=True, timeout=5)
+            for _ in range(100):
+                if not list((runtime / "child-agents").iterdir()):
+                    break
+                time.sleep(0.02)
+        finally:
+            subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
+    assert list((runtime / "child-agents").iterdir()) == []
+
+
+@pytest.mark.parametrize("preregistered", [False, True])
+def test_wsl_gemini_headless_launcher_rejects_ego_before_registration(tmp_path, preregistered):
+    root = Path(child_tools.__file__).resolve().parents[1]
+    _executable(tmp_path / "uname", "#!/bin/sh\nprintf 'FreeBSD\\n'\n")
+    adapter = _executable(tmp_path / "python", f"#!{sys.executable}\n"
+        "import sys\nfrom hooks import child_tools\n"
+        "child_tools.ego_on_wsl = lambda: True\nraise SystemExit(child_tools.main(sys.argv[1:]))\n")
+    task = tmp_path / "task"
+    task.write_text("Fixture task")
+    env = {"PATH": str(tmp_path) + ":" + os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(root),
+           "AGENTSTACK_HOME": str(tmp_path), "AGENTSTACK_PYTHON": str(adapter), "PARENT_AGENT": "Parent",
+           "AGENTSTACK_PROJECT_KEY": "fixture", "AGENTSTACK_GEMINI_TASK_FILE": str(task),
+           "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.ego-headless",
+           "AGENTSTACK_GEMINI_RESOURCES": "fixture"}
+    if preregistered:
+        launcher = "spawn_gemini_preregistered.sh"
+        args = ["--pre-registered", "Fixture", "--child-token-file", str(task)]
+    else:
+        launcher = "spawn_gemini_child.sh"
+        args = ["--unsafe-no-resources"]
+    result = subprocess.run(["/bin/bash", str(root / "hooks" / launcher), *args,
+                             "--tools", "browser-mode:ego,browser-profile:Profile 5", "Fixture task", str(tmp_path)],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 2
+    assert "requires a managed interactive Antigravity launch" in result.stderr

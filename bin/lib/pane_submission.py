@@ -96,8 +96,9 @@ AGY_MODE_ONLY = re.compile(r'^(?:(?:\? for shortcuts|esc to cancel)\s{2,})?(?:au
 AGY_MODEL_FOOTER = re.compile(
     r'^(?:(?:\? for shortcuts|esc to cancel)\s{2,})?[^·\n]+\s+·\s+(?:low|medium|high|xhigh|max)$',
     re.I)
+AGY_SCROLL_TEXT = r'↑ [1-9]\d* more lines?'
 AGY_SCROLL_MARKER = re.compile(
-    rf'(?:{SGR.pattern}|[ \t])*\x1b\[90m↑ [1-9]\d* more lines?(?:{SGR.pattern})*[ \t]*')
+    rf'(?:{SGR.pattern}|[ \t])*\x1b\[90m{AGY_SCROLL_TEXT}(?:{SGR.pattern})*[ \t]*')
 AGY_PASTE = re.compile(r'\[Pasted\s+text\s+#[1-9]\d*\s+([1-9][0-9]{0,8})\s+chars\]')
 AGY_PLACEHOLDER = {
     'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
@@ -202,6 +203,7 @@ class Frame:
     command_menu: SlashMenu | None = None
     key_state: str | None = None
     command_after_separator: bool = False
+    claude_colorless_queue_hint: bool = False
 
     @property
     def identity(self):
@@ -766,6 +768,7 @@ def _frame(fields, lines, pane, *, size=None):
     # tmux adds a link target to the styled capture, separate from its visible text.
     lines=[OSC8.sub('',line) for line in lines]
     plain=[SGR.sub('',line) for line in lines]
+    colorless = lines == plain
     slash_view = _slash_view(plain)
     if bracketed is False:
         return replace(unavailable, slash_view=slash_view)
@@ -851,7 +854,9 @@ def _frame(fields, lines, pane, *, size=None):
         body=[first,*plain[start+1:cursor+1]]
         scrolled = False
         more_below = False
-        if agy and not left and start < cursor and AGY_SCROLL_MARKER.fullmatch(lines[start].partition('>')[2]):
+        if agy and not left and start < cursor and (
+                AGY_SCROLL_MARKER.fullmatch(lines[start].partition('>')[2])
+                or (colorless and re.fullmatch(AGY_SCROLL_TEXT, first))):
             # Antigravity draws the scroll indicator in place of the first row.
             body.pop(0)
             scrolled = True
@@ -893,15 +898,20 @@ def _frame(fields, lines, pane, *, size=None):
                         draft = typed[3]
         # Recognize native hints only at the starting caret. Style matters for
         # rotating Hermes suggestions and distinguishes Codex hints from drafts.
+        claude_colorless_queue_hint = False
         if cursor==start and column<=len(prefix)+2:
             styled=lines[start]
             # A queued turn leaves an empty Claude editor that draws this
             # dim hint, with the caret possibly styling its first letter.
             # After a turn Claude can also suggest a next prompt, drawn
             # entirely dim; a typed draft is never dim.
-            claude_hint=(glyph=='❯' and framed and not boxed and not hermes and
-                         ('\x1b[3m' in styled or (draft==CLAUDE_QUEUE_HINT and DIM.search(styled))
+            claude_editor = glyph == '❯' and framed and not boxed and not hermes
+            claude_queue_text = draft == CLAUDE_QUEUE_HINT
+            claude_hint=(claude_editor and
+                         ('\x1b[3m' in styled or (claude_queue_text and DIM.search(styled))
                           or bool(CLAUDE_SUGGESTION.match(styled.partition('❯')[2]))))
+            claude_colorless_queue_hint = (claude_editor and colorless and claude_queue_text
+                                           and column == match.start(3))
             hermes_hint = hermes and (not hermes_busy or HERMES_HINT.fullmatch(draft)) and (
                 _hermes_compact_hint(styled, draft) if compact_hermes else '\x1b[3m' in styled)
             flat_hermes_hint = (flat_hermes and column == 0 and re.fullmatch(r'Try "[^\n]*"', draft)
@@ -1000,7 +1010,8 @@ def _frame(fields, lines, pane, *, size=None):
                      paste_chars=paste_chars, codex_queue_hint=codex_queue_hint, paste_lines=paste_lines,
                      command_menu=command_menu,
                      command_ends_at_cursor=column == command_end,
-                     command_after_separator=command_end is not None and column == command_end + 1)
+                     command_after_separator=command_end is not None and column == command_end + 1,
+                     claude_colorless_queue_hint=claude_colorless_queue_hint)
     return replace(unavailable, slash_view=slash_view)
 
 
@@ -1109,6 +1120,37 @@ def slash_navigation_matches(before, after, key=None):
             and current.selected_index == previous.selected_index + {None: 0, 'Up': -1, 'Down': 1}[key])
 
 
+def _agy_legacy_key_state(view):
+    return view.editor == 'agy' and view.key_state is not None and not view.has_output_generation
+
+
+def _agy_legacy_picker_key(view, text, *, operator=False):
+    if view is None or text is None or not _agy_legacy_key_state(view):
+        return None
+    command = bare_slash(text)
+    menu = _navigation_menu(view)
+    if (command is None or command != view.draft or menu is None or not menu.complete
+            or len(menu.candidates) < 2 or menu.candidates.count(command) != 1
+            or not view.selected or view.redrawing or view.bottom_clipped
+            or not view.allows_paste(text, operator=operator)):
+        return None
+    if view.selected_command == command:
+        return 'Tab'
+    return slash_navigation_key(view, text, operator=operator)
+
+
+def _agy_tab_completed(view):
+    return (_agy_legacy_key_state(view) and view.command_after_separator
+            and not (view.selected or view.waiting or view.scrolled or view.draft_continues
+                     or view.running or view.redrawing or view.bottom_clipped or view.mcp_preparing))
+
+
+def _picker_effect_guarded(before, after):
+    if before.has_output_generation:
+        return after.has_output_generation
+    return _agy_legacy_key_state(before) and _agy_legacy_key_state(after)
+
+
 def picker_key(view, text, *, operator=False, navigating=False):
     """Select or move within a picker; the submit key is decided separately."""
     if view is not None and view.command_menu and view.command_menu.inserts_skill:
@@ -1120,10 +1162,15 @@ def picker_key(view, text, *, operator=False, navigating=False):
                 and view.allows_paste(text, operator=operator)):
             return 'C-m'
         return None
-    return slash_navigation_key(view, text, operator=operator, navigating=navigating)
+    return (_agy_legacy_picker_key(view, text, operator=operator)
+            or slash_navigation_key(view, text, operator=operator, navigating=navigating))
 
 
 def picker_effect_matches(before, after, key=None):
+    if before.editor == 'agy' and (key == 'Tab' or key is None and _agy_tab_completed(before)):
+        return (after is not None and _agy_tab_completed(after)
+                and before.identity == after.identity and before.draft == after.draft
+                and before.foreground_command == after.foreground_command and before.bracketed == after.bracketed)
     if before.editor == 'codex':
         return (after is not None and before.identity == after.identity and after.editor == 'codex'
                 and before.foreground_command == after.foreground_command and before.bracketed == after.bracketed
@@ -1151,7 +1198,7 @@ class SlashMenuWait:
         self.missing_since = None
         self.seen_picker = False
 
-    def ready(self, observed):
+    def ready(self, observed, *, picker_completed=False):
         if observed is not None and observed.selected and (
                 bare_slash(self.text) is not None or observed.editor == 'codex' and _bare_codex_skill(self.text)):
             self.seen_picker = True
@@ -1163,7 +1210,7 @@ class SlashMenuWait:
                 self.missing_since = now
             if now - self.missing_since >= SLASH_MENU_WAIT:
                 return True
-        return ready(observed, self.text, operator=self.operator)
+        return ready(observed, self.text, operator=self.operator, picker_completed=picker_completed)
 
 
 def visible_cells(text):
@@ -1186,14 +1233,17 @@ def _matches_paste_summary(view, text):
     return False
 
 
-def ready(observed, text, *, operator=False):
+def ready(observed, text, *, operator=False, picker_completed=False):
     if (observed is None or observed.draft is None or observed.waiting
-            or not observed.allows_paste(text, operator=operator)):
+            or not observed.allows_paste(text, operator=operator)
+            or _agy_legacy_picker_key(observed, text, operator=operator) is not None):
         return False
     command = bare_slash(text)
     if observed.editor == 'codex' and (skill := _bare_codex_skill(text)):
         return (not observed.selected and observed.draft == skill and observed.command_after_separator
                 and not (observed.scrolled or observed.draft_continues))
+    if picker_completed and command is not None and command != '/' and _agy_tab_completed(observed):
+        return command == observed.draft
     if command is not None or observed.selected:
         return (command is not None and command != '/' and command == observed.draft == observed.selected_command
                 and not mismatched_command(observed, text, operator=operator))
@@ -1279,12 +1329,14 @@ def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picke
     """Build a key command only when tmux can guard the observed effect."""
     confirms_picker = view.selected and key in ('C-m', 'Tab')
     if not view.has_output_generation:
-        # Moving the selection or editing a draft needs the output generation.
-        if key in ('Up', 'Down', 'BSpace'):
+        if key == 'BSpace':
             return None
-        # Older tmux can still confirm one fully visible, stable slash option.
-        if confirms_picker and not (key == 'C-m' and repeat == 1
-                                    and _stable_single_slash(picker_before, view, picker_text)):
+        if key in ('Up', 'Down') or confirms_picker and key == 'Tab':
+            # Antigravity can move and complete the picker without submitting.
+            if repeat != 1 or _agy_legacy_picker_key(view, picker_text) != key:
+                return None
+        elif confirms_picker and not (repeat == 1 and _stable_single_slash(picker_before, view, picker_text)):
+            # Older tmux can confirm one fully visible, stable slash option.
             return None
     args = ['send-keys', '-t', pane, *([key] * repeat)]
     if view.key_state is None:
@@ -1704,6 +1756,21 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         name=None if resuming else 'orrery-submit-'+uuid.uuid4().hex
         pasted=resuming
         submit_key_attempted=False
+        guarded_input = bare_slash(text) is not None or _bare_codex_skill(text) is not None
+        saw_output_generation = current.has_output_generation or before.has_output_generation
+        lost_output_generation = False
+
+        def output_generation_lost(view):
+            nonlocal saw_output_generation, lost_output_generation
+            if view.has_output_generation:
+                saw_output_generation = True
+            elif saw_output_generation and (guarded_input or view.selected):
+                lost_output_generation = True
+            return lost_output_generation
+
+        if output_generation_lost(before):
+            return defer('unknown' if resuming else 'refused', 'completion_generation_unavailable')
+
         try:
             if name is not None:
                 if command('load-buffer','-b',name,'-',input=text).returncode:
@@ -1721,6 +1788,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'editor_compacting')
                 if not current.empty or not current.allows_paste(text):
                     return defer('refused', 'editor_changed')
+                if output_generation_lost(current):
+                    return defer('refused', 'completion_generation_unavailable')
                 if sized_notice and (current.claude_notice_size is None or not _claude_notice_fits(current, text)):
                     return defer('refused', 'notice_layout_changed')
                 if claim_handoff is not None:
@@ -1754,7 +1823,6 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             draft_frame=None
             navigated = None
             menu_wait = SlashMenuWait(text)
-            guarded_input = bare_slash(text) is not None or _bare_codex_skill(text) is not None
 
             def remember_claude_paste(view):
                 # Record the native capsule ID while this paste is being
@@ -1764,8 +1832,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         os.pwrite(fd, receipt[len(digest):], len(digest))
 
             def confirmed_draft(view):
+                picker_completed = navigated is not None and _agy_tab_completed(navigated)
                 return (not view.compacting and visible_draft_end(view)
-                        and (not resuming or same_draft(view)) and menu_wait.ready(view))
+                        and (not resuming or same_draft(view))
+                        and menu_wait.ready(view, picker_completed=picker_completed))
 
             def incomplete(reason, view):
                 owned = view and view.identity == before.identity and same_draft(view)
@@ -1774,10 +1844,12 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             while time.monotonic()<end:
                 view=capture_input()
                 if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
+                if output_generation_lost(view):
+                    return defer('unknown', 'completion_generation_unavailable')
                 latest=view
                 remember_claude_paste(view)
                 if navigated is not None:
-                    if not view.has_output_generation:
+                    if not _picker_effect_guarded(navigated, view):
                         return defer('unknown', 'completion_generation_unavailable')
                     if not picker_effect_matches(navigated, view):
                         return defer('unknown', 'completion_mismatch')
@@ -1794,10 +1866,12 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     view=capture_input(verify=guarded_input or view.selected)
                     if not view or view.identity!=before.identity:
                         return defer('unknown', 'pane_changed')
+                    if output_generation_lost(view):
+                        return defer('unknown', 'completion_generation_unavailable')
                     latest=view
                     remember_claude_paste(view)
                     if navigated is not None:
-                        if not view.has_output_generation:
+                        if not _picker_effect_guarded(navigated, view):
                             return defer('unknown', 'completion_generation_unavailable')
                         if not picker_effect_matches(navigated, view):
                             return defer('unknown', 'completion_mismatch')
@@ -1810,7 +1884,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                                 return defer('unknown', 'completion_mismatch')
                             if time.monotonic() >= end:
                                 return defer('unknown', 'submission_deadline')
-                            args = observed_key_command(pane, view, key)
+                            args = observed_key_command(pane, view, key, picker_text=text)
                             if args is None:
                                 return defer('unknown', 'completion_generation_unavailable')
                             result = command(*args)
@@ -1826,7 +1900,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             navigated = capture_input(verify=True)
                             if navigated is None or navigated.identity != before.identity:
                                 return defer('unknown', 'pane_changed')
-                            if not navigated.has_output_generation:
+                            if output_generation_lost(navigated):
+                                return defer('unknown', 'completion_generation_unavailable')
+                            if not _picker_effect_guarded(view, navigated):
                                 return defer('unknown', 'completion_generation_unavailable')
                             if not picker_effect_matches(view, navigated, key):
                                 return defer('unknown', 'completion_mismatch')
@@ -1875,6 +1951,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 if not view or view.identity!=before.identity:
                     trace('confirm', 'unavailable')
                     return defer('unknown', 'pane_changed')
+                # Unstyled queue text can be a user's draft. Treat it as clear
+                # here only after Enter replaced our verified Claude notice.
+                if (digest and entered_from.editor == 'claude' and view.claude_colorless_queue_hint
+                        and view.draft != entered_from.draft):
+                    view = replace(view, draft='')
                 latest=view
                 checked_draft = view.draft
                 if confirmation.accepted(view):
@@ -1891,7 +1972,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return incomplete('enter_not_confirmed', latest)
         finally:
             if name is not None:
-                if discard_unsubmitted and pasted and not submit_key_attempted:
+                if discard_unsubmitted and pasted and not (submit_key_attempted or lost_output_generation):
                     try:
                         _discard_unsubmitted_slash(command, admit, pane, before, text)
                     except (OSError, RuntimeError, subprocess.TimeoutExpired):

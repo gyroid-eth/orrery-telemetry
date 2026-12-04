@@ -31,7 +31,7 @@ ags_client_select() {
   if [[ ! -f "$AGS_CLIENT_LOADER_DIR/runtime_client.py" || ! -f "$AGS_CLIENT_LOADER_DIR/agentstack-register.sh" ]]; then
     ags_client_missing_admission "$@"; return $?
   fi
-  response="$(python3 "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select "$@" </dev/null)" && ags_selection_rc=0 || ags_selection_rc=$?
+  response="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select "$@" </dev/null)" && ags_selection_rc=0 || ags_selection_rc=$?
   if [[ "$ags_selection_rc" != 0 ]]; then
     ags_client_selection_failure "$ags_selection_rc" "$@"; return $?
   fi
@@ -114,9 +114,9 @@ ags_client_bootstrap() {
   if [[ ! -f "$AGS_CLIENT_LOADER_DIR/runtime_client.py" ]]; then
     admission_rc=2
   elif [[ "$mode_set" != set ]]; then
-    choice="$(python3 "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select --installed-default --shell "$@")" && admission_rc=0 || admission_rc=$?
+    choice="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select --installed-default --shell "$@")" && admission_rc=0 || admission_rc=$?
   else
-    choice="$(python3 "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select --shell "$@")" && admission_rc=0 || admission_rc=$?
+    choice="$("${AGENTSTACK_PYTHON:-python3}" "$AGS_CLIENT_LOADER_DIR/runtime_client.py" select --shell "$@")" && admission_rc=0 || admission_rc=$?
   fi
   if [[ "$admission_rc" != 0 ]]; then
     # A partial helper cannot prove an installed default that was deliberately

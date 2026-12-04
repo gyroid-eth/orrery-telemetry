@@ -1,23 +1,59 @@
+<div align="center">
+
 # ORRERY Telemetry
 
-[日本語](README.md)
+**The local observation engine, ORRERY Mail server, and multi-harness launcher behind ORRERY.**
 
-ORRERY Telemetry runs the installer, agent state and history, and ORRERY Mail.
-Start with the ORRERY cockpit in your browser. [Quick start and guides](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started)
+This repository provides the core local backend for ORRERY: agent state and history tracking,<br>
+autonomous inter-agent messaging (**ORRERY Mail**), the mobile relay, and the installer.
 
-- [Install and use Telemetry on its own](https://github.com/gyroid-eth/orrery/blob/master/docs/en/getting-started.md)
-- [Developer documentation](docs/README.en.md) · [Dashboard API](docs/api.en.md)
-- [Build, test, and contribute](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md)
+[日本語](README.md) · [ORRERY Cockpit](https://github.com/gyroid-eth/orrery) · [Quick start](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started) · [Dashboard API](docs/api.en.md) · [Developer docs](docs/README.en.md) · [Changelog](CHANGELOG.md)
 
-## Claude Code context bar and USAGE
+</div>
 
-Point Claude Code's `statusLine` at the bundled helper with one line to show the context bar in the ORRERY dashboard and on the phone, plus the 5h and 7d USAGE windows. The helper is optional.
+<br>
 
-Add this to `~/.claude/settings.json`:
+> **New to ORRERY?**
+> For installation and day-to-day use, start with the main browser cockpit repository [**gyroid-eth/orrery**](https://github.com/gyroid-eth/orrery)—its one-line installer sets up both the Cockpit and Telemetry together.
+> → [**Quick start and guides (ORRERY README)**](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started)
 
-```json
-"statusLine": {"type": "command", "command": "python3 ~/.agentstack/dashboard/claude_quota_observe.py"}
-```
+---
 
-If you installed elsewhere (`AGENTSTACK_HOME`), point at that install's `dashboard/claude_quota_observe.py`. The same line works on macOS and WSL. If you already use your own statusLine, wrap its command with `claude_quota_observe.py --exec` to keep its output unchanged. The context bar reads Claude's JSON when the conversation binding is verified. If the JSON value is unavailable, it uses `ctx: N% used` when present in the pane.
+## What this repository does
+
+ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-eth/orrery) delivers the browser **cockpit**; **ORRERY Telemetry** runs the local runtime and observation stack underneath.
+
+![The cockpit and Telemetry are two views of the same agents](https://raw.githubusercontent.com/gyroid-eth/orrery/master/docs/images/cockpit_telemetry_relation.svg)
+
+| Component | Responsibility | Default bind |
+| --- | --- | --- |
+| **Dashboard & API** | Observes live agent state, history, lineage graphs, usage windows, and context bars, serving the local HTTP API consumed by Cockpit and CLI tools | `127.0.0.1:8770` |
+| **ORRERY Mail** | Local MCP server for direct agent-to-agent requests, reports, wake notifications, and file reservations to prevent edit collisions | loopback (default `127.0.0.1:18765`, `/mcp`) |
+| **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, and session resume across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
+| **Mobile Relay** | Serves the phone/tablet web view and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
+| **Installer & Diagnostics** | Cross-platform setup (`scripts/install.sh`), health diagnostics (`agentstack-doctor`), and self-checks (`agentstack-selftest`) for macOS, Ubuntu, and WSL2 | Local CLI |
+
+---
+
+## Repository layout
+
+| Directory | Responsibility |
+| --- | --- |
+| `dashboard/` | Local HTTP API, Dashboard UI, and Mobile Relay (`8770` / `8781`) |
+| `packages/agentstack_mail/` | Bundled ORRERY Mail server and CLI (default `18765`) |
+| `hooks/` | Launchers and event hooks for Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes |
+| `scripts/` | `install.sh`, update, preflight, and diagnostic scripts (`doctor.sh`, `selftest.py`, etc.) |
+| `bin/` | User CLIs including `agentstack-mailctl`, `agentstack-mobile`, and `agent-start` |
+| `tests/` | Isolated pytest regression suites (see [CONTRIBUTING.md](CONTRIBUTING.md) for how to run them) |
+
+---
+
+## Where to go next
+
+| Goal | Link |
+| --- | --- |
+| **Start using ORRERY end to end** (recommended) | [Quick start and guides (ORRERY README)](https://github.com/gyroid-eth/orrery/blob/master/README.en.md#get-started) |
+| **Install and use Telemetry standalone** | [Install and use Telemetry on its own](https://github.com/gyroid-eth/orrery/blob/master/docs/en/getting-started.md) |
+| **Explore the HTTP API, hooks, and contracts** | [Developer documentation](docs/README.en.md) · [Dashboard API reference](docs/api.en.md) · [Hooks & helpers](docs/hooks.en.md) |
+| **Build, run tests, and contribute** | [Build, test, and contribute (CONTRIBUTING)](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) |
+| **Check licensing and bundled Mail provenance** | [License](LICENSE) · [Third-party components and bundled Mail provenance](docs/third-party.md) |

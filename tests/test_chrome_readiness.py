@@ -159,22 +159,29 @@ def _browser_probe_tools(monkeypatch, modes=None):
     )
     monkeypatch.setattr(server, "_child_tools_module", lambda: tools)
     monkeypatch.setattr(server, "_child_resume_module", lambda: None)
+    monkeypatch.setattr(server, "FRESH_MODE", False)
+    monkeypatch.setattr(server, "GLOBAL_MODE", False)
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {"personal_browser": "chrome"})
     return tools
+
+
+def _unavailable_status(reason):
+    return {"state": "stopped", "reason": reason, "unavailable": True}
 
 
 def test_permission_browser_catalog_reuses_a_fresh_probe(monkeypatch):
     calls = []
     _browser_probe_tools(monkeypatch)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
-                        lambda *, wsl: calls.append(wsl) or ("unavailable", True))
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: calls.append((browser, wsl)) or _unavailable_status("unavailable"))
 
     first = server._permission_browser_catalog()
     second = server._permission_browser_catalog()
 
-    assert calls == [True]
-    assert first[2] == second[2] == {
-        "codex": {"reason": "unavailable", "unavailable": True}}
+    assert calls == [("chrome", True)]
+    assert first[2] == second[2]
+    assert first[2]["codex"] == _unavailable_status("unavailable")
 
 
 def test_permission_browser_catalog_reprobes_after_the_ttl(monkeypatch):
@@ -183,8 +190,8 @@ def test_permission_browser_catalog_reprobes_after_the_ttl(monkeypatch):
     _browser_probe_tools(monkeypatch)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
     monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
-                        lambda *, wsl: calls.append(wsl) or ("unavailable", True))
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: calls.append(wsl) or _unavailable_status("unavailable"))
 
     server._permission_browser_catalog()
     now[0] += server._PERSONAL_BROWSER_CACHE_TTL - 0.1
@@ -200,12 +207,12 @@ def test_changed_probe_function_does_not_reuse_an_old_entry(monkeypatch):
     calls = []
     _browser_probe_tools(monkeypatch)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
-    monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
-                        lambda *, wsl: calls.append("first") or ("first", True))
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: calls.append("first") or _unavailable_status("first"))
     server._permission_browser_catalog()
 
-    monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
-                        lambda *, wsl: calls.append("second") or ("second", True))
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: calls.append("second") or _unavailable_status("second"))
     status = server._permission_browser_catalog()[2]
 
     assert calls == ["first", "second"]
@@ -214,19 +221,19 @@ def test_changed_probe_function_does_not_reuse_an_old_entry(monkeypatch):
 
 def test_live_probe_refreshes_the_cache_used_by_the_cards(monkeypatch):
     calls = []
-    tools = _browser_probe_tools(monkeypatch)
+    _browser_probe_tools(monkeypatch)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
 
-    def probe(*, wsl):
+    def probe(browser, *, wsl):
         calls.append(wsl)
-        return f"reason-{len(calls)}", True
+        return _unavailable_status(f"reason-{len(calls)}")
 
-    monkeypatch.setattr(chrome_readiness, "personal_browser_reason", probe)
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status", probe)
 
     server._permission_browser_catalog()
     assert calls == [True]
     for _ in range(2):
-        server._personal_browser_status({"codex"}, tools, {}, allow_cached=False)
+        server._managed_personal_status("chrome", allow_cached=False)
     assert calls == [True, True, True]
 
     displayed = server._permission_browser_catalog()[2]["codex"]["reason"]
@@ -236,19 +243,23 @@ def test_live_probe_refreshes_the_cache_used_by_the_cards(monkeypatch):
 
 def test_spawn_browser_catalog_bypasses_the_display_cache(monkeypatch):
     calls = []
-    _browser_probe_tools(monkeypatch)
+    managed = []
+    tools = _browser_probe_tools(monkeypatch)
     monkeypatch.setattr(server, "_is_wsl", lambda: True)
     monkeypatch.setattr(server, "_browser_ego_state",
                         lambda: {"state": "not_installed", "reason": ""})
     monkeypatch.setattr(server, "_browser_prefs",
                         lambda: {"public_profile": None, "login_profiles": []})
+    monkeypatch.setattr(chrome_readiness, "personal_browser_status",
+                        lambda browser, *, wsl: managed.append(browser) or _unavailable_status("unavailable"))
     monkeypatch.setattr(chrome_readiness, "personal_browser_reason",
                         lambda *, wsl: calls.append(wsl) or ("unavailable", True))
 
-    server._permission_browser_catalog()
+    server._personal_browser_status({"codex"}, tools, {}, allow_cached=True)
+    server._managed_personal_status("chrome", allow_cached=True)
     assert calls == [True]
     server._spawn_browser_catalog()
 
-    # The spawn picker must see a Chrome setting change immediately, even
-    # while the display cache is still fresh.
-    assert calls == [True, True]
+    # The picker bypasses both caches and shares the new probe with the legacy view.
+    assert calls == [True]
+    assert managed == ["chrome", "chrome"]

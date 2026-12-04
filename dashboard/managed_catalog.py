@@ -20,6 +20,14 @@ DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
 declared_efforts = CONNECTIONS['declared_efforts']
 
 
+def ego_native_sandboxes(*, standalone, child_sandbox, dsh_approval_mode=None):
+    """Effective terminal policies for the two managed native harnesses."""
+    return {
+        "dsh": dsh_approval_mode or CONNECTIONS['DSH_DEFAULT_APPROVAL_MODE'],
+        "hermes": "local" if not standalone and child_sandbox == "off" else "inherit",
+    }
+
+
 if __package__:
     from . import harness_helpers
     from .managed_capabilities import load_effort_capability, UNKNOWN
