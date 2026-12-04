@@ -1061,7 +1061,12 @@ def test_a_later_start_finds_the_runner_instead_of_racing_a_second_one(
     first = _mailctl(first_env, "start")
     assert first.returncode != 0
     pid = _runner_pid(pidfile)
+    # The grace can expire before the runner records both PIDs.
+    deadline = time.monotonic() + 5
     first_pids = _ledger_pids(env)
+    while len(first_pids) < 2 and time.monotonic() < deadline:
+        time.sleep(0.03)
+        first_pids = _ledger_pids(env)
     assert len(first_pids) == 2, first_pids  # runner shell and its startup delay
     sweep_env = dict(
         env,

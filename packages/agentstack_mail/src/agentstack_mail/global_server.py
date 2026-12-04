@@ -378,12 +378,11 @@ class GlobalRuntime:
         return self.authority()
 
     def check_sqlite_files(self):
-        def safe(info):
+        def private_file(info):
             return (
                 stat.S_ISREG(info.st_mode)
                 and info.st_uid == os.getuid()
                 and not info.st_mode & 0o077
-                and info.st_nlink == 1
             )
 
         # lstat only: independent open/close cancels SQLite POSIX locks.
@@ -395,13 +394,17 @@ class GlobalRuntime:
             path = Path(str(self.paths["database"]) + suffix)
             try:
                 info = path.lstat()
+                # SQLite can unlink a sidecar between pathname lookup and
+                # reading its metadata. Check the name again after that race.
+                if suffix and info.st_nlink == 0 and private_file(info):
+                    info = path.lstat()
             except FileNotFoundError:
                 if suffix:
                     continue
                 raise GlobalError(reason) from None
             if not suffix and self.db_identity != (info.st_dev, info.st_ino):
                 raise GlobalError("DATABASE_REPLACED")
-            if not safe(info):
+            if not private_file(info) or info.st_nlink != 1:
                 raise GlobalError(reason)
 
     @contextmanager

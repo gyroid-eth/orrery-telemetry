@@ -1321,6 +1321,83 @@ def test_context_follows_verified_codex_launch_compact_and_same_name_new_session
     assert shown(another_launch) == 12
 
 
+@pytest.mark.parametrize(("collision", "evidence"), [
+    (False, "valid"), (True, "valid"), (True, "wrong-marker"),
+    (True, "global-only"), (True, "wrong-receipt"), (True, "missing-marker"),
+])
+def test_roster_context_with_same_name_in_another_project(binding_env, monkeypatch, collision, evidence):
+    """A verified live child is not ambiguous merely because an old project used its name."""
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(binding_env["runtime"]))
+    monkeypatch.setattr(server, "_project_key", lambda: str(binding_env["project"]))
+    with sqlite3.connect(server.DB_PATH) as con:
+        for column in ("model", "task_description", "retired_at"):
+            con.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
+        con.execute("UPDATE agents SET model='fixture-model', task_description='fixture'")
+        if collision:
+            con.execute("INSERT INTO projects VALUES (2, 'other-project')")
+            con.execute(
+                "INSERT INTO agents (id,project_id,name,program,last_active_ts,model,retired_at) "
+                "VALUES (74,2,?,'codex','2026-09-16 08:00:00','fixture-model','2026-09-16 08:01:00')",
+                (AGENT,),
+            )
+    launch, marker = _prepare_child(binding_env, now=100)
+    assert _record(binding_env, launch, marker) == "bound"
+    with binding_env["transcript"].open("a") as stream:
+        stream.write(json.dumps({
+            "type": "event_msg", "timestamp": "1970-01-01T00:01:41Z",
+            "payload": {"type": "token_count", "info": {"model_context_window": 100000,
+                "last_token_usage": {"total_tokens": 56000}}},
+        }) + "\n")
+    receipt = binding_env["runtime"] / "session_index" / f"{AGENT_ID}.json"
+    if evidence == "wrong-receipt":
+        receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "project_key": "other-project"}))
+    pane_marker = {"wrong-marker": "f" * 32, "missing-marker": ""}.get(evidence, marker)
+    key = "AGENTSTACK_CODEX_LAUNCH_ID"
+    session = {"created": 100, "title": "", "cmd": "codex", "attached": False,
+               "activity": 101, "codex_launch_id": pane_marker}
+    local = "" if evidence == "global-only" else f"{key}={pane_marker}"
+    session["_display_environment"] = {key: local}
+    monkeypatch.setattr(server, "_display_tmux_state", lambda: {AGENT: session})
+    monkeypatch.setattr(server, "_roster_tmux_observations",
+                        lambda *_: ({}, {AGENT: {key: local}}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: ("codex", "agent", True, None))
+    monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"ctx_used": None})
+    monkeypatch.setattr(server, "_card_process_permissions", lambda *_: {})
+    monkeypatch.setattr(server, "_permission_resident_reason", lambda *_, **__: "")
+    monkeypatch.setattr(server, "_permission_browser_catalog", lambda: ({}, {}, {}))
+    monkeypatch.setattr(server, "_resume_capability_for_row", lambda *_, **__: "not_required")
+    monkeypatch.setattr(server, "_unregistered_legacy_children", lambda *_a, **_k: [])
+    monkeypatch.setattr(server, "_provider_stall_view", lambda *_: None)
+    monkeypatch.setattr(server, "agentmail_state", lambda **_: ({
+        AGENT: {"program": "codex", "model": "fixture-model", "last_active": 101}}, {}))
+    for helper in ("_codex_app_runtimes", "_deliverables_index", "_annotations",
+                   "_name_substitutions", "_persistent_profiles"):
+        monkeypatch.setattr(server, helper, dict)
+
+    row, = server.build_agents()
+    assert row["history_binding"] == ("unconfirmed" if evidence == "wrong-receipt" else "bound")
+    if evidence == "valid":
+        assert row["project_key"] == str(binding_env["project"])
+        assert row["ctx_used"] == 50
+        assert row["ctx_window_tokens"] == 100000
+    else:
+        assert row["project_key"] is None
+        assert row["ctx_used"] is None
+
+    # NETWORK must apply the same launch admission for a colliding name.
+    node = {"name": AGENT, "program": "codex", "last_active": 101}
+    monkeypatch.setattr(server, "_raw_graph", lambda: {"nodes": [node]})
+    monkeypatch.setattr(server, "_graph_keep", lambda *_: ({AGENT}, 101, {AGENT: session}, {}, None))
+    monkeypatch.setattr(server, "_agent_process_alive", lambda *_: True)
+    monkeypatch.setattr(server, "_agent_runtime", lambda *_: {"ctx_used": None})
+    graph_row, = server.graph_payload(7, False)["nodes"]
+    assert graph_row["ctx_used"] == row["ctx_used"]
+    if evidence == "valid":
+        assert graph_row["ctx_window"] == row["ctx_window"]
+
+
 def test_startup_expectation_invalidates_an_unclaimed_resume_fallback(
     binding_env,
 ) -> None:
