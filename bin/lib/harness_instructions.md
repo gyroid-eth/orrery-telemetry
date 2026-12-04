@@ -1,18 +1,15 @@
 # Applicability
 
-Use the identity, program and model from your canonical launch task or runtime
-binding. Do not borrow another program's identity from shared instructions.
-Work only within your assigned task. This document does not authorize a new
-registration. Unresolved identity or connection: stop coordination and report
-the exact failure to your parent, or the operator if standalone. Editing guards
-remain in effect.
+Use your canonical task or runtime binding for identity, program and model.
+Stay within the assigned task and use your existing identity. If identity or
+connection is unresolved, stop coordination and report the exact failure to
+your parent or, when standalone, the operator. Editing guards still apply.
 
 ## Coordination (ORRERY Mail)
 
-Use only the provided connection and its actual tool schema. Do not add caller
-identity, project or token fields that the schema does not accept. Do not read
-credentials or another agent's inbox. Do not register again, invent an identity
-or switch transports to recover a failed or unknown connection.
+Use only the provided connection and schema. Omit unsupported caller identity,
+project and token fields. Do not read credentials or others' inboxes. Never
+reregister, invent an identity or switch transports on failure or uncertainty.
 
 <!-- include: ### 1. Embedded canonical task UNTIL ### 3. Raw/direct connection after shell registration -->
 
@@ -20,24 +17,22 @@ or switch transports to recover a failed or unknown connection.
 
 ## File reservations — REQUIRED before editing
 
-Project: `__AGENTSTACK_PROJECT_KEY__`. Before a shared project edit, call
-`reserve_files` with `ttl_seconds` at least 600. In managed `workspace-v1`
-sessions, use physical absolute paths (resolve symlinks first).
-Use the same paths for `renew_reservations` and `release_reservations`.
-Legacy relative paths and globs are accepted unchanged; the proxy does not
-infer a cwd from the namespace or protected roots.
-Use the actual schema; do not add caller or project fields. Renew long edits
-and release reservations when done.
+Project `__AGENTSTACK_PROJECT_KEY__`. Before any shared project edit, including
+shell writes, call `reserve_files` with `ttl_seconds` of at least 600. In managed
+`workspace-v1`, use physical absolute paths (resolve symlinks first). Use the
+same paths for `renew_reservations` and `release_reservations`.
+Legacy relative paths and globs work unchanged. The proxy infers no cwd from
+the namespace or protected roots. Follow the tool schema. Renew during long
+edits and release when done.
 By default, the hook automatically releases a file's reservation about 90
 seconds after the last successful `Write` or `Edit` regardless of TTL, so
 reserve the file again before editing it after a pause.
 This releases the entire legacy glob reservation covering that file.
-A conflicting reservation means stop and coordinate, not overwrite.
-Reserve even when a shell write is outside the editing guard.
+On conflict, stop and coordinate with the holder.
 
-Your own private scratch does not require a project reservation. Shared files
-outside the project are not automatically yours to edit: ask your parent
-before editing an unassigned shared area. Never bypass or approve guards.
+Your private scratch needs no project reservation. Ask your parent before
+editing unassigned shared files outside the project. Never bypass or approve
+guards.
 
 ## Messaging Other Agents
 
@@ -47,9 +42,8 @@ before editing an unassigned shared area. Never bypass or approve guards.
 
 After sending your completion report or a question that blocks your work, end your turn and keep the session open. Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop.
 
-Use notifications or an available documented wait. Otherwise save progress and
-end the turn. Do not use fetch polling, custom watchers or pane input to wait
-for or deliver messages.
+Use a documented wait or save progress and end the turn. Do not use fetch
+polling, custom watchers or pane input to wait for or deliver messages.
 
 <!-- include: ## Reading Notifications UNTIL ## Skills -->
 
@@ -66,20 +60,19 @@ settings, credentials or hook trust to bypass a refusal.
 <!-- Instance scope reservations -->
 ## File reservations — REQUIRED before editing
 
-Use `agentstack-protected-roots status --json --check-path <file>` to find the
-protected folder and its physical absolute reservation key. Before editing a
-protected file, reserve that key with a TTL of at least 600 seconds. Use the
-same key when renewing or releasing the reservation.
+Find the protected folder and physical absolute key with
+`agentstack-protected-roots status --json --check-path <file>`. Reserve the key
+before editing, with a TTL of at least 600 seconds. Reuse it to renew or release.
 
-Follow the actual tool schema. A bound proxy uses `reserve_files`,
-`renew_reservations`, and `release_reservations`. On an authenticated raw
-connection, use the reservation tools with your agent name and the absolute
-key. The active Mail instance determines the coordination scope.
+Follow the tool schema. A bound proxy uses `reserve_files`,
+`renew_reservations` and `release_reservations`. For authenticated raw calls,
+use your agent name and the absolute key. The active Mail instance sets the
+coordination scope.
 
 By default, the hook automatically releases a file's reservation about 90
 seconds after the last successful `Write` or `Edit` regardless of TTL, so
 reserve the file again before editing it after a pause.
 
-Reserve shared files through the managed connection even for shell edits.
-On conflict, coordinate with the current holder before editing. For a task in
-another shared folder, confirm your assignment with the parent first.
+Use managed reservations for shared shell edits too. On conflict, coordinate
+with the holder before editing. Confirm assignments in other shared folders
+with your parent first.

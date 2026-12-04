@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from pathlib import Path
 import uuid
 
 import pytest
@@ -55,6 +56,40 @@ def test_fresh_schema5_and_atomic_conflict(prepared):
 @pytest.fixture
 def server(prepared):
     yield from server_for(prepared, "s2c")
+
+
+@pytest.mark.parametrize("replacement_mode", [None, 0o600, 0o644], ids=[
+    "removed", "private-replacement", "public-replacement",
+])
+def test_sqlite_sidecar_unlinked_during_lookup(prepared, monkeypatch, replacement_mode):
+    runtime = S2cRuntime(prepared["config_path"])
+    journal = Path(str(runtime.paths["database"]) + "-journal")
+    journal.touch(mode=0o600)
+    lstat = Path.lstat
+    raced = False
+
+    def lstat_with_unlink(path):
+        nonlocal raced
+        if path != journal or raced:
+            return lstat(path)
+        # Complete the lookup, then unlink before collecting inode metadata.
+        with journal.open("rb") as looked_up:
+            journal.unlink()
+            removed = os.fstat(looked_up.fileno())
+        assert removed.st_nlink == 0
+        raced = True
+        if replacement_mode is not None:
+            journal.touch(mode=0o600)
+            journal.chmod(replacement_mode)
+        return removed
+
+    monkeypatch.setattr(Path, "lstat", lstat_with_unlink)
+    if replacement_mode == 0o644:
+        with pytest.raises(GlobalError, match="SQLITE_SIDECAR_UNSAFE"):
+            runtime.check_sqlite_files()
+    else:
+        runtime.check_sqlite_files()
+    assert raced
 
 
 def test_real_http_catalog_lifecycle(server):
