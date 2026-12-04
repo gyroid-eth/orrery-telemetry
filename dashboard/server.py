@@ -9807,7 +9807,7 @@ try:
     from dashboard.terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
         CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
@@ -9816,7 +9816,7 @@ except ModuleNotFoundError:
     from terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
         _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
         CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, codex_composer_footer,
         codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
         current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
@@ -9912,9 +9912,27 @@ _AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
 _AGY_MODEL_ID = r"gemini[- ]\d+(?:\.\d+)?(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
 _AGY_MODEL_FOOTER = re.compile(
     r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
-    r"(?:(?:auto|plan|accept[- ]edits)\s+·\s+)?"
+    r"(?:(?P<mode>auto|plan|accept[- ]edits)\s+·\s+)?"
     rf"(?P<model>{_AGY_MODEL_ID})(?: \((?P<label_effort>{_AGY_MODEL_EFFORT})\))?"
     rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?", re.IGNORECASE)
+_AGY_CONTROL_HINTS = {"? for shortcuts", "esc to cancel", "esc to interrupt"}
+_AGY_MENU_CONTINUATION_RE = re.compile(
+    r"(?:[2-9]|[1-9]\d+)[.)](?:\s.*)?|esc to cancel|enter to (?:select|confirm|submit)"
+    r"|↑/↓ Navigate(?: · (?:tab Amend(?: · ctrl\+g edit/expand command)?"
+    r"|enter Select(?: · (?:tab Complete|esc Skip))?|space Toggle · enter Submit · esc Skip))?",
+    re.IGNORECASE)
+_AGY_RULE = re.compile(r"[─━]{8,}")
+_AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
+_AGY_TIMER = re.compile(
+    r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?:\d+[hms](?: \d+[ms]){0,2}) timer running")
+_AGY_WORK = re.compile(
+    r"[⠁-⣿] (?:Working|Running command)(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
+_CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
+_CLAUDE_WRAPPED_PROGRESS = re.compile(
+    r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
+    r"(?: · (?:[↑↓] [\d.,]+[kKmM]? tokens|thinking|thought for \d+s))*\)")
+_CLAUDE_UPDATE_NOTICE = re.compile(
+    r" *✔ Update installed · (?:/restart to apply|Restart to update|Restart to u…)")
 _HARNESS_MODEL_PROVIDER = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 
 
@@ -10475,24 +10493,111 @@ def _model_screen_rows(text):
     return rows[max(fenced_rows, default=-1) + 1:]
 
 
-def _wrapped_codex_usage_warning_rows(rows: list[str], fenced_rows: set[int], start: int) -> set[int]:
-    """Identify adjacent rows that together form a complete native warning."""
-    warning_rows = set()
-    for index in range(start, len(rows) - 1):
+def _notice_rows(rows, fenced_rows, start, pattern, *, limit, marker="⚠", wrapped_only=False):
+    """Identify complete native diagnostics with adjacent indented continuations."""
+    matched = set()
+    for index in range(start, len(rows)):
         joined = rows[index].rstrip()
-        if index in fenced_rows or not joined.lstrip().startswith("⚠"):
+        if index in fenced_rows or not joined.lstrip().startswith(marker):
             continue
-        end = index
-        for continuation in range(index + 1, min(index + 5, len(rows))):
+        end = index if not wrapped_only and pattern.fullmatch(joined) else None
+        for continuation in range(index + 1, min(index + limit, len(rows))):
             row = rows[continuation].rstrip()
             if continuation in fenced_rows or not row.startswith((" ", "\t")):
                 break
             joined += " " + row.lstrip()
-            if _CODEX_USAGE_WARNING_RE.fullmatch(joined):
+            if pattern.fullmatch(joined):
                 end = continuation
-        if end > index:
-            warning_rows.update(range(index, end + 1))
-    return warning_rows
+        if end is not None:
+            matched.update(range(index, end + 1))
+    return matched
+
+
+def _activity_boundary(value):
+    """Visible prompts, replies and controls interrupt a decoration or draft."""
+    return (value.startswith(("⏺", "❯", "›", ">", "```", "~~~", "Hooks need review",
+                              "Run this command?", "Allow calling this tool?", "Allow access to this URL?"))
+            or value.lower().startswith(("esc to ", "enter to ", "↑/↓"))
+            or _NUMBERED_OPTION_RE.match(value) or _ASK_Q_RE.match(value)
+            or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value))
+
+
+def _claude_wrapped_progress(label):
+    task, ellipsis, progress = label.partition("…")
+    if ellipsis and _WORK_CLAUDE_TASK_RE.fullmatch(task + ellipsis):
+        return _CLAUDE_WRAPPED_PROGRESS.fullmatch(progress.strip())
+    return None
+
+
+def _agy_runtime_activity(lines, fenced_rows):
+    """Read an Antigravity status only at a complete current composer."""
+    start = max(0, len(lines) - 20)
+    rows = [(index, lines[index].rstrip())
+            for index in range(start, len(lines)) if lines[index].strip()]
+    if not rows:
+        return None
+    footer_index, footer = rows.pop()
+    status = _AGY_MODEL_FOOTER.fullmatch(footer.strip())
+    if not status or not status["mode"]:
+        return None
+    if rows and rows[-1][1].strip() in _AGY_CONTROL_HINTS:
+        rows.pop()
+    if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
+        return None
+    _, lower_rule = rows.pop()
+    timers = _notice_rows(lines, fenced_rows, start, _AGY_TIMER, limit=3, marker="●")
+    if rows and rows[-1][0] in timers:
+        while rows and rows[-1][0] in timers:
+            rows.pop()
+        if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
+            return None
+        _, lower_rule = rows.pop()
+    # Keep the border's column and start at the outermost eligible pair.
+    for offset in range(1, len(rows)):
+        upper_index, upper_rule = rows[offset - 1]
+        prompt_index, row = rows[offset]
+        if (upper_rule != lower_rule or prompt_index != upper_index + 1
+                or upper_index in fenced_rows or prompt_index in fenced_rows):
+            continue
+        prompt = _AGY_PROMPT.fullmatch(row)
+        if prompt is None:
+            continue
+        if _NUMBERED_OPTION_RE.match(prompt[1] or ""):
+            # A past menu has a continuation before the next divider.
+            if offset + 1 < len(rows):
+                next_index, next_row = rows[offset + 1]
+                next_row = next_row.strip()
+                if next_index not in fenced_rows and (
+                    _AGY_MENU_CONTINUATION_RE.fullmatch(next_row)
+                    or (next_row.lower().startswith("esc to cancel  ")
+                        and (approval_footer := _AGY_MODEL_FOOTER.fullmatch(next_row))
+                        and approval_footer["mode"] and approval_footer["effort"])
+                ):
+                    continue
+            return None
+        break
+    else:
+        return None
+    if any(index in fenced_rows for index in range(prompt_index, footer_index + 1)):
+        return None
+    for index, draft in rows[offset + 1:]:
+        value = draft.strip()
+        if quote := _AGY_PROMPT.fullmatch(value):
+            value = quote[1] or ""
+        if (_AGY_RULE.fullmatch(value) or index in timers
+                or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
+            return None
+    del rows[offset:]
+    # A top border and a native timer can sit between the spinner and prompt.
+    for index, row in reversed(rows[-5:]):
+        if index in fenced_rows:
+            break
+        if _AGY_RULE.fullmatch(row.strip()) or index in timers:
+            continue
+        if _AGY_WORK.fullmatch(row):
+            return "work", row
+        break
+    return "wait", ""
 
 
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
@@ -10505,6 +10610,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     """
     lines = text.splitlines()
     fenced_rows = _pane_fenced_rows(lines)
+    if agy := _agy_runtime_activity(lines, fenced_rows):
+        return agy
 
     def rule(line):
         # Newer Claude Code may label the input border with the session name
@@ -10546,8 +10653,15 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     def clipped_status(line):
         return _CLIPPED_CTX_STATUS_RE.search(line) is not None
 
+    def status_boundary(value):
+        return (_activity_boundary(value) or value.startswith(("●", "•"))
+                or (value and _is_activity_glyph(value[0])
+                    and ("…" in value or _LAST_T_RE.search(value))))
+
     def chrome(line):
         row = line.strip()
+        if row.startswith("⚠") or status_boundary(row):
+            return False
         if _CODEX_MODEL_FOOTER_RE.match(row) and not codex_inline_weekly_valid(row):
             return False
         return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
@@ -10555,10 +10669,46 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
                 or row.startswith(("? for shortcuts", "⏵", "←", "→")))
 
+    def claude_footer(row):
+        return usage_footer(row) or mode_footer(row) or any(
+            _CTX_RE.fullmatch(field) or (field.startswith("ctx:") and clipped_status(field))
+            for field in (part.strip() for part in row.split("|"))
+        )
+
+    def claude_warnings(start):
+        # Accept a bounded block only between the lower rule and a real
+        # footer. Every continuation belongs to an indented warning head.
+        warning = set()
+        indent = None
+        for index in range(start, min(start + 9, len(lines))):
+            row = lines[index]
+            value = row.strip()
+            if index in fenced_rows or status_boundary(value):
+                break
+            if not value:
+                indent = None
+                continue
+            if head := _CLAUDE_WARNING_START.fullmatch(row.rstrip()):
+                indent, value = head.groups()
+                if status_boundary(value):
+                    break
+            elif value.startswith("⚠"):
+                break
+            elif claude_footer(row):
+                return warning
+            elif indent is None or not row.startswith(indent):
+                break
+            if (rule(value) or _is_activity_glyph(value[0])
+                    or value.startswith(("●", "⏵", "⏸", "←", "→"))):
+                break
+            warning.add(index)
+        return set()
+
     # Only a complete composer suffix can supersede old modal text. Numbered
     # choices use the same pointer, but are not an ordinary input prompt.
     composer = None
     verified_codex = None
+    codex_warning_suffix = claude_warning_suffix = False
     for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
         # Draft lines are indented, even when they quote a terminal prompt.
         prompt = re.fullmatch(r"[❯›](?:\s+(.*))?", lines[index])
@@ -10568,6 +10718,17 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         is_codex = lines[index].startswith("›")
         if is_codex:
             verified_codex = codex_composer_footer(suffix, prompt[1])
+            if verified_codex is None:
+                start = index + 1
+                if not _codex_empty_prompt(prompt[1]):
+                    # A draft's own warning-shaped lines are still draft.
+                    # Only inspect rows beyond its original blank separator.
+                    start = next((i + 1 for i in range(start, len(lines)) if not lines[i].strip()), len(lines))
+                warning = _notice_rows(lines, fenced_rows, start, _CODEX_USAGE_WARNING_RE, limit=5)
+                if warning:
+                    footer = [row for i, row in enumerate(suffix, index + 1) if i not in warning]
+                    verified_codex = codex_composer_footer(footer, prompt[1])
+                    codex_warning_suffix = verified_codex is not None
             if verified_codex:
                 composer = index
                 break
@@ -10581,8 +10742,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                    or usage_footer(row) or mode_footer(row)
                    or row.strip().startswith("? for shortcuts") for row in suffix):
             continue
-        if all(chrome(row) for row in suffix):
+        warning = set()
+        if (not is_codex and index > 0 and index - 1 not in fenced_rows
+                and rule(lines[index - 1]) and suffix and rule(suffix[0])):
+            warning = claude_warnings(index + 2)
+        if all(i in warning or chrome(row) for i, row in enumerate(suffix, index + 1)):
             composer = index
+            claude_warning_suffix = bool(warning)
             break
     extended_codex_footer = verified_codex is not None and verified_codex.extended
     codex_composer = (composer is not None and lines[composer].startswith("›")
@@ -10592,6 +10758,14 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     current = lines[:composer] if composer is not None else lines[:]
     while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
         current.pop()
+    claude_decorated = claude_warning_suffix
+    if (composer is not None and composer > 0 and lines[composer].startswith("❯")
+            and rule(lines[composer - 1]) and current
+            and len(current) - 1 not in fenced_rows and _CLAUDE_UPDATE_NOTICE.fullmatch(current[-1])):
+        claude_decorated = True
+        current.pop()
+        while current and not current[-1].strip():
+            current.pop()
 
     # Only complete native queue chrome may expose the work block above it.
     queue_removed = False
@@ -10619,7 +10793,8 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
     if codex_composer:
         # Background waits, extended footers, and wrapped warnings require a current native status block.
         scan_start = generic_scan_stop + 1
-        wrapped_warning_rows = (_wrapped_codex_usage_warning_rows(current, fenced_rows, scan_start)
+        wrapped_warning_rows = (_notice_rows(current, fenced_rows, scan_start, _CODEX_USAGE_WARNING_RE,
+                                              limit=5, wrapped_only=True)
                                 if verified_codex is not None else set())
         for index in range(len(current) - 1, scan_start - 1, -1):
             if index in fenced_rows:
@@ -10629,10 +10804,16 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 continue
             if extended_codex_footer and row.startswith("  └ Tip: "):
                 continue
+            if (codex_warning_suffix and row.startswith("  ") and index > scan_start
+                    and index - 1 not in fenced_rows):
+                glyph = current[index - 1].rstrip()
+                if len(glyph) == 1 and glyph in _CODEX_WORK_GLYPHS:
+                    row = f"{glyph} {row.lstrip()}"
             # A single detail row is part of the spinner directly above it.
             if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
                 row = current[index - 1].rstrip()
-            if (extended_codex_footer or wrapped_warning_rows or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
+            if (extended_codex_footer or codex_warning_suffix or wrapped_warning_rows
+                    or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
                 _CODEX_NATIVE_WORK_RE.fullmatch(row)
                 or _CODEX_BARE_WORK_RE.fullmatch(row)
                 or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(row)
@@ -10640,7 +10821,7 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             ):
                 return "work", row
             break
-        if extended_codex_footer:
+        if extended_codex_footer or codex_warning_suffix:
             return "wait", ""
         # The generic scan may only see work below the newest wrapped warning.
         generic_scan_stop = max(wrapped_warning_rows, default=generic_scan_stop)
@@ -10657,6 +10838,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
                 and not value.startswith(("⏺", "❯", "›", "```", "~~~", "Hooks need review"))
                 and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
                 and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
+
+    def claude_widget_tail(rows):
+        rows = [row for row in rows if row.strip()]
+        return (not rows or (len(rows) > 1 and rows[0].startswith("  ")
+                            and rows[0].strip() == "Current tasks"
+                            and all(row.startswith("    ") and not _activity_boundary(row.strip())
+                                    for row in rows[1:])))
 
     # Retain the existing 25-line task-widget window. Only indented widget
     # continuations may follow a live work label; replies and later controls
@@ -10678,7 +10866,17 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
             if any(not row.strip() for row in label):
                 continue
             candidate = "\n".join(row.strip() for row in label)
-            if candidate == "esc to interrupt":
+            if claude_decorated:
+                if not claude_widget_tail(block[width:]):
+                    continue
+                if any("…" in row for row in label[:-1]):
+                    # A spinner can wrap its elapsed/token counters. Other
+                    # prose following its completed label is a boundary.
+                    joined = " ".join(row.strip() for row in label)
+                    if not _claude_wrapped_progress(joined):
+                        continue
+                    candidate = joined
+            if candidate == "esc to interrupt" and not claude_decorated:
                 return "work", candidate
             codex_glyph = candidate[0] in _CODEX_WORK_GLYPHS
             if not (_is_activity_glyph(candidate[0]) or codex_glyph):
@@ -10742,6 +10940,8 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     work_secs = work_disp = last_disp = None
     if act == "work":
         t = _ACTIVE_T_RE.search(work_block) or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(work_block)
+        if t is None and "\n" in work_block:
+            t = _claude_wrapped_progress(" ".join(work_block.split()))
         if t:
             work_secs, work_disp = _dur(
                 int(t.group(1) or 0), int(t.group(2) or 0), int(t.group(3)))
