@@ -2413,20 +2413,15 @@ def _history_cutoff(days: float | None, *, live_ids: tuple[int, ...] = ()) -> tu
     return "AND a.last_active_ts > datetime('now', ?)", window
 
 
-def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree,
-                    bridge_running: bool = False) -> tuple[str, str, bool, dict | None]:
+def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree) -> tuple[str, str, bool, dict | None]:
     """(program, category, running, watcher health) of one live tmux session.
 
-    The DECK and by-name lookup share the provider process checks. The DECK
-    can also display a verified bridge as running independently of its pane.
+    The DECK and by-name lookup share the provider process checks.
     """
     program = (m or {}).get("program") or ""
     if not program and s.get("mail_disabled") == "1" and s.get("claude_conversation_receipt"):
         # The owner may still be retired and absent from the active Mail roster.
         program = (_claude_registration(name) or {}).get("program", "")
-    if bridge_running:
-        return program, classify(name, s["cmd"], s["title"], True,
-                                 program=program, agent_alive=True), True, None
     agent_alive = (
         _agent_process_alive(s.get("pane_pid"), process_tree, program)
         if m is not None
@@ -2490,13 +2485,14 @@ def _mail_registrations(con, name: str | None = None) -> dict[str, dict]:
     chosen: dict[str, dict] = {}
     for r in rows:  # ascending: the last row of a name is the one chosen
         chosen[r["name"]] = {
-            "mail_agent_id": r["id"],
             "model": _display_model(r["model"]),
             "model_raw": r["model"],
             "program": r["program"],
             "task": r["task_description"] or "",
             "last_active": _iso_to_epoch(r["last_active_ts"]),
         }
+        if _INSTANCE_SCOPE is not None:
+            chosen[r["name"]]["mail_agent_id"] = r["id"]
     return chosen
 
 
@@ -2533,9 +2529,8 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         row = {"name": name, "category": cat, "running": running,
                "attached": s["attached"], "program": program, "created": s["created"],
                **harness_runtime.metadata(RUNTIME_DIR, name, program)}
-        mail_agent_id = (m or {}).get("mail_agent_id")
-        if mail_agent_id is not None or _INSTANCE_SCOPE is not None:
-            row["mail_agent_id"] = mail_agent_id
+        if _INSTANCE_SCOPE is not None:
+            row["mail_agent_id"] = m.get("mail_agent_id") if m is not None else None
         return row
     project_key = _project_key()
     if not project_key:
@@ -3676,11 +3671,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
-    running_bridges = _running_persistent_bridges(persistent_profiles)
-    pane_bridges = {name for name, agent_id in running_bridges.items()
-                    if mail_agents.get(name, {}).get("mail_agent_id") == agent_id}
-    classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree,
-                                             name in pane_bridges)
+    running_bridges = _running_persistent_bridges(
+        {name: profiles for name, profiles in persistent_profiles.items() if name not in sessions}
+    )
+    classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree)
                        for name, session in sessions.items()}
     with _TPATH_LOCK:
         claude_path_generation = _TPATH_GENERATION
@@ -3688,7 +3682,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     screens, environment = _roster_tmux_observations(sessions, classifications)
     record_timing("pane_runtime")
     rows = []
-    bridge_rows = set()
     runtime_by_name = {}
     pane_bindings = {}
     claude_history_index = None
@@ -3763,8 +3756,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 **reader_fields,
             }
         )
-        if name in pane_bridges:
-            bridge_rows.add(id(rows[-1]))
         if _INSTANCE_SCOPE is not None:
             binding = None
             agent_id = m.get("mail_agent_id") if registrations and m else None
@@ -3843,12 +3834,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     _apply_codex_app_runtime(row, runtime)
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
-                if running_bridges.get(r["name"]) == r["id"]:
-                    bridge_rows.add(id(row))
-                    if not row["running"]:
-                        row.update(category="agent", running=True)
-                        if pane_row is None:
-                            row["terminal"] = False
+                if not row["running"] and running_bridges.get(r["name"]) == r["id"]:
+                    row.update(category="agent", running=True, terminal=False)
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -3856,7 +3843,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 else:
                     # Keep one display row for the name. An unbound pane
                     # cannot hide the Mail registration or supply its state.
-                    bridge_rows.discard(id(rows[pane_row]))
                     rows[pane_row] = row
                     unbound_panes.add(r["name"])
                     runtime_by_name.pop(r["name"], None)
@@ -4052,7 +4038,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                                                        lambda: file_version(path), harness_metadata))
         else:
             row.update(harness_metadata())
-        profile = _persistent_profile_display(persistent_profiles.get(name, []), bridge_running=id(row) in bridge_rows)
+        profile = _persistent_profile_display(
+            persistent_profiles.get(name, []), bridge_running=row.get("terminal") is False,
+        )
         row.update(
             profile_provider=profile.get("profile_provider", ""),
             parentless=profile.get("parentless"),
@@ -4986,7 +4974,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool, running_bridges:
     else:
         # running_set: claude/node プロセスが alive な tmux session のみ。
         # zsh husk (session 残存だが claude 非稼働) は除外する。
-        running_set = set(running_bridges)
+        running_set = running_bridges - sessions.keys()
         for nm, s in sessions.items():
             t = (s.get("title") or "").strip()
             running = s["cmd"] in ("node", "claude") or bool(
@@ -5074,9 +5062,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
     persistent_profiles = _persistent_profiles()
     running_bridges = _graph_running_bridges(nodes, persistent_profiles)
+    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
+    running_bridges -= sessions.keys()
     profile_display = {name: _persistent_profile_display(profiles, bridge_running=name in running_bridges)
                        for name, profiles in persistent_profiles.items()}
-    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
     now_real = int(time.time())
     claude_index = None
 
@@ -5110,8 +5099,8 @@ def graph_payload(days: float, show_all: bool) -> dict:
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
-        bridge_running = name in running_bridges
         if not s:
+            bridge_running = name in running_bridges
             if program == "codex-app" and (rec := codex_apps.get(name)):
                 app = _codex_app_live(rec)
                 if app["running"] or not bridge_running:
@@ -5132,7 +5121,6 @@ def graph_payload(days: float, show_all: bool) -> dict:
             running = False
         elif program and program.startswith("codex") and not running:
             running = True
-        running = running or bridge_running
         live_txt = ""
         if t and t not in (s.get("cmd", ""), name) and not t.startswith("/"):
             live_txt = t
@@ -5162,7 +5150,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "running": running,
             "attached": s.get("attached", False),
             "live": live_txt,
-            "state": ("unknown" if not bridge_running and program in harness_runtime.HARNESSES and agent_alive is None
+            "state": ("unknown" if program in harness_runtime.HARNESSES and agent_alive is None
                       else "run" if running else "finished"),
             "sig": round(sig, 3) if running else 0.0,
             "ctx_used": context.get("ctx_used", rt.get("ctx_used")),
@@ -12238,12 +12226,13 @@ def do_kill(session: str, mode: str = "both") -> dict:
     target = None
     bridge_id = None
     try:
-        target = lookup_agent(session)  # by name: however old the agent is
-        if target is not None and not target.get("running"):
+        sessions = tmux_state()
+        has_pane = session in sessions
+        target = lookup_agent(session, sessions=sessions)  # by name: however old the agent is
+        # A pane's tmux cleanup is independent of the Mail registration to retire.
+        if target is not None and not target.get("running") and (not has_pane or mode != "tmux"):
             profiles = _persistent_profiles().get(session, [])
             bridge_id = _running_persistent_bridges({session: profiles}).get(session)
-            if bridge_id is not None and target.get("mail_agent_id") == bridge_id:
-                target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
@@ -12253,6 +12242,8 @@ def do_kill(session: str, mode: str = "both") -> dict:
         return {"ok": False,
                 "error": running_error,
                 "category": target.get("category")}
+    if mode == "tmux" and not has_pane and bridge_id is not None and target.get("mail_agent_id") == bridge_id:
+        return {"ok": False, "error": running_error, "category": "agent"}
     # attached=True は「人間が現に画面で見ている tmux client がいる」状態。
     # running 判定が /compact 等で false negative になっても、attached は
     # tmux 直接シグナルで信頼できる。2026-05-20 SilverBoltzmann kill 起点の
@@ -12294,10 +12285,9 @@ def do_kill(session: str, mode: str = "both") -> dict:
         elif row["retired_at"]:
             actions.append("retire-already")
         elif bridge_id is not None and row["id"] == bridge_id:
-            # The project registration to retire can differ from the tmux row's registration.
-            if mode == "retire":
-                return {"ok": False, "error": running_error, "category": "agent"}
             actions.append("retire-running")
+            if mode == "retire" or not has_pane:
+                return {"ok": False, "error": running_error, "category": "agent", "actions": actions}
         else:
             # `retire_agent` is the published MCP tool; loopback callers may
             # soft-retire without the registration token. The old mail UI's

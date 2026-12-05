@@ -150,11 +150,8 @@ def test_bulk_exit_body_is_unchanged():
     assert out["calls"] == [["/api/exit", {"session": "LiveCurie"}]]
 
 
-@pytest.mark.parametrize("view", ["deck", "net"])
-def test_terminal_less_bridge_detail_panel_sends_no_terminal_action(view):
-    row = {"name": "BridgeBot", "running": True, "present": True, "terminal": False,
-           "resume_capability": "no_history"}
-    out = _run(f"""
+def _panel_outcome(view, *, deck_row, net_row):
+    return _run(f"""
     view={json.dumps(view)};
     const {{a,g}}=panelAgentState(panelName);
     renderPanelButtons(a,g);
@@ -162,7 +159,14 @@ def test_terminal_less_bridge_detail_panel_sends_no_terminal_action(view):
     open.click();
     if(exit.style.display!=='none'&&!exit.disabled)await exitPanelAgent();
     toast(open.textContent,String(open.disabled)+':'+exit.style.display);
-    """, embed=True, reply={"ok": True}, rows=[row], net_rows=[row], terminal_actions=True)
+    """, embed=True, reply={"ok": True}, rows=[deck_row], net_rows=[net_row], terminal_actions=True)
+
+
+@pytest.mark.parametrize("view", ["deck", "net"])
+def test_terminal_less_bridge_detail_panel_sends_no_terminal_action(view):
+    row = {"name": "BridgeBot", "running": True, "present": True, "terminal": False,
+           "resume_capability": "no_history"}
+    out = _panel_outcome(view, deck_row=row, net_row=row)
     assert out["calls"] == []
     assert out["posted"] == []
     assert out["toasts"] == [["RESUME UNAVAILABLE", "true:none", False]]
