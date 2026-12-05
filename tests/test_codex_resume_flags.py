@@ -1297,18 +1297,23 @@ def test_installed_bootstrap_creates_a_fresh_resume_generation(policy_env):
     runtime = tmp_path / "runtime"
     _seed_child_identity(runtime, project, write_home=False)
     _seed_bound_receipt(runtime, project, tmp_path / "prior-rollout.jsonl")
+    child_cli_home = tmp_path / "child-cli-home"
+    child_cli_home.mkdir()
+    (child_cli_home / "sessions").mkdir()
     command = (
         "AGENTSTACK_CODEX_LAUNCH_BINDING=/parent/launch.json; "
         "AGENTSTACK_CODEX_LAUNCH_ID=parent-launch; "
         f'source "{bootstrap}" "{project}" >/dev/null; '
-        "status=$?; printf '%s|%s|%s\n' \"$status\" "
-        '"$AGENTSTACK_CODEX_LAUNCH_BINDING" "$AGENTSTACK_CODEX_LAUNCH_ID"'
+        "status=$?; printf '%s|%s|%s|%s\n' \"$status\" "
+        '"$AGENTSTACK_CODEX_LAUNCH_BINDING" "$AGENTSTACK_CODEX_LAUNCH_ID" '
+        '"${CODEX_HOME:-}"'
     )
     result = subprocess.run(
         ["bash", "-c", command],
         env={
             "PATH": "/usr/bin:/bin",
             "HOME": str(tmp_path / "clean-home"),
+            "CODEX_HOME": str(child_cli_home),
             "AGENTSTACK_PROJECT_KEY": str(project),
             "AGENTSTACK_RUNTIME_DIR": str(runtime),
             "AGENTSTACK_HOOKS_DIR": str(hooks),
@@ -1324,8 +1329,13 @@ def test_installed_bootstrap_creates_a_fresh_resume_generation(policy_env):
         capture_output=True,
         check=False,
     )
-    status, launch_path, launch_id = result.stdout.strip().split("|")
+    status, launch_path, launch_id, codex_home = result.stdout.strip().split("|")
     assert status == "0", result.stderr
+    # The bootstrap rebuilds the per-agent home only for a standalone launch;
+    # a child resume keeps the home the dashboard exported.
+    assert codex_home == str(child_cli_home)
+    assert not (runtime / "child-agents" / f"{AGENT}.codex-home").exists()
+    assert "Could not prepare a per-agent Codex home" not in result.stderr
     assert launch_path == str(runtime / "codex_launches" / "73.json")
     assert launch_id and launch_id != "parent-launch"
     launch = json.loads(Path(launch_path).read_text(encoding="utf-8"))
@@ -1498,6 +1508,10 @@ exec bash -c '
         assert codex_home == str(generated_home)
         assert reserved == "1"
         assert (generated_home / "sessions").readlink() == source_home / "sessions"
+        assert (generated_home / "archived_sessions").readlink() == (
+            source_home / "archived_sessions"
+        )
+        assert (source_home / "archived_sessions").is_dir()
         assert (generated_home / "auth.json").readlink() == source_home / "auth.json"
         assert (generated_home / "rules").readlink() == source_home / "rules"
         config_text = (generated_home / "config.toml").read_text(encoding="utf-8")
@@ -1529,6 +1543,24 @@ exec bash -c '
         launch_id=launch_id,
     )
 
+    resume_codex_home = tmp_path / "dashboard default codex home"
+    (resume_codex_home / "sessions").mkdir(parents=True)
+    if not invalid_config and registered_token == OWNER_TOKEN:
+        # Simulate a home built before archived_sessions was linked: Codex
+        # wrote the archive into the generated home, not the shared home.
+        archived = generated_home / "archived_sessions"
+        if archived.is_symlink():
+            archived.unlink()
+        elif archived.exists():
+            shutil.rmtree(archived)
+        shared_archive = source_home / "archived_sessions"
+        if shared_archive.is_dir() and not shared_archive.is_symlink():
+            shared_archive.rmdir()
+        archived.mkdir()
+        (archived / "rollout-archived-a.jsonl").write_text(
+            '{"type": "session_meta"}\n', encoding="utf-8"
+        )
+
     resume_env = {
         **env,
         "AGENTSTACK_RESERVED_IDENTITY": "1",
@@ -1537,13 +1569,15 @@ exec bash -c '
         "AGENTSTACK_CODEX_LAUNCH_ORIGIN": "standalone",
         "AGENT_NAME": "TopLevelCodex",
     }
+    if not invalid_config and registered_token == OWNER_TOKEN:
+        # The dashboard's new shell does not carry the startup CODEX_HOME.
+        resume_env["CODEX_HOME"] = str(resume_codex_home)
     resumed = run_bootstrap(resume_env)
     assert resumed.returncode == 0, resumed.stderr
     assert mail_calls.read_text(encoding="utf-8").splitlines() == [
         "health_check", "health_check", "unretire_agent",
     ]
     _, resumed_path, resumed_id, resumed_home, _ = resumed.stdout.splitlines()[-5:]
-    assert resumed_home == str(source_home)
     assert resumed_path == launch_path
     assert resumed_id and resumed_id != launch_id
     resume_launch = json.loads(Path(resumed_path).read_text(encoding="utf-8"))
@@ -1553,6 +1587,30 @@ exec bash -c '
     assert resume_launch["launch_origin"] == "standalone"
     assert "codex_mcp_profile" not in resume_launch
     assert not (runtime / "child-agents" / "TopLevelCodex.json").exists()
+    if invalid_config or registered_token != OWNER_TOKEN:
+        assert warning in resumed.stderr
+        assert resumed_home == str(source_home)
+    else:
+        assert warning not in resumed.stderr
+        assert resumed_home == codex_home
+        assert resumed_home == str(generated_home)
+        # The resumed CLI reaches the conversation through the same shared
+        # sessions directory that the startup launch used, even though this
+        # shell's CODEX_HOME is the dashboard default.
+        assert (generated_home / "sessions").readlink() == source_home / "sessions"
+        assert os.path.realpath(generated_home / "sessions") == os.path.realpath(
+            source_home / "sessions"
+        )
+        # The archive written into the old generated home survives the rebuild.
+        shared_archive = source_home / "archived_sessions"
+        assert (shared_archive / "rollout-archived-a.jsonl").is_file()
+        assert (generated_home / "archived_sessions").readlink() == shared_archive
+        assert (
+            generated_home / "archived_sessions" / "rollout-archived-a.jsonl"
+        ).is_file()
+        resumed_config = (generated_home / "config.toml").read_text(encoding="utf-8")
+        for token in tokens:
+            assert token not in resumed_config
 
     if not invalid_config and registered_token == OWNER_TOKEN:
         for failing_tool, warning_text in (
@@ -1562,6 +1620,85 @@ exec bash -c '
             failed = run_bootstrap({**resume_env, "TEST_FAIL_CALL": failing_tool})
             assert failed.returncode == 1
             assert warning_text in failed.stderr
+
+
+def test_archived_sessions_stop_when_a_shared_name_exists(tmp_path):
+    source = tmp_path / "shared-codex-home"
+    home = tmp_path / "runtime" / "child-agents" / "ArchiveCodex.codex-home"
+    old_archive = home / "archived_sessions"
+    shared_archive = source / "archived_sessions"
+    old_archive.mkdir(parents=True)
+    shared_archive.mkdir(parents=True)
+    old_file = old_archive / "rollout-a.jsonl"
+    shared_file = shared_archive / "rollout-a.jsonl"
+    old_file.write_text("old\n", encoding="utf-8")
+    shared_file.write_text("shared\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"rollout-a\.jsonl.*File exists"):
+        child_resume._adopt_archived_sessions(home, source)
+
+    assert old_file.read_text(encoding="utf-8") == "old\n"
+    assert shared_file.read_text(encoding="utf-8") == "shared\n"
+
+
+def test_archived_sessions_stop_when_shared_points_into_the_rebuilt_home(tmp_path):
+    source = tmp_path / "shared-codex-home"
+    source.mkdir()
+    home = tmp_path / "runtime" / "child-agents" / "ArchiveCodex.codex-home"
+    archived = home / "archived_sessions"
+    archived.mkdir(parents=True)
+    (archived / "rollout-a.jsonl").write_text("a\n", encoding="utf-8")
+    (source / "archived_sessions").symlink_to(archived, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="resolves inside"):
+        child_resume._adopt_archived_sessions(home, source)
+
+    assert (archived / "rollout-a.jsonl").read_text(encoding="utf-8") == "a\n"
+
+
+def test_build_home_succeeds_without_archive_link_when_shared_home_is_read_only(
+    tmp_path, monkeypatch, capsys
+):
+    runtime = tmp_path / "runtime"
+    source = tmp_path / "shared-codex-home"
+    source.mkdir()
+    (source / "config.toml").write_text("", encoding="utf-8")
+    (source / "sessions").mkdir()
+    (source / "history.jsonl").write_text("", encoding="utf-8")
+    (source / "session_index.jsonl").write_text("", encoding="utf-8")
+    token = runtime / "agent_token_ArchiveCodex"
+    _write_private(token, "archive-owner-token")
+    runner = tmp_path / "run-mcp.sh"
+    runner.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    runner.chmod(0o755)
+    monkeypatch.setenv("AGS_REGISTERED_REGISTRATION_TOKEN", "archive-owner-token")
+    archive_path = source / "archived_sessions"
+    real_mkdir = Path.mkdir
+
+    def deny_shared_archive(path, *args, **kwargs):
+        if path == archive_path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", deny_shared_archive)
+    home = child_resume.build_home(
+        home=runtime / "child-agents" / "ArchiveCodex.codex-home",
+        source=source,
+        runner=runner,
+        child="ArchiveCodex",
+        project_key="/p",
+        token_file=token,
+        mcp_url="http://127.0.0.1:9/mcp",
+        mail_env="",
+        runtime_dir=runtime,
+        bearer_mode="disabled",
+        python_bin="",
+        mcp_profile="inherit",
+        standalone=True,
+    )
+    assert home.is_dir()
+    assert not (home / "archived_sessions").exists()
+    assert "could not create the shared Codex archive" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
