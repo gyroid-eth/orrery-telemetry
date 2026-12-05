@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+import functools
 import json
 from pathlib import Path
 import sqlite3
@@ -10,7 +11,7 @@ import unicodedata
 from fastmcp import Client
 import pytest
 
-from agentstack_mail import app, config, db
+from agentstack_mail import app, config, db, enrollment
 from agentstack_mail.contract import OPTIONAL_SCOPE_ARGUMENTS
 from test_identity_contract import _configure_isolated_runtime, _payload
 
@@ -277,6 +278,27 @@ def test_agent_registered_after_cutover_answers_to_every_retained_key(store, tmp
             broadcast = await call(client, "send_message", **message, to=[], broadcast=True)
             delivered = {name for delivery in broadcast["deliveries"] for name in delivery["payload"]["to"]}
             assert delivered == {"BlueLake", "NewerFixture"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["human_key", "slug"])
+def test_enrollment_target_follows_the_same_origin_rule(store, tmp_path, field):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, second, target = await merge_projects(client, store, tmp_path)
+            blue = await call(client, "whois", agent_name="BlueLake")
+            later = await call(client, "register_agent", name="LaterFixture", program="codex",
+                               model="fixture", registration_token="later-owner")
+        inspect = functools.partial(enrollment.inspect_target, instance_id="fixture", expected_name=None)
+        own, other = first[field], second[field]
+
+        assert (await inspect(project_key=own, agent_id=blue["id"]))["ok"] is True
+        for key in (own, other):
+            answer = await inspect(project_key=key, agent_id=later["id"])
+            assert answer["ok"] is True and answer["name"] == "LaterFixture", answer
+        answer = await inspect(project_key=own, agent_id=target["id"])
+        assert (answer["ok"], answer["reason"]) == (False, "agent-not-found")
 
     asyncio.run(run())
 
