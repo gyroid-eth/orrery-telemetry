@@ -33,6 +33,11 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | **Mobile Relay** | スマホ・タブレット向け画面の配信と、Tailscale 経由の安全な状態閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
 | **Installer & Diagnostics** | macOS / Ubuntu / WSL2 向け導入（`scripts/install.sh`）・診断（`agentstack-doctor`）・自己検査（`agentstack-selftest`） | ローカル CLI |
 
+新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
+canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
+`instance` scope で始まります。切替作業は不要です。既存の `project` scope 環境は
+installer が変更しません。切り替える場合だけ `agentstack-scope-migrate` を使います。
+
 ---
 
 ## リポジトリ構成

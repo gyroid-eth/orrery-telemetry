@@ -1574,6 +1574,67 @@ def test_healthy_instance_reports_protection_discrepancy_without_stop(tmp_path, 
         stack.close()
 
 
+def test_already_instance_keeps_missing_component_capability_in_notes(tmp_path):
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    stack = Stack(tmp_path, projects=[{"slug": "one"}], scope_mode="instance", source_id=source)
+    try:
+        state_path = stack.home / "install-state.json"
+        state = json.loads(state_path.read_text())
+        # A fresh installation without a Cockpit has no cockpit record; the
+        # cutover capability for it must not block a database already in scope.
+        state["installed_capabilities"] = {
+            "instance_origin_key_v1": True,
+            "dashboard_instance_resume_v1": True,
+        }
+        state["components"] = {"dashboard": {"installed_capabilities": {
+            "dashboard_instance_resume_v1": True}}}
+        state_path.write_text(json.dumps(state))
+        deployment_path = Path(state["agent_mail"]["deployment_metadata"])
+        deployment = json.loads(deployment_path.read_text())
+        deployment["installed_capabilities"] = {"instance_origin_key_v1": True}
+        deployment_path.write_text(json.dumps(deployment))
+        before = _snapshot(stack)
+
+        rc, plan, _ = run(stack, "--for-cutover")
+
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["cutover"] == {
+            "result": "not-needed", "reason": "ALREADY_INSTANCE", "exit_code": 0}
+        assert plan["preflight_checks"]["result"] == "ready"
+        assert any("CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" in note
+                   for note in plan["notes"])
+        assert "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" not in {
+            reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_already_instance_keeps_runtime_preflight_findings_blocking(tmp_path, monkeypatch):
+    from bin.lib import scope_migrate
+
+    stack = Stack(tmp_path, projects=[{"slug": "one"}], scope_mode="instance")
+    try:
+        runner = stack.home / "mail-service/renders/old/run-agentstack-mail.sh"
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        runner.write_text("#!/bin/sh\n")
+        runner.chmod(0o755)
+        monkeypatch.setattr(
+            scope_migrate.checks, "legacy_mail_loops",
+            lambda *args, **kwargs: {
+                "verified": True,
+                "loops": [{"pid": os.getpid() + 1, "path": str(runner)}],
+            })
+
+        plan = scope_migrate.build_plan(stack.home, mail_mode="keep")
+
+        assert plan["result"] == "blocked", plan["reasons"]
+        assert "PREFLIGHT_LEGACY_MAIL_LOOP" in {
+            reason["code"] for reason in plan["reasons"]}
+    finally:
+        stack.close()
+
+
 def test_bridge_directory_without_record_is_unknown(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:

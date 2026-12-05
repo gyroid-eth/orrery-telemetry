@@ -97,6 +97,12 @@ with the fixed `orrery-mail` client key.
 
 ### Migration preflight
 
+New installations start in `instance` scope. When the installer initializes an
+empty Mail database it writes one canonical project and
+`namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing
+`project`-scope installations are left unchanged; only
+`agentstack-scope-migrate` switches them.
+
 `agentstack-scope-migrate plan [--json]` checks whether the project → instance
 switch is possible, reading only. It reports Mail management, project
 collisions, protections to carry and writers to stop, and returns `ready` /

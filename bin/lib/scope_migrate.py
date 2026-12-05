@@ -1559,6 +1559,21 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
     return {"code": code, "message": message, "fix": fix, "severity": severity}
 
 
+# Cutover capabilities only. A database that already reports instance scope
+# has nothing to cut over, so a missing component generation is a note, not a
+# reason to block. Runtime findings such as a legacy Mail loop, unsafe
+# directories or a deployment mismatch still block even for instance scope.
+_INSTANCE_SCOPE_NOTE_CODES = frozenset({
+    "CAPABILITY_MISSING_INSTANCE_ORIGIN_KEY_V1",
+    "CAPABILITY_MISSING_DASHBOARD_INSTANCE_RESUME_V1",
+    "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1",
+})
+
+
+def _migration_only(issue: dict) -> bool:
+    return issue.get("code") in _INSTANCE_SCOPE_NOTE_CODES
+
+
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
                keep_explicit: bool = False, keep_legacy: bool = False,
                fresh_mcp_url: str | None = None, *, offline: bool = False,
@@ -1736,11 +1751,23 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     if known_install and checks is not None:
         preflight_checks = checks.preflight_report(
             home, state, settings, mail, database, protection, offline=offline)
+        migration_not_needed = already_instance and not offline
         for issue in preflight_checks["issues"]:
             if already_instance and issue["severity"] == "unknown":
                 notes.append(f"{issue['code']}: {issue['message']}")
+            elif migration_not_needed and _migration_only(issue):
+                notes.append(f"{issue['code']}: {issue['message']}")
             else:
                 issues.append(issue)
+        if migration_not_needed:
+            # Keep the nested report consistent with the plan: only findings
+            # that still apply to an already-instance database can block it.
+            remaining = [
+                item for item in preflight_checks["issues"]
+                if item["severity"] != "unknown" and not _migration_only(item)
+            ]
+            preflight_checks["result"] = (
+                "blocked" if remaining else "ready")
     else:
         preflight_checks = {
             "result": "ready", "checks": [], "issues": [],

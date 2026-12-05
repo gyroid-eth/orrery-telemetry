@@ -5,6 +5,12 @@
 導入済みのスコープを維持します。バックアップ、変換、候補の起動、中断復旧は
 専用の writer を持つ隔離 runner で検証します。
 
+新規 install は空の Mail DB を初期化するときに単一の canonical project と
+`namespace_metadata.scope_mode=instance` を書き込むため、最初から `instance`
+scope で始まり、切替は不要です（plan は `ready` / `not-needed`）。既存の
+`project` scope 環境は installer が変更しません。切り替える場合だけ、この
+文書の手順で `agentstack-scope-migrate` を実行してください。
+
 install 済みの `~/.agentstack/bin/agentstack-scope-migrate` は `env.sh` を
 source しません。`AGENTSTACK_PYTHON` は literal に読み、無ければ `python3` を
 使います。複数 project の plan に必要な `namespace_plan.py` と `utils.py` も
