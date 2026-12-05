@@ -10,9 +10,12 @@ from __future__ import annotations
 import os
 import pathlib
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from unittest import mock
 
 from _installed_client_payload import copy_client_library
@@ -30,8 +33,13 @@ def _isolated_env(root: pathlib.Path, overrides: dict[str, str] | None = None) -
     temporary = root / "tmp"
     runtime.mkdir(parents=True, exist_ok=True)
     temporary.mkdir(exist_ok=True)
+    fixture_bin = root / "fixture-bin"
+    fixture_bin.mkdir(exist_ok=True)
+    python = fixture_bin / "python3"
+    if not python.exists():
+        python.symlink_to(sys.executable)
     run_env = {
-        "PATH": os.environ.get("PATH", os.defpath),
+        "PATH": os.pathsep.join((str(fixture_bin), "/usr/bin", "/bin")),
         "HOME": str(home),
         "TMPDIR": str(temporary),
         "TMUX_TMPDIR": str(temporary),
@@ -55,17 +63,39 @@ def _isolated_env(root: pathlib.Path, overrides: dict[str, str] | None = None) -
     return run_env
 
 
-def _run_bash(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _run_isolated(command, *, env, cwd=_ROOT, check=True, timeout=20):
+    """Bound the entire private subprocess group, including shell descendants."""
+    with subprocess.Popen(
+        command, cwd=cwd, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Never wait indefinitely on a pipe inherited by a process
+                # outside the fixture's own process group.
+                process.stdout.close()
+                process.stderr.close()
+                process.wait(timeout=5)
+            raise
+        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+
+def _run_bash(script: str, env: dict[str, str] | None = None, *, timeout=20) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory(prefix="orrery-identity-shell-") as raw:
-        return subprocess.run(
+        return _run_isolated(
             ["/bin/bash", "--noprofile", "--norc", "-c", script],
-            cwd=_ROOT,
-            env=_isolated_env(pathlib.Path(raw), env),
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=True,
-            timeout=20,
+            env=_isolated_env(pathlib.Path(raw), env), timeout=timeout,
         )
 
 
@@ -100,22 +130,23 @@ def test_bootstrap_ignores_unmarked_stale_identity_and_preserves_marked_reserved
         library = root / "bin" / "lib"
         library.mkdir(parents=True)
         bootstrap = root / "bin" / "agentstack-codex-bootstrap"
-        # Execute the real bootstrap's identity logic, but never its sibling
-        # production registration library or a user's installed env.sh.
+        # Exercise the real bootstrap, registration library and name generator.
+        # Only the external operations are forbidden by the fixture.
         bootstrap.write_text(_read("bin/agentstack-codex-bootstrap"), encoding="utf-8")
         (root / "env.sh").write_text("export AGENTSTACK_PROJECT_KEY=\n", encoding="utf-8")
-        guard = root / "unexpected-external-call"
-        (library / "agentstack-register.sh").write_text(
-            "ags_pick_adjective_scientist_name() { printf '%s\\n' Fresh-Dirac; }\n"
-            "ags_test_forbidden() { printf '%s\\n' called >> \"$EXTERNAL_CALL_GUARD\"; return 97; }\n"
-            "ags_mail_load_token() { ags_test_forbidden; }\n"
-            "ags_mcp_call() { ags_test_forbidden; }\n"
-            "ags_start_mail_watcher() { ags_test_forbidden; }\n"
-            "ags_register_session() { ags_test_forbidden; }\n"
-            "ags_record_managed_agent() { ags_test_forbidden; }\n",
-            encoding="utf-8",
-        )
         copy_client_library(root)
+        portraits = root / "dashboard" / "scientist_portraits.json"
+        portraits.parent.mkdir()
+        shutil.copy2(_ROOT / "dashboard" / "scientist_portraits.json", portraits)
+        guard = root / "unexpected-external-call"
+        with (library / "agentstack-register.sh").open("a", encoding="utf-8") as stub:
+            stub.write(
+                "\nags_test_forbidden() { printf '%s\\n' called >> \"$EXTERNAL_CALL_GUARD\"; return 97; }\n"
+                "ags_mail_load_token() { ags_test_forbidden; }\n"
+                "ags_mcp_call() { ags_test_forbidden; }\n"
+                "ags_start_mail_watcher() { ags_test_forbidden; }\n"
+                "ags_record_managed_agent() { ags_test_forbidden; }\n"
+            )
         common = {
             "AGENTSTACK_PROJECT_KEY": "",
             "AGENTSTACK_MANAGED_AGENTS_FILE": "",
@@ -160,7 +191,12 @@ source "{register_lib}"
 ags_mcp_call() {{
   local tool="$1"; shift
   if [[ "$tool" == "register_agent" ]]; then
-    printf '%s\\n' "$@" > "$CAPTURE"
+    local fresh=missing stale=absent arg
+    for arg in "$@"; do
+      [[ "$arg" == registration_token=fresh-owner-token ]] && fresh=matched
+      [[ "$arg" == *stale-owner-token* ]] && stale=present
+    done
+    printf '%s|%s\\n' "$fresh" "$stale" > "$CAPTURE"
     printf '%s\\n' '{{"result":{{"structuredContent":{{"name":"Fresh-Dirac","registration_token":"server-token"}}}}}}'
   else
     printf '%s\\n' '{{"result":{{"structuredContent":{{"id":1}}}}}}'
@@ -175,9 +211,7 @@ export CHILD_REGISTRATION_TOKEN CAPTURE
 ags_register_session /project codex model cx /work Fresh-Dirac candidate >/dev/null
 '''
         _run_bash(script, {"CAPTURE": str(capture)})
-        args = capture.read_text(encoding="utf-8")
-        assert "registration_token=fresh-owner-token" in args, args
-        assert "stale-owner-token" not in args, args
+        assert capture.read_text(encoding="utf-8").strip() == "matched|absent"
 
 
 def test_registration_adopts_the_server_returned_name_on_every_call():
@@ -194,21 +228,28 @@ ags_mcp_call() {{
   fi
 }}
 ags_generate_registration_token() {{ printf '%s\\n' requested-owner-token; }}
-ags_store_registration_token() {{ printf '%s|%s\\n' "$1" "$2"; }}
+ags_store_registration_token() {{
+  stored=unexpected
+  [[ "$1" == FrostyPasteur && "$2" == stable-owner-token ]] && stored=matched
+  return 0
+}}
 ags_apply_contact_policy() {{ :; }}
 for _ in 1 2; do
+  stored=missing
   ags_register_session /project codex model cx /work Frosty-Pasteur candidate >/dev/null
-  printf 'registered=%s token=%s substituted=%s requested=%s returned=%s\\n' \
-    "$AGS_REGISTERED_AGENT_NAME" "$AGS_REGISTERED_REGISTRATION_TOKEN" \
+  token=unexpected
+  [[ "$AGS_REGISTERED_REGISTRATION_TOKEN" == stable-owner-token ]] && token=matched
+  printf 'registered=%s token=%s stored=%s substituted=%s requested=%s returned=%s\\n' \
+    "$AGS_REGISTERED_AGENT_NAME" "$token" "$stored" \
     "$AGS_AGENT_NAME_SUBSTITUTED" "$AGS_REQUESTED_AGENT_NAME" \
     "$AGS_SERVER_RETURNED_AGENT_NAME"
 done
 '''
     result = _run_bash(script)
     assert result.stdout.splitlines() == [
-        "registered=FrostyPasteur token=stable-owner-token substituted=1 "
+        "registered=FrostyPasteur token=matched stored=matched substituted=1 "
         "requested=Frosty-Pasteur returned=FrostyPasteur",
-        "registered=FrostyPasteur token=stable-owner-token substituted=1 "
+        "registered=FrostyPasteur token=matched stored=matched substituted=1 "
         "requested=Frosty-Pasteur returned=FrostyPasteur",
     ]
 
@@ -298,11 +339,7 @@ def _run_root_claude_substitution(*, collision: bool):
             "AGENTSTACK_MANAGED_AGENTS_FILE": str(tmpdir / "managed"),
             "AGENTSTACK_HOOKS_DIR": str(tmpdir),
         })
-        result = subprocess.run(
-            [str(launcher), str(tmpdir)],
-            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            check=False, timeout=20,
-        )
+        result = _run_isolated([str(launcher), str(tmpdir)], env=env, check=False)
         calls = tmux_log.read_text(encoding="utf-8") if tmux_log.exists() else ""
         return result, calls
 
@@ -438,21 +475,44 @@ def test_bash_helper_cleans_temporary_home_on_failure():
 
 
 def test_bash_helper_cleans_temporary_home_on_timeout():
-    captured: dict[str, str] = {}
-
-    def timeout(command, **kwargs):
-        captured.update(kwargs["env"])
-        assert kwargs["timeout"] == 20
-        raise subprocess.TimeoutExpired(command, 20)
-
-    with mock.patch.object(subprocess, "run", side_effect=timeout):
+    with tempfile.TemporaryDirectory(prefix="orrery-timeout-shell-") as raw:
+        capture = pathlib.Path(raw) / "child-and-home"
         try:
-            _run_bash("printf should-not-run")
+            _run_bash(
+                'sleep 60 & child=$!; printf "%s\\n%s\\n" "$child" "$HOME" > "$CAPTURE"; wait "$child"',
+                {"CAPTURE": str(capture)}, timeout=2,
+            )
         except subprocess.TimeoutExpired:
             pass
         else:
             raise AssertionError("timed-out shell was reported as success")
-    assert not pathlib.Path(captured["HOME"]).exists()
+        child, home = capture.read_text(encoding="utf-8").splitlines()
+        assert not pathlib.Path(home).exists()
+        # A killed child may briefly remain as a zombie awaiting reaping.
+        # Verify no live child using the portable macOS/Linux ps interface.
+        deadline = time.monotonic() + 3
+        while True:
+            status = subprocess.run(
+                ["/bin/ps", "-o", "stat=", "-p", child], text=True,
+                capture_output=True, timeout=2,
+            ).stdout.strip()
+            if not status or status.startswith("Z"):
+                break
+            assert time.monotonic() < deadline, "timed-out shell left a running child"
+            time.sleep(0.05)
+
+
+def test_shell_path_ignores_parent_executables():
+    with tempfile.TemporaryDirectory(prefix="orrery-poisoned-path-") as raw:
+        root = pathlib.Path(raw)
+        marker = root / "poison-ran"
+        fake = root / "bash"
+        fake.write_text(f'#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 97\n', encoding="utf-8")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(root) + os.pathsep + os.environ.get("PATH", "")}):
+            result = _run_bash('bash -c "printf clean"')
+        assert result.stdout == "clean"
+        assert not marker.exists()
 
 
 def test_bootstrap_identity_fixture_ignores_poisoned_parent_environment():
@@ -609,8 +669,8 @@ def test_refused_child_resume_does_not_re_register_or_touch_the_receipt(tmp_path
     )
     state_before, receipt_before = state.read_bytes(), receipt.read_bytes()
 
-    result = subprocess.run(
-        ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+    result = _run_isolated(
+        ["/bin/bash", "--noprofile", "--norc", "-c", script], env=env, check=False
     )
 
     assert result.stdout.strip() == "1"
@@ -647,8 +707,8 @@ def test_child_resume_keeps_the_verified_receipt_spelling_end_to_end(
         receipt_program=receipt_program,
     )
 
-    result = subprocess.run(
-        ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+    result = _run_isolated(
+        ["/bin/bash", "--noprofile", "--norc", "-c", script], env=env, check=False
     )
 
     stderr = (tmp_path / "stderr").read_text(encoding="utf-8")

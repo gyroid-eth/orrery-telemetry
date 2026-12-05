@@ -1,3 +1,3 @@
-### A user-facing change
+### エージェント識別情報の回帰試験を隔離
 
-Bootstrap identity regression tests now use isolated temporary environments and synthetic registration fixtures instead of inheriting operator credentials.
+起動時の識別情報を検証する試験を一時環境に隔離し、実際の名前生成を維持したまま外部通信を代替します。呼出元の認証情報や実行ファイル検索パスを継承せず、時間切れの子プロセスも終了させます。
