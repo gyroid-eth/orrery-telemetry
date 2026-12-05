@@ -24,6 +24,9 @@ class StandInMail(http.server.BaseHTTPRequestHandler):
     retired_at: str | None = None
     # Model reported by the verified profile (None: model unknown).
     registered_model: str | None = None
+    # Instance identity and row reported by health_check / whois.
+    instance_id: str = "fixture-instance"
+    whois_agent_id: int = 73
 
     def do_POST(self) -> None:  # noqa: N802
         request = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -31,7 +34,8 @@ class StandInMail(http.server.BaseHTTPRequestHandler):
         name, arguments = params.get("name"), params.get("arguments") or {}
         StandInMail.calls.append((name, dict(arguments)))
         if name == "health_check":
-            result = {"structuredContent": {"status": "ok"}}
+            result = {"structuredContent": {"status": "ok", "scope_mode": "instance",
+                                            "server_instance_id": StandInMail.instance_id}}
         elif name == "ensure_project":
             result = {"structuredContent": {"id": 1}}
         elif name == "register_agent":
@@ -41,7 +45,8 @@ class StandInMail(http.server.BaseHTTPRequestHandler):
         elif name == "release_file_reservations":
             result = {"structuredContent": {"released": 0}}
         elif name == "whois":
-            result = {"structuredContent": {"name": arguments.get("agent_name"),
+            result = {"structuredContent": {"id": StandInMail.whois_agent_id,
+                                             "name": arguments.get("agent_name"),
                                              "program": "claude-code",
                                              "retired_at": StandInMail.retired_at,
                                              "model": StandInMail.registered_model}}
@@ -68,6 +73,8 @@ def mail(monkeypatch):
     StandInMail.calls = []
     StandInMail.retired_at = None
     StandInMail.registered_model = None
+    StandInMail.instance_id = "fixture-instance"
+    StandInMail.whois_agent_id = 73
     httpd = http.server.HTTPServer(("127.0.0.1", 0), StandInMail)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     host, port = httpd.server_address[:2]

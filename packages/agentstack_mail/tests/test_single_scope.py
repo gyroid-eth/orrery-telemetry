@@ -10,9 +10,12 @@ import unicodedata
 
 from fastmcp import Client
 import pytest
+from sqlalchemy import event, select
 
 from agentstack_mail import app, config, db, enrollment
 from agentstack_mail.contract import OPTIONAL_SCOPE_ARGUMENTS
+from agentstack_mail.models import Agent, Project
+from agentstack_mail.single_scope import InstanceScope
 from test_identity_contract import _configure_isolated_runtime, _payload
 
 
@@ -401,29 +404,32 @@ def test_legacy_project_alias_never_follows_replaced_stored_directory(store, tmp
 
 
 def test_cutover_roster_is_computed_once():
-    from agentstack_mail.models import Project
-    from agentstack_mail.single_scope import InstanceScope
-
     scope = InstanceScope(
         Project(slug="fixture", human_key="/fixture"),
-        {"first": {"AlphaFixture": 1, "BetaFixture": 2}, "second": {"GammaFixture": 3}},
+        {"first": {"AlphaFixture": 1, "BetaFixture": 2, "Green-Pond": 3},
+         "second": {"GammaFixture": 4}},
     )
-    assert scope.cutover_agent_ids == frozenset({1, 2, 3})
-    assert scope.cutover_agent_names == frozenset({"alphafixture", "betafixture", "gammafixture"})
+    assert scope.cutover_agent_ids == frozenset({1, 2, 3, 4})
+    # The cutover planner treats a name and its sanitized spelling as one key.
+    assert scope.cutover_agent_names == frozenset({
+        "alphafixture", "betafixture", "green-pond", "greenpond", "gammafixture",
+    })
     # The roster cannot change while the scope lives; a broadcast or a send
     # with many addresses must not rebuild it for every lookup.
     assert scope.cutover_agent_ids is scope.cutover_agent_ids
     assert scope.cutover_agent_names is scope.cutover_agent_names
 
 
-def test_instance_recipients_resolve_in_one_batch(store, tmp_path, monkeypatch):
+def test_instance_recipients_resolve_one_batch_per_selected_key(store, tmp_path, monkeypatch):
     async def run():
         async with Client(app.build_mcp_server()) as client:
             canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
+            ids = {}
             for name in ("AlphaFixture", "BetaFixture", "GammaFixture"):
-                await call(client, "register_agent", project_key=canonical["human_key"],
-                           name=name, program="codex", model="fixture")
-            set_scope(store, [], {})
+                ids[name] = (await call(client, "register_agent", project_key=canonical["human_key"],
+                                        name=name, program="codex", model="fixture"))["id"]
+            set_scope(store, [str(tmp_path / "legacy")],
+                      {str(tmp_path / "legacy"): {"GammaFixture": ids["GammaFixture"]}})
         project = await app._get_project_by_identifier(None)
         batches = []
         original = app._get_agents_batch
@@ -433,43 +439,60 @@ def test_instance_recipients_resolve_in_one_batch(store, tmp_path, monkeypatch):
             return await original(target, names)
 
         monkeypatch.setattr(app, "_get_agents_batch", counted)
-        resolved = await app._instance_recipients(project, ["BetaFixture", "GammaFixture"])
+        resolved = await app._instance_recipients(
+            project, ["BetaFixture", f"GammaFixture@{tmp_path / 'legacy'}"])
         assert resolved == ["BetaFixture", "GammaFixture"]
-        # Recipients share one batch lookup. Per-recipient resolution would
-        # not call this helper at all.
-        assert batches == [["BetaFixture", "GammaFixture"]], batches
+        # One batch per selected key. Per-recipient resolution would not call
+        # this helper at all; TO, CC and BCC each call this function separately.
+        assert batches == [["BetaFixture"], ["GammaFixture"]], batches
 
     asyncio.run(run())
 
 
-def test_broadcast_keeps_a_large_cutover_roster_out_of_the_query(store, tmp_path):
+def test_broadcast_query_does_not_bind_the_cutover_roster(store, tmp_path):
     async def run():
         async with Client(app.build_mcp_server()) as client:
             first, second, target = await merge_projects(client, store, tmp_path)
             blue = await call(client, "whois", agent_name="BlueLake")
             later = await call(client, "register_agent", name="LaterFixture", program="codex",
                                model="fixture", registration_token="later-owner")
-            bulk_key = str(tmp_path / "bulk-project")
-            # Larger than SQLite's highest common variable ceiling (250,000),
-            # so expanding the roster into NOT IN would fail before filtering.
-            bulk = {f"BulkFixture{index}": 100000 + index for index in range(260001)}
             set_scope(
                 store,
-                [first["human_key"], second["human_key"], bulk_key],
+                [first["human_key"], second["human_key"]],
                 {
                     first["human_key"]: {"BlueLake": blue["id"]},
                     second["human_key"]: {"GreenPond": target["id"]},
-                    bulk_key: bulk,
                 },
             )
-            result = await call(client, "send_message", project_key=first["human_key"],
-                                sender_name="BlueLake", to=[], broadcast=True,
-                                subject="Fixture", body_md="Fixture.")
+            cutover = {blue["id"], target["id"]}
+            engine = db.get_engine()
+            queries = []
+
+            @event.listens_for(engine.sync_engine, "before_cursor_execute")
+            def record(_conn, _cursor, statement, params, _context, _many):
+                if ("FROM agents" in statement and "last_active_ts" in statement
+                        and "agents.program" not in statement):
+                    queries.append((statement, tuple(params)
+                                    if isinstance(params, (list, tuple)) else ()))
+
+            try:
+                result = await call(client, "send_message", project_key=first["human_key"],
+                                    sender_name="BlueLake", to=[], broadcast=True,
+                                    subject="Fixture", body_md="Fixture.")
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", record)
             delivered = {name for delivery in result["deliveries"] for name in delivery["payload"]["to"]}
             # The key's own cutover agent (the sender) is excluded, the other
             # project's cutover agent is excluded, and the post-cutover agent
             # is reached from every retained key.
             assert delivered == {"LaterFixture"}, (delivered, later)
+            assert len(queries) == 1, queries
+            statement, params = queries[0]
+            assert "NOT IN" not in statement.upper(), statement
+            # Only the project and the activity cutoff are bound; the roster
+            # never becomes a SQL variable list.
+            assert len(params) <= 3, (statement, params)
+            assert not cutover.intersection(set(params) - {first["id"]}), (statement, params)
 
     asyncio.run(run())
 
@@ -498,5 +521,103 @@ def test_generated_name_skips_a_cutover_name(store, tmp_path, monkeypatch):
             monkeypatch.setattr(app, "generate_agent_name", lambda: next(candidates))
             agent = await call(client, "register_agent", program="codex", model="fixture")
             assert agent["name"] == "FreshLake"
+
+    asyncio.run(run())
+
+
+def test_unconfigured_value_is_refused_before_batch_lookup(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
+            await call(client, "register_agent", project_key=canonical["human_key"],
+                       name="YourAgent", program="codex", model="fixture")
+            baseline = counts(store)
+            await assert_refused(client, "send_message", "placeholder",
+                                 project_key=canonical["human_key"], sender_name="YourAgent",
+                                 to=["YOUR_AGENT"], subject="Fixture", body_md="Fixture.")
+            assert counts(store) == baseline
+        project = Project(id=canonical["id"], slug=canonical["slug"], human_key="/fixture")
+        with pytest.raises(app.ToolExecutionError) as exc:
+            await app._get_agents_batch(project, ["YOUR_AGENT"])
+        assert exc.value.error_type == "CONFIGURATION_ERROR"
+
+    asyncio.run(run())
+
+
+def test_recipient_batch_chunks_sql_variable_lists(store, tmp_path):
+    names = [f"agent{index:04d}" for index in range(600)]
+
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
+        async with db.get_session() as session:
+            session.add_all([
+                Agent(project_id=canonical["id"], name=name, program="codex", model="fixture")
+                for name in names
+            ])
+            await session.commit()
+            rows = (await session.execute(
+                select(Agent.id, Agent.name).where(Agent.project_id == canonical["id"])
+            )).all()
+        ids = {name: agent_id for agent_id, name in rows}
+        project = Project(id=canonical["id"], slug=canonical["slug"],
+                          human_key=canonical["human_key"])
+        scope = InstanceScope(project, {"key": {name: ids[name] for name in names}})
+        project.__dict__["_instance_scope"] = scope
+        project.__dict__["_origin_agents"] = scope.legacy_agents["key"]
+
+        binds = []
+        engine = db.get_engine()
+
+        @event.listens_for(engine.sync_engine, "before_cursor_execute")
+        def record(_conn, _cursor, statement, params, _context, _many):
+            if "FROM agents" in statement:
+                binds.append(len(params) if isinstance(params, (list, tuple)) else 0)
+
+        try:
+            resolved = await app._get_agents_batch(project, names)
+            assert len(resolved) == len(names)
+            batch_binds = list(binds)
+            binds.clear()
+            resolved_lenient = await app._get_agents_batch_lenient(project, names)
+            assert len(resolved_lenient) == len(names)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record)
+        # One query would bind 600 ids and 600 lookup values plus the project.
+        assert len(batch_binds) > 1, batch_binds
+        assert max(batch_binds) <= 999, batch_binds
+        assert len(binds) > 1, binds
+        assert max(binds) <= 999, binds
+
+    asyncio.run(run())
+
+
+def test_cutover_name_normalization_is_reserved(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first = await call(client, "ensure_project", human_key=str(tmp_path / "first"))
+            second = await call(client, "ensure_project", human_key=str(tmp_path / "second"))
+            one = await call(client, "register_agent", project_key=first["human_key"],
+                             name="Green-Pond", program="codex", model="fixture")
+            two = await call(client, "register_agent", project_key=second["human_key"],
+                             name="Green-Pond", program="codex", model="fixture")
+            for project, agent, suffix in ((first, one, "p1"), (second, two, "p2")):
+                await call(client, "retire_agent", project_key=project["human_key"],
+                           agent_name="Green-Pond")
+                with closing(sqlite3.connect(store)) as conn, conn:
+                    conn.execute("UPDATE agents SET name=? WHERE id=?",
+                                 (f"Green-Pond__retired_{suffix}", agent["id"]))
+            with closing(sqlite3.connect(store)) as conn, conn:
+                conn.execute("UPDATE agents SET project_id=? WHERE project_id=?",
+                             (first["id"], second["id"]))
+                conn.execute("DELETE FROM projects WHERE id=?", (second["id"],))
+            set_scope(store, [first["human_key"], second["human_key"]],
+                      {first["human_key"]: {"Green-Pond": one["id"]},
+                       second["human_key"]: {"Green-Pond": two["id"]}})
+            baseline = counts(store)
+            await assert_refused(client, "register_agent", "cutover",
+                                 name="GreenPond", program="codex", model="fixture",
+                                 registration_token="new-owner")
+            assert counts(store) == baseline
 
     asyncio.run(run())

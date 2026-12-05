@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .models import Project
 from .namespace_plan import SINGLE_SCOPE_KEY, PlanningError, instance_scope_aliases
 from .reservation_paths import matches_stored_directory
+from .utils import sanitize_agent_name
 
 
 class ScopeError(ValueError):
@@ -101,8 +102,19 @@ class InstanceScope:
 
     @cached_property
     def cutover_agent_names(self) -> frozenset[str]:
-        """Every lowercase agent name a retained project had at the cutover."""
-        return frozenset(name.lower() for names in self.legacy_agents.values() for name in names)
+        """Every name spelling a retained project had at the cutover.
+
+        The cutover planner treats a name and its sanitized form as the same
+        lookup key, so a new registration must not take either spelling.
+        """
+        names: set[str] = set()
+        for rosters in self.legacy_agents.values():
+            for name in rosters:
+                names.add(name.lower())
+                normalized = sanitize_agent_name(name)
+                if normalized:
+                    names.add(normalized.lower())
+        return frozenset(names)
 
     def contact_key(self, explicit: str | None, qualifier: str | None) -> str | None:
         explicit = self.resolve_identifier(explicit)

@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -189,6 +189,17 @@ def asc(value: Any) -> Any:
 
 def desc(value: Any) -> Any:
     return _sa_desc(value)
+
+
+# SQLite has shipped 999, 32,766 and 250,000 as its per-statement variable
+# ceiling. Keep one IN list below all of them so a recipient batch can never
+# depend on which build is serving Mail.
+_SQL_IN_BIND_LIMIT = 500
+
+
+def _sql_chunks(values: Sequence[Any], size: int = _SQL_IN_BIND_LIMIT) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
 
 
 @contextlib.contextmanager
@@ -3235,10 +3246,9 @@ async def _generate_unique_agent_name(
     name_hint: Optional[str] = None,
 ) -> str:
     archive = await ensure_archive(settings, project.slug)
-    reserved = _cutover_agent_names(project)
 
     async def available(candidate: str) -> bool:
-        return (candidate.lower() not in reserved
+        return (not _is_cutover_name(project, candidate)
                 and not await _agent_name_exists(project, candidate)
                 and not (archive.root / "agents" / candidate).exists())
 
@@ -3498,7 +3508,7 @@ async def _get_or_create_agent(
                 agent = await update_existing_agent(session, agent)
                 break
 
-            if desired_name.lower() in _cutover_agent_names(project):
+            if _is_cutover_name(project, desired_name):
                 # A name from any retained roster keeps pointing at its cutover
                 # agent, so a new row with that name would shadow the lookup.
                 raise ToolExecutionError(
@@ -3652,6 +3662,15 @@ def _cutover_agent_names(project: Project) -> frozenset[str]:
     return scope.cutover_agent_names if scope is not None else frozenset()
 
 
+def _is_cutover_name(project: Project, name: str) -> bool:
+    """True when a raw or sanitized spelling was a retained roster name."""
+    reserved = _cutover_agent_names(project)
+    if name.lower() in reserved:
+        return True
+    normalized = sanitize_agent_name(name)
+    return normalized is not None and normalized.lower() in reserved
+
+
 async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Optional[Agent]:
     """Resolve a name given with a retained project key; None when no agent has it.
 
@@ -3795,9 +3814,10 @@ async def _instance_recipients(project: Project, names: Sequence[str]) -> list[s
     scope = project.__dict__["_instance_scope"]
     if not names:
         return []
-    # Group by the key that selects a project: with many addresses, one query
-    # per group replaces one query per recipient. The roster is unchanged for
-    # the lifetime of the scope, so the cutover checks are cached as well.
+    # Group by the key that selects a project: with many addresses, one batch
+    # per group replaces one query per recipient. Each caller (TO, CC and BCC
+    # are separate calls) gets its own batches. The roster is unchanged for the
+    # lifetime of the scope, so the cutover checks are cached as well.
     groups: dict[str | None, list[tuple[int, str]]] = {}
     targets: dict[str | None, Project] = {}
     for index, address in enumerate(names):
@@ -3848,6 +3868,37 @@ async def _get_unique_project_by_agent_name(name: str) -> Optional[Project]:
     return None
 
 
+_AGENT_PLACEHOLDER_PATTERNS = (
+    "YOUR_AGENT",
+    "YOUR_AGENT_NAME",
+    "AGENT_NAME",
+    "PLACEHOLDER",
+    "<AGENT>",
+    "{AGENT}",
+    "$AGENT",
+)
+
+
+def _reject_placeholder_agent_name(name: str) -> None:
+    """Refuse a name that means an unconfigured template, before any lookup."""
+    name_upper = name.upper().strip()
+    for pattern in _AGENT_PLACEHOLDER_PATTERNS:
+        if pattern in name_upper:
+            raise ToolExecutionError(
+                "CONFIGURATION_ERROR",
+                f"Detected placeholder value '{name}' instead of a real agent name. "
+                f"This typically means a hook or integration script hasn't been configured yet. "
+                f"Replace placeholder values with your actual agent name (e.g., 'BlueMountain').",
+                recoverable=True,
+                data={
+                    "parameter": "agent_name",
+                    "provided": name,
+                    "detected_placeholder": pattern,
+                    "fix_hint": "Update AGENT_MAIL_AGENT or agent_name in your configuration",
+                },
+            )
+
+
 async def _get_agent(project: Project, name: str) -> Agent:
     """Get agent by name with helpful error messages and suggestions."""
     await ensure_schema()
@@ -3862,31 +3913,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         )
 
     # Detect placeholder values (indicates unconfigured hooks/settings)
-    _agent_placeholder_patterns = [
-        "YOUR_AGENT",
-        "YOUR_AGENT_NAME",
-        "AGENT_NAME",
-        "PLACEHOLDER",
-        "<AGENT>",
-        "{AGENT}",
-        "$AGENT",
-    ]
-    name_upper = name.upper().strip()
-    for pattern in _agent_placeholder_patterns:
-        if pattern in name_upper or name_upper == pattern:
-            raise ToolExecutionError(
-                "CONFIGURATION_ERROR",
-                f"Detected placeholder value '{name}' instead of a real agent name. "
-                f"This typically means a hook or integration script hasn't been configured yet. "
-                f"Replace placeholder values with your actual agent name (e.g., 'BlueMountain').",
-                recoverable=True,
-                data={
-                    "parameter": "agent_name",
-                    "provided": name,
-                    "detected_placeholder": pattern,
-                    "fix_hint": "Update AGENT_MAIL_AGENT or agent_name in your configuration",
-                },
-            )
+    _reject_placeholder_agent_name(name)
 
     lookup_values = _agent_name_lookup_values(name)
     normalized_name = sanitize_agent_name(name)
@@ -3979,6 +4006,11 @@ async def _get_agents_batch(project: Project, names: Sequence[str]) -> dict[str,
         return {}
     if project.id is None:
         raise ValueError("Project must have an id before querying agents.")
+    # The single-name path refuses an unconfigured template before it looks
+    # anything up; the batch must do the same or a passthrough agent named
+    # "YourAgent" makes to=["YOUR_AGENT"] deliver.
+    for name in names:
+        _reject_placeholder_agent_name(name)
 
     lookup_values_by_name: dict[str, tuple[str, ...]] = {}
     lowered_names: list[str] = []
@@ -4002,16 +4034,24 @@ async def _get_agents_batch(project: Project, names: Sequence[str]) -> dict[str,
             if from_id is not None:
                 origin_ids[name] = from_id
 
-    conditions = [func.lower(Agent.name).in_(lowered_names)]
-    if origin_ids:
-        # The roster maps requested names to stable IDs; this list is bounded
-        # by the addresses in one call, not by the size of the cutover roster.
-        conditions = [_sa_or(Agent.id.in_(sorted(set(origin_ids.values()))), *conditions)]
+    agents: list[Agent] = []
     async with get_session() as session:
-        result = await session.execute(
-            select(Agent).where(Agent.project_id == project.id, *conditions)
-        )
-        agents = result.scalars().all()
+        # One name can contribute two lookup spellings and a roster-mapped
+        # name adds an id, so keep each statement's bind list under the
+        # smallest SQLite ceiling instead of combining them into one query.
+        for chunk in _sql_chunks(sorted(set(origin_ids.values()))):
+            result = await session.execute(
+                select(Agent).where(Agent.project_id == project.id, Agent.id.in_(chunk))
+            )
+            agents.extend(result.scalars().all())
+        for chunk in _sql_chunks(lowered_names):
+            result = await session.execute(
+                select(Agent).where(
+                    Agent.project_id == project.id,
+                    func.lower(Agent.name).in_(chunk),
+                )
+            )
+            agents.extend(result.scalars().all())
 
     by_lower = {agent.name.lower(): agent for agent in agents}
     by_id = {agent.id: agent for agent in agents}
@@ -4065,6 +4105,9 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
         return {}
     if project.id is None:
         return {}
+    # Keep the same template-name contract as the strict lookup.
+    for name in names:
+        _reject_placeholder_agent_name(name)
 
     # Deduplicate and lowercase for efficient IN query
     lookup_values_by_name: dict[str, tuple[str, ...]] = {}
@@ -4081,11 +4124,16 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
             seen.add(lowered)
             lowered_names.append(lowered)
 
+    agents: list[Agent] = []
     async with get_session() as session:
-        result = await session.execute(
-            select(Agent).where(Agent.project_id == project.id, func.lower(Agent.name).in_(lowered_names))
-        )
-        agents = result.scalars().all()
+        for chunk in _sql_chunks(lowered_names):
+            result = await session.execute(
+                select(Agent).where(
+                    Agent.project_id == project.id,
+                    func.lower(Agent.name).in_(chunk),
+                )
+            )
+            agents.extend(result.scalars().all())
 
     # Build lookup by lowercase name
     by_lower = {agent.name.lower(): agent for agent in agents}
@@ -7499,6 +7547,9 @@ def build_mcp_server() -> FastMCP:
                 local = local_recipients[kind]
                 for raw in name_list:
                     name = raw.strip()
+                    # This compatibility map accepts sanitized aliases, so it
+                    # must refuse a template name before it can match one.
+                    _reject_placeholder_agent_name(name)
                     keys = _agent_name_lookup_values(name)
                     if not keys:
                         unknown_local.add(raw)

@@ -6465,11 +6465,20 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             # Match the startup call: in instance scope the canonical key is
             # omitted, so Mail selects the instance instead of one retained
             # project's roster. An agent from another retired project would
-            # otherwise pass startup and be refused at exit.
-            instance_scope = (_INSTANCE_SCOPE is not None
-                              and registration["project_key"] == _INSTANCE_SCOPE.canonical_project_key)
-            scope = ("AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 " if instance_scope else
+            # otherwise pass startup and be refused at exit. The instance and
+            # row are also passed for exit-side verification: the same URL can
+            # later serve another instance with a same-named agent, and Mail
+            # does not check the owner token when it retires a row.
+            instance = _INSTANCE_SCOPE is not None
+            omit_key = (instance
+                        and registration["project_key"] == _INSTANCE_SCOPE.canonical_project_key)
+            scope = ("AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 " if omit_key else
                      f'PROJECT_KEY={shlex.quote(registration["project_key"])} ')
+            if instance:
+                scope += (f'AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID='
+                          f'{shlex.quote(_INSTANCE_SCOPE.mail_instance_id)} '
+                          f'AGENTSTACK_CLEANUP_AGENT_ID='
+                          f'{shlex.quote(str(registration["agent_id"]))} ')
             inner = inner.replace(f"exec {shlex.quote(ABS_CLAUDE)}", shlex.quote(ABS_CLAUDE), 1)
             inner += (f'; CLAUDE_STATUS=$?; AGENTSTACK_CLEANUP_RETIRE_ONLY=1 '
                       f'{scope}/bin/bash {shlex.quote(cleanup)} {shlex.quote(session)}; '
