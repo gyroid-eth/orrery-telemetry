@@ -63,6 +63,15 @@ _DSH_METRICS = re.compile(
     r'(?:\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]? \d+(?:\.\d+)?%'
     r'|·(?:\s+·)*'
     r'|sys\s+\S+\s+pr\s+\S+\s+ast\s+\S+\s+th\s+\S+\s+tl\s+\S+\s+free\s+\S+)')
+_DSH_CONTEXT_LABEL = (
+    r'ctx\s+(?:\d+(?:\.\d+)?%\s+\(\d+(?:\.\d+)?[kKmM]?\s*/\s*\d+(?:\.\d+)?[kKmM]?\)'
+    r'|\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]?\s+\(\d+(?:\.\d+)?%\))'
+)
+# A footer line must be the whole status: bare ctx, a status line separated by
+# '·', or a cache row. A sentence that merely contains "ctx ..." is prose.
+_DSH_CONTEXT_STATUS = re.compile(
+    rf'(?:{_DSH_CONTEXT_LABEL}|[^\n:]*?·[^\n:]*?{_DSH_CONTEXT_LABEL}'
+    rf'|[^\n:]*?\bcache\b[^\n:]*?{_DSH_CONTEXT_LABEL})\s*$')
 
 
 def _dsh_approval_top(lines, raw_lines):
@@ -92,6 +101,48 @@ def _dsh_status_line(row):
     return (row in {'esc to interrupt', 'esc 中断'}
             or _DSH_METRICS.fullmatch(row) is not None
             or parse_context(row, 'dsh')['ctx_used'] is not None)
+
+
+def _dsh_panel_footer(row):
+    """A whole status-footer row, never a context-like substring in prose."""
+    return (row in {'esc to interrupt', 'esc 中断'}
+            or _DSH_METRICS.fullmatch(row) is not None
+            or _DSH_CONTEXT_STATUS.fullmatch(row) is not None)
+
+
+def _dsh_clipped_approval_panel(lines):
+    """Recognize an approval panel whose lower rows are clipped.
+
+    A short pane can end before the prompt, the numbered choices and the
+    selection footer. The divider header in the current screen followed only
+    by indented panel body (or a status footer) is enough evidence. Unindented
+    output or a composer below the header means the panel is in the transcript.
+    """
+    rows = [(index, line.rstrip()) for index, line in enumerate(lines)
+            if line.strip()]
+    for position, (_, row) in enumerate(rows):
+        if not _DSH_APPROVAL_DIVIDER.fullmatch(row):
+            continue
+        body = rows[position + 1:]
+        if not body:
+            continue
+        body_rows = 0
+        valid = True
+        for _, candidate in body:
+            if _dsh_panel_footer(candidate.strip()):
+                continue
+            # A four-space indented job result ("job stdout: build complete")
+            # can look like body until the composer returns; that one-capture
+            # false ask is accepted because the next capture shows the composer.
+            # Panel body: command rows are six spaces, warnings, prefaces and
+            # choices are four.
+            if not candidate.startswith('    '):
+                valid = False
+                break
+            body_rows += 1
+        if valid and body_rows:
+            return True
+    return False
 
 
 def _dsh_approval_menu(rows, raw_rows):
@@ -267,6 +318,8 @@ def _classic_activity(text, program, raw_lines, lines):
                    for index, _ in operations(hint))
 
     if program == 'dsh':
+        if _dsh_clipped_approval_panel(lines):
+            return 'ask'
         if modal(_DSH_APPROVAL, _DSH_CONFIRM):
             return 'ask'
         for index, end in operations(_DSH_CONFIRM):

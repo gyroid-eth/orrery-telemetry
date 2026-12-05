@@ -320,6 +320,115 @@ def test_resume_honours_installer_settings_and_extra_roots(policy_env, monkeypat
     assert len(dirs) == len(set(dirs))
 
 
+def test_codex_child_add_dirs_include_a_worktree_shared_git_dir_only(policy_env):
+    tmp_path, _ = policy_env
+    source = tmp_path / "source repo"
+    worktree = tmp_path / "linked worktree"
+    source.mkdir()
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    (source / "fixture.txt").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(source), "add", "fixture.txt"], check=True)
+    subprocess.run([
+        "git", "-C", str(source), "-c", "user.name=Fixture",
+        "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "initial",
+    ], check=True)
+    subprocess.run([
+        "git", "-C", str(source), "worktree", "add", "-q",
+        "-b", "exp/Fixture", str(worktree),
+    ], check=True)
+
+    linked = server._codex_child_add_dirs(cwd=str(worktree))
+    assert os.path.realpath(source / ".git") in linked
+    assert os.path.realpath(source) not in linked
+    # An ordinary checkout keeps its existing roots; its own .git is already
+    # inside the workspace and must not become a separate --add-dir.
+    ordinary = server._codex_child_add_dirs(cwd=str(source))
+    assert os.path.realpath(source / ".git") not in ordinary
+
+
+def _bare_clone_and_worktree(base, common, worktree):
+    origin = base / "origin"
+    origin.mkdir()
+    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    (origin / "fixture.txt").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(origin), "add", "fixture.txt"], check=True)
+    subprocess.run([
+        "git", "-C", str(origin), "-c", "user.name=Fixture",
+        "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "initial",
+    ], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(common)], check=True)
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        "git", "-C", str(common), "worktree", "add", "-q",
+        "-b", "exp/Fixture", str(worktree),
+    ], check=True)
+
+
+def test_codex_child_add_dirs_reject_home_common_dir(policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    home = base / "home"
+    base.mkdir()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    _bare_clone_and_worktree(base, home, home / "linked")
+
+    linked = server._codex_child_add_dirs(cwd=str(home / "linked"))
+    assert os.path.realpath(home) not in linked
+
+
+def test_codex_child_add_dirs_reject_home_parent_common_dir(policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    parent = base / "parent"
+    base.mkdir()
+    parent.mkdir()
+    _bare_clone_and_worktree(base, parent, parent / "home" / "linked")
+    home = parent / "home"
+    monkeypatch.setenv("HOME", str(home))
+
+    linked = server._codex_child_add_dirs(cwd=str(parent / "home" / "linked"))
+    assert os.path.realpath(parent) not in linked
+
+
+def test_codex_child_add_dirs_reject_case_insensitive_home_common_dir(
+        policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    home = base / "probe-home"
+    other_spelling = base / "Probe-Home"
+    base.mkdir()
+    home.mkdir()
+    _bare_clone_and_worktree(base, home, home / "linked")
+    try:
+        same = os.path.samefile(home, other_spelling)
+    except OSError:
+        same = False
+    if not same:
+        pytest.skip("requires a case-insensitive filesystem")
+    monkeypatch.setenv("HOME", str(other_spelling))
+
+    linked = server._codex_child_add_dirs(cwd=str(home / "linked"))
+    assert os.path.realpath(home) not in linked
+
+
+def test_codex_child_add_dirs_reject_symlinked_home_ancestor(policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    real = base / "real-ancestor"
+    base.mkdir()
+    real.mkdir()
+    link = base / "ancestor-link"
+    link.symlink_to(real, target_is_directory=True)
+    _bare_clone_and_worktree(base, real, real / "home" / "linked")
+    monkeypatch.setenv("HOME", str(link / "home"))
+
+    linked = server._codex_child_add_dirs(cwd=str(real / "home" / "linked"))
+    assert os.path.realpath(real) not in linked
+
+
 @pytest.mark.parametrize("hook_layout", ["current", "old-wsl", "old-linux", "missing-shell"])
 def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch, hook_layout):
     tmp_path, project = policy_env
