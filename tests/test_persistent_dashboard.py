@@ -461,6 +461,11 @@ def test_standalone_bridge_leaves_normal_jump_and_exit_refusals(bridge_roster, m
         assert effects == []
         assert all("is running" in result.get("error", "") for result in results)
         _assert_deck_verdict("BridgeBot", "agent", True, "headless")
+        row = _deck_row("BridgeBot")
+        if same_name_pane:
+            assert "terminal" not in row
+        else:
+            assert row["terminal"] is False
         for open_terminal in (False, True, None):
             assert server.do_jump("BridgeBot", open_terminal=open_terminal) == no_history
         assert server.do_exit("BridgeBot") == baseline_exit
@@ -514,6 +519,7 @@ def test_verified_bridge_leaves_codex_app_dispatch_alone(bridge_roster, monkeypa
     with _bridge_process(profiles):
         row = _deck_row("BridgeBot")
         assert (row["surface"], row["category"], row["running"]) == ("codex-app", "agent", True)
+        assert "terminal" not in row
         assert server.do_jump("BridgeBot", open_terminal=False) == {
             "ok": True, "action": "already_running", "terminal": "codex-app",
         }
@@ -563,16 +569,80 @@ def test_verified_standalone_bridge_leaves_same_name_interactive_pane_actions_al
         assert terminal.mutations == expected_keys
 
 
+@pytest.mark.parametrize("bridge_roster", ["project"], indirect=True)
+def test_foreign_same_name_stopped_pane_stays_killable(bridge_roster, monkeypatch):
+    profiles, tree = bridge_roster
+    tree[1][101].clear()
+    with sqlite3.connect(server.DB_PATH) as connection:
+        connection.execute("INSERT INTO projects VALUES (2, '/fixture/other')")
+        connection.execute("""
+            INSERT INTO agents
+            SELECT 4, 2, name, model, program, task_description,
+                   datetime('now', '+1 minute'), inception_ts, retired_at
+            FROM agents WHERE id = 1
+            """)
+    effects = _record_kill_effects(monkeypatch, has_session=True)
+
+    def outcome():
+        row = _deck_row("BridgeBot")
+        return (row["category"], row["running"], row.get("terminal"),
+                server.do_kill("BridgeBot", mode="tmux"))
+
+    baseline = outcome()
+    assert baseline == ("finished", False, None, {
+        "ok": True, "session": "BridgeBot", "mode": "tmux", "actions": ["tmux-killed"],
+    })
+    assert effects == ["kill-session"]
+    effects.clear()
+    with _bridge_process(profiles):
+        assert outcome() == baseline
+        assert effects == ["kill-session"]
+        effects.clear()
+        assert "is running" in server.do_kill("BridgeBot", mode="retire").get("error", "")
+        assert effects == []
+        assert server.do_kill("BridgeBot") == {
+            "ok": True, "session": "BridgeBot", "mode": "both",
+            "actions": ["retire-running", "tmux-killed"],
+        }
+        assert effects == ["kill-session"]
+
+
 def test_network_keeps_a_running_bridge_past_the_activity_cutoff(bridge_roster, monkeypatch):
+    from dashboard import graph_data
+
     profiles, _ = bridge_roster
     monkeypatch.setattr(server, "tmux_state", lambda: {})
-    now = int(time.time())
-    nodes = [{"name": "BridgeBot", "program": "claude-code", "last_active": 1},
-             {"name": "PlainBot", "program": "claude-code", "last_active": now}]
-    monkeypatch.setattr(server, "_raw_graph", lambda **_kw: {"nodes": nodes, "edges": [], "spawn": []})
+    with sqlite3.connect(server.DB_PATH) as connection:
+        connection.executescript("""
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER, created_ts TEXT, importance TEXT
+            );
+            CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER, kind TEXT);
+            UPDATE agents SET last_active_ts='2000-01-01' WHERE name='BridgeBot';
+            """)
+    monkeypatch.setattr(graph_data, "DB_PATH", server.DB_PATH)
+    monkeypatch.setattr(graph_data, "PROJECT_HUMAN_KEY", "/fixture/project")
+    monkeypatch.setattr(graph_data, "_live_parents", lambda: {})
+    monkeypatch.setattr(server, "_raw_graph", graph_data.build_graph)
+    assert "BridgeBot" not in {row["name"] for row in server.graph_payload(1, False)["nodes"]}
     with _bridge_process(profiles):
         row = next(row for row in server.graph_payload(1, False)["nodes"] if row["name"] == "BridgeBot")
         assert (row["state"], row["running"]) == ("run", True)
+        assert row["terminal"] is False
+        assert "_mail_agent_id" not in row
+
+
+def test_network_bridge_requires_matching_mail_id(bridge_roster, monkeypatch):
+    profiles, _ = bridge_roster
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
+    node = {"name": "BridgeBot", "program": "claude-code", "last_active": int(time.time())}
+    monkeypatch.setattr(server, "_raw_graph", lambda **_kw: {"nodes": [node], "edges": [], "spawn": []})
+    with _bridge_process(profiles):
+        for mail_fields in ({}, {"_mail_agent_id": 4}):
+            node.update(mail_fields)
+            row, = server.graph_payload(1, True)["nodes"]
+            assert (row["state"], row["running"]) == ("gone", False)
+            assert "terminal" not in row
 
 
 def test_broken_connection_does_not_break_other_operations(bridge_roster):

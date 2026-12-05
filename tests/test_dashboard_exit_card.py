@@ -167,6 +167,18 @@ def test_the_card_rendering_used_above_shows_exit_for_a_running_agent():
     assert _card_buttons({**RUNNING, 'attached': False, 'task': '', 'live': ''}) == {'kill': False, 'exit': True}
 
 
+def test_terminal_less_bridge_is_online_without_a_deck_exit_or_kill():
+    html = _card_html({**RUNNING, 'terminal': False, 'interaction': 'headless'})
+    result = run(f"""(async()=>{{
+      if({json.dumps(html)}.includes('class="exitbtn"')){{await press();await press();}}
+      {SNAPSHOT}
+    }})();""", (200, {'ok': True}))
+    assert result['requests'] == 0
+    assert 'ONLINE' in html
+    assert 'class="killbtn"' not in html
+    assert 'class="exitbtn"' not in html
+
+
 def _guard(js, response, hold=False):
     """Confirm Pilot's EXIT, then run js; report whether Other could be armed.
     With hold, /api/exit does not answer until after js and the checks."""

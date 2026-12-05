@@ -30,7 +30,7 @@ def _block(html: str, pattern: str) -> str:
 
 
 def _run(script_body: str, *, embed: bool, reply: dict, rows: list[dict] | None = None,
-         net_rows: list[dict] | None = None) -> dict:
+         net_rows: list[dict] | None = None, terminal_actions: bool = False) -> dict:
     if not shutil.which("node"):
         pytest.skip("node unavailable")
     html = INDEX.read_text(encoding="utf-8")
@@ -39,9 +39,39 @@ def _run(script_body: str, *, embed: bool, reply: dict, rows: list[dict] | None 
         _block(html, r"async function jump\(name,ev\)\{.*?\n\}\n"),
         _block(html, r"async function bulkDispatch\(kind,names,btn\)\{.*?\n\}\n"),
     ]
+    if terminal_actions:
+        parts.extend(_block(html, pattern) for pattern in (
+            r"const RESUME_CAPABILITY_INFO=\{.*?\n\};",
+            r"function resumeCapabilityInfo\(code\)\{.*?\n\}",
+            r"function isResumeCategory\(category\)\{.*?\n\}",
+            r"function resumeButtonView\(.*?\n\}",
+            r"function renderPanelButtons\(.*?\n\}",
+            r"function panelAgentState\(name\)\{.*?\n\}",
+            r"async function exitPanelAgent\(\)\{.*?\n\}",
+            r"function selCategorize\(\)\{.*?\n\}",
+            r"async function bulkExit\(\)\{.*?\n\}",
+        ))
+        graph_assign = _block(html, r"Object\.assign\(g,\{model:n\.model,.*?resumeCapability:[^\n]+\}\);")
+        open_listener = _block(html, r"TM\('tm-open'\)\.addEventListener\('click',\(\)=>\{.*?\n\}\);")
+        parts.append("""
+let view='deck', deckStateAt=1, graphStateAt=1, panelName='BridgeBot';
+const panelButtons=new Map();
+function TM(id){
+  if(!panelButtons.has(id))panelButtons.set(id,{style:{},classList:{remove(){}},
+    addEventListener(_event,handler){this.click=handler;}});
+  return panelButtons.get(id);
+}
+let bulkArm;
+function _armBulk(kind){bulkArm=kind;}
+function _clearBulkArm(){bulkArm=null;}
+function notifyExitSent(){}
+const document={getElementById:()=>btn};
+for(const n of netRows){const g={};
+""" + graph_assign + "\ngmap.set(n.name,g);}\n" + open_listener)
     harness = f"""
 const EMBED_MODE={json.dumps(embed)};
 let lastData={json.dumps(rows or [])};
+const netRows={json.dumps(net_rows or [])};
 const gmap=new Map({json.dumps([[row["name"], row] for row in (net_rows or [])])});
 const calls=[], posted=[], toasts=[];
 const location={{origin:'http://127.0.0.1:8770'}};
@@ -117,6 +147,37 @@ def test_bulk_resume_is_headless_when_embedded(embed, body):
 
 def test_bulk_exit_body_is_unchanged():
     out = _run("await bulkDispatch('exit',['LiveCurie'],btn);", embed=True, reply={"ok": True})
+    assert out["calls"] == [["/api/exit", {"session": "LiveCurie"}]]
+
+
+@pytest.mark.parametrize("view", ["deck", "net"])
+def test_terminal_less_bridge_detail_panel_sends_no_terminal_action(view):
+    row = {"name": "BridgeBot", "running": True, "present": True, "terminal": False,
+           "resume_capability": "no_history"}
+    out = _run(f"""
+    view={json.dumps(view)};
+    const {{a,g}}=panelAgentState(panelName);
+    renderPanelButtons(a,g);
+    const open=TM('tm-open'), exit=TM('tm-exit-btn');
+    open.click();
+    if(exit.style.display!=='none'&&!exit.disabled)await exitPanelAgent();
+    toast(open.textContent,String(open.disabled)+':'+exit.style.display);
+    """, embed=True, reply={"ok": True}, rows=[row], net_rows=[row], terminal_actions=True)
+    assert out["calls"] == []
+    assert out["posted"] == []
+    assert out["toasts"] == [["RESUME UNAVAILABLE", "true:none", False]]
+
+
+def test_network_bulk_exit_skips_terminal_less_bridge():
+    out = _run("""
+    selectedSet.add('BridgeBot');
+    await bulkExit();await bulkExit();
+    selectedSet.add('LiveCurie');
+    await bulkExit();await bulkExit();
+    """, embed=True, reply={"ok": True}, net_rows=[
+        {"name": "BridgeBot", "running": True, "present": True, "terminal": False},
+        {"name": "LiveCurie", "running": True, "present": True},
+    ], terminal_actions=True)
     assert out["calls"] == [["/api/exit", {"session": "LiveCurie"}]]
 
 

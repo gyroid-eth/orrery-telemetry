@@ -2490,14 +2490,13 @@ def _mail_registrations(con, name: str | None = None) -> dict[str, dict]:
     chosen: dict[str, dict] = {}
     for r in rows:  # ascending: the last row of a name is the one chosen
         chosen[r["name"]] = {
+            "mail_agent_id": r["id"],
             "model": _display_model(r["model"]),
             "model_raw": r["model"],
             "program": r["program"],
             "task": r["task_description"] or "",
             "last_active": _iso_to_epoch(r["last_active_ts"]),
         }
-        if _INSTANCE_SCOPE is not None:
-            chosen[r["name"]]["mail_agent_id"] = r["id"]
     return chosen
 
 
@@ -2534,8 +2533,9 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         row = {"name": name, "category": cat, "running": running,
                "attached": s["attached"], "program": program, "created": s["created"],
                **harness_runtime.metadata(RUNTIME_DIR, name, program)}
-        if _INSTANCE_SCOPE is not None:
-            row["mail_agent_id"] = m.get("mail_agent_id") if m is not None else None
+        mail_agent_id = (m or {}).get("mail_agent_id")
+        if mail_agent_id is not None or _INSTANCE_SCOPE is not None:
+            row["mail_agent_id"] = mail_agent_id
         return row
     project_key = _project_key()
     if not project_key:
@@ -2563,12 +2563,10 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         return None
     row = {"name": name, "category": "retired" if r["retired"] else "gone",
            "running": False, "attached": False, "program": r["program"] or "",
-           "model": r["model"]}
+           "model": r["model"], "mail_agent_id": r["id"]}
     runtime = None if r["retired"] else _codex_app_runtimes().get(name)
-    if _INSTANCE_SCOPE is not None:
-        row["mail_agent_id"] = r["id"]
-        if runtime and not _instance_app_matches(runtime, r["id"], project_key):
-            runtime = None
+    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+        runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
@@ -3679,8 +3677,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
     running_bridges = _running_persistent_bridges(persistent_profiles)
+    pane_bridges = {name for name, agent_id in running_bridges.items()
+                    if mail_agents.get(name, {}).get("mail_agent_id") == agent_id}
     classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree,
-                                             name in running_bridges)
+                                             name in pane_bridges)
                        for name, session in sessions.items()}
     with _TPATH_LOCK:
         claude_path_generation = _TPATH_GENERATION
@@ -3688,6 +3688,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     screens, environment = _roster_tmux_observations(sessions, classifications)
     record_timing("pane_runtime")
     rows = []
+    bridge_rows = set()
     runtime_by_name = {}
     pane_bindings = {}
     claude_history_index = None
@@ -3762,6 +3763,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 **reader_fields,
             }
         )
+        if name in pane_bridges:
+            bridge_rows.add(id(rows[-1]))
         if _INSTANCE_SCOPE is not None:
             binding = None
             agent_id = m.get("mail_agent_id") if registrations and m else None
@@ -3841,8 +3844,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
                 if running_bridges.get(r["name"]) == r["id"]:
-                    # A bridge process can be observed independently of a pane or conversation.
-                    row.update(category="agent", running=True)
+                    bridge_rows.add(id(row))
+                    if not row["running"]:
+                        row.update(category="agent", running=True)
+                        if pane_row is None:
+                            row["terminal"] = False
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -3850,6 +3856,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 else:
                     # Keep one display row for the name. An unbound pane
                     # cannot hide the Mail registration or supply its state.
+                    bridge_rows.discard(id(rows[pane_row]))
                     rows[pane_row] = row
                     unbound_panes.add(r["name"])
                     runtime_by_name.pop(r["name"], None)
@@ -4045,7 +4052,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                                                        lambda: file_version(path), harness_metadata))
         else:
             row.update(harness_metadata())
-        profile = _persistent_profile_display(persistent_profiles.get(name, []), bridge_running=name in running_bridges)
+        profile = _persistent_profile_display(persistent_profiles.get(name, []), bridge_running=id(row) in bridge_rows)
         row.update(
             profile_provider=profile.get("profile_provider", ""),
             parentless=profile.get("parentless"),
@@ -4953,7 +4960,13 @@ def _graph_health(g: dict) -> dict:
     }
 
 
-def _graph_keep(nodes: list[dict], days: float, show_all: bool, *, running_bridges: dict[str, int]):
+def _graph_running_bridges(nodes: list[dict], profiles: dict[str, list[dict]]) -> set[str]:
+    running_bridges = _running_persistent_bridges(profiles)
+    return {n["name"] for n in nodes
+            if n.get("_mail_agent_id") is not None and running_bridges.get(n["name"]) == n["_mail_agent_id"]}
+
+
+def _graph_keep(nodes: list[dict], days: float, show_all: bool, running_bridges: set[str]):
     """Which nodes a graph view shows: all of them, or the running and recent.
 
     Returns (keep, mx, sessions, codex_apps, process_tree) so the full payload
@@ -5039,8 +5052,8 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     elif not nodes:
         keep = set()
     else:
-        running_bridges = _running_persistent_bridges(_persistent_profiles())
-        keep = _graph_keep(nodes, days, show_all, running_bridges=running_bridges)[0]
+        running_bridges = _graph_running_bridges(nodes, _persistent_profiles())
+        keep = _graph_keep(nodes, days, show_all, running_bridges)[0]
     return {
         "spawn": [s for s in g.get("spawn", []) if s["source"] in keep and s["target"] in keep],
         **_graph_health(g),
@@ -5060,12 +5073,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
     if not nodes and not local_candidates:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
     persistent_profiles = _persistent_profiles()
-    running_bridges = _running_persistent_bridges(persistent_profiles)
+    running_bridges = _graph_running_bridges(nodes, persistent_profiles)
     profile_display = {name: _persistent_profile_display(profiles, bridge_running=name in running_bridges)
                        for name, profiles in persistent_profiles.items()}
-    keep, mx, sessions, codex_apps, process_tree = _graph_keep(
-        nodes, days, show_all, running_bridges=running_bridges,
-    )
+    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
     now_real = int(time.time())
     claude_index = None
 
@@ -5105,8 +5116,11 @@ def graph_payload(days: float, show_all: bool) -> dict:
                 app = _codex_app_live(rec)
                 if app["running"] or not bridge_running:
                     return app
-            return {"present": bridge_running, "running": bridge_running, "attached": False,
-                    "live": "", "state": "run" if bridge_running else "gone", "sig": 0.0}
+            if bridge_running:
+                return {"present": True, "running": True, "attached": False,
+                        "live": "", "state": "run", "sig": 0.0, "terminal": False}
+            return {"present": False, "running": False, "attached": False,
+                    "live": "", "state": "gone", "sig": 0.0}
         t = (s.get("title") or "").strip()
         running = s["cmd"] in ("node", "claude") or (
             bool(t) and _is_activity_glyph(t[:1])
@@ -5165,7 +5179,8 @@ def graph_payload(days: float, show_all: bool) -> dict:
     annots = _annotations()       # {agent: {role, emoji, group}}（mtime キャッシュ）
     substitutions = _name_substitutions()  # {registered: requested}
     fn = [
-        {**n, "rel": _rel(n["last_active"], mx) if n["last_active"] else "—",
+        {**{k: v for k, v in n.items() if k != "_mail_agent_id"},
+         "rel": _rel(n["last_active"], mx) if n["last_active"] else "—",
          "deliv": len(didx.get(n["name"], [])),
          "annot": annots.get(n["name"]),
          # 要求した名前が通らず別名で登録された場合のみ非空。肖像が出ない
@@ -12221,19 +12236,22 @@ def do_kill(session: str, mode: str = "both") -> dict:
     # kill する事故が発生。build_agents の compound 判定 (cmd OR activity
     # glyph) を信頼源として再利用する。
     target = None
+    bridge_id = None
     try:
         target = lookup_agent(session)  # by name: however old the agent is
         if target is not None and not target.get("running"):
             profiles = _persistent_profiles().get(session, [])
-            if session in _running_persistent_bridges({session: profiles}):
+            bridge_id = _running_persistent_bridges({session: profiles}).get(session)
+            if bridge_id is not None and target.get("mail_agent_id") == bridge_id:
                 target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
         return {"ok": False, "error": f"agent '{session}' not found"}
+    running_error = f"agent '{session}' is running - refusing to kill"
     if target.get("running"):
         return {"ok": False,
-                "error": f"agent '{session}' is running - refusing to kill",
+                "error": running_error,
                 "category": target.get("category")}
     # attached=True は「人間が現に画面で見ている tmux client がいる」状態。
     # running 判定が /compact 等で false negative になっても、attached は
@@ -12275,6 +12293,11 @@ def do_kill(session: str, mode: str = "both") -> dict:
             actions.append("retire-no-record")
         elif row["retired_at"]:
             actions.append("retire-already")
+        elif bridge_id is not None and row["id"] == bridge_id:
+            # The project registration to retire can differ from the tmux row's registration.
+            if mode == "retire":
+                return {"ok": False, "error": running_error, "category": "agent"}
+            actions.append("retire-running")
         else:
             # `retire_agent` is the published MCP tool; loopback callers may
             # soft-retire without the registration token. The old mail UI's
