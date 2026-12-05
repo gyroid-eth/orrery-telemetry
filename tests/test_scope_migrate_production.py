@@ -58,7 +58,11 @@ def installation(tmp_path, monkeypatch, request):
         stub.write_text(f"#!/bin/sh\n{body}\n")
         stub.chmod(0o700)
     monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("TMPDIR", str(user))
     monkeypatch.setenv("TMUX_TMPDIR", str(user))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT", str(user))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT_ONLY", "1")
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(stubs))
     monkeypatch.setenv("PATH", str(stubs) + os.pathsep + os.environ["PATH"])
     manager = "launchd" if sys.platform == "darwin" else "systemd"
     monkeypatch.setenv("AGENTSTACK_SCOPE_SERVICE_MANAGER", manager)
@@ -96,7 +100,8 @@ def installation(tmp_path, monkeypatch, request):
     bridge.mkdir(parents=True, mode=0o700)
     runtime = source.delivery.parent
     _exports(bridge / "env.sh", AGENTSTACK_PROJECT_KEY=projects[2],
-             AGENTSTACK_CODEX_APP_DELIVERY_DB=source.delivery, AGENTSTACK_SIGNALS_DIR=signals)
+             AGENTSTACK_MCP_URL=url, AGENTSTACK_CODEX_APP_DELIVERY_DB=source.delivery,
+             AGENTSTACK_SIGNALS_DIR=signals)
     _json(bridge / "install-state.json", {
         "tool": "agentstack-codex-app", "install_dir": str(bridge), "runtime_dir": str(runtime),
         "project_key": projects[2], "agent_mail_url": url, "signals_dir": str(signals),

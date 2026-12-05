@@ -306,6 +306,16 @@ def _env_for_a_complete_dry_run(tmp_path: pathlib.Path) -> dict[str, str]:
     env["PATH"] = os.pathsep.join(
         [str(fake_bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     )
+    # The read-only scope plan must not inspect the developer's real tmux
+    # server, and the fake tmux above must remain the resolved tool even when
+    # /usr/local/bin/tmux exists on the host.
+    tmux_root = tmp_path / "tmux-tmp"
+    tmux_root.mkdir(mode=0o700, exist_ok=True)
+    env["TMPDIR"] = str(tmux_root)
+    env["TMUX_TMPDIR"] = str(tmux_root)
+    env["AGENTSTACK_SCOPE_TMUX_ROOT"] = str(tmux_root)
+    env["AGENTSTACK_SCOPE_TMUX_ROOT_ONLY"] = "1"
+    env["AGENTSTACK_SCOPE_TOOL_DIRS"] = str(fake_bin)
     return env
 
 

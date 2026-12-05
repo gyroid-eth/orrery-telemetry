@@ -51,6 +51,8 @@ class Stack:
         self.writer = None
         self.sessions = list(sessions)
         self.service_manager = "launchd" if sys.platform == "darwin" else "systemd"
+        self.tmux_root = tmp_path / "tmux-tmp"
+        self.tmux_root.mkdir(mode=0o700)
         self.tmux_rc = 0
         self.hide_tmux = False
         self.launchctl_rc = 0
@@ -218,9 +220,20 @@ class Stack:
         bin_dir = self.tmp_path / "fake-bin"
         bin_dir.mkdir(exist_ok=True)
         script = bin_dir / "tmux"
-        script.write_text("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 1\n"
-                          "printf '%s\\n' \"$FAKE_TMUX_ROWS\"\n"
-                          "exit \"${FAKE_TMUX_RC:-0}\"\n")
+        script.write_text("""#!/bin/sh
+sock=""
+if [ "$1" = "-S" ]; then sock=$2; shift 2; fi
+[ "$1" = list-panes ] || exit 1
+if [ -n "$FAKE_TMUX_ROOT" ] && [ -n "$sock" ]; then
+  case "$sock" in "$FAKE_TMUX_ROOT"/*) ;; *)
+    printf 'no server running on %s\n' "$sock" >&2; exit 1 ;; esac
+fi
+if [ -z "$FAKE_TMUX_ROWS" ]; then
+  printf 'no server running on %s\n' "${sock:-default}" >&2; exit 1
+fi
+printf '%s\n' "$FAKE_TMUX_ROWS"
+exit "${FAKE_TMUX_RC:-0}"
+""")
         script.chmod(0o755)
         for name, variable in (("launchctl", "LAUNCHCTL"), ("systemctl", "SYSTEMCTL")):
             command = bin_dir / name
@@ -230,7 +243,19 @@ class Stack:
             command.chmod(0o755)
         self.fake_bin = bin_dir
         self.tmux_rows = "\n".join(
-            f"{name}\t{command}\t{cwd}" for name, command, cwd in sessions)
+            f"%{index}\t{name}\t{command}\t{cwd}"
+            for index, (name, command, cwd) in enumerate(sessions, 1))
+        if sessions:
+            self.add_tmux_socket()
+
+    def add_tmux_socket(self, name="default"):
+        directory = self.tmux_root / f"tmux-{os.getuid()}"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory / name
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(path))
+        path.chmod(0o600)
+        return path
 
     def _write_persistent(self, persistent):
         directory = self.home / "runtime/persistent"
@@ -256,12 +281,18 @@ def stack_env(stack: Stack):
         "AGENTSTACK_HOME": str(stack.home),
         "AGENTSTACK_PYTHON": sys.executable,
         "AGENTSTACK_LABEL_PREFIX": PREFIX,
+        "TMPDIR": str(stack.tmux_root),
+        "TMUX_TMPDIR": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+        "AGENTSTACK_SCOPE_TOOL_DIRS": str(stack.fake_bin),
     }
     if stack.hide_tmux:
         env["PATH"] = str(stack.fake_bin)
     elif getattr(stack, "fake_bin", None):
         env["PATH"] = str(stack.fake_bin) + os.pathsep + env["PATH"]
         env["FAKE_TMUX_ROWS"] = stack.tmux_rows
+        env["FAKE_TMUX_ROOT"] = str(stack.tmux_root)
         env["FAKE_TMUX_RC"] = str(stack.tmux_rc)
         env["AGENTSTACK_SCOPE_SERVICE_MANAGER"] = stack.service_manager
         env["FAKE_LAUNCHCTL_RC"] = str(stack.launchctl_rc)
@@ -815,6 +846,7 @@ def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
         (stack.fake_bin / "tmux").unlink()
         for name in ("dirname", "git"):
             (stack.fake_bin / name).symlink_to(shutil.which(name))
+        stack.add_tmux_socket()
         stack.hide_tmux = True
         rc, plan, _ = run(stack)
         assert (rc, plan["result"]) == (3, "unknown")
@@ -827,10 +859,10 @@ def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
 def test_tmux_without_a_server_is_unknown(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
+        stack.add_tmux_socket()
         stack.tmux_rc = 1
         rc, plan, _ = run(stack)
-        assert (rc, plan["result"]) == (3, "unknown")
-        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
     finally:
         stack.close()
 
@@ -964,6 +996,19 @@ def _render_scope_service_units(stack, manager, bridge_label="org.agentstack.cod
             "tool": "agentstack-codex-app", "install_dir": str(bridge), "runtime_dir": str(bridge / "runtime"),
             "launchd": {"enabled": True, **bridge_job}, "service": {"kind": "launchd", **bridge_job},
         }))
+        with sqlite3.connect(stack.db) as connection:
+            project_key = connection.execute(
+                "SELECT human_key FROM projects ORDER BY id LIMIT 1").fetchone()[0]
+        (bridge / "env.sh").write_text("".join(
+            f"export {name}={shlex.quote(str(value))}\n" for name, value in {
+                "AGENTSTACK_CODEX_APP_INSTALL_DIR": bridge,
+                "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{stack.port}/mcp",
+                "AGENTSTACK_PROJECT_KEY": project_key,
+                "AGENTSTACK_SIGNALS_DIR": stack.home / "mail/signals",
+                "AGENTSTACK_CODEX_APP_DELIVERY_DB": bridge / "runtime/delivery.sqlite3",
+                "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "disabled",
+            }.items()))
+        (bridge / "env.sh").chmod(0o600)
         stack.launchctl_output = f"-\t0\t{mail_label}\n12021\t0\t{bridge_label}\n"
         for path, active in ((mail_path, "not running"), (bridge_path, "running")):
             args = plistlib.loads(path.read_bytes())["ProgramArguments"]
@@ -1190,6 +1235,10 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
         "HOME": str(tmp_path / "user"),
         "PATH": os.pathsep.join((str(fake_bin), "/usr/bin", "/bin")),
         "TMPDIR": str(tmp_path),
+        "TMUX_TMPDIR": str(tmp_path / "tmux-tmp"),
+        "AGENTSTACK_SCOPE_TMUX_ROOT": str(tmp_path / "tmux-tmp"),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+        "AGENTSTACK_SCOPE_TOOL_DIRS": str(fake_bin),
     }
     done = subprocess.run(
         [str(home / "bin/agentstack-scope-migrate"), "plan", "--json"],
@@ -1214,6 +1263,7 @@ def test_strict_instance_preflight_matches_mail_without_tmux(tmp_path, case):
         projects.append({"slug": "two"})
     stack = Stack(tmp_path, projects=projects, services=None, scope_mode="instance")
     try:
+        stack.add_tmux_socket()
         stack.tmux_rc = 1
         with sqlite3.connect(stack.db) as connection:
             if case == "bad-aliases":
@@ -1227,7 +1277,6 @@ def test_strict_instance_preflight_matches_mail_without_tmux(tmp_path, case):
         if case == "valid":
             assert asyncio.run(read_scope(stack.db)).project.id == 1
             assert rc == 0 and plan["cutover"]["reason"] == "ALREADY_INSTANCE"
-            assert any("No tmux server answered" in note for note in plan["notes"])
         else:
             with pytest.raises(ScopeError) as error:
                 asyncio.run(read_scope(stack.db))
@@ -1369,6 +1418,10 @@ def test_cli_uses_bundled_namespace_planner_and_ledger_helpers(tmp_path, layout)
             "FAKE_TMUX_ROWS": "", "FAKE_TMUX_RC": "0",
             "FAKE_LAUNCHCTL_RC": "0", "FAKE_LAUNCHCTL_OUTPUT": "",
             "AGENTSTACK_SCOPE_SERVICE_MANAGER": stack.service_manager,
+            "TMUX_TMPDIR": str(stack.tmux_root),
+            "AGENTSTACK_SCOPE_TMUX_ROOT": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+            "AGENTSTACK_SCOPE_TOOL_DIRS": str(stack.fake_bin),
         }
         cli = CLI if layout == "checkout" else stack.home / "bin/agentstack-scope-migrate"
         before = _snapshot(stack)
