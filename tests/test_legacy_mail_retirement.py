@@ -34,6 +34,8 @@ case "$1" in
   print)
     label="${2##*/}"
     [[ -f "$LOADED_DIR/$label" ]] && exit 0
+    domain="${2%/*}"
+    printf 'Could not find service "%s" in domain for user gui: %s\\n' "$label" "${domain#gui/}" >&2
     exit 113
     ;;
   bootout)
@@ -132,6 +134,7 @@ for fn in wait_for_launchd_unload retire_legacy_mail_services legacy_mail_plist_
   eval "$(awk -v fn="$fn" 'index($0, fn "() {{") == 1 {{ inside = 1 }} inside {{ print }} inside && $0 == "}}" {{ exit }}' "$INSTALL_SH")"
   declare -f "$fn" >/dev/null || {{ echo "missing helper: $fn" >&2; exit 90; }}
 done
+. '{REPO_ROOT / "scripts/lib/launchd_helpers.sh"}'
 say() {{ echo "$@"; }}
 warn() {{ echo "warn: $@"; }}
 DRY_RUN={'true' if False else 'false'}
