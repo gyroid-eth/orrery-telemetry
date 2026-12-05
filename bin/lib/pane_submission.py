@@ -1409,9 +1409,19 @@ def _claude_notice_rows(height, start):
     using only those rows shrank a 400-character Japanese notice to a
     24-character preview.  Keep the measured minimum, cap the growth, and
     still use the larger current space when the pane already has it.
+
+    A short window is the exception: Claude Code draws about a quarter of the
+    window as composer rows.  When that quarter is no larger than the measured
+    minimum, it is the ceiling even if the prompt sits high and leaves more
+    rows below it; otherwise the estimate would accept a notice the composer
+    cannot show.
     """
     current = max(0, height - start)
     room = min(CLAUDE_NOTICE_MIN_ROWS, max(0, height - 4))
+    share = max(1, height // 4)
+    if share <= CLAUDE_NOTICE_MIN_ROWS <= height - 4:
+        current = min(current, share)
+        room = min(room, share)
     return min(CLAUDE_NOTICE_MAX_ROWS, max(current, room))
 
 
