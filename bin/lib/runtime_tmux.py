@@ -597,6 +597,19 @@ EXIT_COMMAND_UNCONFIRMED = (
 EXIT_NEEDS_TMUX_38 = (
     "Exit needs tmux 3.8 or later for Claude Code, Codex, and Hermes. "
     "Update tmux and restart its server, or close the agent from its terminal.")
+EXIT_GENERATION_UNREADABLE = (
+    "Exit could not confirm this pane because tmux did not report an output generation. "
+    "Try Exit again.")
+
+_TMUX_VERSION = re.compile(r'(\d+)(?:\.(\d+))?')
+
+
+def tmux_version_at_least_38(value):
+    """Compare the numeric part of a tmux version, including 3.7c or next-3.9."""
+    match = _TMUX_VERSION.search(value or '')
+    if match is None:
+        return None
+    return (int(match[1]), int(match[2] or 0)) >= (3, 8)
 
 
 def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
@@ -634,12 +647,11 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     entered = interrupted = prepared = running = False
     reason = 'input_not_found'
     last_capture = refused_capture = None
-    saw_output_generation = False
     last_view_has_generation = last_view_editor = None
     refused_has_generation = refused_editor = None
 
     def guarded_command(*args, **kwargs):
-        nonlocal entered, running, last_capture, saw_output_generation
+        nonlocal entered, running, last_capture
         nonlocal last_view_has_generation, last_view_editor
         if on_refusal and args[0] == 'display-message':
             last_capture = None
@@ -663,13 +675,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                 return subprocess.CompletedProcess(args, 1, '', '')
             metadata, screen = capture
             fields = metadata.split('\t')
-            lines = screen.splitlines()
-            view = submission['frame'](metadata, lines, pane)
-            last_view_has_generation = (bool(view.has_output_generation)
-                                        if view is not None else None)
-            last_view_editor = view.editor if view is not None else None
-            if view is not None and view.has_output_generation:
-                saw_output_generation = True
+            # Record the raw refusal frame before parsing, so a parser failure
+            # cannot lose the evidence that was just captured.
             if on_refusal and len(fields) in (11, 12, 13):
                 width, height = fields[10:12] if len(fields) == 13 else fields[-2:]
                 if (fields[2] == pane
@@ -677,6 +684,11 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                     last_capture = dict(pane=pane, width=int(width), height=int(height),
                                         cursor_x=int(fields[6]), cursor_y=int(fields[4]),
                                         pane_in_mode=int(fields[5]), ansi=screen)
+            lines = screen.splitlines()
+            view = submission['frame'](metadata, lines, pane)
+            last_view_has_generation = (bool(view.has_output_generation)
+                                        if view is not None else None)
+            last_view_editor = view.editor if view is not None else None
             plain = [submission['SGR'].sub('', line) for line in lines]
             state = activity('\n'.join(plain)) if activity else None
             running = bool(view and view.running) or state == 'work'
@@ -719,6 +731,15 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     def prepare_submit_key():
         return on_submit_key(True)
 
+    def server_version():
+        try:
+            observed = command('display-message', '-p', '-t', pane, '#{version}')
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        if observed is None or observed.returncode:
+            return None
+        return tmux_version_at_least_38(observed.stdout)
+
     status = submission['submit'](guarded_command, admitted, pane, '/exit', on_wait=on_wait,
                                   discard_unsubmitted=True,
                                   before_submit_key=prepare_submit_key if on_submit_key is not None else None)
@@ -733,12 +754,14 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     if running:
         return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
     if (reason == 'completion_generation_unavailable'
-            and not saw_output_generation
             and refused_has_generation is False
             and refused_editor in {'claude', 'codex', 'hermes'}):
-        # The pane never reported an output generation, so this is the old
-        # tmux limitation rather than a lost generation.
-        return EXIT_NEEDS_TMUX_38, interrupted
+        version = server_version()
+        if version is False:
+            return EXIT_NEEDS_TMUX_38, interrupted
+        # A missing field is not proof of an old tmux: the version may be new,
+        # or unreadable, or the generation may have been lost in transport.
+        return EXIT_GENERATION_UNREADABLE, interrupted
     return EXIT_INPUT_UNCONFIRMED, interrupted
 
 def identity_digest(target,principal,proof):

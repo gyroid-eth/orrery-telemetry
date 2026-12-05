@@ -91,25 +91,61 @@ def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
     assert sent == [("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")]
 
 
+@pytest.mark.parametrize(('value', 'expected'), [
+    ('3.6', False), ('3.7c', False), ('3.6a', False),
+    ('3.8', True), ('3.8-rc', True), ('next-3.9', True), ('tmux 3.10', True),
+    ('unknown', None), ('', None),
+])
+def test_tmux_version_comparison_uses_the_numeric_part(value, expected):
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    assert runtime["tmux_version_at_least_38"](value) is expected
+
+
 def test_exit_explains_tmux_38_requirement_before_pasting(monkeypatch, caplog):
     server = _load_server()
     runtime = server._MODE_API["runtime_tmux_api"]()
-    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", legacy_metadata=True)
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             empty_generation_after=0, version="3.6")
     assert not result["ok"]
     assert result["error"] == runtime["EXIT_NEEDS_TMUX_38"]
     assert "reason=completion_generation_unavailable" in caplog.text
     assert sent == []
 
 
-def test_exit_generation_loss_keeps_the_empty_input_message(monkeypatch):
-    # The pane reported a generation, then lost it. This is not the old tmux
-    # limitation, so the message stays the generic one.
+def test_exit_unknown_server_version_uses_the_unreadable_message(monkeypatch):
     server = _load_server()
     runtime = server._MODE_API["runtime_tmux_api"]()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
-                             empty_generation_after=1)
+                             empty_generation_after=0, version="not-a-version")
     assert not result["ok"] and sent == []
-    assert result["error"] == runtime["EXIT_INPUT_UNCONFIRMED"]
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+def test_exit_new_tmux_with_a_lost_generation_uses_the_unreadable_message(monkeypatch):
+    # The first capture reports a generation, then it disappears. The server
+    # is new, so the missing field is not evidence of an old tmux.
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             empty_generation_after=1, version="3.8")
+    assert not result["ok"] and sent == []
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+def test_exit_transport_gap_on_new_tmux_uses_the_unreadable_message(monkeypatch):
+    # The first two captures lack the generation and a later one would return
+    # it. The server is 3.8, so this is an observation gap, not old tmux.
+    from _exit_terminal import ExitTerminal
+    server = _load_server()
+    terminal = ExitTerminal(monkeypatch, server, "SandyTuring", pane_command="bash",
+                            generation_missing_before=2, version="3.8")
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    error, interrupted = runtime["submit_terminal_exit"](
+        lambda *args, **kwargs: terminal.command(list(args), **kwargs),
+        lambda: True, "%41", interrupt_key=None)
+    assert not interrupted and terminal.mutations == []
+    assert error == runtime["EXIT_GENERATION_UNREADABLE"]
 
 
 def test_exit_reports_tmux_38_without_a_refusal_callback(monkeypatch):
@@ -118,7 +154,7 @@ def test_exit_reports_tmux_38_without_a_refusal_callback(monkeypatch):
     from _exit_terminal import ExitTerminal
     server = _load_server()
     terminal = ExitTerminal(monkeypatch, server, "SandyTuring",
-                            pane_command="bash", legacy_metadata=True)
+                            pane_command="bash", empty_generation_after=0, version="3.6")
     runtime = server._MODE_API["runtime_tmux_api"]()
     error, interrupted = runtime["submit_terminal_exit"](
         lambda *args, **kwargs: terminal.command(list(args), **kwargs),
@@ -269,6 +305,12 @@ while True:
                                            "#{pane_output_generation}")
             generation.check_returncode()
             generation_available = bool(generation.stdout.strip())
+            server_version = transport.command("display-message", "-p", "-t", "ExitProbe",
+                                               "#{version}")
+            server_version.check_returncode()
+            old_tmux = api["tmux_version_at_least_38"](server_version.stdout) is False
+            generation_refusal = (api["EXIT_NEEDS_TMUX_38"] if old_tmux
+                                  else api["EXIT_GENERATION_UNREADABLE"])
             consumer = api["LegacyConsumer"](pathlib.Path(directory), transport=transport,
                                               proof_reader=lambda *a, **kw: [])
             monkeypatch.setattr(server, "_legacy_tmux_consumer", lambda: consumer)
@@ -284,7 +326,7 @@ while True:
             if screen in ("composer", "hermes", "hermes-wrong", "hermes-edited") and not generation_available:
                 # Old tmux rejects before pasting: no /exit in the pane, and
                 # the message names the actual requirement.
-                assert not result["ok"] and result["error"] == api["EXIT_NEEDS_TMUX_38"], result
+                assert not result["ok"] and result["error"] == generation_refusal, result
                 assert received.read_bytes() == b""
                 if evidence:
                     metadata, ansi = evidence[0].read_bytes().split(b"\n", 1)
