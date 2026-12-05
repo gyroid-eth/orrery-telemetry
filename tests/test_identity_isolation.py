@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from unittest import mock
 
 from _installed_client_payload import copy_client_library
 
@@ -22,19 +27,76 @@ def _read(relative: str) -> str:
     return (_ROOT / relative).read_text(encoding="utf-8")
 
 
-def _run_bash(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    run_env = os.environ.copy()
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["bash", "-c", script],
-        cwd=_ROOT,
-        env=run_env,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True,
-    )
+def _isolated_env(root: pathlib.Path, overrides: dict[str, str] | None = None) -> dict[str, str]:
+    home = root / "home"
+    runtime = home / ".agentstack" / "runtime"
+    temporary = root / "tmp"
+    runtime.mkdir(parents=True, exist_ok=True)
+    temporary.mkdir(exist_ok=True)
+    fixture_bin = root / "fixture-bin"
+    fixture_bin.mkdir(exist_ok=True)
+    python = fixture_bin / "python3"
+    if not python.exists():
+        python.symlink_to(sys.executable)
+    run_env = {
+        "PATH": os.pathsep.join((str(fixture_bin), "/usr/bin", "/bin")),
+        "HOME": str(home),
+        "TMPDIR": str(temporary),
+        "TMUX_TMPDIR": str(temporary),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "AGENTSTACK_HOME": str(home / ".agentstack"),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_MAIL_ENV": str(home / ".agentstack" / "mail" / "env.sh"),
+        "AGENTSTACK_MANAGED_AGENTS_FILE": str(runtime / "managed-agents.txt"),
+        "AGENTSTACK_MCP_URL": "http://127.0.0.1:1/mcp",
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.identity-test." + root.name,
+        "AGENTSTACK_PYTHON": sys.executable,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    # Only the test's explicit synthetic overrides are inherited, never the
+    # calling agent's tokens, BASH_ENV, installed paths, or service settings.
+    if overrides:
+        run_env.update(overrides)
+    return run_env
+
+
+def _run_isolated(command, *, env, cwd=_ROOT, check=True, timeout=20):
+    """Bound the entire private subprocess group, including shell descendants."""
+    with subprocess.Popen(
+        command, cwd=cwd, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Never wait indefinitely on a pipe inherited by a process
+                # outside the fixture's own process group.
+                process.stdout.close()
+                process.stderr.close()
+                process.wait(timeout=5)
+            raise
+        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+
+def _run_bash(script: str, env: dict[str, str] | None = None, *, timeout=20) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryDirectory(prefix="orrery-identity-shell-") as raw:
+        return _run_isolated(
+            ["/bin/bash", "--noprofile", "--norc", "-c", script],
+            env=_isolated_env(pathlib.Path(raw), env), timeout=timeout,
+        )
 
 
 def test_top_level_launchers_override_tmux_identity_environment():
@@ -63,35 +125,61 @@ def test_top_level_launchers_override_tmux_identity_environment():
 
 
 def test_bootstrap_ignores_unmarked_stale_identity_and_preserves_marked_reserved_identity():
-    bootstrap = _ROOT / "bin" / "agentstack-codex-bootstrap"
-    common = {
-        "AGENTSTACK_PROJECT_KEY": "",
-        "AGENTSTACK_MANAGED_AGENTS_FILE": "",
-        "AGENTSTACK_RESERVED_IDENTITY": "",
-        "AGENT_NAME": "Stale-Dirac",
-        "PARENT_AGENT": "Stale-Parent",
-        "CHILD_REGISTRATION_TOKEN": "stale-owner-token",
-        "AGENTSTACK_CODEX_LAUNCH_BINDING": "/parent/codex_launches/1.json",
-        "AGENTSTACK_CODEX_LAUNCH_ID": "parent-launch-id",
-        "TMUX": "",
-    }
-    command = (
-        f'source "{bootstrap}" . >/dev/null 2>&1; '
-        "printf '%s|%s|%s|%s|%s\\n' \"${AGENT_NAME:-}\" "
-        "\"${PARENT_AGENT:-}\" \"${CHILD_REGISTRATION_TOKEN:-}\" "
-        "\"${AGENTSTACK_CODEX_LAUNCH_BINDING:-}\" "
-        "\"${AGENTSTACK_CODEX_LAUNCH_ID:-}\""
-    )
-    top_level = _run_bash(command, common).stdout.strip().split("|")
-    assert top_level[0] and top_level[0] != "Stale-Dirac", top_level
-    assert top_level[1:] == ["", "", "", ""], top_level
-
-    reserved_env = dict(common)
-    reserved_env["AGENTSTACK_RESERVED_IDENTITY"] = "1"
-    reserved = _run_bash(command, reserved_env).stdout.strip().split("|")
-    assert reserved == [
-        "Stale-Dirac", "Stale-Parent", "stale-owner-token", "", ""
-    ], reserved
+    with tempfile.TemporaryDirectory(prefix="orrery-bootstrap-test-") as raw:
+        root = pathlib.Path(raw)
+        library = root / "bin" / "lib"
+        library.mkdir(parents=True)
+        bootstrap = root / "bin" / "agentstack-codex-bootstrap"
+        # Exercise the real bootstrap, registration library and name generator.
+        # Only the external operations are forbidden by the fixture.
+        bootstrap.write_text(_read("bin/agentstack-codex-bootstrap"), encoding="utf-8")
+        (root / "env.sh").write_text("export AGENTSTACK_PROJECT_KEY=\n", encoding="utf-8")
+        copy_client_library(root)
+        portraits = root / "dashboard" / "scientist_portraits.json"
+        portraits.parent.mkdir()
+        shutil.copy2(_ROOT / "dashboard" / "scientist_portraits.json", portraits)
+        guard = root / "unexpected-external-call"
+        with (library / "agentstack-register.sh").open("a", encoding="utf-8") as stub:
+            stub.write(
+                "\nags_test_forbidden() { printf '%s\\n' called >> \"$EXTERNAL_CALL_GUARD\"; return 97; }\n"
+                "ags_mail_load_token() { ags_test_forbidden; }\n"
+                "ags_mcp_call() { ags_test_forbidden; }\n"
+                "ags_start_mail_watcher() { ags_test_forbidden; }\n"
+                "ags_record_managed_agent() { ags_test_forbidden; }\n"
+            )
+        common = {
+            "AGENTSTACK_PROJECT_KEY": "",
+            "AGENTSTACK_MANAGED_AGENTS_FILE": "",
+            "AGENTSTACK_RESERVED_IDENTITY": "",
+            "AGENT_NAME": "Stale-Dirac",
+            "PARENT_AGENT": "Stale-Parent",
+            "CHILD_REGISTRATION_TOKEN": "stale-owner-token",
+            "AGENTSTACK_CODEX_LAUNCH_BINDING": "/parent/codex_launches/1.json",
+            "AGENTSTACK_CODEX_LAUNCH_ID": "parent-launch-id",
+            "TMUX": "",
+            "EXTERNAL_CALL_GUARD": str(guard),
+        }
+        # Compare classifications, not token values. Unexpected credentials
+        # must not appear in stdout or a failing assertion.
+        command = (
+            f'source {shlex.quote(str(bootstrap))} {shlex.quote(str(root))} >/dev/null 2>&1; status=$?; '
+            'name=empty; parent=unexpected; token=unexpected; binding=unexpected; '
+            'if [[ "${AGENT_NAME:-}" == Stale-Dirac ]]; then name=preserved; '
+            'elif [[ -n "${AGENT_NAME:-}" ]]; then name=replaced; fi; '
+            'if [[ -z "${PARENT_AGENT:-}" ]]; then parent=cleared; '
+            'elif [[ "$PARENT_AGENT" == Stale-Parent ]]; then parent=preserved; fi; '
+            'if [[ -z "${CHILD_REGISTRATION_TOKEN:-}" ]]; then token=cleared; '
+            'elif [[ "$CHILD_REGISTRATION_TOKEN" == stale-owner-token ]]; then token=preserved; fi; '
+            'if [[ -z "${AGENTSTACK_CODEX_LAUNCH_BINDING:-}${AGENTSTACK_CODEX_LAUNCH_ID:-}" ]]; '
+            'then binding=cleared; fi; '
+            "printf '%s|%s|%s|%s|%s\\n' \"$status\" \"$name\" \"$parent\" \"$token\" \"$binding\""
+        )
+        top_level = _run_bash(command, common).stdout.strip()
+        assert top_level == "0|replaced|cleared|cleared|cleared", top_level
+        reserved = _run_bash(command, {**common, "AGENTSTACK_RESERVED_IDENTITY": "1"}).stdout.strip()
+        # The identity is retained, but this test provides no fresh history binding.
+        assert reserved == "1|preserved|preserved|preserved|cleared", reserved
+        assert not guard.exists(), "identity-only test attempted an external operation"
 
 
 def test_candidate_registration_rejects_ambient_owner_token():
@@ -103,7 +191,12 @@ source "{register_lib}"
 ags_mcp_call() {{
   local tool="$1"; shift
   if [[ "$tool" == "register_agent" ]]; then
-    printf '%s\\n' "$@" > "$CAPTURE"
+    local fresh=missing stale=absent arg
+    for arg in "$@"; do
+      [[ "$arg" == registration_token=fresh-owner-token ]] && fresh=matched
+      [[ "$arg" == *stale-owner-token* ]] && stale=present
+    done
+    printf '%s|%s\\n' "$fresh" "$stale" > "$CAPTURE"
     printf '%s\\n' '{{"result":{{"structuredContent":{{"name":"Fresh-Dirac","registration_token":"server-token"}}}}}}'
   else
     printf '%s\\n' '{{"result":{{"structuredContent":{{"id":1}}}}}}'
@@ -118,9 +211,7 @@ export CHILD_REGISTRATION_TOKEN CAPTURE
 ags_register_session /project codex model cx /work Fresh-Dirac candidate >/dev/null
 '''
         _run_bash(script, {"CAPTURE": str(capture)})
-        args = capture.read_text(encoding="utf-8")
-        assert "registration_token=fresh-owner-token" in args, args
-        assert "stale-owner-token" not in args, args
+        assert capture.read_text(encoding="utf-8").strip() == "matched|absent"
 
 
 def test_registration_adopts_the_server_returned_name_on_every_call():
@@ -137,21 +228,28 @@ ags_mcp_call() {{
   fi
 }}
 ags_generate_registration_token() {{ printf '%s\\n' requested-owner-token; }}
-ags_store_registration_token() {{ printf '%s|%s\\n' "$1" "$2"; }}
+ags_store_registration_token() {{
+  stored=unexpected
+  [[ "$1" == FrostyPasteur && "$2" == stable-owner-token ]] && stored=matched
+  return 0
+}}
 ags_apply_contact_policy() {{ :; }}
 for _ in 1 2; do
+  stored=missing
   ags_register_session /project codex model cx /work Frosty-Pasteur candidate >/dev/null
-  printf 'registered=%s token=%s substituted=%s requested=%s returned=%s\\n' \
-    "$AGS_REGISTERED_AGENT_NAME" "$AGS_REGISTERED_REGISTRATION_TOKEN" \
+  token=unexpected
+  [[ "$AGS_REGISTERED_REGISTRATION_TOKEN" == stable-owner-token ]] && token=matched
+  printf 'registered=%s token=%s stored=%s substituted=%s requested=%s returned=%s\\n' \
+    "$AGS_REGISTERED_AGENT_NAME" "$token" "$stored" \
     "$AGS_AGENT_NAME_SUBSTITUTED" "$AGS_REQUESTED_AGENT_NAME" \
     "$AGS_SERVER_RETURNED_AGENT_NAME"
 done
 '''
     result = _run_bash(script)
     assert result.stdout.splitlines() == [
-        "registered=FrostyPasteur token=stable-owner-token substituted=1 "
+        "registered=FrostyPasteur token=matched stored=matched substituted=1 "
         "requested=Frosty-Pasteur returned=FrostyPasteur",
-        "registered=FrostyPasteur token=stable-owner-token substituted=1 "
+        "registered=FrostyPasteur token=matched stored=matched substituted=1 "
         "requested=Frosty-Pasteur returned=FrostyPasteur",
     ]
 
@@ -185,71 +283,65 @@ printf 'status=%s registered=%s substituted=%s requested=%s returned=%s\\n' \
 
 
 def _run_root_claude_substitution(*, collision: bool):
-    temp = tempfile.TemporaryDirectory()
-    tmpdir = pathlib.Path(temp.name)
-    bindir = tmpdir / "bin"
-    libdir = bindir / "lib"
-    libdir.mkdir(parents=True)
-    copy_client_library(tmpdir)
-    launcher = bindir / "agent-start"
-    launcher.write_text(_read("bin/agent-start"), encoding="utf-8")
-    launcher.chmod(0o755)
-    tmux_log = tmpdir / "tmux.log"
-    tmux_state = tmpdir / "tmux.state"
-    fake_tmux = tmpdir / "tmux"
-    fake_tmux.write_text(
-        "#!/bin/bash\n"
-        f'printf "%s\\n" "$*" >> "{tmux_log}"\n'
-        'case "$1" in\n'
-        f'  display-message) [[ -f "{tmux_state}" ]] && cat "{tmux_state}" || echo RootBefore ;;\n'
-        f'  has-session) exit {0 if collision else 1} ;;\n'
-        f'  rename-session) printf "%s\\n" "$2" > "{tmux_state}" ;;\n'
-        "esac\n",
-        encoding="utf-8",
-    )
-    fake_tmux.chmod(0o755)
-    fake_claude = tmpdir / "claude"
-    fake_claude.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
-    fake_claude.chmod(0o755)
-    (libdir / "agentstack-launch.sh").write_text(
-        'ags_die() { printf "%s: %s\\n" "$AGS_PROG" "$*" >&2; exit 1; }\n'
-        "ags_load_env() { :; }\n"
-        'ags_prepare_top_level_context() { AGENTSTACK_PROJECT_WORK_DIR="$1"; }\n'
-        'ags_resolve_tmux() { printf "%s\\n" "$FAKE_TMUX"; }\n'
-        'ags_choose_dir() { printf "%s\\n" "$1"; }\n',
-        encoding="utf-8",
-    )
-    (libdir / "agentstack-register.sh").write_text(
-        'ags_pick_adjective_scientist_name() { printf "Zesty-Einstein\\n"; }\n'
-        "ags_mail_load_token() { :; }\n"
-        "ags_mcp_call() { :; }\n"
-        "ags_start_mail_watcher() { :; }\n"
-        "ags_register_session() {\n"
-        '  AGS_REGISTERED_AGENT_NAME="MossyEagle"\n'
-        '  AGS_REQUESTED_AGENT_NAME="Zesty-Einstein"\n'
-        "  AGS_AGENT_NAME_SUBSTITUTED=1\n"
-        "  return 0\n"
-        "}\n"
-        "ags_record_managed_agent() { :; }\n",
-        encoding="utf-8",
-    )
-    env = os.environ.copy()
-    env.update({
-        "TMUX": "/tmp/fake,1,0",
-        "FAKE_TMUX": str(fake_tmux),
-        "AGENTSTACK_CLAUDE_BIN": str(fake_claude),
-        "AGENTSTACK_PROJECT_KEY": "/project",
-        "AGENTSTACK_MANAGED_AGENTS_FILE": str(tmpdir / "managed"),
-        "AGENTSTACK_HOOKS_DIR": str(tmpdir),
-    })
-    result = subprocess.run(
-        [str(launcher), str(tmpdir)],
-        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        check=False,
-    )
-    calls = tmux_log.read_text(encoding="utf-8") if tmux_log.exists() else ""
-    temp.cleanup()
-    return result, calls
+    with tempfile.TemporaryDirectory() as raw:
+        tmpdir = pathlib.Path(raw)
+        bindir = tmpdir / "bin"
+        libdir = bindir / "lib"
+        libdir.mkdir(parents=True)
+        copy_client_library(tmpdir)
+        launcher = bindir / "agent-start"
+        launcher.write_text(_read("bin/agent-start"), encoding="utf-8")
+        launcher.chmod(0o755)
+        tmux_log = tmpdir / "tmux.log"
+        tmux_state = tmpdir / "tmux.state"
+        fake_tmux = tmpdir / "tmux"
+        fake_tmux.write_text(
+            "#!/bin/bash\n"
+            f'printf "%s\\n" "$*" >> "{tmux_log}"\n'
+            'case "$1" in\n'
+            f'  display-message) [[ -f "{tmux_state}" ]] && cat "{tmux_state}" || echo RootBefore ;;\n'
+            f'  has-session) exit {0 if collision else 1} ;;\n'
+            f'  rename-session) printf "%s\\n" "$2" > "{tmux_state}" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        fake_tmux.chmod(0o755)
+        fake_claude = tmpdir / "claude"
+        fake_claude.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        fake_claude.chmod(0o755)
+        (libdir / "agentstack-launch.sh").write_text(
+            'ags_die() { printf "%s: %s\\n" "$AGS_PROG" "$*" >&2; exit 1; }\n'
+            "ags_load_env() { :; }\n"
+            'ags_prepare_top_level_context() { AGENTSTACK_PROJECT_WORK_DIR="$1"; }\n'
+            'ags_resolve_tmux() { printf "%s\\n" "$FAKE_TMUX"; }\n'
+            'ags_choose_dir() { printf "%s\\n" "$1"; }\n',
+            encoding="utf-8",
+        )
+        (libdir / "agentstack-register.sh").write_text(
+            'ags_pick_adjective_scientist_name() { printf "Zesty-Einstein\\n"; }\n'
+            "ags_mail_load_token() { :; }\n"
+            "ags_mcp_call() { :; }\n"
+            "ags_start_mail_watcher() { :; }\n"
+            "ags_register_session() {\n"
+            '  AGS_REGISTERED_AGENT_NAME="MossyEagle"\n'
+            '  AGS_REQUESTED_AGENT_NAME="Zesty-Einstein"\n'
+            "  AGS_AGENT_NAME_SUBSTITUTED=1\n"
+            "  return 0\n"
+            "}\n"
+            "ags_record_managed_agent() { :; }\n",
+            encoding="utf-8",
+        )
+        env = _isolated_env(tmpdir, {
+            "TMUX": "/tmp/fake,1,0",
+            "FAKE_TMUX": str(fake_tmux),
+            "AGENTSTACK_CLAUDE_BIN": str(fake_claude),
+            "AGENTSTACK_PROJECT_KEY": "/project",
+            "AGENTSTACK_MANAGED_AGENTS_FILE": str(tmpdir / "managed"),
+            "AGENTSTACK_HOOKS_DIR": str(tmpdir),
+        })
+        result = _run_isolated([str(launcher), str(tmpdir)], env=env, check=False)
+        calls = tmux_log.read_text(encoding="utf-8") if tmux_log.exists() else ""
+        return result, calls
 
 
 def test_root_claude_renames_tmux_to_the_server_returned_identity():
@@ -313,10 +405,9 @@ def test_reserved_bootstrap_refuses_to_resume_without_prepare_helper(tmp_path):
         f'source "{bootstrap}" . >/dev/null 2>"{tmp_path / "stderr"}"; '
         "printf '%s\n' $?"
     )
-    result = subprocess.run(
-        ["bash", "-c", script],
-        env={
-            **os.environ,
+    result = _run_bash(
+        script,
+        {
             "AGENTSTACK_PROJECT_KEY": "/project",
             "AGENTSTACK_HOOKS_DIR": str(missing_hooks),
             "AGENTSTACK_RESERVED_IDENTITY": "1",
@@ -328,9 +419,6 @@ def test_reserved_bootstrap_refuses_to_resume_without_prepare_helper(tmp_path):
             "AGENT_NAME": "BoundCodex",
             "TMUX": "",
         },
-        text=True,
-        capture_output=True,
-        check=False,
     )
 
     assert result.stdout.strip() == "1"
@@ -346,6 +434,102 @@ def test_doctor_and_hook_do_not_print_owner_token_value():
     assert "STALE_IDENTITY_VARS" in doctor
     assert "agent_token_${SHELL_REGISTERED_AGENT}" in reminder
     assert "registration_token" in reminder
+
+
+def test_bash_helper_does_not_inherit_home_credentials_or_startup_hooks():
+    with tempfile.TemporaryDirectory(prefix="orrery-poisoned-parent-") as raw:
+        outer = pathlib.Path(raw)
+        marker = outer / "startup-ran"
+        startup = outer / "startup.sh"
+        startup.write_text(f'touch {shlex.quote(str(marker))}\n', encoding="utf-8")
+        poisoned = {
+            "HOME": str(outer), "BASH_ENV": str(startup), "ENV": str(startup),
+            "HTTP_BEARER_TOKEN": "synthetic-parent-secret",
+            "CHILD_REGISTRATION_TOKEN": "synthetic-parent-owner",
+            "AGENTSTACK_RUNTIME_DIR": str(outer / "production-runtime"),
+            "AGENTSTACK_MCP_URL": "http://127.0.0.1:18765/mcp",
+        }
+        with mock.patch.dict(os.environ, poisoned):
+            result = _run_bash(
+                'test -z "${BASH_ENV:-}${ENV:-}${HTTP_BEARER_TOKEN:-}${CHILD_REGISTRATION_TOKEN:-}" || exit 91; '
+                "printf '%s\\n' \"$HOME\" \"$AGENTSTACK_RUNTIME_DIR\" \"$AGENTSTACK_MCP_URL\""
+            )
+        assert not marker.exists(), "inherited shell startup code executed"
+        home, runtime, endpoint = result.stdout.splitlines()
+        assert home != str(outer)
+        assert pathlib.Path(runtime).is_relative_to(home)
+        assert endpoint != poisoned["AGENTSTACK_MCP_URL"]
+        assert not pathlib.Path(home).exists(), "isolated shell HOME was not cleaned up"
+
+
+def test_bash_helper_cleans_temporary_home_on_failure():
+    with tempfile.TemporaryDirectory(prefix="orrery-failed-shell-") as raw:
+        capture = pathlib.Path(raw) / "home-path"
+        try:
+            _run_bash("printf '%s' \"$HOME\" > \"$CAPTURE\"; exit 9", {"CAPTURE": str(capture)})
+        except subprocess.CalledProcessError as error:
+            assert error.returncode == 9
+        else:
+            raise AssertionError("failed shell was reported as success")
+        assert not pathlib.Path(capture.read_text(encoding="utf-8")).exists()
+
+
+def test_bash_helper_cleans_temporary_home_on_timeout():
+    with tempfile.TemporaryDirectory(prefix="orrery-timeout-shell-") as raw:
+        capture = pathlib.Path(raw) / "child-and-home"
+        try:
+            _run_bash(
+                'sleep 60 & child=$!; printf "%s\\n%s\\n" "$child" "$HOME" > "$CAPTURE"; wait "$child"',
+                {"CAPTURE": str(capture)}, timeout=2,
+            )
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            raise AssertionError("timed-out shell was reported as success")
+        child, home = capture.read_text(encoding="utf-8").splitlines()
+        assert not pathlib.Path(home).exists()
+        # A killed child may briefly remain as a zombie awaiting reaping.
+        # Verify no live child using the portable macOS/Linux ps interface.
+        deadline = time.monotonic() + 3
+        while True:
+            status = subprocess.run(
+                ["/bin/ps", "-o", "stat=", "-p", child], text=True,
+                capture_output=True, timeout=2,
+            ).stdout.strip()
+            if not status or status.startswith("Z"):
+                break
+            assert time.monotonic() < deadline, "timed-out shell left a running child"
+            time.sleep(0.05)
+
+
+def test_shell_path_ignores_parent_executables():
+    with tempfile.TemporaryDirectory(prefix="orrery-poisoned-path-") as raw:
+        root = pathlib.Path(raw)
+        marker = root / "poison-ran"
+        fake = root / "bash"
+        fake.write_text(f'#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 97\n', encoding="utf-8")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(root) + os.pathsep + os.environ.get("PATH", "")}):
+            result = _run_bash('bash -c "printf clean"')
+        assert result.stdout == "clean"
+        assert not marker.exists()
+
+
+def test_bootstrap_identity_fixture_ignores_poisoned_parent_environment():
+    with tempfile.TemporaryDirectory(prefix="orrery-bootstrap-parent-") as raw:
+        root = pathlib.Path(raw)
+        marker = root / "startup-ran"
+        startup = root / "startup.sh"
+        startup.write_text(f'touch {shlex.quote(str(marker))}\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {
+            "HOME": str(root), "BASH_ENV": str(startup),
+            "AGENTSTACK_PROJECT_KEY": "synthetic-unrelated-project",
+            "AGENTSTACK_RESERVED_IDENTITY": "1",
+            "CHILD_REGISTRATION_TOKEN": "synthetic-parent-owner",
+            "AGENTSTACK_MAIL_ENV": str(root / "user-mail-env"),
+        }):
+            test_bootstrap_ignores_unmarked_stale_identity_and_preserves_marked_reserved_identity()
+        assert not marker.exists(), "bootstrap fixture sourced a parent startup file"
 
 
 def _main() -> int:
@@ -461,8 +645,7 @@ def _bootstrap_resume_fixture(
         f'source "{bootstrap}" . >/dev/null 2>"{tmp_path / "stderr"}"; '
         "printf '%s\n' $?"
     )
-    env = {
-        **os.environ,
+    env = _isolated_env(tmp_path, {
         "AGENTSTACK_PROJECT_KEY": project,
         "AGENTSTACK_HOOKS_DIR": str(hooks),
         "AGENTSTACK_RUNTIME_DIR": str(runtime),
@@ -474,7 +657,7 @@ def _bootstrap_resume_fixture(
         "AGENT_NAME": "BoundCodex",
         "AGENTSTACK_PYTHON": sys.executable,
         "TMUX": "",
-    }
+    })
     return script, env, marker, state, receipt
 
 
@@ -486,8 +669,8 @@ def test_refused_child_resume_does_not_re_register_or_touch_the_receipt(tmp_path
     )
     state_before, receipt_before = state.read_bytes(), receipt.read_bytes()
 
-    result = subprocess.run(
-        ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+    result = _run_isolated(
+        ["/bin/bash", "--noprofile", "--norc", "-c", script], env=env, check=False
     )
 
     assert result.stdout.strip() == "1"
@@ -524,8 +707,8 @@ def test_child_resume_keeps_the_verified_receipt_spelling_end_to_end(
         receipt_program=receipt_program,
     )
 
-    result = subprocess.run(
-        ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+    result = _run_isolated(
+        ["/bin/bash", "--noprofile", "--norc", "-c", script], env=env, check=False
     )
 
     stderr = (tmp_path / "stderr").read_text(encoding="utf-8")
