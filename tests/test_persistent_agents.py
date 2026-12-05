@@ -2392,7 +2392,7 @@ tmux() {
         list-sessions) echo PersistentBot ;;
         capture-pane) echo Claude ;;
         display-message)
-            [[ "$*" == 'display-message -p -t =PersistentBot #{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' ]] || return 98
+            [[ "$*" == 'display-message -p -t =PersistentBot: #{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' ]] || return 98
             printf '300|$1|PersistentBot|1700000000|%%1|400\n'
             ;;
         submit-input)

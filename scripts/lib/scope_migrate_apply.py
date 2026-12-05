@@ -14,23 +14,21 @@ import sqlite3
 import stat
 import sys
 import tempfile
-from urllib.parse import urlsplit
 
 from agentstack_mail.namespace_state_io import StateMigrationError, connection
 
 from bin.lib import instance_scope, protected_roots
 from bin.lib import scope_migrate as preflight
+from bin.lib import scope_migrate_checks as checks
 from bin.lib.scope_migrate_data import transform_working_pair
 from bin.lib.scope_migrate_signals import has_generation_bound_leases
 
 
-class CutoverError(ValueError):
-    """The offline cutover could not proceed safely."""
+CutoverError = checks.CutoverError
 
-
-BACKUPS = "scope-migration-backups"
-SIDECARS = ("-wal", "-shm")
-DATABASES = {"mail.sqlite3", "delivery.sqlite3"}
+BACKUPS = checks.BACKUPS
+SIDECARS = checks.SIDECARS
+DATABASES = checks.DATABASES
 CORE_FILES = {"mail.sqlite3", "mail.sqlite3-wal", "mail.sqlite3-shm", "env.sh",
               "install-state.json", "local.json", "protected-roots.json",
               "mail-service.env", "mail-deployment.json"}
@@ -41,6 +39,20 @@ BRIDGE_FILES = {"delivery.sqlite3", "delivery.sqlite3-wal", "delivery.sqlite3-sh
 LOCK_RANGES = {"database": (0x40000000, 512), "shm": (120, 8)}
 PHASES = {"publishing", "committed", "rolled-back"}
 
+# Read-only static helpers live in one stdlib-only module so the plan and the
+# offline apply cannot drift apart. The private names stay as aliases because
+# the apply path's tests and recovery journal refer to them.
+_physical = checks.physical
+_directory = checks.directory
+_read_record = checks.read_record
+_may_be_absent = checks.may_be_absent
+_file_path = checks.file_path
+_endpoint = checks.endpoint
+_source_paths = checks.source_paths
+_validate_sources = checks.validate_sources
+_installation_sources = checks.installation_sources
+_check_signals = checks.check_signals
+
 
 def _fsync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -48,20 +60,6 @@ def _fsync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
-
-
-def _physical(path):
-    path = Path(path)
-    if not path.is_absolute() or path.resolve() != path:
-        raise CutoverError("CUTOVER_PATH_NOT_PHYSICAL")
-    return path
-
-
-def _directory(path, *, private=False):
-    info = _physical(path).lstat()
-    mask = 0o077 if private else 0o022
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
-        raise CutoverError("CUTOVER_DIRECTORY_UNSAFE")
 
 
 @contextmanager
@@ -80,15 +78,8 @@ def _installation_lock(home):
 
 @contextmanager
 def _regular(path, *, write=False):
-    _physical(path)
-    flags = os.O_RDWR if write else os.O_RDONLY
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or info.st_nlink != 1):
-            raise CutoverError("CUTOVER_FILE_UNSAFE")
-        yield stream, info
+    with checks.regular(path, write=write) as pair:
+        yield pair
 
 
 def _fingerprint(stream, info, path):
@@ -159,15 +150,11 @@ def _manifest(backup, record):
 
 
 def _read_record(path):
-    with _regular(path) as (stream, _):
-        data = json.load(stream)
-    if not isinstance(data, dict):
-        raise CutoverError("CUTOVER_RECORD_INVALID")
-    return data
+    return checks.read_record(path)
 
 
 def _may_be_absent(name):
-    return name in {"protected-roots.json", "delivery.sqlite3"} or name.endswith(SIDECARS)
+    return checks.may_be_absent(name)
 
 
 def _lock_region(name):
@@ -229,18 +216,8 @@ def _backup_records(home):
     return records
 
 
-def _file_path(raw):
-    path = _physical(raw)
-    _directory(path.parent)
-    return path
-
-
 def _endpoint(plan):
-    url = urlsplit(plan["mail"]["mcp_url"])
-    if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1", "::1"}
-            or not url.port or url.username is not None or url.password is not None):
-        raise CutoverError("CUTOVER_LOCAL_ENDPOINT_REQUIRED")
-    return url
+    return checks.endpoint(plan)
 
 
 def _check_endpoint_stopped(plan):
@@ -262,103 +239,15 @@ def _check_endpoint_stopped(plan):
 
 
 def _source_paths(home, plan, state, *, project_keys=None):
-    mail = _file_path(plan["mail"]["db"])
-    data = state.get("agent_mail") or {}
-    deployment = _read_record(_file_path(plan["mail"]["deployment"]))
-    service_env = _file_path(deployment["service_env"])
-    if (deployment.get("kind") != "orrery-mail-deployment-v1"
-            or deployment.get("runtime_mode", "legacy") != "legacy"
-            or deployment.get("state_root") != str(mail.parent)
-            or deployment.get("mcp_url") != plan["mail"]["mcp_url"]
-            or data.get("service_env") != str(service_env)):
-        raise CutoverError("CUTOVER_DEPLOYMENT_MISMATCH")
-
-    # The managed render is KEY=value data, unlike the installed export files.
-    # Read only the storage and listener fields needed to bind these sources.
-    names = {
-        "AGENTSTACK_MAIL_DATABASE_URL", "AGENTSTACK_MAIL_STORAGE_ROOT",
-        "AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR", "AGENTSTACK_MAIL_HTTP_PORT",
-        "AGENTSTACK_MAIL_HTTP_HOST",
-    }
-    values = {}
-    with _regular(service_env) as (stream, _):
-        for line in stream.read().decode().splitlines():
-            name, _, value = line.partition("=")
-            if name in names:
-                if name in values:
-                    raise CutoverError("CUTOVER_DEPLOYMENT_MISMATCH")
-                values[name] = value
-    url = _endpoint(plan)
-    if (values.get("AGENTSTACK_MAIL_DATABASE_URL") != f"sqlite+aiosqlite:///{mail}"
-            or values.get("AGENTSTACK_MAIL_HTTP_PORT") != str(url.port)
-            or values.get("AGENTSTACK_MAIL_HTTP_HOST") != url.hostname):
-        raise CutoverError("CUTOVER_DEPLOYMENT_MISMATCH")
-    archive = _physical(values.get("AGENTSTACK_MAIL_STORAGE_ROOT", ""))
-    signals = _physical(values.get("AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR", ""))
-    _directory(archive)
-    _directory(signals.parent)
-
-    result = {
-        "mail.sqlite3": mail,
-        "env.sh": _file_path(home / "env.sh"),
-        "install-state.json": _file_path(home / "install-state.json"),
-        "local.json": _file_path(home / "connections/local.json"),
-        "protected-roots.json": _file_path(home / "protected-roots.json"),
-        "mail-service.env": service_env,
-        "mail-deployment.json": _file_path(plan["mail"]["deployment"]),
-    }
-    bridge_root = home / "integrations/codex_app"
-    if os.path.lexists(bridge_root):
-        bridge_state = _file_path(bridge_root / "install-state.json")
-        bridge = _read_record(bridge_state)
-        bridge_env = _file_path(bridge_root / "env.sh")
-        with _regular(bridge_env):
-            pass
-        reader = preflight._installed_env_reader(home)
-        _, delivery = reader.read_assignment(bridge_env, "AGENTSTACK_CODEX_APP_DELIVERY_DB")
-        _, bridge_signals = reader.read_assignment(bridge_env, "AGENTSTACK_SIGNALS_DIR")
-        _, project_key = reader.read_assignment(bridge_env, "AGENTSTACK_PROJECT_KEY")
-        runtime = _physical(bridge["runtime_dir"])
-        if (bridge.get("install_dir") != str(bridge_root) or bridge_signals != str(signals)
-                or bridge.get("signals_dir") != str(signals)
-                or bridge.get("project_key") != project_key
-                or bridge.get("agent_mail_url") != plan["mail"]["mcp_url"]
-                or delivery != str(runtime / "delivery.sqlite3")
-                or (project_keys is not None and project_key not in project_keys)):
-            raise CutoverError("CUTOVER_BRIDGE_MISMATCH")
-        result.update({"delivery.sqlite3": _file_path(delivery), "bridge-state.json": bridge_state,
-                       "bridge.env.sh": bridge_env})
-    for name in DATABASES:
-        if name in result:
-            for suffix in SIDECARS:
-                result[name + suffix] = _physical(str(result[name]) + suffix)
-            if os.path.lexists(str(result[name]) + "-journal"):
-                raise CutoverError("CUTOVER_SQLITE_JOURNAL_PRESENT")
-    if len(set(result.values())) != len(result):
-        raise CutoverError("CUTOVER_PATHS_OVERLAP")
-    return result, archive, signals
+    return checks.source_paths(home, plan, state, project_keys=project_keys)
 
 
 def _validate_sources(paths):
-    for name, path in paths.items():
-        try:
-            with _regular(path):
-                pass
-        except FileNotFoundError:
-            if not _may_be_absent(name):
-                raise CutoverError("CUTOVER_REQUIRED_FILE_MISSING") from None
+    return checks.validate_sources(paths)
 
 
 def _installation_sources(home, plan=None):
-    state = _read_record(_file_path(home / "install-state.json"))
-    if plan is None:
-        with _regular(home / "env.sh"):
-            settings = preflight.read_settings(home)
-        plan = {"mail": preflight.inspect_mail(home, settings, state, None, "auto", False)}
-        project_keys = None
-    else:
-        project_keys = {project["human_key"] for project in plan["database"]["projects"]}
-    return _source_paths(home, plan, state, project_keys=project_keys)
+    return checks.installation_sources(home, plan)
 
 
 class SQLiteLocks:
@@ -404,15 +293,7 @@ def _database_locks(paths):
 
 
 def _check_signals(signals):
-    if not os.path.lexists(signals):
-        return
-    _directory(signals)
-    pending = [signals]
-    while pending:
-        for path in pending.pop().iterdir():
-            if not stat.S_ISDIR(path.lstat().st_mode):
-                raise CutoverError("CUTOVER_SIGNALS_PENDING")
-            pending.append(path)
+    return checks.check_signals(signals)
 
 
 def _verify_originals(backup, files):
@@ -570,8 +451,9 @@ def _publish(backup, files, candidates, locked):
                locked=locked, region=_lock_region(name))
 
 
-def _offline_plan(home, keep_legacy=False):
-    return preflight.build_plan(home, mail_mode="auto", keep_legacy=keep_legacy, offline=True)
+def _offline_plan(home, keep_legacy=False, tmux_base=None):
+    return preflight.build_plan(home, mail_mode="auto", keep_legacy=keep_legacy,
+                                offline=True, tmux_base=tmux_base)
 
 
 def _admit(plan):
@@ -581,7 +463,7 @@ def _admit(plan):
         raise CutoverError(f"{decision['reason']}" + (f" ({reasons})" if reasons else ""))
 
 
-def apply(home, keep_legacy=False, canonical_id=None):
+def apply(home, keep_legacy=False, canonical_id=None, tmux_base=None):
     with _installation_lock(home):
         records = _backup_records(home)
         for backup, record in records.items():
@@ -591,11 +473,11 @@ def apply(home, keep_legacy=False, canonical_id=None):
         _validate_sources(paths)
         # An already-migrated install can verify its no-op while services are
         # running. The preflight reads a disposable copy in both cases.
-        plan = preflight.build_plan(home, mail_mode="auto")
+        plan = preflight.build_plan(home, mail_mode="auto", tmux_base=tmux_base)
         if preflight.cutover_admission(plan)["reason"] == "ALREADY_INSTANCE":
             _verify_scope(home, Path(plan["database"]["path"]), None)
             return "ALREADY_INSTANCE"
-        plan = _offline_plan(home, keep_legacy)
+        plan = _offline_plan(home, keep_legacy, tmux_base)
         _admit(plan)
         eligible = plan["database"]["canonical_project_ids"]
         if canonical_id is None and len(plan["database"]["projects"]) == 1 and eligible:
@@ -625,7 +507,7 @@ def apply(home, keep_legacy=False, canonical_id=None):
         _verify_originals(backup, files)
         with tempfile.TemporaryDirectory(prefix="working-", dir=backup) as working:
             candidates = _stage(home, backup, Path(working), plan, files, archive, canonical_id)
-            current = _offline_plan(home, keep_legacy)
+            current = _offline_plan(home, keep_legacy, tmux_base)
             _admit(current)
             if current["database"] != plan["database"] or current["protected"] != plan["protected"]:
                 raise CutoverError("CUTOVER_PLAN_CHANGED")
@@ -657,7 +539,7 @@ def apply(home, keep_legacy=False, canonical_id=None):
         return f"CUTOVER_COMPLETE ({backup})"
 
 
-def rollback(home, backup):
+def rollback(home, backup, tmux_base=None):
     backup = _physical(backup)
     with _installation_lock(home):
         records = _backup_records(home)
@@ -674,7 +556,7 @@ def rollback(home, backup):
             raise CutoverError("CUTOVER_MANIFEST_INVALID")
         _validate_sources(paths)
         _check_signals(signals)
-        plan = _offline_plan(home)
+        plan = _offline_plan(home, tmux_base=tmux_base)
         _check_endpoint_stopped(plan)
         if (plan["mail"]["state"] != "managed" or not plan["mail"]["deployment"]
                 or any(item["code"] in {"ACTIVE_WRITER", "WRITER_STATE_UNVERIFIED", "MAIL_STATE_UNVERIFIED"}
@@ -697,7 +579,8 @@ def run(args):
     try:
         home = _physical(Path(args.home).expanduser().absolute())
         if args.command == "apply":
-            result = apply(home, args.keep_legacy_project_protected, args.canonical_project_id)
+            result = apply(home, args.keep_legacy_project_protected,
+                           args.canonical_project_id)
         else:
             result = rollback(home, args.backup.expanduser())
     except (CutoverError, StateMigrationError) as error:

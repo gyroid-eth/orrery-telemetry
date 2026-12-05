@@ -36,6 +36,7 @@ FAKE_LAUNCHCTL = """#!/bin/bash
 echo "$@" >> "$LAUNCHCTL_LOG"
 case "$1" in
   print)
+    case "$2" in gui/*/*) ;; *) exit 90 ;; esac
     if [[ -n "${APPEAR_AFTER_N_PRINTS:-}" ]]; then
       count=$(( $(cat "$PRINT_COUNT" 2>/dev/null || echo 0) + 1 ))
       echo "$count" > "$PRINT_COUNT"
@@ -43,12 +44,18 @@ case "$1" in
         touch "$LOADED_MARKER"
         [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
       fi
-      if [[ ! -f "$LOADED_MARKER" ]]; then exit 113; fi
+      if [[ ! -f "$LOADED_MARKER" ]]; then
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+        exit 113
+      fi
     fi
     if [[ -n "${APPEAR_AFTER_FIRST_PRINT:-}" && ! -f "$LOADED_MARKER" ]]; then
       # The job loads between the controller's two questions.
       touch "$LOADED_MARKER"
       [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
+      domain="${2%/*}"
+      printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
       exit 113
     fi
     if [[ -f "$PENDING_UNLOAD" ]]; then
@@ -71,6 +78,8 @@ case "$1" in
       echo "	pid = ${FORCED_JOB_PID:-$(cat "$LISTENER_PID_FILE")}"
       exit 0
     fi
+    domain="${2%/*}"
+    printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
     exit 113
     ;;
   bootout)
@@ -1022,6 +1031,21 @@ def test_health_accepts_the_shared_compatibility_shapes(cold_boot, health):
     assert _alive(_runner_pid(pidfile))
 
 
+def test_manual_start_pins_umask_before_launching_an_old_runner(cold_boot, tmp_path):
+    env, pidfile = cold_boot(delay=0)
+    runner = Path(env["AGENTSTACK_MAIL_ENV"]).with_name("run-agentstack-mail.sh")
+    mask = tmp_path / "runner-umask"
+    runner.write_text(f'umask > "{mask}"\n' + runner.read_text())
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", 'umask 0002; exec /bin/bash "$@"', "mailctl", str(MAILCTL), "start"],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(mask.read_text().strip(), 8) == 0o077
+    assert pidfile.parent.stat().st_mode & 0o777 == 0o700
+
+
 def test_start_leaves_a_still_starting_runner_alive_when_grace_runs_out(
     cold_boot,
 ) -> None:
@@ -1174,7 +1198,7 @@ def test_fresh_controller_keeps_owned_manager_boundary_and_refuses_foreign_or_wr
         start=text.index(name+'() {');m=re.search(r'^\w+\(\) \{',text[start+len(name)+5:],re.M)
         block=text[start:] if m is None else text[start:start+len(name)+5+m.start()]
         return block[:block.rindex('\n}')+2]
-    body='\n'.join(function(n) for n in ('validate_config','health_ok','start_service','stop_service','status_service'))
+    body='\n'.join(function(n) for n in ('validate_config','health_ok','start_service','stop_service','status_service','wait_launchd_job_unloaded'))
     body+='\nrestart_fixture() {\n'+text.split('\n  restart)\n',1)[1].split('\n    ;;',1)[0]+'\n}\n'
     root=tmp_path/'runtime';root.mkdir();plist=tmp_path/'owned.plist';plist.write_text('fixture')
     log=tmp_path/'manager.log';loaded=tmp_path/'loaded';loaded.touch()
@@ -1191,6 +1215,7 @@ def test_fresh_controller_keeps_owned_manager_boundary_and_refuses_foreign_or_wr
     launchd_supervises_mail() { [[ -f "$TEST_LOADED" ]]; }
     launchd_job_is_ours() { [[ "$TEST_OWNER" == ours ]]; }
     launchd_state() { printf '%s' "$TEST_OWNER"; }
+    agentstack_wait_launchd_unloaded() { [[ ! -f "$TEST_LOADED" ]]; }
     launchd_service_pid() { printf 'fixture-pid'; }
     launchd_service_target() { printf 'gui/test/org.orrery.test.fresh'; }
     launchd_service_plist() { printf '%s' "$TEST_PLIST"; }

@@ -106,11 +106,11 @@ from "works"; an install can pass every presence check and still be unable to
 delegate. If either reports a warning, quote it to the user verbatim rather
 than summarising it as "mostly fine".
 
-A note on the dashboard: on a machine with no GUI session, or with the
-display asleep, macOS may refuse to bootstrap a launchd job. The installer
-detects this and supervises the process itself. `service mode:
-supervised-background` in `agentctl.sh status` is a healthy outcome, not a
-fallback you need to fix.
+On macOS, the installer can supervise the dashboard in the background after
+launchd confirms that the dashboard job has unloaded. An unreachable GUI
+domain leaves the job's state unknown and stops the installation.
+`service mode: supervised-background` in `agentctl.sh status` identifies a
+successful background start.
 
 ## When something goes wrong
 

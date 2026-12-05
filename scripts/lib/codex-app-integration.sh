@@ -5,6 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=launchd_helpers.sh
+. "$SCRIPT_DIR/lib/launchd_helpers.sh"
 SOURCE_DIR="$REPO_ROOT/integrations/codex_app"
 DRY_RUN=false
 NO_SERVICE=false
@@ -670,8 +672,19 @@ install_service() {
   [[ "$DRY_RUN" == true ]] && return
   stop_supervised_background
   mkdir -p "$HOME/Library/LaunchAgents"
-  cp "$PLIST_INSTALLED" "$PLIST_LIVE"
+  local bridge_staging="$PLIST_LIVE.staging.$$"
+  cp "$PLIST_INSTALLED" "$bridge_staging"
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  local unload_rc=0
+  agentstack_wait_launchd_unloaded "gui/$(id -u)" "$LABEL" 30 || unload_rc=$?
+  if [[ "$unload_rc" -ne 0 ]]; then
+    rm -f "$bridge_staging"
+    die "could not confirm $LABEL unloaded (status $unload_rc); refusing to publish, bootstrap, or fall back to an unsupervised Bridge"
+  fi
+  if ! mv -f "$bridge_staging" "$PLIST_LIVE"; then
+    rm -f "$bridge_staging"
+    die "could not publish the Bridge plist at $PLIST_LIVE"
+  fi
   if launchctl bootstrap "gui/$(id -u)" "$PLIST_LIVE" && \
      launchctl enable "gui/$(id -u)/$LABEL" && \
      launchctl kickstart -k "gui/$(id -u)/$LABEL"
@@ -683,6 +696,11 @@ install_service() {
 
   warn "launchd could not start $LABEL in gui/$(id -u); falling back to supervised background mode"
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  unload_rc=0
+  agentstack_wait_launchd_unloaded "gui/$(id -u)" "$LABEL" 30 || unload_rc=$?
+  if [[ "$unload_rc" -ne 0 ]]; then
+    die "could not confirm $LABEL unloaded (status $unload_rc); refusing to start an unsupervised background Bridge"
+  fi
   rm -f "$PLIST_LIVE"
   start_supervised_background
 }

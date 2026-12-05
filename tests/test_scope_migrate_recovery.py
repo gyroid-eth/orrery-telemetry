@@ -354,16 +354,42 @@ def fixture_planner(root, source, project, env, mail, bridge):
     launchctl = inventory / "launchctl"
     launchctl.write_text('#!/bin/sh\n[ "$*" = list ] || exit 113\nprintf "%s\\n" "$FIXTURE_SERVICES"\n')
     tmux = inventory / "tmux"
-    tmux.write_text('#!/bin/sh\n[ "$1" = list-panes ] || exit 113\nprintf "%s\\n" "$FIXTURE_TMUX_ROWS"\n')
+    tmux.write_text("""#!/bin/sh
+sock=""
+if [ "$1" = "-S" ]; then sock=$2; shift 2; fi
+[ "$1" = list-panes ] || exit 113
+if [ -n "$sock" ] && [ -n "$FIXTURE_TMUX_ROOT" ]; then
+  case "$sock" in "$FIXTURE_TMUX_ROOT"/*) ;; *)
+    printf 'no server running on %s\n' "$sock" >&2; exit 1 ;; esac
+fi
+printf '%s\n' "$FIXTURE_TMUX_ROWS"
+""")
     for command in (launchctl, tmux):
         command.chmod(0o700)
 
     def plan(*, sessions="", services=""):
+        tmux_root = root / "planner-tmux"
+        tmux_root.mkdir(mode=0o700, exist_ok=True)
+        socket_dir = tmux_root / f"tmux-{os.getuid()}"
+        socket_path = socket_dir / "default"
+        if sessions:
+            socket_dir.mkdir(mode=0o700, exist_ok=True)
+            if not socket_path.exists():
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                    server.bind(str(socket_path))
+                socket_path.chmod(0o600)
+        else:
+            socket_path.unlink(missing_ok=True)
         result = checked([str(ROOT / "bin/agentstack-scope-migrate"), "plan", "--json",
                           "--home", str(home), "--mail-mode", "auto"],
                          dict(env, PATH=f"{inventory}:{env['PATH']}", FIXTURE_TMUX_ROWS=sessions,
                               FIXTURE_SERVICES=services,
-                              AGENTSTACK_SCOPE_SERVICE_MANAGER="launchd"))
+                              AGENTSTACK_SCOPE_SERVICE_MANAGER="launchd",
+                              AGENTSTACK_SCOPE_TOOL_DIRS=str(inventory),
+                              AGENTSTACK_SCOPE_TMUX_ROOT=str(tmux_root),
+                              AGENTSTACK_SCOPE_TMUX_ROOT_ONLY="1",
+                              FIXTURE_TMUX_ROOT=str(tmux_root),
+                              TMUX_TMPDIR=str(tmux_root)))
         return json.loads(result.stdout)
 
     return plan
@@ -753,10 +779,10 @@ def test_real_supervisors_stop_restore_old_writers_and_retry_fresh(monkeypatch):
                     mail.pidfile if fixture is mail else bridge.supervisor, fixture.runner,
                 ))
 
-            unknown = plan(sessions=f"FixtureUnknown\tclaude\t{keys[2]}")
+            unknown = plan(sessions=f"%1\tFixtureUnknown\tclaude\t{keys[2]}")
             assert {record["id"] for record in unknown["writers"]} == {*before, "session-FixtureUnknown"}
             with pytest.raises(runner_module.BackupError, match="writer roster"):
-                runner.prepare(lambda: plan(sessions=f"FixtureUnknown\tclaude\t{keys[2]}"), source.mail, source.delivery)
+                runner.prepare(lambda: plan(sessions=f"%1\tFixtureUnknown\tclaude\t{keys[2]}"), source.mail, source.delivery)
             with pytest.raises(runner_module.BackupError, match="unresolved supervisors"):
                 runner.prepare(lambda: plan(services="- 0 org.agentstack.test.scope-recovery.unknown"),
                                source.mail, source.delivery)

@@ -346,6 +346,7 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
             "service_env": str(service_env_path),
             "state_root": str(destination_state.resolve()),
             "mcp_url": mail_url,
+            "installed_capabilities": {"instance_origin_key_v1": False},
         }
         assert deployment_path.stat().st_mode & 0o777 == 0o600
 
@@ -596,8 +597,22 @@ def test_default_installer_owns_serves_updates_and_removes_gemini(tmp_path):
     fake_bin.mkdir()
     # Use the host's platform logic without talking to its service manager
     # or tmux server. Dashboard and Mail use only this test's free ports.
-    for command in ("launchctl", "systemctl", "tmux"):
+    for command in ("systemctl", "tmux"):
         _write_command(fake_bin, command, "#!/bin/sh\nexit 1\n")
+    _write_command(
+        fake_bin, "launchctl",
+        r"""#!/bin/sh
+case "$1:$2" in
+  print:gui/*/*.agentdashboard)
+    service=${2#gui/}
+    printf 'Could not find service "%s" in domain for user gui: %s\n' \
+      "${service#*/}" "${service%%/*}" >&2
+    exit 113
+    ;;
+esac
+exit 1
+""",
+    )
     env = _base_env(tmp_path, home, fake_bin)
     mail_port, dashboard_port = _free_port(), _free_port()
     assert mail_port != dashboard_port

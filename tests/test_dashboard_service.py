@@ -89,10 +89,17 @@ def _runner_env(tmp_path: pathlib.Path) -> dict[str, str]:
     return env
 
 
+def _root_owner_is_trusted() -> bool:
+    # Some container/rootless hosts map the filesystem root to a uid other than
+    # 0 or the current user. Mail's log-directory guard intentionally rejects
+    # that ancestry, so these full-install fixtures cannot run there.
+    return os.stat("/").st_uid in (0, os.getuid())
+
+
 def _isolated_installer_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "installer-repo"
     repo.mkdir()
-    for directory in ("bin", "dashboard", "scripts", "hooks", "examples"):
+    for directory in ("bin", "dashboard", "scripts", "hooks", "examples", "packages"):
         shutil.copytree(ROOT / directory, repo / directory)
     shutil.copy2(ROOT / "VERSION", repo / "VERSION")
     for name in RUNTIME_CONTRACT_SOURCES:
@@ -179,7 +186,13 @@ def _installer_upgrade_env(
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         mail_port = probe.getsockname()[1]
-    env = os.environ.copy()
+    # An agent-hosted test session carries its own AGENTSTACK_* settings; an
+    # upgrade fixture must start from a clean install environment.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("AGENTSTACK_")
+    }
     env.update({
         "HOME": str(home),
         "CODEX_HOME": str(home / ".codex"),
@@ -332,6 +345,8 @@ def test_launchd_install_explicitly_kickstarts_before_checking_health(
         "tmux": "#!/bin/sh\nexit 0\n",
         "uname": "#!/bin/sh\necho Darwin\n",
         "uv": "#!/bin/sh\nexit 0\n",
+        # A Linux CI host has no macOS launchctl; the dry-run only probes it.
+        "launchctl": "#!/bin/sh\nexit 0\n",
     }.items():
         command = fake_bin / name
         command.write_text(body, encoding="utf-8")
@@ -391,6 +406,7 @@ def test_agentctl_restart_reinstalls_selected_launchd_environment(
     dashboard = stack / "dashboard"
     dashboard.mkdir(parents=True)
     shutil.copytree(ROOT / "bin/lib", stack / "bin/lib")
+    shutil.copy2(ROOT / "scripts/lib/launchd_helpers.sh", stack / "bin/lib")
     for name in ("agentctl.sh", "agentdashboard.plist.template"):
         shutil.copy2(ROOT / "dashboard" / name, dashboard / name)
     configs = {name: tmp_path / (name + "-server-config.json")
@@ -421,7 +437,11 @@ state = Path(os.environ['TEST_LAUNCHCTL_STATE'])
 calls = Path(os.environ['TEST_LAUNCHCTL_CALLS'])
 op = sys.argv[1]
 if op == 'print':
-    sys.exit(0 if state.exists() else 1)
+    _, uid, label = sys.argv[2].split('/')
+    if state.exists():
+        sys.exit(0)
+    print(f'Could not find service "{label}" in domain for user gui: {uid}', file=sys.stderr)
+    sys.exit(113)
 record = {'op': op}
 if op == 'bootout':
     state.unlink(missing_ok=True)
@@ -580,7 +600,8 @@ fi
     assert not unit.exists()
 
 
-def test_agentctl_enables_then_waits_for_bootout_before_bootstrap(tmp_path):
+@pytest.mark.parametrize("blocked", ["", "before-bootstrap", "before-background"])
+def test_agentctl_enables_then_waits_for_bootout_before_bootstrap(tmp_path, blocked):
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     log = tmp_path / "launchctl.log"
@@ -600,6 +621,11 @@ case "$1" in
     echo 0 > "$AGENTSTACK_TEST_PRINT_COUNT"
     ;;
   print)
+    case "$2" in gui/*/*) ;; *) exit 90 ;; esac
+    if [ "$AGENTSTACK_TEST_BLOCKED" = before-bootstrap ] ||
+       [ -f "$AGENTSTACK_TEST_LAUNCHCTL_LOG.failed-bootstrap" ]; then
+      exit 125
+    fi
     if [ -f "$AGENTSTACK_TEST_PENDING" ]; then
       current=$(cat "$AGENTSTACK_TEST_PRINT_COUNT")
       if [ "$current" -lt 2 ]; then
@@ -608,11 +634,17 @@ case "$1" in
       fi
       rm -f "$AGENTSTACK_TEST_PENDING"
     fi
-    exit 1
+    domain="${2%/*}"
+    printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+    exit 113
     ;;
   bootstrap)
     [ -f "$AGENTSTACK_TEST_ENABLED" ] || exit 5
     [ ! -f "$AGENTSTACK_TEST_PENDING" ] || exit 5
+    if [ "$AGENTSTACK_TEST_BLOCKED" = before-background ]; then
+      touch "$AGENTSTACK_TEST_LAUNCHCTL_LOG.failed-bootstrap"
+      exit 125
+    fi
     ;;
 esac
 exit 0
@@ -623,6 +655,9 @@ exit 0
         command.chmod(0o755)
 
     home = tmp_path / "home"
+    plist = home / "Library/LaunchAgents/org.agentstack.test.order.agentdashboard.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_text("OLD")
     env = os.environ.copy()
     env.update(
         {
@@ -635,6 +670,7 @@ exit 0
             "AGENTSTACK_TEST_ENABLED": str(enabled),
             "AGENTSTACK_TEST_PENDING": str(pending),
             "AGENTSTACK_TEST_PRINT_COUNT": str(count),
+            "AGENTSTACK_TEST_BLOCKED": blocked,
         }
     )
     result = subprocess.run(
@@ -645,10 +681,22 @@ exit 0
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "started in launchd mode" in result.stdout
     calls = log.read_text(encoding="utf-8").splitlines()
     assert calls[0:2] == ["enable", "bootout"], calls
+    if blocked:
+        assert result.returncode != 0
+        assert "could not confirm dashboard job" in result.stderr
+        assert "supervised-background" not in result.stdout + result.stderr
+        assert plist.exists()
+        assert not list(plist.parent.glob("*.staging.*"))
+        if blocked == "before-bootstrap":
+            assert "bootstrap" not in calls
+            assert plist.read_text() == "OLD"
+        else:
+            assert "bootstrap" in calls
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "started in launchd mode" in result.stdout
     bootstrap = calls.index("bootstrap")
     polls = [i for i, call in enumerate(calls) if call == "print"]
     assert len(polls) >= 3 and max(polls) < bootstrap, calls
@@ -657,6 +705,10 @@ exit 0
 @pytest.mark.skipif(
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
+)
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
 )
 def test_launchd_in_place_upgrade_replaces_its_own_listener_with_new_code(
     tmp_path,
@@ -688,12 +740,47 @@ case "$*" in
       *) exit 9 ;;
     esac
     ;;
-  *) [ "$1" = print ] && exit 1; exit 0 ;;
+  *)
+    if [ "$1" = print ]; then
+      case "$2" in
+        gui/*/*)             # not the dashboard: Mail's individual lookup
+          domain="${2%/*}"
+          printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+          exit 113
+          ;;
+        gui/*) : ;;          # dashboard's domain listing
+        *) exit 1 ;;
+      esac
+    else
+      # Mail's bootout/bootstrap/enable must not fall into the Dashboard
+      # registration block below and start a second dashboard process.
+      exit 0
+    fi
+    ;;
 esac
 case "$1" in
   print)
-    [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ] || exit 1
-    printf '{\n    pid = %s\n}\n' "$AGENTSTACK_TEST_OLD_PID"
+    case "$2" in
+      */*/*)
+        if [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ]; then
+          printf '    path = %s\n    program = %s\n    pid = %s\n' \
+            "$HOME/Library/LaunchAgents/org.agentstack.test.agentdashboard.plist" \
+            "$AGENTSTACK_HOME/dashboard/service_runner.py" "$AGENTSTACK_TEST_OLD_PID"
+          exit 0
+        fi
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n' "$(id -u)"
+        if [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ]; then
+          printf '    123        0    org.agentstack.test.agentdashboard\n'
+        fi
+        printf '  }\n}\n'
+        exit 0
+        ;;
+    esac
     ;;
   bootout)
     if kill -0 "$AGENTSTACK_TEST_OLD_PID" 2>/dev/null; then
@@ -871,6 +958,10 @@ def test_installer_still_rejects_an_unmanaged_listener(tmp_path):
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
 )
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
+)
 def test_supervised_in_place_upgrade_stops_old_pid_and_runs_new_code(tmp_path):
     repo = _isolated_installer_repo(tmp_path)
     _write_marker_dashboard(repo / "dashboard" / "server.py", "supervised-v1")
@@ -882,7 +973,19 @@ def test_supervised_in_place_upgrade_stops_old_pid_and_runs_new_code(tmp_path):
         "uv": "#!/bin/sh\nexit 0\n",
         "launchctl": """#!/bin/sh
 case "$1" in
-  print) exit 1 ;;
+  print)
+    case "$2" in
+      */*/*)
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n  }\n}\n' "$(id -u)"
+        exit 0
+        ;;
+    esac
+    ;;
   bootstrap) exit 125 ;;
 esac
 exit 0
@@ -1210,6 +1313,10 @@ def test_installer_skips_old_path_python_for_versioned_candidate(tmp_path):
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
 )
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
+)
 def test_macos_launchd_bootstrap_failure_falls_back_and_finishes_install(tmp_path):
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
@@ -1226,7 +1333,17 @@ case "$1" in
     exit 125
     ;;
   print)
-    exit 1
+    case "$2" in
+      */*/*)
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n  }\n}\n' "$(id -u)"
+        exit 0
+        ;;
+    esac
     ;;
 esac
 exit 0

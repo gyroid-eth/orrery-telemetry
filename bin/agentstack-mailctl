@@ -6,6 +6,9 @@
 # rendered runner for this install (and its command line matches when the
 # process table is visible).
 set -u
+# Pin permissions before creating the runtime directory or starting an older
+# runner that still inherits its caller's umask.
+umask 077
 
 PROG="agentstack-mailctl"
 
@@ -14,6 +17,18 @@ die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 
 AGENTSTACK_HOME="${AGENTSTACK_HOME:-$HOME/.agentstack}"
 _ags_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The installed layout keeps shared helpers in $BIN_DIR/lib; a checkout has
+# them under scripts/lib.  Source the first available copy.
+for _ags_launchd_helper in \
+  "$_ags_bin/lib/launchd_helpers.sh" \
+  "$_ags_bin/../scripts/lib/launchd_helpers.sh"; do
+  if [[ -f "$_ags_launchd_helper" ]]; then
+    # shellcheck source=../scripts/lib/launchd_helpers.sh
+    . "$_ags_launchd_helper"
+    break
+  fi
+done
+unset _ags_launchd_helper
 _ags_mode_loader="$_ags_bin/lib/global-client-loader.sh"
 # A setting supplied for this invocation takes precedence over installed env.sh.
 _ags_mail_settings="AGENTSTACK_MAIL_LOG_RICH_ENABLED AGENTSTACK_MAIL_TOOLS_LOG_ENABLED AGENTSTACK_MAIL_LOG_MAX_BYTES AGENTSTACK_MAIL_LOG_BACKUPS
@@ -186,6 +201,19 @@ launchd_available() {
 
 launchd_service_target() {
   printf 'gui/%s/%s' "$(id -u)" "$MAIL_LAUNCHD_LABEL"
+}
+
+# A helper that cannot be loaded proves nothing about the domain.  Return the
+# UNOBSERVABLE value instead of a shell "command not found" so every caller
+# handles it as a failed observation rather than success.
+wait_launchd_job_unloaded() {
+  local timeout="${1:-30}"
+  if ! declare -F agentstack_wait_launchd_unloaded >/dev/null 2>&1; then
+    printf '%s: shared launchd helper is unavailable; cannot observe gui/%s/%s\n' \
+      "$PROG" "$(id -u)" "$MAIL_LAUNCHD_LABEL" >&2
+    return 2
+  fi
+  agentstack_wait_launchd_unloaded "gui/$(id -u)" "$MAIL_LAUNCHD_LABEL" "$timeout"
 }
 
 launchd_supervises_mail() {
@@ -651,6 +679,11 @@ start_service() {
     # it first avoids bootstrap failing with EIO.
     launchctl enable "$(launchd_service_target)" >/dev/null 2>&1 || \
       die "could not enable launchd job $MAIL_LAUNCHD_LABEL"
+    local restore_unload_rc=0
+    wait_launchd_job_unloaded 30 || restore_unload_rc=$?
+    if [[ "$restore_unload_rc" -ne 0 ]]; then
+      die "could not confirm launchd job $MAIL_LAUNCHD_LABEL unloaded (status $restore_unload_rc); refusing to bootstrap a second job"
+    fi
     launchctl bootstrap "gui/$(id -u)" "$memo_plist" >/dev/null 2>&1 || true
     if launchd_supervises_mail; then
       rm -f "$LAUNCHD_PLIST_MEMO"
@@ -815,14 +848,21 @@ stop_service() {
         die "cannot record the launchd job at $LAUNCHD_PLIST_MEMO; refusing to stop it"
     fi
     launchctl bootout "$(launchd_service_target)" >/dev/null 2>&1 || true
-    # bootout is asynchronous: the job outlives the call by a moment.
+    # bootout is asynchronous: the job outlives the call by a moment.  Confirm
+    # the same GUI domain no longer knows the label before claiming it unloaded.
+    local unload_rc=0
+    wait_launchd_job_unloaded 30 || unload_rc=$?
+    case "$unload_rc" in
+      0) ;;
+      1) die "launchd job $MAIL_LAUNCHD_LABEL is still loaded after bootout" ;;
+      *) die "could not observe launchd domain gui/$(id -u) after bootout; refusing to report $MAIL_LAUNCHD_LABEL as stopped" ;;
+    esac
+    # The job leaving the domain and the endpoint still answering are separate
+    # facts: keep the health check so a stray listener is not called stopped.
     local waited=0
-    while launchd_supervises_mail || health_ok; do
-      # Wait for the job to go *and* for this service to stop answering. The
-      # port alone is the wrong signal: something else may hold it, and then
-      # this would block on a condition it cannot satisfy.
+    while health_ok; do
       if (( waited >= 50 )); then
-        die "launchd job $MAIL_LAUNCHD_LABEL is still loaded or still serving"
+        die "launchd job $MAIL_LAUNCHD_LABEL left the domain but its endpoint is still serving"
       fi
       sleep 0.1
       waited=$((waited + 1))
