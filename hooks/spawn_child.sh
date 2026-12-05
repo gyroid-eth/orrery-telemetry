@@ -1605,6 +1605,7 @@ codex_permission_flags() {
 codex_child_add_dirs() {
     local child_codex_home="$1" raw entry expanded resolved
     local worktree_dir="${WORKTREE_DIR:-}" worktree_git_dir="" worktree_git_common=""
+    local home_real="" common_prefix=""
     local -a candidates=() seen=()
     raw="${AGENTSTACK_PROJECT_KEY:-$PROJECT_KEY}"
     raw="$raw:${AGENTSTACK_SPAWN_DIRS:-}:${AGENTSTACK_SPAWN_ROOTS:-}"
@@ -1617,8 +1618,30 @@ codex_child_add_dirs() {
     if [[ -n "$worktree_dir" && -d "$worktree_dir" ]]; then
         worktree_git_dir="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || worktree_git_dir=""
         worktree_git_common="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || worktree_git_common=""
+        if [[ -n "$worktree_git_dir" && -n "$worktree_git_common" ]]; then
+            worktree_git_dir="$(cd "$worktree_git_dir" 2>/dev/null && pwd -P)" || worktree_git_dir=""
+            worktree_git_common="$(cd "$worktree_git_common" 2>/dev/null && pwd -P)" || worktree_git_common=""
+        fi
         if [[ -z "$worktree_git_dir" || -z "$worktree_git_common" || "$worktree_git_dir" == "$worktree_git_common" ]]; then
             worktree_git_common=""
+        fi
+        # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+        # enough to grant. A separate git dir or a common dir at HOME or an
+        # ancestor of HOME would expose far more than the worktree.
+        if [[ -n "$worktree_git_common" ]]; then
+            case "$worktree_git_dir/" in
+                "$worktree_git_common"/worktrees/*) ;;
+                *) worktree_git_common="" ;;
+            esac
+        fi
+        if [[ -n "$worktree_git_common" ]]; then
+            home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real=""
+            common_prefix="${worktree_git_common%/}"
+            # A colon would split the ':'-separated env list; leave it to the
+            # ordinary approval flow instead of corrupting neighbouring roots.
+            if [[ -z "$home_real" || -z "$common_prefix" || "$home_real/" == "$common_prefix"/* || "$worktree_git_common" == *:* ]]; then
+                worktree_git_common=""
+            fi
         fi
     fi
     raw="$raw:${worktree_git_common}"

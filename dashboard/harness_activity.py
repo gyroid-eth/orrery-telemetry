@@ -63,6 +63,15 @@ _DSH_METRICS = re.compile(
     r'(?:\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]? \d+(?:\.\d+)?%'
     r'|·(?:\s+·)*'
     r'|sys\s+\S+\s+pr\s+\S+\s+ast\s+\S+\s+th\s+\S+\s+tl\s+\S+\s+free\s+\S+)')
+_DSH_CONTEXT_LABEL = (
+    r'ctx\s+(?:\d+(?:\.\d+)?%\s+\(\d+(?:\.\d+)?[kKmM]?\s*/\s*\d+(?:\.\d+)?[kKmM]?\)'
+    r'|\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]?\s+\(\d+(?:\.\d+)?%\))'
+)
+# A footer line must be the whole status: bare ctx, a status line separated by
+# '·', or a cache row. A sentence that merely contains "ctx ..." is prose.
+_DSH_CONTEXT_STATUS = re.compile(
+    rf'(?:{_DSH_CONTEXT_LABEL}|[^\n:]*?·[^\n:]*?{_DSH_CONTEXT_LABEL}'
+    rf'|[^\n:]*?\bcache\b[^\n:]*?{_DSH_CONTEXT_LABEL})\s*$')
 
 
 def _dsh_approval_top(lines, raw_lines):
@@ -94,6 +103,13 @@ def _dsh_status_line(row):
             or parse_context(row, 'dsh')['ctx_used'] is not None)
 
 
+def _dsh_panel_footer(row):
+    """A whole status-footer row, never a context-like substring in prose."""
+    return (row in {'esc to interrupt', 'esc 中断'}
+            or _DSH_METRICS.fullmatch(row) is not None
+            or _DSH_CONTEXT_STATUS.fullmatch(row) is not None)
+
+
 def _dsh_clipped_approval_panel(lines):
     """Recognize an approval panel whose lower rows are clipped.
 
@@ -113,8 +129,11 @@ def _dsh_clipped_approval_panel(lines):
         body_rows = 0
         valid = True
         for _, candidate in body:
-            if _dsh_status_line(candidate.strip()):
+            if _dsh_panel_footer(candidate.strip()):
                 continue
+            # A four-space indented job result ("job stdout: build complete")
+            # can look like body until the composer returns; that one-capture
+            # false ask is accepted because the next capture shows the composer.
             # Panel body: command rows are six spaces, warnings, prefaces and
             # choices are four.
             if not candidate.startswith('    '):

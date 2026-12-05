@@ -6595,6 +6595,18 @@ def _worktree_git_common_dir(cwd: str | None) -> str | None:
     git_dir, common = os.path.realpath(git_dir), os.path.realpath(common)
     if git_dir == common or not os.path.isdir(common):
         return None
+    # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+    # enough to grant. A separate git dir, or a common dir at HOME or an
+    # ancestor of HOME, would expose far more than the worktree.
+    worktrees = os.path.join(common, "worktrees")
+    home = os.path.realpath(os.path.expanduser("~"))
+    try:
+        if git_dir == worktrees or os.path.commonpath([git_dir, worktrees]) != worktrees:
+            return None
+        if os.path.commonpath([home, common]) == common:
+            return None
+    except ValueError:
+        return None
     return common
 
 

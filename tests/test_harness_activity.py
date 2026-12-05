@@ -217,6 +217,23 @@ def test_dsh_clipped_approval_needs_a_body_under_the_current_header(
     assert parse_activity('\n'.join([title, *lines[5:], 'new output']), 'dsh') is None
 
 
+def test_dsh_context_like_prose_is_not_a_panel_footer(dsh_long_approval_panels):
+    lines = dsh_long_approval_panels[
+        'dsh-narrow-approval-clipped-options'].splitlines()
+    title, body = lines[3], lines[5:-1]
+    # A context-looking substring in unindented prose is output, not a footer.
+    assert parse_activity(
+        '\n'.join([title, *body, 'result: ctx 19% (24k/128k) copied']), 'dsh'
+    ) is None
+    assert parse_activity(
+        '\n'.join([title, *body, 'result: ctx 19% (24k/128k)']), 'dsh'
+    ) is None
+    # A whole-line native footer still keeps the panel open.
+    assert parse_activity(
+        '\n'.join([title, *body, 'ctx 19% (24k/128k)']), 'dsh'
+    ) == 'ask'
+
+
 @pytest.mark.parametrize('title,preface', [
     ('Awaiting approval · bash', 'Approval request from background session fixture'),
     ('⏳ 等待审批 · bash', '来自后台会话 fixture 的审批请求'),

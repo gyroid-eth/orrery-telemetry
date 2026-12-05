@@ -380,6 +380,90 @@ def test_worktree_child_add_dirs_include_only_the_shared_git_common_dir():
     assert os.path.realpath(str(source)) not in got
 
 
+def _bare_clone_and_worktree(base, common, worktree):
+    origin = base / "origin"
+    origin.mkdir()
+    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    (origin / "fixture.txt").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(origin), "add", "fixture.txt"], check=True)
+    subprocess.run([
+        "git", "-C", str(origin), "-c", "user.name=Fixture",
+        "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "initial",
+    ], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(common)], check=True)
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        "git", "-C", str(common), "worktree", "add", "-q",
+        "-b", "exp/Fixture", str(worktree),
+    ], check=True)
+
+
+def _run_codex_add_dirs(script_env, worktree, root):
+    child_home = root / "child.codex-home"
+    child_home.mkdir(parents=True, exist_ok=True)
+    (root / ".agentstack").mkdir(parents=True, exist_ok=True)
+    script = (
+        f"HOME={shlex.quote(str(script_env['home']))}\n"
+        f"PROJECT_KEY={shlex.quote(str(worktree))}\n"
+        f"WORKTREE_BASE={shlex.quote(str(script_env['worktree_root']))}\n"
+        f"WORKTREE_DIR={shlex.quote(str(worktree))}\n"
+        f"AGENTSTACK_HOME_DIR={shlex.quote(str(script_env['agentstack_home']))}\n"
+        + _extract("codex_child_add_dirs")
+        + f"\ncodex_child_add_dirs {shlex.quote(str(child_home))}\n"
+    )
+    out = _run_bash(script, {"HOME": str(script_env['home'])}).stdout.strip()
+    return out.split(":")
+
+
+def test_worktree_child_add_dirs_reject_home_common_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        home = base / "home"
+        home.mkdir()
+        _bare_clone_and_worktree(base, home, home / "linked")
+        got = _run_codex_add_dirs({
+            "home": home,
+            "worktree_root": base / "worktrees",
+            "agentstack_home": base / ".agentstack",
+        }, home / "linked", base)
+    assert os.path.realpath(str(home)) not in got
+
+
+def test_worktree_child_add_dirs_reject_home_parent_common_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        parent = base / "parent"
+        parent.mkdir()
+        home = parent / "home"
+        _bare_clone_and_worktree(base, parent, home / "linked")
+        got = _run_codex_add_dirs({
+            "home": home,
+            "worktree_root": base / "worktrees",
+            "agentstack_home": base / ".agentstack",
+        }, home / "linked", base)
+    assert os.path.realpath(str(parent)) not in got
+
+
+def test_worktree_child_add_dirs_reject_colon_common_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        source = base / "source:with-colon"
+        source.mkdir()
+        _bare_clone_and_worktree(base, source, base / "linked")
+        prefix = base / "source"
+        prefix.mkdir()
+        got = _run_codex_add_dirs({
+            "home": base,
+            "worktree_root": base / "worktrees",
+            "agentstack_home": base / ".agentstack",
+        }, base / "linked", base)
+    assert os.path.realpath(str(source)) not in got
+    # Before the colon guard the list split at ':' and granted the unrelated
+    # 'source' directory that happened to exist next to it.
+    assert os.path.realpath(str(prefix)) not in got
+
+
 def test_default_worktree_is_created_below_install_root(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
