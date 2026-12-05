@@ -7,6 +7,7 @@ touch the machine's own services.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import pathlib
@@ -561,7 +562,6 @@ def test_storage_rejects_a_group_writable_signals_directory(tmp_path):
 def test_storage_warns_once_for_a_group_writable_parent_directory(tmp_path, caplog):
     storage = pytest.importorskip("agentstack_mail.storage")
     import asyncio
-    import errno
     import logging
 
     unsafe = tmp_path / "unsafe"
@@ -589,6 +589,67 @@ def test_storage_warns_once_for_a_group_writable_parent_directory(tmp_path, capl
     assert f"path={str(unsafe)!r}" in warning
     assert "signal path ancestor is writable by others" in warning
     assert "private subject" not in warning
+
+
+@pytest.mark.parametrize("error_number", [errno.EACCES, errno.ENOSPC])
+@pytest.mark.parametrize("absolute_filename", [False, True])
+def test_storage_warns_once_for_different_temporary_signal_names(
+    tmp_path, monkeypatch, caplog, error_number, absolute_filename,
+):
+    storage = pytest.importorskip("agentstack_mail.storage")
+    import asyncio
+
+    settings = _notification_settings(tmp_path / "signals")
+    filenames = []
+
+    def fail_write(root, project, agent, message_id, payload):
+        filename = f".{message_id}.signal.100.{len(filenames)}.tmp"
+        if absolute_filename:
+            filename = str(root / "projects" / project / "agents" / agent / filename)
+        filenames.append(filename)
+        raise OSError(error_number, os.strerror(error_number), filename)
+
+    monkeypatch.setattr(storage, "_SIGNAL_WRITE_WARNED", set())
+    monkeypatch.setattr(storage, "_write_notification_signal_fd_relative", fail_write)
+    monkeypatch.setattr(storage, "_write_notification_signal_portable", fail_write)
+    with caplog.at_level("WARNING", logger=storage.__name__):
+        for message_id in (1, 2, 3):
+            assert not asyncio.run(storage.emit_notification_signal(
+                settings, "project-one", "AgentOne", {"id": message_id},
+            ))
+
+    assert len(set(filenames)) == 3
+    assert len(storage._SIGNAL_WRITE_WARNED) == 1
+    records = [record for record in caplog.records if record.name == storage.__name__]
+    assert len(records) == 1
+    assert f"path={filenames[0]!r}" in records[0].getMessage()
+
+
+def test_storage_limits_warning_state_and_output_for_distinct_destinations(tmp_path, monkeypatch, caplog):
+    storage = pytest.importorskip("agentstack_mail.storage")
+    import asyncio
+
+    settings = _notification_settings(tmp_path / "signals")
+    limit = storage._SIGNAL_WRITE_WARNING_LIMIT
+
+    def fail_write(root, project, agent, message_id, payload):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), f".{message_id}.signal.100.tmp")
+
+    async def emit_distinct():
+        for index in range(limit + 5):
+            assert not await storage.emit_notification_signal(
+                settings, "project-one", f"Agent{index}", {"id": index},
+            )
+            assert len(storage._SIGNAL_WRITE_WARNED) <= limit
+
+    monkeypatch.setattr(storage, "_SIGNAL_WRITE_WARNED", set())
+    monkeypatch.setattr(storage, "_write_notification_signal_fd_relative", fail_write)
+    monkeypatch.setattr(storage, "_write_notification_signal_portable", fail_write)
+    with caplog.at_level("WARNING", logger=storage.__name__):
+        asyncio.run(emit_distinct())
+
+    assert len(storage._SIGNAL_WRITE_WARNED) == limit
+    assert len([record for record in caplog.records if record.name == storage.__name__]) == limit
 
 
 def test_storage_rejects_a_symlinked_ancestor(tmp_path):

@@ -3469,7 +3469,8 @@ async def get_historical_inbox_snapshot(
 # (Prior behavior used (project_slug, agent_name) which dropped 47% of inject events
 #  in 3-parallel-send bursts to the same recipient during the 2026-05-21 werewolf demo.)
 _SIGNAL_DEBOUNCE: dict[tuple[str, str, Any], float] = {}
-_SIGNAL_WRITE_WARNED: set[tuple[type[Exception], int | None, str | None, Path, str]] = set()
+_SIGNAL_WRITE_WARNING_LIMIT = 256
+_SIGNAL_WRITE_WARNED: set[tuple[type[Exception], int | None, Path, Path]] = set()
 _SIGNAL_WRITE_WARNING_LOCK = threading.Lock()
 
 
@@ -3860,22 +3861,34 @@ async def emit_notification_signal(
         await _to_thread(_write_signal)
         return True
     except Exception as exc:
-        # Signal emission is best-effort. Keep repeated failures visible once
-        # per process, without including message content in the warning.
+        # Signal emission is best-effort. Deduplicate by destination directory
+        # because the temporary filename changes on every write attempt.
         kind = type(exc)
         error_number, reason, filename = (
             (exc.errno, exc.strerror, exc.filename) if isinstance(exc, OSError) else (None, None, None)
         )
-        path = str(filename or signals_dir)
-        failure = (kind, error_number, reason, signals_dir, path)
+        failed_path = Path(os.fsdecode(filename)) if filename else None
+        if failed_path is None:
+            destination = signals_dir
+        elif failed_path.is_absolute():
+            destination = failed_path.parent
+        else:
+            # An fd-relative failure may only report the temporary basename.
+            destination = signals_dir / "projects" / project_slug / "agents"
+            if msg_id is not None:
+                destination /= agent_name
+        failure = (kind, error_number, signals_dir, destination)
         with _SIGNAL_WRITE_WARNING_LOCK:
-            first_failure = failure not in _SIGNAL_WRITE_WARNED
+            if (
+                failure in _SIGNAL_WRITE_WARNED
+                or len(_SIGNAL_WRITE_WARNED) >= _SIGNAL_WRITE_WARNING_LIMIT
+            ):
+                return False
             _SIGNAL_WRITE_WARNED.add(failure)
-        if first_failure:
-            _logger.warning(
-                "Could not write notification signal: %s (errno=%s, path=%r, signals_dir=%r): %s",
-                kind.__name__, error_number, path, str(signals_dir), reason or "write failed",
-            )
+        _logger.warning(
+            "Could not write notification signal: %s (errno=%s, path=%r, signals_dir=%r): %s",
+            kind.__name__, error_number, str(failed_path or signals_dir), str(signals_dir), reason or "write failed",
+        )
         return False
 
 
