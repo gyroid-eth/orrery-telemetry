@@ -31,8 +31,11 @@ MAX_FILE_BYTES=50*1024*1024
 MAX_FILE_JSON=4*((MAX_FILE_BYTES+2)//3)+MAX_JSON_BYTES
 FILE_FORMAT=re.compile(r'(?:[a-z0-9]{1,32})?\Z')
 ATTACHMENT_JSON_LIMITS={'image':MAX_IMAGE_JSON,'file':MAX_FILE_JSON}
-MAX_PREVIEW_LINES=120
-MAX_PREVIEW_BYTES=12288
+MAX_PREVIEW_LINES=200
+MAX_PREVIEW_BYTES=16384
+MAX_PREVIEW_BEFORE=100000
+MAX_HISTORY_SIZE=2147483647
+MAX_PREVIEW_JSON_BYTES=65536
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
@@ -59,6 +62,8 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    if operation=='preview':
+        fields|={key for key in ('before','lines','bytes','history_size') if key in payload}
     if operation=='session':
         action=payload.get('action')
         if not isinstance(action,str) or action not in SESSION_ACTIONS or not _matches(EPOCH,payload.get('epoch')):
@@ -104,6 +109,12 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
             return False
         fields.add('mode')
     if set(payload)!=fields:return False
+    if operation=='preview':
+        for key,low,high in (('before',0,MAX_PREVIEW_BEFORE),('lines',1,MAX_PREVIEW_LINES),
+                             ('bytes',4,MAX_PREVIEW_BYTES),('history_size',0,MAX_HISTORY_SIZE)):
+            if key in payload and (type(payload[key]) is not int or not low<=payload[key]<=high):
+                return False
+        if 'history_size' in payload and 'before' not in payload:return False
     if operation=='file' and payload['file'] is not None:
         file=payload['file']
         return (isinstance(file,dict) and set(file)=={'format','data'}
@@ -295,6 +306,9 @@ class InputClient:
             value['targets']=targets;return value
         if operation=='preview':
             expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
+            paging='before' in payload
+            if paging:expected|={'before','at_top'}
+            if 'history_size' in value:expected.add('history_size')
             if 'question' in value:
                 _checked_question(value['question'])
                 expected.add('question')
@@ -306,6 +320,11 @@ class InputClient:
             lines,size=value['max_lines'],value['max_bytes']
             if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
                     or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
+            if paging and (type(value['before']) is not int or not 0<=value['before']<=MAX_PREVIEW_BEFORE
+                           or type(value['at_top']) is not bool):raise InputUnavailable('input_response_invalid')
+            if 'history_size' in value and (type(value['history_size']) is not int
+                                            or not 0<=value['history_size']<=MAX_HISTORY_SIZE):
+                raise InputUnavailable('input_response_invalid')
             if (value['target']['choice']!=payload['choice'] or not isinstance(value['text'],str)
                     or len(value['text'].encode('utf-8'))>size or len(value['text'].splitlines())>lines
                     or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
@@ -365,6 +384,7 @@ class InputClient:
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
+        body_limit=MAX_PREVIEW_JSON_BYTES if operation=='preview' else MAX_JSON_BYTES
         connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
         timer=None; deadline=time.monotonic()+timeout
         try:
@@ -387,12 +407,12 @@ class InputClient:
             if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
                     or response.headers.get_all('Transfer-Encoding',[]) or response.headers.get_all('Content-Encoding',[])
                     or response.getheader('Cache-Control')!='no-store' or len(lengths)!=1
-                    or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=MAX_JSON_BYTES):
+                    or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=body_limit):
                 raise InputUnavailable('input_unavailable')
-            body=response.read(MAX_JSON_BYTES+1)
+            body=response.read(body_limit+1)
             if len(body)!=int(lengths[0]) or time.monotonic()>=deadline:
                 raise InputUnavailable('input_unavailable')
-            value=decode_json(body)
+            value=decode_json(body,max_bytes=body_limit)
             if response.status!=200:
                 reason=value.get('error')
                 raise InputUnavailable(reason if attachment_error(operation,reason) else 'input_unavailable')

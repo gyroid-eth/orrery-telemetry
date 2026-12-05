@@ -15,16 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const staticElements=new Map(),timers=new Map(),calls=[],frames=[];let seq=0,lines=40,shift=0,updates=0,failPreview=false,truncated=false,controls=false;
-let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false;
+let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false;
 class Element{
- constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;}
+ constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;this.attrs={};}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
  set textContent(value){this._text=String(value);this.children=[];this.scrollTop=this._top;}
  get clientHeight(){return this.tag==='pre'?viewHeight:0;}get clientWidth(){return viewWidth;}
  get scrollHeight(){return this.tag==='pre'?Math.max(viewHeight,this.textContent.split('\n').length*rowHeight):0;}
  get scrollTop(){return this._top;}set scrollTop(value){this._top=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight));}
  append(...values){this.children.push(...values);}replaceChildren(...values){this._text='';this.children=[...values];}
- setAttribute(){}addEventListener(kind,fn){this.events[kind]=fn;}focus(){}querySelectorAll(){return [];}querySelector(){return null;}closest(){return null;}after(){}remove(){}
+ setAttribute(key,value){this.attrs[key]=String(value);}getAttribute(key){return this.attrs[key]??null;}addEventListener(kind,fn){this.events[kind]=fn;}focus(){}querySelectorAll(){return [];}querySelector(){return null;}closest(){return null;}after(){}remove(){}
  getBoundingClientRect(){return {top:0,right:viewWidth,width:viewWidth,height:80};}
  showModal(){this.open=true;}close(){this.open=false;}
 }
@@ -50,14 +50,28 @@ const context={document:doc,console,TextEncoder,AbortController,MutationObserver
   else if(op==='preview'){
    if(failPreview)throw Error('fixture offline');
    if(holdPreview)await new Promise(resolve=>releasePreview=resolve);
-   value={...value,target:target(payload.choice[0]),text:emptyPreview?'':Array.from({length:lines},(_,i)=>'line '+(i+shift)).join('\n')+'\nupdate '+updates,observed_at:1+updates,truncated,controls_removed:controls};
+   if(paged){
+    const take=Number.isInteger(payload.lines)?payload.lines:lines;
+    if(pagedEmpty&&payload.before>0&&take>22){
+     value={...value,target:target(payload.choice[0]),text:'',observed_at:1+updates,truncated:true,controls_removed:false,max_lines:take,max_bytes:16384,before:payload.before,at_top:false};
+     return {ok:true,text:async()=>JSON.stringify(value)};
+    }
+    const rows=Array.from({length:total},(_,i)=>'row '+i);
+    const before=Number.isInteger(payload.before)?payload.before:0;
+    const start=before===0?Math.max(0,total-take):Math.max(0,total-before-take);
+    const end=before===0?total:Math.max(0,total-before);
+    const text=rows.slice(start,end).join('\n');
+    const next=before===0?total-start:Math.min(total,before+(end-start));
+    value={...value,target:target(payload.choice[0]),text,observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,before:next,at_top:start===0,history_size:total};
+   }else value={...value,target:target(payload.choice[0]),text:emptyPreview?'':Array.from({length:lines},(_,i)=>'line '+(i+shift)).join('\n')+'\nupdate '+updates,observed_at:1+updates,truncated,controls_removed:controls};
   }else value={...value,target:target(1),intent:'e'.repeat(64),state:op==='prepare'?'prepared':op==='commit'?'accepted':'cancelled',text:payload.text,expires_in:30,confirmation:'f'.repeat(64)};
   return {ok:true,text:async()=>JSON.stringify(value)};
  }};
-context.window=context;context.addEventListener=()=>{};context.scrollTo=()=>{};context.AGENTSTACK_DEMO={portraitURL:()=>'/fixture.svg'};
+context.window=context;context.addEventListener=()=>{};context.scrollTo=()=>{};context.AGENTSTACK_DEMO={portraitURL:()=>'/fixture.svg'};context.getComputedStyle=()=>({lineHeight:rowHeight+'px',paddingTop:'0px',paddingBottom:'0px'});
 vm.runInNewContext(SOURCE,context);
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(r=>setImmediate(r));};
 function flushFrames(){frames.splice(0).forEach(fn=>fn());}
+const previewCalls=()=>calls.filter(c=>c.op==='preview');
 function button(label,root=q('#terminal-sheet')){if(root.tag==='button'&&root.textContent===label)return root;for(const child of root.children){const got=button(label,child);if(got)return got;}}
 async function tick(){const entry=[...timers].find(([,t])=>t.ms===3000);assert.ok(entry,'preview poll scheduled');timers.delete(entry[0]);await entry[1].fn();await settle();}
 async function open(c=1){await context.OrreryMobileTerminal.open('ScrollFixture');await settle();button('Pane '+c+'ScrollFixture').onclick();await settle();}
@@ -168,7 +182,7 @@ def test_held_text_and_its_timestamp_and_notes_stay_on_the_same_snapshot():
       assert.ok(!q('.terminal-preview-note').textContent.includes('Control sequences removed'));
       assert.equal(q('.terminal-stream').textContent,'New output · paused');
       assert.match(q('.terminal-preview-note').textContent,/Scroll to bottom/);
-      assert.match(q('.terminal-preview-note').textContent,/120 lines.*12 KiB.*may be missing/);
+      assert.match(q('.terminal-preview-note').textContent,/200 lines.*16 KiB.*may be missing/);
       const field=q('#terminal-text');field.value='literal test input';field.oninput();
       await button('Review input').onclick();await settle();
       assert.equal(q('.terminal-age').textContent,age);assert.equal(q('#terminal-output').textContent,shown);
@@ -372,4 +386,100 @@ def test_downward_intent_does_nothing_if_native_scroll_is_not_at_bottom_at_the_f
       updates++;shift+=3;await tick();
       const state=p._scrollView;p.events.wheel({deltaY:20});p.scrollTop=120;
       flushFrames();assert.equal(p.textContent,shown);assert.equal(p._scrollView,state);
+    """)
+
+
+def test_first_preview_probes_history_once_then_uses_the_display_height():
+    run("""
+      paged=true;total=24;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      const p=q('#terminal-output');
+      assert.equal(p.textContent.split('\\n').length,24);
+      assert.equal(q('.terminal-older').hidden,true,'a pane without scrollback must not offer history');
+      let previews=calls.filter(c=>c.op==='preview');
+      assert.equal(previews[0].payload.before,0);
+      assert.equal(previews[0].payload.lines,200);
+      assert.equal(previews[0].payload.bytes,16384);
+      await tick();
+      previews=calls.filter(c=>c.op==='preview');
+      assert.equal(previews.at(-1).payload.lines,44,'ceil(400/20)+24');
+      assert.equal(q('.terminal-older').hidden,true);
+    """)
+
+
+def test_history_button_pages_rows_and_keeps_the_reader_position():
+    run("""
+      paged=true;total=300;context.OrreryMobileTerminal.close();await open();viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      await tick();
+      const p=q('#terminal-output'),older=q('.terminal-older');
+      assert.equal(older.hidden,false);
+      p.scrollTop=200;p.events.scroll();
+      const top=p.scrollTop,shown=p.textContent;
+      const before=previewCalls().at(-1).payload.before;
+      assert.equal(before,0);
+      await older.onclick();await settle();
+      const page=previewCalls().at(-1);
+      assert.equal(page.payload.before,44);
+      assert.equal(page.payload.lines,44);
+      assert.equal(page.payload.history_size,300,'the prior history size travels with the cursor');
+      assert.ok(p.textContent.startsWith('row 212\\n'));
+      assert.ok(p.textContent.endsWith(shown));
+      assert.equal(p.scrollTop,top+44*rowHeight,'the first visible row stays under the reader');
+      assert.equal(q('.terminal-older').hidden,false);
+      assert.equal(q('.terminal-stream').textContent,'Reading earlier output');
+    """)
+
+
+def test_history_pages_stop_at_the_oldest_rows():
+    run("""
+      paged=true;total=250;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      await tick();
+      const older=q('.terminal-older'),p=q('#terminal-output');
+      assert.equal(older.hidden,false);
+      for(let i=0;i<10&&!older.hidden;i++){await older.onclick();await settle();}
+      assert.equal(p.textContent.split(String.fromCharCode(10))[0],'row 0');
+      assert.equal(q('.terminal-older').hidden,true,'no earlier rows remain');
+    """)
+
+
+def test_empty_byte_limited_page_retries_once_with_fewer_rows():
+    run("""
+      paged=true;pagedEmpty=true;total=300;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      await tick();
+      const older=q('.terminal-older'),before=previewCalls().at(-1).payload.before;
+      assert.equal(older.hidden,false);
+      await older.onclick();await settle();
+      const pages=previewCalls().filter(c=>c.payload.before>0);
+      assert.equal(pages.length,2);
+      assert.equal(pages[0].payload.lines,44);
+      assert.equal(pages[1].payload.lines,22);
+      assert.equal(pages[1].payload.before,pages[0].payload.before);
+      assert.ok(q('#terminal-output').textContent.split('\\n').length>44);
+    """)
+
+
+def test_preview_rows_follow_the_measured_height_and_stay_bounded():
+    run("""
+      paged=true;total=300;context.OrreryMobileTerminal.close();await open();
+      viewHeight=400;rowHeight=20;await tick();
+      assert.equal(previewCalls().at(-1).payload.lines,44);
+      viewHeight=600;await tick();
+      assert.equal(previewCalls().at(-1).payload.lines,54);
+      viewHeight=5000;await tick();
+      assert.equal(previewCalls().at(-1).payload.lines,200);
+    """)
+
+
+def test_reading_history_stops_tail_updates_until_the_reader_returns():
+    run("""
+      paged=true;total=300;context.OrreryMobileTerminal.close();await open();viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      await tick();
+      const older=q('.terminal-older'),p=q('#terminal-output');
+      await older.onclick();await settle();
+      const shown=p.textContent,count=previewCalls().length;
+      updates++;shift+=3;await tick();
+      assert.equal(previewCalls().length,count,'history reading must pause the tail');
+      assert.equal(p.textContent,shown);
+      p.scrollTop=bottom(p);p._historyHold=false;p.events.scroll();await settle();
+      assert.ok(previewCalls().length>count,'reaching the tail resumes the preview');
+      assert.ok(p.textContent.endsWith('row 299'));
     """)

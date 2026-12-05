@@ -782,6 +782,7 @@ const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visu
 const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
+const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX_TERMINAL_RESPONSE=65536;
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
@@ -799,6 +800,7 @@ const ref=value=>value&&/^[a-f0-9]{32}$/.test(value.mail_instance_id)&&Number.is
 const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
+let historyProbe=false,historyPossible=false,historyMode=false,olderController=null;
 let keyBusy='',keyOperation=0,stopBusy=false;
 let sendOptions=null;
 /* The same roster signal the cockpit uses: a verified, fresh observation of a
@@ -867,7 +869,7 @@ async function request(operation,payload,controller,timeout=8000,steer=false){
   const response=await fetch('/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
    headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
-  const raw=await response.text();if(new TextEncoder().encode(raw).length>16384)throw Error('unavailable');
+  const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
   const value=JSON.parse(raw);
   if(!response.ok||value.contract!==contract||operation&&value.epoch!==payload.epoch)throw Error((operation==='image'&&/^image_[a-z_]+$/.test(value.error)||operation==='file'&&/^file_[a-z_]+$/.test(value.error))?value.error:'unavailable');
   return value;
@@ -895,7 +897,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyProbe=false;historyPossible=false;historyMode=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
 function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
@@ -1030,7 +1032,7 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;render();poll();
+ stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyProbe=true;historyPossible=false;historyMode=false;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -1043,6 +1045,14 @@ function terminalFollowing(pre){
  const following=clamped?false:resized?old.following:atBottom;
  pre._scrollView={width,height,following,clamped};
  return following;
+}
+function previewLineCount(){
+ const pre=q('#terminal-output');if(!pre)return 40;
+ const style=window.getComputedStyle?window.getComputedStyle(pre):null;
+ const line=parseFloat(style?.lineHeight)||20;
+ const padding=(parseFloat(style?.paddingTop)||0)+(parseFloat(style?.paddingBottom)||0);
+ const rows=Math.ceil(Math.max(0,(pre.clientHeight||252)-padding)/line);
+ return Math.max(1,Math.min(MAX_TERMINAL_LINES,rows+TERMINAL_ROW_BUFFER));
 }
 function terminalScrollGesture(pre,down){
  pre._towardBottom=Boolean(down);
@@ -1074,10 +1084,11 @@ function refreshOutput(){
  const stream=q('.terminal-stream');if(stream)stream.textContent=delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':'Updating every 3s'):'Waiting for preview';
  const age=q('.terminal-age');if(age)age.textContent=shown?'Shown '+new Date(shown.observed_at*1000).toLocaleTimeString('en-GB'):'';
  const limits=shown||preview;
- const note=q('.terminal-preview-note');if(note)note.textContent=[shown?.truncated?'Tail shortened to fit the snapshot limits.':'',shown?.controls_removed?'Control sequences removed.':'',pending?'Scroll to bottom to show the latest tail. Output between snapshots ('+(limits?.max_lines||120)+' lines / '+((limits?.max_bytes||12288)/1024)+' KiB) may be missing.':''].filter(Boolean).join(' ');
+ const note=q('.terminal-preview-note');if(note)note.textContent=[shown?.truncated?'Tail shortened to fit the snapshot limits.':'',shown?.controls_removed?'Control sequences removed.':'',pending?'Scroll to bottom to show the latest tail. Output between snapshots ('+(limits?.max_lines||MAX_TERMINAL_LINES)+' lines / '+((limits?.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB) may be missing.':''].filter(Boolean).join(' ');
  const terminalState=q('.reader-terminal-state');if(terminalState)terminalState.textContent=delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':''):'';
- const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||120)+' lines · up to '+((limits.max_bytes||12288)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
+ const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||MAX_TERMINAL_LINES)+' lines · up to '+((limits.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
  const dot=q('.reader-state');if(tab==='terminal'&&dot){dot.dataset.state=previewOK&&!delayed?'work':'unknown';dot.title=delayed?'Terminal preview delayed':previewOK?'Terminal updating every 3s':'Waiting for terminal preview';dot.setAttribute('aria-label',dot.title);}
+ const older=q('.terminal-older');if(older){older.hidden=!(previewOK&&historyPossible&&shown&&shown.at_top===false&&Number.isInteger(shown.before));older.disabled=!!olderController;}
  const review=q('#terminal-review');if(review)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
  refreshQuestion();
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=!previewOK;
@@ -1095,6 +1106,8 @@ function refreshOutput(){
    pre._scrollView={...view,width,height,clamped};
   }
  }
+ // Returning to the tail resumes the live preview and discards the cursor.
+ if(historyMode&&!pre?._historyHold&&pre?._scrollView?.following){historyMode=false;poll();}
  refreshKeys();
  q('.reader-input-bar')?.refreshPrimary?.();
  sendOptions?.refresh();
@@ -1104,7 +1117,8 @@ function schedulePoll(reconnect=false){
  if(sheet.open&&!document.hidden&&choice)pollTimer=setTimeout(()=>poll(reconnect),3000*2**Math.min(3,Math.max(0,failures-2)));
 }
 async function poll(reconnect=false){
- if(!sheet.open||document.hidden||!choice||previewController||busy())return;
+ if(!sheet.open||document.hidden||!choice||previewController||busy()||olderController)return;
+ if(historyMode){schedulePoll();return;}
  if(reconnect&&attachmentController){schedulePoll(true);return;}
  const g=generation,controller=new AbortController();previewController=controller;
  const current=()=>g===generation&&previewController===controller&&sheet.open&&!document.hidden;
@@ -1130,9 +1144,14 @@ async function poll(reconnect=false){
     else render();
    }
   }
-  const data=await request('preview',{epoch:capability.epoch,choice:c.choice},controller);
+  // One probe at the cap: a request smaller than the pane would return the
+  // whole visible screen and make at_top look like real scrollback.
+  const probing=historyProbe,lines=probing?MAX_TERMINAL_LINES:previewLineCount();
+  const data=await request('preview',{epoch:capability.epoch,choice:c.choice,before:0,lines,bytes:MAX_TERMINAL_BYTES},controller);
   if(!current())return;
-  if(data.target?.choice!==c.choice||data.target?.name!==name||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>12288)throw Error('unavailable');
+  if(data.target?.choice!==c.choice||data.target?.name!==name||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
+  if(probing){historyProbe=false;historyPossible=data.at_top===false;}
+  else if(data.at_top===true)historyPossible=false;
   if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
   let reviewLost=false;
   if(reconnect&&phase==='review'){
@@ -1166,6 +1185,53 @@ async function poll(reconnect=false){
   refreshOutput();
  }finally{
   if(g===generation&&previewController===controller){previewController=null;schedulePoll(failures>0&&(reconnect||failures>=2));}
+ }
+}
+async function loadEarlier(){
+ if(olderController||!previewOK||!choice||!capability||busy()||!sheet.open||document.hidden)return;
+ const pre=q('#terminal-output'),shown=pre?pre._preview||preview:null;
+ if(!pre||!shown||shown.at_top!==false||!Number.isInteger(shown.before))return;
+ const g=generation,c=choice,controller=new AbortController();
+ olderController=controller;
+ const lines=Math.max(1,Math.min(MAX_TERMINAL_LINES,previewLineCount()));
+ const valid=data=>data.target?.choice===c.choice&&data.target?.name===name&&sameTarget(data.target)&&
+  typeof data.target?.revision==='string'&&typeof data.text==='string'&&
+  new TextEncoder().encode(data.text).length<=(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES);
+ const paged=Number.isInteger(shown.history_size)?{history_size:shown.history_size}:{};
+ const fetchPage=size=>request('preview',{epoch:capability.epoch,choice:c.choice,before:shown.before,...paged,lines:size,bytes:MAX_TERMINAL_BYTES},controller,8000);
+ try{
+  let data=await fetchPage(lines);
+  if(g!==generation||olderController!==controller||!sheet.open)return;
+  if(!valid(data))throw Error('unavailable');
+  // A byte-limited page can leave no rows. Retry once with fewer rows and the
+  // same cursor before keeping the current view unchanged.
+  if(data.text===''&&data.at_top===false&&data.truncated===true&&lines>1){
+   data=await fetchPage(Math.max(1,Math.floor(lines/2)));
+   if(g!==generation||olderController!==controller||!sheet.open)return;
+   if(!valid(data))throw Error('unavailable');
+  }
+  if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
+  if(data.text){
+   const top=pre.scrollTop,height=pre.scrollHeight,current=pre.textContent;
+   const combined=current?data.text+'\n'+current:data.text;
+   target=Object.freeze({...data.target,epoch:data.epoch});
+   preview={...data,text:combined};output=combined;previewOK=true;
+   historyMode=true;
+   terminalText(pre,combined);pre._preview=preview;
+   pre._historyHold=true;
+   pre.scrollTop=top+(pre.scrollHeight-height);
+  }else if(data.at_top===true&&shown){
+   preview={...shown,before:data.before,at_top:true,observed_at:data.observed_at,
+    max_lines:data.max_lines,max_bytes:data.max_bytes,text:output,history_size:data.history_size};
+   pre._preview=preview;
+  }
+  refreshOutput();
+ }catch(_){
+  // A changed pane or a failed page leaves the rows already displayed.
+ }finally{
+  if(olderController===controller)olderController=null;
+  if(g===generation)schedulePoll();
+  refreshOutput();
  }
 }
 function invalidate(reason){
@@ -1612,7 +1678,7 @@ function resizeSheet(){
  if(!sheet.open)return;
  const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
  const h=bounds?.height||v?.height||innerHeight;
- sheet.style.height=(history?h:Math.min(746,h-(h<610?8:86)))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
+ sheet.style.height=(history?h:Math.min(1040,Math.max(120,h-(h<610?8:12))))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
  if(bounds){
   const root=document.documentElement;
   if(root.clientWidth!==readerWidth){readerWidth=root.clientWidth;readerRestHeight=0;}
@@ -2270,8 +2336,12 @@ function render({restoreFocus=true}={}){
  }
  let pre=null,actionsHost=sheet;
  if(!reading){
- const terminal=make('div','terminal-preview'),bar=make('div','terminal-preview-head');bar.append(make('span','terminal-stream',''),make('span','','Terminal tail'));pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;terminal.append(bar,pre);scroll.append(terminal);
+ const terminal=make('div','terminal-preview'),bar=make('div','terminal-preview-head');bar.append(make('span','terminal-stream',''),make('span','','Terminal tail'));
+ const older=make('button','terminal-older');older.type='button';older.title='Load earlier';older.setAttribute('aria-label','Load earlier');older.hidden=true;
+ older.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-chevron-up"></use></svg>';older.onclick=loadEarlier;
+ pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;terminal.append(bar,older,pre);scroll.append(terminal);
  pre.addEventListener('scroll',refreshOutput,{passive:true});
+ for(const type of ['wheel','touchstart','keydown','pointerdown'])pre.addEventListener(type,()=>{pre._historyHold=false;},{passive:true});
  pre.addEventListener('wheel',event=>{
   terminalScrollGesture(pre,event.deltaY>0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey);
  },{passive:true});
@@ -2295,7 +2365,7 @@ function render({restoreFocus=true}={}){
  pre.addEventListener('keydown',event=>{
   terminalScrollGesture(pre,!event.defaultPrevented&&(['ArrowDown','PageDown','End'].includes(event.key)||event.key===' '&&!event.shiftKey));
  });
- const observed=make('div','terminal-observed');observed.append(make('span','','Latest '+(preview?.max_lines||120)+' lines · up to '+((preview?.max_bytes||12288)/1024)+' KiB'),make('span','terminal-age',''));scroll.append(observed,make('p','terminal-preview-note',''));
+ const observed=make('div','terminal-observed');observed.append(make('span','','Latest '+(preview?.max_lines||MAX_TERMINAL_LINES)+' lines · up to '+((preview?.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB'),make('span','terminal-age',''));scroll.append(observed,make('p','terminal-preview-note',''));
  if(history){scroll.append(make('p','reader-terminal-meta'));const state=make('p','reader-terminal-state');state.setAttribute('role','status');scroll.append(state);}
  }
  if(history){

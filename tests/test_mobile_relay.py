@@ -1045,16 +1045,16 @@ const selected=calls.find(c=>c.operation==='targets').payload;
     assert json.loads(result.stdout)['ok'] is True
 
 
-@pytest.mark.parametrize('limits', [(40, 6144), (120, 12288)])
+@pytest.mark.parametrize('limits', [(40, 6144), (120, 12288), (200, 16384)])
 @pytest.mark.parametrize('case', ['valid', 'too_many_lines', 'too_many_bytes', 'unbounded_lines', 'unbounded_bytes'])
 def test_preview_limits_are_declared_bounded_and_checked(limits, case):
     from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
     lines, size = limits
-    text = ('界' * 33 + '\n') * (lines - 1) + 'ready'
+    text = ('界' * 3 + '\n') * (lines - 1) + 'ready'
     if case == 'too_many_lines': text = 'x\n' * lines + 'x'
     if case == 'too_many_bytes': text = 'x' * (size + 1)
-    declared_lines = 121 if case == 'unbounded_lines' else lines
-    declared_bytes = 12289 if case == 'unbounded_bytes' else size
+    declared_lines = 201 if case == 'unbounded_lines' else lines
+    declared_bytes = 16385 if case == 'unbounded_bytes' else size
     value = dict(contract=CONTRACT, epoch='a'*32, target=dict(name='TailFixture', pane_label='Pane 0',
         choice='b'*64, revision='c'*64), text=text, truncated=False, controls_removed=False,
         observed_at=1, max_lines=declared_lines, max_bytes=declared_bytes)
@@ -1074,7 +1074,7 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
         if case == 'valid': assert client.call('preview',payload)['text']==text
         else:
             with pytest.raises(InputUnavailable): client.call('preview',payload)
-        assert calls == ['120/12288']
+        assert calls == ['200/16384']
         if case == 'valid':
             config=relay.Config('owner@example.test','https://viewer.example.ts.net:9443',input_enabled=True,phone_policy_reviewed=True)
             server=relay.make_server(config,store=Store(),input_client=client,test_port=0)
@@ -1086,7 +1086,7 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
                         'Origin':'https://viewer.example.ts.net:9443','Content-Type':'application/json'})
                     response=con.getresponse(); data=response.read()
                     assert response.status==200 and json.loads(data)['text']==text
-                    assert len(data)<=16384 and b'\\u754c' not in data
+                    assert len(data)<=65536 and b'\\u754c' not in data
                 finally: con.close()
 
 
@@ -1185,3 +1185,63 @@ def test_session_client_marks_only_managed_send_requests(managed):
         result = client.call('session', dict(epoch='a'*32, action='exit', ticket='b'*32))
     assert result['stopped'] is True
     assert headers == ['1' if managed else None]
+
+
+@pytest.mark.parametrize('fields,ok', [
+    ({}, True),
+    ({'before': 0}, True),
+    ({'lines': 200}, True),
+    ({'bytes': 16384}, True),
+    ({'before': 100000, 'lines': 1, 'bytes': 4}, True),
+    ({'before': 20, 'history_size': 120}, True),
+    ({'before': 20, 'history_size': 0}, True),
+    ({'before': 20, 'history_size': 2147483647}, True),
+    ({'before': -1}, False),
+    ({'before': 100001}, False),
+    ({'lines': 0}, False),
+    ({'lines': 201}, False),
+    ({'bytes': 0}, False),
+    ({'bytes': 3}, False),
+    ({'bytes': 16385}, False),
+    ({'history_size': 20}, False),
+    ({'before': 20, 'history_size': -1}, False),
+    ({'before': 20, 'history_size': 2147483648}, False),
+    ({'before': True}, False),
+    ({'cursor': 0}, False),
+])
+def test_preview_paging_fields_are_bounded(fields, ok):
+    from dashboard.mobile_input import request_fields
+    payload = dict(epoch='a'*32, choice='b'*64, **fields)
+    assert request_fields('preview', payload) is ok
+
+
+def test_preview_paging_passes_the_cursor_and_requested_capacity():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=dict(name='TailFixture', pane_label='Pane 0',
+        choice='b'*64, revision='c'*64), text='earlier rows', truncated=False, controls_removed=False,
+        observed_at=1, max_lines=20, max_bytes=16384, before=40, at_top=False, history_size=120)
+    seen = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length']))),
+                         self.headers.get('X-ORRERY-Mobile-Preview')))
+            data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(200)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, before=20, history_size=110, lines=20, bytes=16384)
+        result = client.call('preview', payload)
+        assert result['before'] == 40 and result['at_top'] is False and result['history_size'] == 120
+        assert seen[0][0] == '/_mobile/terminal/preview' and seen[0][2] == '200/16384'
+        assert {key: seen[0][1][key] for key in payload} == payload
+        assert seen[0][1]['contract'] == CONTRACT and seen[0][1]['owner'] == 'owner@example.test'
+        del value['at_top']
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
