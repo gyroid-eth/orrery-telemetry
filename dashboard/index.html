@@ -34705,7 +34705,7 @@ async function exitAgent(ev,name){
 
 // When a card offers KILL: an agent that is not running, and no one watching
 // it (attached). The 30s note below names KILL only under the same rule.
-function canKill(a){return (a.category==='finished'||a.category==='gone') && a.bridge_state!=='unknown' && !a.attached && !a.display_only;}
+function canKill(a){return (a.category==='finished'||a.category==='gone') && !a.attached && !a.display_only;}
 function showExitSent(card){
   if(!card)return;
   card.classList.remove('exit-arming');card.classList.add('exiting');
@@ -34920,7 +34920,6 @@ function deckProviderLogo(agent,led){
 }
 function bay(a,i){
   const led=a.running?'on':'';
-  const bridgeUnverified=a.bridge_state==='unknown';
   const chips=[];
   if(a.model) chips.push(`<span class="chip" title="${esc(a.model_raw||a.model)}">${esc(a.model)}</span>`);
   if(a.ctx_window) chips.push(`<span class="chip win" title="context window">◷ ${esc(a.ctx_window)}</span>`);
@@ -34943,9 +34942,9 @@ function bay(a,i){
           `× RESUME · ${esc(info.label)}</span>`);
   }
   // 'agent' は section header(ACTIVE AGENTS) と冗長なので省略
-  if(!bridgeUnverified&&a.category==='finished')
+  if(a.category==='finished')
     chips.push(`<span class="chip imp">◢ EXITED</span>`);
-  else if(!bridgeUnverified&&a.category!=='agent')
+  else if(a.category!=='agent')
     chips.push(`<span class="chip cat">${esc(a.category)}</span>`);
   // 状態 LED（カード右上）— work=黄色点滅+経過時間 / wait=last X 微弱 / ask=赤+APPROVAL / question=シアン+?
   let stind='';
@@ -35037,7 +35036,7 @@ function bay(a,i){
     ${ctxline}${live}${task}${instr}
     <div class="foot">
       <div class="foot-left">
-        <s>${a.display_only===true?'LOCAL RECORD':bridgeUnverified?'? STATUS UNVERIFIED':a.running?'● ONLINE':'○ SHELL'}</s>
+        <s>${a.display_only===true?'LOCAL RECORD':a.running?'● ONLINE':'○ SHELL'}</s>
         <span class="dim" title="Last recorded event; can stay old while working">LAST EVENT ${esc(a.last_active_rel)}</span>
         <span class="dim" title="${esc(a.cmd||'—')}">${esc((a.cmd||'—').slice(0,10))}</span>
         ${a.interaction==='headless'

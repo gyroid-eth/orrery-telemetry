@@ -297,7 +297,7 @@ def bridge_roster(request, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "PERSISTENT_PROFILES_DIR", str(profiles))
     monkeypatch.setattr(server, "tmux_state", lambda: sessions)
     monkeypatch.setattr(server, "_tmux", lambda *_args, **_kwargs: "")
-    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: tree)
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda **_kwargs: tree)
     monkeypatch.setattr(server, "_agent_runtime", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {})
     monkeypatch.setattr(server, "_deliverables_index", lambda: {})
@@ -429,22 +429,17 @@ def test_symlinked_launch_lock_cannot_hide_live_bridge(bridge_roster, monkeypatc
     assert "is running" in result["error"]
 
 
-def test_bridge_has_no_terminal_exit_composer(bridge_roster, monkeypatch):
+@pytest.mark.parametrize("same_name_pane", [False, True], ids=["no-pane", "same-name-shell"])
+def test_standalone_bridge_has_no_terminal_even_with_same_name_pane(bridge_roster, monkeypatch, same_name_pane):
     from _exit_terminal import ExitTerminal
 
-    profiles, _ = bridge_roster
+    profiles, tree = bridge_roster
     terminal = ExitTerminal(monkeypatch, server, "BridgeBot", editor="claude", pane_command="python3")
     monkeypatch.setattr(server, "_tmux", lambda args: terminal.command(args).stdout)
-    with _hold_launch_lock(profiles / "state" / "instance.lock"), _bridge_process(profiles):
-        result = server.do_exit("BridgeBot")
-    assert not terminal.mutations
-    assert result["ok"] is False and "composer" in result["error"]
-
-
-def test_old_standalone_bridge_is_live_and_protected(bridge_roster, monkeypatch):
-    profiles, _ = bridge_roster
-    monkeypatch.setattr(server, "tmux_state", lambda: {})
-    monkeypatch.setattr(server, "_has_session", lambda _name: False)
+    tree[1][101].clear()
+    if not same_name_pane:
+        monkeypatch.setattr(server, "tmux_state", lambda: {})
+        monkeypatch.setattr(server, "_has_session", lambda _name: False)
     monkeypatch.setattr(server, "_resume_capability", lambda *_args, **_kwargs: "ready")
     monkeypatch.setattr(server, "do_resume", lambda *_args, **_kwargs: {"action": "resumed"})
     effects = []
@@ -459,7 +454,21 @@ def test_old_standalone_bridge_is_live_and_protected(bridge_roster, monkeypatch)
         assert server.lookup_agent("BridgeBot", 30)["running"] is True
         for open_terminal in (False, True, None):
             result = server.do_jump("BridgeBot", open_terminal=open_terminal)
-            assert result["ok"] is False and "running outside tmux" in result["error"]
+            assert result["ok"] is False and "no terminal" in result["error"]
+        result = server.do_exit("BridgeBot")
+        assert result["ok"] is False and "no terminal" in result["error"]
+        assert not terminal.mutations
+
+
+def test_verified_bridge_under_pane_allows_terminal_jump(bridge_roster, monkeypatch):
+    profiles, tree = bridge_roster
+    monkeypatch.setattr(server, "_has_session", lambda _name: True)
+    with _bridge_process(profiles) as bridge:
+        tree[0][bridge.pid] = "python3"
+        tree[1][104] = [bridge.pid]
+        assert server.do_jump("BridgeBot", open_terminal=False) == {
+            "ok": True, "action": "already_running", "terminal": "detached",
+        }
 
 
 def test_profiles_sharing_a_state_dir_do_not_share_liveness(bridge_roster):
@@ -477,9 +486,8 @@ def test_profiles_sharing_a_state_dir_do_not_share_liveness(bridge_roster):
         assert not next(row for row in server.build_agents() if row["name"] == "TerminalBot")["running"]
 
 
-def test_dead_headless_profile_does_not_hide_live_codex_app(bridge_roster, monkeypatch):
-    if server._INSTANCE_SCOPE is None:
-        pytest.skip("verified Codex App fallback is exercised in instance scope")
+def test_unverified_headless_profile_does_not_hide_live_codex_app(bridge_roster, monkeypatch):
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
     with sqlite3.connect(server.DB_PATH) as connection:
         connection.execute("UPDATE agents SET program='codex-app' WHERE name='BridgeBot'")
     snapshot = {"agent_id": 1, "project_key": "/fixture/project", "state": "working",
@@ -487,6 +495,39 @@ def test_dead_headless_profile_does_not_hide_live_codex_app(bridge_roster, monke
     monkeypatch.setattr(server, "_codex_app_runtimes", lambda: {"BridgeBot": snapshot})
     row = next(row for row in server.build_agents() if row["name"] == "BridgeBot")
     assert (row["surface"], row["category"], row["running"]) == ("codex-app", "agent", True)
+    assert "bridge_state" not in row
+    assert server.do_jump("BridgeBot", open_terminal=False) == {
+        "ok": True, "action": "already_running", "terminal": "codex-app",
+    }
+
+
+def test_stale_profile_leaves_interactive_pane_actions_alone(bridge_roster, monkeypatch):
+    from _exit_terminal import ExitTerminal
+
+    profiles, tree = bridge_roster
+    tree[0][104] = "claude"
+    monkeypatch.setattr(server, "_instance_pane_binding", lambda *_args, **_kwargs: {})
+    terminal = ExitTerminal(monkeypatch, server, "BridgeBot", editor="claude", pane_command="zsh")
+    monkeypatch.setattr(server, "_tmux", lambda args: terminal.command(args).stdout)
+
+    def outcome():
+        row = next(row for row in server.build_agents() if row["name"] == "BridgeBot")
+        jump = server.do_jump("BridgeBot", open_terminal=False)
+        exited = server.do_exit("BridgeBot")
+        return (row["category"], row["running"], row.get("bridge_state"), jump, exited)
+
+    profile = profiles / "BridgeBot.json"
+    inactive = profile.with_suffix(".disabled")
+    profile.rename(inactive)
+    baseline = outcome()
+    assert baseline[:3] == ("agent", True, None)
+    assert baseline[3]["action"] == "already_running" and baseline[4]["ok"] is True
+    expected_keys = list(terminal.mutations)
+    assert ("paste", "/exit") in expected_keys
+    terminal.mutations.clear()
+    inactive.rename(profile)
+    assert outcome() == baseline
+    assert terminal.mutations == expected_keys
 
 
 def test_network_keeps_a_running_bridge_past_the_activity_cutoff(bridge_roster, monkeypatch):
@@ -510,20 +551,15 @@ def test_broken_connection_does_not_break_other_operations(bridge_roster):
     assert "is running" in server.do_kill("PlainBot", mode="tmux")["error"]
 
 
-@pytest.mark.parametrize("environment,birth_is_newer,expected", [
-    (True, False, "running"), (False, False, "dead"), (None, False, "running"),
-    (None, True, "dead"), (True, True, "running"),
-], ids=["match", "mismatch", "unreadable", "reused-pid", "wall-clock-rollback"])
-def test_manifest_checks_birth_and_available_environment(bridge_roster, monkeypatch,
-                                                        environment, birth_is_newer, expected):
+@pytest.mark.parametrize("environment", [True, False, None], ids=["match", "mismatch", "unreadable"])
+def test_manifest_requires_matching_process_environment(bridge_roster, monkeypatch, environment):
     profiles, _ = bridge_roster
     # Simulate a platform that can or cannot read the process environment.
     monkeypatch.setattr(server.agent_process, "environment_matches", lambda *_args: environment, raising=False)
-    overrides = {"started_at": int(time.time()) - 60} if birth_is_newer else {}
-    with _bridge_process(profiles, **overrides):
+    with _bridge_process(profiles):
         row = server.lookup_agent("BridgeBot")
-        assert row["bridge_state"] == expected
-        assert row["running"] is (expected == "running")
+        assert row["running"] is (environment is True)
+        assert "bridge_state" not in row
 
 
 @pytest.mark.parametrize("overrides", [
@@ -550,7 +586,7 @@ def _record_kill_effects(monkeypatch, *, has_session):
 
 
 @pytest.mark.parametrize("has_session", [True, False], ids=["pane", "standalone"])
-def test_ps_failure_does_not_allow_kill_or_retire(bridge_roster, monkeypatch, has_session):
+def test_failed_process_observation_uses_ordinary_cleanup(bridge_roster, monkeypatch, has_session):
     profiles, _ = bridge_roster
     effect = _record_kill_effects(monkeypatch, has_session=has_session)
     if not has_session:
@@ -558,20 +594,14 @@ def test_ps_failure_does_not_allow_kill_or_retire(bridge_roster, monkeypatch, ha
     original = subprocess.run
 
     def timed_out(command, **kwargs):
-        if command[:2] == ["ps", "-axo"] and "lstart=" in command[-1]:
+        if command[:2] == ["ps", "-axo"] and "stat=" in command[-1]:
             raise subprocess.TimeoutExpired(command, 3)
         return original(command, **kwargs)
 
     monkeypatch.setattr(server.subprocess, "run", timed_out)
     with _bridge_process(profiles):
-        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "retire", "both")]
-        assert effect == []
-        assert all(result["ok"] is False and "verify" in result["error"] for result in results)
-        assert server.lookup_agent("BridgeBot").get("bridge_state") == "unknown"
-        jump = server.do_jump("BridgeBot", open_terminal=False)
-        assert jump["ok"] is False and "verify" in jump["error"]
-        row = next(row for row in server.build_agents() if row["name"] == "BridgeBot")
-        assert row.get("bridge_state") == "unknown"
+        assert server.do_kill("BridgeBot", mode="both")["ok"] is True
+        assert effect == (["retire_agent", "kill-session"] if has_session else ["retire_agent"])
 
 
 def test_physical_profile_and_manifest_aliases_are_live(bridge_roster, monkeypatch):
@@ -611,97 +641,31 @@ def test_profile_backup_does_not_hide_the_manifest_owner(bridge_roster, monkeypa
         _assert_tmux_verdict("BridgeBot", "agent", True, "headless")
 
 
-@pytest.mark.parametrize("reason", ["ambiguous", "manifest", "connection"])
-def test_unconfirmed_bridge_cannot_be_retired_or_killed(bridge_roster, monkeypatch, reason):
+@pytest.mark.parametrize("reason", ["absent", "unreadable", "different-profile"])
+def test_unverified_manifest_uses_ordinary_cleanup(bridge_roster, monkeypatch, reason):
     profiles, _ = bridge_roster
     effects = _record_kill_effects(monkeypatch, has_session=True)
-    if reason == "ambiguous":
-        _copy_bridge_profile_last(profiles, monkeypatch)
-    elif reason == "connection":
-        (profiles / "BridgeBot-connection.json").unlink()
-    overrides = {"profile_path": str(profiles / "Other.json")} if reason == "manifest" else {}
+    overrides = {"profile_path": str(profiles / "Other.json")} if reason == "different-profile" else {}
     with _bridge_process(profiles, **overrides):
-        if reason == "ambiguous":
+        if reason == "absent":
             _manifest_path(profiles).unlink()
-        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "retire", "both")]
-        assert effects == []
-        assert all(result["ok"] is False and "verify" in result["error"] for result in results)
-        assert server.lookup_agent("BridgeBot").get("bridge_state") == "unknown"
+        elif reason == "unreadable":
+            _manifest_path(profiles).chmod(0o644)
+        assert server.do_kill("BridgeBot", mode="both")["ok"] is True
+        assert effects == ["retire_agent", "kill-session"]
 
 
-@pytest.mark.parametrize("evidence", ["exited", "recycled-pid"])
-def test_confirmed_dead_bridge_can_be_retired_and_killed(bridge_roster, monkeypatch, evidence):
+def test_unrelated_process_arguments_do_not_prevent_cleanup(bridge_roster, monkeypatch):
     profiles, _ = bridge_roster
+    with _bridge_process(profiles):
+        pass
     effects = _record_kill_effects(monkeypatch, has_session=True)
-    if evidence == "exited":
-        with _bridge_process(profiles):
-            pass
-    elif evidence == "recycled-pid":
-        _write_manifest(profiles, os.getpid(), started_at=1)
-    assert server.lookup_agent("BridgeBot").get("bridge_state") == "dead"
-    assert server.do_kill("BridgeBot", mode="both")["ok"] is True
-    assert effects == ["retire_agent", "kill-session"]
-
-
-def test_absent_manifest_cannot_confirm_bridge_exit(bridge_roster, monkeypatch):
-    effects = _record_kill_effects(monkeypatch, has_session=True)
-    result = server.do_kill("BridgeBot", mode="both")
-    assert effects == []
-    assert result["ok"] is False
-    assert server.lookup_agent("BridgeBot")["bridge_state"] == "unknown"
-
-
-@contextmanager
-def _starting_bridge_wrapper(profiles, *, relative):
-    wrapper = Path(__file__).resolve().parents[1] / "bin" / "agentstack-persistent"
-    script = profiles.parent / "agentstack-persistent.py"
-    script.write_text(f"""\
-import runpy
-import sys
-from pathlib import Path
-
-api = runpy.run_path({str(wrapper)!r})
-run = api['_run']
-profile_path = api['_expand_path'](api['_parser']().parse_args().profile)
-state = profile_path.parent / 'state'
-
-def at_proxy_setup(*args):
-    print('locked', flush=True)
-    sys.stdin.read()
-    raise SystemExit(0)
-
-run.__globals__.update(
-    _validated=lambda path: ({dict(name="BridgeBot")!r}, {{}}, None, {{}}, state, state),
-    _proxy_env=at_proxy_setup,
-)
-run(profile_path)
-""")
-    profile = profiles / "BridgeBot.json"
-    if relative:
-        profile = Path(profiles.name) / ".." / profiles.name / profile.name
-    process = subprocess.Popen([sys.executable, str(script), "run", "--profile", str(profile)],
-                               cwd=profiles.parent, stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, text=True)
-    try:
-        assert process.stdout.readline().strip() == "locked"
-        yield
-    finally:
+    command = [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()",
+               "/tmp/agentstack-persistent", "run", "--profile", str(profiles / "BridgeBot.json")]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         try:
+            assert process.stdout.readline().strip() == "ready"
+            assert server.do_kill("BridgeBot", mode="both")["ok"] is True
+            assert effects == ["retire_agent", "kill-session"]
+        finally:
             process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate(timeout=5)
-
-
-@pytest.mark.parametrize("has_old_manifest", [False, True], ids=["absent", "old"])
-def test_starting_wrapper_cannot_be_killed(bridge_roster, monkeypatch, has_old_manifest):
-    profiles, _ = bridge_roster
-    if has_old_manifest:
-        with _bridge_process(profiles):
-            pass
-    effects = _record_kill_effects(monkeypatch, has_session=True)
-    with _starting_bridge_wrapper(profiles, relative=has_old_manifest):
-        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "retire", "both")]
-        assert effects == []
-        assert all(result["ok"] is False for result in results)
-        assert server.lookup_agent("BridgeBot")["bridge_state"] == "unknown"

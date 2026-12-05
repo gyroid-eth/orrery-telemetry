@@ -145,11 +145,11 @@ def _card_buttons(agent):
     return {'kill': 'class="killbtn"' in html, 'exit': 'class="exitbtn"' in html}
 
 
-def test_deck_shows_unverified_bridge_status_without_kill():
-    html = _card_html({**STOPPED, 'bridge_state': 'unknown', 'interaction': 'headless'})
-    assert 'class="killbtn"' not in html
-    assert 'STATUS UNVERIFIED' in html
-    assert 'EXITED' not in html
+@pytest.mark.parametrize('agent,status', [(STOPPED, 'EXITED'), (RUNNING, 'ONLINE')])
+def test_bridge_metadata_does_not_override_normal_card_status(agent, status):
+    html = _card_html({**agent, 'bridge_state': 'unknown', 'interaction': 'headless'})
+    assert status in html
+    assert ('class="killbtn"' in html) is (agent is STOPPED)
 
 
 @pytest.mark.parametrize('agent,kill_named', [(STOPPED, True), (WATCHED, False)])
