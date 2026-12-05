@@ -475,9 +475,50 @@ def test_darwin_process_scan_rechecks_unreadable_pids(tmp_path, monkeypatch, unr
     if unreadable_live:
         expected.append((unreadable, uid, None))
     assert rows == expected
-    assert zombie not in argv_reads
+    assert argv_reads == [gone, dying, readable] + (
+        [unreadable, unreadable] if unreadable_live else [])
     assert checks.legacy_mail_loops(tmp_path, processes=rows) == {
         "verified": not unreadable_live, "loops": [],
+    }
+
+
+@pytest.mark.parametrize("uid_delta,recovered", [
+    pytest.param(0, "harmless", id="transient"),
+    pytest.param(0, "legacy-loop", id="legacy-loop"),
+    pytest.param(0, None, id="still-unreadable"),
+    pytest.param(None, None, id="snapshot-unavailable"),
+    pytest.param(1, None, id="uid-changed"),
+])
+def test_darwin_process_scan_retries_only_live_pids_with_the_same_uid(
+        tmp_path, monkeypatch, uid_delta, recovered):
+    pid = os.getpid() + 1
+    uid = os.getuid()
+    runner = str(tmp_path / "mail-service/run-agentstack-mail.sh")
+    expected = {
+        "harmless": ["/bin/sleep", "1"],
+        "legacy-loop": ["/bin/sh", runner],
+        None: None,
+    }[recovered]
+    second = None if uid_delta is None else {pid: (uid + uid_delta, "S")}
+    snapshots = iter([{pid: (uid, "R")}, second])
+    reads = []
+
+    def read_argv(observed_pid):
+        reads.append(observed_pid)
+        return expected if len(reads) == 2 else None
+
+    monkeypatch.setattr(checks, "_darwin_process_states", lambda: next(snapshots))
+    monkeypatch.setattr(checks, "_darwin_arguments", read_argv)
+    monkeypatch.setattr(checks, "_process_ppid", lambda pid: None)
+    monkeypatch.setattr(checks, "_process_birth_token", lambda pid: None)
+
+    rows = checks._darwin_processes()
+    assert reads == [pid] * (2 if uid_delta == 0 else 1)
+    assert rows == [(pid, uid, expected)]
+    assert checks.legacy_mail_loops(tmp_path, processes=rows) == {
+        "verified": recovered is not None,
+        "loops": [{"pid": pid, "path": runner, "listening": None}]
+        if recovered == "legacy-loop" else [],
     }
 
 

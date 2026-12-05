@@ -1735,14 +1735,23 @@ def _darwin_processes():
         return None
     rows = [(pid, uid, _darwin_arguments(pid))
             for pid, (uid, state) in states.items() if not state.startswith("Z")]
-    # Recheck failed argv reads in one snapshot. A PID may have exited or
-    # become a zombie after the first ps; an unreadable live PID still counts.
-    if any(arguments is None for _, _, arguments in rows):
-        current = _darwin_process_states()
-        if current is not None:
-            rows = [row for row in rows if row[2] is not None or (
-                row[0] in current and not current[row[0]][1].startswith("Z"))]
-    return rows
+    if all(arguments is not None for _, _, arguments in rows):
+        return rows
+    current = _darwin_process_states()
+    if current is None:
+        return rows
+
+    # Retry only failed reads for PIDs still alive under the original UID.
+    rechecked = []
+    for pid, uid, arguments in rows:
+        if arguments is None:
+            latest = current.get(pid)
+            if latest is None or latest[1].startswith("Z"):
+                continue
+            if latest[0] == uid:
+                arguments = _darwin_arguments(pid)
+        rechecked.append((pid, uid, arguments))
+    return rechecked
 
 
 def _ps_command():
