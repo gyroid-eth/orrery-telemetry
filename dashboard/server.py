@@ -2181,7 +2181,7 @@ def _owned_private_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
     return value
 
 
-def _persistent_profiles() -> dict[str, dict]:
+def _persistent_profiles() -> dict[str, list[dict]]:
     """Return validated persistent profiles for display and bridge liveness.
 
     ``surface`` describes the display/runtime carrier (tmux, Codex App) and is
@@ -2226,7 +2226,7 @@ def _persistent_profiles() -> dict[str, dict]:
         if type(row[0]) is int and isinstance(row[1], str)
     }
 
-    profiles: dict[str, dict] = {}
+    profiles: dict[str, list[dict]] = defaultdict(list)
     for path in entries:
         try:
             value = _owned_private_json(path)
@@ -2261,62 +2261,91 @@ def _persistent_profiles() -> dict[str, dict]:
             or interaction not in {"interactive", "headless"}
         ):
             continue
+        authority = {}
         connection_value = value.get("connection")
-        if not isinstance(connection_value, str) or not connection_value:
+        if isinstance(connection_value, str) and connection_value:
+            try:
+                connection_path = (path.parent / Path(os.path.expandvars(connection_value)).expanduser()).absolute()
+                authority = _owned_private_json(connection_path)
+            except (OSError, RuntimeError, ValueError):
+                pass
+        pinned_instance = authority.get("expected_server_instance_id")
+        if isinstance(pinned_instance, str) and pinned_instance and pinned_instance != server_instance_id:
             continue
-        try:
-            connection_path = (path.parent / Path(os.path.expandvars(connection_value)).expanduser()).absolute()
-            authority = _owned_private_json(connection_path)
-        except (OSError, RuntimeError, ValueError):
+        connection_verified = (authority.get("kind") == "orrery-mail-connection-v1"
+                               and pinned_instance == server_instance_id)
+        if not connection_verified and interaction != "headless":
             continue
-        if (
-            authority.get("kind") != "orrery-mail-connection-v1"
-            or authority.get("expected_server_instance_id") != server_instance_id
-        ):
-            continue
-        profiles[name] = {
+
+        profile = {
             "profile_provider": provider,
             "parentless": True,
             "lifecycle": "persistent",
             "interaction": interaction,
         }
         if interaction == "headless":
-            profiles[name].update(agent_id=agent_id, profile_path=path.absolute(),
-                                  server_instance_id=server_instance_id, project_key=saved_project)
+            profile.update(agent_id=agent_id, profile_path=path.absolute(),
+                           server_instance_id=server_instance_id, project_key=saved_project)
             runtime_dir = authority.get("runtime_dir")
-            if isinstance(runtime_dir, str) and runtime_dir:
+            if connection_verified and isinstance(runtime_dir, str) and runtime_dir:
                 try:
                     runtime_path = connection_path.parent / Path(os.path.expandvars(runtime_dir)).expanduser()
-                    profiles[name]["manifest_path"] = runtime_path / "persistent" / f"{name}.json"
+                    profile["manifest_path"] = runtime_path / "persistent" / f"{name}.json"
                 except RuntimeError:
                     pass  # An unresolved runtime path cannot supply liveness.
-    return profiles
+        profiles[name].append(profile)
+    return dict(profiles)
 
 
-def _persistent_bridge_manifest(name: str, profile: dict) -> dict | None:
-    path = profile.get("manifest_path")
-    if path is None:
-        return None
-    try:
-        manifest = _owned_private_json(path)
+def _persistent_profile_display(profiles: list[dict]) -> dict:
+    return next((profile for profile in profiles if profile["interaction"] == "headless"),
+                profiles[-1] if profiles else {})
+
+
+def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, dict] | str:
+    """Resolve one manifest to its profile, or give a dead or unknown verdict."""
+    by_path: dict[str, list[dict]] = defaultdict(list)
+    for profile in profiles:
+        path = profile.get("manifest_path")
+        if path is None:
+            return "unknown"
+        try:
+            by_path[os.path.realpath(path)].append(profile)
+        except (OSError, ValueError):
+            return "unknown"
+
+    matched = None
+    for candidates in by_path.values():
+        path = candidates[0]["manifest_path"]
+        try:
+            manifest = _owned_private_json(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, RuntimeError, ValueError):
+            return "unknown"
         pid = manifest.get("pid")
         started_at = manifest.get("started_at")
         saved_path = manifest.get("profile_path")
-        if (manifest.get("kind") != "orrery-persistent-runtime-v1"
+        if (matched is not None or manifest.get("kind") != "orrery-persistent-runtime-v1"
                 or manifest.get("interaction") != "headless" or manifest.get("name") != name
                 or type(manifest.get("agent_id")) is not int
-                or any(manifest.get(field) != profile[field] for field in ("agent_id", "project_key", "server_instance_id"))
                 or type(pid) is not int or not 0 < pid < 2**31
                 or type(started_at) is not int or not 0 < started_at <= time.time()
-                or not isinstance(saved_path, str) or not Path(saved_path).is_absolute()
-                or Path(saved_path).resolve() != profile["profile_path"].resolve()):
-            return None
-        return manifest
-    except (OSError, RuntimeError, ValueError):
-        return None
+                or not isinstance(saved_path, str)):
+            return "unknown"
+        identity_fields = ("agent_id", "project_key", "server_instance_id")
+        if not any(agent_process.same_path(saved_path, profile["profile_path"])
+                   and all(manifest.get(field) == profile[field] for field in identity_fields)
+                   for profile in candidates):
+            return "unknown"
+        matched = path, manifest
+    if matched is not None:
+        return matched
+    return "dead" if len(profiles) == 1 else "unknown"
 
 
-def _persistent_process_starts(pids: set[int]) -> dict[int, int]:
+def _persistent_process_starts(pids: set[int]) -> dict[int, int | str]:
+    """Return observed birth times or positive evidence of process exit."""
     if not pids:
         return {}
     try:
@@ -2324,39 +2353,76 @@ def _persistent_process_starts(pids: set[int]) -> dict[int, int]:
             ["ps", "-axo", "pid=,uid=,stat=,lstart="],
             capture_output=True, text=True, timeout=3, env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return {}
+    if result.returncode or not result.stdout.strip():
         return {}
     starts = {}
+    pending = set(pids)
+    uid = str(os.getuid())
     for line in result.stdout.splitlines():
         fields = line.split(maxsplit=3)
-        if len(fields) != 4 or fields[1] != str(os.getuid()) or fields[2].startswith(("Z", "X")):
+        if not fields or not fields[0].isascii() or not fields[0].isdigit():
+            continue
+        pid = int(fields[0])
+        if pid not in pending:
+            continue
+        pending.remove(pid)
+        if len(fields) != 4 or fields[1] != uid:
+            continue
+        if fields[2].startswith(("Z", "X")):
+            starts[pid] = "dead"
             continue
         try:
-            pid = int(fields[0])
-            if pid not in pids:
-                continue
             birth = datetime.strptime(fields[3].strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
         except ValueError:
             continue
         starts[pid] = int(birth.timestamp())
+    for pid in pending:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            starts[pid] = "dead"
+        except OSError:
+            pass  # A process omitted by ps may still exist.
     return starts
 
 
-def _running_persistent_bridges(profiles: dict[str, dict]) -> dict[str, int]:
-    """Match manifest ownership and process incarnation without touching the launcher lock."""
-    manifests = {name: manifest for name, profile in profiles.items()
-                 if (manifest := _persistent_bridge_manifest(name, profile)) is not None}
-    starts = _persistent_process_starts({manifest["pid"] for manifest in manifests.values()})
-    running = {}
-    for name, manifest in manifests.items():
+def _persistent_bridge_states(profiles: dict[str, list[dict]]) -> dict[str, tuple[str, int | None]]:
+    """Resolve each headless identity to running, dead, or unknown."""
+    states = {}
+    manifests = {}
+    for name, profiles_for_name in profiles.items():
+        candidates = [profile for profile in profiles_for_name if profile["interaction"] == "headless"]
+        if not candidates:
+            continue
+        match = _persistent_bridge_manifest(name, candidates)
+        if isinstance(match, str):
+            states[name] = match, None
+        else:
+            manifests[name] = match
+    starts = _persistent_process_starts({manifest["pid"] for _, manifest in manifests.values()})
+    for name, (path, manifest) in manifests.items():
         pid = manifest["pid"]
-        if pid not in starts or starts[pid] > manifest["started_at"]:
+        start = starts.get(pid)
+        if start == "dead" or type(start) is int and start > manifest["started_at"]:
+            states[name] = "dead", None
+            continue
+        if type(start) is not int:
+            states[name] = "unknown", None
             continue
         markers = {"AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
-                   "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(profiles[name]["manifest_path"])}
-        if agent_process.environment_matches(pid, markers) is not False:
-            running[name] = manifest["agent_id"]
-    return running
+                   "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path)}
+        if agent_process.environment_matches(pid, markers) is False:
+            states[name] = "unknown", None
+        else:
+            states[name] = "running", manifest["agent_id"]
+    return states
+
+
+def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, int]:
+    return {name: agent_id for name, (state, agent_id) in _persistent_bridge_states(profiles).items()
+            if state == "running" and agent_id is not None}
 
 
 def _parse_history_days(raw: str | None) -> float | None:
@@ -2509,8 +2575,8 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
 
     `history_days` limits an agent without a tmux session to the same window
     as build_agents(history_days); the default, None, is the whole history."""
-    profile = _persistent_profiles().get(name)
-    bridge_id = _running_persistent_bridges({name: profile}).get(name) if profile else None
+    profiles = _persistent_profiles().get(name, [])
+    bridge_state, bridge_id = _persistent_bridge_states({name: profiles}).get(name, (None, None))
     s = (tmux_state() if sessions is None else sessions).get(name)
     if s is not None:
         m = _mail_agent_for(name)
@@ -2521,8 +2587,8 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
                **harness_runtime.metadata(RUNTIME_DIR, name, program)}
         if _INSTANCE_SCOPE is not None:
             row["mail_agent_id"] = m.get("mail_agent_id") if m is not None else None
-        if profile and profile.get("interaction") == "headless":
-            row.update(interaction="headless", bridge_running=bridge_id is not None)
+        if bridge_state is not None:
+            row.update(interaction="headless", bridge_state=bridge_state)
         return row
     project_key = _project_key()
     if not project_key:
@@ -2558,9 +2624,9 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
             runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
-    if profile and profile.get("agent_id") == r["id"]:
-        row.update(interaction="headless", bridge_running=bridge_id == r["id"])
-        if row["bridge_running"]:
+    if bridge_state is not None:
+        row.update(interaction="headless", bridge_state=bridge_state)
+        if bridge_id == r["id"]:
             row.update(category="agent", running=True)
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
     return row
@@ -4035,12 +4101,12 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                                                        lambda: file_version(path), harness_metadata))
         else:
             row.update(harness_metadata())
-        profile = persistent_profiles.get(row["name"])
+        profile = _persistent_profile_display(persistent_profiles.get(row["name"], []))
         row.update(
-            profile_provider=(profile or {}).get("profile_provider", ""),
-            parentless=(profile or {}).get("parentless"),
-            lifecycle=(profile or {}).get("lifecycle", "unknown"),
-            interaction=(profile or {}).get("interaction", "unknown"),
+            profile_provider=profile.get("profile_provider", ""),
+            parentless=profile.get("parentless"),
+            lifecycle=profile.get("lifecycle", "unknown"),
+            interaction=profile.get("interaction", "unknown"),
         )
         if program in {"claude", "claude-code"} and claude_history_index is None:
             claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR, roster=True)
@@ -5051,6 +5117,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
     persistent_profiles = _persistent_profiles()
     running_bridges = _running_persistent_bridges(persistent_profiles)
+    profile_display = {name: _persistent_profile_display(profiles) for name, profiles in persistent_profiles.items()}
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(
         nodes, days, show_all, running_bridges=running_bridges,
     )
@@ -5159,10 +5226,10 @@ def graph_payload(days: float, show_all: bool) -> dict:
          # 要求した名前が通らず別名で登録された場合のみ非空。肖像が出ない
          # 理由をここで名指しする（顔の不在から察させない）。
          "requested_name": substitutions.get(n["name"], ""),
-         "profile_provider": persistent_profiles.get(n["name"], {}).get("profile_provider", ""),
-         "parentless": persistent_profiles.get(n["name"], {}).get("parentless"),
-         "lifecycle": persistent_profiles.get(n["name"], {}).get("lifecycle", "unknown"),
-         "interaction": persistent_profiles.get(n["name"], {}).get("interaction", "unknown"),
+         "profile_provider": profile_display.get(n["name"], {}).get("profile_provider", ""),
+         "parentless": profile_display.get(n["name"], {}).get("parentless"),
+         "lifecycle": profile_display.get(n["name"], {}).get("lifecycle", "unknown"),
+         "interaction": profile_display.get(n["name"], {}).get("interaction", "unknown"),
          **(lv := live(n["name"], n.get("program"))),
          # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
@@ -12100,11 +12167,14 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         found = lookup_agent(session)
     except Exception:  # noqa: BLE001
         found = None
-    if found and found.get("bridge_running"):
+    bridge_state = (found or {}).get("bridge_state")
+    if bridge_state == "unknown":
+        return {"ok": False, "error": "Could not verify whether the headless bridge is running."}
+    if bridge_state == "running":
         if resume_expected is not None:
             return _resume_target_changed()
         if not has_session:
-            return {"ok": True, "action": "already_running", "terminal": "detached"}
+            return {"ok": False, "error": "This bridge is running outside tmux and has no terminal to open."}
     if not has_session:
         # tmux セッションが無い = retire済み/過去セッション(gone)。
         # UI の表示時点を信用せず、同じ capability を API 境界で再検査する。
@@ -12217,7 +12287,11 @@ def do_kill(session: str, mode: str = "both") -> dict:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
         return {"ok": False, "error": f"agent '{session}' not found"}
-    if target.get("running"):
+    bridge_state = target.get("bridge_state")
+    if target.get("interaction") == "headless" and bridge_state not in {"running", "dead"}:
+        return {"ok": False, "error": "Could not verify whether the headless bridge is running. Refusing to kill or retire.",
+                "category": target.get("category")}
+    if target.get("running") or bridge_state == "running":
         return {"ok": False,
                 "error": f"agent '{session}' is running - refusing to kill",
                 "category": target.get("category")}

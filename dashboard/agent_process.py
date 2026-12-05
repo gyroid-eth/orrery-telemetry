@@ -71,8 +71,18 @@ def _darwin_argv(pid):
         return [value.decode("utf-8", "surrogateescape") for value in parts[0]]
 
 
+def same_path(left, right) -> bool:
+    """Compare absolute paths by the filesystem object they designate."""
+    if not os.path.isabs(left) or not os.path.isabs(right):
+        return False
+    try:
+        return os.path.realpath(left) == os.path.realpath(right) or os.path.samefile(left, right)
+    except (OSError, ValueError):
+        return False
+
+
 def environment_matches(pid: int, markers: dict[str, str]) -> bool | None:
-    """Compare exact inherited markers. None means the environment was unavailable."""
+    """Compare inherited path markers. None means the environment was unavailable."""
     try:
         if sys.platform == "darwin":
             parts = _split_darwin_process_args(_darwin_process_args(pid))
@@ -88,13 +98,13 @@ def environment_matches(pid: int, markers: dict[str, str]) -> bool | None:
             return None
     except (OSError, OverflowError, ValueError):
         return None
-    expected = {os.fsencode(key): os.fsencode(value) for key, value in markers.items()}
+    expected = {os.fsencode(key): value for key, value in markers.items()}
     found = {}
     for entry in data.split(b"\0"):
         key, _, value = entry.partition(b"=")
         if key in expected:
             found[key] = value
-    return found == expected
+    return all(key in found and same_path(os.fsdecode(found[key]), path) for key, path in expected.items())
 
 
 def _linux_argv(pid):
