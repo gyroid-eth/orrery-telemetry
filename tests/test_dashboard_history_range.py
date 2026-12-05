@@ -47,14 +47,14 @@ def test_build_agents_default_stays_thirty_days():
 
 def test_by_name_lookups_search_the_whole_history():
     src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
-    # Ordinary jump, jump with changed tools, kill, exit and the husk check of
-    # a conversation-only Claude resume resolve an agent by name; an agent older than the
-    # DECK window must still be found or `all` history could show a card that
-    # its own buttons refuse to act on.
-    # They look up that one agent (lookup_agent has no history cutoff; its
-    # behaviour is tested in test_agent_lookup.py), never the windowed roster.
-    # The effort change resolves its one running child by name too.
-    assert src.count("lookup_agent(session)") == 6
+    # Ordinary and tool-change Jump, effort changes, and the conversation-only
+    # Claude resume husk check use direct lookups. Confirmed Resume, the
+    # permission-change stopped pane check, and Kill pass a tmux snapshot.
+    # Exit has one call in each form.
+    # All look up one agent without a cutoff so old DECK cards remain actionable.
+    # The lookup behavior is tested in test_agent_lookup.py.
+    lookup = r"\blookup_agent\(\s*session\s*(?:,\s*sessions\s*=\s*sessions\s*)?\)"
+    assert len(re.findall(lookup, src)) == 9
     assert "for r in build_agents():" not in src
     assert "for r in build_agents(None)" not in src
 

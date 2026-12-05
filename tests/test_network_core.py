@@ -96,3 +96,79 @@ console.log(JSON.stringify({widths:els.edge.slice(0,3).map(e=>e.ln.attrs['stroke
     assert got['counts']==[8,3]
     assert got['nodes']==[{'name':'A','role':'parent'},{'name':'D','role':'none'},
                           {'name':'C','role':'child'},{'name':'B','role':'both'}]
+
+
+def test_grid_repulsion_matches_ordered_all_pairs():
+    """Compare the full simulation step, not just the selected pair set."""
+    result = node("""
+const assert=require('node:assert/strict');
+const params={L:100,KR:35000,GR:.1,KS:.04},dims={w:40000,h:40000};
+function reference(m,edges,spawn,cool){
+  const arr=[...m.values()],{L,KR,GR,KS}=params,{w,h}=dims;
+  for(let i=0;i<arr.length;i++)for(let j=i+1;j<arr.length;j++){
+    const a=arr[i],b=arr[j];
+    const dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy||1;
+    if(d2<90000){
+      const f=KR/d2,d=Math.sqrt(d2),ux=dx/d*f,uy=dy/d*f;
+      if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+      if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+    }
+  }
+  for(const [list,k] of [[edges,KS],[spawn,.026]])for(const e of list){
+    const a=m.get(e.source),b=m.get(e.target);if(!a||!b)continue;
+    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
+    const f=(d-L)*k,ux=dx/d*f,uy=dy/d*f;
+    if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+    if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+  }
+  let move=0;
+  for(const g of arr){
+    if(g.fixed)continue;
+    const ox=g.x,oy=g.y;
+    g.vx+=(w/2-g.x)*GR*0.04;
+    g.vy+=(h/2-g.y)*GR*0.04;
+    g.vx*=.86*cool;g.vy*=.86*cool;
+    g.x+=Math.max(-18,Math.min(18,g.vx));
+    g.y+=Math.max(-18,Math.min(18,g.vy));
+    g.x=Math.max(76,Math.min(w-76,g.x));
+    g.y=Math.max(36,Math.min(h-66,g.y));
+    move=Math.max(move,Math.hypot(g.x-ox,g.y-oy));
+  }
+  return move;
+}
+let seed=42;
+const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+const edges=[{source:'0',target:'2'},{source:'3',target:'0'},{source:'missing',target:'0'}];
+const spawn=[{source:'7',target:'12'}];
+let steps=0;
+for(const [size,kind] of [[0,'small'],[8,'small'],[1023,'threshold'],
+    [1024,'normal'],[1500,'normal'],[1024,'dense'],[1024,'unsafe'],[1024,'nonfinite']]){
+  const points=new Map();
+  for(let i=0;i<size;i++){
+    const spread=kind==='dense'?100:25000;
+    points.set(String(i),{x:rand()*spread-200,y:rand()*spread-200,
+      vx:rand()-.5,vy:rand()-.5,fixed:i%11===0});
+  }
+  // Exact cutoff, just inside/outside, negative and positive cell boundaries,
+  // diagonal neighbors, coincident nodes, and fixed/unfixed pairs.
+  const boundary=[[-512,0],[-512,0],[-212,0],[-212.00001,0],
+    [-211.99999,0],[511.9999,511.9999],[512,512],[812,512],
+    [811.99999,512],[812.00001,512],[-.000001,512],[0,512]];
+  if(kind!=='dense')boundary.slice(0,size).forEach(([x,y],i)=>{
+    Object.assign(points.get(String(i)),{x,y});
+  });
+  if(kind==='unsafe')points.get('0').x=2**45;
+  if(kind==='nonfinite')points.get('1').x=NaN;
+  const expected=new Map([...points].map(([k,v])=>[k,{...v}]));
+  const actual=new Map([...points].map(([k,v])=>[k,{...v}]));
+  for(const cool of [1,.9,.7]){
+    const want=reference(expected,edges,spawn,cool);
+    const got=c.step(actual,edges,spawn,dims,params,cool);
+    assert.deepStrictEqual(got,want,kind+' maxMove');
+    assert.deepStrictEqual(actual,expected,kind+' node state');
+    steps++;
+  }
+}
+console.log(JSON.stringify(steps));
+""")
+    assert result == 24

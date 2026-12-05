@@ -144,21 +144,87 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   return gEls;
 }
 
+// Repulsion has an exact finite radius (300). Reuse a sorted neighborhood
+// per occupied cell, preserving the original (i,j) accumulation order.
+// Small/dense graphs use the original scan rather than pay indexing overhead.
+function repulsionNeighborhoods(arr){
+  const n=arr.length;
+  if(n<1024||n>0xffffffff/9)return null;
+  const cells=new Map(),membership=[];
+  // Pack two bounded signed cell coordinates into an exact integer key.
+  // Leave room for adjacent-cell lookups; out-of-range inputs use the scan.
+  const stride=2**26,bound=2**25-1;
+  const key=(col,row)=>col*stride+row;
+  for(let i=0;i<n;i++){
+    const {x,y}=arr[i];
+    // A power-of-two cell size avoids rounding at grid boundaries.
+    const col=Math.floor(x/512),row=Math.floor(y/512);
+    if(!Number.isSafeInteger(col)||!Number.isSafeInteger(row)||
+       Math.abs(col)>=bound||Math.abs(row)>=bound)return null;
+    const id=key(col,row);
+    let cell=cells.get(id);
+    if(!cell){cell={col,row,count:0};cells.set(id,cell);}
+    if(++cell.count>n/2)return null;
+    membership.push(cell);
+  }
+  let visits=0,total=0;
+  for(const cell of cells.values()){
+    cell.near=[];
+    let count=0;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const other=cells.get(key(cell.col+dx,cell.row+dy));
+      if(other){cell.near.push(other);count+=other.count;}
+    }
+    visits+=cell.count*count;
+    // Avoid expensive traversal when much of the graph is nearby.
+    if(visits>n*n/4)return null;
+    cell.start=cell.end=total;
+    total+=count;
+  }
+  // Each node belongs to at most nine neighborhoods. Fill one compact index
+  // buffer in input order: no per-cell sort or per-node candidate allocation.
+  const indices=new Uint32Array(total);
+  for(let i=0;i<n;i++){
+    for(const cell of membership[i].near)indices[cell.end++]=i;
+  }
+  return {membership,indices};
+}
+
 function step(gmap,gedges,gspawn,dims,params,simCool=1){
   const {w,h}=dims;
   const {L,KR,GR,KS}=params;
   const arr=[...gmap.values()];
   const SP=.026;   // spawn spring（調整対象外）。KR/KS/L/GR は可変グローバル
-  for(let i=0;i<arr.length;i++){
-    const a=arr[i];
-    for(let j=i+1;j<arr.length;j++){
-      const b=arr[j];
-      let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy||1;
-      if(d2<90000){
-        const f=KR/d2, d=Math.sqrt(d2),
-          ux=dx/d*f,uy=dy/d*f;
-        if(!a.fixed){a.vx+=ux;a.vy+=uy;}
-        if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+  const neighborhoods=repulsionNeighborhoods(arr);
+  if(neighborhoods){
+    for(let i=0;i<arr.length;i++){
+      const a=arr[i];
+      const cell=neighborhoods.membership[i],indices=neighborhoods.indices;
+      for(let k=cell.start;k<cell.end;k++){
+        const j=indices[k];
+        if(j<=i)continue;
+        const b=arr[j];
+        let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy||1;
+        if(d2<90000){
+          const f=KR/d2, d=Math.sqrt(d2),
+            ux=dx/d*f,uy=dy/d*f;
+          if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+          if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+        }
+      }
+    }
+  }else{
+    for(let i=0;i<arr.length;i++){
+      const a=arr[i];
+      for(let j=i+1;j<arr.length;j++){
+        const b=arr[j];
+        let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy||1;
+        if(d2<90000){
+          const f=KR/d2, d=Math.sqrt(d2),
+            ux=dx/d*f,uy=dy/d*f;
+          if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+          if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+        }
       }
     }
   }

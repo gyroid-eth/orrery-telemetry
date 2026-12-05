@@ -538,7 +538,23 @@ def validate_launch_config(plan):
     child_tools.agy_validate_selection(_tool_selection(plan), cwd=plan["cwd"])
 
 
-def _configure_launch_directory(directory, plan, mcp):
+def _configure_launch_directory(directory, plan, mcp, *, allow_leftover_dir=False):
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("Antigravity launch configuration is a symlink; refusing to follow it")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Antigravity launch configuration is not a directory")
+        if not allow_leftover_dir:
+            raise FileExistsError(f"Antigravity launch configuration already exists: {directory}")
+        if info.st_uid != os.getuid():
+            raise PermissionError("Antigravity launch configuration is owned by another user")
+        # Only a resume may rebuild a stopped launch's leftover directory; a
+        # first spawn keeps failing on the same name as before.
+        shutil.rmtree(directory)
     directory.mkdir(mode=0o700)
     try:
         child_resume._atomic_json(directory / ".agents" / "mcp_config.json", mcp)
@@ -1073,7 +1089,8 @@ def run(runtime, name, task_file=None, conversation=None):
             _eager_managed_servers(mcp, spec, screen_mode)
             if private_config:
                 directory = path.with_suffix(".agy-config")
-                _configure_launch_directory(directory, plan, mcp)
+                _configure_launch_directory(directory, plan, mcp,
+                                            allow_leftover_dir=conversation is not None)
                 config_dir = directory
             else:
                 child_resume._atomic_json(mcp_path, mcp)
@@ -1128,6 +1145,8 @@ def run(runtime, name, task_file=None, conversation=None):
             ego_cleanup.close()
             env = child_tools.ego_launch_environment(env)
             status_path.unlink(missing_ok=True)
+            if private_config and config_dir is None:
+                env["AGENTSTACK_PRESERVE_AGY_CONFIG"] = "1"
             subprocess.run(["/bin/bash", str(_home() / "hooks" / "cleanup-child-agent.sh"), name],
                            env=env, check=False)
 

@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -189,6 +189,17 @@ def asc(value: Any) -> Any:
 
 def desc(value: Any) -> Any:
     return _sa_desc(value)
+
+
+# SQLite has shipped 999, 32,766 and 250,000 as its per-statement variable
+# ceiling. Keep one IN list below all of them so a recipient batch can never
+# depend on which build is serving Mail.
+_SQL_IN_BIND_LIMIT = 500
+
+
+def _sql_chunks(values: Sequence[Any], size: int = _SQL_IN_BIND_LIMIT) -> Iterator[Sequence[Any]]:
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
 
 
 @contextlib.contextmanager
@@ -3237,7 +3248,9 @@ async def _generate_unique_agent_name(
     archive = await ensure_archive(settings, project.slug)
 
     async def available(candidate: str) -> bool:
-        return not await _agent_name_exists(project, candidate) and not (archive.root / "agents" / candidate).exists()
+        return (not _is_cutover_name(project, candidate)
+                and not await _agent_name_exists(project, candidate)
+                and not (archive.root / "agents" / candidate).exists())
 
     mode = getattr(settings, "agent_name_enforcement_mode", "coerce").lower()
     if name_hint:
@@ -3495,6 +3508,16 @@ async def _get_or_create_agent(
                 agent = await update_existing_agent(session, agent)
                 break
 
+            if _is_cutover_name(project, desired_name):
+                # A name from any retained roster keeps pointing at its cutover
+                # agent, so a new row with that name would shadow the lookup.
+                raise ToolExecutionError(
+                    "INVALID_ARGUMENT",
+                    f"Agent name '{desired_name}' was used at the Mail scope cutover and cannot be reused.",
+                    recoverable=True,
+                    data={"provided_name": desired_name},
+                )
+
             candidate = Agent(
                 project_id=project.id,
                 name=desired_name,
@@ -3630,7 +3653,22 @@ def _origin_mismatch() -> ToolExecutionError:
 
 
 def _is_cutover_agent(project: Project, agent: Agent) -> bool:
-    return agent.id in project.__dict__["_instance_scope"].cutover_agent_ids()
+    return agent.id in project.__dict__["_instance_scope"].cutover_agent_ids
+
+
+def _cutover_agent_names(project: Project) -> frozenset[str]:
+    """Names that must not be taken by a new agent in instance scope."""
+    scope = project.__dict__.get("_instance_scope")
+    return scope.cutover_agent_names if scope is not None else frozenset()
+
+
+def _is_cutover_name(project: Project, name: str) -> bool:
+    """True when a raw or sanitized spelling was a retained roster name."""
+    reserved = _cutover_agent_names(project)
+    if name.lower() in reserved:
+        return True
+    normalized = sanitize_agent_name(name)
+    return normalized is not None and normalized.lower() in reserved
 
 
 async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Optional[Agent]:
@@ -3774,15 +3812,32 @@ async def _approve_planned_local_contacts(
 async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
     """Resolve every address before contact automation can change any state."""
     scope = project.__dict__["_instance_scope"]
-    resolved = []
-    for name in names:
-        key, agent_name = _split_qualified_recipient(name)
-        target_project = project if key is None else _select_instance_project(scope, key)
-        agent = await _get_agent(target_project, agent_name)
-        if agent.retired_at is not None:
-            raise ToolExecutionError("RECIPIENT_RETIRED", "The addressed agent is retired.")
-        resolved.append(agent.name)
-    return resolved
+    if not names:
+        return []
+    # Group by the key that selects a project: with many addresses, one batch
+    # per group replaces one query per recipient. Each caller (TO, CC and BCC
+    # are separate calls) gets its own batches. The roster is unchanged for the
+    # lifetime of the scope, so the cutover checks are cached as well.
+    groups: dict[str | None, list[tuple[int, str]]] = {}
+    targets: dict[str | None, Project] = {}
+    for index, address in enumerate(names):
+        key, agent_name = _split_qualified_recipient(address)
+        # Only caller-supplied addresses are checked here; expanded names from
+        # the roster or a broadcast are already stored identities.
+        _reject_placeholder_agent_name(agent_name)
+        if key not in groups:
+            groups[key] = []
+            targets[key] = project if key is None else _select_instance_project(scope, key)
+        groups[key].append((index, agent_name))
+    resolved: dict[int, str] = {}
+    for key, group in groups.items():
+        agents = await _get_agents_batch(targets[key], [agent_name for _, agent_name in group])
+        for index, agent_name in group:
+            agent = agents[agent_name]
+            if agent.retired_at is not None:
+                raise ToolExecutionError("RECIPIENT_RETIRED", "The addressed agent is retired.")
+            resolved[index] = agent.name
+    return [resolved[index] for index in range(len(names))]
 
 
 def _instance_contact_key(scope: InstanceScope, key: str | None, qualifier: str | None) -> str | None:
@@ -3816,6 +3871,37 @@ async def _get_unique_project_by_agent_name(name: str) -> Optional[Project]:
     return None
 
 
+_AGENT_PLACEHOLDER_PATTERNS = (
+    "YOUR_AGENT",
+    "YOUR_AGENT_NAME",
+    "AGENT_NAME",
+    "PLACEHOLDER",
+    "<AGENT>",
+    "{AGENT}",
+    "$AGENT",
+)
+
+
+def _reject_placeholder_agent_name(name: str) -> None:
+    """Refuse a name that means an unconfigured template, before any lookup."""
+    name_upper = name.upper().strip()
+    for pattern in _AGENT_PLACEHOLDER_PATTERNS:
+        if pattern in name_upper:
+            raise ToolExecutionError(
+                "CONFIGURATION_ERROR",
+                f"Detected placeholder value '{name}' instead of a real agent name. "
+                f"This typically means a hook or integration script hasn't been configured yet. "
+                f"Replace placeholder values with your actual agent name (e.g., 'BlueMountain').",
+                recoverable=True,
+                data={
+                    "parameter": "agent_name",
+                    "provided": name,
+                    "detected_placeholder": pattern,
+                    "fix_hint": "Update AGENT_MAIL_AGENT or agent_name in your configuration",
+                },
+            )
+
+
 async def _get_agent(project: Project, name: str) -> Agent:
     """Get agent by name with helpful error messages and suggestions."""
     await ensure_schema()
@@ -3830,31 +3916,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         )
 
     # Detect placeholder values (indicates unconfigured hooks/settings)
-    _agent_placeholder_patterns = [
-        "YOUR_AGENT",
-        "YOUR_AGENT_NAME",
-        "AGENT_NAME",
-        "PLACEHOLDER",
-        "<AGENT>",
-        "{AGENT}",
-        "$AGENT",
-    ]
-    name_upper = name.upper().strip()
-    for pattern in _agent_placeholder_patterns:
-        if pattern in name_upper or name_upper == pattern:
-            raise ToolExecutionError(
-                "CONFIGURATION_ERROR",
-                f"Detected placeholder value '{name}' instead of a real agent name. "
-                f"This typically means a hook or integration script hasn't been configured yet. "
-                f"Replace placeholder values with your actual agent name (e.g., 'BlueMountain').",
-                recoverable=True,
-                data={
-                    "parameter": "agent_name",
-                    "provided": name,
-                    "detected_placeholder": pattern,
-                    "fix_hint": "Update AGENT_MAIL_AGENT or agent_name in your configuration",
-                },
-            )
+    _reject_placeholder_agent_name(name)
 
     lookup_values = _agent_name_lookup_values(name)
     normalized_name = sanitize_agent_name(name)
@@ -3962,20 +4024,49 @@ async def _get_agents_batch(project: Project, names: Sequence[str]) -> dict[str,
             seen.add(lowered)
             lowered_names.append(lowered)
 
+    origin = getattr(project, "_origin_agents", None)
+    origin_ids: dict[str, int] = {}
+    if origin is not None:
+        for name, lookup_values in lookup_values_by_name.items():
+            from_id = next((origin[value] for value in lookup_values if value in origin), None)
+            if from_id is not None:
+                origin_ids[name] = from_id
+
+    agents: list[Agent] = []
     async with get_session() as session:
-        result = await session.execute(
-            select(Agent).where(Agent.project_id == project.id, func.lower(Agent.name).in_(lowered_names))
-        )
-        agents = result.scalars().all()
+        # One name can contribute two lookup spellings and a roster-mapped
+        # name adds an id, so keep each statement's bind list under the
+        # smallest SQLite ceiling instead of combining them into one query.
+        for chunk in _sql_chunks(sorted(set(origin_ids.values()))):
+            result = await session.execute(
+                select(Agent).where(Agent.project_id == project.id, Agent.id.in_(chunk))
+            )
+            agents.extend(result.scalars().all())
+        for chunk in _sql_chunks(lowered_names):
+            result = await session.execute(
+                select(Agent).where(
+                    Agent.project_id == project.id,
+                    func.lower(Agent.name).in_(chunk),
+                )
+            )
+            agents.extend(result.scalars().all())
 
     by_lower = {agent.name.lower(): agent for agent in agents}
+    by_id = {agent.id: agent for agent in agents}
     resolved: dict[str, Agent] = {}
     missing: list[str] = []
     for name in names:
-        agent = next(
-            (by_lower[value] for value in lookup_values_by_name.get(name, ()) if value in by_lower),
-            None,
-        )
+        if name in origin_ids:
+            agent = by_id.get(origin_ids[name])
+            if agent is None or agent.project_id != project.id:
+                raise _origin_mismatch()
+        else:
+            agent = next(
+                (by_lower[value] for value in lookup_values_by_name.get(name, ()) if value in by_lower),
+                None,
+            )
+            if agent is not None and origin is not None and _is_cutover_agent(project, agent):
+                raise _origin_mismatch()
         if agent is None:
             missing.append(name)
         else:
@@ -4028,11 +4119,16 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
             seen.add(lowered)
             lowered_names.append(lowered)
 
+    agents: list[Agent] = []
     async with get_session() as session:
-        result = await session.execute(
-            select(Agent).where(Agent.project_id == project.id, func.lower(Agent.name).in_(lowered_names))
-        )
-        agents = result.scalars().all()
+        for chunk in _sql_chunks(lowered_names):
+            result = await session.execute(
+                select(Agent).where(
+                    Agent.project_id == project.id,
+                    func.lower(Agent.name).in_(chunk),
+                )
+            )
+            agents.extend(result.scalars().all())
 
     # Build lookup by lowercase name
     by_lower = {agent.name.lower(): agent for agent in agents}
@@ -6902,6 +6998,18 @@ def build_mcp_server() -> FastMCP:
         """
         project = await _get_project_by_identifier(project_key)
 
+        # Caller-supplied destinations are checked before broadcast expansion
+        # or contact automation can act on them. Names expanded from stored
+        # identities (a broadcast) are not checked here.
+        for value in (to, cc, bcc):
+            addresses = ([value] if isinstance(value, str)
+                         else value if isinstance(value, list) else [])
+            for address in addresses:
+                if not isinstance(address, str):
+                    continue
+                _, agent_name = _split_qualified_recipient(address)
+                _reject_placeholder_agent_name(agent_name)
+
         # Validate topic format if provided
         instance_scope = getattr(project, "_instance_scope", None)
         if topic is not None:
@@ -6928,26 +7036,27 @@ def build_mcp_server() -> FastMCP:
             await ensure_schema()
             async with get_session() as _bcast_session:
                 _bcast_cutoff = _aware_utc() - timedelta(days=30)
-                eligible = select(Agent.name, Agent.contact_policy, Agent.retired_at).where(
+                eligible = select(Agent.id, Agent.name, Agent.contact_policy, Agent.retired_at).where(
                     cast(Any, Agent.project_id == project.id),
                     cast(Any, Agent.last_active_ts > _bcast_cutoff),
                 )
                 origin = getattr(project, "_origin_agents", None)
-                if origin is not None:
-                    # The key's own agents from the cutover, and everyone registered since.
-                    cutover = project.__dict__["_instance_scope"].cutover_agent_ids()
-                    eligible = eligible.where(_sa_or(
-                        cast(Any, Agent.id).in_(origin.values()),
-                        cast(Any, Agent.id).not_in(cutover),
-                    ))
                 _bcast_result = await _bcast_session.execute(eligible)
                 _bcast_rows = _bcast_result.all()
+                if origin is not None:
+                    # The key's own agents from the cutover, and everyone
+                    # registered since. Filtering here keeps a roster of any
+                    # size out of the SQL variable list.
+                    cutover = project.__dict__["_instance_scope"].cutover_agent_ids
+                    own = set(origin.values())
+                    _bcast_rows = [row for row in _bcast_rows
+                                   if row[0] in own or row[0] not in cutover]
             sender_lower = sender_name.lower().strip()
             to = [
-                row[0] for row in _bcast_rows
-                if row[0].lower() != sender_lower
-                and (row[1] or "auto").lower() != "block_all"
-                and row[2] is None  # skip retired agents
+                row[1] for row in _bcast_rows
+                if row[1].lower() != sender_lower
+                and (row[2] or "auto").lower() != "block_all"
+                and row[3] is None  # skip retired agents
             ]
             if not to:
                 await ctx.info("[warn] Broadcast: no eligible recipients found (sender is the only active agent).")
@@ -7441,10 +7550,15 @@ def build_mcp_server() -> FastMCP:
 
             unknown_local: set[str] = set()
 
-            async def _route(name_list: list[str], kind: str) -> None:
+            async def _route(name_list: list[str], kind: str, *, validate: bool = True) -> None:
                 local = local_recipients[kind]
                 for raw in name_list:
                     name = raw.strip()
+                    # Only caller-provided names are checked. A broadcast
+                    # expands stored identities, including names that contain
+                    # a template word, into this list.
+                    if validate:
+                        _reject_placeholder_agent_name(name)
                     keys = _agent_name_lookup_values(name)
                     if not keys:
                         unknown_local.add(raw)
@@ -7488,7 +7602,7 @@ def build_mcp_server() -> FastMCP:
                     )
                     bucket[kind].append(target_agent.name)
 
-            await _route(to, "to")
+            await _route(to, "to", validate=not broadcast)
             await _route(cc or [], "cc")
             await _route(bcc or [], "bcc")
 
@@ -7504,7 +7618,7 @@ def build_mcp_server() -> FastMCP:
                         logger.exception("Failed to auto-register recipient %r in project %r", missing, project.human_key)
                 unknown_local.difference_update(newly_registered)
                 if newly_registered:
-                    await _route(list(newly_registered), "to")
+                    await _route(list(newly_registered), "to", validate=False)
 
             if unknown_local:
                 missing_local = sorted(name for name in unknown_local if name)
@@ -7794,6 +7908,9 @@ def build_mcp_server() -> FastMCP:
         to_names = to or [original_sender.name]
         cc_list = cc or []
         bcc_list = bcc or []
+        for address in (to or []) + (cc or []) + (bcc or []):
+            _, agent_name = _split_qualified_recipient(address)
+            _reject_placeholder_agent_name(agent_name)
         if getattr(project, "_instance_scope", None) is not None:
             if to:
                 to_names = await _instance_recipients(project, to_names)

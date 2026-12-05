@@ -148,6 +148,9 @@ def test_uncertain_enter_preserves_owned_draft_without_resending(editor, monkeyp
 def test_slash_exit_respects_modal_and_the_selected_command(editor, legacy_metadata):
     terminal, profile = editor
     generation_available = not legacy_metadata and has_output_generation(terminal)
+    version = terminal.command("display-message", "-p", "-t", terminal.pane, "#{version}")
+    version.check_returncode()
+    needs_tmux_38 = RUNTIME["tmux_version_at_least_38"](version.stdout) is False
 
     def command(*args, **kwargs):
         if legacy_metadata:
@@ -172,7 +175,9 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor, legacy_metad
     terminal.send("C-g", "C-p")
     poll(lambda: "Press enter to confirm" not in terminal.screen(), description="dismissed approval")
     if not generation_available and profile not in {"agy", "dsh"}:
-        assert exit_terminal() == (RUNTIME["EXIT_INPUT_UNCONFIRMED"], ["completion_generation_unavailable"])
+        expected = (RUNTIME["EXIT_NEEDS_TMUX_38"] if needs_tmux_38
+                    else RUNTIME["EXIT_GENERATION_UNREADABLE"])
+        assert exit_terminal() == (expected, ["completion_generation_unavailable"])
         assert terminal.events() == []
         composer(terminal, profile)
         return
@@ -464,7 +469,12 @@ def test_native_cli_offline(terminal, profile, monkeypatch):
         result = RUNTIME["submit_terminal_exit"](slash.command, lambda: True, slash.pane,
                                                  on_refusal=lambda reason, _: refused.append(reason))
         if not generation_available and refused == ["completion_generation_unavailable"]:
-            refusal = "EXIT_INPUT_UNCONFIRMED" if profile not in {"agy", "dsh"} else "EXIT_COMMAND_UNCONFIRMED"
+            version = slash.command("display-message", "-p", "-t", slash.pane, "#{version}")
+            version.check_returncode()
+            needs_tmux_38 = RUNTIME["tmux_version_at_least_38"](version.stdout) is False
+            refusal = ("EXIT_COMMAND_UNCONFIRMED" if profile in {"agy", "dsh"}
+                       else "EXIT_NEEDS_TMUX_38" if needs_tmux_38
+                       else "EXIT_GENERATION_UNREADABLE")
             assert result == (RUNTIME[refusal], False)
             pane_state = slash.command("display-message", "-p", "-t", slash.pane, "#{pane_dead}")
             pane_state.check_returncode()

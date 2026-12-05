@@ -48,7 +48,7 @@ from socketserver import TCPServer
 import urllib.parse
 import urllib.request
 from collections import defaultdict, deque, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
@@ -2158,7 +2158,7 @@ HISTORY_DAYS_DEFAULT = 30.0
 
 
 def _owned_private_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(path, flags)
@@ -2181,17 +2181,21 @@ def _owned_private_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
     return value
 
 
-def _persistent_profiles() -> dict[str, dict]:
-    """Return only non-secret, independently typed persistent profile fields.
+def _persistent_profiles() -> dict[str, list[dict]]:
+    """Return validated persistent profiles for display and bridge liveness.
 
     ``surface`` describes the display/runtime carrier (tmux, Codex App) and is
-    intentionally not part of this result.  Existing rows therefore keep
-    their current surface while receiving ``interaction=unknown`` below.
-    Invalid, non-owned, or group/world-readable profiles are ignored rather
-    than weakening the whole dashboard response.
+    independent of the profile. Manifest paths and agent IDs are internal fields.
     """
     project_key = _project_key()
     if not project_key:
+        return {}
+    root = pathlib.Path(PERSISTENT_PROFILES_DIR)
+    try:
+        entries = list(root.glob("*.json"))
+    except OSError:
+        return {}
+    if not entries:
         return {}
     try:
         with _db() as connection:
@@ -2222,16 +2226,11 @@ def _persistent_profiles() -> dict[str, dict]:
         if type(row[0]) is int and isinstance(row[1], str)
     }
 
-    root = pathlib.Path(PERSISTENT_PROFILES_DIR)
-    try:
-        entries = list(root.glob("*.json"))
-    except OSError:
-        return {}
-    profiles: dict[str, dict] = {}
+    profiles: dict[str, list[dict]] = defaultdict(list)
     for path in entries:
         try:
             value = _owned_private_json(path)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             continue
         if value.get("kind") != "orrery-persistent-agent-v1":
             continue
@@ -2239,14 +2238,20 @@ def _persistent_profiles() -> dict[str, dict]:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
             continue
         agent_id = value.get("agent_id")
+        interaction = value.get("interaction")
+        saved_project = value.get("project_key")
+        project_matches = (
+            _INSTANCE_SCOPE.project_matches(saved_project, project_key)
+            if _INSTANCE_SCOPE is not None and interaction == "headless"
+            else saved_project == project_key
+        )
         if (
             type(agent_id) is not int
             or (agent_id, name) not in valid_agents
-            or value.get("project_key") != project_key
+            or not project_matches
         ):
             continue
         provider = value.get("provider")
-        interaction = value.get("interaction")
         if (
             not isinstance(provider, str)
             or provider not in {"claude", "codex"}
@@ -2259,27 +2264,160 @@ def _persistent_profiles() -> dict[str, dict]:
         connection_value = value.get("connection")
         if not isinstance(connection_value, str) or not connection_value:
             continue
-        connection_path = pathlib.Path(
-            os.path.expandvars(connection_value)
-        ).expanduser()
-        if not connection_path.is_absolute():
-            connection_path = path.parent / connection_path
         try:
-            authority = _owned_private_json(connection_path.absolute())
-        except (OSError, ValueError):
+            connection_path = (path.parent / Path(os.path.expandvars(connection_value)).expanduser()).absolute()
+            authority = _owned_private_json(connection_path)
+        except (OSError, RuntimeError, ValueError):
             continue
-        if (
-            authority.get("kind") != "orrery-mail-connection-v1"
-            or authority.get("expected_server_instance_id") != server_instance_id
-        ):
+        if (authority.get("kind") != "orrery-mail-connection-v1"
+                or authority.get("expected_server_instance_id") != server_instance_id):
             continue
-        profiles[name] = {
+
+        profile = {
             "profile_provider": provider,
             "parentless": True,
             "lifecycle": "persistent",
             "interaction": interaction,
         }
-    return profiles
+        if interaction == "headless":
+            profile.update(agent_id=agent_id, profile_path=path.absolute(),
+                           server_instance_id=server_instance_id, project_key=saved_project)
+            runtime_dir = authority.get("runtime_dir")
+            if isinstance(runtime_dir, str) and runtime_dir:
+                try:
+                    runtime_path = connection_path.parent / Path(os.path.expandvars(runtime_dir)).expanduser()
+                    profile["manifest_path"] = runtime_path / "persistent" / f"{name}.json"
+                except RuntimeError:
+                    pass  # An unresolved runtime path cannot supply liveness.
+        profiles[name].append(profile)
+    return dict(profiles)
+
+
+def _persistent_profile_display(profiles: list[dict], *, bridge_running: bool = False) -> dict:
+    if bridge_running:
+        return next((profile for profile in reversed(profiles) if profile["interaction"] == "headless"), {})
+    project_key = _project_key()
+    return next((profile for profile in reversed(profiles)
+                 if profile.get("project_key", project_key) == project_key), {})
+
+
+def _persistent_bridge_manifests(name: str, profiles: list[dict]) -> Iterator[tuple[Path, dict]]:
+    """Yield each distinct manifest that matches a verified profile."""
+    by_path: dict[str, list[dict]] = defaultdict(list)
+    for profile in profiles:
+        path = profile.get("manifest_path")
+        if path is not None:
+            try:
+                by_path[os.path.realpath(path)].append(profile)
+            except (OSError, ValueError):
+                continue
+
+    for candidates in by_path.values():
+        path = candidates[0]["manifest_path"]
+        try:
+            manifest = _owned_private_json(path)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        pid = manifest.get("pid")
+        saved_path = manifest.get("profile_path")
+        if (manifest.get("kind") != "orrery-persistent-runtime-v1"
+                or manifest.get("interaction") != "headless" or manifest.get("name") != name
+                or type(manifest.get("agent_id")) is not int
+                or type(pid) is not int or not 0 < pid < 2**31
+                or not isinstance(saved_path, str)):
+            continue
+        identity_fields = ("agent_id", "project_key", "server_instance_id")
+        if not any(agent_process.same_path(saved_path, profile["profile_path"])
+                   and all(manifest.get(field) == profile[field] for field in identity_fields)
+                   for profile in candidates):
+            continue
+        yield path, manifest
+
+
+def _live_persistent_pids(pids: set[int]) -> set[int]:
+    if not pids or not hasattr(os, "getuid"):
+        return set()
+    try:
+        result = subprocess.run(["ps", "-axo", "pid=,uid=,stat="],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set()
+    if result.returncode:
+        return set()
+
+    uid = str(os.getuid())
+    live = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1] != uid or fields[2].startswith(("Z", "X")):
+            continue
+        if fields[0].isascii() and fields[0].isdigit():
+            pid = int(fields[0])
+            if pid in pids:
+                live.add(pid)
+    return live
+
+
+@dataclass(frozen=True)
+class _RunningPersistentBridge:
+    agent_id: int
+    pid: int
+
+
+def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, list[_RunningPersistentBridge]]:
+    """Return all live bridges with matching launcher markers for each name."""
+    manifests = {
+        name: list(_persistent_bridge_manifests(
+            name, [profile for profile in records if profile["interaction"] == "headless"],
+        ))
+        for name, records in profiles.items()
+    }
+    live = _live_persistent_pids({
+        manifest["pid"] for candidates in manifests.values() for _, manifest in candidates
+    })
+    bridges: dict[str, list[_RunningPersistentBridge]] = defaultdict(list)
+    for name, candidates in manifests.items():
+        for path, manifest in candidates:
+            pid = manifest["pid"]
+            if pid in live and agent_process.environment_matches(pid, {
+                "AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
+                "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
+            }) is True:
+                bridges[name].append(_RunningPersistentBridge(manifest["agent_id"], pid))
+    return dict(bridges)
+
+
+def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
+    """Use a bridge for display only when its live process is unambiguous."""
+    return {name: matches[0] for name, matches in _verified_persistent_bridges(profiles).items()
+            if len(matches) == 1}
+
+
+def _bridge_pid_in_pane(pid: int, session: dict, process_tree) -> bool:
+    """Check the active pane process and its descendants for a verified PID."""
+    root = session.get("pane_pid")
+    if not root or process_tree is None:
+        return False
+    names, children = process_tree
+    if root not in names or pid not in names:
+        return False
+    pending, seen = [root], set()
+    while pending:
+        current = pending.pop()
+        if current == pid:
+            return True
+        if current not in seen:
+            seen.add(current)
+            pending.extend(children.get(current, ()))
+    return False
+
+
+def _persistent_bridges_for_display(bridges: dict[str, _RunningPersistentBridge], sessions: dict,
+                                    process_tree) -> dict[str, _RunningPersistentBridge]:
+    return {
+        name: bridge for name, bridge in bridges.items()
+        if name not in sessions or _bridge_pid_in_pane(bridge.pid, sessions[name], process_tree)
+    }
 
 
 def _parse_history_days(raw: str | None) -> float | None:
@@ -2299,23 +2437,24 @@ def _parse_history_days(raw: str | None) -> float | None:
     return days
 
 
-def _history_cutoff(days: float | None) -> tuple[str, tuple]:
+def _history_cutoff(days: float | None, *, live_ids: tuple[int, ...] = ()) -> tuple[str, tuple]:
     """SQL fragment + params that bound `agents.last_active_ts` to the window.
 
     `None` means no bound: the DECK's `all` history and the by-name lookups
     behind jump / kill / exit, which must find an agent however old it is."""
     if days is None:
         return "", ()
-    return "AND a.last_active_ts > datetime('now', ?)", (f"-{days:g} days",)
+    window = (f"-{days:g} days",)
+    if live_ids:
+        placeholders = ",".join("?" for _ in live_ids)
+        return f"AND (a.last_active_ts > datetime('now', ?) OR a.id IN ({placeholders}))", (*window, *live_ids)
+    return "AND a.last_active_ts > datetime('now', ?)", window
 
 
 def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree) -> tuple[str, str, bool, dict | None]:
     """(program, category, running, watcher health) of one live tmux session.
 
-    The one place that decides whether a session is running. build_agents()
-    and lookup_agent() both call it, so exit/kill/jump judge an agent exactly
-    as the DECK shows it (2026-05-20: a second, simpler running check in
-    do_kill killed a live session).
+    The DECK and by-name lookup share the provider process checks.
     """
     program = (m or {}).get("program") or ""
     if not program and s.get("mail_disabled") == "1" and s.get("claude_conversation_receipt"):
@@ -2413,14 +2552,10 @@ def _mail_agent_for(name: str) -> dict | None:
 
 
 def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict | None = None) -> dict | None:
-    """One agent's name, category, running, attached and program, by name and
-    however old it is: the same verdict build_agents(None) gives that row,
-    without building every row of the whole history (each with its resume
-    capability and Mail fields). It still reads the tmux snapshot (every
-    session, as the roster does) and one Mail registration; what it no longer
-    does is the per-row work for every agent ever registered. exit/kill/jump need only this; under load the
-    whole history took over ten seconds (2026-10-02, a bulk exit reported
-    failed while the cockpit's relay gave up after six).
+    """Look up the terminal or provider status of one agent.
+
+    Jump and Exit use this status to select their runtime. Kill also checks
+    for a verified bridge before acting on a stopped row.
 
     `history_days` limits an agent without a tmux session to the same window
     as build_agents(history_days); the default, None, is the whole history."""
@@ -2461,12 +2596,10 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         return None
     row = {"name": name, "category": "retired" if r["retired"] else "gone",
            "running": False, "attached": False, "program": r["program"] or "",
-           "model": r["model"]}
+           "model": r["model"], "mail_agent_id": r["id"]}
     runtime = None if r["retired"] else _codex_app_runtimes().get(name)
-    if _INSTANCE_SCOPE is not None:
-        row["mail_agent_id"] = r["id"]
-        if runtime and not _instance_app_matches(runtime, r["id"], project_key):
-            runtime = None
+    if _INSTANCE_SCOPE is not None and runtime and not _instance_app_matches(runtime, r["id"], project_key):
+        runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
@@ -3576,8 +3709,18 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
-    classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree)
-                       for name, session in sessions.items()}
+    running_bridges = _persistent_bridges_for_display(
+        _running_persistent_bridges(persistent_profiles), sessions, process_tree,
+    )
+    classifications = {}
+    for name, session in sessions.items():
+        state = _tmux_row_state(name, session, mail_agents.get(name), process_tree)
+        if name in running_bridges:
+            program = state[0]
+            category = classify(name, session["cmd"], session["title"], True,
+                                program=program, agent_alive=True)
+            state = (program, category, True, None)
+        classifications[name] = state
     with _TPATH_LOCK:
         claude_path_generation = _TPATH_GENERATION
     record_timing("inputs")
@@ -3686,7 +3829,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             # 既定は過去30日に絞って historical noise を除外（全件出すと deck が
             # 飽和する）。DECK の history セレクタが 7d / 30d / all を選ぶ。
             retired_at = "a.retired_at" if _has_retired_at() else "NULL"
-            cutoff_sql, cutoff_params = _history_cutoff(history_days)
+            live_ids = tuple(bridge.agent_id for bridge in running_bridges.values())
+            cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=live_ids)
             cur.execute(
                 f"""
                 SELECT a.id, a.name, a.model, a.program, a.task_description, a.last_active_ts,
@@ -3735,6 +3879,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     _apply_codex_app_runtime(row, runtime)
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
+                bridge = running_bridges.get(r["name"])
+                if not row["running"] and bridge is not None and bridge.agent_id == r["id"]:
+                    row.update(category="agent", running=True)
+                    if pane_row is None:
+                        row["terminal"] = False
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -3766,6 +3915,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     action_launches = {
         row["name"]: fields for row in rows
         if row["category"] in {"agent", "finished"} and row["name"] in sessions
+        and row["name"] not in unbound_panes
         if (fields := _action_launch_fields(sessions[row["name"]], row["program"], process_tree)) is not None
     }
     births = _action_process_births({pid for fields in action_launches.values() for pid in fields[3:5]})
@@ -3936,12 +4086,15 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                                                        lambda: file_version(path), harness_metadata))
         else:
             row.update(harness_metadata())
-        profile = persistent_profiles.get(row["name"])
+        profile = _persistent_profile_display(
+            persistent_profiles.get(name, []),
+            bridge_running=row.get("terminal") is False or (name in sessions and name in running_bridges),
+        )
         row.update(
-            profile_provider=(profile or {}).get("profile_provider", ""),
-            parentless=(profile or {}).get("parentless"),
-            lifecycle=(profile or {}).get("lifecycle", "unknown"),
-            interaction=(profile or {}).get("interaction", "unknown"),
+            profile_provider=profile.get("profile_provider", ""),
+            parentless=profile.get("parentless"),
+            lifecycle=profile.get("lifecycle", "unknown"),
+            interaction=profile.get("interaction", "unknown"),
         )
         if program in {"claude", "claude-code"} and claude_history_index is None:
             claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR, roster=True)
@@ -4844,7 +4997,14 @@ def _graph_health(g: dict) -> dict:
     }
 
 
-def _graph_keep(nodes: list[dict], days: float, show_all: bool):
+def _graph_running_bridges(nodes: list[dict], profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
+    running_bridges = _running_persistent_bridges(profiles)
+    return {n["name"]: bridge for n in nodes
+            if (bridge := running_bridges.get(n["name"])) is not None and n.get("_mail_agent_id") == bridge.agent_id}
+
+
+def _graph_keep(nodes: list[dict], days: float, show_all: bool,
+                running_bridges: dict[str, _RunningPersistentBridge]):
     """Which nodes a graph view shows: all of them, or the running and recent.
 
     Returns (keep, mx, sessions, codex_apps, process_tree) so the full payload
@@ -4856,15 +5016,16 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
     programs = {n["name"]: (n.get("program") or "") for n in nodes}
     process_tree = (
         _process_tree_snapshot()
-        if any(_supports_agent_process_liveness(program) for program in programs.values())
+        if running_bridges.keys() & sessions.keys()
+        or any(_supports_agent_process_liveness(program) for program in programs.values())
         else None
     )
     if show_all:
         keep = {n["name"] for n in nodes}
     else:
-        # running_set: claude/node プロセスが alive な tmux session のみ。
-        # zsh husk (session 残存だが claude 非稼働) は除外する。
-        running_set: set[str] = set()
+        # Running agents stay visible past the activity cutoff. A bridge in
+        # tmux must be in the active pane's process tree.
+        running_set = set(_persistent_bridges_for_display(running_bridges, sessions, process_tree))
         for nm, s in sessions.items():
             t = (s.get("title") or "").strip()
             running = s["cmd"] in ("node", "claude") or bool(
@@ -4927,8 +5088,11 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     nodes = g.get("nodes", [])
     if show_all:
         keep = {n["name"] for n in nodes}
+    elif not nodes:
+        keep = set()
     else:
-        keep = _graph_keep(nodes, days, show_all)[0] if nodes else set()
+        running_bridges = _graph_running_bridges(nodes, _persistent_profiles())
+        keep = _graph_keep(nodes, days, show_all, running_bridges)[0]
     return {
         "spawn": [s for s in g.get("spawn", []) if s["source"] in keep and s["target"] in keep],
         **_graph_health(g),
@@ -4947,7 +5111,12 @@ def graph_payload(days: float, show_all: bool) -> dict:
     local_candidates = list(_unregistered_legacy_children(_project_key(), {n["name"] for n in nodes}))
     if not nodes and not local_candidates:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
-    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all)
+    persistent_profiles = _persistent_profiles()
+    running_bridges = _graph_running_bridges(nodes, persistent_profiles)
+    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
+    running_bridges = _persistent_bridges_for_display(running_bridges, sessions, process_tree)
+    profile_display = {name: _persistent_profile_display(profiles, bridge_running=name in running_bridges)
+                       for name, profiles in persistent_profiles.items()}
     now_real = int(time.time())
     claude_index = None
 
@@ -4981,17 +5150,22 @@ def graph_payload(days: float, show_all: bool) -> dict:
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
+        bridge_running = name in running_bridges
         if not s:
             if program == "codex-app" and (rec := codex_apps.get(name)):
-                return _codex_app_live(rec)
-            # tmux セッション無し = プロセス終了済み（DB登録のみ残る）
+                app = _codex_app_live(rec)
+                if app["running"] or not bridge_running:
+                    return app
+            if bridge_running:
+                return {"present": True, "running": True, "attached": False,
+                        "live": "", "state": "run", "sig": 0.0, "terminal": False}
             return {"present": False, "running": False, "attached": False,
                     "live": "", "state": "gone", "sig": 0.0}
         t = (s.get("title") or "").strip()
         running = s["cmd"] in ("node", "claude") or (
             bool(t) and _is_activity_glyph(t[:1])
         )
-        agent_alive = _agent_process_alive(s.get("pane_pid"), process_tree, program)
+        agent_alive = True if bridge_running else _agent_process_alive(s.get("pane_pid"), process_tree, program)
         if agent_alive is not None:
             running = agent_alive
         elif program in harness_runtime.HARNESSES:
@@ -5043,18 +5217,18 @@ def graph_payload(days: float, show_all: bool) -> dict:
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
     annots = _annotations()       # {agent: {role, emoji, group}}（mtime キャッシュ）
     substitutions = _name_substitutions()  # {registered: requested}
-    persistent_profiles = _persistent_profiles()
     fn = [
-        {**n, "rel": _rel(n["last_active"], mx) if n["last_active"] else "—",
+        {**{k: v for k, v in n.items() if k != "_mail_agent_id"},
+         "rel": _rel(n["last_active"], mx) if n["last_active"] else "—",
          "deliv": len(didx.get(n["name"], [])),
          "annot": annots.get(n["name"]),
          # 要求した名前が通らず別名で登録された場合のみ非空。肖像が出ない
          # 理由をここで名指しする（顔の不在から察させない）。
          "requested_name": substitutions.get(n["name"], ""),
-         "profile_provider": persistent_profiles.get(n["name"], {}).get("profile_provider", ""),
-         "parentless": persistent_profiles.get(n["name"], {}).get("parentless"),
-         "lifecycle": persistent_profiles.get(n["name"], {}).get("lifecycle", "unknown"),
-         "interaction": persistent_profiles.get(n["name"], {}).get("interaction", "unknown"),
+         "profile_provider": profile_display.get(n["name"], {}).get("profile_provider", ""),
+         "parentless": profile_display.get(n["name"], {}).get("parentless"),
+         "lifecycle": profile_display.get(n["name"], {}).get("lifecycle", "unknown"),
+         "interaction": profile_display.get(n["name"], {}).get("interaction", "unknown"),
          **(lv := live(n["name"], n.get("program"))),
          # 窓: 稼働中のセッションを優先し、モデル文字列で補完
          "ctx_window": (lv.get("ctx_window") if n.get("program") in harness_runtime.HARNESSES
@@ -6462,10 +6636,27 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         # never ran and the row this resume unretired stayed active after
         # exit (#143). Give back only the retirement; the token is kept.
         if os.path.isfile(cleanup):
+            # Match the startup call: in instance scope the canonical key is
+            # omitted, so Mail selects the instance instead of one retained
+            # project's roster. An agent from another retired project would
+            # otherwise pass startup and be refused at exit. The instance and
+            # row are also passed for exit-side verification: the same URL can
+            # later serve another instance with a same-named agent, and Mail
+            # does not check the owner token when it retires a row.
+            instance = _INSTANCE_SCOPE is not None
+            omit_key = (instance
+                        and registration["project_key"] == _INSTANCE_SCOPE.canonical_project_key)
+            scope = ("AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 " if omit_key else
+                     f'PROJECT_KEY={shlex.quote(registration["project_key"])} ')
+            if instance:
+                scope += (f'AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID='
+                          f'{shlex.quote(_INSTANCE_SCOPE.mail_instance_id)} '
+                          f'AGENTSTACK_CLEANUP_AGENT_ID='
+                          f'{shlex.quote(str(registration["agent_id"]))} ')
             inner = inner.replace(f"exec {shlex.quote(ABS_CLAUDE)}", shlex.quote(ABS_CLAUDE), 1)
             inner += (f'; CLAUDE_STATUS=$?; AGENTSTACK_CLEANUP_RETIRE_ONLY=1 '
-                      f'PROJECT_KEY={shlex.quote(registration["project_key"])} '
-                      f'/bin/bash {shlex.quote(cleanup)} {shlex.quote(session)}; exit "$CLAUDE_STATUS"')
+                      f'{scope}/bin/bash {shlex.quote(cleanup)} {shlex.quote(session)}; '
+                      'exit "$CLAUDE_STATUS"')
         else:
             exit_warning = "Cleanup helper unavailable; the Mail row stays active after this agent exits"
 
@@ -6567,20 +6758,70 @@ def _worktree_root() -> str:
     return os.path.abspath(os.path.expanduser(configured))
 
 
-def _codex_child_add_dirs(extra: list[str] | None = None) -> list[str]:
+def _worktree_git_common_dir(cwd: str | None) -> str | None:
+    """Return the shared Git directory of a linked worktree, else None.
+
+    A linked worktree keeps its ``.git`` metadata in the source checkout's
+    common directory. Resolving both Git paths distinguishes it from an
+    ordinary checkout, where ``--git-dir`` and ``--git-common-dir`` are the
+    same directory and the workspace already covers it."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+
+    def git_path(flag: str) -> str:
+        try:
+            result = subprocess.run(
+                ["git", "-C", cwd, "rev-parse", "--path-format=absolute", flag],
+                capture_output=True, text=True, timeout=3, env=env,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return result.stdout.strip() if result.returncode == 0 else ""
+    git_dir = git_path("--git-dir")
+    common = git_path("--git-common-dir")
+    if not git_dir or not common:
+        return None
+    git_dir, common = os.path.realpath(git_dir), os.path.realpath(common)
+    if git_dir == common or not os.path.isdir(common):
+        return None
+    # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+    # enough to grant. A separate git dir, or a common dir at HOME or an
+    # ancestor of HOME, would expose far more than the worktree.
+    worktrees = os.path.join(common, "worktrees")
+    home = os.path.realpath(os.path.expanduser("~"))
+    try:
+        if git_dir == worktrees or os.path.commonpath([git_dir, worktrees]) != worktrees:
+            return None
+        # Compare by folder identity, not spelling: a case-insensitive volume
+        # or a symlinked HOME must not hide that common is HOME or an ancestor.
+        if any(os.path.samefile(common, path)
+               for path in (home, *Path(home).parents)):
+            return None
+    except (OSError, ValueError):
+        return None
+    return common
+
+
+def _codex_child_add_dirs(extra: list[str] | None = None, *,
+                          cwd: str | None = None) -> list[str]:
     """Writable roots for a Codex agent launched by the product.
 
     Mirrors codex_child_add_dirs in hooks/spawn_child.sh: project, NEW AGENT
-    presets and typeahead roots, install dir, worktree base, the pre-#57
-    /tmp/cc-worktrees compatibility root, ~/.claude, ~/.codex, then
+    presets and typeahead roots, install dir, worktree base, the shared Git
+    common dir of a linked worktree, the pre-#57 /tmp/cc-worktrees
+    compatibility root, ~/.claude, ~/.codex, then
     AGENTSTACK_CODEX_ADD_DIRS. Missing directories are dropped and duplicates
     collapse on realpath (macOS /tmp -> /private/tmp)."""
+    worktree_common = _worktree_git_common_dir(cwd)
     raw: list[str] = [PROJECT_KEY or VAULT]
     raw += os.environ.get("AGENTSTACK_SPAWN_DIRS", "").split(":")
     raw += os.environ.get("AGENTSTACK_SPAWN_ROOTS", "").split(":")
     raw += [
         os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack"),
         _worktree_root(),
+        *([worktree_common] if worktree_common else []),
         "/tmp/cc-worktrees",  # #57 migration compatibility; remove later.
         os.path.expanduser("~/.claude"),
         os.path.expanduser("~/.codex"),
@@ -6607,7 +6848,8 @@ def _child_sandbox_mode() -> str:
 
 
 def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
-                              standalone: bool = False, child: bool = True) -> str:
+                              standalone: bool = False, child: bool = True,
+                              cwd: str | None = None) -> str:
     """Sandbox / approval / network / --add-dir flags for a product-launched Codex.
 
     Parented starts use the common child sandbox setting and the configured child
@@ -6631,7 +6873,8 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
     parts.append("-c check_for_update_on_startup=false")
     if network not in ("0", "off", "false", "no"):
         parts.append("-c sandbox_workspace_write.network_access=true")
-    parts += [f"--add-dir {shlex.quote(d)}" for d in _codex_child_add_dirs(extra_dirs)]
+    parts += [f"--add-dir {shlex.quote(d)}"
+              for d in _codex_child_add_dirs(extra_dirs, cwd=cwd)]
     return " ".join(parts)
 
 
@@ -6771,8 +7014,8 @@ def _private_file_capability(
 
 
 def _codex_resume_child_home(
-    session: str, registration: dict, *, allow_active: bool = False
-) -> tuple[str, str, bool]:
+    session: str, registration: dict, *, allow_active: bool = False, with_state: bool = False
+) -> tuple:
     """Verify retained state and return the home target, profile and standalone flag."""
 
     if not _valid(session):
@@ -6850,7 +7093,8 @@ def _codex_resume_child_home(
                 "config_unrestorable",
                 f"the tools this Codex child was started with cannot be restored: {exc}",
             ) from exc
-    return child_home, state["codex_mcp_profile"], state.get("codex_standalone") is True
+    result = (child_home, state["codex_mcp_profile"], state.get("codex_standalone") is True)
+    return (*result, state) if with_state else result
 
 
 def _validate_codex_standalone_credential(session: str) -> None:
@@ -8416,14 +8660,18 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return {"ok": False, "error": "The child's launch origin changed before resume"}
     child_home = ""
     child_profile = ""
+    child_parent = ""
     ego_prefix = ""
     launch_tools = None
     try:
         if launch_origin == "child":
-            child_home, child_profile, codex_standalone = _codex_resume_child_home(
-                session, registration
+            child_home, child_profile, codex_standalone, child_state = _codex_resume_child_home(
+                session, registration, with_state=True
             )
-            launch_flags = _codex_child_launch_flags([child_home], standalone=codex_standalone)
+            child_parent = str(child_state.get("parent_agent") or "")
+            launch_flags = _codex_child_launch_flags(
+                [child_home], standalone=codex_standalone, cwd=cwd
+            )
             selection = _resume_child_tools()
             read_record = getattr(selection, "read_codex_record", None)
             if read_record and getattr(selection, "ego_on_wsl", _is_wsl)():
@@ -8511,9 +8759,10 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         inner = (
             f'{launch_prefix}{src} && '
             f'exec env -u OPENAI_API_KEY codex resume {sid} '
-            f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False)}'
+            f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False, cwd=cwd)}'
         )
     resume_environment = {
+        "AGENT_NAME": session,
         "AGENTSTACK_HOME": install_home,
         "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR,
         "AGENTSTACK_PROJECT_KEY": registration["project_key"],
@@ -8532,6 +8781,9 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         ),
         "AGENTSTACK_AUTO_OPEN_CHILD": _env_text("AGENTSTACK_AUTO_OPEN_CHILD", "1"),
     }
+    if launch_origin == "child":
+        # The session env binds the pane to this child's Mail registration.
+        resume_environment["PARENT_AGENT"] = child_parent
     configured_python = os.environ.get("AGENTSTACK_PYTHON", "").strip()
     if configured_python:
         resume_environment["AGENTSTACK_PYTHON"] = configured_python
@@ -11328,7 +11580,8 @@ def _permission_resume_material(session, sid, *, live=None):
         raise ValueError("A valid history_session_id is required")
     if session.startswith(("warm-", "pending-")):
         raise ValueError("Warmup and pending sessions cannot change permissions")
-    reason = _permission_resident_reason(session, persistent=session in _persistent_profiles())
+    profile = _persistent_profile_display(_persistent_profiles().get(session, []))
+    reason = _permission_resident_reason(session, persistent=bool(profile))
     if reason:
         raise ValueError(reason)
     if live:
@@ -12012,7 +12265,7 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     cat = "finished" if resume_expected is not None else None
     if resume_expected is None:
         try:
-            found = lookup_agent(session)  # by name: however old the agent is
+            found = lookup_agent(session)
             cat = found["category"] if found else None
         except Exception:  # noqa: BLE001
             cat = None
@@ -12100,16 +12353,36 @@ def do_kill(session: str, mode: str = "both") -> dict:
     # kill する事故が発生。build_agents の compound 判定 (cmd OR activity
     # glyph) を信頼源として再利用する。
     target = None
+    bridge = None
+    verified_bridges = []
     try:
-        target = lookup_agent(session)  # by name: however old the agent is
+        sessions = tmux_state()
+        has_pane = session in sessions
+        target = lookup_agent(session, sessions=sessions)  # by name: however old the agent is
+        if target is not None and not target.get("running"):
+            profiles = _persistent_profiles().get(session, [])
+            verified_bridges = _verified_persistent_bridges({session: profiles}).get(session, [])
+            bridge = verified_bridges[0] if len(verified_bridges) == 1 else None
+            if has_pane and verified_bridges and (mode != "retire" or bridge is not None):
+                pane_tree = _process_tree_snapshot(fresh=True)
+                if pane_tree is None and mode != "retire":
+                    return {"ok": False,
+                            "error": f"could not verify the process tree for '{session}' - refusing to kill",
+                            "category": target.get("category")}
+                if bridge is not None and _bridge_pid_in_pane(bridge.pid, sessions[session], pane_tree):
+                    target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
         return {"ok": False, "error": f"agent '{session}' not found"}
+    running_error = f"agent '{session}' is running - refusing to kill"
     if target.get("running"):
         return {"ok": False,
-                "error": f"agent '{session}' is running - refusing to kill",
+                "error": running_error,
                 "category": target.get("category")}
+    if (mode == "tmux" and not has_pane and bridge is not None
+            and target.get("mail_agent_id") == bridge.agent_id):
+        return {"ok": False, "error": running_error, "category": "agent"}
     # attached=True は「人間が現に画面で見ている tmux client がいる」状態。
     # running 判定が /compact 等で false negative になっても、attached は
     # tmux 直接シグナルで信頼できる。2026-05-20 SilverBoltzmann kill 起点の
@@ -12150,6 +12423,10 @@ def do_kill(session: str, mode: str = "both") -> dict:
             actions.append("retire-no-record")
         elif row["retired_at"]:
             actions.append("retire-already")
+        elif any(row["id"] == match.agent_id for match in verified_bridges):
+            actions.append("retire-running")
+            if mode == "retire" or not has_pane:
+                return {"ok": False, "error": running_error, "category": "agent", "actions": actions}
         else:
             # `retire_agent` is the published MCP tool; loopback callers may
             # soft-retire without the registration token. The old mail UI's

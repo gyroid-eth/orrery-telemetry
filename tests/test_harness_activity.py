@@ -140,18 +140,98 @@ def dsh_long_approval_panels():
     return {case['id']: case['active'] for case in cases}
 
 
-def test_dsh_clipped_approval_requires_current_panel_evidence(dsh_long_approval_panels):
+def test_dsh_clipped_approval_uses_the_current_header_and_body(dsh_long_approval_panels):
     top = dsh_long_approval_panels['dsh-long-approval-clipped-controls']
     bottom = dsh_long_approval_panels['dsh-long-approval-clipped-title']
     spinner = next(row for row in top.splitlines() if 'tokens)' in row)
-    for view in (spinner, '\n'.join(top.splitlines()[3:]), top + '\n  ⏺ Fixture completed.',
+    for view in (spinner, top + '\n  ⏺ Fixture completed.',
                  bottom.replace('Allow this operation?', 'Tool result'),
                  bottom.replace('❯1. Yes, allow once', ' 1. Yes, allow once')):
         assert parse_activity(view, 'dsh') != 'ask'
+    # Removing the spinner still leaves the current header and an all-indented
+    # body, which is the evidence a short pane keeps (the h11 capture).
+    assert parse_activity('\n'.join(top.splitlines()[3:]), 'dsh') == 'ask'
     # A model can quote the shape of a pane, including the spinner and focus glyph.
     for view in (top, bottom):
         assert parse_activity(view, 'dsh') == 'ask'
-        assert parse_activity(re.sub(r'\x1b\[[0-9;]*m', '', view), 'dsh') is None
+    # The clipped-panel path is textual: real captures arrive without styles.
+    assert parse_activity(re.sub(r'\x1b\[[0-9;]*m', '', top), 'dsh') == 'ask'
+    assert parse_activity(re.sub(r'\x1b\[[0-9;]*m', '', bottom), 'dsh') is None
+
+
+@pytest.mark.parametrize('name', [
+    'dsh-approval-h11.txt',
+    'dsh-approval-h14.txt',
+    'dsh-approval-wide.txt',
+])
+def test_dsh_real_capture_approval_is_ask(name):
+    # Real dsh captures at 80x11, 80x14 and 80x24. At h11 the explanation is
+    # cut before the prompt, but the header and its indented body are current.
+    panel = (_CAPTURES / name).read_text(encoding='utf-8')
+    assert observe_activity(panel, 'dsh') == ('ask', None)
+
+
+@pytest.mark.parametrize('case', [
+    'dsh-narrow-approval-clipped-options',
+    'dsh-wide-approval-visible-options',
+])
+def test_dsh_approval_prompt_with_or_without_visible_options_is_ask(
+        dsh_long_approval_panels, case):
+    panel = dsh_long_approval_panels[case]
+    assert observe_activity(panel, 'dsh') == ('ask', None)
+    assert parse_activity(panel, 'dsh') == 'ask'
+    if case == 'dsh-narrow-approval-clipped-options':
+        # The 80x24 viewport ends at the prompt: the numbered choices are below
+        # it, so only the title and the prompt can be evidence.
+        assert 'Yes, allow once' not in panel
+        assert panel.splitlines()[-1].strip() == 'Allow this operation?'
+        chinese = (panel.replace('Awaiting approval · bash', '⏳ 等待审批 · bash')
+                   .replace('Allow this operation?', '要允许这次操作吗？'))
+        assert parse_activity(chinese, 'dsh') == 'ask'
+
+
+def test_dsh_short_approval_cut_at_the_prompt_is_ask(dsh_long_approval_panels):
+    # A short command still loses its choices when the pane ends at the
+    # prompt, which is the exact 80x24 view the report showed.
+    lines = dsh_long_approval_panels[
+        'dsh-wide-approval-visible-options'].splitlines()
+    assert parse_activity('\n'.join(lines[:8]), 'dsh') == 'ask'
+
+
+def test_dsh_clipped_approval_needs_a_body_under_the_current_header(
+        dsh_long_approval_panels):
+    lines = dsh_long_approval_panels[
+        'dsh-narrow-approval-clipped-options'].splitlines()
+    title = lines[3]
+    # The h11 capture cuts before the prompt; the header plus its indented body
+    # is still the current panel.
+    assert parse_activity('\n'.join([title, *lines[5:-1]]), 'dsh') == 'ask'
+    # A body without the header is transcript text, and a bare header has no
+    # panel body to establish that the panel is open.
+    assert parse_activity('\n'.join(lines[5:]), 'dsh') is None
+    assert parse_activity(title, 'dsh') is None
+    assert parse_activity('\n'.join([title, '  output']), 'dsh') is None
+    assert parse_activity('\n'.join([title, '   esc to interrupt']), 'dsh') is None
+    assert parse_activity('\n'.join([title, *lines[5:]]), 'dsh') == 'ask'
+    # A prompt followed by fresh output is a past panel in the transcript.
+    assert parse_activity('\n'.join([title, *lines[5:], 'new output']), 'dsh') is None
+
+
+def test_dsh_context_like_prose_is_not_a_panel_footer(dsh_long_approval_panels):
+    lines = dsh_long_approval_panels[
+        'dsh-narrow-approval-clipped-options'].splitlines()
+    title, body = lines[3], lines[5:-1]
+    # A context-looking substring in unindented prose is output, not a footer.
+    assert parse_activity(
+        '\n'.join([title, *body, 'result: ctx 19% (24k/128k) copied']), 'dsh'
+    ) is None
+    assert parse_activity(
+        '\n'.join([title, *body, 'result: ctx 19% (24k/128k)']), 'dsh'
+    ) is None
+    # A whole-line native footer still keeps the panel open.
+    assert parse_activity(
+        '\n'.join([title, *body, 'ctx 19% (24k/128k)']), 'dsh'
+    ) == 'ask'
 
 
 @pytest.mark.parametrize('title,preface', [
@@ -166,7 +246,9 @@ def test_dsh_clipped_approval_accepts_native_preface(dsh_long_approval_panels, t
     command = next(i for i, line in enumerate(lines) if 'printf ' in line)
     lines.insert(command, f'    \x1b[38;5;153m{preface}\x1b[39m')
     assert parse_activity('\n'.join(lines), 'dsh') == 'ask'
-    assert parse_activity('\n'.join(lines[:command + 8]), 'dsh') is None
+    # A pane cut after a few command rows keeps the same header and indented
+    # body; the prompt and choices are not required for the clipped path.
+    assert parse_activity('\n'.join(lines[:command + 8]), 'dsh') == 'ask'
 
 
 @pytest.mark.skipif(shutil.which('tmux') is None, reason='requires tmux')
