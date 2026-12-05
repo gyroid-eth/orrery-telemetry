@@ -2362,8 +2362,8 @@ def _live_persistent_pids(pids: set[int]) -> set[int]:
     return live
 
 
-def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, tuple[int, int]]:
-    """Return (agent ID, PID) only for live processes with matching launcher markers."""
+def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, int]:
+    """Return agent IDs only for live processes with matching launcher markers."""
     manifests = {}
     for name, records in profiles.items():
         candidates = [profile for profile in records if profile["interaction"] == "headless"]
@@ -2378,45 +2378,8 @@ def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, tu
             "AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
             "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
         }) is True:
-            bridges[name] = manifest["agent_id"], pid
+            bridges[name] = manifest["agent_id"]
     return bridges
-
-
-def _running_persistent_bridge(name: str) -> tuple[int, int] | None:
-    profiles = _persistent_profiles().get(name, [])
-    return _running_persistent_bridges({name: profiles}).get(name)
-
-
-def _pane_has_process(pane_pid: object, process_tree, pid: int) -> bool:
-    """The pane leader or one of its descendants must be the verified bridge."""
-    try:
-        root = int(pane_pid or 0)
-    except (TypeError, ValueError):
-        return False
-    if process_tree is None or root not in process_tree[0] or pid not in process_tree[0]:
-        return False
-    children = process_tree[1]
-    todo = [root]
-    seen = set()
-    while todo:
-        current = todo.pop()
-        if current == pid:
-            return True
-        if current not in seen:
-            seen.add(current)
-            todo.extend(children.get(current, ()))
-    return False
-
-
-def _bridge_outside_tmux(name: str, *, sessions: dict | None = None) -> bool:
-    bridge = _running_persistent_bridge(name)
-    if bridge is None:
-        return False
-    pane = (tmux_state() if sessions is None else sessions).get(name)
-    return pane is None or not _pane_has_process(pane.get("pane_pid"), _process_tree_snapshot(fresh=True), bridge[1])
-
-
-_BRIDGE_NO_TERMINAL = "This headless bridge has no terminal. Stop it through its launcher or service."
 
 
 def _parse_history_days(raw: str | None) -> float | None:
@@ -2454,10 +2417,8 @@ def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree,
                     bridge_running: bool = False) -> tuple[str, str, bool, dict | None]:
     """(program, category, running, watcher health) of one live tmux session.
 
-    The one place that decides whether a session is running. build_agents()
-    and lookup_agent() both call it, so exit/kill/jump judge an agent exactly
-    as the DECK shows it (2026-05-20: a second, simpler running check in
-    do_kill killed a live session).
+    The DECK and by-name lookup share the provider process checks. The DECK
+    can also display a verified bridge as running independently of its pane.
     """
     program = (m or {}).get("program") or ""
     if not program and s.get("mail_disabled") == "1" and s.get("claude_conversation_receipt"):
@@ -2558,31 +2519,23 @@ def _mail_agent_for(name: str) -> dict | None:
 
 
 def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict | None = None) -> dict | None:
-    """One agent's name, category, running, attached and program, by name and
-    however old it is: the same verdict build_agents(None) gives that row,
-    without building every row of the whole history (each with its resume
-    capability and Mail fields). It still reads the tmux snapshot (every
-    session, as the roster does) and one Mail registration; what it no longer
-    does is the per-row work for every agent ever registered. exit/kill/jump need only this; under load the
-    whole history took over ten seconds (2026-10-02, a bulk exit reported
-    failed while the cockpit's relay gave up after six).
+    """Look up the terminal or provider status of one agent.
+
+    Jump and Exit use this status to select their runtime. Kill also checks
+    for a verified bridge before acting on a stopped row.
 
     `history_days` limits an agent without a tmux session to the same window
     as build_agents(history_days); the default, None, is the whole history."""
-    bridge_id, bridge_pid = _running_persistent_bridge(name) or (None, None)
     s = (tmux_state() if sessions is None else sessions).get(name)
     if s is not None:
         m = _mail_agent_for(name)
-        process_tree = (_process_tree_snapshot(fresh=True) if bridge_pid is not None else
-                        _process_tree_snapshot() if m is not None else None)
-        program, cat, running, _ = _tmux_row_state(name, s, m, process_tree, bridge_pid is not None)
+        process_tree = _process_tree_snapshot() if m is not None else None
+        program, cat, running, _ = _tmux_row_state(name, s, m, process_tree)
         row = {"name": name, "category": cat, "running": running,
                "attached": s["attached"], "program": program, "created": s["created"],
                **harness_runtime.metadata(RUNTIME_DIR, name, program)}
         if _INSTANCE_SCOPE is not None:
             row["mail_agent_id"] = m.get("mail_agent_id") if m is not None else None
-        if bridge_pid is not None:
-            row["bridge_has_terminal"] = _pane_has_process(s.get("pane_pid"), process_tree, bridge_pid)
         return row
     project_key = _project_key()
     if not project_key:
@@ -2592,7 +2545,7 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         con = _db()
         con.row_factory = sqlite3.Row
         retired_flag = "a.retired_at IS NOT NULL" if _has_retired_at() else "0"
-        cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=(bridge_id,) if bridge_id is not None else ())
+        cutoff_sql, cutoff_params = _history_cutoff(history_days)
         r = con.execute(
             f"""
             SELECT a.id, a.name, a.model, a.program, {retired_flag} AS retired
@@ -2618,8 +2571,6 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
             runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
-    if bridge_id == r["id"]:
-        row.update(category="agent", running=True, bridge_has_terminal=False)
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
     return row
 
@@ -3839,7 +3790,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             # 既定は過去30日に絞って historical noise を除外（全件出すと deck が
             # 飽和する）。DECK の history セレクタが 7d / 30d / all を選ぶ。
             retired_at = "a.retired_at" if _has_retired_at() else "NULL"
-            live_ids = tuple(agent_id for agent_id, _ in running_bridges.values())
+            live_ids = tuple(running_bridges.values())
             cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=live_ids)
             cur.execute(
                 f"""
@@ -3889,8 +3840,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     _apply_codex_app_runtime(row, runtime)
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
-                bridge = running_bridges.get(r["name"])
-                if bridge and bridge[0] == r["id"]:
+                if running_bridges.get(r["name"]) == r["id"]:
                     # A bridge process can be observed independently of a pane or conversation.
                     row.update(category="agent", running=True)
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
@@ -5003,7 +4953,7 @@ def _graph_health(g: dict) -> dict:
     }
 
 
-def _graph_keep(nodes: list[dict], days: float, show_all: bool, *, running_bridges: dict[str, tuple[int, int]]):
+def _graph_keep(nodes: list[dict], days: float, show_all: bool, *, running_bridges: dict[str, int]):
     """Which nodes a graph view shows: all of them, or the running and recent.
 
     Returns (keep, mx, sessions, codex_apps, process_tree) so the full payload
@@ -11830,8 +11780,6 @@ def do_jump(session: str, *, open_terminal: bool | None = None,
         module = _child_resume_module()
         with module.tools_change_lock(pathlib.Path(RUNTIME_DIR), session):
             if requested:
-                if _bridge_outside_tmux(session):
-                    return report({"ok": False, "error": _BRIDGE_NO_TERMINAL})
                 return report(_jump_with_tools(session, module, base=base, tools=tools,
                                                permission=None if permission is _TOOLS_UNSET else permission,
                                                open_terminal=open_terminal, check_only=check_only is True, audit=audit,
@@ -12149,15 +12097,6 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         return _resume_target_changed()
     if conversation_tools is not None and program not in {"claude", "claude-code"}:
         return {"ok": False, "error": "Claude resume prerequisites changed"}
-    try:
-        found = lookup_agent(session)
-    except Exception:  # noqa: BLE001
-        found = None
-    bridge_terminal = (found or {}).get("bridge_has_terminal")
-    if bridge_terminal is False:
-        return {"ok": False, "error": _BRIDGE_NO_TERMINAL}
-    if bridge_terminal is True and resume_expected is not None:
-        return _resume_target_changed()
     if program == "codex-app" and session in _codex_app_runtimes():
         # open:false asks for nothing to be brought forward (the embedded
         # cockpit asks before every jump): it is running, so say so and leave
@@ -12171,8 +12110,6 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
         resume_options["conversation_tools"] = conversation_tools
     has_session = _has_session(session) if resume_expected is None else resume_expected["category"] == "finished"
     if not has_session:
-        if bridge_terminal is True:
-            return {"ok": False, "error": _BRIDGE_NO_TERMINAL}
         # tmux セッションが無い = retire済み/過去セッション(gone)。
         # UI の表示時点を信用せず、同じ capability を API 境界で再検査する。
         capability = _resume_capability(session, program, category="gone", **preference)
@@ -12193,7 +12130,13 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     # (2026-06-04「dashboard から resume が起こらない」報告の真因)
     # 信頼源は build_agents() の category（do_kill と同じ流儀。do_jump 内に
     # 独自 running 判定を書かない＝2026-05-20 自己kill 事故の教訓）。
-    cat = "finished" if resume_expected is not None else found["category"] if found else None
+    cat = "finished" if resume_expected is not None else None
+    if resume_expected is None:
+        try:
+            found = lookup_agent(session)
+            cat = found["category"] if found else None
+        except Exception:  # noqa: BLE001
+            cat = None
     # Claude/Codex finished sessions are husks whose provider-native resume
     # path can restore the conversation. Antigravity currently has no ORRERY
     # resume implementation; killing its surviving human shell here would turn
@@ -12280,6 +12223,10 @@ def do_kill(session: str, mode: str = "both") -> dict:
     target = None
     try:
         target = lookup_agent(session)  # by name: however old the agent is
+        if target is not None and not target.get("running"):
+            profiles = _persistent_profiles().get(session, [])
+            if session in _running_persistent_bridges({session: profiles}):
+                target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
@@ -15130,8 +15077,6 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
     try:
         with _child_resume_module().tools_change_lock(pathlib.Path(RUNTIME_DIR), session):
             sessions = tmux_state()
-            if _bridge_outside_tmux(session, sessions=sessions):
-                return {"ok": False, "error": _BRIDGE_NO_TERMINAL}
             live = sessions.get(session)
             if not live or not re.fullmatch(r"\$\d+", live.get("session_id", "")):
                 return {"ok": False, "error": _PERMISSION_HISTORY_UNVERIFIED}
@@ -15218,8 +15163,6 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
         return {"ok": False, "error": f"agent '{session}' not found"}
-    if target.get("bridge_has_terminal") is False:
-        return {"ok": False, "error": _BRIDGE_NO_TERMINAL}
     if target["category"] not in ("agent", "finished"):
         return {"ok": False,
                 "error": f"agent '{session}' category={target['category']} "
