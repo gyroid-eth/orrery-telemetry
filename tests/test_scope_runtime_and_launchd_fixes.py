@@ -10,6 +10,7 @@ import contextlib
 import json
 import os
 import pathlib
+import plistlib
 import re
 import shlex
 import stat
@@ -153,6 +154,42 @@ exit 1
     assert _run_with_helper(
         tmp_path, fake, 'agentstack_wait_launchd_unloaded gui/501 org.example.job 0',
     ) == int(loaded)
+
+
+@pytest.mark.parametrize(("row", "closing", "label", "expected"), [
+    pytest.param("120 ??? org.example.other", "}", "org.example.job", 2, id="unknown-status"),
+    pytest.param("120 0 org.example...", "}", "org.example.job", 2, id="ascii-ellipsis"),
+    pytest.param("120 0 org.example.…", "}", "org.example.job", 2, id="unicode-ellipsis"),
+    pytest.param('"org.example…" => {}', "}", "org.example.job", 2, id="quoted-ellipsis"),
+    pytest.param("120 0 001", "}", "1", 0, id="numeric-label-mismatch"),
+    pytest.param('"001" => {}', "}", "1", 0, id="quoted-numeric-label-mismatch"),
+    pytest.param("120 0 001", "}", "001", 1, id="numeric-label-match"),
+    pytest.param("120 0 org.example.other", "}\ntruncated output", "org.example.job", 2, id="trailing-line"),
+    pytest.param("120 0 org.example.other", "} trailing text", "org.example.job", 2, id="trailing-text"),
+    pytest.param("120 0 org.example.other", "}\n \t", "org.example.job", 0, id="trailing-whitespace"),
+])
+def test_launchd_listing_requires_complete_rows_and_exact_labels(tmp_path, row, closing, label, expected):
+    body = """\
+case "$2" in
+  gui/501)
+    cat <<'EOF'
+gui/501 = {
+  services = {
+    @ROW@
+  }
+@CLOSING@
+EOF
+    exit 0 ;;
+  gui/501/*)
+    printf 'Could not find service "%s"\n' "${2##*/}" >&2
+    exit 113 ;;
+esac
+exit 1
+"""
+    fake = _fake_launchctl(tmp_path, body.replace("@ROW@", row).replace("@CLOSING@", closing))
+    assert _run_with_helper(
+        tmp_path, fake, f"agentstack_wait_launchd_unloaded gui/501 {shlex.quote(label)} 0",
+    ) == expected
 
 
 def test_job_leaving_late_is_observed_as_unloaded(tmp_path):
@@ -1086,7 +1123,7 @@ def test_dashboard_unobservable_unload_keeps_the_plist_and_does_not_fallback(tmp
     assert not fallback.exists()
 
 
-def _autostart_staging_scenario(tmp_path, enable_function, render_function, call, *, runs=1):
+def _autostart_staging_scenario(tmp_path, enable_function, render_function, call, *, restore_copy_fails):
     home = tmp_path / "home"
     (home / "Library/LaunchAgents").mkdir(parents=True)
     trigger = home / "Library/LaunchAgents/org.example.trigger.plist"
@@ -1096,7 +1133,7 @@ def _autostart_staging_scenario(tmp_path, enable_function, render_function, call
     (tmp_path / "service.env").write_text("# live\n", encoding="utf-8")
     fake = _fake_launchctl(tmp_path, """\
 case "$1" in
-  enable|bootout) exit 0 ;;
+  bootstrap) exit 1 ;;
   *) exit 0 ;;
 esac
 """)
@@ -1125,7 +1162,9 @@ esac
             "warn() { :; }",
             "plan() { :; }",
             'die() { printf "DIE %s\\n" "$*" >&2; exit 1; }',
+            "wait_for_launchd_unload() { return 0; }" if restore_copy_fails else
             "wait_for_launchd_unload() { return 2; }",
+            'cp() { [[ "$1" != *.prev ]] && command cp "$@"; }' if restore_copy_fails else "",
             "mail_autostart_environment() { printf 'HOME=%s\\n' \"$HOME\"; }",
             "mail_watcher_environment() { printf 'HOME=%s\\n' \"$HOME\"; }",
             "migrate_legacy_mail_watcher_lock() { :; }",
@@ -1139,7 +1178,7 @@ esac
         ]
     )
     done = None
-    for _ in range(runs):
+    for _ in range(2):
         done = subprocess.run(
             ["/bin/bash", "-c", script],
             env={"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(home)},
@@ -1149,40 +1188,28 @@ esac
     return done, trigger, watched
 
 
-def test_autostart_unobservable_keeps_the_old_plist_and_prev(tmp_path):
-    render = _extract_function(
-        ROOT / "scripts" / "install.sh",
-        "render_mail_autostart_unit",
-        "\n} # end render_mail_autostart_unit",
-    )
-    enable = _extract_function(ROOT / "scripts" / "install.sh", "enable_mail_autostart")
-    done, trigger, _watched = _autostart_staging_scenario(
-        tmp_path, enable, render, "enable_mail_autostart", runs=2
-    )
-    assert done.returncode != 0
-    assert trigger.read_text() == "OLD"
-    assert trigger.with_name(trigger.name + ".prev").read_text() == "OLD"
-    assert not list(trigger.parent.glob("*.staging*"))
-
-
-def test_watcher_unobservable_keeps_the_old_plist_and_prev(tmp_path):
-    render = _extract_function(
-        ROOT / "scripts" / "install.sh",
-        "render_mail_watcher_unit",
-        "\n} # end render_mail_watcher_unit",
-    )
-    enable = _extract_function(
-        ROOT / "scripts" / "install.sh",
-        "enable_mail_watcher",
-        "\n} # end enable_mail_watcher",
-    )
-    done, _trigger, watched = _autostart_staging_scenario(
-        tmp_path, enable, render, "enable_mail_watcher", runs=2
+@pytest.mark.parametrize("unit", ["autostart", "watcher"])
+@pytest.mark.parametrize("restore_copy_fails", [False, True])
+def test_launchd_install_retry_keeps_original_plist_backup(tmp_path, unit, restore_copy_fails):
+    installer = ROOT / "scripts/install.sh"
+    render_name = f"render_mail_{unit}_unit"
+    render = _extract_function(installer, render_name, "\n} # end " + render_name)
+    enable_name = f"enable_mail_{unit}"
+    end = "\n} # end " + enable_name if unit == "watcher" else None
+    enable = _extract_function(installer, enable_name, end)
+    done, trigger, watched = _autostart_staging_scenario(
+        tmp_path, enable, render, enable_name, restore_copy_fails=restore_copy_fails,
     )
     assert done.returncode != 0
-    assert watched.read_text() == "OLD"
-    assert watched.with_name(watched.name + ".prev").read_text() == "OLD"
-    assert not list(watched.parent.glob("*.staging*"))
+    plist = watched if unit == "watcher" else trigger
+    assert plist.with_name(plist.name + ".prev").read_text() == "OLD"
+    assert not list(plist.parent.glob("*.staging*"))
+    if restore_copy_fails:
+        assert "could not restore" in done.stderr
+        assert plistlib.loads(plist.read_bytes())["Label"] == plist.stem
+    else:
+        assert "could not observe launchd domain" in done.stderr
+        assert plist.read_text() == "OLD"
 
 
 def test_launchd_plist_restore_reports_copy_failure_without_replacing_live_file(tmp_path):

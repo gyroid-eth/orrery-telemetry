@@ -32,8 +32,12 @@ AGENTSTACK_LAUNCHD_POLL_INTERVAL="${AGENTSTACK_LAUNCHD_POLL_INTERVAL:-0.1}"
 # perfectly valid domain listing into UNOBSERVABLE.
 _agentstack_launchd_listing_state() {
   local domain="$1" label="$2" listing="$3"
-  awk -v domain="$domain" -v label="$label" '
+  AGENTSTACK_LAUNCHD_LOOKUP_LABEL="$label" awk -v domain="$domain" '
+    function complete_label(value) {
+      return value != "" && !index(value, "...") && !index(value, "…")
+    }
     BEGIN {
+      label = ENVIRON["AGENTSTACK_LAUNCHD_LOOKUP_LABEL"]
       header = 0
       services = 0
       services_closed = 0
@@ -43,14 +47,18 @@ _agentstack_launchd_listing_state() {
     }
     {
       line = $0
-      sub(/\r$/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "") next
       if (!header) {
-        if (line ~ /^[[:space:]]*$/) next
-        if (index(line, domain " = {") == 1) {
+        if (line == domain " = {") {
           header = 1
           depth = 1
           next
         }
+        bad = 1
+        next
+      }
+      if (depth == 0) {
         bad = 1
         next
       }
@@ -59,6 +67,10 @@ _agentstack_launchd_listing_state() {
       closes = gsub(/\}/, "}", line)
 
       if (depth == 1) {
+        if (line ~ /^[[:space:]]*\}$/) {
+          depth = 0
+          next
+        }
         # Top level of the domain object.  Look for the services block, then
         # keep tracking other top-level entries only through brace depth.
         if (line ~ /^[[:space:]]*services = \{[[:space:]]*$/) {
@@ -69,13 +81,12 @@ _agentstack_launchd_listing_state() {
           next
         }
         depth += opens - closes
-        if (depth < 0) { bad = 1; depth = 0 }
+        if (depth < 1) bad = 1
         next
       }
 
       if (services && !services_closed && depth == 2) {
         # Direct entries of the services block.
-        if (line ~ /^[[:space:]]*$/) next
         if (line ~ /^[[:space:]]*\}[[:space:]]*$/) {
           depth += opens - closes
           services_closed = 1
@@ -86,7 +97,8 @@ _agentstack_launchd_listing_state() {
             quoted = substr(line, RSTART, RLENGTH)
             sub(/^[[:space:]]*"/, "", quoted)
             sub(/"$/, "", quoted)
-            if (quoted == label) found = 1
+            if (!complete_label(quoted)) bad = 1
+            else if (("" quoted) == ("" label)) found = 1
           } else {
             bad = 1
           }
@@ -100,8 +112,10 @@ _agentstack_launchd_listing_state() {
         sub(/^[[:space:]]+/, "", entry)
         sub(/[[:space:]]+$/, "", entry)
         count = split(entry, fields, /[[:space:]]+/)
-        if (count == 3 && fields[1] ~ /^([0-9]+|-)$/ && !opens && !closes) {
-          if (fields[3] == label) found = 1
+        if (count == 3 && fields[1] ~ /^([0-9]+|-)$/ && !opens && !closes &&
+            fields[2] ~ /^(-|-?[0-9]+|\([A-Za-z0-9,._+-]+\))$/ &&
+            complete_label(fields[3]) && !index(fields[3], "\"")) {
+          if (("" fields[3]) == ("" label)) found = 1
           next
         }
         # A bare token (for example "...") is not a real service line.
@@ -112,7 +126,7 @@ _agentstack_launchd_listing_state() {
       # Nested object body (a service entry, or any other structure).
       depth += opens - closes
       if (services && !services_closed && depth < 2) { bad = 1; depth = 2 }
-      if (depth < 0) { bad = 1; depth = 0 }
+      if (depth < 1) bad = 1
     }
     END {
       if (!header || !services || !services_closed || depth != 0 || bad) exit 2

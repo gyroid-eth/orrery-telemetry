@@ -4925,10 +4925,20 @@ enable_mail_autostart() {
     AGENT_MAIL_AUTOSTART_PATH="$HOME/.config/systemd/user/$MAIL_AUTOSTART_LABEL.timer"
   fi
   local previous_service=""
-  if [[ "$DRY_RUN" != true && -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
-    previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
-    rm -f "$previous"
-    cp "$AGENT_MAIL_AUTOSTART_PATH" "$previous"
+  if [[ "$DRY_RUN" != true ]]; then
+    # A failed launchd rollback may leave the candidate at the live path.
+    # Keep the original definition until registration or restoration succeeds.
+    if [[ "$kind" == "launchd" && -f "$AGENT_MAIL_AUTOSTART_PATH.prev" && ! -L "$AGENT_MAIL_AUTOSTART_PATH.prev" ]]; then
+      previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
+    elif [[ -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
+      previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
+      rm -f "$previous"
+      if [[ "$kind" == "launchd" ]]; then
+        restore_launchd_plist "$AGENT_MAIL_AUTOSTART_PATH" "$previous" "$previous.staging.$$"
+      else
+        cp "$AGENT_MAIL_AUTOSTART_PATH" "$previous"
+      fi
+    fi
   fi
   # The systemd timer is useless without the service it triggers: restoring only
   # the timer reports success while leaving nothing to activate.
@@ -5228,10 +5238,18 @@ enable_mail_watcher() {
     AGENT_MAIL_WATCHER_PATH="$HOME/.config/systemd/user/$MAIL_WATCHER_LABEL.service"
   fi
   local previous=""
-  if [[ "$DRY_RUN" != true && -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
-    previous="$AGENT_MAIL_WATCHER_PATH.prev"
-    rm -f "$previous"
-    cp "$AGENT_MAIL_WATCHER_PATH" "$previous"
+  if [[ "$DRY_RUN" != true ]]; then
+    if [[ "$kind" == "launchd" && -f "$AGENT_MAIL_WATCHER_PATH.prev" && ! -L "$AGENT_MAIL_WATCHER_PATH.prev" ]]; then
+      previous="$AGENT_MAIL_WATCHER_PATH.prev"
+    elif [[ -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
+      previous="$AGENT_MAIL_WATCHER_PATH.prev"
+      rm -f "$previous"
+      if [[ "$kind" == "launchd" ]]; then
+        restore_launchd_plist "$AGENT_MAIL_WATCHER_PATH" "$previous" "$previous.staging.$$"
+      else
+        cp "$AGENT_MAIL_WATCHER_PATH" "$previous"
+      fi
+    fi
   fi
   local watcher_staging=""
   local AGENT_MAIL_WATCHER_STAGING_PATH=""
