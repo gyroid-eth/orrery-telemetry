@@ -1349,3 +1349,59 @@ def test_preview_does_not_switch_to_legacy_on_busy_or_ambiguous_denial():
             client.call('preview', payload)
         assert client.call('preview', payload)['text'] == 'tail'
         assert attempts == ['200/16384'] * 3, 'every attempt keeps the expanded shape'
+
+
+def test_preview_legacy_fallback_expires_and_tries_the_new_shape_again():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    target = _preview_target()
+    calls = []
+    bridge = {'mode': 'old'}
+    now = [1000.0]
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            header = self.headers.get('X-ORRERY-Mobile-Preview')
+            calls.append((header, body))
+            if bridge['mode'] == 'old' and (header or any(
+                    key in body for key in ('offset', 'snapshot', 'lines', 'bytes'))):
+                status, data = 403, json.dumps({'error': 'input_request_denied'}).encode()
+            elif header and 'offset' in body:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='page', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144, snapshot='a'*32, offset=40,
+                    at_top=False, clipped=False), ensure_ascii=False).encode()
+            elif header:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144, history=True), ensure_ascii=False).encode()
+            else:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='legacy tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144), ensure_ascii=False).encode()
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        client.clock = lambda: now[0]
+        payload = dict(epoch='a'*32, choice='b'*64, offset=0, lines=40, bytes=6144)
+        assert client.call('preview', payload)['text'] == 'legacy tail'
+        assert len(calls) == 2 and calls[0][0] == '200/16384' and calls[1][0] is None
+        assert client.call('preview', payload)['text'] == 'legacy tail'
+        assert len(calls) == 3 and calls[2][0] is None, 'no repeated 403 inside the window'
+
+        now[0] += 61
+        bridge['mode'] = 'new'
+        assert client.call('preview', payload)['text'] == 'page'
+        assert calls[3][0] == '200/16384' and calls[3][1]['offset'] == 0
+        assert payload['choice'] not in client.legacy_preview
+        assert client.call('preview', payload)['text'] == 'page'
+        assert calls[4][0] == '200/16384'

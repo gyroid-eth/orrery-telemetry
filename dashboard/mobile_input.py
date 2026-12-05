@@ -35,6 +35,7 @@ MAX_PREVIEW_LINES=200
 MAX_PREVIEW_BYTES=16384
 MAX_PREVIEW_OFFSET=1000000
 MAX_PREVIEW_JSON_BYTES=65536
+LEGACY_PREVIEW_SECONDS=60
 HEX=re.compile(r'[a-f0-9]{64}\Z')
 SNAPSHOT=re.compile(r'[a-f0-9]{32}\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
@@ -266,7 +267,8 @@ class InputClient:
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
         self.fresh=False
         self.managed_send=managed_send
-        self.legacy_preview=set()
+        self.legacy_preview={}
+        self.clock=time.monotonic
 
     def _send_request(self,operation,payload,*,steer,preview_header):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
@@ -287,7 +289,11 @@ class InputClient:
         if ((steer and operation not in STEER_OPERATIONS)
                 or not request_fields(operation,payload,fresh=fresh,steer=steer)):
             raise InputUnavailable('input_request_invalid')
-        legacy=operation=='preview' and payload.get('choice') in self.legacy_preview
+        legacy_at=self.legacy_preview.get(payload.get('choice'))
+        legacy=(operation=='preview' and legacy_at is not None
+                and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
+        if operation=='preview' and legacy_at is not None and not legacy:
+            del self.legacy_preview[payload['choice']]
         if legacy:
             payload={'epoch':payload['epoch'],'choice':payload['choice']}
             if not request_fields(operation,payload,fresh=fresh,steer=steer):
@@ -304,7 +310,8 @@ class InputClient:
                 raise InputUnavailable('input_request_invalid')
             value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False)
             payload=legacy_payload
-            self.legacy_preview.add(payload['choice'])
+            self.legacy_preview[payload['choice']]=self.clock()
+            legacy=True
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
@@ -357,6 +364,7 @@ class InputClient:
                     or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
                     or type(value['observed_at']) is not int or value['observed_at']<=0
                     ):raise InputUnavailable('input_response_invalid')
+            if not legacy:self.legacy_preview.pop(payload['choice'],None)
             return value
         if operation in ATTACHMENT_JSON_LIMITS:
             upload=payload[operation] is not None
