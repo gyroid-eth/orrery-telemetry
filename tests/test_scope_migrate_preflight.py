@@ -420,36 +420,57 @@ def test_explicit_tool_directories_are_authoritative(tmp_path, monkeypatch):
     assert checks.tool_report("tmux", state={})["reason"] == "TOOL_NOT_FOUND"
 
 
-def test_old_mail_restart_loop_is_detected_without_the_port(tmp_path):
+def test_old_mail_restart_loop_is_detected_without_the_port(tmp_path, monkeypatch):
     home = tmp_path / "stack"
     runner = home / "mail-service/renders/old/run-agentstack-mail.sh"
     _write_executable(runner, "#!/bin/sh\nsleep 30\n")
-    process = subprocess.Popen([str(runner)])
-    try:
-        # Wait for the process to be exec'd and visible in /proc.
-        deadline = time.monotonic() + 5
-        result = {"loops": []}
-        while time.monotonic() < deadline:
-            result = checks.legacy_mail_loops(home)
-            if result["loops"]:
-                break
-            time.sleep(0.02)
-        assert result["verified"] is True
-        assert [item["path"] for item in result["loops"]] == [str(runner)]
+    pid = os.getpid() + 1
+    monkeypatch.setattr(checks, "_process_table", lambda: [(pid, os.getuid(), ["/bin/sh", str(runner)])])
+    monkeypatch.setattr(checks, "_process_ppid", lambda pid: 1)
+    monkeypatch.setattr(checks, "_process_birth_token", lambda pid: None)
+    result = checks.legacy_mail_loops(home)
+    assert result["verified"] is True
+    assert [item["path"] for item in result["loops"]] == [str(runner)]
 
-        mail = {"state": "absent", "db": "", "deployment": "", "mcp_url": "", "pidfile": ""}
-        report = checks.preflight_report(home, {}, {}, mail, {"projects": []},
-                                         {"keep": []})
-        assert "PREFLIGHT_LEGACY_MAIL_LOOP" in {
-            issue["code"] for issue in report["issues"]}
-        assert report["result"] == "blocked"
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+    mail = {"state": "absent", "db": "", "deployment": "", "mcp_url": "", "pidfile": ""}
+    report = checks.preflight_report(home, {}, {}, mail, {"projects": []},
+                                     {"keep": []})
+    assert "PREFLIGHT_LEGACY_MAIL_LOOP" in {issue["code"] for issue in report["issues"]}
+    assert report["result"] == "blocked"
+
+
+@pytest.mark.parametrize("unreadable_live", [False, True])
+def test_darwin_process_scan_rechecks_unreadable_pids(tmp_path, monkeypatch, unreadable_live):
+    uid = os.getuid()
+    zombie, gone, dying, readable, unreadable = range(os.getpid() + 1, os.getpid() + 6)
+    first = f"{zombie} {uid} Z+\n{gone} {uid} S\n{dying} {uid} R+\n{readable} {uid} S\n"
+    second = f"{dying} {uid} Z\n{readable} {uid} S\n"
+    if unreadable_live:
+        first += f"{unreadable} {uid} S\n"
+        second += f"{unreadable} {uid} S\n"
+    snapshots = iter([first, second])
+    argv_reads = []
+
+    def fake_ps(argv, **kwargs):
+        assert argv == ["/bin/ps", "-axo", "pid=,uid=,state="]
+        return subprocess.CompletedProcess(argv, 0, next(snapshots), "")
+
+    def read_argv(pid):
+        argv_reads.append(pid)
+        return ["/bin/sleep", "1"] if pid == readable else None
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(checks.subprocess, "run", fake_ps)
+    monkeypatch.setattr(checks, "_darwin_arguments", read_argv)
+    rows = checks._darwin_processes()
+    expected = [(readable, uid, ["/bin/sleep", "1"])]
+    if unreadable_live:
+        expected.append((unreadable, uid, None))
+    assert rows == expected
+    assert zombie not in argv_reads
+    assert checks.legacy_mail_loops(tmp_path, processes=rows) == {
+        "verified": not unreadable_live, "loops": [],
+    }
 
 
 def _minimal_gitless_path(stack: Stack, tmp_path: Path) -> Path:

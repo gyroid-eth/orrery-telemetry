@@ -406,6 +406,7 @@ def test_agentctl_restart_reinstalls_selected_launchd_environment(
     dashboard = stack / "dashboard"
     dashboard.mkdir(parents=True)
     shutil.copytree(ROOT / "bin/lib", stack / "bin/lib")
+    shutil.copy2(ROOT / "scripts/lib/launchd_helpers.sh", stack / "bin/lib")
     for name in ("agentctl.sh", "agentdashboard.plist.template"):
         shutil.copy2(ROOT / "dashboard" / name, dashboard / name)
     configs = {name: tmp_path / (name + "-server-config.json")
@@ -436,7 +437,14 @@ state = Path(os.environ['TEST_LAUNCHCTL_STATE'])
 calls = Path(os.environ['TEST_LAUNCHCTL_CALLS'])
 op = sys.argv[1]
 if op == 'print':
-    sys.exit(0 if state.exists() else 1)
+    target = sys.argv[2]
+    if target.count('/') == 1:
+        print(target + ' = {\n  services = {\n  }\n}')
+        sys.exit(0)
+    if state.exists():
+        sys.exit(0)
+    print(f'Could not find service "{target}"', file=sys.stderr)
+    sys.exit(113)
 record = {'op': op}
 if op == 'bootout':
     state.unlink(missing_ok=True)
@@ -595,7 +603,8 @@ fi
     assert not unit.exists()
 
 
-def test_agentctl_enables_then_waits_for_bootout_before_bootstrap(tmp_path):
+@pytest.mark.parametrize("blocked", ["", "before-bootstrap", "before-background"])
+def test_agentctl_enables_then_waits_for_bootout_before_bootstrap(tmp_path, blocked):
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     log = tmp_path / "launchctl.log"
@@ -615,19 +624,35 @@ case "$1" in
     echo 0 > "$AGENTSTACK_TEST_PRINT_COUNT"
     ;;
   print)
+    case "$2" in
+      */*/*)
+        echo "Could not find service \"$2\"" >&2
+        exit 113
+        ;;
+    esac
+    if [ "$AGENTSTACK_TEST_BLOCKED" = before-bootstrap ] ||
+       [ -f "$AGENTSTACK_TEST_LAUNCHCTL_LOG.failed-bootstrap" ]; then
+      exit 125
+    fi
+    printf '%s = {\n  services = {\n' "$2"
     if [ -f "$AGENTSTACK_TEST_PENDING" ]; then
       current=$(cat "$AGENTSTACK_TEST_PRINT_COUNT")
       if [ "$current" -lt 2 ]; then
         echo $((current + 1)) > "$AGENTSTACK_TEST_PRINT_COUNT"
-        exit 0
+        printf '    123 (pe) %s.agentdashboard\n' "$AGENTSTACK_LABEL_PREFIX"
+      else
+        rm -f "$AGENTSTACK_TEST_PENDING"
       fi
-      rm -f "$AGENTSTACK_TEST_PENDING"
     fi
-    exit 1
+    printf '  }\n}\n'
     ;;
   bootstrap)
     [ -f "$AGENTSTACK_TEST_ENABLED" ] || exit 5
     [ ! -f "$AGENTSTACK_TEST_PENDING" ] || exit 5
+    if [ "$AGENTSTACK_TEST_BLOCKED" = before-background ]; then
+      touch "$AGENTSTACK_TEST_LAUNCHCTL_LOG.failed-bootstrap"
+      exit 125
+    fi
     ;;
 esac
 exit 0
@@ -638,6 +663,9 @@ exit 0
         command.chmod(0o755)
 
     home = tmp_path / "home"
+    plist = home / "Library/LaunchAgents/org.agentstack.test.order.agentdashboard.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_text("OLD")
     env = os.environ.copy()
     env.update(
         {
@@ -650,6 +678,7 @@ exit 0
             "AGENTSTACK_TEST_ENABLED": str(enabled),
             "AGENTSTACK_TEST_PENDING": str(pending),
             "AGENTSTACK_TEST_PRINT_COUNT": str(count),
+            "AGENTSTACK_TEST_BLOCKED": blocked,
         }
     )
     result = subprocess.run(
@@ -660,10 +689,22 @@ exit 0
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "started in launchd mode" in result.stdout
     calls = log.read_text(encoding="utf-8").splitlines()
     assert calls[0:2] == ["enable", "bootout"], calls
+    if blocked:
+        assert result.returncode != 0
+        assert "could not confirm dashboard job" in result.stderr
+        assert "supervised-background" not in result.stdout + result.stderr
+        assert plist.exists()
+        assert not list(plist.parent.glob("*.staging.*"))
+        if blocked == "before-bootstrap":
+            assert "bootstrap" not in calls
+            assert plist.read_text() == "OLD"
+        else:
+            assert "bootstrap" in calls
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "started in launchd mode" in result.stdout
     bootstrap = calls.index("bootstrap")
     polls = [i for i, call in enumerate(calls) if call == "print"]
     assert len(polls) >= 3 and max(polls) < bootstrap, calls

@@ -127,6 +127,34 @@ def test_still_loaded_job_times_out(tmp_path):
     ) == 1
 
 
+@pytest.mark.parametrize("loaded", [False, True])
+def test_launchd_service_list_accepts_macos_symbolic_status(tmp_path, loaded):
+    # Classic rows from macOS 26.7.1, with labels and PIDs redacted.
+    row = "\t\t   12023   (pe) \torg.example.job\n" if loaded else ""
+    body = """\
+case "$2" in
+  gui/501)
+    cat <<'EOF'
+gui/501 = {
+\tservices = {
+\t\t   12021   (pe) \torg.example.other
+\t\t   12022      - \torg.example.normal
+@TARGET@\t}
+}
+EOF
+    exit 0 ;;
+  gui/501/org.example.job)
+    echo 'Could not find service "org.example.job" in domain for user gui: 501' >&2
+    exit 113 ;;
+esac
+exit 1
+"""
+    fake = _fake_launchctl(tmp_path, body.replace("@TARGET@", row))
+    assert _run_with_helper(
+        tmp_path, fake, 'agentstack_wait_launchd_unloaded gui/501 org.example.job 0',
+    ) == int(loaded)
+
+
 def test_job_leaving_late_is_observed_as_unloaded(tmp_path):
     counter = tmp_path / "calls"
     body = """\
@@ -1104,6 +1132,7 @@ esac
             "stop_tmux_mail_watcher() { :; }",
             "start_supervised_background() { :; }",
             f". {shlex.quote(str(ROOT / 'scripts/lib/launchd_helpers.sh'))}",
+            _extract_function(ROOT / "scripts/install.sh", "restore_launchd_plist"),
             render_function,
             enable_function,
             call,
@@ -1154,6 +1183,30 @@ def test_watcher_unobservable_keeps_the_old_plist_and_prev(tmp_path):
     assert watched.read_text() == "OLD"
     assert watched.with_name(watched.name + ".prev").read_text() == "OLD"
     assert not list(watched.parent.glob("*.staging*"))
+
+
+def test_launchd_plist_restore_reports_copy_failure_without_replacing_live_file(tmp_path):
+    live = tmp_path / "job.plist"
+    previous = tmp_path / "job.plist.prev"
+    staging = tmp_path / "job.plist.staging"
+    live.write_text("current")
+    previous.write_text("previous")
+    restore = _extract_function(ROOT / "scripts/install.sh", "restore_launchd_plist")
+    script = "\n".join([
+        'die() { printf "%s\\n" "$*" >&2; exit 1; }',
+        'cp() { echo partial > "$2"; return 1; }',
+        restore,
+        'restore_launchd_plist "$@"',
+    ])
+    result = subprocess.run(
+        ["/bin/bash", "-c", script, "restore", str(previous), str(live), str(staging)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert f"previous definition retained at {previous}" in result.stderr
+    assert live.read_text() == "current"
+    assert previous.read_text() == "previous"
+    assert not staging.exists()
 
 
 def test_installed_capabilities_record_the_origin_flag_as_a_boolean():

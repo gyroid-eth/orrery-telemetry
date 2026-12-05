@@ -792,10 +792,8 @@ def _pid_alive(pid):
 def _process_table():
     """This user's visible processes as (pid, uid, argv), or None if unreadable."""
     rows = _read_proc_processes()
-    if rows is None and sys.platform == "darwin":
-        rows = _darwin_processes()
     if rows is None:
-        rows = _ps_processes()
+        return _darwin_processes() if sys.platform == "darwin" else _ps_processes()
     return rows
 
 
@@ -1706,30 +1704,46 @@ def _read_proc_processes():
     return rows
 
 
-def _darwin_processes():
-    command = shutil.which("ps")
-    if command is None:
-        return None
+def _darwin_process_states():
     try:
-        done = subprocess.run([command, "-axo", "pid=,uid="],
+        done = subprocess.run(["/bin/ps", "-axo", "pid=,uid=,state="],
                               capture_output=True, text=True, timeout=5,
                               env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
-    rows = []
+    states = {}
     for line in done.stdout.splitlines():
         parts = line.split()
-        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-            continue
-        arguments = _darwin_arguments(int(parts[0]))
-        rows.append((int(parts[0]), int(parts[1]), arguments))
+        if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            return None
+        states[int(parts[0])] = (int(parts[1]), parts[2])
+    return states or None
+
+
+def _darwin_processes():
+    states = _darwin_process_states()
+    if states is None:
+        return None
+    rows = [(pid, uid, _darwin_arguments(pid))
+            for pid, (uid, state) in states.items() if not state.startswith("Z")]
+    # Recheck failed argv reads in one snapshot. A PID may have exited or
+    # become a zombie after the first ps; an unreadable live PID still counts.
+    if any(arguments is None for _, _, arguments in rows):
+        current = _darwin_process_states()
+        if current is not None:
+            rows = [row for row in rows if row[2] is not None or (
+                row[0] in current and not current[row[0]][1].startswith("Z"))]
     return rows
 
 
+def _ps_command():
+    return "/bin/ps" if sys.platform == "darwin" else shutil.which("ps")
+
+
 def _ps_processes():
-    command = shutil.which("ps")
+    command = _ps_command()
     if command is None:
         return None
     try:
@@ -1802,7 +1816,7 @@ def _process_birth_epoch(pid):
         return btime + start_ticks / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError, AttributeError):
         pass
-    command = shutil.which("ps")
+    command = _ps_command()
     if command is None:
         return None
     try:
@@ -1833,7 +1847,7 @@ def _process_birth_token(pid):
         return f"linux:{fields[19]}"
     except (OSError, ValueError, IndexError):
         pass
-    command = shutil.which("ps")
+    command = _ps_command()
     if command is None:
         return None
     try:
@@ -1892,7 +1906,7 @@ def _process_uid(pid):
         return Path(f"/proc/{pid}").stat().st_uid
     except OSError:
         pass
-    command = shutil.which("ps")
+    command = _ps_command()
     if command is None:
         return None
     try:
@@ -1911,7 +1925,7 @@ def _process_ppid(pid):
         return int(raw.rsplit(") ", 1)[1].split()[1])
     except (OSError, ValueError, IndexError):
         pass
-    command = shutil.which("ps")
+    command = _ps_command()
     if command is None:
         return None
     try:
@@ -1943,11 +1957,7 @@ def legacy_mail_loops(home, *, current_runners=(), current_pids=(), uid=None,
         return {"verified": False, "loops": []}
     current = {_normalise_path(path) for path in current_runners if isinstance(path, str)}
     current_pids = {pid for pid in current_pids if type(pid) is int}
-    rows = processes if processes is not None else _read_proc_processes()
-    if rows is None and processes is None and sys.platform == "darwin":
-        rows = _darwin_processes()
-    if rows is None and processes is None:
-        rows = _ps_processes()
+    rows = _process_table() if processes is None else processes
     if rows is None:
         return {"verified": False, "loops": []}
     loops = []

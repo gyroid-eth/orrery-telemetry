@@ -6,6 +6,9 @@
 # rendered runner for this install (and its command line matches when the
 # process table is visible).
 set -u
+# Pin permissions before creating the runtime directory or starting an older
+# runner that still inherits its caller's umask.
+umask 077
 
 PROG="agentstack-mailctl"
 

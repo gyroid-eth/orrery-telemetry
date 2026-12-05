@@ -4881,6 +4881,14 @@ legacy_mail_plist_looks_like_mail() {
   return 1
 }
 
+restore_launchd_plist() {
+  local previous="$1" destination="$2" staging="$3"
+  if ! cp "$previous" "$staging" || ! mv -f "$staging" "$destination"; then
+    rm -f "$staging"
+    die "could not restore $destination; previous definition retained at $previous"
+  fi
+}
+
 enable_mail_autostart() {
   local kind=""
   if [[ "${NATIVE_MAIL_AUTOSTART_MANAGED_BY_INSTALL:-true}" != true ]]; then
@@ -4994,14 +5002,14 @@ enable_mail_autostart() {
     wait_for_launchd_unload "$launchd_target" || autostart_restore_rc=$?
     if [[ "$autostart_restore_rc" -ne 0 ]]; then
       if [[ -n "$previous" && -f "$previous" ]]; then
-        cp -f "$previous" "$AGENT_MAIL_AUTOSTART_PATH" 2>/dev/null || true
+        restore_launchd_plist "$previous" "$AGENT_MAIL_AUTOSTART_PATH" "$autostart_staging"
       fi
       rm -f "$autostart_staging"
       die "could not confirm $MAIL_AUTOSTART_LABEL unloaded (status $autostart_restore_rc); preserved the previous definition without rebooting it"
     fi
     rm -f "$autostart_staging"
     if [[ -n "$previous" ]]; then
-      cp -f "$previous" "$AGENT_MAIL_AUTOSTART_PATH"
+      restore_launchd_plist "$previous" "$AGENT_MAIL_AUTOSTART_PATH" "$autostart_staging"
       if launchctl enable "$launchd_target" 2>/dev/null && \
          launchctl bootstrap "gui/$(id -u)" "$AGENT_MAIL_AUTOSTART_PATH" 2>/dev/null; then
         warn "kept the previous ORRERY Mail login trigger; the new one could not be registered"
@@ -5284,14 +5292,14 @@ enable_mail_watcher() {
     wait_for_launchd_unload "$launchd_target" || watcher_restore_rc=$?
     if [[ "$watcher_restore_rc" -ne 0 ]]; then
       if [[ -n "$previous" && -f "$previous" ]]; then
-        cp -f "$previous" "$AGENT_MAIL_WATCHER_PATH" 2>/dev/null || true
+        restore_launchd_plist "$previous" "$AGENT_MAIL_WATCHER_PATH" "$watcher_staging"
       fi
       rm -f "$watcher_staging"
       die "could not confirm $MAIL_WATCHER_LABEL unloaded (status $watcher_restore_rc); preserved the previous definition without rebooting it"
     fi
     rm -f "$watcher_staging"
     if [[ -n "$previous" ]]; then
-      cp -f "$previous" "$AGENT_MAIL_WATCHER_PATH"
+      restore_launchd_plist "$previous" "$AGENT_MAIL_WATCHER_PATH" "$watcher_staging"
       if launchctl enable "$launchd_target" 2>/dev/null && \
          launchctl bootstrap "gui/$(id -u)" "$AGENT_MAIL_WATCHER_PATH" 2>/dev/null; then
         warn "kept the previous ORRERY Mail watcher unit; the new one could not be registered"
@@ -5596,8 +5604,8 @@ start_service() {
         say "DRY-RUN would wait for launchctl unload: $launchd_target"
         say "DRY-RUN would run: launchctl bootstrap gui/$(id -u) $SERVICE_PATH"
         say "DRY-RUN would run: launchctl kickstart $launchd_target"
-        say "DRY-RUN note: a real run treats those commands as the probe; if the"
-        say "  gui/$(id -u) domain refuses them it switches to supervised background mode."
+        say "DRY-RUN note: supervised background mode requires confirmation that"
+        say "  $LABEL is unloaded from gui/$(id -u). An unreachable domain stops the install."
         ACTIVE_SERVICE_KIND="launchd"
         return
       fi
@@ -5628,7 +5636,6 @@ start_service() {
       else
         rm -f "$dashboard_staging"
       fi
-      warn "launchd could not bootstrap $LABEL in gui/$(id -u); falling back to supervised background mode"
       launchctl bootout "$launchd_target" 2>/dev/null || true
       local dashboard_fallback_rc=0
       wait_for_launchd_unload "$launchd_target" || dashboard_fallback_rc=$?
@@ -5639,6 +5646,7 @@ start_service() {
       # starting supervised background, or the next login starts launchd's copy
       # beside the background process.
       rm -f "$SERVICE_PATH"
+      warn "launchd could not bootstrap $LABEL in gui/$(id -u); falling back to supervised background mode"
       SERVICE_FALLBACK_USED=true
       start_supervised_background || die "dashboard could not be started in supervised background mode"
       ;;

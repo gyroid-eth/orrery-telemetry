@@ -94,18 +94,17 @@ _agentstack_launchd_listing_state() {
           if (depth < 2) { bad = 1; depth = 2 }
           next
         }
-        # Classic form: "<pid>\t<status>\t<label>".
+        # Classic form: "<pid>\t<status>\t<label>". macOS can put a
+        # symbolic status such as (pe) in the middle column.
         entry = line
         sub(/^[[:space:]]+/, "", entry)
         sub(/[[:space:]]+$/, "", entry)
         count = split(entry, fields, /[[:space:]]+/)
-        if (count == 3 && fields[1] ~ /^[0-9-]+$/ && fields[2] ~ /^[0-9-]+$/) {
+        if (count == 3 && fields[1] ~ /^([0-9]+|-)$/ && !opens && !closes) {
           if (fields[3] == label) found = 1
           next
         }
         # A bare token (for example "...") is not a real service line.
-        bad = 1
-        next
         bad = 1
         next
       }

@@ -1050,6 +1050,21 @@ def test_health_accepts_the_shared_compatibility_shapes(cold_boot, health):
     assert _alive(_runner_pid(pidfile))
 
 
+def test_manual_start_pins_umask_before_launching_an_old_runner(cold_boot, tmp_path):
+    env, pidfile = cold_boot(delay=0)
+    runner = Path(env["AGENTSTACK_MAIL_ENV"]).with_name("run-agentstack-mail.sh")
+    mask = tmp_path / "runner-umask"
+    runner.write_text(f'umask > "{mask}"\n' + runner.read_text())
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", 'umask 0002; exec /bin/bash "$@"', "mailctl", str(MAILCTL), "start"],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(mask.read_text().strip(), 8) == 0o077
+    assert pidfile.parent.stat().st_mode & 0o777 == 0o700
+
+
 def test_start_leaves_a_still_starting_runner_alive_when_grace_runs_out(
     cold_boot,
 ) -> None:

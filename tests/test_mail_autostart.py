@@ -673,6 +673,7 @@ def _run_enable(tmp: pathlib.Path, platform: str, *, fail: bool = False) -> tupl
         f"eval \"$(sed -n '/^mail_autostart_environment()/,/^}} # end mail_autostart_environment/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^render_mail_autostart_unit()/,/^}} # end render_mail_autostart_unit/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^wait_for_launchd_unload()/,/^}} # end wait_for_launchd_unload/p' {INSTALLER})\"\n"
+        f"eval \"$(sed -n '/^restore_launchd_plist()/,/^}}$/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^enable_mail_autostart()/,/^}}$/p' {INSTALLER})\"\n"
         "enable_mail_autostart\n"
         'printf "KIND=%s\\nPATH_OUT=%s\\n" "$AGENT_MAIL_AUTOSTART_KIND" "$AGENT_MAIL_AUTOSTART_PATH"\n',
