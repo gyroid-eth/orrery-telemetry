@@ -93,6 +93,10 @@ class InstanceScope:
         key = self.resolve_identifier(identifier)
         return self.legacy_agents.get(key) if key is not None else None
 
+    def cutover_agent_ids(self) -> frozenset[int]:
+        """Every agent that one of the retained projects had at the cutover."""
+        return frozenset(agent_id for names in self.legacy_agents.values() for agent_id in names.values())
+
     def contact_key(self, explicit: str | None, qualifier: str | None) -> str | None:
         explicit = self.resolve_identifier(explicit)
         qualifier = self.resolve_identifier(qualifier)

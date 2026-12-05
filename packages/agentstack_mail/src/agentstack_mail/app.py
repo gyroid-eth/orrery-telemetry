@@ -3334,8 +3334,11 @@ async def _get_or_create_agent(
 ) -> Agent:
     if project.id is None:
         raise ValueError("Project must have an id before creating agents.")
-    legacy = (await _get_agent(project, name or "")
-              if getattr(project, "_origin_agents", None) is not None else None)
+    origin = getattr(project, "_origin_agents", None)
+    # With a retained key, a name nobody holds registers a new agent like an
+    # omitted key does; the loop below still refuses every agent from the cutover.
+    legacy = (await _find_origin_agent(project, name, origin)
+              if origin is not None and name and sanitize_agent_name(name) else None)
     mode = getattr(settings, "agent_name_enforcement_mode", "coerce").lower()
     explicit_name_used = False
     window_uuid = getattr(settings, "window_identity_uuid", "") or ""
@@ -3477,7 +3480,7 @@ async def _get_or_create_agent(
             if legacy is not None:
                 agent = await session.get(Agent, legacy.id)
                 if agent is None or agent.project_id != project.id:
-                    raise ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+                    raise _origin_mismatch()
                 agent = await update_existing_agent(session, agent)
                 break
             # Preserve exact legacy names, then detect their normalized aliases.
@@ -3487,6 +3490,8 @@ async def _get_or_create_agent(
                 desired_name,
             )
             if agent:
+                if origin is not None and _is_cutover_agent(project, agent):
+                    raise _origin_mismatch()
                 agent = await update_existing_agent(session, agent)
                 break
 
@@ -3620,17 +3625,48 @@ def _resolve_agent_from_rows(agents: Sequence[Agent], name: str) -> Optional[Age
     )
 
 
-async def _get_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Agent:
-    from_id = next(
-        (origin[key] for key in _agent_name_lookup_values(name) if key in origin),
-        None,
-    )
-    if from_id is not None:
-        async with get_session() as session:
+def _origin_mismatch() -> ToolExecutionError:
+    return ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+
+
+def _is_cutover_agent(project: Project, agent: Agent) -> bool:
+    return agent.id in project.__dict__["_instance_scope"].cutover_agent_ids()
+
+
+async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Optional[Agent]:
+    """Resolve a name given with a retained project key; None when no agent has it.
+
+    A name the key had at the cutover keeps its original agent, and any other
+    agent from the cutover is refused, so a name cannot reach another
+    project's agent. An agent registered after the cutover is in no origin
+    list and every retained key reaches it: bindings written before the
+    cutover keep sending these keys.
+    """
+    lookup_values = _agent_name_lookup_values(name)
+    from_id = next((origin[key] for key in lookup_values if key in origin), None)
+    async with get_session() as session:
+        if from_id is not None:
             agent = await session.get(Agent, from_id)
-        if agent is not None and agent.project_id == project.id:
-            return agent
-    raise ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+            if agent is not None and agent.project_id == project.id:
+                return agent
+            raise _origin_mismatch()
+        result = await session.execute(
+            select(Agent).where(
+                Agent.project_id == project.id,
+                func.lower(Agent.name).in_(lookup_values),
+            )
+        )
+        agent = _resolve_agent_from_rows(result.scalars().all(), name)
+    if agent is not None and _is_cutover_agent(project, agent):
+        raise _origin_mismatch()
+    return agent
+
+
+async def _get_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Agent:
+    agent = await _find_origin_agent(project, name, origin)
+    if agent is None:
+        raise _origin_mismatch()
+    return agent
 
 
 def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
@@ -6898,7 +6934,12 @@ def build_mcp_server() -> FastMCP:
                 )
                 origin = getattr(project, "_origin_agents", None)
                 if origin is not None:
-                    eligible = eligible.where(cast(Any, Agent.id).in_(origin.values()))
+                    # The key's own agents from the cutover, and everyone registered since.
+                    cutover = project.__dict__["_instance_scope"].cutover_agent_ids()
+                    eligible = eligible.where(_sa_or(
+                        cast(Any, Agent.id).in_(origin.values()),
+                        cast(Any, Agent.id).not_in(cutover),
+                    ))
                 _bcast_result = await _bcast_session.execute(eligible)
                 _bcast_rows = _bcast_result.all()
             sender_lower = sender_name.lower().strip()
