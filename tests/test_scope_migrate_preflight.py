@@ -12,6 +12,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -99,8 +100,15 @@ def _unix_socket(path: Path) -> None:
     path.chmod(0o600)
 
 
-def test_managed_sockets_are_enumerated_and_permission_checked(tmp_path):
-    base = tmp_path / "tmp"
+@pytest.fixture
+def short_path():
+    # Unix socket addresses and shebangs have independent byte limits.
+    with tempfile.TemporaryDirectory(prefix="scope-", dir="/tmp") as directory:
+        yield Path(directory).resolve()
+
+
+def test_managed_sockets_are_enumerated_and_permission_checked(short_path):
+    base = short_path
     global_dir = base / f"orrery-tmux-{os.getuid()}"
     global_dir.mkdir(parents=True)
     global_dir.chmod(0o700)
@@ -361,10 +369,10 @@ def test_signals_directory_group_write_is_detected(tmp_path):
         stack.close()
 
 
-def test_shebang_and_candidate_python_accept_a_safe_path_in_a_home_with_spaces(tmp_path):
+def test_shebang_and_candidate_python_accept_a_safe_path_in_a_home_with_spaces(tmp_path, short_path):
     home = tmp_path / "home with space"
     home.mkdir()
-    python = tmp_path / "tools/python3"
+    python = short_path / "tools/python3"
     _write_executable(python, "#!/bin/sh\nexit 0\n")
     state = {"bootstrap_python": str(python)}
     mail = {"state": "absent", "db": "", "deployment": "", "mcp_url": "", "pidfile": ""}
@@ -778,10 +786,10 @@ def test_recorded_invalid_tool_value_and_world_writable_parent(tmp_path):
     assert checks.resolve_tool("tmux", search_dirs=[str(parent)]) is None
 
 
-def test_bootstrap_shebang_is_separate_from_candidate_venv(tmp_path):
+def test_bootstrap_shebang_is_separate_from_candidate_venv(tmp_path, short_path):
     home = tmp_path / "home with space"
     home.mkdir()
-    bootstrap = tmp_path / "tools/python3"
+    bootstrap = short_path / "tools/python3"
     _write_executable(bootstrap, "#!/bin/sh\nexit 0\n")
     venv = home / "venv"
     candidate = venv / "bin/python"
@@ -1063,8 +1071,8 @@ def test_legacy_loop_requires_shell_as_executable_and_reports_unverified(tmp_pat
     assert result["verified"] is False and result["loops"] == []
 
 
-def test_valid_unicode_shebang_path_is_allowed(tmp_path):
-    path = str(tmp_path / "検証-py")
+def test_valid_unicode_shebang_path_is_allowed(short_path):
+    path = str(short_path / "検証-py")
     assert checks.shebang_safe(path) is True
 
 
@@ -1257,8 +1265,8 @@ def test_component_only_capability_map_is_not_legacy_absent():
         item["capability"] for item in gate["missing"]}
 
 
-def test_legacy_tmux_tmpdir_socket_is_enumerated(tmp_path):
-    base = tmp_path / "tmux-tmp"
+def test_legacy_tmux_tmpdir_socket_is_enumerated(short_path):
+    base = short_path
     legacy = base / f"tmux-{os.getuid()}"
     legacy.mkdir(parents=True)
     legacy.chmod(0o700)
@@ -1870,6 +1878,29 @@ def test_dashboard_data_argument_does_not_bind_a_supervisor(tmp_path):
     finally:
         child.terminate()
         child.wait(timeout=5)
+
+
+def test_darwin_framework_python_is_recognized_as_a_service_supervisor(tmp_path, monkeypatch):
+    monkeypatch.setattr(checks.sys, "platform", "darwin")
+    python = ("/Library/Frameworks/Python.framework/Versions/3.12/Resources/"
+              "Python.app/Contents/MacOS/Python")
+    dashboard_runner = str(tmp_path / "dashboard/service_runner.py")
+    assert checks._python_executes_script([python, dashboard_runner], dashboard_runner)
+    assert not checks._python_executes_script(["/tmp/Python", dashboard_runner], dashboard_runner)
+    assert not checks._python_executes_script([python, "-c", "pass", dashboard_runner],
+                                             dashboard_runner)
+
+    mail_runner = str(tmp_path / "mail-service/run-agentstack-mail.sh")
+    supervisor = str(tmp_path / "bin/lib/mail_log_runner.py")
+    arguments = [python, supervisor, "--", "/bin/bash", mail_runner]
+    monkeypatch.setattr(checks, "_process_arguments", lambda pid: arguments)
+    monkeypatch.setattr(checks, "_process_uid", lambda pid: os.getuid())
+    monkeypatch.setattr(checks, "_process_birth_token", lambda pid: "darwin:birth")
+
+    assert checks._is_log_runner_supervisor(123, mail_runner, os.getuid()) == "darwin:birth"
+    assert checks._is_log_runner_supervisor(123, mail_runner + ".other", os.getuid()) is None
+    arguments[0] = "/tmp/Python"
+    assert checks._is_log_runner_supervisor(123, mail_runner, os.getuid()) is None
 
 
 def test_dashboard_runtime_and_state_are_private_under_a_permissive_umask(tmp_path):

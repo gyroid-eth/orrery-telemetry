@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -51,8 +52,9 @@ class Stack:
         self.writer = None
         self.sessions = list(sessions)
         self.service_manager = "launchd" if sys.platform == "darwin" else "systemd"
-        self.tmux_root = tmp_path / "tmux-tmp"
-        self.tmux_root.mkdir(mode=0o700)
+        # The macOS Unix socket address limit is shorter than pytest's TMPDIR.
+        self._tmux_tmp = tempfile.TemporaryDirectory(prefix="scope-tmux-", dir="/tmp")
+        self.tmux_root = Path(self._tmux_tmp.name).resolve()
         self.tmux_rc = 0
         self.hide_tmux = False
         self.launchctl_rc = 0
@@ -80,6 +82,7 @@ class Stack:
         if self.writer is not None:
             self.writer.close()
             self.writer = None
+        self._tmux_tmp.cleanup()
 
     def _write_stack(self, projects, windows, scope_mode, deployment_db, keep_writer):
         db = self.home / "mail/storage.sqlite3"

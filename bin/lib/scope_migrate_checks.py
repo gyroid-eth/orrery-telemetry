@@ -821,6 +821,13 @@ def _is_python_basename(value):
     return re.fullmatch(r"python(?:\d+(?:\.\d+)?t?)?", Path(value).name) is not None
 
 
+def _is_macos_framework_python(value):
+    # The python.org launcher execs the framework's app with this argv[0].
+    path = Path(value)
+    return (sys.platform == "darwin" and path.is_absolute()
+            and path.parts[-4:] == ("Python.app", "Contents", "MacOS", "Python"))
+
+
 def _python_executes_script(arguments, target):
     """True only when argv really runs ``target`` as a Python script.
 
@@ -838,7 +845,7 @@ def _python_executes_script(arguments, target):
             return True
     except (OSError, ValueError):
         return False
-    if not _is_python_basename(first):
+    if not (_is_python_basename(first) or _is_macos_framework_python(first)):
         return False
     index = 1
     count = len(arguments)
@@ -1887,7 +1894,8 @@ def _is_log_runner_supervisor(pid, runner, uid):
     if not arguments or _process_uid(pid) != uid:
         return None
     python = Path(str(arguments[0])).name if arguments else ""
-    if not (python.startswith("python") or python.endswith("python3")):
+    if not (python.startswith("python") or python.endswith("python3")
+            or _is_macos_framework_python(str(arguments[0]))):
         return None
     if len(arguments) < 5:
         return None

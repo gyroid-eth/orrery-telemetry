@@ -133,8 +133,14 @@ def test_wait_rechecks_only_the_target_service(tmp_path, replies, timeout, expec
         'case "$count" in\n' + "\n".join(cases) + "\nesac\nexit 90\n"
     )
     fake = _fake_launchctl(tmp_path, body)
+    # Check the reply sequence independently of worker scheduling delays.
+    # Unsetting SECONDS removes Bash's special wall-clock behavior.
+    script = (
+        "unset SECONDS\nSECONDS=0\n"
+        f"agentstack_wait_launchd_unloaded gui/501 org.example.job {timeout}"
+    )
     assert _run_with_helper(
-        tmp_path, fake, f"agentstack_wait_launchd_unloaded gui/501 org.example.job {timeout}",
+        tmp_path, fake, script,
     ) == expected
     assert int(counter.read_text()) == len(replies)
 
@@ -873,7 +879,8 @@ def test_dashboard_unobservable_unload_keeps_the_plist_and_does_not_fallback(tmp
     assert not fallback.exists()
 
 
-def _autostart_staging_scenario(tmp_path, unit, *, restore_copy_fails=False, backup=None):
+def _autostart_staging_scenario(tmp_path, unit, *, restore_copy_fails=False, backup=None,
+                                enable_fails=False):
     installer = ROOT / "scripts/install.sh"
     render_name = f"render_mail_{unit}_unit"
     enable_name = f"enable_mail_{unit}"
@@ -890,12 +897,18 @@ def _autostart_staging_scenario(tmp_path, unit, *, restore_copy_fails=False, bac
         live.with_suffix(".plist.prev").write_bytes(backup)
     (tmp_path / "service.env").write_text("# live\n", encoding="utf-8")
     calls = tmp_path / "launchctl-calls"
-    fake = _fake_launchctl(tmp_path, f"echo called >> {shlex.quote(str(calls))}\n" + """\
+    launchctl_body = """\
 case "$1" in
   bootstrap) exit 1 ;;
   *) exit 0 ;;
 esac
-""")
+"""
+    if enable_fails:
+        launchctl_body = "exit 1\n"
+    log = shlex.quote(str(calls))
+    fake = _fake_launchctl(
+        tmp_path, f"""printf '%s\\n' "$1" >> {log}\n""" + launchctl_body,
+    )
     (fake / "uname").write_text("#!/bin/sh\necho Darwin\n", encoding="utf-8")
     (fake / "uname").chmod(0o755)
     script = "\n".join(
@@ -918,16 +931,16 @@ esac
             "AGENT_MAIL_WATCHER_KIND=''",
             "DRY_RUN=false",
             "say() { :; }",
-            "warn() { :; }",
+            'warn() { printf "%s\\n" "$*" >&2; }',
             "plan() { :; }",
             'die() { printf "DIE %s\\n" "$*" >&2; exit 1; }',
-            "wait_for_launchd_unload() { return 0; }" if restore_copy_fails else
-            "wait_for_launchd_unload() { return 2; }",
+            f"wait_for_launchd_unload() {{ echo wait >> {log}; "
+            f"return {0 if restore_copy_fails else 2}; }}",
             'cp() { [[ "$1" != *.prev ]] && command cp "$@"; }' if restore_copy_fails else "",
             "mail_autostart_environment() { printf 'HOME=%s\\n' \"$HOME\"; }",
             "mail_watcher_environment() { printf 'HOME=%s\\n' \"$HOME\"; }",
             "migrate_legacy_mail_watcher_lock() { :; }",
-            "stop_tmux_mail_watcher() { :; }",
+            f"stop_tmux_mail_watcher() {{ echo stop-tmux >> {log}; }}",
             "start_supervised_background() { :; }",
             f". {shlex.quote(str(ROOT / 'scripts/lib/launchd_helpers.sh'))}",
             _extract_function(installer, "restore_launchd_plist"),
@@ -935,6 +948,7 @@ esac
             render,
             enable,
             enable_name,
+            "echo install-continued",
         ]
     )
     done = None
@@ -946,6 +960,25 @@ esac
             capture_output=True,
         )
     return done, live, original
+
+
+@pytest.mark.parametrize("unit,label", [
+    ("autostart", "org.example.trigger"),
+    ("watcher", "org.example.watcher"),
+])
+def test_launchd_install_continues_when_mail_enable_fails(tmp_path, unit, label):
+    backup = plistlib.dumps({"Label": label, "ProgramArguments": ["/bin/sleep", "2"]})
+    done, live, original = _autostart_staging_scenario(
+        tmp_path, unit, backup=backup, enable_fails=True,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "install-continued" in done.stdout
+    assert "could not enable the ORRERY Mail" in done.stderr
+    assert live.read_bytes() == original
+    assert live.with_suffix(".plist.prev").read_bytes() == backup
+    assert not list(live.parent.glob("*.staging*"))
+    assert (tmp_path / "launchctl-calls").read_text().splitlines() == ["enable", "enable"]
 
 
 @pytest.mark.parametrize("unit", ["autostart", "watcher"])

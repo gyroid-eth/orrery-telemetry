@@ -4953,14 +4953,10 @@ enable_mail_autostart() {
     if [[ "$kind" == "launchd" && ( -e "$AGENT_MAIL_AUTOSTART_PATH.prev" || -L "$AGENT_MAIL_AUTOSTART_PATH.prev" ) ]]; then
       previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
       validate_launchd_plist_backup "$previous" "$MAIL_AUTOSTART_LABEL"
-    elif [[ -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
+    elif [[ "$kind" != "launchd" && -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
       previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
       rm -f "$previous"
-      if [[ "$kind" == "launchd" ]]; then
-        restore_launchd_plist "$AGENT_MAIL_AUTOSTART_PATH" "$previous" "$previous.staging.$$"
-      else
-        cp "$AGENT_MAIL_AUTOSTART_PATH" "$previous"
-      fi
+      cp "$AGENT_MAIL_AUTOSTART_PATH" "$previous"
     fi
   fi
   # The systemd timer is useless without the service it triggers: restoring only
@@ -5003,6 +4999,10 @@ enable_mail_autostart() {
     local launchd_target="gui/$(id -u)/$MAIL_AUTOSTART_LABEL"
     local autostart_unload_rc=0
     if launchctl enable "$launchd_target"; then
+      if [[ -z "$previous" && -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
+        previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
+        restore_launchd_plist "$AGENT_MAIL_AUTOSTART_PATH" "$previous" "$previous.staging.$$"
+      fi
       launchctl bootout "$launchd_target" 2>/dev/null || true
       # Publish nothing until the same domain confirms the previous job left.
       wait_for_launchd_unload "$launchd_target" || autostart_unload_rc=$?
@@ -5026,6 +5026,9 @@ enable_mail_autostart() {
       fi
     else
       rm -f "$autostart_staging"
+      AGENT_MAIL_AUTOSTART_PATH=""
+      warn "could not enable the ORRERY Mail login trigger in launchd; the running Mail service continues without updating its login trigger"
+      return 0
     fi
 
     # Registration failed.  Keep the old definition on disk and only put the
@@ -5265,14 +5268,10 @@ enable_mail_watcher() {
     if [[ "$kind" == "launchd" && ( -e "$AGENT_MAIL_WATCHER_PATH.prev" || -L "$AGENT_MAIL_WATCHER_PATH.prev" ) ]]; then
       previous="$AGENT_MAIL_WATCHER_PATH.prev"
       validate_launchd_plist_backup "$previous" "$MAIL_WATCHER_LABEL"
-    elif [[ -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
+    elif [[ "$kind" != "launchd" && -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
       previous="$AGENT_MAIL_WATCHER_PATH.prev"
       rm -f "$previous"
-      if [[ "$kind" == "launchd" ]]; then
-        restore_launchd_plist "$AGENT_MAIL_WATCHER_PATH" "$previous" "$previous.staging.$$"
-      else
-        cp "$AGENT_MAIL_WATCHER_PATH" "$previous"
-      fi
+      cp "$AGENT_MAIL_WATCHER_PATH" "$previous"
     fi
   fi
   local watcher_staging=""
@@ -5295,12 +5294,15 @@ enable_mail_watcher() {
     return 0
   fi
 
-  stop_tmux_mail_watcher
-
   if [[ "$kind" == "launchd" ]]; then
     local launchd_target="gui/$(id -u)/$MAIL_WATCHER_LABEL"
     local watcher_unload_rc=0
     if launchctl enable "$launchd_target"; then
+      if [[ -z "$previous" && -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
+        previous="$AGENT_MAIL_WATCHER_PATH.prev"
+        restore_launchd_plist "$AGENT_MAIL_WATCHER_PATH" "$previous" "$previous.staging.$$"
+      fi
+      stop_tmux_mail_watcher
       launchctl bootout "$launchd_target" 2>/dev/null || true
       # Publish the new watcher definition only after the old job is proven gone.
       wait_for_launchd_unload "$launchd_target" || watcher_unload_rc=$?
@@ -5327,6 +5329,9 @@ enable_mail_watcher() {
       fi
     else
       rm -f "$watcher_staging"
+      AGENT_MAIL_WATCHER_PATH=""
+      warn "could not enable the ORRERY Mail watcher in launchd; Mail notifications can continue through the tmux watcher started by $BIN_DIR/agent-start"
+      return 0
     fi
 
     launchctl bootout "$launchd_target" 2>/dev/null || true
@@ -5353,6 +5358,7 @@ enable_mail_watcher() {
       rm -f "$AGENT_MAIL_WATCHER_PATH"
     fi
   else
+    stop_tmux_mail_watcher
     # `enable --now` leaves an already-running service on the old unit file;
     # restart so the rendered one is what actually runs.
     if systemctl --user daemon-reload && \
