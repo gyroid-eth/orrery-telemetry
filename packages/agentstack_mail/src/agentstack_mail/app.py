@@ -3235,9 +3235,12 @@ async def _generate_unique_agent_name(
     name_hint: Optional[str] = None,
 ) -> str:
     archive = await ensure_archive(settings, project.slug)
+    reserved = _cutover_agent_names(project)
 
     async def available(candidate: str) -> bool:
-        return not await _agent_name_exists(project, candidate) and not (archive.root / "agents" / candidate).exists()
+        return (candidate.lower() not in reserved
+                and not await _agent_name_exists(project, candidate)
+                and not (archive.root / "agents" / candidate).exists())
 
     mode = getattr(settings, "agent_name_enforcement_mode", "coerce").lower()
     if name_hint:
@@ -3495,6 +3498,16 @@ async def _get_or_create_agent(
                 agent = await update_existing_agent(session, agent)
                 break
 
+            if desired_name.lower() in _cutover_agent_names(project):
+                # A name from any retained roster keeps pointing at its cutover
+                # agent, so a new row with that name would shadow the lookup.
+                raise ToolExecutionError(
+                    "INVALID_ARGUMENT",
+                    f"Agent name '{desired_name}' was used at the Mail scope cutover and cannot be reused.",
+                    recoverable=True,
+                    data={"provided_name": desired_name},
+                )
+
             candidate = Agent(
                 project_id=project.id,
                 name=desired_name,
@@ -3630,7 +3643,13 @@ def _origin_mismatch() -> ToolExecutionError:
 
 
 def _is_cutover_agent(project: Project, agent: Agent) -> bool:
-    return agent.id in project.__dict__["_instance_scope"].cutover_agent_ids()
+    return agent.id in project.__dict__["_instance_scope"].cutover_agent_ids
+
+
+def _cutover_agent_names(project: Project) -> frozenset[str]:
+    """Names that must not be taken by a new agent in instance scope."""
+    scope = project.__dict__.get("_instance_scope")
+    return scope.cutover_agent_names if scope is not None else frozenset()
 
 
 async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Optional[Agent]:
@@ -3774,15 +3793,28 @@ async def _approve_planned_local_contacts(
 async def _instance_recipients(project: Project, names: Sequence[str]) -> list[str]:
     """Resolve every address before contact automation can change any state."""
     scope = project.__dict__["_instance_scope"]
-    resolved = []
-    for name in names:
-        key, agent_name = _split_qualified_recipient(name)
-        target_project = project if key is None else _select_instance_project(scope, key)
-        agent = await _get_agent(target_project, agent_name)
-        if agent.retired_at is not None:
-            raise ToolExecutionError("RECIPIENT_RETIRED", "The addressed agent is retired.")
-        resolved.append(agent.name)
-    return resolved
+    if not names:
+        return []
+    # Group by the key that selects a project: with many addresses, one query
+    # per group replaces one query per recipient. The roster is unchanged for
+    # the lifetime of the scope, so the cutover checks are cached as well.
+    groups: dict[str | None, list[tuple[int, str]]] = {}
+    targets: dict[str | None, Project] = {}
+    for index, address in enumerate(names):
+        key, agent_name = _split_qualified_recipient(address)
+        if key not in groups:
+            groups[key] = []
+            targets[key] = project if key is None else _select_instance_project(scope, key)
+        groups[key].append((index, agent_name))
+    resolved: dict[int, str] = {}
+    for key, group in groups.items():
+        agents = await _get_agents_batch(targets[key], [agent_name for _, agent_name in group])
+        for index, agent_name in group:
+            agent = agents[agent_name]
+            if agent.retired_at is not None:
+                raise ToolExecutionError("RECIPIENT_RETIRED", "The addressed agent is retired.")
+            resolved[index] = agent.name
+    return [resolved[index] for index in range(len(names))]
 
 
 def _instance_contact_key(scope: InstanceScope, key: str | None, qualifier: str | None) -> str | None:
@@ -3962,20 +3994,41 @@ async def _get_agents_batch(project: Project, names: Sequence[str]) -> dict[str,
             seen.add(lowered)
             lowered_names.append(lowered)
 
+    origin = getattr(project, "_origin_agents", None)
+    origin_ids: dict[str, int] = {}
+    if origin is not None:
+        for name, lookup_values in lookup_values_by_name.items():
+            from_id = next((origin[value] for value in lookup_values if value in origin), None)
+            if from_id is not None:
+                origin_ids[name] = from_id
+
+    conditions = [func.lower(Agent.name).in_(lowered_names)]
+    if origin_ids:
+        # The roster maps requested names to stable IDs; this list is bounded
+        # by the addresses in one call, not by the size of the cutover roster.
+        conditions = [_sa_or(Agent.id.in_(sorted(set(origin_ids.values()))), *conditions)]
     async with get_session() as session:
         result = await session.execute(
-            select(Agent).where(Agent.project_id == project.id, func.lower(Agent.name).in_(lowered_names))
+            select(Agent).where(Agent.project_id == project.id, *conditions)
         )
         agents = result.scalars().all()
 
     by_lower = {agent.name.lower(): agent for agent in agents}
+    by_id = {agent.id: agent for agent in agents}
     resolved: dict[str, Agent] = {}
     missing: list[str] = []
     for name in names:
-        agent = next(
-            (by_lower[value] for value in lookup_values_by_name.get(name, ()) if value in by_lower),
-            None,
-        )
+        if name in origin_ids:
+            agent = by_id.get(origin_ids[name])
+            if agent is None or agent.project_id != project.id:
+                raise _origin_mismatch()
+        else:
+            agent = next(
+                (by_lower[value] for value in lookup_values_by_name.get(name, ()) if value in by_lower),
+                None,
+            )
+            if agent is not None and origin is not None and _is_cutover_agent(project, agent):
+                raise _origin_mismatch()
         if agent is None:
             missing.append(name)
         else:
@@ -6928,26 +6981,27 @@ def build_mcp_server() -> FastMCP:
             await ensure_schema()
             async with get_session() as _bcast_session:
                 _bcast_cutoff = _aware_utc() - timedelta(days=30)
-                eligible = select(Agent.name, Agent.contact_policy, Agent.retired_at).where(
+                eligible = select(Agent.id, Agent.name, Agent.contact_policy, Agent.retired_at).where(
                     cast(Any, Agent.project_id == project.id),
                     cast(Any, Agent.last_active_ts > _bcast_cutoff),
                 )
                 origin = getattr(project, "_origin_agents", None)
-                if origin is not None:
-                    # The key's own agents from the cutover, and everyone registered since.
-                    cutover = project.__dict__["_instance_scope"].cutover_agent_ids()
-                    eligible = eligible.where(_sa_or(
-                        cast(Any, Agent.id).in_(origin.values()),
-                        cast(Any, Agent.id).not_in(cutover),
-                    ))
                 _bcast_result = await _bcast_session.execute(eligible)
                 _bcast_rows = _bcast_result.all()
+                if origin is not None:
+                    # The key's own agents from the cutover, and everyone
+                    # registered since. Filtering here keeps a roster of any
+                    # size out of the SQL variable list.
+                    cutover = project.__dict__["_instance_scope"].cutover_agent_ids
+                    own = set(origin.values())
+                    _bcast_rows = [row for row in _bcast_rows
+                                   if row[0] in own or row[0] not in cutover]
             sender_lower = sender_name.lower().strip()
             to = [
-                row[0] for row in _bcast_rows
-                if row[0].lower() != sender_lower
-                and (row[1] or "auto").lower() != "block_all"
-                and row[2] is None  # skip retired agents
+                row[1] for row in _bcast_rows
+                if row[1].lower() != sender_lower
+                and (row[2] or "auto").lower() != "block_all"
+                and row[3] is None  # skip retired agents
             ]
             if not to:
                 await ctx.info("[warn] Broadcast: no eligible recipients found (sender is the only active agent).")

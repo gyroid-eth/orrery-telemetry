@@ -81,7 +81,8 @@ def test_project_mode_refuses_every_omitted_scope_before_writes(store, tmp_path,
 
 def set_scope(store, keys, names):
     with closing(sqlite3.connect(store)) as conn, conn:
-        conn.execute("CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("DELETE FROM namespace_metadata")
         conn.executemany("INSERT INTO namespace_metadata VALUES (?,?)", [
             ("scope_mode", "instance"),
             ("legacy_project_keys_json", json.dumps(keys)),
@@ -395,5 +396,107 @@ def test_legacy_project_alias_never_follows_replaced_stored_directory(store, tmp
             await assert_refused(client, "whois", "PROJECT_NOT_FOUND",
                                  project_key=str(actual), agent_name=target["name"])
             assert (await call(client, "whois", project_key=str(stored), agent_name=target["name"]))["id"] == target["id"]
+
+    asyncio.run(run())
+
+
+def test_cutover_roster_is_computed_once():
+    from agentstack_mail.models import Project
+    from agentstack_mail.single_scope import InstanceScope
+
+    scope = InstanceScope(
+        Project(slug="fixture", human_key="/fixture"),
+        {"first": {"AlphaFixture": 1, "BetaFixture": 2}, "second": {"GammaFixture": 3}},
+    )
+    assert scope.cutover_agent_ids == frozenset({1, 2, 3})
+    assert scope.cutover_agent_names == frozenset({"alphafixture", "betafixture", "gammafixture"})
+    # The roster cannot change while the scope lives; a broadcast or a send
+    # with many addresses must not rebuild it for every lookup.
+    assert scope.cutover_agent_ids is scope.cutover_agent_ids
+    assert scope.cutover_agent_names is scope.cutover_agent_names
+
+
+def test_instance_recipients_resolve_in_one_batch(store, tmp_path, monkeypatch):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
+            for name in ("AlphaFixture", "BetaFixture", "GammaFixture"):
+                await call(client, "register_agent", project_key=canonical["human_key"],
+                           name=name, program="codex", model="fixture")
+            set_scope(store, [], {})
+        project = await app._get_project_by_identifier(None)
+        batches = []
+        original = app._get_agents_batch
+
+        async def counted(target, names):
+            batches.append(list(names))
+            return await original(target, names)
+
+        monkeypatch.setattr(app, "_get_agents_batch", counted)
+        resolved = await app._instance_recipients(project, ["BetaFixture", "GammaFixture"])
+        assert resolved == ["BetaFixture", "GammaFixture"]
+        # Recipients share one batch lookup. Per-recipient resolution would
+        # not call this helper at all.
+        assert batches == [["BetaFixture", "GammaFixture"]], batches
+
+    asyncio.run(run())
+
+
+def test_broadcast_keeps_a_large_cutover_roster_out_of_the_query(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, second, target = await merge_projects(client, store, tmp_path)
+            blue = await call(client, "whois", agent_name="BlueLake")
+            later = await call(client, "register_agent", name="LaterFixture", program="codex",
+                               model="fixture", registration_token="later-owner")
+            bulk_key = str(tmp_path / "bulk-project")
+            # Larger than SQLite's highest common variable ceiling (250,000),
+            # so expanding the roster into NOT IN would fail before filtering.
+            bulk = {f"BulkFixture{index}": 100000 + index for index in range(260001)}
+            set_scope(
+                store,
+                [first["human_key"], second["human_key"], bulk_key],
+                {
+                    first["human_key"]: {"BlueLake": blue["id"]},
+                    second["human_key"]: {"GreenPond": target["id"]},
+                    bulk_key: bulk,
+                },
+            )
+            result = await call(client, "send_message", project_key=first["human_key"],
+                                sender_name="BlueLake", to=[], broadcast=True,
+                                subject="Fixture", body_md="Fixture.")
+            delivered = {name for delivery in result["deliveries"] for name in delivery["payload"]["to"]}
+            # The key's own cutover agent (the sender) is excluded, the other
+            # project's cutover agent is excluded, and the post-cutover agent
+            # is reached from every retained key.
+            assert delivered == {"LaterFixture"}, (delivered, later)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("key_field", [None, "human_key", "slug"])
+def test_cutover_name_is_refused_for_a_new_registration(store, tmp_path, key_field):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, second, target = await merge_projects(client, store, tmp_path, rename=True)
+            params = {"name": "GreenPond", "program": "codex", "model": "fixture",
+                      "registration_token": "new-owner"}
+            if key_field is not None:
+                params["project_key"] = first[key_field]
+            baseline = counts(store)
+            await assert_refused(client, "register_agent", "cutover", **params)
+            assert counts(store) == baseline
+
+    asyncio.run(run())
+
+
+def test_generated_name_skips_a_cutover_name(store, tmp_path, monkeypatch):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            await merge_projects(client, store, tmp_path, rename=True)
+            candidates = iter(["GreenPond", "FreshLake"])
+            monkeypatch.setattr(app, "generate_agent_name", lambda: next(candidates))
+            agent = await call(client, "register_agent", program="codex", model="fixture")
+            assert agent["name"] == "FreshLake"
 
     asyncio.run(run())

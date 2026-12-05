@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,6 +35,24 @@ def test_token_only_exit_retires_the_row_resume_unretired(resume, mail, tmp_path
     assert (token.read_bytes(), token.stat().st_mode) == before
     assert not (runtime / "child-agents" / f"{NAME}.json").exists()
     assert TOKEN not in process.stdout + process.stderr + json.dumps(launches)
+
+
+def test_token_only_exit_in_instance_scope_omits_the_canonical_key(resume, mail, tmp_path, monkeypatch):
+    """A resume that started in instance scope must retire in instance scope."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    result = server.do_resume(NAME, open_terminal=False)
+    assert result["ok"], result
+    body = launches[0][-1]
+    assert ("AGENTSTACK_CLEANUP_RETIRE_ONLY=1 AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 "
+            "/bin/bash") in body, body
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
+    assert "retirement unconfirmed" not in process.stderr, process.stderr
+    retires = [arguments for method, arguments in mail if method == "retire_agent"]
+    assert retires == [{"agent_name": NAME, "registration_token": TOKEN}], mail
 
 
 def test_token_only_exit_leaves_a_row_that_was_active_before_resume(resume, mail, tmp_path):

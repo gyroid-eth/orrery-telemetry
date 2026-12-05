@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import bindparam, select, text
@@ -93,9 +94,15 @@ class InstanceScope:
         key = self.resolve_identifier(identifier)
         return self.legacy_agents.get(key) if key is not None else None
 
+    @cached_property
     def cutover_agent_ids(self) -> frozenset[int]:
         """Every agent that one of the retained projects had at the cutover."""
         return frozenset(agent_id for names in self.legacy_agents.values() for agent_id in names.values())
+
+    @cached_property
+    def cutover_agent_names(self) -> frozenset[str]:
+        """Every lowercase agent name a retained project had at the cutover."""
+        return frozenset(name.lower() for names in self.legacy_agents.values() for name in names)
 
     def contact_key(self, explicit: str | None, qualifier: str | None) -> str | None:
         explicit = self.resolve_identifier(explicit)
