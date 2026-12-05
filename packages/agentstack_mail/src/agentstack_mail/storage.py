@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -3470,6 +3471,313 @@ async def get_historical_inbox_snapshot(
 _SIGNAL_DEBOUNCE: dict[tuple[str, str, Any], float] = {}
 
 
+def _signal_component(value: Any, what: str) -> str:
+    """Return one safe path component for the signal tree.
+
+    Signal names come from project slugs, agent names and message ids.  A
+    separator or a dot component would escape the intended directory, and an
+    empty name would address its parent, so those are refused rather than
+    silently normalised.
+    """
+
+    text = str(value)
+    if not text or text in {".", ".."} or "/" in text or "\\" in text or "\x00" in text:
+        raise ValueError(f"unsafe {what} for a notification signal: {text!r}")
+    return text
+
+
+def _signal_dir_fd_supported() -> bool:
+    return (
+        os.name != "nt"
+        and os.open in os.supports_dir_fd
+        and os.mkdir in os.supports_dir_fd
+        and hasattr(os, "O_DIRECTORY")
+    )
+
+
+_SIGNAL_SYSTEM_SYMLINKS = {
+    "/tmp",
+    "/var",
+    "/etc",
+    "/home",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/opt",
+}
+
+
+def _verify_signal_ancestors(path: Path) -> None:
+    """Reject a write path whose ancestors are replaceable or redirected.
+
+    A directory owned by someone else, or writable by group/other without the
+    sticky bit, lets another account swap a component between the check and the
+    write.  A symlink below a user-controlled directory is refused outright;
+    the few system symlinks macOS uses (``/tmp`` and friends) are followed only
+    because they are root-owned, sticky or read-only anchors.
+    """
+
+    current = Path(path.anchor or "/")
+    for part in path.parts[1:]:
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            raise
+        if stat.S_ISLNK(info.st_mode):
+            if str(current) not in _SIGNAL_SYSTEM_SYMLINKS:
+                raise OSError(errno.ELOOP, "signal path contains a symlink", str(current))
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError(errno.ENOTDIR, "signal path ancestor is not a directory", str(current))
+        if info.st_uid not in (0, os.getuid()):
+            raise OSError(errno.EPERM, "signal path ancestor is owned by another user", str(current))
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise OSError(errno.EPERM, "signal path ancestor is writable by others", str(current))
+
+
+def _ensure_signal_parent_dir(parent: Path) -> int:
+    """Create missing parent components one at a time and return the deepest fd.
+
+    ``Path.mkdir(parents=True, mode=0o700)`` applies the mode to the final
+    component only; under ``umask 0002`` the intermediate directories become
+    0775 and a second attempt fails the ownership/mode check.  Walk from the
+    deepest verified directory and create each missing component relative to
+    its parent, then fchmod the child before advancing.
+    """
+
+    parent = Path(os.path.abspath(os.fspath(parent)))
+    missing: list[str] = []
+    probe = parent
+    while True:
+        try:
+            probe.lstat()
+            break
+        except FileNotFoundError:
+            if probe == probe.parent:
+                raise OSError(errno.ENOENT, "no existing signal parent directory", str(parent))
+            missing.append(probe.name)
+            probe = probe.parent
+    _verify_signal_ancestors(probe)
+    # An allowed OS alias can be an ancestor of the deepest existing
+    # directory, not only the leaf.  Always verify the physical path too.
+    physical = probe.resolve(strict=True)
+    _verify_signal_ancestors(physical)
+    descriptor = _open_signal_parent_dir(probe)
+    try:
+        for name in reversed(missing):
+            created = False
+            try:
+                os.mkdir(name, 0o700, dir_fd=descriptor)
+                created = True
+            except FileExistsError:
+                pass
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            flags |= getattr(os, "O_CLOEXEC", 0)
+            child = os.open(name, flags, dir_fd=descriptor)
+            try:
+                info = os.fstat(child)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    raise OSError(errno.EPERM, "signal parent is not owned by this user", name)
+                if info.st_mode & 0o022:
+                    raise OSError(errno.EPERM, "signal parent is writable by others", name)
+                if created:
+                    os.fchmod(child, 0o700)
+            except BaseException:
+                os.close(child)
+                raise
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _open_signal_parent_dir(parent: Path) -> int:
+    target = parent
+    try:
+        info = parent.lstat()
+    except OSError:
+        raise
+    if stat.S_ISLNK(info.st_mode):
+        # macOS ships /tmp as a symlink to /private/tmp. The alias itself is an
+        # allowed, root-owned anchor; resolve exactly that anchor to its real
+        # directory before O_NOFOLLOW would reject it. Every deeper component
+        # is still created and opened relative to this fd with O_NOFOLLOW.
+        if str(parent) not in _SIGNAL_SYSTEM_SYMLINKS:
+            raise OSError(errno.ELOOP, "signal parent is a symlink", str(parent))
+        target = parent.resolve(strict=True)
+        # The logical path was checked by _verify_signal_ancestors, but the
+        # real side has its own ancestry (for example /private/tmp).  Verify
+        # that too before creating anything under the fd.
+        _verify_signal_ancestors(target)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(target, flags)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()):
+            raise OSError(errno.EPERM, "signal parent is not a directory owned by this user", str(target))
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise OSError(errno.EPERM, "signal parent is writable by others", str(target))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _signal_open_child_dir(parent_fd: int, name: str) -> int:
+    """Open a child directory relative to *parent_fd*, creating it 0700 if new.
+
+    ``O_NOFOLLOW`` is essential: a symlink planted at ``projects`` or at an
+    agent directory must not redirect signal writes outside the state tree.
+    An existing directory is accepted only when it is a real directory owned by
+    this user; it is never chmod'ed, because a writer does not get to change
+    permissions it did not create.
+    """
+
+    created = False
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
+        created = True
+    except FileExistsError:
+        pass
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    child = os.open(name, flags, dir_fd=parent_fd)
+    try:
+        info = os.fstat(child)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError(errno.EPERM, "signal directory is not owned by this user", name)
+        if info.st_mode & 0o022:
+            raise OSError(errno.EPERM, "signal directory is writable by others", name)
+        if created:
+            # umask may have removed owner bits; this directory is ours.
+            os.fchmod(child, 0o700)
+    except BaseException:
+        os.close(child)
+        raise
+    return child
+
+
+def _write_signal_file_at(directory_fd: int, name: str, payload: str) -> None:
+    """Atomically write a 0600 signal file relative to *directory_fd*."""
+
+    temporary = f".{name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(temporary, flags, 0o600, dir_fd=directory_fd)
+    try:
+        try:
+            os.fchmod(descriptor, 0o600)
+            data = payload.encode("utf-8")
+            offset = 0
+            while offset < len(data):
+                offset += os.write(descriptor, data[offset:])
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except OSError:
+            pass
+        raise
+
+
+def _write_notification_signal_fd_relative(
+    signals_dir: Path,
+    project_slug: str,
+    agent_name: str,
+    msg_id: Any,
+    payload: str,
+) -> None:
+    """Create the signal tree and file by verified, fd-relative operations."""
+
+    project = _signal_component(project_slug, "project")
+    agent = _signal_component(agent_name, "agent")
+    message = _signal_component(msg_id, "message id") if msg_id is not None else None
+
+    root = signals_dir
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    if not root.name:
+        raise ValueError("signals directory has no final component")
+    parent_fd = _ensure_signal_parent_dir(root.parent)
+    open_fds: list[int] = [parent_fd]
+    try:
+        root_fd = _signal_open_child_dir(parent_fd, root.name)
+        open_fds.append(root_fd)
+        projects_fd = _signal_open_child_dir(root_fd, "projects")
+        open_fds.append(projects_fd)
+        project_fd = _signal_open_child_dir(projects_fd, project)
+        open_fds.append(project_fd)
+        agents_fd = _signal_open_child_dir(project_fd, "agents")
+        open_fds.append(agents_fd)
+        if message is None:
+            _write_signal_file_at(agents_fd, f"{agent}.signal", payload)
+        else:
+            agent_fd = _signal_open_child_dir(agents_fd, agent)
+            open_fds.append(agent_fd)
+            _write_signal_file_at(agent_fd, f"{message}.signal", payload)
+    finally:
+        for descriptor in reversed(open_fds):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
+def _write_notification_signal_portable(
+    signals_dir: Path,
+    project_slug: str,
+    agent_name: str,
+    msg_id: Any,
+    payload: str,
+) -> None:
+    """Fallback for platforms without the directory-fd primitives."""
+
+    project = _signal_component(project_slug, "project")
+    agent = _signal_component(agent_name, "agent")
+    message = _signal_component(msg_id, "message id") if msg_id is not None else None
+    base = signals_dir / "projects" / project / "agents"
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if message is None:
+        target = base / f"{agent}.signal"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    else:
+        target = base / agent / f"{message}.signal"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    descriptor = -1
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        # Windows Python 3.11/3.12 has no os.fchmod. The mode passed to open()
+        # is the only permission control there; never turn that absence into a
+        # failed (or unlinked) signal.
+        chmod = getattr(os, "fchmod", None)
+        if chmod is not None:
+            chmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            descriptor = -1
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        if descriptor >= 0:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
 async def emit_notification_signal(
     settings: Settings,
     project_slug: str,
@@ -3506,17 +3814,10 @@ async def emit_notification_signal(
 
     _SIGNAL_DEBOUNCE[debounce_key] = now_ms
 
-    # Build signal file path. Per-message file under agents/{agent}/{msg_id}.signal
-    # so concurrent emits to the same recipient don't overwrite each other (the
-    # historical single-file model lost intermediate messages in burst scenarios).
-    # When msg_id is unavailable (legacy/no-metadata callers), fall back to the
-    # original single-file path to preserve compatibility.
-    signals_dir = Path(settings.notifications.signals_dir).expanduser().resolve()
-    base_dir = signals_dir / "projects" / project_slug / "agents"
-    if msg_id is not None:
-        signal_path = base_dir / agent_name / f"{msg_id}.signal"
-    else:
-        signal_path = base_dir / f"{agent_name}.signal"
+    # The signal tree is created below with verified, fd-relative operations.
+    # Keep the configured path unresolved here: following a symlink before the
+    # write is exactly what would let a planted link redirect the signal.
+    signals_dir = Path(settings.notifications.signals_dir).expanduser()
 
     # Prepare signal content
     signal_data: dict[str, Any] = {
@@ -3541,9 +3842,17 @@ async def emit_notification_signal(
             )
 
     # Write signal file
+    payload = json.dumps(signal_data, indent=2)
+
     def _write_signal() -> None:
-        signal_path.parent.mkdir(parents=True, exist_ok=True)
-        signal_path.write_text(json.dumps(signal_data, indent=2), encoding="utf-8")
+        if _signal_dir_fd_supported():
+            _write_notification_signal_fd_relative(
+                signals_dir, project_slug, agent_name, msg_id, payload
+            )
+        else:
+            _write_notification_signal_portable(
+                signals_dir, project_slug, agent_name, msg_id, payload
+            )
 
     try:
         await _to_thread(_write_signal)

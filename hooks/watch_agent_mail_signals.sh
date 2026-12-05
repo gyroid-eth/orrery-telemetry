@@ -756,8 +756,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' INT TERM
 
-# Ensure signals directory exists
-mkdir -p "$SIGNALS_DIR"
+# Ensure signals directory exists.  The watcher may be the first writer after a
+# login whose inherited umask is group-writable, so create only what is missing
+# under a private umask; never chmod a directory someone else already made.
+if [[ ! -d "$SIGNALS_DIR" ]]; then
+  (umask 077 && mkdir -p "$SIGNALS_DIR")
+fi
 acquire_lock
 
 handle_signal_file() {
@@ -950,7 +954,7 @@ deliver_worker() {
     # Keep the observed session and process with the pane ID. tmux keeps the
     # ID when a pane joins another session.
     local pane_identity observed_session pane_id
-    pane_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name" \
+    pane_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name:" \
         '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' 2>/dev/null) || pane_identity=""
     IFS='|' read -r _ _ observed_session _ pane_id _ <<< "$pane_identity"
     if [[ "$observed_session" != "$session_name" || ! "$pane_id" =~ ^%[0-9]+$ ]]; then

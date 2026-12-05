@@ -2634,7 +2634,9 @@ codex_watch_initial_task() {
 # updating when the launcher gives up is left to finish. Codex children only:
 # nothing else updates itself this way, and the check costs a capture.
 codex_self_update_on_screen() {
-    tmux capture-pane -t "=$1" -p 2>/dev/null | grep -q 'Updating Codex via'
+    # A pane target needs the trailing colon: tmux 3.6+ treats a bare
+    # `=session` as a window target in pane commands and fails to resolve it.
+    tmux capture-pane -t "=$1:" -p 2>/dev/null | grep -q 'Updating Codex via'
 }
 
 # An updating Codex keeps its working directory until this watch confirms
@@ -2658,7 +2660,7 @@ codex_update_watch() {
             break
         fi
         # A capture that fails says nothing about the update: wait.
-        if pane="$(tmux capture-pane -t "=$session" -p 2>/dev/null)" \
+        if pane="$(tmux capture-pane -t "=$session:" -p 2>/dev/null)" \
             && ! printf '%s' "$pane" | grep -q 'Updating Codex via'; then
             if tmux kill-session -t "=$session" >/dev/null 2>&1; then
                 probe_status=0
@@ -4037,7 +4039,7 @@ ${TASK}"
             exit 1
         fi
         if [[ "$WARM_CLAIMED" == true ]]; then
-            WARM_IDENTITY="$(AGENT_NAME= TMUX_PANE="$(tmux display-message -t "=$CHILD_NAME" -p '#{pane_id}')" bash -c '. "$1"; printf "%s" "$RESOLVED_AGENT"' _ "$HOOKS_DIR/resolve-agent-name.sh")"
+            WARM_IDENTITY="$(AGENT_NAME= TMUX_PANE="$(tmux display-message -t "=$CHILD_NAME:" -p '#{pane_id}')" bash -c '. "$1"; printf "%s" "$RESOLVED_AGENT"' _ "$HOOKS_DIR/resolve-agent-name.sh")"
             [[ "$WARM_IDENTITY" == "$CHILD_NAME" ]] || { echo "LAUNCH_IDENTITY_UNAVAILABLE: warm session identity mismatch" >&2; exit 1; }
             # A warm session is already running: the prompt can only be pasted.
             CLAUDE_LAUNCH_EPOCH="$(date +%s)"

@@ -36,6 +36,29 @@ FAKE_LAUNCHCTL = """#!/bin/bash
 echo "$@" >> "$LAUNCHCTL_LOG"
 case "$1" in
   print)
+    # Domain and individual lookups answer different questions.  The domain
+    # listing is what proves the job left after an asynchronous bootout.
+    case "$2" in
+      gui/*/*) ;;
+      gui/*)
+        if [[ -f "$PENDING_UNLOAD" ]]; then
+          count=$(( $(cat "$PRINT_COUNT" 2>/dev/null || echo 0) + 1 ))
+          echo "$count" > "$PRINT_COUNT"
+          if (( count >= 2 )); then
+            rm -f "$PENDING_UNLOAD" "$LOADED_MARKER" "$SERVING_MARKER"
+          fi
+        fi
+        echo "gui/$(id -u) = {"
+        echo "  services = {"
+        if [[ -f "$LOADED_MARKER" ]]; then
+          echo "    123        0    ${AGENTSTACK_MAIL_LAUNCHD_LABEL:-org.orrery.mail}"
+        fi
+        echo "  }"
+        echo "}"
+        exit 0
+        ;;
+      *) exit 113 ;;
+    esac
     if [[ -n "${APPEAR_AFTER_N_PRINTS:-}" ]]; then
       count=$(( $(cat "$PRINT_COUNT" 2>/dev/null || echo 0) + 1 ))
       echo "$count" > "$PRINT_COUNT"
@@ -43,12 +66,16 @@ case "$1" in
         touch "$LOADED_MARKER"
         [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
       fi
-      if [[ ! -f "$LOADED_MARKER" ]]; then exit 113; fi
+      if [[ ! -f "$LOADED_MARKER" ]]; then
+        echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
+        exit 113
+      fi
     fi
     if [[ -n "${APPEAR_AFTER_FIRST_PRINT:-}" && ! -f "$LOADED_MARKER" ]]; then
       # The job loads between the controller's two questions.
       touch "$LOADED_MARKER"
       [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
+      echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
       exit 113
     fi
     if [[ -f "$PENDING_UNLOAD" ]]; then
@@ -71,6 +98,7 @@ case "$1" in
       echo "	pid = ${FORCED_JOB_PID:-$(cat "$LISTENER_PID_FILE")}"
       exit 0
     fi
+    echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
     exit 113
     ;;
   bootout)
@@ -1174,7 +1202,7 @@ def test_fresh_controller_keeps_owned_manager_boundary_and_refuses_foreign_or_wr
         start=text.index(name+'() {');m=re.search(r'^\w+\(\) \{',text[start+len(name)+5:],re.M)
         block=text[start:] if m is None else text[start:start+len(name)+5+m.start()]
         return block[:block.rindex('\n}')+2]
-    body='\n'.join(function(n) for n in ('validate_config','health_ok','start_service','stop_service','status_service'))
+    body='\n'.join(function(n) for n in ('validate_config','health_ok','start_service','stop_service','status_service','wait_launchd_job_unloaded'))
     body+='\nrestart_fixture() {\n'+text.split('\n  restart)\n',1)[1].split('\n    ;;',1)[0]+'\n}\n'
     root=tmp_path/'runtime';root.mkdir();plist=tmp_path/'owned.plist';plist.write_text('fixture')
     log=tmp_path/'manager.log';loaded=tmp_path/'loaded';loaded.touch()
@@ -1191,6 +1219,7 @@ def test_fresh_controller_keeps_owned_manager_boundary_and_refuses_foreign_or_wr
     launchd_supervises_mail() { [[ -f "$TEST_LOADED" ]]; }
     launchd_job_is_ours() { [[ "$TEST_OWNER" == ours ]]; }
     launchd_state() { printf '%s' "$TEST_OWNER"; }
+    agentstack_wait_launchd_unloaded() { [[ ! -f "$TEST_LOADED" ]]; }
     launchd_service_pid() { printf 'fixture-pid'; }
     launchd_service_target() { printf 'gui/test/org.orrery.test.fresh'; }
     launchd_service_plist() { printf '%s' "$TEST_PLIST"; }

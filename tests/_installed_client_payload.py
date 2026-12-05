@@ -28,6 +28,16 @@ def client_library_sources() -> tuple[str, ...]:
     direct = re.findall(
         r'cp "\$REPO_ROOT/(bin/lib/[^"\n]+)" "\$BIN_DIR/lib/[^"\n]+"', text
     )
+    # Exactly one payload entry is optional until its part lands: the
+    # installer copies scope_migrate_checks.py only when the file exists. Any
+    # other missing copy source is a broken payload and must fail the fixture.
+    optional = {"bin/lib/scope_migrate_checks.py"}
+    missing = [
+        relative for relative in direct
+        if relative not in optional and not (ROOT / relative).is_file()
+    ]
+    assert not missing, f"installer client payload is missing: {missing}"
+    direct = [relative for relative in direct if (ROOT / relative).is_file()]
     sources = tuple(dict.fromkeys(direct + list(runtime_contract_sources())))
     assert sources and len({Path(p).name for p in sources}) == len(sources)
     return sources

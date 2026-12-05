@@ -675,7 +675,18 @@ case "$1" in
     exit 125
     ;;
   print)
-    exit 1
+    # A reachable domain with no such service is a confirmed unload; the
+    # bootstrap failure below is what must still fall back to supervised mode.
+    case "$2" in
+      */*/*)
+        echo "Could not find service \"${2##*/}\"" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n  }\n}\n' "$(id -u)"
+        exit 0
+        ;;
+    esac
     ;;
 esac
 exit 0

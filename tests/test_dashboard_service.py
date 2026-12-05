@@ -89,10 +89,17 @@ def _runner_env(tmp_path: pathlib.Path) -> dict[str, str]:
     return env
 
 
+def _root_owner_is_trusted() -> bool:
+    # Some container/rootless hosts map the filesystem root to a uid other than
+    # 0 or the current user. Mail's log-directory guard intentionally rejects
+    # that ancestry, so these full-install fixtures cannot run there.
+    return os.stat("/").st_uid in (0, os.getuid())
+
+
 def _isolated_installer_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "installer-repo"
     repo.mkdir()
-    for directory in ("bin", "dashboard", "scripts", "hooks", "examples"):
+    for directory in ("bin", "dashboard", "scripts", "hooks", "examples", "packages"):
         shutil.copytree(ROOT / directory, repo / directory)
     shutil.copy2(ROOT / "VERSION", repo / "VERSION")
     for name in RUNTIME_CONTRACT_SOURCES:
@@ -179,7 +186,13 @@ def _installer_upgrade_env(
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         mail_port = probe.getsockname()[1]
-    env = os.environ.copy()
+    # An agent-hosted test session carries its own AGENTSTACK_* settings; an
+    # upgrade fixture must start from a clean install environment.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("AGENTSTACK_")
+    }
     env.update({
         "HOME": str(home),
         "CODEX_HOME": str(home / ".codex"),
@@ -332,6 +345,8 @@ def test_launchd_install_explicitly_kickstarts_before_checking_health(
         "tmux": "#!/bin/sh\nexit 0\n",
         "uname": "#!/bin/sh\necho Darwin\n",
         "uv": "#!/bin/sh\nexit 0\n",
+        # A Linux CI host has no macOS launchctl; the dry-run only probes it.
+        "launchctl": "#!/bin/sh\nexit 0\n",
     }.items():
         command = fake_bin / name
         command.write_text(body, encoding="utf-8")
@@ -658,6 +673,10 @@ exit 0
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
 )
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
+)
 def test_launchd_in_place_upgrade_replaces_its_own_listener_with_new_code(
     tmp_path,
 ):
@@ -688,12 +707,45 @@ case "$*" in
       *) exit 9 ;;
     esac
     ;;
-  *) [ "$1" = print ] && exit 1; exit 0 ;;
+  *)
+    if [ "$1" = print ]; then
+      case "$2" in
+        gui/*/*)             # not the dashboard: Mail's individual lookup
+          echo "Could not find service \"$2\"" >&2
+          exit 113
+          ;;
+        gui/*) : ;;          # dashboard's domain listing
+        *) exit 1 ;;
+      esac
+    else
+      # Mail's bootout/bootstrap/enable must not fall into the Dashboard
+      # registration block below and start a second dashboard process.
+      exit 0
+    fi
+    ;;
 esac
 case "$1" in
   print)
-    [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ] || exit 1
-    printf '{\n    pid = %s\n}\n' "$AGENTSTACK_TEST_OLD_PID"
+    case "$2" in
+      */*/*)
+        if [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ]; then
+          printf '    path = %s\n    program = %s\n    pid = %s\n' \
+            "$HOME/Library/LaunchAgents/org.agentstack.test.agentdashboard.plist" \
+            "$AGENTSTACK_HOME/dashboard/service_runner.py" "$AGENTSTACK_TEST_OLD_PID"
+          exit 0
+        fi
+        echo "Could not find service \"$2\"" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n' "$(id -u)"
+        if [ -f "$AGENTSTACK_TEST_LOADED_MARKER" ]; then
+          printf '    123        0    org.agentstack.test.agentdashboard\n'
+        fi
+        printf '  }\n}\n'
+        exit 0
+        ;;
+    esac
     ;;
   bootout)
     if kill -0 "$AGENTSTACK_TEST_OLD_PID" 2>/dev/null; then
@@ -871,6 +923,10 @@ def test_installer_still_rejects_an_unmanaged_listener(tmp_path):
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
 )
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
+)
 def test_supervised_in_place_upgrade_stops_old_pid_and_runs_new_code(tmp_path):
     repo = _isolated_installer_repo(tmp_path)
     _write_marker_dashboard(repo / "dashboard" / "server.py", "supervised-v1")
@@ -882,7 +938,18 @@ def test_supervised_in_place_upgrade_stops_old_pid_and_runs_new_code(tmp_path):
         "uv": "#!/bin/sh\nexit 0\n",
         "launchctl": """#!/bin/sh
 case "$1" in
-  print) exit 1 ;;
+  print)
+    case "$2" in
+      */*/*)
+        echo "Could not find service \"$2\"" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n  }\n}\n' "$(id -u)"
+        exit 0
+        ;;
+    esac
+    ;;
   bootstrap) exit 125 ;;
 esac
 exit 0
@@ -1210,6 +1277,10 @@ def test_installer_skips_old_path_python_for_versioned_candidate(tmp_path):
     os.environ.get("GITHUB_ACTIONS") == "true",
     reason="starts a real dashboard/service process; fails only on GitHub-hosted runners (no interactive user session), cause not isolated yet — run 33846626836",
 )
+@pytest.mark.skipif(
+    not _root_owner_is_trusted(),
+    reason="filesystem root has a remapped uid; Mail log safety rejects this host",
+)
 def test_macos_launchd_bootstrap_failure_falls_back_and_finishes_install(tmp_path):
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
@@ -1226,7 +1297,16 @@ case "$1" in
     exit 125
     ;;
   print)
-    exit 1
+    case "$2" in
+      */*/*)
+        echo "Could not find service \"$2\"" >&2
+        exit 113
+        ;;
+      *)
+        printf 'gui/%s = {\n  services = {\n  }\n}\n' "$(id -u)"
+        exit 0
+        ;;
+    esac
     ;;
 esac
 exit 0
