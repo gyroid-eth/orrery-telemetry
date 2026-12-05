@@ -636,6 +636,7 @@ def test_deck_resume_exec_receives_the_fresh_launch_pair(policy_env, monkeypatch
         "fi\n"
         "case \"${1:-}\" in\n"
         "  display-message) printf '%s\\n' \"$FAKE_TMUX_SESSION\" ;;\n"
+        "  set-environment) exit 0 ;;\n"
         "  has-session) exit 1 ;;\n"
         "  rename-session) exit 1 ;;\n"
         "  *) exit 1 ;;\n"
