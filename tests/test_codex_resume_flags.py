@@ -1599,8 +1599,9 @@ def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_
 @pytest.mark.parametrize(("kind", "expected_status"), [
     ("startup", "0"), ("resume", "1"),
 ])
+@pytest.mark.parametrize("failure", ["setter_fails", "pane_elsewhere", "pane_unset"])
 def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
-    policy_env, tmp_path, kind, expected_status
+    policy_env, tmp_path, kind, expected_status, failure
 ):
     _, project = policy_env
     install_home = tmp_path / "failing-installed-agentstack"
@@ -1647,16 +1648,24 @@ def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
     fakebin.mkdir()
     (fakebin / "tmux").write_text(
         "#!/bin/sh\n"
-        "if [ \"$1\" = set-environment ]; then exit 1; fi\n"
-        f"exec {shlex.quote(real_tmux)} \"$@\"\n",
+        + ("if [ \"$1\" = set-environment ]; then exit 1; fi\n" if failure == "setter_fails" else "")
+        + f"exec {shlex.quote(real_tmux)} \"$@\"\n",
         encoding="utf-8",
     )
     (fakebin / "tmux").chmod(0o755)
     socket = tmp_path / f"failing-{kind}.sock"
     status = tmp_path / f"failing-{kind}.status"
     errors = tmp_path / f"failing-{kind}.err"
+    # pane_elsewhere: the pane id names another session of the same server.
+    # pane_unset: inside tmux, but the pane id is missing.
+    prelude = {
+        "setter_fails": "",
+        "pane_elsewhere": "TMUX_PANE=$(tmux list-panes -t =Other -F '#{pane_id}'); export TMUX_PANE; ",
+        "pane_unset": "unset TMUX_PANE; ",
+    }[failure]
     command = (
-        f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
+        prelude
+        + f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
         f">/dev/null 2>{shlex.quote(str(errors))}; "
         f"printf '%s' \"$?\" > {shlex.quote(str(status))}; sleep 20"
     )
@@ -1676,6 +1685,11 @@ def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
         env["AGENTSTACK_CODEX_CHILD_MCP_PROFILE"] = "orrery-only"
     subprocess.run(
         [real_tmux, "-S", str(socket), "-f", "/dev/null", "new-session",
+         "-d", "-s", "Other", "-c", str(project), "/bin/bash", "-c", "sleep 30"],
+        env=env, check=True, capture_output=True, text=True, timeout=5,
+    )
+    subprocess.run(
+        [real_tmux, "-S", str(socket), "-f", "/dev/null", "new-session",
          "-d", "-s", AGENT, "-c", str(project), "/bin/bash", "-c", command],
         env=env, check=True, capture_output=True, text=True, timeout=5,
     )
@@ -1689,6 +1703,11 @@ def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
             assert "refusing to resume" in errors.read_text()
         else:
             assert "continuing without it" in errors.read_text()
+        other_env = subprocess.run(
+            [real_tmux, "-S", str(socket), "show-environment", "-t", "=Other"],
+            env=env, capture_output=True, text=True, timeout=5,
+        ).stdout
+        assert "AGENTSTACK_CODEX_LAUNCH_ID" not in other_env
     finally:
         subprocess.run([real_tmux, "-S", str(socket), "kill-server"],
                        env=env, capture_output=True, timeout=5)
