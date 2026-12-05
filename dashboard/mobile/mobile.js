@@ -782,6 +782,7 @@ const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visu
 const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
+const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX_TERMINAL_RESPONSE=65536;
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
 let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
@@ -799,6 +800,8 @@ const ref=value=>value&&/^[a-f0-9]{32}$/.test(value.mail_instance_id)&&Number.is
 const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
+let historyView=false,historyPossible=false,olderController=null;
+let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null,forceTail=false;
 let keyBusy='',keyOperation=0,stopBusy=false;
 let sendOptions=null;
 /* The same roster signal the cockpit uses: a verified, fresh observation of a
@@ -867,7 +870,7 @@ async function request(operation,payload,controller,timeout=8000,steer=false){
   const response=await fetch('/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
    headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
-  const raw=await response.text();if(new TextEncoder().encode(raw).length>16384)throw Error('unavailable');
+  const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
   const value=JSON.parse(raw);
   if(!response.ok||value.contract!==contract||operation&&value.epoch!==payload.epoch)throw Error((operation==='image'&&/^image_[a-z_]+$/.test(value.error)||operation==='file'&&/^file_[a-z_]+$/.test(value.error))?value.error:'unavailable');
   return value;
@@ -895,7 +898,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
 function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
@@ -1030,7 +1033,7 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;render();poll();
+ stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -1043,6 +1046,14 @@ function terminalFollowing(pre){
  const following=clamped?false:resized?old.following:atBottom;
  pre._scrollView={width,height,following,clamped};
  return following;
+}
+function previewLineCount(){
+ const pre=q('#terminal-output');if(!pre)return 40;
+ const style=window.getComputedStyle?window.getComputedStyle(pre):null;
+ const line=parseFloat(style?.lineHeight)||20;
+ const padding=(parseFloat(style?.paddingTop)||0)+(parseFloat(style?.paddingBottom)||0);
+ const rows=Math.ceil(Math.max(0,(pre.clientHeight||252)-padding)/line);
+ return Math.max(1,Math.min(MAX_TERMINAL_LINES,rows+TERMINAL_ROW_BUFFER));
 }
 function terminalScrollGesture(pre,down){
  pre._towardBottom=Boolean(down);
@@ -1058,26 +1069,36 @@ function terminalScrollGesture(pre,down){
  });
 }
 function refreshOutput(){
- const pre=q('#terminal-output');if(pre){
+ const pre=q('#terminal-output');
+ if(historyView&&!historyPreview){historyView=false;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;}
+ if(historyView&&historyPreview&&pre){
+  if(pre.textContent!==historyText)terminalText(pre,historyText);
+  pre._preview=historyPreview;
+ }
+ if(pre){
   // A preview is a moving tail, so keeping scrollTop alone still moves the
   // words being read. Hold the displayed tail until the reader reaches bottom.
   const top=pre.scrollTop,atBottom=terminalFollowing(pre);
-  if(!checkingView&&(atBottom||!previewOK)){
+  if(!historyView&&!checkingView&&(atBottom||!previewOK)){
    if(pre.textContent!==output)terminalText(pre,output);
    pre._preview=preview;
    pre.scrollTop=atBottom?pre.scrollHeight:top;
    if(!previewOK)pre._scrollView=null;
   }
  }
- const shown=pre?pre._preview:null,reading=pre&&pre._scrollView&&!pre._scrollView.following;
- const pending=previewOK&&shown&&shown.text!==output,delayed=failures>0&&!!preview;
- const stream=q('.terminal-stream');if(stream)stream.textContent=delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':'Updating every 3s'):'Waiting for preview';
+ const shown=pre?pre._preview:null,reading=historyView||pre&&pre._scrollView&&!pre._scrollView.following;
+ const pending=!historyView&&previewOK&&shown&&shown.text!==output,delayed=failures>0&&!!preview;
+ const stream=q('.terminal-stream');if(stream)stream.textContent=historyView?'Reading earlier output':delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':'Updating every 3s'):'Waiting for preview';
  const age=q('.terminal-age');if(age)age.textContent=shown?'Shown '+new Date(shown.observed_at*1000).toLocaleTimeString('en-GB'):'';
  const limits=shown||preview;
- const note=q('.terminal-preview-note');if(note)note.textContent=[shown?.truncated?'Tail shortened to fit the snapshot limits.':'',shown?.controls_removed?'Control sequences removed.':'',pending?'Scroll to bottom to show the latest tail. Output between snapshots ('+(limits?.max_lines||120)+' lines / '+((limits?.max_bytes||12288)/1024)+' KiB) may be missing.':''].filter(Boolean).join(' ');
- const terminalState=q('.reader-terminal-state');if(terminalState)terminalState.textContent=delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':''):'';
- const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||120)+' lines · up to '+((limits.max_bytes||12288)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
+ const note=q('.terminal-preview-note');if(note)note.textContent=[shown?.truncated?'Tail shortened to fit the snapshot limits.':'',shown?.controls_removed?'Control sequences removed.':'',pending?'Scroll to bottom to show the latest tail. Output between snapshots ('+(limits?.max_lines||MAX_TERMINAL_LINES)+' lines / '+((limits?.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB) may be missing.':''].filter(Boolean).join(' ');
+ const terminalState=q('.reader-terminal-state');if(terminalState)terminalState.textContent=historyView?'Reading earlier output':delayed?'Preview delayed':previewOK?(pending?'New output · paused':reading?'Reading earlier output':''):'';
+ const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||MAX_TERMINAL_LINES)+' lines · up to '+((limits.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
  const dot=q('.reader-state');if(tab==='terminal'&&dot){dot.dataset.state=previewOK&&!delayed?'work':'unknown';dot.title=delayed?'Terminal preview delayed':previewOK?'Terminal updating every 3s':'Waiting for terminal preview';dot.setAttribute('aria-label',dot.title);}
+ const older=q('.terminal-older');if(older){const canPage=previewOK&&pagingSupported&&(historyView?!historyAtTop:historyPossible);older.hidden=!canPage;older.disabled=!!olderController;}
+ const latest=q('.terminal-latest');if(latest){latest.hidden=!historyView;latest.disabled=false;}
+ const nav=q('.terminal-history-nav');if(nav)nav.hidden=older.hidden&&latest.hidden;
+ const clipped=q('.terminal-clipped');if(clipped)clipped.hidden=!(historyView&&historyClipped);
  const review=q('#terminal-review');if(review)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
  refreshQuestion();
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=!previewOK;
@@ -1123,16 +1144,26 @@ async function poll(reconnect=false){
    if(!current())return;
    const candidates=targets.filter(t=>t.pane_label===c.pane_label);
    if(candidates.length!==1||fresh()&&targets.length!==1){invalidate('Pane changed. Refresh panes and review again.');return;}
-   const hadPicker=hasPanePicker();
+   const hadPicker=hasPanePicker(),changedChoice=c.choice!==candidates[0].choice;
    choices=targets;choice=c=candidates[0];
+   if(changedChoice){
+    olderController?.abort();olderController=null;forceTail=true;
+    pagingSupported=true;historyView=false;historySnapshot=null;historyOffset=0;
+    historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;
+   }
    if(hadPicker!==hasPanePicker()){
     if(history)q('.reader-input-bar')?.refreshDestination();
     else render();
    }
   }
-  const data=await request('preview',{epoch:capability.epoch,choice:c.choice},controller);
+  const lines=previewLineCount();
+  const requestBody=pagingSupported?{epoch:capability.epoch,choice:c.choice,lines,bytes:MAX_TERMINAL_BYTES}
+   :{epoch:capability.epoch,choice:c.choice};
+  const data=await request('preview',requestBody,controller);
   if(!current())return;
-  if(data.target?.choice!==c.choice||data.target?.name!==name||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>12288)throw Error('unavailable');
+  if(data.target?.choice!==c.choice||data.target?.name!==name||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
+  if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
+  else{pagingSupported=false;historyPossible=false;}
   if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
   let reviewLost=false;
   if(reconnect&&phase==='review'){
@@ -1151,6 +1182,11 @@ async function poll(reconnect=false){
    reviewLost=prepared===opened&&!valid;
   }
   target=Object.freeze({...data.target,epoch:data.epoch});preview=data;output=data.text;previewOK=true;checkingView=false;failures=0;
+  if(forceTail){
+   const fresh=q('#terminal-output');
+   if(fresh){fresh._scrollView=null;fresh.scrollTop=fresh.scrollHeight;}
+   forceTail=false;
+  }
   if(replyReference?.target===referenceProof)replyReference.target=referenceTarget();
   if(reviewLost){
    cancelIntent();phase='editing';message='Terminal reconnected. Review input again.';render();
@@ -1166,6 +1202,79 @@ async function poll(reconnect=false){
   refreshOutput();
  }finally{
   if(g===generation&&previewController===controller){previewController=null;schedulePoll(failures>0&&(reconnect||failures>=2));}
+ }
+}
+function showLatest(){
+ if(!historyView)return;
+ historyView=false;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;
+ historyText='';historyPreview=null;forceTail=true;
+ olderController?.abort();olderController=null;
+ previewController?.abort();previewController=null;
+ checkingView=true;
+ message='';refreshOutput();
+ poll();
+}
+async function loadEarlier(){
+ if(olderController||!pagingSupported||!previewOK||!choice||!capability||busy()||!sheet.open||document.hidden)return;
+ const pre=q('#terminal-output');if(!pre)return;
+ const first=!historyView;
+ if(!first&&(!historySnapshot||historyAtTop))return;
+ const g=generation,c=choice,controller=new AbortController();
+ const beforeSnapshot=historySnapshot,beforeOffset=historyOffset;
+ olderController=controller;
+ const lines=Math.max(1,Math.min(MAX_TERMINAL_LINES,previewLineCount()));
+ const valid=data=>data.target?.choice===c.choice&&data.target?.name===name&&sameTarget(data.target)&&
+  typeof data.target?.revision==='string'&&typeof data.text==='string'&&
+  new TextEncoder().encode(data.text).length<=(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES);
+ const unchanged=()=>g===generation&&olderController===controller&&sheet.open&&
+  choice?.choice===c.choice&&q('#terminal-output')===pre&&(first?!historyView:
+   historyView&&historySnapshot===beforeSnapshot&&historyOffset===beforeOffset);
+ const fetchPage=size=>{
+  const body={epoch:capability.epoch,choice:c.choice,offset:first?0:beforeOffset,lines:size,bytes:MAX_TERMINAL_BYTES};
+  if(!first)body.snapshot=beforeSnapshot;
+  return request('preview',body,controller,8000);
+ };
+ try{
+  let data=await fetchPage(lines);
+  if(!unchanged())return;
+  if(!valid(data))throw Error('unavailable');
+  if(typeof data.snapshot!=='string'||!Number.isInteger(data.offset)||
+     typeof data.at_top!=='boolean'||typeof data.clipped!=='boolean'){
+   // A bridge that predates snapshots answered with a plain tail.
+   pagingSupported=false;historyPossible=false;historyView=false;historySnapshot=null;historyOffset=0;
+   historyText='';historyPreview=null;
+   preview=data;output=data.text;target=Object.freeze({...data.target,epoch:data.epoch});previewOK=true;
+   terminalText(pre,data.text);pre._preview=data;pre.scrollTop=pre.scrollHeight;pre._scrollView=null;
+   message='Earlier output is unavailable.';refreshOutput();return;
+  }
+  // A byte-limited page can leave no rows. Retry once with fewer rows and the
+  // same snapshot position before keeping the current view unchanged.
+  if(data.text===''&&data.at_top===false&&data.truncated===true&&lines>1){
+   data=await fetchPage(Math.max(1,Math.floor(lines/2)));
+   if(!unchanged())return;
+   if(!valid(data))throw Error('unavailable');
+  }
+  if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
+  const rebuilt=!first&&data.snapshot!==beforeSnapshot;
+  if(first||rebuilt){
+   terminalText(pre,data.text);pre.scrollTop=pre.scrollHeight;
+  }else if(data.text){
+   const top=pre.scrollTop,height=pre.scrollHeight,current=pre.textContent;
+   const combined=current?data.text+'\n'+current:data.text;
+   terminalText(pre,combined);
+   pre.scrollTop=top+(pre.scrollHeight-height);
+  }
+  historyView=true;historySnapshot=data.snapshot;historyOffset=data.offset;
+  historyAtTop=data.at_top;historyClipped=data.clipped;
+  historyText=pre.textContent;historyPreview={...data,text:historyText};
+  pre._preview=historyPreview;pre._scrollView=null;
+  message='';refreshOutput();
+ }catch(_){
+  // A changed pane or a failed page leaves the rows already displayed.
+ }finally{
+  if(olderController===controller)olderController=null;
+  schedulePoll();
+  refreshOutput();
  }
 }
 function invalidate(reason){
@@ -1612,7 +1721,7 @@ function resizeSheet(){
  if(!sheet.open)return;
  const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
  const h=bounds?.height||v?.height||innerHeight;
- sheet.style.height=(history?h:Math.min(746,h-(h<610?8:86)))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
+ sheet.style.height=(history?h:Math.min(1040,Math.max(120,h-(h<610?8:12))))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
  if(bounds){
   const root=document.documentElement;
   if(root.clientWidth!==readerWidth){readerWidth=root.clientWidth;readerRestHeight=0;}
@@ -2234,7 +2343,8 @@ function render({restoreFocus=true}={}){
  const previous=q('#terminal-output');
  // Review/edit rebuild the sheet for the same pane. Choosing a pane and
  // reopening clear output first, so their new preview still opens at its tail.
- const readTop=(previewOK||checkingView)&&previous&&!terminalFollowing(previous)?previous.scrollTop:null;
+ const keepReading=historyView||previous&&!terminalFollowing(previous);
+ const readTop=(previewOK||checkingView)&&previous&&keepReading?previous.scrollTop:null;
  const readOutput=readTop!==null?previous.textContent:'',readPreview=readTop!==null?previous._preview:null,readView=readTop!==null?previous._scrollView:null;
  resizeSheet();sheet.replaceChildren();if(hadFocus)queueMicrotask(()=>{if(focus.isConnected)focus.focus({preventScroll:true});else if(focus.id)q('#'+focus.id)?.focus({preventScroll:true});});
  // Review keeps the conversation mounted and shows only the target and text.
@@ -2270,7 +2380,17 @@ function render({restoreFocus=true}={}){
  }
  let pre=null,actionsHost=sheet;
  if(!reading){
- const terminal=make('div','terminal-preview'),bar=make('div','terminal-preview-head');bar.append(make('span','terminal-stream',''),make('span','','Terminal tail'));pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;terminal.append(bar,pre);scroll.append(terminal);
+ const terminal=make('div','terminal-preview'),bar=make('div','terminal-preview-head');bar.append(make('span','terminal-stream',''),make('span','','Terminal tail'));
+ const nav=make('div','terminal-history-nav');
+ const older=make('button','terminal-older');older.type='button';older.title='Load earlier';older.setAttribute('aria-label','Load earlier');older.hidden=true;
+ older.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-chevron-up"></use></svg>';older.onclick=loadEarlier;
+ const latest=make('button','terminal-latest');latest.type='button';latest.title='Latest';latest.setAttribute('aria-label','Latest');latest.hidden=true;
+ latest.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-latest"></use></svg>';latest.onclick=showLatest;
+ nav.append(older,latest);
+ const clipped=make('p','terminal-clipped','Older output omitted');clipped.hidden=true;
+ pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;
+ if(historyView&&historyPreview){terminalText(pre,historyText);pre._preview=historyPreview;}
+ terminal.append(bar,nav,clipped,pre);scroll.append(terminal);
  pre.addEventListener('scroll',refreshOutput,{passive:true});
  pre.addEventListener('wheel',event=>{
   terminalScrollGesture(pre,event.deltaY>0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey);
@@ -2295,11 +2415,11 @@ function render({restoreFocus=true}={}){
  pre.addEventListener('keydown',event=>{
   terminalScrollGesture(pre,!event.defaultPrevented&&(['ArrowDown','PageDown','End'].includes(event.key)||event.key===' '&&!event.shiftKey));
  });
- const observed=make('div','terminal-observed');observed.append(make('span','','Latest '+(preview?.max_lines||120)+' lines · up to '+((preview?.max_bytes||12288)/1024)+' KiB'),make('span','terminal-age',''));scroll.append(observed,make('p','terminal-preview-note',''));
+ const observed=make('div','terminal-observed');observed.append(make('span','','Latest '+(preview?.max_lines||MAX_TERMINAL_LINES)+' lines · up to '+((preview?.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB'),make('span','terminal-age',''));scroll.append(observed,make('p','terminal-preview-note',''));
  if(history){scroll.append(make('p','reader-terminal-meta'));const state=make('p','reader-terminal-state');state.setAttribute('role','status');scroll.append(state);}
  }
  if(history){
-  if(readTop!==null&&pre){terminalText(pre,readOutput);pre._preview=readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
+  if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
   readerInputBar();if(!reading)scroll.append(make('p','terminal-message',message));refreshOutput();return;
  }
  const questionHost=make('section','reader-question');questionHost.hidden=true;questionHost.setAttribute('aria-label','Question');scroll.append(questionHost);
@@ -2321,14 +2441,14 @@ function render({restoreFocus=true}={}){
   const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown)actions.append(action('Check receipt','terminal-primary',status));else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
  }
  if(!reading)scroll.append(make('p','terminal-message',message));
- if(readTop!==null&&pre){terminalText(pre,readOutput);pre._preview=readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
+ if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
  refreshOutput();
 }
 sheet.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();if(!dismissLayer())close();}});
 sheet.addEventListener('cancel',e=>{if(e.target!==sheet)return;e.preventDefault();if(!dismissLayer())close();});sheet.addEventListener('close',()=>{if(name&&!sheet.open)close();});
 function pauseView(){
  if(!sheet.open)return;paused=true;checkingView=true;rememberView();clearTimeout(pollTimer);pollTimer=0;
- previewController?.abort();previewController=null;
+ previewController?.abort();previewController=null;olderController?.abort();olderController=null;
  attachmentProbeController?.abort();attachmentProbeController=null;attachmentProbe='';
  attachmentController?.abort();attachmentController=null;operationController?.abort();operationController=null;generation++;
  // Settle the visible phase even if an already resolved response reaches its
