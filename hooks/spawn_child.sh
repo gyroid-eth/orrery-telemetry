@@ -1596,17 +1596,67 @@ codex_permission_flags() {
 #
 # Order and membership mirror what an unattended child actually touches: the
 # project, every NEW AGENT launch preset and typeahead root, the install dir
-# (runtime state, spool, tokens), the worktree base, the pre-#57 worktree root
-# (remove after that migration window), the user's Claude and Codex homes, the
-# child's own CODEX_HOME, then anything the operator added with
-# AGENTSTACK_CODEX_ADD_DIRS. Missing directories are dropped so codex does not
-# refuse to start on a path that is not there yet.
+# (runtime state, spool, tokens), the worktree base, the shared Git common
+# directory of a linked worktree, the pre-#57 worktree root (remove after that
+# migration window), the user's Claude and Codex homes, the child's own
+# CODEX_HOME, then anything the operator added with AGENTSTACK_CODEX_ADD_DIRS.
+# Missing directories are dropped so codex does not refuse to start on a path
+# that is not there yet.
 codex_child_add_dirs() {
     local child_codex_home="$1" raw entry expanded resolved
+    local worktree_dir="${WORKTREE_DIR:-}" worktree_git_dir="" worktree_git_common=""
+    local home_real="" guard_dir=""
     local -a candidates=() seen=()
     raw="${AGENTSTACK_PROJECT_KEY:-$PROJECT_KEY}"
     raw="$raw:${AGENTSTACK_SPAWN_DIRS:-}:${AGENTSTACK_SPAWN_ROOTS:-}"
     raw="$raw:${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}:$WORKTREE_BASE"
+    # A linked worktree stores its Git metadata in the source checkout's
+    # common directory. Add that one directory so `git add`/`commit` on the
+    # child's own branch need no escalation, without adding the source
+    # checkout or the rest of the repository. An ordinary checkout resolves
+    # both paths to the same directory and adds nothing here.
+    if [[ -n "$worktree_dir" && -d "$worktree_dir" ]]; then
+        worktree_git_dir="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || worktree_git_dir=""
+        worktree_git_common="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || worktree_git_common=""
+        if [[ -n "$worktree_git_dir" && -n "$worktree_git_common" ]]; then
+            worktree_git_dir="$(cd "$worktree_git_dir" 2>/dev/null && pwd -P)" || worktree_git_dir=""
+            worktree_git_common="$(cd "$worktree_git_common" 2>/dev/null && pwd -P)" || worktree_git_common=""
+        fi
+        if [[ -z "$worktree_git_dir" || -z "$worktree_git_common" || "$worktree_git_dir" == "$worktree_git_common" ]]; then
+            worktree_git_common=""
+        fi
+        # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+        # enough to grant. A separate git dir or a common dir at HOME or an
+        # ancestor of HOME would expose far more than the worktree.
+        if [[ -n "$worktree_git_common" ]]; then
+            case "$worktree_git_dir/" in
+                "$worktree_git_common"/worktrees/*) ;;
+                *) worktree_git_common="" ;;
+            esac
+        fi
+        if [[ -n "$worktree_git_common" ]]; then
+            home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real=""
+            # A colon would split the ':'-separated env list; leave it to the
+            # ordinary approval flow instead of corrupting neighbouring roots.
+            if [[ -z "$home_real" || "$worktree_git_common" == *:* ]]; then
+                worktree_git_common=""
+            else
+                # Compare by folder identity, not spelling: a case-insensitive
+                # volume or a symlinked HOME must not hide that common is HOME
+                # or one of its ancestors.
+                guard_dir="$home_real"
+                while :; do
+                    if [[ "$guard_dir" -ef "$worktree_git_common" ]]; then
+                        worktree_git_common=""
+                        break
+                    fi
+                    [[ "$guard_dir" != "/" ]] || break
+                    guard_dir="$(dirname "$guard_dir")"
+                done
+            fi
+        fi
+    fi
+    raw="$raw:${worktree_git_common}"
     raw="$raw:/tmp/cc-worktrees" # #57 migration compatibility; remove later.
     raw="$raw:$HOME/.claude:$HOME/.codex:$child_codex_home"
     raw="$raw:${AGENTSTACK_CODEX_ADD_DIRS:-}"

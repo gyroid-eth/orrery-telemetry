@@ -1,0 +1,24 @@
+
+
+  · Reviewing… (47s · ↓ ↑ 18.8k · ↓ 121 tokens)
+
+    ─────────────────────── Awaiting approval · bash ───────────────────────
+
+      git add dsh-approval-probe.txt && git commit -m 'probe: dsh approval
+      check'
+    Allow this operation with danger-full-access permissions: コミットは
+    worktree 外の共有 .git ディレクトリ（/repo/orrery-telemetr
+    y/.git/worktrees/ExampleAgent）に index.lock
+    を書き込む必要があり、現在の workspace-write では拒否されるため。
+    Allow this operation?
+
+
+    ❯1. Yes, allow once
+     2. No
+
+    ↑/↓ select · Enter confirm · Esc reject
+                                                                19k/1.0M 1.9%
+   deepseek-v4…  h…   cache   ≈ unpriced …   ExampleA…   ctx 1.9% (19k/1.0m)
+               ·   ·        ·              ·
+   esc to interrupt
+

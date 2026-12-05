@@ -6462,10 +6462,27 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         # never ran and the row this resume unretired stayed active after
         # exit (#143). Give back only the retirement; the token is kept.
         if os.path.isfile(cleanup):
+            # Match the startup call: in instance scope the canonical key is
+            # omitted, so Mail selects the instance instead of one retained
+            # project's roster. An agent from another retired project would
+            # otherwise pass startup and be refused at exit. The instance and
+            # row are also passed for exit-side verification: the same URL can
+            # later serve another instance with a same-named agent, and Mail
+            # does not check the owner token when it retires a row.
+            instance = _INSTANCE_SCOPE is not None
+            omit_key = (instance
+                        and registration["project_key"] == _INSTANCE_SCOPE.canonical_project_key)
+            scope = ("AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 " if omit_key else
+                     f'PROJECT_KEY={shlex.quote(registration["project_key"])} ')
+            if instance:
+                scope += (f'AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID='
+                          f'{shlex.quote(_INSTANCE_SCOPE.mail_instance_id)} '
+                          f'AGENTSTACK_CLEANUP_AGENT_ID='
+                          f'{shlex.quote(str(registration["agent_id"]))} ')
             inner = inner.replace(f"exec {shlex.quote(ABS_CLAUDE)}", shlex.quote(ABS_CLAUDE), 1)
             inner += (f'; CLAUDE_STATUS=$?; AGENTSTACK_CLEANUP_RETIRE_ONLY=1 '
-                      f'PROJECT_KEY={shlex.quote(registration["project_key"])} '
-                      f'/bin/bash {shlex.quote(cleanup)} {shlex.quote(session)}; exit "$CLAUDE_STATUS"')
+                      f'{scope}/bin/bash {shlex.quote(cleanup)} {shlex.quote(session)}; '
+                      'exit "$CLAUDE_STATUS"')
         else:
             exit_warning = "Cleanup helper unavailable; the Mail row stays active after this agent exits"
 
@@ -6567,20 +6584,70 @@ def _worktree_root() -> str:
     return os.path.abspath(os.path.expanduser(configured))
 
 
-def _codex_child_add_dirs(extra: list[str] | None = None) -> list[str]:
+def _worktree_git_common_dir(cwd: str | None) -> str | None:
+    """Return the shared Git directory of a linked worktree, else None.
+
+    A linked worktree keeps its ``.git`` metadata in the source checkout's
+    common directory. Resolving both Git paths distinguishes it from an
+    ordinary checkout, where ``--git-dir`` and ``--git-common-dir`` are the
+    same directory and the workspace already covers it."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+
+    def git_path(flag: str) -> str:
+        try:
+            result = subprocess.run(
+                ["git", "-C", cwd, "rev-parse", "--path-format=absolute", flag],
+                capture_output=True, text=True, timeout=3, env=env,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return result.stdout.strip() if result.returncode == 0 else ""
+    git_dir = git_path("--git-dir")
+    common = git_path("--git-common-dir")
+    if not git_dir or not common:
+        return None
+    git_dir, common = os.path.realpath(git_dir), os.path.realpath(common)
+    if git_dir == common or not os.path.isdir(common):
+        return None
+    # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+    # enough to grant. A separate git dir, or a common dir at HOME or an
+    # ancestor of HOME, would expose far more than the worktree.
+    worktrees = os.path.join(common, "worktrees")
+    home = os.path.realpath(os.path.expanduser("~"))
+    try:
+        if git_dir == worktrees or os.path.commonpath([git_dir, worktrees]) != worktrees:
+            return None
+        # Compare by folder identity, not spelling: a case-insensitive volume
+        # or a symlinked HOME must not hide that common is HOME or an ancestor.
+        if any(os.path.samefile(common, path)
+               for path in (home, *Path(home).parents)):
+            return None
+    except (OSError, ValueError):
+        return None
+    return common
+
+
+def _codex_child_add_dirs(extra: list[str] | None = None, *,
+                          cwd: str | None = None) -> list[str]:
     """Writable roots for a Codex agent launched by the product.
 
     Mirrors codex_child_add_dirs in hooks/spawn_child.sh: project, NEW AGENT
-    presets and typeahead roots, install dir, worktree base, the pre-#57
-    /tmp/cc-worktrees compatibility root, ~/.claude, ~/.codex, then
+    presets and typeahead roots, install dir, worktree base, the shared Git
+    common dir of a linked worktree, the pre-#57 /tmp/cc-worktrees
+    compatibility root, ~/.claude, ~/.codex, then
     AGENTSTACK_CODEX_ADD_DIRS. Missing directories are dropped and duplicates
     collapse on realpath (macOS /tmp -> /private/tmp)."""
+    worktree_common = _worktree_git_common_dir(cwd)
     raw: list[str] = [PROJECT_KEY or VAULT]
     raw += os.environ.get("AGENTSTACK_SPAWN_DIRS", "").split(":")
     raw += os.environ.get("AGENTSTACK_SPAWN_ROOTS", "").split(":")
     raw += [
         os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack"),
         _worktree_root(),
+        *([worktree_common] if worktree_common else []),
         "/tmp/cc-worktrees",  # #57 migration compatibility; remove later.
         os.path.expanduser("~/.claude"),
         os.path.expanduser("~/.codex"),
@@ -6607,7 +6674,8 @@ def _child_sandbox_mode() -> str:
 
 
 def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
-                              standalone: bool = False, child: bool = True) -> str:
+                              standalone: bool = False, child: bool = True,
+                              cwd: str | None = None) -> str:
     """Sandbox / approval / network / --add-dir flags for a product-launched Codex.
 
     Parented starts use the common child sandbox setting and the configured child
@@ -6631,7 +6699,8 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
     parts.append("-c check_for_update_on_startup=false")
     if network not in ("0", "off", "false", "no"):
         parts.append("-c sandbox_workspace_write.network_access=true")
-    parts += [f"--add-dir {shlex.quote(d)}" for d in _codex_child_add_dirs(extra_dirs)]
+    parts += [f"--add-dir {shlex.quote(d)}"
+              for d in _codex_child_add_dirs(extra_dirs, cwd=cwd)]
     return " ".join(parts)
 
 
@@ -8426,7 +8495,9 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                 session, registration, with_state=True
             )
             child_parent = str(child_state.get("parent_agent") or "")
-            launch_flags = _codex_child_launch_flags([child_home], standalone=codex_standalone)
+            launch_flags = _codex_child_launch_flags(
+                [child_home], standalone=codex_standalone, cwd=cwd
+            )
             selection = _resume_child_tools()
             read_record = getattr(selection, "read_codex_record", None)
             if read_record and getattr(selection, "ego_on_wsl", _is_wsl)():
@@ -8514,7 +8585,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         inner = (
             f'{launch_prefix}{src} && '
             f'exec env -u OPENAI_API_KEY codex resume {sid} '
-            f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False)}'
+            f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False, cwd=cwd)}'
         )
     resume_environment = {
         "AGENT_NAME": session,

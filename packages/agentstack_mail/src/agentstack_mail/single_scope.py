@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import bindparam, select, text
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .models import Project
 from .namespace_plan import SINGLE_SCOPE_KEY, PlanningError, instance_scope_aliases
 from .reservation_paths import matches_stored_directory
+from .utils import sanitize_agent_name
 
 
 class ScopeError(ValueError):
@@ -93,9 +95,26 @@ class InstanceScope:
         key = self.resolve_identifier(identifier)
         return self.legacy_agents.get(key) if key is not None else None
 
+    @cached_property
     def cutover_agent_ids(self) -> frozenset[int]:
         """Every agent that one of the retained projects had at the cutover."""
         return frozenset(agent_id for names in self.legacy_agents.values() for agent_id in names.values())
+
+    @cached_property
+    def cutover_agent_names(self) -> frozenset[str]:
+        """Every name spelling a retained project had at the cutover.
+
+        The cutover planner treats a name and its sanitized form as the same
+        lookup key, so a new registration must not take either spelling.
+        """
+        names: set[str] = set()
+        for rosters in self.legacy_agents.values():
+            for name in rosters:
+                names.add(name.lower())
+                normalized = sanitize_agent_name(name)
+                if normalized:
+                    names.add(normalized.lower())
+        return frozenset(names)
 
     def contact_key(self, explicit: str | None, qualifier: str | None) -> str | None:
         explicit = self.resolve_identifier(explicit)
