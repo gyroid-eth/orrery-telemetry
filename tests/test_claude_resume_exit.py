@@ -7,10 +7,7 @@ real command does after the conversation ends, not about its text.
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +15,6 @@ import pytest
 from dashboard import server
 from claude_resume_harness import StandInMail, mail, run_resumed
 from test_claude_resume_mail import NAME, TOKEN, resume
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("status", [0, 3])
@@ -79,33 +74,24 @@ def test_instance_scope_exit_refuses_an_unverified_target(resume, mail, tmp_path
     assert "leaving" in process.stderr, process.stderr
 
 
-def test_instance_scope_retire_without_expected_ids_is_refused(resume, mail, tmp_path):
-    """A keyless retirement is refused when its target cannot be named."""
-    runtime, _, _, _ = resume
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    tmux = bin_dir / "tmux"
-    tmux.write_text('#!/bin/bash\n[[ "$1" == list-panes ]] && exit 0\nexit 0\n', encoding="utf-8")
-    tmux.chmod(0o700)
-    helper = tmp_path / "lease.py"
-    helper.write_text("raise SystemExit(1)\n", encoding="utf-8")
-    env = {**os.environ,
-           "PATH": f"{bin_dir}:/usr/bin:/bin",
-           "AGENTSTACK_PYTHON": sys.executable,
-           "AGENTSTACK_RUNTIME_DIR": str(runtime),
-           "AGENTSTACK_HOOKS_DIR": str(ROOT / "hooks"),
-           "AGENTSTACK_RUNTIME_MODE": "legacy",
-           "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "disabled",
-           "AGENTSTACK_CLEANUP_RETIRE_ONLY": "1",
-           "AGENTSTACK_CLEANUP_INSTANCE_SCOPE": "1",
-           "AGENTSTACK_CHILD_RESUME_HELPER": str(helper)}
-    env.pop("TMUX", None)
-    env.pop("TMUX_PANE", None)
-    result = subprocess.run(["/bin/bash", str(ROOT / "hooks/cleanup-child-agent.sh"), NAME],
-                            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
-    assert result.returncode == 1, result.stderr
+@pytest.mark.parametrize("missing", ["instance", "agent", "both"])
+def test_instance_scope_retire_requires_both_ids(resume, mail, tmp_path, monkeypatch, missing):
+    """A keyless retirement stops before Mail when either ID is missing."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    assert server.do_resume(NAME, open_terminal=False)["ok"]
+    body = launches[0][-1]
+    if missing in ("instance", "both"):
+        body = body.replace("AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID=fixture-instance ", "")
+    if missing in ("agent", "both"):
+        body = body.replace("AGENTSTACK_CLEANUP_AGENT_ID=73 ", "")
+    launches[0][-1] = body
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
     assert "retire_agent" not in [method for method, _ in mail], mail
-    assert "leaving" in result.stderr, result.stderr
+    assert "leaving" in process.stderr, process.stderr
 
 
 @pytest.mark.parametrize("read", ["health_check", "whois"])

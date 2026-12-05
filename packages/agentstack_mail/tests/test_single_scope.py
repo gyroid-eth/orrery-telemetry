@@ -526,16 +526,28 @@ def test_generated_name_skips_a_cutover_name(store, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["project", "instance"])
-def test_unconfigured_value_is_refused_for_caller_names(store, tmp_path, mode):
+@pytest.mark.parametrize("qualified", [False, True])
+def test_unconfigured_value_is_refused_before_contact_work(store, tmp_path, mode, qualified):
     async def run():
         async with Client(app.build_mcp_server()) as client:
             canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
-            await call(client, "register_agent", project_key=canonical["human_key"],
-                       name="YourAgent", program="codex", model="fixture")
-            if mode == "instance":
+            for name in ("SenderFixture", "YourAgent"):
+                await call(client, "register_agent", project_key=canonical["human_key"],
+                           name=name, program="codex", model="fixture")
+            other = None
+            if mode == "project":
+                other = await call(client, "ensure_project", human_key=str(tmp_path / "other"))
+                await call(client, "register_agent", project_key=other["human_key"],
+                           name="YourAgent", program="codex", model="fixture")
+            else:
                 set_scope(store, [], {})
             baseline = counts(store)
-            params = {"sender_name": "YourAgent", "to": ["YOUR_AGENT"],
+            if qualified:
+                key = other["human_key"] if mode == "project" else canonical["human_key"]
+                address = f"project:{key}#YOUR_AGENT"
+            else:
+                address = "YOUR_AGENT"
+            params = {"sender_name": "SenderFixture", "to": [address],
                       "subject": "Fixture", "body_md": "Fixture."}
             if mode == "project":
                 params["project_key"] = canonical["human_key"]

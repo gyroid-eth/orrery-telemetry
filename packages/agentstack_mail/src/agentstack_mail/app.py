@@ -6998,6 +6998,18 @@ def build_mcp_server() -> FastMCP:
         """
         project = await _get_project_by_identifier(project_key)
 
+        # Caller-supplied destinations are checked before broadcast expansion
+        # or contact automation can act on them. Names expanded from stored
+        # identities (a broadcast) are not checked here.
+        for value in (to, cc, bcc):
+            addresses = ([value] if isinstance(value, str)
+                         else value if isinstance(value, list) else [])
+            for address in addresses:
+                if not isinstance(address, str):
+                    continue
+                _, agent_name = _split_qualified_recipient(address)
+                _reject_placeholder_agent_name(agent_name)
+
         # Validate topic format if provided
         instance_scope = getattr(project, "_instance_scope", None)
         if topic is not None:
