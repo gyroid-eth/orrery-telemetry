@@ -4891,7 +4891,9 @@ restore_launchd_plist() {
 
 validate_launchd_plist_backup() {
   local backup="$1" label="$2"
-  if [[ ! -f "$backup" || -L "$backup" ]] || ! "$PYTHON_BIN" - "$backup" "$label" <<'PY'
+  if [[ ! -f "$backup" || -L "$backup" ]] ||
+     { [[ -x /usr/bin/plutil ]] && ! /usr/bin/plutil -lint -s -- "$backup"; } ||
+     ! "$PYTHON_BIN" - "$backup" "$label" <<'PY'
 import plistlib
 import sys
 from xml.parsers.expat import ExpatError

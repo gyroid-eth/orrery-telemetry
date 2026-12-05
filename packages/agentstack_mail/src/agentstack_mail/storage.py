@@ -3469,6 +3469,8 @@ async def get_historical_inbox_snapshot(
 # (Prior behavior used (project_slug, agent_name) which dropped 47% of inject events
 #  in 3-parallel-send bursts to the same recipient during the 2026-05-21 werewolf demo.)
 _SIGNAL_DEBOUNCE: dict[tuple[str, str, Any], float] = {}
+_SIGNAL_WRITE_WARNED: set[tuple[type[Exception], int | None, str | None, Path, str]] = set()
+_SIGNAL_WRITE_WARNING_LOCK = threading.Lock()
 
 
 def _signal_component(value: Any, what: str) -> str:
@@ -3796,7 +3798,7 @@ async def emit_notification_signal(
         message_metadata: Optional dict with message info (id, from, subject, importance)
 
     Returns:
-        True if signal was emitted, False if notifications disabled or debounced
+        True if signal was emitted, False if disabled, debounced, or writing failed.
     """
     if not settings.notifications.enabled:
         return False
@@ -3857,8 +3859,23 @@ async def emit_notification_signal(
     try:
         await _to_thread(_write_signal)
         return True
-    except Exception:
-        # Signal emission is best-effort; don't fail message delivery
+    except Exception as exc:
+        # Signal emission is best-effort. Keep repeated failures visible once
+        # per process, without including message content in the warning.
+        kind = type(exc)
+        error_number, reason, filename = (
+            (exc.errno, exc.strerror, exc.filename) if isinstance(exc, OSError) else (None, None, None)
+        )
+        path = str(filename or signals_dir)
+        failure = (kind, error_number, reason, signals_dir, path)
+        with _SIGNAL_WRITE_WARNING_LOCK:
+            first_failure = failure not in _SIGNAL_WRITE_WARNED
+            _SIGNAL_WRITE_WARNED.add(failure)
+        if first_failure:
+            _logger.warning(
+                "Could not write notification signal: %s (errno=%s, path=%r, signals_dir=%r): %s",
+                kind.__name__, error_number, path, str(signals_dir), reason or "write failed",
+            )
         return False
 
 

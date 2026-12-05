@@ -90,6 +90,25 @@ def test_wait_classifies_the_target_service_lookup(tmp_path, status, diagnostic,
     ) == expected
 
 
+@pytest.mark.parametrize("domain", ["gui/", "gui/abc", "gui/501/extra", "user/abc", "pid/"])
+def test_wait_rejects_invalid_domains_before_querying_launchctl(tmp_path, domain):
+    queried = tmp_path / "queried"
+    fake = _fake_launchctl(tmp_path, f"touch {shlex.quote(str(queried))}\nexit 0\n")
+    assert _run_with_helper(
+        tmp_path, fake, f"agentstack_wait_launchd_unloaded {shlex.quote(domain)} org.example.job 0",
+    ) == 2
+    assert not queried.exists()
+
+
+def test_service_absence_is_case_sensitive_even_with_nocasematch(tmp_path):
+    wrong_case = SERVICE_ABSENCE.replace("org.example.job", "org.example.Job")
+    body = SERVICE_LOOKUP + f"printf '%s\\n' {shlex.quote(wrong_case)} >&2\nexit 113\n"
+    fake = _fake_launchctl(tmp_path, body)
+    assert _run_with_helper(
+        tmp_path, fake, "shopt -s nocasematch\nagentstack_wait_launchd_unloaded gui/501 org.example.job 0",
+    ) == 2
+
+
 @pytest.mark.parametrize(("replies", "timeout", "expected"), [
     pytest.param([0, 113, 113], 2, 0, id="asynchronous-unload"),
     pytest.param([113, 112], 2, 2, id="domain-disappears-on-confirmation"),
@@ -539,26 +558,37 @@ def test_storage_rejects_a_group_writable_signals_directory(tmp_path):
     assert not list(signals.rglob("*.signal"))
 
 
-def test_storage_rejects_a_writable_parent_directory(tmp_path):
+def test_storage_warns_once_for_a_group_writable_parent_directory(tmp_path, caplog):
     storage = pytest.importorskip("agentstack_mail.storage")
     import asyncio
+    import errno
+    import logging
 
     unsafe = tmp_path / "unsafe"
-    unsafe.mkdir(mode=0o777)
-    unsafe.chmod(0o777)
+    unsafe.mkdir(mode=0o775)
+    unsafe.chmod(0o775)
     signals = unsafe / "signals"
     settings = _notification_settings(signals)
-    with _umask(0o0002):
-        emitted = asyncio.run(
-            storage.emit_notification_signal(
-                settings,
-                "project-one",
-                "AgentOne",
-                {"id": 22, "from": "Sender", "subject": "hello", "importance": "normal"},
+    with _umask(0o0002), caplog.at_level(logging.WARNING, logger=storage.__name__):
+        for message_id in (22, 23):
+            emitted = asyncio.run(
+                storage.emit_notification_signal(
+                    settings, "project-one", "AgentOne",
+                    {"id": message_id, "subject": "private subject"},
+                )
             )
-        )
-    assert emitted is False
+            assert emitted is False
+    assert not signals.exists()
     assert not list(unsafe.rglob("*.signal"))
+    records = [record for record in caplog.records if record.name == storage.__name__]
+    assert len(records) == 1
+    assert records[0].levelno == logging.WARNING
+    warning = records[0].getMessage()
+    assert "PermissionError" in warning
+    assert f"errno={errno.EPERM}" in warning
+    assert f"path={str(unsafe)!r}" in warning
+    assert "signal path ancestor is writable by others" in warning
+    assert "private subject" not in warning
 
 
 def test_storage_rejects_a_symlinked_ancestor(tmp_path):
@@ -879,6 +909,20 @@ def test_launchd_install_retry_keeps_original_plist_backup(tmp_path, unit, resto
                          ids=["malformed", "other-label"])
 def test_launchd_install_rejects_invalid_backup_before_bootout(tmp_path, unit, backup):
     done, plist, original = _autostart_staging_scenario(tmp_path, unit, backup=backup)
+    assert done.returncode == 1
+    assert "cannot reuse launchd backup" in done.stderr
+    assert plist.read_bytes() == original
+    assert plist.with_suffix(".plist.prev").read_bytes() == backup
+    assert not (tmp_path / "launchctl-calls").exists()
+
+
+@pytest.mark.skipif(not os.access("/usr/bin/plutil", os.X_OK), reason="system plutil unavailable")
+def test_launchd_install_rejects_an_unknown_xml_tag_before_bootout(tmp_path):
+    payload = {"Label": "org.example.trigger"}
+    backup = plistlib.dumps(payload).replace(b"</dict>", b"<invalid/>\n</dict>")
+    assert plistlib.loads(backup) == payload
+
+    done, plist, original = _autostart_staging_scenario(tmp_path, "autostart", backup=backup)
     assert done.returncode == 1
     assert "cannot reuse launchd backup" in done.stderr
     assert plist.read_bytes() == original

@@ -14,7 +14,7 @@ AGENTSTACK_LAUNCHD_POLL_INTERVAL="${AGENTSTACK_LAUNCHD_POLL_INTERVAL:-0.1}"
 _agentstack_launchd_individual_absence() {
   local stderr="$1" expected="$2" line
   while IFS= read -r line; do
-    [[ "$line" == "$expected" ]] && return 0
+    [ "$line" = "$expected" ] && return 0
   done <<< "$stderr"
   return 1
 }
@@ -29,17 +29,21 @@ _agentstack_launchd_individual_absence() {
 agentstack_wait_launchd_unloaded() {
   local domain="${1:-}" label="${2:-}" timeout="${3:-30}"
   local interval="$AGENTSTACK_LAUNCHD_POLL_INTERVAL"
-  local target_domain expected deadline status stderr absent=0
+  local target_domain domain_id expected deadline status stderr absent=0
 
   [[ -n "$label" && "$label" != */* && "$label" != *[[:space:]]* ]] || \
     return "$AGENTSTACK_LAUNCHD_UNOBSERVABLE"
   case "$domain" in
-    gui/*) target_domain="user gui: ${domain#gui/}" ;;
-    user/*) target_domain="uid: ${domain#user/}" ;;
-    pid/*) target_domain="pid: ${domain#pid/}" ;;
-    system) target_domain=system ;;
+    gui/*) target_domain="user gui"; domain_id="${domain#gui/}" ;;
+    user/*) target_domain=uid; domain_id="${domain#user/}" ;;
+    pid/*) target_domain=pid; domain_id="${domain#pid/}" ;;
+    system) target_domain=system; domain_id="" ;;
     *) return "$AGENTSTACK_LAUNCHD_UNOBSERVABLE" ;;
   esac
+  if [ "$domain" != system ]; then
+    [[ "$domain_id" =~ ^[0-9]+$ ]] || return "$AGENTSTACK_LAUNCHD_UNOBSERVABLE"
+    target_domain="$target_domain: $domain_id"
+  fi
   expected="Could not find service \"$label\" in domain for $target_domain"
   [[ "$timeout" =~ ^[0-9]+$ ]] || timeout=30
   deadline=$((SECONDS + 10#$timeout))
