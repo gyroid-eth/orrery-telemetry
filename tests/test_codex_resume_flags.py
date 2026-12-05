@@ -1188,18 +1188,23 @@ def test_installed_bootstrap_creates_a_fresh_resume_generation(policy_env):
     runtime = tmp_path / "runtime"
     _seed_child_identity(runtime, project, write_home=False)
     _seed_bound_receipt(runtime, project, tmp_path / "prior-rollout.jsonl")
+    child_cli_home = tmp_path / "child-cli-home"
+    child_cli_home.mkdir()
+    (child_cli_home / "sessions").mkdir()
     command = (
         "AGENTSTACK_CODEX_LAUNCH_BINDING=/parent/launch.json; "
         "AGENTSTACK_CODEX_LAUNCH_ID=parent-launch; "
         f'source "{bootstrap}" "{project}" >/dev/null; '
-        "status=$?; printf '%s|%s|%s\n' \"$status\" "
-        '"$AGENTSTACK_CODEX_LAUNCH_BINDING" "$AGENTSTACK_CODEX_LAUNCH_ID"'
+        "status=$?; printf '%s|%s|%s|%s\n' \"$status\" "
+        '"$AGENTSTACK_CODEX_LAUNCH_BINDING" "$AGENTSTACK_CODEX_LAUNCH_ID" '
+        '"${CODEX_HOME:-}"'
     )
     result = subprocess.run(
         ["bash", "-c", command],
         env={
             "PATH": "/usr/bin:/bin",
             "HOME": str(tmp_path / "clean-home"),
+            "CODEX_HOME": str(child_cli_home),
             "AGENTSTACK_PROJECT_KEY": str(project),
             "AGENTSTACK_RUNTIME_DIR": str(runtime),
             "AGENTSTACK_HOOKS_DIR": str(hooks),
@@ -1215,8 +1220,13 @@ def test_installed_bootstrap_creates_a_fresh_resume_generation(policy_env):
         capture_output=True,
         check=False,
     )
-    status, launch_path, launch_id = result.stdout.strip().split("|")
+    status, launch_path, launch_id, codex_home = result.stdout.strip().split("|")
     assert status == "0", result.stderr
+    # The bootstrap rebuilds the per-agent home only for a standalone launch;
+    # a child resume keeps the home the dashboard exported.
+    assert codex_home == str(child_cli_home)
+    assert not (runtime / "child-agents" / f"{AGENT}.codex-home").exists()
+    assert "Could not prepare a per-agent Codex home" not in result.stderr
     assert launch_path == str(runtime / "codex_launches" / "73.json")
     assert launch_id and launch_id != "parent-launch"
     launch = json.loads(Path(launch_path).read_text(encoding="utf-8"))
@@ -1434,7 +1444,7 @@ exec bash -c '
         "health_check", "health_check", "unretire_agent",
     ]
     _, resumed_path, resumed_id, resumed_home, _ = resumed.stdout.splitlines()[-5:]
-    assert resumed_home == str(source_home)
+    assert resumed_home == codex_home
     assert resumed_path == launch_path
     assert resumed_id and resumed_id != launch_id
     resume_launch = json.loads(Path(resumed_path).read_text(encoding="utf-8"))
@@ -1444,6 +1454,21 @@ exec bash -c '
     assert resume_launch["launch_origin"] == "standalone"
     assert "codex_mcp_profile" not in resume_launch
     assert not (runtime / "child-agents" / "TopLevelCodex.json").exists()
+    if invalid_config or registered_token != OWNER_TOKEN:
+        assert warning in resumed.stderr
+        assert resumed_home == str(source_home)
+    else:
+        assert warning not in resumed.stderr
+        assert resumed_home == str(generated_home)
+        # The resumed CLI reaches the conversation through the same shared
+        # sessions directory that the startup launch used.
+        assert (generated_home / "sessions").readlink() == source_home / "sessions"
+        assert os.path.realpath(generated_home / "sessions") == os.path.realpath(
+            source_home / "sessions"
+        )
+        resumed_config = (generated_home / "config.toml").read_text(encoding="utf-8")
+        for token in tokens:
+            assert token not in resumed_config
 
     if not invalid_config and registered_token == OWNER_TOKEN:
         for failing_tool, warning_text in (
