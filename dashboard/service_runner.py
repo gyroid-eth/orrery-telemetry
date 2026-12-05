@@ -8,6 +8,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -51,7 +52,9 @@ class UTCFormatter(logging.Formatter):
 
 
 def _configure_logger() -> logging.Logger:
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # The logger runs before the state writer. A new runtime directory must be
+    # private from this first creation; an existing one keeps its mode.
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     handler = RotatingFileHandler(
         LOG_PATH,
         maxBytes=LOG_MAX_BYTES,
@@ -79,15 +82,61 @@ def _read_previous_state() -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
+def _process_birth_token(pid: int) -> str:
+    """Canonical process-start token, matching the migration checker format."""
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        fields = raw.rsplit(") ", 1)[1].split()
+        return f"linux:{fields[19]}"
+    except (OSError, ValueError, IndexError):
+        pass
+    command = shutil.which("ps")
+    if command is None:
+        return ""
+    try:
+        done = subprocess.run(
+            [command, "-p", str(pid), "-o", "lstart="],
+            capture_output=True, text=True, timeout=3,
+            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+        )
+        value = done.stdout.strip()
+        return f"darwin:{value}" if done.returncode == 0 and value else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _write_state(server_path: pathlib.Path) -> None:
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # A new runtime directory is private; an existing one keeps its mode.
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = {
         "supervisor_pid": os.getpid(),
         "server_path": str(server_path),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # The running generation proves itself; a reader must not infer this
+        # capability from an unversioned service record.
+        "installed_capabilities": {
+            "dashboard_instance_resume_v1": True,
+        },
     }
+    birth = _process_birth_token(os.getpid())
+    if birth:
+        payload["process_birth"] = birth
     temporary = STATE_PATH.with_suffix(STATE_PATH.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    # The reader rejects a group/other-writable record, so create the staging
+    # file private before any data is written regardless of the caller umask.
+    descriptor = os.open(
+        temporary,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            descriptor = -1
+            stream.write(json.dumps(payload, sort_keys=True) + "\n")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
     os.replace(temporary, STATE_PATH)
 
 

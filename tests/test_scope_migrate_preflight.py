@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import pathlib
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -16,7 +18,15 @@ import pytest
 
 from bin.lib import scope_migrate
 from bin.lib import scope_migrate_checks as checks
-from test_scope_migration_plan import ROOT, Stack, run, stack_env
+from scripts.lib import install_examples
+from test_scope_migration_plan import (
+    ROOT,
+    Stack,
+    _render_scope_service_units,
+    _scope_manager_double,
+    run,
+    stack_env,
+)
 
 
 def _write_executable(path: Path, body: str) -> Path:
@@ -1540,3 +1550,494 @@ def test_install_state_conflicting_render_pointers_block(tmp_path):
             reason["code"] for reason in plan["reasons"]}
     finally:
         stack.close()
+
+
+def _install_capability_records(monkeypatch):
+    """Run the installer's real capability producer against a fake manifest."""
+    text = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+    start = text.index(
+        'origin_capable = os.environ.get("AGENTSTACK_INSTALL_MAIL_ORIGIN_CAPABLE")')
+    end = text.index("\n\n\ndef _resolved_tool(name):", start)
+    namespace: dict[str, object] = {"os": os, "manifest": {}}
+    monkeypatch.setenv("AGENTSTACK_INSTALL_MAIL_ORIGIN_CAPABLE", "true")
+    exec(text[start:end], namespace)
+    return namespace["manifest"]
+
+
+def _install_resolved_tools(monkeypatch, tools_dir):
+    """Run the installer's real resolved-tools producer with an isolated PATH."""
+    text = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+    start = text.index("def _resolved_tool(name):")
+    anchor = text.index('manifest["resolved_tools"]', start)
+    snippet = text[start:text.index("}\n", anchor) + 1]
+    namespace: dict[str, object] = {
+        "os": os, "pathlib": pathlib, "shutil": shutil, "sys": sys, "manifest": {},
+    }
+    monkeypatch.setenv("PATH", str(tools_dir))
+    exec(snippet, namespace)
+    return namespace["manifest"]["resolved_tools"]
+
+
+def _render_installed_deployment(stack):
+    text = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+    renderer = text.split("render_native_mail_runner() {", 1)[1]
+    renderer = renderer.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    render = stack.home / "mail-service/renders/fixture-run"
+    # The renderer refuses to replace a different immutable runner/deployment;
+    # the fixture's placeholders are replaced by the real producer output.
+    (render / "run-agentstack-mail.sh").unlink()
+    (render / "deployment.json").unlink()
+    deployment = render / "deployment.json"
+    arguments = [
+        str(render / "run-agentstack-mail.sh"),
+        str(render / "agentstack-mail-service"),
+        str(render / "agentstack-mail"),
+        str(render / "service.env"),
+        str(stack.db.parent),
+        "fixture-source",
+        str(stack.home / "venv"),
+        f"http://127.0.0.1:{stack.port}/mcp",
+        str(render / "enroll-unused"),
+        str(deployment),
+        str(render / "runtime_client.py"),
+        sys.executable,
+        "legacy",
+        "",
+        "",
+        "true",
+    ]
+    done = subprocess.run(
+        [sys.executable, "-c", renderer, *arguments],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(stack.user_home)},
+        text=True, capture_output=True, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    return deployment
+
+
+def _write_installed_dashboard_state(stack):
+    """Write the real producer payload from a short-lived process.
+
+    The producer records its own PID and birth. Running it in a child that then
+    exits models a stopped generation with a dead supervisor, so the stopped
+    branch is exercised without inventing a payload by hand.
+    """
+    runtime = stack.home / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    state_path = runtime / "dashboard-service.json"
+    code = (
+        "import importlib.util, pathlib, sys\n"
+        "spec = importlib.util.spec_from_file_location('runner', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "module._write_state(pathlib.Path(sys.argv[2]))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT / "dashboard" / "service_runner.py"),
+         str(stack.home / "dashboard" / "server.py")],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(stack.user_home),
+             "AGENTSTACK_RUNTIME_DIR": str(runtime),
+             "AGENTSTACK_DASHBOARD_RUN_STATE": str(state_path),
+             "AGENTSTACK_DASHBOARD_LOG": str(runtime / "dashboard.log")},
+        text=True, capture_output=True, timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    return state_path
+
+
+def _native_mail_renderer():
+    text = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+    renderer = text.split("render_native_mail_runner() {", 1)[1]
+    return renderer.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+
+
+def _render_native_mail_deployment(tmp_path, base, *origin):
+    base.mkdir(parents=True, exist_ok=True)
+    deployment = base / "deployment.json"
+    arguments = [
+        str(base / "run-agentstack-mail.sh"), str(base / "service"),
+        str(base / "server"), str(base / "service.env"), str(base / "state"),
+        "fixture-source", str(base / "venv"),
+        "http://127.0.0.1:1/mcp", str(base / "enroll"), str(deployment),
+        str(base / "client.py"), sys.executable, "legacy", "", "",
+    ]
+    done = subprocess.run(
+        [sys.executable, "-c", _native_mail_renderer(), *arguments, *origin],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        text=True, capture_output=True, timeout=30,
+    )
+    return done, deployment
+
+
+def test_native_mail_runner_keeps_legacy_fifteen_argument_renders(tmp_path):
+    done, deployment = _render_native_mail_deployment(tmp_path, tmp_path / "legacy")
+    assert done.returncode == 0, done.stderr
+    assert "installed_capabilities" not in json.loads(deployment.read_text())
+
+    done, deployment = _render_native_mail_deployment(
+        tmp_path, tmp_path / "current", "true")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(deployment.read_text())["installed_capabilities"] == {
+        "instance_origin_key_v1": True}
+
+
+def test_native_mail_runner_reuses_an_old_deployment_without_rewriting(tmp_path):
+    base = tmp_path / "reused"
+    done, deployment = _render_native_mail_deployment(tmp_path, base)
+    assert done.returncode == 0, done.stderr
+    original = deployment.read_bytes()
+    assert "installed_capabilities" not in json.loads(original)
+
+    done, deployment = _render_native_mail_deployment(tmp_path, base, "true")
+    assert done.returncode == 0, done.stderr
+    assert deployment.read_bytes() == original
+    assert "installed_capabilities" not in json.loads(deployment.read_text())
+
+
+def test_native_mail_runner_refuses_a_modified_deployment(tmp_path):
+    base = tmp_path / "modified"
+    done, deployment = _render_native_mail_deployment(tmp_path, base)
+    assert done.returncode == 0, done.stderr
+    payload = json.loads(deployment.read_text())
+    payload["mcp_url"] = "http://127.0.0.1:9/mcp"
+    deployment.write_text(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8")
+    original = deployment.read_bytes()
+
+    done, _ = _render_native_mail_deployment(tmp_path, base, "true")
+    assert done.returncode != 0
+    assert "refusing to rewrite immutable deployment metadata" in done.stderr
+    assert deployment.read_bytes() == original
+
+
+def test_real_installer_artifacts_pass_the_capability_preflight(tmp_path, monkeypatch):
+    """Artifacts from the real producers, with no checkout or git available."""
+    stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
+                  services=None)
+    try:
+        # The real installer renderer produces the Mail systemd units, including
+        # UMask=0077, and records the observations the planner reconciles.
+        details, _, _ = _render_scope_service_units(stack, "systemd")
+        _scope_manager_double(stack, details)
+        deployment = _render_installed_deployment(stack)
+        deployment_payload = json.loads(deployment.read_text())
+        assert deployment_payload["installed_capabilities"] == {
+            "instance_origin_key_v1": True}
+
+        state_path = stack.home / "install-state.json"
+        state = json.loads(state_path.read_text())
+        state.pop("repo_root", None)
+        capabilities = _install_capability_records(monkeypatch)
+        state["installed_capabilities"] = capabilities["installed_capabilities"]
+        state["components"] = capabilities["components"]
+        state["resolved_tools"] = _install_resolved_tools(monkeypatch, stack.fake_bin)
+        install_examples.write_manifest(
+            state, state_path, repo=ROOT, python=sys.executable)
+
+        runtime_state = _write_installed_dashboard_state(stack)
+        assert json.loads(runtime_state.read_text())["installed_capabilities"] == {
+            "dashboard_instance_resume_v1": True}
+
+        # No checkout and no git: the capability records alone must satisfy the
+        # preflight, so drop git from PATH while keeping the planner's stubs.
+        minimal = tmp_path / "minimal-bin"
+        minimal.mkdir()
+        for name in ("tmux", "launchctl", "systemctl"):
+            shutil.copy(stack.fake_bin / name, minimal / name)
+        dirname = next((path for path in ("/usr/bin/dirname", "/bin/dirname")
+                        if Path(path).exists()), None)
+        assert dirname
+        (minimal / "dirname").symlink_to(dirname)
+        monkeypatch.setenv("PATH", str(minimal))
+
+        rc, plan, done = run(stack, "--for-cutover", mode="auto")
+        assert plan["preflight_checks"]["capabilities"]["declared"] is True
+        checks_by_capability = {
+            item["capability"]: item
+            for item in plan["preflight_checks"]["checks"]
+            if "capability" in item
+        }
+        assert checks_by_capability["instance_origin_key_v1"]["ok"] is True
+        assert checks_by_capability["dashboard_instance_resume_v1"]["ok"] is True
+        reason_codes = {reason["code"] for reason in plan["reasons"]}
+        assert "CAPABILITY_MISSING_INSTANCE_ORIGIN_KEY_V1" not in reason_codes
+        assert "CAPABILITY_MISSING_DASHBOARD_INSTANCE_RESUME_V1" not in reason_codes
+        tool_checks = [item for item in plan["preflight_checks"]["checks"]
+                       if item["code"] == "PREFLIGHT_TOOL"]
+        assert tool_checks and all(item["ok"] for item in tool_checks), tool_checks
+        assert "WRITER_STATE_UNVERIFIED" not in reason_codes, plan["reasons"]
+    finally:
+        stack.close()
+
+
+def _dashboard_next_start_state():
+    return {
+        "installed_capabilities": {"dashboard_instance_resume_v1": True},
+        "components": {"dashboard": {"installed_capabilities": {
+            "dashboard_instance_resume_v1": True}}},
+    }
+
+
+def _dashboard_capability_item(home, state=None):
+    gate = checks.capability_gate(
+        state or _dashboard_next_start_state(),
+        {"installed_capabilities": {"instance_origin_key_v1": True}},
+        home=home)
+    return next(check for check in gate["checks"]
+                if check["capability"] == "dashboard_instance_resume_v1")
+
+
+def test_python_script_detection_ignores_options_and_data_arguments():
+    target = "/opt/stack/dashboard/service_runner.py"
+    assert checks._python_executes_script(["python3", target], target)
+    assert checks._python_executes_script(["python3", "-u", target], target)
+    assert checks._python_executes_script(["python3", "-X", "dev", target], target)
+    assert checks._python_executes_script(["python3", "-Xdev", target], target)
+    assert checks._python_executes_script(["python3", "-W", "ignore", target], target)
+    assert checks._python_executes_script(["python3", "--", target], target)
+    assert not checks._python_executes_script(["python3", "-c", "pass", target], target)
+    assert not checks._python_executes_script(["python3", "-m", "pkg", target], target)
+    assert not checks._python_executes_script(["python3", "other.py", target], target)
+    assert not checks._python_executes_script(["python3", "--unknown", target], target)
+    assert not checks._python_executes_script(["/bin/sh", target], target)
+
+
+def test_dashboard_process_table_unavailable_is_unverified(tmp_path, monkeypatch):
+    home = tmp_path / "stack"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    monkeypatch.setattr(checks, "_process_table", lambda: None)
+
+    # A live-looking service record must not be approved without a table...
+    (runtime / "dashboard-service.json").write_text(json.dumps({
+        "supervisor_pid": os.getpid(),
+        "process_birth": checks._process_birth_token(os.getpid()),
+    }))
+    item = _dashboard_capability_item(home)
+    assert item["ok"] is False
+    assert item["reason"] == "running-generation-unverified"
+
+    # ...and a missing record must not be read as a proven absence either.
+    (runtime / "dashboard-service.json").unlink()
+    item = _dashboard_capability_item(home)
+    assert item["ok"] is False
+    assert item["reason"] == "running-generation-unverified"
+
+
+def test_dashboard_data_argument_does_not_bind_a_supervisor(tmp_path):
+    home = tmp_path / "stack"
+    (home / "dashboard").mkdir(parents=True)
+    runtime = home / "runtime"
+    runtime.mkdir()
+    child = subprocess.Popen([
+        sys.executable, "-c", "import time; time.sleep(30)",
+        str(home / "dashboard/service_runner.py"),
+    ])
+    try:
+        (runtime / "dashboard-service.json").write_text(json.dumps({
+            "supervisor_pid": child.pid,
+            "process_birth": checks._process_birth_token(child.pid),
+            "installed_capabilities": {"dashboard_instance_resume_v1": True},
+        }))
+        observed = checks.inspect_dashboard_runtime(home)
+        assert observed["matched_supervisor"] is False
+        assert observed["running"] is True
+        item = _dashboard_capability_item(home)
+        assert item["ok"] is False
+        assert item["reason"] == "running-generation-unverified"
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+def test_dashboard_runtime_and_state_are_private_under_a_permissive_umask(tmp_path):
+    home = tmp_path / "stack"
+    runtime = home / "runtime"
+    state_path = runtime / "dashboard-service.json"
+    (home / "dashboard").mkdir(parents=True)
+    shutil.copy(ROOT / "dashboard" / "service_runner.py",
+                home / "dashboard" / "service_runner.py")
+    server = home / "dashboard" / "server.py"
+    server.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_DASHBOARD_RUN_STATE": str(state_path),
+        "AGENTSTACK_DASHBOARD_LOG": str(runtime / "dashboard.log"),
+    }
+    original_umask = os.umask(0o002)
+    try:
+        process = subprocess.Popen(
+            [sys.executable, str(home / "dashboard" / "service_runner.py"),
+             str(server)],
+            env=env, text=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        os.umask(original_umask)
+    try:
+        _wait_for_dashboard_state(state_path)
+        # _configure_logger creates the directory before _write_state runs; the
+        # first creator must already make it private.
+        assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
+        assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+        assert checks.read_record(state_path)["installed_capabilities"] == {
+            "dashboard_instance_resume_v1": True}
+        assert _dashboard_capability_item(home)["ok"] is True
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def _spawn_real_dashboard_runner(tmp_path, home):
+    (home / "dashboard").mkdir(parents=True)
+    runtime = home / "runtime"
+    runtime.mkdir()
+    shutil.copy(ROOT / "dashboard" / "service_runner.py",
+                home / "dashboard" / "service_runner.py")
+    server = tmp_path / "fake_dashboard_server.py"
+    server.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_DASHBOARD_RUN_STATE": str(runtime / "dashboard-service.json"),
+        "AGENTSTACK_DASHBOARD_LOG": str(runtime / "dashboard.log"),
+    }
+    return subprocess.Popen(
+        [sys.executable, str(home / "dashboard" / "service_runner.py"), str(server)],
+        env=env, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _wait_for_dashboard_state(path, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("process_birth"):
+            return payload
+        time.sleep(0.02)
+    raise AssertionError("the Dashboard service state was not written")
+
+
+def test_dashboard_real_runner_binds_birth_and_runtime_capability(tmp_path):
+    home = tmp_path / "stack"
+    process = _spawn_real_dashboard_runner(tmp_path, home)
+    state_path = home / "runtime/dashboard-service.json"
+    try:
+        payload = _wait_for_dashboard_state(state_path)
+        assert payload["supervisor_pid"] == process.pid
+        assert payload["process_birth"] == checks._process_birth_token(process.pid)
+        assert _dashboard_capability_item(home)["ok"] is True
+
+        tampered = dict(payload, process_birth="linux:0")
+        state_path.write_text(json.dumps(tampered))
+        item = _dashboard_capability_item(home)
+        assert item["ok"] is False
+        assert item["reason"] == "running-generation-unverified"
+
+        missing = dict(payload)
+        missing.pop("installed_capabilities", None)
+        state_path.write_text(json.dumps(missing))
+        item = _dashboard_capability_item(home)
+        assert item["ok"] is False
+        assert item["reason"] == "running-generation-missing"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_live_dashboard_pid_without_a_bound_generation_blocks(tmp_path):
+    home = tmp_path / "stack"
+    runtime = home / "runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "dashboard-service.json").write_text(json.dumps({
+        "supervisor_pid": 2_000_000_000,
+        "server_path": str(home / "dashboard/server.py"),
+    }))
+    (runtime / "dashboard.pid").write_text(f"{os.getpid()}\n")
+    item = _dashboard_capability_item(home)
+    assert item["ok"] is False
+    assert item["reason"] == "running-generation-unverified"
+
+
+def _systemd_mail_units(tmp_path, umask):
+    home = tmp_path / "stack"
+    user_home = tmp_path / "user"
+    directory = user_home / ".config/systemd/user"
+    directory.mkdir(parents=True)
+    label = "org.agentstack.mail"
+    timer = directory / f"{label}.timer"
+    service = directory / f"{label}.service"
+    timer.write_text(
+        "[Unit]\nDescription=Mail sweep\n\n[Timer]\nOnBootSec=1min\n"
+        f"OnUnitActiveSec=5min\nAccuracySec=30s\nUnit={service.name}\n")
+    lines = ["[Unit]", "Description=Mail", "", "[Service]",
+             "Type=oneshot", "KillMode=process"]
+    if umask is not None:
+        lines.append(f"UMask={umask}")
+    lines.extend([
+        f'Environment=HOME="{user_home}"',
+        f'Environment=AGENTSTACK_HOME="{home}"',
+        'Environment=PATH="/usr/bin:/bin"',
+        "Environment=AGENTSTACK_MAILCTL_SWEEP=1",
+        f'ExecStart="{home}/bin/agentstack-mailctl" start',
+        "StandardOutput=append:/tmp/mail.log",
+        "StandardError=append:/tmp/mail.log",
+    ])
+    service.write_text("\n".join(lines) + "\n")
+    record = {"kind": "systemd-user", "unit": timer.name, "path": str(timer)}
+    return record, home, user_home, service
+
+
+def test_mail_oneshot_accepts_umask_0077_and_an_old_unit(tmp_path):
+    for umask in ("0077", None):
+        record, home, user_home, _ = _systemd_mail_units(tmp_path / str(umask), umask)
+        units = scope_migrate._systemd_mail_supervision(record, home, user_home, {})
+        assert [unit["name"] for unit in units] == [record["unit"],
+                                                    record["unit"].replace(".timer", ".service")]
+
+
+def test_mail_oneshot_rejects_a_modified_umask(tmp_path):
+    record, home, user_home, _ = _systemd_mail_units(tmp_path, "0000")
+    with pytest.raises(ValueError, match="differs from the installer definition"):
+        scope_migrate._systemd_mail_supervision(record, home, user_home, {})
+
+
+def test_platform_inapplicable_null_tool_is_not_an_unsafe_path(tmp_path):
+    phantom = "launchctl" if sys.platform != "darwin" else "systemctl"
+    state = {"resolved_tools": {phantom: None, "tmux": None}}
+    report = checks.tool_report(phantom, state=state)
+    assert report == {
+        "name": phantom, "path": "", "ok": True, "not_applicable": True,
+        "reason": "TOOL_NOT_APPLICABLE", "recorded": "",
+    }
+    # An applicable tool with a recorded null remains a hard failure.
+    tmux = checks.tool_report("tmux", state=state)
+    assert tmux["ok"] is False and tmux["reason"] == "RESOLVED_TOOL_UNSAFE"
+    # An inapplicable tool with any other invalid value is still unsafe.
+    for value in ("", 5, str(tmp_path / "elsewhere")):
+        invalid = checks.tool_report(phantom, state={"resolved_tools": {phantom: value}})
+        assert invalid["ok"] is False
+        assert invalid["reason"] == "RESOLVED_TOOL_UNSAFE"
+
+    home = tmp_path / "home"
+    home.mkdir()
+    preflight = checks.preflight_report(
+        home, state, {}, {"deployment": "", "db": "", "mcp_url": "", "pidfile": ""},
+        {"projects": []}, {"keep": []})
+    item = next(check for check in preflight["checks"]
+                if check["code"] == "PREFLIGHT_TOOL" and check.get("tool") == phantom)
+    assert item["ok"] is True
+    assert item["message"] == f"{phantom} is not applicable on this platform."

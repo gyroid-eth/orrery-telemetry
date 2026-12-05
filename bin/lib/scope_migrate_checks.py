@@ -778,12 +778,206 @@ def _capability_source(container):
     return present, values
 
 
-def capability_gate(state, deployment=None):
+def _pid_alive(pid):
+    """True only for a positive integer PID this process may signal-probe."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _process_table():
+    """This user's visible processes as (pid, uid, argv), or None if unreadable."""
+    rows = _read_proc_processes()
+    if rows is None and sys.platform == "darwin":
+        rows = _darwin_processes()
+    if rows is None:
+        rows = _ps_processes()
+    return rows
+
+
+def _read_private_text(path, limit=4096):
+    """Read a small owner-controlled regular file without following links."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_size > limit):
+                return None
+            return stream.read(limit)
+    except OSError:
+        return None
+
+
+_PYTHON_FLAG_LETTERS = frozenset("BEIOPSsuvbdiqRtx")
+
+
+def _is_python_basename(value):
+    return re.fullmatch(r"python(?:\d+(?:\.\d+)?t?)?", Path(value).name) is not None
+
+
+def _python_executes_script(arguments, target):
+    """True only when argv really runs ``target`` as a Python script.
+
+    A path that only appears later in argv is data (for example the result of
+    ``python -c '...' /path``), not the program. Options that consume a value
+    are skipped with that value; an unknown option is never guessed.
+    """
+    if not arguments:
+        return False
+    first = arguments[0]
+    if not isinstance(first, str) or not first:
+        return False
+    try:
+        if _normalise_path(first) == target:
+            return True
+    except (OSError, ValueError):
+        return False
+    if not _is_python_basename(first):
+        return False
+    index = 1
+    count = len(arguments)
+    while index < count:
+        argument = arguments[index]
+        if not isinstance(argument, str):
+            return False
+        if argument == "--":
+            index += 1
+            break
+        if argument.startswith("--"):
+            if argument.startswith("--check-hash-based-pycs="):
+                index += 1
+                continue
+            if argument == "--check-hash-based-pycs":
+                index += 2
+                continue
+            return False
+        if argument.startswith("-") and argument != "-":
+            letters = argument[1:]
+            if letters.startswith(("W", "X")):
+                index += 2 if len(letters) == 1 else 1
+                continue
+            if any(letter in letters for letter in ("c", "m")):
+                return False
+            if letters and set(letters) <= _PYTHON_FLAG_LETTERS:
+                index += 1
+                continue
+            return False
+        break
+    if index >= count:
+        return False
+    script = arguments[index]
+    if not isinstance(script, str) or not script:
+        return False
+    try:
+        return _normalise_path(script) == target
+    except (OSError, ValueError):
+        return False
+
+
+def inspect_dashboard_runtime(home, state=None):
+    """Read-only evidence that a Dashboard generation is running under ``home``.
+
+    Only files and process tables are read. A symlinked or malformed service
+    record is reported as a running generation with a state error so callers
+    fail closed instead of treating the Dashboard as stopped. When the process
+    table itself is unavailable the generation cannot be verified at all.
+    """
+    home = Path(home)
+    report = {"running": False, "state": None, "state_error": False,
+              "matched_supervisor": False, "process_unverified": False,
+              "unmatched_process": False}
+    state_path = home / "runtime/dashboard-service.json"
+    dashboard_state = None
+    if os.path.lexists(state_path):
+        try:
+            dashboard_state = read_record(state_path)
+        except (OSError, ValueError, CutoverError):
+            report["state_error"] = True
+            report["running"] = True
+    if dashboard_state is not None:
+        report["state"] = dashboard_state
+
+    rows = _process_table()
+    if rows is None:
+        # Without a process table, "no process" cannot be distinguished from
+        # "cannot look". Never approve a supervisor PID and never call it stopped.
+        report["process_unverified"] = True
+        return report
+
+    uid = os.getuid()
+    runner = _normalise_path(home / "dashboard/service_runner.py")
+    servers = {
+        _normalise_path(home / "dashboard/server.py"),
+        _normalise_path(home / "dashboard/provider_server.py"),
+    }
+    runner_pids = set()
+    server_pids = set()
+    for pid, process_uid, arguments in rows:
+        if pid == os.getpid() or process_uid != uid:
+            continue
+        if _python_executes_script(arguments, runner):
+            runner_pids.add(pid)
+        elif any(_python_executes_script(arguments, script) for script in servers):
+            server_pids.add(pid)
+
+    supervisor = None
+    if isinstance(dashboard_state, dict):
+        candidate = dashboard_state.get("supervisor_pid")
+        if type(candidate) is int:
+            supervisor = candidate
+    if _pid_alive(supervisor):
+        report["running"] = True
+
+    if supervisor in runner_pids and _pid_alive(supervisor):
+        recorded_birth = dashboard_state.get("process_birth")
+        live_birth = _process_birth_token(supervisor)
+        if (isinstance(recorded_birth, str) and recorded_birth
+                and isinstance(live_birth, str) and live_birth
+                and recorded_birth == live_birth):
+            report["matched_supervisor"] = True
+
+    raw = _read_private_text(home / "runtime" / "dashboard.pid")
+    if raw is not None:
+        try:
+            pid = int(raw.decode("utf-8", "strict").split()[0])
+        except (IndexError, ValueError, UnicodeError):
+            pid = None
+        if _pid_alive(pid):
+            report["running"] = True
+            if not (report["matched_supervisor"] and pid == supervisor):
+                report["unmatched_process"] = True
+
+    if runner_pids:
+        report["running"] = True
+    for pid in runner_pids:
+        if pid != supervisor:
+            report["unmatched_process"] = True
+    if server_pids:
+        report["running"] = True
+    for pid in server_pids:
+        if _process_ppid(pid) != supervisor:
+            report["unmatched_process"] = True
+    return report
+
+
+def capability_gate(state, deployment=None, *, home=None):
     """Check each component against its own recorded generation.
 
     Mail requires both the running deployment and the next-start install record.
     Dashboard and Cockpit are satisfied only by their own install/payload record;
     a Mail deployment map that happens to list those names is not evidence.
+
+    When ``home`` is provided, a Dashboard that is currently running must also
+    prove the capability in its own runtime payload. Without ``home`` the
+    historical unit-test contract is preserved exactly.
     """
     install_present, install_values = _capability_source(state)
     deployment_present, deployment_values = _capability_source(deployment)
@@ -799,6 +993,7 @@ def capability_gate(state, deployment=None):
         install_value = install_values.get(name) if install_present else None
         deployment_value = deployment_values.get(name) if deployment_present else None
         explicit_false = install_value is False or deployment_value is False
+        branch_reason = ""
         if name == "instance_origin_key_v1":
             ok = (bool(declared) and install_value is True
                   and deployment_value is True and not explicit_false and not empty_map)
@@ -813,15 +1008,63 @@ def capability_gate(state, deployment=None):
                 state, component_key)
             dep_present, dep_component = _component_capability_values(
                 deployment, component_key)
-            component_ok = (
-                state_present and dep_present
-                and state_component.get(name) is True
-                and dep_component.get(name) is True
-            )
-            ok = (bool(declared) and install_value is True and component_ok
-                  and deployment_value is not False and not empty_map)
-            source = "install-state.json"
-        if empty_map:
+            dep_false = (dep_present and name in dep_component
+                         and dep_component[name] is False)
+            next_start = (state_present and state_component.get(name) is True
+                          and install_value is True)
+            if name == "dashboard_instance_resume_v1" and home is not None:
+                runtime = inspect_dashboard_runtime(home, state)
+                dash_present, dash_values = _capability_source(runtime["state"])
+                dash_value = dash_values.get(name) if dash_present else None
+                dash_false = (dash_present and name in dash_values
+                              and dash_values[name] is False)
+                if runtime["process_unverified"]:
+                    # The process table cannot prove the generation. A live
+                    # service record is not evidence, and absence is not proof
+                    # that the Dashboard is stopped.
+                    ok = False
+                    branch_reason = "running-generation-unverified"
+                elif runtime["running"] or runtime["state_error"]:
+                    # A running generation must prove the capability itself and
+                    # be tied to one exact process generation.
+                    if (runtime["state_error"] or not runtime["matched_supervisor"]
+                            or runtime["unmatched_process"]):
+                        ok = False
+                        branch_reason = "running-generation-unverified"
+                    elif dash_false or dep_false:
+                        ok = False
+                        branch_reason = "explicit-false"
+                    elif dash_value is not True:
+                        ok = False
+                        branch_reason = "running-generation-missing"
+                    else:
+                        ok = (bool(declared) and next_start and not explicit_false
+                              and not empty_map)
+                        source = "runtime/dashboard-service.json + install-state.json"
+                else:
+                    # The absence of a Dashboard generation was proven by the
+                    # process table; only then does next-start evidence suffice.
+                    ok = (bool(declared) and next_start and not explicit_false
+                          and not empty_map and not dash_false and not dep_false)
+                    source = "install-state.json"
+                    if not ok and (dash_false or dep_false):
+                        branch_reason = "explicit-false"
+            else:
+                component_ok = (
+                    state_present and dep_present
+                    and state_component.get(name) is True
+                    and dep_component.get(name) is True
+                )
+                ok = (bool(declared) and install_value is True and component_ok
+                      and deployment_value is not False and not empty_map)
+                source = "install-state.json"
+                if not ok and not component_ok:
+                    branch_reason = "component-record-missing"
+        if ok:
+            reason = ""
+        elif branch_reason:
+            reason = branch_reason
+        elif empty_map:
             reason = "empty-map"
         elif explicit_false:
             reason = "explicit-false"
@@ -834,7 +1077,7 @@ def capability_gate(state, deployment=None):
         elif install_value is not True:
             reason = "not-true"
         else:
-            reason = ""
+            reason = "component-record-missing"
         checks.append({
             "code": f"CAPABILITY_{name.upper()}",
             "capability": name,
@@ -1197,10 +1440,22 @@ def resolve_tool(name, *, state=None, uid=None, search_dirs=None):
     return None
 
 
+def _platform_inapplicable_tool(name):
+    """True when ``name`` is a platform-manager tool this OS never uses."""
+    if sys.platform != "darwin":
+        return name == "launchctl"
+    return name in {"systemctl", "systemd-run"}
+
+
 def tool_report(name, *, state=None, uid=None, search_dirs=None):
     uid = os.getuid() if uid is None else uid
     present, recorded = _recorded_tool_entry(name, state)
     if present:
+        if recorded is None and _platform_inapplicable_tool(name):
+            # A recorded null is the installer's own "not present" marker for a
+            # manager this platform does not use; it is not an unsafe path.
+            return {"name": name, "path": "", "ok": True, "not_applicable": True,
+                    "reason": "TOOL_NOT_APPLICABLE", "recorded": ""}
         resolved = (_verified_tool_path(recorded, uid)
                     if isinstance(recorded, str) and recorded else None)
         if resolved is not None:
@@ -1586,7 +1841,7 @@ def _process_birth_token(pid):
                               capture_output=True, text=True, timeout=3,
                               env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
         value = done.stdout.strip()
-        return f"ps:{value}" if done.returncode == 0 and value else None
+        return f"darwin:{value}" if done.returncode == 0 and value else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -1871,7 +2126,7 @@ def preflight_report(home, state, settings, mail, database, protected, *, offlin
                 condition=condition["condition"])
 
     # Capability gate: absent metadata is legacy, not a hard failure.
-    capabilities = capability_gate(state, deployment)
+    capabilities = capability_gate(state, deployment, home=home)
     if not capabilities["declared"]:
         add("PREFLIGHT_CAPABILITIES", True,
             message="No capability map is recorded; using the checkout build gate.",
@@ -1940,10 +2195,15 @@ def preflight_report(home, state, settings, mail, database, protected, *, offlin
         for name in tool_names:
             report = tool_report(name, state=state)
             tools[name] = report
+            if report["ok"] and report.get("not_applicable"):
+                message = f"{name} is not applicable on this platform."
+            elif report["ok"]:
+                message = f"{name} resolves to the verified {report['path']}."
+            else:
+                message = (f"The recorded {name} path no longer passes "
+                           "ownership/mode checks.")
             add("PREFLIGHT_TOOL", report["ok"],
-                message=(f"{name} resolves to the verified {report['path']}."
-                         if report["ok"] else
-                         f"The recorded {name} path no longer passes ownership/mode checks."),
+                message=message,
                 fix=f"Re-run the installer so {name} is recorded from a trusted absolute path.",
                 component="installation", tool=name)
     elif not invalid_tool_map:

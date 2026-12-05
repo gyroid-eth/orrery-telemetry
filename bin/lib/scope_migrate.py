@@ -99,9 +99,9 @@ def _installed_env_reader(home: Path):
     raise PlanUnavailable("The installed-settings reader is missing.")
 
 
-def _capability_gate(state: dict, deployment: dict | None) -> dict:
+def _capability_gate(state: dict, deployment: dict | None, *, home=None) -> dict:
     if checks is not None:
-        return checks.capability_gate(state, deployment)
+        return checks.capability_gate(state, deployment, home=home)
     return {"declared": False, "complete": False, "checks": [], "missing": []}
 
 
@@ -1079,10 +1079,14 @@ def _systemd_mail_supervision(record, home, user_home, loaded, *, state=None):
             or definition.get("Type") != ["oneshot"] or definition.get("KillMode") != ["process"]
             or definition.get("Restart", ["no"]) != ["no"]
             or definition.get("RemainAfterExit", ["no"]) != ["no"]
+            # An old unit has no UMask; the current installer writes 0077 so the
+            # server cannot inherit a group-writable login umask. Anything else
+            # is a modified unit, not an accepted installer definition.
+            or definition.get("UMask", ["0077"]) != ["0077"]
             or len(env) != 4 or len(assignments) != 4 or len(path_values) != 1
             or set(assignments) - set(path_values) != expected_env
-            or definition.keys() - {"Type", "KillMode", "Restart", "RemainAfterExit", "Environment",
-                                    "ExecStart", "StandardOutput", "StandardError"}):
+            or definition.keys() - {"Type", "KillMode", "Restart", "RemainAfterExit", "UMask",
+                                    "Environment", "ExecStart", "StandardOutput", "StandardError"}):
         raise ValueError("the Mail oneshot service differs from the installer definition")
     units = [
         {"name": name, "path": str(timer), "triggers": service.name, "file_policy": {
@@ -1598,7 +1602,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
                             fresh_mcp_url if not known_install else None)
         deployment_record = (_read_json(Path(mail["deployment"]))
                              if mail.get("deployment") else None)
-        capabilities = _capability_gate(state, deployment_record)
+        capabilities = _capability_gate(state, deployment_record, home=home)
         repo_root = state.get("repo_root")
         candidate = (_git_head(Path(repo_root)) if isinstance(repo_root, str) and repo_root
                      else _git_head(_source_root()))
@@ -1740,7 +1744,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     else:
         preflight_checks = {
             "result": "ready", "checks": [], "issues": [],
-            "capabilities": _capability_gate(state, None), "tools": {},
+            "capabilities": _capability_gate(state, None, home=home), "tools": {},
         }
 
     if not database["projects"] and not issues and not known_install:

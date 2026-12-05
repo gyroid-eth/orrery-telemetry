@@ -3784,7 +3784,11 @@ PY
 
 render_native_mail_runner() {
   local managed_checkout_build=false
-  if [[ -f "$NATIVE_MAIL_VENV/.orrery-venv-origin.json" ]] &&
+  if [[ -z "${NATIVE_MAIL_VENV_EXPLICIT:-}" &&
+        -n "${NATIVE_MAIL_SERVICE_ROOT:-}" &&
+        "${NATIVE_MAIL_VENV:-}" == "$NATIVE_MAIL_SERVICE_ROOT"/candidates/* &&
+        "${NATIVE_MAIL_PACKAGE_SOURCE:-}" == "${REPO_ROOT:-}/packages/agentstack_mail" &&
+        -f "$NATIVE_MAIL_VENV/.orrery-venv-origin.json" ]] &&
      grep -Fq '"managed_checkout_build":true' "$NATIVE_MAIL_VENV/.orrery-venv-origin.json"; then
     managed_checkout_build=true
   fi
@@ -3816,8 +3820,11 @@ import sys
     runtime_mode,
     fresh_config,
     fresh_instance,
-    managed_checkout_build,
-) = sys.argv[1:]
+) = sys.argv[1:16]
+# The origin argument is optional so the historical 15-argument fixtures keep
+# rendering; a real installer call always passes the 16th argument.
+has_origin_arg = len(sys.argv) > 16
+managed_checkout_build = sys.argv[16] if has_origin_arg else "false"
 command = [
     service, "foreground",
     "--server-executable", server,
@@ -3874,19 +3881,37 @@ deployment = {
 }
 if runtime_mode == 'fresh':
     deployment.update(runtime_mode='fresh',fresh_config=fresh_config,mail_instance_id=fresh_instance)
+# The previous installer wrote this exact JSON without a capability map. Keep
+# it as an accepted immutable record so a re-run can reuse the render; it must
+# not be rewritten to add a capability the old build never proved.
+base_deployment_payload = json.dumps(
+    deployment, sort_keys=True, separators=(",", ":")
+) + "\n"
+if has_origin_arg:
+    # Only a real installer render proves the capability. A legacy 15-argument
+    # render must not make the deployment claim a generation it never saw.
+    deployment["installed_capabilities"] = {
+        "instance_origin_key_v1": managed_checkout_build == "true",
+    }
 deployment_payload = json.dumps(
     deployment, sort_keys=True, separators=(",", ":")
 ) + "\n"
 deployment_target = pathlib.Path(deployment_file)
-if (
-    deployment_target.exists()
-    and deployment_target.read_text(encoding="utf-8") != deployment_payload
-):
-    raise SystemExit(
-        f"refusing to rewrite immutable deployment metadata: {deployment_target}"
-    )
-deployment_target.write_text(deployment_payload, encoding="utf-8")
-deployment_target.chmod(0o600)
+if deployment_target.exists():
+    existing_payload = deployment_target.read_text(encoding="utf-8")
+    if existing_payload == deployment_payload:
+        pass
+    elif has_origin_arg and existing_payload == base_deployment_payload:
+        # Same deployment written by an older installer: preserve the immutable
+        # record byte for byte instead of backfilling installed_capabilities.
+        pass
+    else:
+        raise SystemExit(
+            f"refusing to rewrite immutable deployment metadata: {deployment_target}"
+        )
+else:
+    deployment_target.write_text(deployment_payload, encoding="utf-8")
+    deployment_target.chmod(0o600)
 
 # Immutable provenance for capability decisions.  An older render has no
 # file, so capability checks treat it as "not proven managed".
@@ -5860,6 +5885,7 @@ import json
 import os
 import pathlib
 import runpy
+import shutil
 import time
 import sys
 
@@ -6134,6 +6160,14 @@ manifest["installed_capabilities"] = {
     "instance_origin_key_v1": origin_capable,
     "dashboard_instance_resume_v1": True,
 }
+# The Dashboard is installed from this checkout, so its next start carries the
+# resume generation. Record it on the component so the reader does not have to
+# trust a Mail-owned map for a Dashboard-owned capability.
+manifest.setdefault("components", {})["dashboard"] = {
+    "installed_capabilities": {
+        "dashboard_instance_resume_v1": True,
+    },
+}
 
 
 def _resolved_tool(name):
@@ -6172,8 +6206,12 @@ def _resolved_tool(name):
 
 
 manifest["resolved_tools"] = {
+    # Only tools that this platform actually uses. An inapplicable manager
+    # (launchctl on Linux, systemd on macOS) must not look like a broken path.
     name: _resolved_tool(name)
-    for name in ("tmux", "lsof", "launchctl", "systemd-run", "systemctl")
+    for name in (("tmux", "lsof", "launchctl") if sys.platform == "darwin"
+                 else ("tmux", "lsof", "systemd-run", "systemctl"))
+    if shutil.which(name)
 }
 manifest["env"].update({
     "AGENTSTACK_MAIL_DIR": "$NATIVE_MAIL_SERVICE_ROOT",
