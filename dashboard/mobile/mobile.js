@@ -801,7 +801,7 @@ const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let historyView=false,historyPossible=false,olderController=null;
-let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false;
+let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null;
 let keyBusy='',keyOperation=0,stopBusy=false;
 let sendOptions=null;
 /* The same roster signal the cockpit uses: a verified, fresh observation of a
@@ -898,7 +898,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
 function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
@@ -1033,7 +1033,7 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;render();poll();
+ stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -1069,7 +1069,13 @@ function terminalScrollGesture(pre,down){
  });
 }
 function refreshOutput(){
- const pre=q('#terminal-output');if(pre){
+ const pre=q('#terminal-output');
+ if(historyView&&!historyPreview){historyView=false;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;}
+ if(historyView&&historyPreview&&pre){
+  if(pre.textContent!==historyText)terminalText(pre,historyText);
+  pre._preview=historyPreview;
+ }
+ if(pre){
   // A preview is a moving tail, so keeping scrollTop alone still moves the
   // words being read. Hold the displayed tail until the reader reaches bottom.
   const top=pre.scrollTop,atBottom=terminalFollowing(pre);
@@ -1138,8 +1144,12 @@ async function poll(reconnect=false){
    if(!current())return;
    const candidates=targets.filter(t=>t.pane_label===c.pane_label);
    if(candidates.length!==1||fresh()&&targets.length!==1){invalidate('Pane changed. Refresh panes and review again.');return;}
-   const hadPicker=hasPanePicker();
+   const hadPicker=hasPanePicker(),changedChoice=c.choice!==candidates[0].choice;
    choices=targets;choice=c=candidates[0];
+   if(changedChoice){
+    pagingSupported=true;historyView=false;historySnapshot=null;historyOffset=0;
+    historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;
+   }
    if(hadPicker!==hasPanePicker()){
     if(history)q('.reader-input-bar')?.refreshDestination();
     else render();
@@ -1191,10 +1201,14 @@ async function poll(reconnect=false){
 function showLatest(){
  if(!historyView)return;
  historyView=false;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;
+ historyText='';historyPreview=null;
  olderController?.abort();olderController=null;
+ previewController?.abort();previewController=null;
+ checkingView=true;
  const pre=q('#terminal-output');
- if(pre){terminalText(pre,output);pre._preview=preview;pre.scrollTop=pre.scrollHeight;pre._scrollView=null;}
+ if(pre){pre.scrollTop=pre.scrollHeight;pre._scrollView=null;}
  message='';refreshOutput();
+ poll();
 }
 async function loadEarlier(){
  if(olderController||!pagingSupported||!previewOK||!choice||!capability||busy()||!sheet.open||document.hidden)return;
@@ -1224,6 +1238,7 @@ async function loadEarlier(){
      typeof data.at_top!=='boolean'||typeof data.clipped!=='boolean'){
    // A bridge that predates snapshots answered with a plain tail.
    pagingSupported=false;historyPossible=false;historyView=false;historySnapshot=null;historyOffset=0;
+   historyText='';historyPreview=null;
    preview=data;output=data.text;target=Object.freeze({...data.target,epoch:data.epoch});previewOK=true;
    terminalText(pre,data.text);pre._preview=data;pre.scrollTop=pre.scrollHeight;pre._scrollView=null;
    message='Earlier output is unavailable.';refreshOutput();return;
@@ -1247,7 +1262,8 @@ async function loadEarlier(){
   }
   historyView=true;historySnapshot=data.snapshot;historyOffset=data.offset;
   historyAtTop=data.at_top;historyClipped=data.clipped;
-  pre._preview={...data,text:pre.textContent};pre._scrollView=null;
+  historyText=pre.textContent;historyPreview={...data,text:historyText};
+  pre._preview=historyPreview;pre._scrollView=null;
   message='';refreshOutput();
  }catch(_){
   // A changed pane or a failed page leaves the rows already displayed.
@@ -2323,7 +2339,8 @@ function render({restoreFocus=true}={}){
  const previous=q('#terminal-output');
  // Review/edit rebuild the sheet for the same pane. Choosing a pane and
  // reopening clear output first, so their new preview still opens at its tail.
- const readTop=(previewOK||checkingView)&&previous&&!terminalFollowing(previous)?previous.scrollTop:null;
+ const keepReading=historyView||previous&&!terminalFollowing(previous);
+ const readTop=(previewOK||checkingView)&&previous&&keepReading?previous.scrollTop:null;
  const readOutput=readTop!==null?previous.textContent:'',readPreview=readTop!==null?previous._preview:null,readView=readTop!==null?previous._scrollView:null;
  resizeSheet();sheet.replaceChildren();if(hadFocus)queueMicrotask(()=>{if(focus.isConnected)focus.focus({preventScroll:true});else if(focus.id)q('#'+focus.id)?.focus({preventScroll:true});});
  // Review keeps the conversation mounted and shows only the target and text.
@@ -2367,7 +2384,9 @@ function render({restoreFocus=true}={}){
  latest.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-latest"></use></svg>';latest.onclick=showLatest;
  nav.append(older,latest);
  const clipped=make('p','terminal-clipped','Older output omitted');clipped.hidden=true;
- pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;terminal.append(bar,nav,clipped,pre);scroll.append(terminal);
+ pre=make('pre','terminal-output');pre.id='terminal-output';pre._wrapLines=history;
+ if(historyView&&historyPreview){terminalText(pre,historyText);pre._preview=historyPreview;}
+ terminal.append(bar,nav,clipped,pre);scroll.append(terminal);
  pre.addEventListener('scroll',refreshOutput,{passive:true});
  pre.addEventListener('wheel',event=>{
   terminalScrollGesture(pre,event.deltaY>0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey);
@@ -2396,7 +2415,7 @@ function render({restoreFocus=true}={}){
  if(history){scroll.append(make('p','reader-terminal-meta'));const state=make('p','reader-terminal-state');state.setAttribute('role','status');scroll.append(state);}
  }
  if(history){
-  if(readTop!==null&&pre){terminalText(pre,readOutput);pre._preview=readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
+  if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
   readerInputBar();if(!reading)scroll.append(make('p','terminal-message',message));refreshOutput();return;
  }
  const questionHost=make('section','reader-question');questionHost.hidden=true;questionHost.setAttribute('aria-label','Question');scroll.append(questionHost);
@@ -2418,7 +2437,7 @@ function render({restoreFocus=true}={}){
   const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown)actions.append(action('Check receipt','terminal-primary',status));else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
  }
  if(!reading)scroll.append(make('p','terminal-message',message));
- if(readTop!==null&&pre){terminalText(pre,readOutput);pre._preview=readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
+ if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
  refreshOutput();
 }
 sheet.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();if(!dismissLayer())close();}});

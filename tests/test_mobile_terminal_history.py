@@ -27,7 +27,6 @@ def test_terminal_preview_fills_the_sheet_and_pages_without_moving(phone):
     assert geometry['older'] >= 32 and geometry['hidden'] is False
     assert geometry['lines'] == geometry['take']
     assert geometry['history'] is True
-    tail_take = geometry['take']
 
     js("document.querySelector('.terminal-older').click()")
     wait("document.querySelector('.terminal-latest:not([hidden])')!==null", 10)
@@ -52,7 +51,7 @@ def test_terminal_preview_fills_the_sheet_and_pages_without_moving(phone):
     js("document.querySelector('.terminal-latest').click()")
     wait("document.querySelector('.terminal-latest').hidden===true")
     tail = js("document.querySelector('#terminal-output').textContent")
-    assert tail.startswith(f'row {300 - tail_take}')
+    assert tail.endswith('row 299')
 
 
 def test_clipped_history_shows_the_older_output_notice(phone):
@@ -70,3 +69,24 @@ def test_terminal_paging_tests_are_not_shown_for_a_pane_without_history(phone):
     _reopen_with_history(js, state, total=24, history=False)
     wait("document.querySelector('#terminal-output')?.textContent.includes('row 23')", 10)
     assert js("document.querySelector('.terminal-older').hidden") is True
+
+
+def test_history_body_survives_the_conversation_tab_round_trip(phone):
+    _, js, wait, state = phone
+    _reopen_with_history(js, state)
+    wait("document.querySelector('.terminal-older:not([hidden])')!==null", 10)
+    js("document.querySelector('.terminal-older').click()")
+    wait("document.querySelector('.terminal-latest:not([hidden])')!==null", 10)
+    shown = js("document.querySelector('#terminal-output').textContent")
+    rows = js("document.querySelector('#terminal-output').textContent.split(String.fromCharCode(10)).length")
+
+    js("document.querySelector('.reader-bar [aria-label=Conversation]').click()")
+    wait("document.querySelector('.conversation-list')!==null", 10)
+    js("document.querySelector('.reader-bar [aria-label=Terminal]').click()")
+    wait("document.querySelector('#terminal-output')?.textContent.length>0", 10)
+    assert js("document.querySelector('#terminal-output').textContent") == shown
+
+    js("document.querySelector('.terminal-older').click()")
+    wait(f"document.querySelector('#terminal-output').textContent.split(String.fromCharCode(10)).length>{rows}", 10)
+    tail = js("document.querySelector('#terminal-output').textContent")
+    assert tail.endswith('row 299')

@@ -1313,3 +1313,39 @@ def test_preview_falls_back_to_a_legacy_bridge_and_stops_paging():
         assert calls[1][1]['epoch'] == paging['epoch'] and calls[1][1]['choice'] == paging['choice']
         assert client.call('preview', paging)['text'] == 'legacy tail'
         assert len(calls) == 3 and calls[2][0] is None
+
+
+def test_preview_does_not_switch_to_legacy_on_busy_or_ambiguous_denial():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='tail',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=40,
+                 max_bytes=6144, history=True)
+    attempts = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            attempts.append(self.headers.get('X-ORRERY-Mobile-Preview'))
+            if len(attempts) == 1:
+                status, data = 503, json.dumps({'error': 'preview_busy'}).encode()
+            elif len(attempts) == 2:
+                status, data = 403, json.dumps({'error': 'input_unavailable'}).encode()
+            else:
+                status = 200
+                data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, lines=40, bytes=6144)
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+        assert client.call('preview', payload)['text'] == 'tail'
+        assert attempts == ['200/16384'] * 3, 'every attempt keeps the expanded shape'

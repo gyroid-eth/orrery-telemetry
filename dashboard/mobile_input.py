@@ -176,7 +176,10 @@ def attachment_error(operation,reason):
 
 
 class InputUnavailable(ValueError):
-    pass
+    def __init__(self,reason,*,status=None,code=None):
+        super().__init__(reason)
+        self.status=status
+        self.code=code
 
 
 def decode_json(data,*,max_bytes=MAX_JSON_BYTES):
@@ -291,10 +294,11 @@ class InputClient:
                 raise InputUnavailable('input_request_invalid')
         try:
             value=self._send_request(operation,payload,steer=steer,preview_header=not legacy)
-        except InputUnavailable:
-            if operation!='preview' or legacy:raise
-            # A bridge that predates paging rejects both the expanded header and
-            # the new fields. Keep the tail usable with its original shape.
+        except InputUnavailable as error:
+            if (operation!='preview' or legacy or error.status!=403
+                    or error.code!='input_request_denied'):raise
+            # Only a bridge that rejects the expanded header has clearly told us
+            # it predates this shape. A busy or transient failure is retried.
             legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
             if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer):
                 raise InputUnavailable('input_request_invalid')
@@ -427,7 +431,7 @@ class InputClient:
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',
                 'X-ORRERY-Mobile-Contract':CONTRACT,'Content-Type':'application/json','Connection':'close',**headers})
             response=connection.getresponse(); lengths=response.headers.get_all('Content-Length',[])
-            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
+            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS or operation=='preview' else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
                     or response.headers.get_all('Transfer-Encoding',[]) or response.headers.get_all('Content-Encoding',[])
                     or response.getheader('Cache-Control')!='no-store' or len(lengths)!=1
                     or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=body_limit):
@@ -438,7 +442,10 @@ class InputClient:
             value=decode_json(body,max_bytes=body_limit)
             if response.status!=200:
                 reason=value.get('error')
-                raise InputUnavailable(reason if attachment_error(operation,reason) else 'input_unavailable')
+                error=InputUnavailable(reason if attachment_error(operation,reason) else 'input_unavailable')
+                error.status=response.status
+                error.code=reason if isinstance(reason,str) else None
+                raise error
             return value
         except InputUnavailable:
             raise

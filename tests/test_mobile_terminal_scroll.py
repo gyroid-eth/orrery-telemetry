@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const staticElements=new Map(),timers=new Map(),calls=[],frames=[];let seq=0,lines=40,shift=0,updates=0,failPreview=false,truncated=false,controls=false;
-let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false,pagedClipped=false,tailHistory=true,holdPage=false,releasePage=null,snapshotSeq=0,snapshotId=null,snapshotRows=null;
+let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false,pagedClipped=false,tailHistory=true,holdPage=false,releasePage=null,snapshotSeq=0,snapshotId=null,snapshotRows=null,choiceSuffix='';
 class Element{
  constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;this.attrs={};}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
@@ -37,7 +37,7 @@ function find(selector,root=staticElements.get('#terminal-sheet')){
 }
 const q=s=>staticElements.get(s)||find(s);
 const doc={querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t),events:{},addEventListener(kind,fn){this.events[kind]=fn;},hidden:false,activeElement:new Element()};
-const target=c=>({name:'ScrollFixture',pane_label:'Pane '+c,choice:String(c).repeat(64),revision:'d'.repeat(64)});
+const target=c=>({name:'ScrollFixture',pane_label:'Pane '+c,choice:(String(c).repeat(64).slice(0,64-choiceSuffix.length)+choiceSuffix),revision:'d'.repeat(64)});
 const context={document:doc,console,TextEncoder,AbortController,MutationObserver:class{observe(){}},innerHeight:844,
  requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},
  setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
@@ -555,4 +555,47 @@ def test_a_legacy_reply_disables_paging_for_that_pane():
       assert.equal(request.lines,undefined);
       assert.equal(request.bytes,undefined);
       assert.deepEqual(Object.keys(request).sort(),['choice','epoch']);
+    """)
+
+
+def test_latest_fetches_a_fresh_tail_immediately():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      total=310;
+      await q('.terminal-latest').onclick();await settle();
+      assert.ok(q('#terminal-output').textContent.endsWith('row 309'),'Latest must not wait for the next poll');
+      assert.equal(q('.terminal-latest').hidden,true);
+    """)
+
+
+def test_history_text_survives_review_and_edit_rerenders():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      const p=q('#terminal-output'),shown=p.textContent,rows=shown.split(String.fromCharCode(10)).length;
+      const field=q('#terminal-text');field.value='history draft';field.oninput();
+      await button('Review input').onclick();await settle();
+      assert.equal(q('#terminal-output').textContent,shown,'Review keeps the history body');
+      button('Edit').onclick();await settle();
+      assert.equal(q('#terminal-output').textContent,shown,'Edit keeps the history body');
+      await q('.terminal-older').onclick();await settle();
+      assert.ok(q('#terminal-output').textContent.endsWith('row 299'));
+      assert.ok(q('#terminal-output').textContent.split(String.fromCharCode(10)).length>rows,'the next page continues from the first');
+    """)
+
+
+def test_a_changed_choice_tries_the_new_shape_again():
+    run("""
+      paged=false;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      assert.equal(q('.terminal-older').hidden,true);
+      paged=true;total=300;tailHistory=true;choiceSuffix='zzzz';
+      doc.hidden=true;doc.events.visibilitychange();
+      doc.hidden=false;doc.events.visibilitychange();await settle();
+      const tail=previewCalls().at(-1);
+      assert.equal(tail.payload.lines,44,'a new choice starts with the new shape');
+      assert.equal(q('.terminal-older').hidden,false);
     """)
