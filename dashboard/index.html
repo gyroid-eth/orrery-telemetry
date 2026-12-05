@@ -34770,7 +34770,7 @@ function selCategorize(){
     const g=gmap.get(name);if(!g)continue;
     const st=g.retired?'retired'
       :(g.state||(g.running?'run':g.present?'finished':'gone'));
-    if(st==='run'||st==='finished')exitable.push(name);
+    if((st==='run'||st==='finished')&&g.terminal!==false)exitable.push(name);
     else if((st==='retired'||st==='gone')&&g.resumeCapability==='ready')
       resumable.push(name);
   }
@@ -35014,7 +35014,7 @@ function bay(a,i){
     ?`<button class="killbtn" onclick="killAgent(event,'${esc(a.name)}')" title="kill (click twice to confirm)">✕ KILL</button>`
     :'';
   // exit button: running エージェントのみ表示（attached は除外しない — 意図的中断）
-  const exitBtn=a.running
+  const exitBtn=a.running&&a.terminal!==false
     ?`<button class="exitbtn" onclick="exitAgent(event,'${esc(a.name)}')" title="graceful exit (/exit)">↩ EXIT</button>`
     :'';
   return `<div class="bay cat-${a.category}${stCls}" style="--i:${i}"
@@ -35275,7 +35275,7 @@ async function netTick(){
       g._prevSt=newSt; g._prevTier=newTier;
       Object.assign(g,{model:n.model,provider:n.provider||'',
         model_raw:n.model_raw||'',locality:n.locality||null,
-        running:!!n.running,
+        running:!!n.running,terminal:n.terminal,
         present:!!n.present,retired:!!n.retired,rel:n.rel||'—',
         display_only:n.display_only===true,
         task:n.annot?.task||n.task||'',registered_task:n.task||'',live:n.live||'',deg:0,act:+n.act||0,
@@ -37626,9 +37626,10 @@ function openPanel(name){
 // agent resumed or exited meanwhile changes what the button does).
 function renderPanelButtons(a,g,{keepExit=false}={}){
   const run=!!a.running;
+  const hasTerminal=a.terminal!==false;
   const exitBtn=TM('tm-exit-btn');
-  if(exitBtn&&!keepExit){exitBtn.style.display=run?'':'none';
-    exitBtn.classList.remove('arming');exitBtn.disabled=false;
+  if(exitBtn&&(!keepExit||!hasTerminal)){exitBtn.style.display=run&&hasTerminal?'':'none';
+    exitBtn.classList.remove('arming');exitBtn.disabled=!hasTerminal;
     exitBtn.textContent='Exit';}
   const resumeCategory=a.category||
     (a.retired?'retired':(a.state||(run?'run':a.present?'finished':'gone')));
@@ -37638,15 +37639,17 @@ function renderPanelButtons(a,g,{keepExit=false}={}){
   const openBtn=TM('tm-open');
   if(openBtn){
     const verificationRequired=capability==='verification_required';
-    const unavailable=resumeState&&capability!=='ready'&&!verificationRequired;
+    const unavailable=!hasTerminal||(resumeState&&capability!=='ready'&&!verificationRequired);
     openBtn.disabled=unavailable;
     openBtn.style.opacity=unavailable?'.5':'';
     openBtn.style.cursor=unavailable?'not-allowed':'';
     openBtn.style.background=unavailable?'transparent':'';
     openBtn.style.color=unavailable?'var(--cyan)':'';
     openBtn.style.boxShadow=unavailable?'none':'';
-    const view=resumeButtonView(resumeState,capability,a.resume_mode||g.resume_mode,
-      a.mail_message||g.mail_message,EMBED_MODE);
+    const view=hasTerminal
+      ?resumeButtonView(resumeState,capability,a.resume_mode||g.resume_mode,
+        a.mail_message||g.mail_message,EMBED_MODE)
+      :{text:'RESUME UNAVAILABLE',title:'This bridge has no terminal.'};
     openBtn.textContent=view.text;
     openBtn.title=view.title;
   }
@@ -37662,7 +37665,7 @@ function panelAgentState(name){
   const fromGraph=view==='net'&&graphStateAt?true:view==='deck'&&deckStateAt?false:graphStateAt>deckStateAt;
   if(fromGraph){
     if(!g)return null;
-    return {a:{running:!!g.running,retired:!!g.retired,present:!!g.present,state:g.state||'',
+    return {a:{running:!!g.running,retired:!!g.retired,present:!!g.present,state:g.state||'',terminal:g.terminal,
       display_only:g.display_only,resume_capability:g.resumeCapability,
       resume_mode:g.resume_mode,mail_message:g.mail_message},g};
   }

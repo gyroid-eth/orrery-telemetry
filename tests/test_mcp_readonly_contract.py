@@ -70,7 +70,7 @@ def isolated_roster(monkeypatch, tmp_path):
     for attr in ("_codex_app_runtimes", "_deliverables_index", "_name_substitutions", "_persistent_profiles"):
         monkeypatch.setattr(server, attr, lambda: {})
     monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
-    monkeypatch.setattr(server, "_tmux_row_state", lambda name, s, m, tree:
+    monkeypatch.setattr(server, "_tmux_row_state", lambda name, *_args:
                         ("codex-cli", "finished" if name == "Finished" else "agent", name != "Finished", None))
     monkeypatch.setattr(server, "_agent_runtime", lambda *a, **k: {})
     monkeypatch.setattr(server, "_native_context_runtime", lambda *a, **k: {})

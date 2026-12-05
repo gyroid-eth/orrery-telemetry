@@ -122,8 +122,8 @@ def test_render_and_tick_keep_the_state_across_redraws():
     assert tick.index('settleExitSent(j.agents)') < tick.index('render()')
 
 
-def _card_buttons(agent):
-    """The buttons the real bay() draws for an agent. bay() reads many display
+def _card_html(agent):
+    """The real bay() draws the card. bay() reads many display
     helpers; inside a catch-all scope every name it does not get here is a
     function returning '', so only canKill and the agent decide the buttons."""
     if not shutil.which('node'):
@@ -137,8 +137,19 @@ def _card_buttons(agent):
     )
     result = subprocess.run(['node', '-e', script], text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    html = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def _card_buttons(agent):
+    html = _card_html(agent)
     return {'kill': 'class="killbtn"' in html, 'exit': 'class="exitbtn"' in html}
+
+
+@pytest.mark.parametrize('agent,status', [(STOPPED, 'EXITED'), (RUNNING, 'ONLINE')])
+def test_bridge_metadata_does_not_override_normal_card_status(agent, status):
+    html = _card_html({**agent, 'bridge_state': 'unknown', 'interaction': 'headless'})
+    assert status in html
+    assert ('class="killbtn"' in html) is (agent is STOPPED)
 
 
 @pytest.mark.parametrize('agent,kill_named', [(STOPPED, True), (WATCHED, False)])
@@ -154,6 +165,18 @@ def test_the_note_names_kill_only_when_the_card_shows_it(agent, kill_named):
 def test_the_card_rendering_used_above_shows_exit_for_a_running_agent():
     # The catch-all scope still renders real buttons: a running agent has EXIT, not KILL.
     assert _card_buttons({**RUNNING, 'attached': False, 'task': '', 'live': ''}) == {'kill': False, 'exit': True}
+
+
+def test_terminal_less_bridge_is_online_without_a_deck_exit_or_kill():
+    html = _card_html({**RUNNING, 'terminal': False, 'interaction': 'headless'})
+    result = run(f"""(async()=>{{
+      if({json.dumps(html)}.includes('class="exitbtn"')){{await press();await press();}}
+      {SNAPSHOT}
+    }})();""", (200, {'ok': True}))
+    assert result['requests'] == 0
+    assert 'ONLINE' in html
+    assert 'class="killbtn"' not in html
+    assert 'class="exitbtn"' not in html
 
 
 def _guard(js, response, hold=False):

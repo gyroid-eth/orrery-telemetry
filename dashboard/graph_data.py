@@ -650,7 +650,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             )
             cur.execute(
                 f"""
-                SELECT name, program, model, task_description,
+                SELECT id, name, program, model, task_description,
                        {retired_select}, last_active_ts, inception_ts
                 FROM agents
                 WHERE project_id = ?
@@ -673,6 +673,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                     diagnostics=diagnostics,
                 )
                 nodes.append({
+                    "_mail_agent_id": r["id"],
                     "name": r["name"],
                     "model": r["model"],
                     "program": r["program"],
@@ -801,4 +802,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
 
 
 if __name__ == "__main__":
-    print(json.dumps(build_graph(), ensure_ascii=False))
+    graph = build_graph()
+    for node in graph["nodes"]:
+        node.pop("_mail_agent_id", None)
+    print(json.dumps(graph, ensure_ascii=False))
