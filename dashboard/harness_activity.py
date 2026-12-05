@@ -94,35 +94,35 @@ def _dsh_status_line(row):
             or parse_context(row, 'dsh')['ctx_used'] is not None)
 
 
-def _dsh_clipped_approval_prompt(lines):
-    """Recognize a panel whose choice rows are below a short viewport.
+def _dsh_clipped_approval_panel(lines):
+    """Recognize an approval panel whose lower rows are clipped.
 
-    A 80x24 pane can show the divider title, the command and the
-    ``Allow this operation?`` prompt while clipping every numbered choice and
-    the ``↑/↓ select`` footer. The title and prompt together are still native
-    panel evidence; the caller has already ruled out an ordinary composer.
+    A short pane can end before the prompt, the numbered choices and the
+    selection footer. The divider header in the current screen followed only
+    by indented panel body (or a status footer) is enough evidence. Unindented
+    output or a composer below the header means the panel is in the transcript.
     """
     rows = [(index, line.rstrip()) for index, line in enumerate(lines)
             if line.strip()]
-    for position, (line_index, row) in enumerate(rows):
+    for position, (_, row) in enumerate(rows):
         if not _DSH_APPROVAL_DIVIDER.fullmatch(row):
             continue
-        # The title must be in the current viewport, not a quoted transcript
-        # row further up the scrollback.
-        if len(lines) - line_index > 24:
+        body = rows[position + 1:]
+        if not body:
             continue
-        for candidate_position in range(position + 1, len(rows)):
-            candidate = rows[candidate_position][1]
-            if candidate.strip() in _DSH_APPROVAL_PROCEED:
-                # In a clipped panel the prompt is the last content row;
-                # only a status footer may follow. A prompt followed by output
-                # is historical text, not the current modal.
-                return all(_dsh_status_line(rest.strip())
-                           for _, rest in rows[candidate_position + 1:])
-            # Panel body: command rows are six spaces, warnings and the
-            # optional background-session preface are four.
-            if not (candidate.startswith('      ') or candidate.startswith('    ')):
+        body_rows = 0
+        valid = True
+        for _, candidate in body:
+            if _dsh_status_line(candidate.strip()):
+                continue
+            # Panel body: command rows are six spaces, warnings, prefaces and
+            # choices are four.
+            if not candidate.startswith('    '):
+                valid = False
                 break
+            body_rows += 1
+        if valid and body_rows:
+            return True
     return False
 
 
@@ -299,7 +299,7 @@ def _classic_activity(text, program, raw_lines, lines):
                    for index, _ in operations(hint))
 
     if program == 'dsh':
-        if _dsh_clipped_approval_prompt(lines):
+        if _dsh_clipped_approval_panel(lines):
             return 'ask'
         if modal(_DSH_APPROVAL, _DSH_CONFIRM):
             return 'ask'
