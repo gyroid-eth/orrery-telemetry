@@ -1513,6 +1513,85 @@ exec bash -c '
             assert warning_text in failed.stderr
 
 
+def test_archived_sessions_stop_when_a_shared_name_exists(tmp_path):
+    source = tmp_path / "shared-codex-home"
+    home = tmp_path / "runtime" / "child-agents" / "ArchiveCodex.codex-home"
+    old_archive = home / "archived_sessions"
+    shared_archive = source / "archived_sessions"
+    old_archive.mkdir(parents=True)
+    shared_archive.mkdir(parents=True)
+    old_file = old_archive / "rollout-a.jsonl"
+    shared_file = shared_archive / "rollout-a.jsonl"
+    old_file.write_text("old\n", encoding="utf-8")
+    shared_file.write_text("shared\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"rollout-a\.jsonl.*File exists"):
+        child_resume._adopt_archived_sessions(home, source)
+
+    assert old_file.read_text(encoding="utf-8") == "old\n"
+    assert shared_file.read_text(encoding="utf-8") == "shared\n"
+
+
+def test_archived_sessions_stop_when_shared_points_into_the_rebuilt_home(tmp_path):
+    source = tmp_path / "shared-codex-home"
+    source.mkdir()
+    home = tmp_path / "runtime" / "child-agents" / "ArchiveCodex.codex-home"
+    archived = home / "archived_sessions"
+    archived.mkdir(parents=True)
+    (archived / "rollout-a.jsonl").write_text("a\n", encoding="utf-8")
+    (source / "archived_sessions").symlink_to(archived, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="resolves inside"):
+        child_resume._adopt_archived_sessions(home, source)
+
+    assert (archived / "rollout-a.jsonl").read_text(encoding="utf-8") == "a\n"
+
+
+def test_build_home_succeeds_without_archive_link_when_shared_home_is_read_only(
+    tmp_path, monkeypatch, capsys
+):
+    runtime = tmp_path / "runtime"
+    source = tmp_path / "shared-codex-home"
+    source.mkdir()
+    (source / "config.toml").write_text("", encoding="utf-8")
+    (source / "sessions").mkdir()
+    (source / "history.jsonl").write_text("", encoding="utf-8")
+    (source / "session_index.jsonl").write_text("", encoding="utf-8")
+    token = runtime / "agent_token_ArchiveCodex"
+    _write_private(token, "archive-owner-token")
+    runner = tmp_path / "run-mcp.sh"
+    runner.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    runner.chmod(0o755)
+    monkeypatch.setenv("AGS_REGISTERED_REGISTRATION_TOKEN", "archive-owner-token")
+    archive_path = source / "archived_sessions"
+    real_mkdir = Path.mkdir
+
+    def deny_shared_archive(path, *args, **kwargs):
+        if path == archive_path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", deny_shared_archive)
+    home = child_resume.build_home(
+        home=runtime / "child-agents" / "ArchiveCodex.codex-home",
+        source=source,
+        runner=runner,
+        child="ArchiveCodex",
+        project_key="/p",
+        token_file=token,
+        mcp_url="http://127.0.0.1:9/mcp",
+        mail_env="",
+        runtime_dir=runtime,
+        bearer_mode="disabled",
+        python_bin="",
+        mcp_profile="inherit",
+        standalone=True,
+    )
+    assert home.is_dir()
+    assert not (home / "archived_sessions").exists()
+    assert "could not create the shared Codex archive" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "failure_mode", ["session_missing", "project_unset", "health_unreachable"]
 )

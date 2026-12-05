@@ -2634,33 +2634,57 @@ def _rekey_user_hook_state(
 
 
 def _adopt_archived_sessions(home: Path, source: Path) -> None:
-    """Keep archives written into a disposable home in the shared home."""
+    """Move archives one file at a time, or stop without changing them."""
     archived = home / "archived_sessions"
+    destination = source / "archived_sessions"
+    try:
+        home_real = home.resolve()
+        destination_real = destination.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"could not resolve the shared Codex archive path {destination}: {exc}"
+        ) from exc
+    if destination_real == home_real or home_real in destination_real.parents:
+        raise ValueError(
+            "the shared Codex archive path resolves inside the generated home: "
+            f"{destination}"
+        )
     try:
         info = archived.lstat()
     except FileNotFoundError:
         return
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         return
-    destination = source / "archived_sessions"
-    destination.mkdir(mode=0o700, exist_ok=True)
-    if not destination.is_dir():
-        raise ValueError("the shared Codex archive path is not a directory")
-    if destination.resolve() == archived.resolve():
-        return
     with os.scandir(archived) as scan:
         entries = list(scan)
+    if not entries:
+        return
+    try:
+        destination.mkdir(mode=0o700, exist_ok=True)
+    except OSError as exc:
+        raise ValueError(
+            f"could not create the shared Codex archive directory {destination}: {exc}"
+        ) from exc
+    if not destination.is_dir():
+        raise ValueError(
+            f"the shared Codex archive path is not a directory: {destination}"
+        )
     for entry in entries:
         target = destination / entry.name
-        if os.path.lexists(target):
-            # Neither file may be replaced: keep both and stay inside Codex's
-            # rollout naming convention.
-            stem, suffix = os.path.splitext(entry.name)
-            index = 1
-            while os.path.lexists(destination / f"{stem}-{index}{suffix}"):
-                index += 1
-            target = destination / f"{stem}-{index}{suffix}"
-        shutil.move(entry.path, target)
+        try:
+            os.link(entry.path, target)
+        except OSError as exc:
+            raise ValueError(
+                f"could not move archived Codex session {entry.name!r} to "
+                f"{destination}: {exc}"
+            ) from exc
+        try:
+            os.unlink(entry.path)
+        except OSError as exc:
+            raise ValueError(
+                f"could not remove archived Codex session {entry.name!r} after "
+                f"linking it to {destination}: {exc}"
+            ) from exc
 
 
 def _build_home_unlocked(
@@ -2719,7 +2743,21 @@ def _build_home_unlocked(
     # discard them (#857).
     _adopt_archived_sessions(home, source)
     (source / "sessions").mkdir(mode=0o700, exist_ok=True)
-    (source / "archived_sessions").mkdir(mode=0o700, exist_ok=True)
+    archive_linked = True
+    try:
+        (source / "archived_sessions").mkdir(mode=0o700, exist_ok=True)
+        if not (source / "archived_sessions").is_dir():
+            raise NotADirectoryError(
+                f"not a directory: {source / 'archived_sessions'}"
+            )
+    except OSError as exc:
+        archive_linked = False
+        print(
+            "child_resume: warning: could not create the shared Codex archive "
+            f"directory {source / 'archived_sessions'}: {exc}; "
+            "continuing without an archive link",
+            file=os.sys.stderr,
+        )
     for name in ("history.jsonl", "session_index.jsonl"):
         try:
             fd = os.open(source / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -2747,6 +2785,8 @@ def _build_home_unlocked(
                                            inherited_managed=managed_source)
         for entry in source.iterdir():
             if entry.name == "config.toml" or entry.name in sandbox_metadata:
+                continue
+            if entry.name == "archived_sessions" and not archive_linked:
                 continue
             os.symlink(entry, temporary / entry.name)
 
@@ -3039,7 +3079,7 @@ def main() -> int:
                 with client.fence():pass
                 raise api['ClientError']('GLOBAL_CHILD_USE_REGISTER_ENTRY')
         except (ValueError,RuntimeError,OSError) as exc:
-            print('child-resume: '+str(exc),file=sys.stderr)
+            print('child-resume: '+str(exc),file=os.sys.stderr)
             return 2
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
