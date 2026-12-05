@@ -318,7 +318,11 @@ def test_permission_codex_resume_creates_a_session_before_trying_to_open_it(stop
     if provider != "codex":
         pytest.skip("Codex uses a different launch path than Claude")
     monkeypatch.setenv("AGENTSTACK_HOME", str(ROOT))
-    monkeypatch.setattr(server, "_codex_resume_child_home", lambda *a: (str(runtime), "orrery-only", False))
+    def child_home(*_args, with_state=False, **_kwargs):
+        value = (str(runtime), "orrery-only", False)
+        return (*value, {}) if with_state else value
+
+    monkeypatch.setattr(server, "_codex_resume_child_home", child_home)
     monkeypatch.setattr(server, "_rebuild_codex_child_home", lambda *a: None)
     monkeypatch.setattr(server, "_codex_child_launch_flags", lambda *a, **k: "")
     monkeypatch.setattr(server, "_open_terminal_tmux", lambda *a, **k: pytest.fail("must not attach to a replacement"))

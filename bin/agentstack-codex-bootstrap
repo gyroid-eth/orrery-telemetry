@@ -380,6 +380,22 @@ if [[ -n "$REGISTERED_AGENT_NAME" ]]; then
     echo "⚠️  Codex history binding expectation was incomplete; refusing to start." >&2
     return 1 2>/dev/null || exit 1
   fi
+  # The dashboard binds a Codex pane through the session-local launch id, not
+  # AGENT_NAME.  Write this launch's pair into this pane's session, after
+  # checking that the same target names the verified session; never use
+  # set-environment -g, which would seed the whole tmux server.
+  if [[ -n "${TMUX:-}" && -n "$TMUX_BIN" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" == "1" ]]; then
+    if [[ -z "${TMUX_PANE:-}" ]] ||
+       [[ "$("$TMUX_BIN" display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null || true)" != "$AGENT_NAME" ]] ||
+       ! "$TMUX_BIN" set-environment -t "$TMUX_PANE" AGENTSTACK_CODEX_LAUNCH_BINDING "$AGENTSTACK_CODEX_LAUNCH_BINDING" ||
+       ! "$TMUX_BIN" set-environment -t "$TMUX_PANE" AGENTSTACK_CODEX_LAUNCH_ID "$AGENTSTACK_CODEX_LAUNCH_ID"; then
+      if [[ "$CODEX_LAUNCH_KIND" == "resume" ]]; then
+        echo "⚠️  Codex launch identity could not be written to the tmux session; refusing to resume." >&2
+        return 1 2>/dev/null || exit 1
+      fi
+      echo "⚠️  Codex launch identity could not be written to the tmux session; continuing without it." >&2
+    fi
+  fi
 fi
 if [[ -n "${TMUX:-}" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" != "1" ]]; then
   return 1 2>/dev/null || exit 1

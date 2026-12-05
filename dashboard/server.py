@@ -6840,8 +6840,8 @@ def _private_file_capability(
 
 
 def _codex_resume_child_home(
-    session: str, registration: dict, *, allow_active: bool = False
-) -> tuple[str, str, bool]:
+    session: str, registration: dict, *, allow_active: bool = False, with_state: bool = False
+) -> tuple:
     """Verify retained state and return the home target, profile and standalone flag."""
 
     if not _valid(session):
@@ -6919,7 +6919,8 @@ def _codex_resume_child_home(
                 "config_unrestorable",
                 f"the tools this Codex child was started with cannot be restored: {exc}",
             ) from exc
-    return child_home, state["codex_mcp_profile"], state.get("codex_standalone") is True
+    result = (child_home, state["codex_mcp_profile"], state.get("codex_standalone") is True)
+    return (*result, state) if with_state else result
 
 
 def _validate_codex_standalone_credential(session: str) -> None:
@@ -8485,13 +8486,15 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         return {"ok": False, "error": "The child's launch origin changed before resume"}
     child_home = ""
     child_profile = ""
+    child_parent = ""
     ego_prefix = ""
     launch_tools = None
     try:
         if launch_origin == "child":
-            child_home, child_profile, codex_standalone = _codex_resume_child_home(
-                session, registration
+            child_home, child_profile, codex_standalone, child_state = _codex_resume_child_home(
+                session, registration, with_state=True
             )
+            child_parent = str(child_state.get("parent_agent") or "")
             launch_flags = _codex_child_launch_flags(
                 [child_home], standalone=codex_standalone, cwd=cwd
             )
@@ -8585,6 +8588,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             f'-C {shlex.quote(cwd)} {_codex_child_launch_flags(child=False, cwd=cwd)}'
         )
     resume_environment = {
+        "AGENT_NAME": session,
         "AGENTSTACK_HOME": install_home,
         "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR,
         "AGENTSTACK_PROJECT_KEY": registration["project_key"],
@@ -8603,6 +8607,9 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
         ),
         "AGENTSTACK_AUTO_OPEN_CHILD": _env_text("AGENTSTACK_AUTO_OPEN_CHILD", "1"),
     }
+    if launch_origin == "child":
+        # The session env binds the pane to this child's Mail registration.
+        resume_environment["PARENT_AGENT"] = child_parent
     configured_python = os.environ.get("AGENTSTACK_PYTHON", "").strip()
     if configured_python:
         resume_environment["AGENTSTACK_PYTHON"] = configured_python

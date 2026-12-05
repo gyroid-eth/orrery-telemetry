@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -36,6 +37,15 @@ AGENT = "BoundCodex"
 AGENT_ID = 73
 OWNER_TOKEN = "server-owner-token"
 SESSION_ID = "01d13f58-8e1a-7777-a3d8-e2ba243cdb49"
+
+
+@pytest.fixture
+def tmux_socket():
+    directory = Path(tempfile.mkdtemp(prefix="t", dir="/tmp"))
+    try:
+        yield directory / "tmux.sock"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @pytest.fixture
@@ -745,6 +755,7 @@ def test_deck_resume_exec_receives_the_fresh_launch_pair(policy_env, monkeypatch
         "fi\n"
         "case \"${1:-}\" in\n"
         "  display-message) printf '%s\\n' \"$FAKE_TMUX_SESSION\" ;;\n"
+        "  set-environment) exit 0 ;;\n"
         "  has-session) exit 1 ;;\n"
         "  rename-session) exit 1 ;;\n"
         "  *) exit 1 ;;\n"
@@ -1200,6 +1211,38 @@ def test_resume_tmux_receives_runtime_and_retention_environment(
     assert "AGENTSTACK_CHILD_RESUME_RETENTION_DAYS=17" in launched[0]
 
 
+def test_resume_tmux_receives_agent_identity_environment(
+    policy_env, monkeypatch
+):
+    tmp_path, project = policy_env
+    runtime = tmp_path / "runtime-resume-identity"
+    _seed_child_identity(runtime, project, state_updates={"parent_agent": "ParentFixture"})
+    # This container's root directory is not owned by root, so the receipt
+    # directory check stops before argv assembly. Isolate the identity env.
+    monkeypatch.setattr(
+        server, "_codex_resume_provenance",
+        lambda *args, **kwargs: ({
+            "agent_id": AGENT_ID, "agent_name": AGENT, "project_key": str(project),
+            "provider": "codex", "program": "codex-cli",
+            "launch_origin": "child", "codex_mcp_profile": "orrery-only",
+        }, None),
+    )
+
+    result, launched = _invoke_resume_entry(monkeypatch, tmp_path, project, runtime)
+
+    assert result["ok"] is True, result
+    assert len(launched) == 1
+    pairs = [
+        launched[0][index + 1]
+        for index, argument in enumerate(launched[0])
+        if argument == "-e" and index + 1 < len(launched[0])
+    ]
+    assert f"AGENT_NAME={AGENT}" in pairs
+    assert "PARENT_AGENT=ParentFixture" in pairs
+    assert pairs.count(f"AGENT_NAME={AGENT}") == 1
+    assert pairs.count("PARENT_AGENT=ParentFixture") == 1
+
+
 def test_resume_valid_state_without_home_regenerates_private_home(
     policy_env, monkeypatch
 ):
@@ -1620,6 +1663,231 @@ exec bash -c '
             failed = run_bootstrap({**resume_env, "TEST_FAIL_CALL": failing_tool})
             assert failed.returncode == 1
             assert warning_text in failed.stderr
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="requires tmux")
+def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_env, monkeypatch, tmux_socket):
+    tmp_path, project = policy_env
+    install_home = tmp_path / "installed-agentstack"
+    bindir = install_home / "bin"
+    libdir = bindir / "lib"
+    hooks = install_home / "hooks"
+    libdir.mkdir(parents=True)
+    copy_client_library(install_home)
+    hooks.mkdir(parents=True, exist_ok=True)
+    bootstrap = bindir / "agentstack-codex-bootstrap"
+    bootstrap.write_text(
+        (ROOT / "bin" / "agentstack-codex-bootstrap").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (hooks / "prepare-codex-session-binding.py").write_text(
+        (ROOT / "hooks" / "prepare-codex-session-binding.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    for helper in ("child_resume.py", "child_tools.py", "screen_state.py"):
+        shutil.copy2(ROOT / "hooks" / helper, hooks)
+    (libdir / "agentstack-register.sh").write_text(
+        "ags_mail_load_token() { :; }\n"
+        "ags_mcp_call() { printf '{\"result\":{}}\\n'; }\n"
+        "ags_mcp_has_error() { return 1; }\n"
+        "ags_start_mail_watcher() { :; }\n"
+        "ags_register_session() {\n"
+        "  AGS_REGISTERED_AGENT_NAME=BoundCodex\n"
+        "  AGS_REGISTERED_AGENT_ID=73\n"
+        "  return 0\n"
+        "}\n"
+        "ags_record_managed_agent() { :; }\n",
+        encoding="utf-8",
+    )
+    runner = install_home / "integrations" / "codex_app" / "plugin" / "scripts" / "run-mcp.sh"
+    runner.parent.mkdir(parents=True)
+    runner.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    runner.chmod(0o755)
+    runtime = tmp_path / "runtime"
+    _seed_child_identity(runtime, project, write_home=False)
+    _seed_bound_receipt(runtime, project, tmp_path / "prior-rollout.jsonl")
+    socket = tmux_socket
+    status = tmp_path / "bootstrap.status"
+    errors = tmp_path / "bootstrap.err"
+    command = (
+        f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
+        f">/dev/null 2>{shlex.quote(str(errors))}; "
+        f"printf '%s' \"$?\" > {shlex.quote(str(status))}; sleep 30"
+    )
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path / "clean-home"),
+        "AGENTSTACK_PROJECT_KEY": str(project),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_HOOKS_DIR": str(hooks),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_RESERVED_IDENTITY": "1",
+        "AGENTSTACK_CODEX_LAUNCH_KIND": "resume",
+        "AGENTSTACK_CODEX_RESUME_SESSION_ID": SESSION_ID,
+        "AGENTSTACK_CODEX_CHILD_MCP_PROFILE": "orrery-only",
+        "AGENT_NAME": AGENT,
+    }
+    subprocess.run(
+        ["tmux", "-S", str(socket), "-f", "/dev/null", "new-session",
+         "-d", "-s", AGENT, "-c", str(project),
+         "-e", "AGENTSTACK_CODEX_LAUNCH_ID=stale-launch",
+         "-e", "AGENTSTACK_CODEX_LAUNCH_BINDING=/parent/stale.json",
+         "/bin/bash", "-c", command],
+        env=env, check=True, capture_output=True, text=True, timeout=5,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not status.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert status.exists(), errors.read_text() if errors.exists() else "bootstrap did not finish"
+        assert status.read_text() == "0", errors.read_text()
+        observed = {}
+        for key in ("AGENTSTACK_CODEX_LAUNCH_ID", "AGENTSTACK_CODEX_LAUNCH_BINDING"):
+            result = subprocess.run(
+                ["tmux", "-S", str(socket), "show-environment", "-t", AGENT, key],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            assert result.returncode == 0, result.stderr
+            observed[key] = result.stdout.strip().removeprefix(key + "=")
+        launch_path = runtime / "codex_launches" / "73.json"
+        launch = json.loads(launch_path.read_text(encoding="utf-8"))
+        assert observed["AGENTSTACK_CODEX_LAUNCH_ID"] == launch["launch_id"]
+        assert observed["AGENTSTACK_CODEX_LAUNCH_BINDING"] == str(launch_path)
+
+        monkeypatch.setattr(server, "CODEX_LAUNCH_DIR", str(runtime / "codex_launches"))
+        monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+        registration = {
+            "agent_id": launch["agent_id"], "agent_name": AGENT,
+            "project_key": str(project), "program": launch["program"],
+        }
+        session = {
+            "codex_launch_id": launch["launch_id"],
+            "_display_environment": {
+                key: f"{key}={value}" for key, value in observed.items()
+            },
+        }
+        assert server._codex_pane_launch_matches(AGENT, session, registration)
+    finally:
+        subprocess.run(["tmux", "-S", str(socket), "kill-server"],
+                       env=env, capture_output=True, timeout=5)
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="requires tmux")
+@pytest.mark.parametrize(("kind", "expected_status"), [
+    ("startup", "0"), ("resume", "1"),
+])
+@pytest.mark.parametrize("failure", ["setter_fails", "pane_elsewhere", "pane_unset"])
+def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
+    policy_env, tmp_path, kind, expected_status, failure, tmux_socket
+):
+    _, project = policy_env
+    install_home = tmp_path / "failing-installed-agentstack"
+    bindir = install_home / "bin"
+    libdir = bindir / "lib"
+    hooks = install_home / "hooks"
+    libdir.mkdir(parents=True)
+    copy_client_library(install_home)
+    hooks.mkdir(parents=True, exist_ok=True)
+    bootstrap = bindir / "agentstack-codex-bootstrap"
+    bootstrap.write_text(
+        (ROOT / "bin" / "agentstack-codex-bootstrap").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (hooks / "prepare-codex-session-binding.py").write_text(
+        (ROOT / "hooks" / "prepare-codex-session-binding.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    for helper in ("child_resume.py", "child_tools.py", "screen_state.py"):
+        shutil.copy2(ROOT / "hooks" / helper, hooks)
+    (libdir / "agentstack-register.sh").write_text(
+        "ags_mail_load_token() { :; }\n"
+        "ags_mcp_call() { printf '{\"result\":{}}\\n'; }\n"
+        "ags_mcp_has_error() { return 1; }\n"
+        "ags_start_mail_watcher() { :; }\n"
+        "ags_register_session() {\n"
+        "  AGS_REGISTERED_AGENT_NAME=BoundCodex\n"
+        "  AGS_REGISTERED_AGENT_ID=73\n"
+        "  return 0\n"
+        "}\n"
+        "ags_record_managed_agent() { :; }\n"
+        "ags_registration_token_file() { printf '%s\\n' \"$1\"; }\n",
+        encoding="utf-8",
+    )
+    runner = install_home / "integrations" / "codex_app" / "plugin" / "scripts" / "run-mcp.sh"
+    runner.parent.mkdir(parents=True)
+    runner.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    runner.chmod(0o755)
+    runtime = tmp_path / "failing-runtime"
+    _seed_child_identity(runtime, project, write_home=False)
+    _seed_bound_receipt(runtime, project, tmp_path / "failing-prior-rollout.jsonl")
+    real_tmux = shutil.which("tmux")
+    fakebin = tmp_path / "failing-tmux-bin"
+    fakebin.mkdir()
+    (fakebin / "tmux").write_text(
+        "#!/bin/sh\n"
+        + ("if [ \"$1\" = set-environment ]; then exit 1; fi\n" if failure == "setter_fails" else "")
+        + f"exec {shlex.quote(real_tmux)} \"$@\"\n",
+        encoding="utf-8",
+    )
+    (fakebin / "tmux").chmod(0o755)
+    socket = tmux_socket
+    status = tmp_path / f"failing-{kind}.status"
+    errors = tmp_path / f"failing-{kind}.err"
+    # pane_elsewhere: the pane id names another session of the same server.
+    # pane_unset: inside tmux, but the pane id is missing.
+    prelude = {
+        "setter_fails": "",
+        "pane_elsewhere": "TMUX_PANE=$(tmux list-panes -t =Other -F '#{pane_id}'); export TMUX_PANE; ",
+        "pane_unset": "unset TMUX_PANE; ",
+    }[failure]
+    command = (
+        prelude
+        + f"source {shlex.quote(str(bootstrap))} {shlex.quote(str(project))} "
+        f">/dev/null 2>{shlex.quote(str(errors))}; "
+        f"printf '%s' \"$?\" > {shlex.quote(str(status))}; sleep 20"
+    )
+    env = {
+        "PATH": f"{fakebin}:/usr/bin:/bin",
+        "HOME": str(tmp_path / f"clean-home-{kind}"),
+        "AGENTSTACK_PROJECT_KEY": str(project),
+        "AGENTSTACK_RUNTIME_DIR": str(runtime),
+        "AGENTSTACK_HOOKS_DIR": str(hooks),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_RESERVED_IDENTITY": "1",
+        "AGENTSTACK_CODEX_LAUNCH_KIND": kind,
+        "AGENT_NAME": AGENT,
+    }
+    if kind == "resume":
+        env["AGENTSTACK_CODEX_RESUME_SESSION_ID"] = SESSION_ID
+        env["AGENTSTACK_CODEX_CHILD_MCP_PROFILE"] = "orrery-only"
+    subprocess.run(
+        [real_tmux, "-S", str(socket), "-f", "/dev/null", "new-session",
+         "-d", "-s", "Other", "-c", str(project), "/bin/bash", "-c", "sleep 30"],
+        env=env, check=True, capture_output=True, text=True, timeout=5,
+    )
+    subprocess.run(
+        [real_tmux, "-S", str(socket), "-f", "/dev/null", "new-session",
+         "-d", "-s", AGENT, "-c", str(project), "/bin/bash", "-c", command],
+        env=env, check=True, capture_output=True, text=True, timeout=5,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not status.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert status.exists(), errors.read_text() if errors.exists() else "bootstrap did not finish"
+        assert status.read_text() == expected_status, errors.read_text()
+        if kind == "resume":
+            assert "refusing to resume" in errors.read_text()
+        else:
+            assert "continuing without it" in errors.read_text()
+        other_env = subprocess.run(
+            [real_tmux, "-S", str(socket), "show-environment", "-t", "=Other"],
+            env=env, capture_output=True, text=True, timeout=5,
+        ).stdout
+        assert "AGENTSTACK_CODEX_LAUNCH_ID" not in other_env
+    finally:
+        subprocess.run([real_tmux, "-S", str(socket), "kill-server"],
+                       env=env, capture_output=True, timeout=5)
 
 
 def test_archived_sessions_stop_when_a_shared_name_exists(tmp_path):
