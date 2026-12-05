@@ -511,21 +511,19 @@ def test_broken_connection_does_not_break_other_operations(bridge_roster):
 
 
 @pytest.mark.parametrize("environment,birth_is_newer,expected", [
-    (True, False, True), (False, False, False), (None, False, True), (True, True, False),
-], ids=["match", "mismatch", "unreadable", "reused-pid"])
+    (True, False, "running"), (False, False, "dead"), (None, False, "running"),
+    (None, True, "dead"), (True, True, "running"),
+], ids=["match", "mismatch", "unreadable", "reused-pid", "wall-clock-rollback"])
 def test_manifest_checks_birth_and_available_environment(bridge_roster, monkeypatch,
                                                         environment, birth_is_newer, expected):
     profiles, _ = bridge_roster
     # Simulate a platform that can or cannot read the process environment.
     monkeypatch.setattr(server.agent_process, "environment_matches", lambda *_args: environment, raising=False)
     overrides = {"started_at": int(time.time()) - 60} if birth_is_newer else {}
-    lock = profiles / "state" / "instance.lock"
     with _bridge_process(profiles, **overrides):
-        if not expected:
-            with _hold_launch_lock(lock):
-                assert server.lookup_agent("BridgeBot")["running"] is False
-        else:
-            assert server.lookup_agent("BridgeBot")["running"] is True
+        row = server.lookup_agent("BridgeBot")
+        assert row["bridge_state"] == expected
+        assert row["running"] is (expected == "running")
 
 
 @pytest.mark.parametrize("overrides", [
@@ -572,6 +570,8 @@ def test_ps_failure_does_not_allow_kill_or_retire(bridge_roster, monkeypatch, ha
         assert server.lookup_agent("BridgeBot").get("bridge_state") == "unknown"
         jump = server.do_jump("BridgeBot", open_terminal=False)
         assert jump["ok"] is False and "verify" in jump["error"]
+        row = next(row for row in server.build_agents() if row["name"] == "BridgeBot")
+        assert row.get("bridge_state") == "unknown"
 
 
 def test_physical_profile_and_manifest_aliases_are_live(bridge_roster, monkeypatch):
@@ -611,14 +611,12 @@ def test_profile_backup_does_not_hide_the_manifest_owner(bridge_roster, monkeypa
         _assert_tmux_verdict("BridgeBot", "agent", True, "headless")
 
 
-@pytest.mark.parametrize("reason", ["ambiguous", "manifest", "environment", "connection"])
+@pytest.mark.parametrize("reason", ["ambiguous", "manifest", "connection"])
 def test_unconfirmed_bridge_cannot_be_retired_or_killed(bridge_roster, monkeypatch, reason):
     profiles, _ = bridge_roster
     effects = _record_kill_effects(monkeypatch, has_session=True)
     if reason == "ambiguous":
         _copy_bridge_profile_last(profiles, monkeypatch)
-    elif reason == "environment":
-        monkeypatch.setattr(server.agent_process, "environment_matches", lambda *_args: False)
     elif reason == "connection":
         (profiles / "BridgeBot-connection.json").unlink()
     overrides = {"profile_path": str(profiles / "Other.json")} if reason == "manifest" else {}
@@ -631,7 +629,7 @@ def test_unconfirmed_bridge_cannot_be_retired_or_killed(bridge_roster, monkeypat
         assert server.lookup_agent("BridgeBot").get("bridge_state") == "unknown"
 
 
-@pytest.mark.parametrize("evidence", ["no-manifest", "exited", "recycled-pid"])
+@pytest.mark.parametrize("evidence", ["exited", "recycled-pid"])
 def test_confirmed_dead_bridge_can_be_retired_and_killed(bridge_roster, monkeypatch, evidence):
     profiles, _ = bridge_roster
     effects = _record_kill_effects(monkeypatch, has_session=True)
@@ -643,3 +641,67 @@ def test_confirmed_dead_bridge_can_be_retired_and_killed(bridge_roster, monkeypa
     assert server.lookup_agent("BridgeBot").get("bridge_state") == "dead"
     assert server.do_kill("BridgeBot", mode="both")["ok"] is True
     assert effects == ["retire_agent", "kill-session"]
+
+
+def test_absent_manifest_cannot_confirm_bridge_exit(bridge_roster, monkeypatch):
+    effects = _record_kill_effects(monkeypatch, has_session=True)
+    result = server.do_kill("BridgeBot", mode="both")
+    assert effects == []
+    assert result["ok"] is False
+    assert server.lookup_agent("BridgeBot")["bridge_state"] == "unknown"
+
+
+@contextmanager
+def _starting_bridge_wrapper(profiles, *, relative):
+    wrapper = Path(__file__).resolve().parents[1] / "bin" / "agentstack-persistent"
+    script = profiles.parent / "agentstack-persistent.py"
+    script.write_text(f"""\
+import runpy
+import sys
+from pathlib import Path
+
+api = runpy.run_path({str(wrapper)!r})
+run = api['_run']
+profile_path = api['_expand_path'](api['_parser']().parse_args().profile)
+state = profile_path.parent / 'state'
+
+def at_proxy_setup(*args):
+    print('locked', flush=True)
+    sys.stdin.read()
+    raise SystemExit(0)
+
+run.__globals__.update(
+    _validated=lambda path: ({dict(name="BridgeBot")!r}, {{}}, None, {{}}, state, state),
+    _proxy_env=at_proxy_setup,
+)
+run(profile_path)
+""")
+    profile = profiles / "BridgeBot.json"
+    if relative:
+        profile = Path(profiles.name) / ".." / profiles.name / profile.name
+    process = subprocess.Popen([sys.executable, str(script), "run", "--profile", str(profile)],
+                               cwd=profiles.parent, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout.readline().strip() == "locked"
+        yield
+    finally:
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("has_old_manifest", [False, True], ids=["absent", "old"])
+def test_starting_wrapper_cannot_be_killed(bridge_roster, monkeypatch, has_old_manifest):
+    profiles, _ = bridge_roster
+    if has_old_manifest:
+        with _bridge_process(profiles):
+            pass
+    effects = _record_kill_effects(monkeypatch, has_session=True)
+    with _starting_bridge_wrapper(profiles, relative=has_old_manifest):
+        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "retire", "both")]
+        assert effects == []
+        assert all(result["ok"] is False for result in results)
+        assert server.lookup_agent("BridgeBot")["bridge_state"] == "unknown"

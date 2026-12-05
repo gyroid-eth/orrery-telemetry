@@ -122,8 +122,8 @@ def test_render_and_tick_keep_the_state_across_redraws():
     assert tick.index('settleExitSent(j.agents)') < tick.index('render()')
 
 
-def _card_buttons(agent):
-    """The buttons the real bay() draws for an agent. bay() reads many display
+def _card_html(agent):
+    """The real bay() draws the card. bay() reads many display
     helpers; inside a catch-all scope every name it does not get here is a
     function returning '', so only canKill and the agent decide the buttons."""
     if not shutil.which('node'):
@@ -137,8 +137,19 @@ def _card_buttons(agent):
     )
     result = subprocess.run(['node', '-e', script], text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    html = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def _card_buttons(agent):
+    html = _card_html(agent)
     return {'kill': 'class="killbtn"' in html, 'exit': 'class="exitbtn"' in html}
+
+
+def test_deck_shows_unverified_bridge_status_without_kill():
+    html = _card_html({**STOPPED, 'bridge_state': 'unknown', 'interaction': 'headless'})
+    assert 'class="killbtn"' not in html
+    assert 'STATUS UNVERIFIED' in html
+    assert 'EXITED' not in html
 
 
 @pytest.mark.parametrize('agent,kill_named', [(STOPPED, True), (WATCHED, False)])

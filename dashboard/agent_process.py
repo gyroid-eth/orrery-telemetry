@@ -9,6 +9,7 @@ import ctypes
 import ctypes.util
 import os
 import re
+import subprocess
 import sys
 
 _ARGV_LIMIT = 4 * 1024 * 1024
@@ -79,6 +80,23 @@ def same_path(left, right) -> bool:
         return os.path.realpath(left) == os.path.realpath(right) or os.path.samefile(left, right)
     except (OSError, ValueError):
         return False
+
+
+def cwd(pid: int) -> str | None:
+    """Read a process's working directory for a relative launcher argument."""
+    try:
+        if sys.platform.startswith("linux"):
+            path = os.readlink(f"/proc/{pid}/cwd")
+            return path if os.path.isabs(path) else None
+        if sys.platform == "darwin":
+            result = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn0"],
+                                    capture_output=True, timeout=3)
+            if result.returncode == 0:
+                return next((os.fsdecode(field[1:]) for field in result.stdout.split(b"\0")
+                             if field.startswith(b"n/")), None)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def environment_matches(pid: int, markers: dict[str, str]) -> bool | None:

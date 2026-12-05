@@ -2302,17 +2302,17 @@ def _persistent_profile_display(profiles: list[dict]) -> dict:
                 profiles[-1] if profiles else {})
 
 
-def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, dict] | str:
-    """Resolve one manifest to its profile, or give a dead or unknown verdict."""
+def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, dict] | None:
+    """Resolve one manifest to its profile when the association can be verified."""
     by_path: dict[str, list[dict]] = defaultdict(list)
     for profile in profiles:
         path = profile.get("manifest_path")
         if path is None:
-            return "unknown"
+            return None
         try:
             by_path[os.path.realpath(path)].append(profile)
         except (OSError, ValueError):
-            return "unknown"
+            return None
 
     matched = None
     for candidates in by_path.values():
@@ -2322,7 +2322,7 @@ def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, 
         except FileNotFoundError:
             continue
         except (OSError, RuntimeError, ValueError):
-            return "unknown"
+            return None
         pid = manifest.get("pid")
         started_at = manifest.get("started_at")
         saved_path = manifest.get("profile_path")
@@ -2330,22 +2330,20 @@ def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, 
                 or manifest.get("interaction") != "headless" or manifest.get("name") != name
                 or type(manifest.get("agent_id")) is not int
                 or type(pid) is not int or not 0 < pid < 2**31
-                or type(started_at) is not int or not 0 < started_at <= time.time()
+                or type(started_at) is not int or started_at <= 0
                 or not isinstance(saved_path, str)):
-            return "unknown"
+            return None
         identity_fields = ("agent_id", "project_key", "server_instance_id")
         if not any(agent_process.same_path(saved_path, profile["profile_path"])
                    and all(manifest.get(field) == profile[field] for field in identity_fields)
                    for profile in candidates):
-            return "unknown"
+            return None
         matched = path, manifest
-    if matched is not None:
-        return matched
-    return "dead" if len(profiles) == 1 else "unknown"
+    return matched
 
 
 def _persistent_process_starts(pids: set[int]) -> dict[int, int | str]:
-    """Return observed birth times or positive evidence of process exit."""
+    """Return birth times, live processes with unreadable starts, and observed exits."""
     if not pids:
         return {}
     try:
@@ -2368,10 +2366,13 @@ def _persistent_process_starts(pids: set[int]) -> dict[int, int | str]:
         if pid not in pending:
             continue
         pending.remove(pid)
-        if len(fields) != 4 or fields[1] != uid:
+        if len(fields) < 3 or fields[1] != uid:
             continue
         if fields[2].startswith(("Z", "X")):
             starts[pid] = "dead"
+            continue
+        starts[pid] = "alive"
+        if len(fields) != 4:
             continue
         try:
             birth = datetime.strptime(fields[3].strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
@@ -2388,6 +2389,66 @@ def _persistent_process_starts(pids: set[int]) -> dict[int, int | str]:
     return starts
 
 
+def _persistent_wrapper_profile(args: list[str]) -> str | None:
+    """Recognize the launcher's run subcommand in an exact argv vector."""
+    for index, argument in enumerate(args[:-1]):
+        if (Path(argument).name in {"agentstack-persistent", "agentstack-persistent.py"}
+                and args[index + 1] == "run"):
+            options = args[index + 2:]
+            if not options:
+                return None
+            flag, equals, value = options[0].partition("=")
+            if flag.startswith("--p") and "--profile".startswith(flag):
+                if equals and len(options) == 1:
+                    return value
+                if not equals and len(options) == 2:
+                    return options[1]
+    return None
+
+
+def _persistent_wrappers_starting(profiles: dict[str, list[Path]]) -> set[str]:
+    """Find pre-exec wrappers before accepting a dead verdict."""
+    if not profiles:
+        return set()
+    try:
+        result = subprocess.run(["ps", "-axww", "-o", "pid=,uid=,stat=,command="],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set(profiles)
+    if result.returncode or not result.stdout.strip():
+        return set(profiles)
+
+    starting = set()
+    uid = str(os.getuid())
+    for line in result.stdout.splitlines():
+        fields = line.split(maxsplit=3)
+        if (len(fields) != 4 or fields[1] != uid or fields[2].startswith(("Z", "X"))
+                or "agentstack-persistent" not in fields[3]):
+            continue
+        if not fields[0].isascii() or not fields[0].isdigit():
+            return set(profiles)
+        pid = int(fields[0])
+        argv = agent_process.argv(pid)
+        if argv is None:
+            return set(profiles)
+        argument = _persistent_wrapper_profile(argv)
+        if not argument:
+            continue
+        if "$" in argument or argument.startswith("~"):
+            # The wrapper expands these against its own launch environment.
+            return set(profiles)
+        path = Path(argument)
+        if not path.is_absolute():
+            cwd = agent_process.cwd(pid)
+            if cwd is None or not (Path(cwd) / path).exists():
+                return set(profiles)
+            path = Path(cwd) / path
+        for name, candidates in profiles.items():
+            if any(agent_process.same_path(path, candidate) for candidate in candidates):
+                starting.add(name)
+    return starting
+
+
 def _persistent_bridge_states(profiles: dict[str, list[dict]]) -> dict[str, tuple[str, int | None]]:
     """Resolve each headless identity to running, dead, or unknown."""
     states = {}
@@ -2397,31 +2458,40 @@ def _persistent_bridge_states(profiles: dict[str, list[dict]]) -> dict[str, tupl
         if not candidates:
             continue
         match = _persistent_bridge_manifest(name, candidates)
-        if isinstance(match, str):
-            states[name] = match, None
+        if match is None:
+            states[name] = "unknown", None
         else:
             manifests[name] = match
     starts = _persistent_process_starts({manifest["pid"] for _, manifest in manifests.values()})
     for name, (path, manifest) in manifests.items():
         pid = manifest["pid"]
         start = starts.get(pid)
-        if start == "dead" or type(start) is int and start > manifest["started_at"]:
+        if start == "dead":
             states[name] = "dead", None
             continue
-        if type(start) is not int:
+        if start is None:
             states[name] = "unknown", None
             continue
         markers = {"AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
                    "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path)}
-        if agent_process.environment_matches(pid, markers) is False:
+        marker_match = agent_process.environment_matches(pid, markers)
+        if marker_match is False or marker_match is None and type(start) is int and start > manifest["started_at"]:
+            states[name] = "dead", None
+        elif marker_match is None and type(start) is not int:
             states[name] = "unknown", None
         else:
             states[name] = "running", manifest["agent_id"]
+    possible_starts = {
+        name: [profile["profile_path"] for profile in profiles[name] if profile["interaction"] == "headless"]
+        for name, (state, _) in states.items() if state == "dead"
+    }
+    for name in _persistent_wrappers_starting(possible_starts):
+        states[name] = "unknown", None
     return states
 
 
-def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, int]:
-    return {name: agent_id for name, (state, agent_id) in _persistent_bridge_states(profiles).items()
+def _running_persistent_bridges(states: dict[str, tuple[str, int | None]]) -> dict[str, int]:
+    return {name: agent_id for name, (state, agent_id) in states.items()
             if state == "running" and agent_id is not None}
 
 
@@ -3735,7 +3805,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
-    running_bridges = _running_persistent_bridges(persistent_profiles)
+    bridge_states = _persistent_bridge_states(persistent_profiles)
+    running_bridges = _running_persistent_bridges(bridge_states)
     classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree,
                                              name in running_bridges)
                        for name, session in sessions.items()}
@@ -3935,6 +4006,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     }
     births = _action_process_births({pid for fields in action_launches.values() for pid in fields[3:5]})
     for row in rows:
+        if row["name"] in bridge_states:
+            row["bridge_state"] = bridge_states[row["name"]][0]
         fields = action_launches.get(row["name"])
         revision = _action_launch_revision(fields, births)
         if revision is not None:
@@ -5095,7 +5168,7 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     elif not nodes:
         keep = set()
     else:
-        running_bridges = _running_persistent_bridges(_persistent_profiles())
+        running_bridges = _running_persistent_bridges(_persistent_bridge_states(_persistent_profiles()))
         keep = _graph_keep(nodes, days, show_all, running_bridges=running_bridges)[0]
     return {
         "spawn": [s for s in g.get("spawn", []) if s["source"] in keep and s["target"] in keep],
@@ -5116,7 +5189,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
     if not nodes and not local_candidates:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
     persistent_profiles = _persistent_profiles()
-    running_bridges = _running_persistent_bridges(persistent_profiles)
+    running_bridges = _running_persistent_bridges(_persistent_bridge_states(persistent_profiles))
     profile_display = {name: _persistent_profile_display(profiles) for name, profiles in persistent_profiles.items()}
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(
         nodes, days, show_all, running_bridges=running_bridges,
