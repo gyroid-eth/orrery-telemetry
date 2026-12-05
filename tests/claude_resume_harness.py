@@ -27,13 +27,18 @@ class StandInMail(http.server.BaseHTTPRequestHandler):
     # Instance identity and row reported by health_check / whois.
     instance_id: str = "fixture-instance"
     whois_agent_id: int = 73
+    # One-shot read failures, used to exercise the cleanup retry.
+    read_failures: dict[str, int] = {}
 
     def do_POST(self) -> None:  # noqa: N802
         request = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         params = request.get("params") or {}
         name, arguments = params.get("name"), params.get("arguments") or {}
         StandInMail.calls.append((name, dict(arguments)))
-        if name == "health_check":
+        if StandInMail.read_failures.get(name, 0) > 0:
+            StandInMail.read_failures[name] -= 1
+            result = {"structuredContent": {}}
+        elif name == "health_check":
             result = {"structuredContent": {"status": "ok", "scope_mode": "instance",
                                             "server_instance_id": StandInMail.instance_id}}
         elif name == "ensure_project":
@@ -75,6 +80,7 @@ def mail(monkeypatch):
     StandInMail.registered_model = None
     StandInMail.instance_id = "fixture-instance"
     StandInMail.whois_agent_id = 73
+    StandInMail.read_failures = {}
     httpd = http.server.HTTPServer(("127.0.0.1", 0), StandInMail)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     host, port = httpd.server_address[:2]

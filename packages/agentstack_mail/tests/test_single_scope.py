@@ -525,21 +525,41 @@ def test_generated_name_skips_a_cutover_name(store, tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_unconfigured_value_is_refused_before_batch_lookup(store, tmp_path):
+@pytest.mark.parametrize("mode", ["project", "instance"])
+def test_unconfigured_value_is_refused_for_caller_names(store, tmp_path, mode):
     async def run():
         async with Client(app.build_mcp_server()) as client:
             canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
             await call(client, "register_agent", project_key=canonical["human_key"],
                        name="YourAgent", program="codex", model="fixture")
+            if mode == "instance":
+                set_scope(store, [], {})
             baseline = counts(store)
-            await assert_refused(client, "send_message", "placeholder",
-                                 project_key=canonical["human_key"], sender_name="YourAgent",
-                                 to=["YOUR_AGENT"], subject="Fixture", body_md="Fixture.")
+            params = {"sender_name": "YourAgent", "to": ["YOUR_AGENT"],
+                      "subject": "Fixture", "body_md": "Fixture."}
+            if mode == "project":
+                params["project_key"] = canonical["human_key"]
+            await assert_refused(client, "send_message", "placeholder", **params)
             assert counts(store) == baseline
-        project = Project(id=canonical["id"], slug=canonical["slug"], human_key="/fixture")
-        with pytest.raises(app.ToolExecutionError) as exc:
-            await app._get_agents_batch(project, ["YOUR_AGENT"])
-        assert exc.value.error_type == "CONFIGURATION_ERROR"
+
+    asyncio.run(run())
+
+
+def test_broadcast_reaches_a_registered_template_like_name(store, tmp_path):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            canonical = await call(client, "ensure_project", human_key=str(tmp_path / "canonical"))
+            await call(client, "register_agent", project_key=canonical["human_key"],
+                       name="SenderFixture", program="codex", model="fixture")
+            await call(client, "register_agent", project_key=canonical["human_key"],
+                       name="PlaceholderWorker", program="codex", model="fixture")
+            with closing(sqlite3.connect(store)) as conn, conn:
+                conn.execute("UPDATE agents SET contact_policy='open' WHERE name='PlaceholderWorker'")
+            result = await call(client, "send_message", project_key=canonical["human_key"],
+                                sender_name="SenderFixture", to=[], broadcast=True,
+                                subject="Fixture", body_md="Fixture.")
+            delivered = {name for delivery in result["deliveries"] for name in delivery["payload"]["to"]}
+            assert delivered == {"PlaceholderWorker"}, delivered
 
     asyncio.run(run())
 

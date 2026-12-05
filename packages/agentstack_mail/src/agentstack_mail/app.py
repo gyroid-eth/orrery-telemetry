@@ -3822,6 +3822,9 @@ async def _instance_recipients(project: Project, names: Sequence[str]) -> list[s
     targets: dict[str | None, Project] = {}
     for index, address in enumerate(names):
         key, agent_name = _split_qualified_recipient(address)
+        # Only caller-supplied addresses are checked here; expanded names from
+        # the roster or a broadcast are already stored identities.
+        _reject_placeholder_agent_name(agent_name)
         if key not in groups:
             groups[key] = []
             targets[key] = project if key is None else _select_instance_project(scope, key)
@@ -4006,11 +4009,6 @@ async def _get_agents_batch(project: Project, names: Sequence[str]) -> dict[str,
         return {}
     if project.id is None:
         raise ValueError("Project must have an id before querying agents.")
-    # The single-name path refuses an unconfigured template before it looks
-    # anything up; the batch must do the same or a passthrough agent named
-    # "YourAgent" makes to=["YOUR_AGENT"] deliver.
-    for name in names:
-        _reject_placeholder_agent_name(name)
 
     lookup_values_by_name: dict[str, tuple[str, ...]] = {}
     lowered_names: list[str] = []
@@ -4105,9 +4103,6 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
         return {}
     if project.id is None:
         return {}
-    # Keep the same template-name contract as the strict lookup.
-    for name in names:
-        _reject_placeholder_agent_name(name)
 
     # Deduplicate and lowercase for efficient IN query
     lookup_values_by_name: dict[str, tuple[str, ...]] = {}
@@ -7543,13 +7538,15 @@ def build_mcp_server() -> FastMCP:
 
             unknown_local: set[str] = set()
 
-            async def _route(name_list: list[str], kind: str) -> None:
+            async def _route(name_list: list[str], kind: str, *, validate: bool = True) -> None:
                 local = local_recipients[kind]
                 for raw in name_list:
                     name = raw.strip()
-                    # This compatibility map accepts sanitized aliases, so it
-                    # must refuse a template name before it can match one.
-                    _reject_placeholder_agent_name(name)
+                    # Only caller-provided names are checked. A broadcast
+                    # expands stored identities, including names that contain
+                    # a template word, into this list.
+                    if validate:
+                        _reject_placeholder_agent_name(name)
                     keys = _agent_name_lookup_values(name)
                     if not keys:
                         unknown_local.add(raw)
@@ -7593,7 +7590,7 @@ def build_mcp_server() -> FastMCP:
                     )
                     bucket[kind].append(target_agent.name)
 
-            await _route(to, "to")
+            await _route(to, "to", validate=not broadcast)
             await _route(cc or [], "cc")
             await _route(bcc or [], "bcc")
 
@@ -7609,7 +7606,7 @@ def build_mcp_server() -> FastMCP:
                         logger.exception("Failed to auto-register recipient %r in project %r", missing, project.human_key)
                 unknown_local.difference_update(newly_registered)
                 if newly_registered:
-                    await _route(list(newly_registered), "to")
+                    await _route(list(newly_registered), "to", validate=False)
 
             if unknown_local:
                 missing_local = sorted(name for name in unknown_local if name)
@@ -7899,6 +7896,9 @@ def build_mcp_server() -> FastMCP:
         to_names = to or [original_sender.name]
         cc_list = cc or []
         bcc_list = bcc or []
+        for address in (to or []) + (cc or []) + (bcc or []):
+            _, agent_name = _split_qualified_recipient(address)
+            _reject_placeholder_agent_name(agent_name)
         if getattr(project, "_instance_scope", None) is not None:
             if to:
                 to_names = await _instance_recipients(project, to_names)

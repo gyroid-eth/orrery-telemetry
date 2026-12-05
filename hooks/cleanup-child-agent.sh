@@ -121,7 +121,7 @@ def unwrap(value):
     return value
 try:
     value=unwrap(json.load(sys.stdin))
-    if method=="health":
+    if method=="health_check":
         ok=(value.get("status")=="ok" and value.get("scope_mode")=="instance"
             and value.get("server_instance_id")==expected)
     elif method=="release":ok=type(value.get("released")) is int and value["released"]>=0
@@ -172,6 +172,13 @@ fi
 # that came from another project. The dashboard sets this only for that case.
 if [[ "${AGENTSTACK_CLEANUP_INSTANCE_SCOPE:-0}" == "1" ]]; then
     PROJECT_KEY=""
+    # An omitted key retires whatever row carries this name in that instance,
+    # so both identities are mandatory. A caller that cannot supply them gets
+    # no keyless retirement.
+    if [[ -z "$EXPECTED_INSTANCE_ID" || -z "$EXPECTED_AGENT_ID" ]]; then
+        echo "[cleanup-child-agent] instance scope needs the Mail instance and agent IDs; leaving '$AGENT_NAME' active" >&2
+        exit 1
+    fi
 fi
 
 if [[ ! -s "$TOKEN_FILE" && ! -s "$STATE_FILE" && -z "${CHILD_REGISTRATION_TOKEN:-}" ]]; then
@@ -291,22 +298,37 @@ fi
 # The same URL can later serve another instance with a same-named agent.
 whois_args=$(python3 -c '
 import json, sys
-args = {"agent_name": sys.argv[2]}
+args = {"agent_name": sys.argv[2], "include_recent_commits": False}
 if sys.argv[1]:
     args["project_key"] = sys.argv[1]
 print(json.dumps(args))
 ' "$PROJECT_KEY" "$AGENT_NAME")
 
+# These checks are reads. A single timeout must not leave the row active
+# after a resume that worked, so retry briefly before giving up.
+confirm_read_rpc() {
+    local tool="$1" method="$2" expected="$3" arguments="$4" attempt=1 result
+    while :; do
+        if result=$(call_mcp "$tool" "$arguments") && \
+            printf '%s' "$result" | confirm_cleanup_rpc "$method" "$expected"; then
+            return 0
+        fi
+        if [[ "$attempt" -ge 3 ]]; then
+            return 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+}
+
 if [[ -n "$EXPECTED_INSTANCE_ID" ]]; then
-    if ! health_result=$(call_mcp "health_check" "{}") || \
-        ! printf '%s' "$health_result" | confirm_cleanup_rpc health "$EXPECTED_INSTANCE_ID"; then
+    if ! confirm_read_rpc health_check health_check "$EXPECTED_INSTANCE_ID" "{}"; then
         echo "[cleanup-child-agent] Mail instance identity unconfirmed; leaving '$AGENT_NAME' active" >&2
         exit 1
     fi
 fi
 if [[ -n "$EXPECTED_AGENT_ID" ]]; then
-    if ! identity_result=$(call_mcp "whois" "$whois_args") || \
-        ! printf '%s' "$identity_result" | confirm_cleanup_rpc identity "$EXPECTED_AGENT_ID"; then
+    if ! confirm_read_rpc whois identity "$EXPECTED_AGENT_ID" "$whois_args"; then
         echo "[cleanup-child-agent] Mail row for '$AGENT_NAME' does not match; leaving it active" >&2
         exit 1
     fi
@@ -362,8 +384,7 @@ else
     exit 1
 fi
 
-if ! whois_result=$(call_mcp "whois" "$whois_args") || \
-    ! printf '%s' "$whois_result" | confirm_cleanup_rpc whois "$EXPECTED_AGENT_ID"; then
+if ! confirm_read_rpc whois whois "$EXPECTED_AGENT_ID" "$whois_args"; then
     echo "[cleanup-child-agent] retired identity not confirmed; keeping private state" >&2
     exit 1
 fi
