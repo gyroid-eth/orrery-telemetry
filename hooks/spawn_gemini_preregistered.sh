@@ -411,6 +411,7 @@ WORKTREE_CREATED=false
 RESERVED=false
 TMUX_STARTED=false
 INTERACTIVE_PREPARED=false
+AGY_CONFIG_PREEXISTED=false
 RESERVATION_SCOPE=()
 RESERVATION_TOKEN="$DURABLE_TOKEN"
 if [[ "$INTERACTIVE" == 1 ]]; then
@@ -457,7 +458,9 @@ cleanup_failure() {
     if [[ "$INTERACTIVE_PREPARED" == true ]]; then
       rm -f "$RUNTIME_DIR/child-agents/$CHILD_NAME.json" "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-status.startup"
       if [[ "$STANDALONE" == true || "$USE_WORKTREE" == false ]]; then
-        rm -rf "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config"
+        if [[ "$AGY_CONFIG_PREEXISTED" == false && -d "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" && ! -L "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" && -O "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" ]]; then
+          rm -rf "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config"
+        fi
       fi
     fi
     if [[ "$INTERACTIVE" == 1 ]]; then
@@ -591,6 +594,9 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   AGENT_NAME="$CHILD_NAME" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" \
     AGENTSTACK_CHILD_SANDBOX="$CHILD_SANDBOX" AGENTSTACK_GEMINI_STANDALONE_SANDBOX="${GEMINI_STANDALONE_SANDBOX:-}" \
     "$PYTHON_BIN" "$INTERACTIVE_HELPER" prepare "$CHILD_TOKEN_FILE" "$WORKSPACE_DIR" "$GEMINI_BIN" "$MODEL" "$EFFORT" ${interactive_args[@]+"${interactive_args[@]}"}
+  if [[ -e "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" || -L "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" ]]; then
+    AGY_CONFIG_PREEXISTED=true
+  fi
   INTERACTIVE_PREPARED=true
   RESERVATION_TOKEN="$DURABLE_TOKEN"
   rm -f "$CHILD_TOKEN_FILE" "$CHILD_TOKEN_FILE.binding.json"
