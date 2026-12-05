@@ -598,18 +598,19 @@ EXIT_NEEDS_TMUX_38 = (
     "Exit needs tmux 3.8 or later for Claude Code, Codex, and Hermes. "
     "Update tmux and restart its server, or close the agent from its terminal.")
 EXIT_GENERATION_UNREADABLE = (
-    "Exit could not confirm this pane because tmux did not report an output generation. "
-    "Try Exit again.")
+    "Exit could not verify the pane's output generation. Try Exit again.")
 
-_TMUX_VERSION = re.compile(r'(\d+)(?:\.(\d+))?')
+_TMUX_VERSION = re.compile(
+    r'^(?:tmux\s+)?(?:next-)?v?(\d+)\.(\d+)(?:\.\d+)?(?:[-+]?[A-Za-z][A-Za-z0-9._-]*)?$')
 
 
 def tmux_version_at_least_38(value):
-    """Compare the numeric part of a tmux version, including 3.7c or next-3.9."""
-    match = _TMUX_VERSION.search(value or '')
+    """Compare a whole tmux version string, including 3.7c or next-3.9."""
+    match = _TMUX_VERSION.fullmatch((value or '').strip())
     if match is None:
+        # A bare major, or text such as unknown-2, is not a version proof.
         return None
-    return (int(match[1]), int(match[2] or 0)) >= (3, 8)
+    return (int(match[1]), int(match[2])) >= (3, 8)
 
 
 def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,

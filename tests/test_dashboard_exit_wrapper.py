@@ -94,7 +94,7 @@ def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
 @pytest.mark.parametrize(('value', 'expected'), [
     ('3.6', False), ('3.7c', False), ('3.6a', False),
     ('3.8', True), ('3.8-rc', True), ('next-3.9', True), ('tmux 3.10', True),
-    ('unknown', None), ('', None),
+    ('3.8.1', True), ('unknown-2', None), ('3', None), ('unknown', None), ('', None),
 ])
 def test_tmux_version_comparison_uses_the_numeric_part(value, expected):
     server = _load_server()
@@ -118,6 +118,19 @@ def test_exit_unknown_server_version_uses_the_unreadable_message(monkeypatch):
     runtime = server._MODE_API["runtime_tmux_api"]()
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
                              empty_generation_after=0, version="not-a-version")
+    assert not result["ok"] and sent == []
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+@pytest.mark.parametrize('options', [
+    {'empty_generation_after': 0},
+    {'legacy_metadata': True},
+], ids=['missing-generation', 'missing-key-state'])
+def test_exit_new_tmux_without_a_generation_uses_the_unreadable_message(monkeypatch, options):
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             version="3.8", **options)
     assert not result["ok"] and sent == []
     assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
 
