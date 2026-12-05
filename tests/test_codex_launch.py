@@ -340,6 +340,46 @@ def test_child_add_dirs_cover_project_presets_roots_and_operator_extras():
     assert "/does/not/exist" not in out
 
 
+def test_worktree_child_add_dirs_include_only_the_shared_git_common_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        source = root / "source repo"
+        worktree = root / "linked worktree"
+        worktree_root = root / "worktrees"
+        child_home = root / "child.codex-home"
+        for d in (source, worktree_root, child_home, root / ".agentstack"):
+            d.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        (source / "fixture.txt").write_text("fixture\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "add", "fixture.txt"], check=True)
+        subprocess.run([
+            "git", "-C", str(source), "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "initial",
+        ], check=True)
+        subprocess.run([
+            "git", "-C", str(source), "worktree", "add", "-q",
+            "-b", "exp/Fixture", str(worktree),
+        ], check=True)
+
+        script = (
+            f"HOME={shlex.quote(tmp)}\n"
+            f"PROJECT_KEY={shlex.quote(str(worktree))}\n"
+            f"WORKTREE_BASE={shlex.quote(str(worktree_root))}\n"
+            f"WORKTREE_DIR={shlex.quote(str(worktree))}\n"
+            f"AGENTSTACK_HOME_DIR={shlex.quote(str(root / '.agentstack'))}\n"
+            + _extract("codex_child_add_dirs")
+            + f"\ncodex_child_add_dirs {shlex.quote(str(child_home))}\n"
+        )
+        out = _run_bash(script, {"HOME": tmp}).stdout.strip()
+    got = out.split(":")
+    assert os.path.realpath(str(source / ".git")) in got
+    assert os.path.realpath(str(worktree)) in got
+    # The shared common dir is narrow: the source checkout's working tree and
+    # the rest of the repository stay outside the child's writable roots.
+    assert os.path.realpath(str(source)) not in got
+
+
 def test_default_worktree_is_created_below_install_root(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

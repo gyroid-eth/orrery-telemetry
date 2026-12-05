@@ -94,6 +94,38 @@ def _dsh_status_line(row):
             or parse_context(row, 'dsh')['ctx_used'] is not None)
 
 
+def _dsh_clipped_approval_prompt(lines):
+    """Recognize a panel whose choice rows are below a short viewport.
+
+    A 80x24 pane can show the divider title, the command and the
+    ``Allow this operation?`` prompt while clipping every numbered choice and
+    the ``↑/↓ select`` footer. The title and prompt together are still native
+    panel evidence; the caller has already ruled out an ordinary composer.
+    """
+    rows = [(index, line.rstrip()) for index, line in enumerate(lines)
+            if line.strip()]
+    for position, (line_index, row) in enumerate(rows):
+        if not _DSH_APPROVAL_DIVIDER.fullmatch(row):
+            continue
+        # The title must be in the current viewport, not a quoted transcript
+        # row further up the scrollback.
+        if len(lines) - line_index > 24:
+            continue
+        for candidate_position in range(position + 1, len(rows)):
+            candidate = rows[candidate_position][1]
+            if candidate.strip() in _DSH_APPROVAL_PROCEED:
+                # In a clipped panel the prompt is the last content row;
+                # only a status footer may follow. A prompt followed by output
+                # is historical text, not the current modal.
+                return all(_dsh_status_line(rest.strip())
+                           for _, rest in rows[candidate_position + 1:])
+            # Panel body: command rows are six spaces, warnings and the
+            # optional background-session preface are four.
+            if not (candidate.startswith('      ') or candidate.startswith('    ')):
+                break
+    return False
+
+
 def _dsh_approval_menu(rows, raw_rows):
     for count in (2, 3, 4):
         if len(rows) <= count or rows[-count - 1] not in _DSH_APPROVAL_PROCEED:
@@ -267,6 +299,8 @@ def _classic_activity(text, program, raw_lines, lines):
                    for index, _ in operations(hint))
 
     if program == 'dsh':
+        if _dsh_clipped_approval_prompt(lines):
+            return 'ask'
         if modal(_DSH_APPROVAL, _DSH_CONFIRM):
             return 'ask'
         for index, end in operations(_DSH_CONFIRM):

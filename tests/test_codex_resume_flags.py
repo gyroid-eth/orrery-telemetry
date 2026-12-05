@@ -320,6 +320,33 @@ def test_resume_honours_installer_settings_and_extra_roots(policy_env, monkeypat
     assert len(dirs) == len(set(dirs))
 
 
+def test_codex_child_add_dirs_include_a_worktree_shared_git_dir_only(policy_env):
+    tmp_path, _ = policy_env
+    source = tmp_path / "source repo"
+    worktree = tmp_path / "linked worktree"
+    source.mkdir()
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    (source / "fixture.txt").write_text("fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(source), "add", "fixture.txt"], check=True)
+    subprocess.run([
+        "git", "-C", str(source), "-c", "user.name=Fixture",
+        "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "initial",
+    ], check=True)
+    subprocess.run([
+        "git", "-C", str(source), "worktree", "add", "-q",
+        "-b", "exp/Fixture", str(worktree),
+    ], check=True)
+
+    linked = server._codex_child_add_dirs(cwd=str(worktree))
+    assert os.path.realpath(source / ".git") in linked
+    assert os.path.realpath(source) not in linked
+    # An ordinary checkout keeps its existing roots; its own .git is already
+    # inside the workspace and must not become a separate --add-dir.
+    ordinary = server._codex_child_add_dirs(cwd=str(source))
+    assert os.path.realpath(source / ".git") not in ordinary
+
+
 @pytest.mark.parametrize("hook_layout", ["current", "old-wsl", "old-linux", "missing-shell"])
 def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch, hook_layout):
     tmp_path, project = policy_env

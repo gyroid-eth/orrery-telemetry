@@ -154,6 +154,45 @@ def test_dsh_clipped_approval_requires_current_panel_evidence(dsh_long_approval_
         assert parse_activity(re.sub(r'\x1b\[[0-9;]*m', '', view), 'dsh') is None
 
 
+@pytest.mark.parametrize('case', [
+    'dsh-narrow-approval-clipped-options',
+    'dsh-wide-approval-visible-options',
+])
+def test_dsh_approval_prompt_with_or_without_visible_options_is_ask(
+        dsh_long_approval_panels, case):
+    panel = dsh_long_approval_panels[case]
+    assert observe_activity(panel, 'dsh') == ('ask', None)
+    assert parse_activity(panel, 'dsh') == 'ask'
+    if case == 'dsh-narrow-approval-clipped-options':
+        # The 80x24 viewport ends at the prompt: the numbered choices are below
+        # it, so only the title and the prompt can be evidence.
+        assert 'Yes, allow once' not in panel
+        assert panel.splitlines()[-1].strip() == 'Allow this operation?'
+        chinese = (panel.replace('Awaiting approval · bash', '⏳ 等待审批 · bash')
+                   .replace('Allow this operation?', '要允许这次操作吗？'))
+        assert parse_activity(chinese, 'dsh') == 'ask'
+
+
+def test_dsh_short_approval_cut_at_the_prompt_is_ask(dsh_long_approval_panels):
+    # A short command still loses its choices when the pane ends at the
+    # prompt, which is the exact 80x24 view the report showed.
+    lines = dsh_long_approval_panels[
+        'dsh-wide-approval-visible-options'].splitlines()
+    assert parse_activity('\n'.join(lines[:8]), 'dsh') == 'ask'
+
+
+def test_dsh_approval_needs_both_title_and_prompt_in_the_current_view(
+        dsh_long_approval_panels):
+    lines = dsh_long_approval_panels[
+        'dsh-narrow-approval-clipped-options'].splitlines()
+    title = lines[3]
+    assert parse_activity('\n'.join([title, *lines[5:-1]]), 'dsh') is None
+    assert parse_activity('\n'.join(lines[5:]), 'dsh') is None
+    assert parse_activity('\n'.join([title, *lines[5:]]), 'dsh') == 'ask'
+    # A prompt followed by fresh output is a past panel in the transcript.
+    assert parse_activity('\n'.join([title, *lines[5:], 'new output']), 'dsh') is None
+
+
 @pytest.mark.parametrize('title,preface', [
     ('Awaiting approval · bash', 'Approval request from background session fixture'),
     ('⏳ 等待审批 · bash', '来自后台会话 fixture 的审批请求'),
