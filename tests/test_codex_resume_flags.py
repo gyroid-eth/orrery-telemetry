@@ -393,6 +393,42 @@ def test_codex_child_add_dirs_reject_home_parent_common_dir(policy_env, monkeypa
     assert os.path.realpath(parent) not in linked
 
 
+def test_codex_child_add_dirs_reject_case_insensitive_home_common_dir(
+        policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    home = base / "probe-home"
+    other_spelling = base / "Probe-Home"
+    base.mkdir()
+    home.mkdir()
+    _bare_clone_and_worktree(base, home, home / "linked")
+    try:
+        same = os.path.samefile(home, other_spelling)
+    except OSError:
+        same = False
+    if not same:
+        pytest.skip("requires a case-insensitive filesystem")
+    monkeypatch.setenv("HOME", str(other_spelling))
+
+    linked = server._codex_child_add_dirs(cwd=str(home / "linked"))
+    assert os.path.realpath(home) not in linked
+
+
+def test_codex_child_add_dirs_reject_symlinked_home_ancestor(policy_env, monkeypatch):
+    tmp_path, _ = policy_env
+    base = tmp_path / "base"
+    real = base / "real-ancestor"
+    base.mkdir()
+    real.mkdir()
+    link = base / "ancestor-link"
+    link.symlink_to(real, target_is_directory=True)
+    _bare_clone_and_worktree(base, real, real / "home" / "linked")
+    monkeypatch.setenv("HOME", str(link / "home"))
+
+    linked = server._codex_child_add_dirs(cwd=str(real / "home" / "linked"))
+    assert os.path.realpath(real) not in linked
+
+
 @pytest.mark.parametrize("hook_layout", ["current", "old-wsl", "old-linux", "missing-shell"])
 def test_resume_sources_the_installed_product_bootstrap(policy_env, monkeypatch, hook_layout):
     tmp_path, project = policy_env

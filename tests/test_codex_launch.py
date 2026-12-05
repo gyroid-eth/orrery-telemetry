@@ -464,6 +464,43 @@ def test_worktree_child_add_dirs_reject_colon_common_dir():
     assert os.path.realpath(str(prefix)) not in got
 
 
+def test_worktree_child_add_dirs_reject_case_insensitive_home_common_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        home = base / "probe-home"
+        other_spelling = base / "Probe-Home"
+        home.mkdir()
+        _bare_clone_and_worktree(base, home, home / "linked")
+        try:
+            same = os.path.samefile(home, other_spelling)
+        except OSError:
+            same = False
+        if not same:
+            pytest.skip("requires a case-insensitive filesystem")
+        got = _run_codex_add_dirs({
+            "home": other_spelling,
+            "worktree_root": base / "worktrees",
+            "agentstack_home": base / ".agentstack",
+        }, home / "linked", base)
+    assert os.path.realpath(str(home)) not in got
+
+
+def test_worktree_child_add_dirs_reject_symlinked_home_ancestor():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        real = base / "real-ancestor"
+        real.mkdir()
+        link = base / "ancestor-link"
+        link.symlink_to(real, target_is_directory=True)
+        _bare_clone_and_worktree(base, real, real / "home" / "linked")
+        got = _run_codex_add_dirs({
+            "home": link / "home",
+            "worktree_root": base / "worktrees",
+            "agentstack_home": base / ".agentstack",
+        }, real / "home" / "linked", base)
+    assert os.path.realpath(str(real)) not in got
+
+
 def test_default_worktree_is_created_below_install_root(tmp_path):
     source = tmp_path / "source"
     source.mkdir()

@@ -6603,9 +6603,12 @@ def _worktree_git_common_dir(cwd: str | None) -> str | None:
     try:
         if git_dir == worktrees or os.path.commonpath([git_dir, worktrees]) != worktrees:
             return None
-        if os.path.commonpath([home, common]) == common:
+        # Compare by folder identity, not spelling: a case-insensitive volume
+        # or a symlinked HOME must not hide that common is HOME or an ancestor.
+        if any(os.path.samefile(common, path)
+               for path in (home, *Path(home).parents)):
             return None
-    except ValueError:
+    except (OSError, ValueError):
         return None
     return common
 

@@ -1605,7 +1605,7 @@ codex_permission_flags() {
 codex_child_add_dirs() {
     local child_codex_home="$1" raw entry expanded resolved
     local worktree_dir="${WORKTREE_DIR:-}" worktree_git_dir="" worktree_git_common=""
-    local home_real="" common_prefix=""
+    local home_real="" guard_dir=""
     local -a candidates=() seen=()
     raw="${AGENTSTACK_PROJECT_KEY:-$PROJECT_KEY}"
     raw="$raw:${AGENTSTACK_SPAWN_DIRS:-}:${AGENTSTACK_SPAWN_ROOTS:-}"
@@ -1636,11 +1636,23 @@ codex_child_add_dirs() {
         fi
         if [[ -n "$worktree_git_common" ]]; then
             home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real=""
-            common_prefix="${worktree_git_common%/}"
             # A colon would split the ':'-separated env list; leave it to the
             # ordinary approval flow instead of corrupting neighbouring roots.
-            if [[ -z "$home_real" || -z "$common_prefix" || "$home_real/" == "$common_prefix"/* || "$worktree_git_common" == *:* ]]; then
+            if [[ -z "$home_real" || "$worktree_git_common" == *:* ]]; then
                 worktree_git_common=""
+            else
+                # Compare by folder identity, not spelling: a case-insensitive
+                # volume or a symlinked HOME must not hide that common is HOME
+                # or one of its ancestors.
+                guard_dir="$home_real"
+                while :; do
+                    if [[ "$guard_dir" -ef "$worktree_git_common" ]]; then
+                        worktree_git_common=""
+                        break
+                    fi
+                    [[ "$guard_dir" != "/" ]] || break
+                    guard_dir="$(dirname "$guard_dir")"
+                done
             fi
         fi
     fi
