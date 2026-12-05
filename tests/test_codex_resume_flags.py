@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -36,6 +37,15 @@ AGENT = "BoundCodex"
 AGENT_ID = 73
 OWNER_TOKEN = "server-owner-token"
 SESSION_ID = "01d13f58-8e1a-7777-a3d8-e2ba243cdb49"
+
+
+@pytest.fixture
+def tmux_socket():
+    directory = Path(tempfile.mkdtemp(prefix="t", dir="/tmp"))
+    try:
+        yield directory / "tmux.sock"
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @pytest.fixture
@@ -1489,7 +1499,7 @@ exec bash -c '
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="requires tmux")
-def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_env, monkeypatch):
+def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_env, monkeypatch, tmux_socket):
     tmp_path, project = policy_env
     install_home = tmp_path / "installed-agentstack"
     bindir = install_home / "bin"
@@ -1529,7 +1539,7 @@ def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_
     runtime = tmp_path / "runtime"
     _seed_child_identity(runtime, project, write_home=False)
     _seed_bound_receipt(runtime, project, tmp_path / "prior-rollout.jsonl")
-    socket = tmp_path / "tmux.sock"
+    socket = tmux_socket
     status = tmp_path / "bootstrap.status"
     errors = tmp_path / "bootstrap.err"
     command = (
@@ -1601,7 +1611,7 @@ def test_resume_bootstrap_writes_the_launch_identity_to_the_tmux_session(policy_
 ])
 @pytest.mark.parametrize("failure", ["setter_fails", "pane_elsewhere", "pane_unset"])
 def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
-    policy_env, tmp_path, kind, expected_status, failure
+    policy_env, tmp_path, kind, expected_status, failure, tmux_socket
 ):
     _, project = policy_env
     install_home = tmp_path / "failing-installed-agentstack"
@@ -1653,7 +1663,7 @@ def test_bootstrap_launch_identity_failure_is_fatal_only_for_resume(
         encoding="utf-8",
     )
     (fakebin / "tmux").chmod(0o755)
-    socket = tmp_path / f"failing-{kind}.sock"
+    socket = tmux_socket
     status = tmp_path / f"failing-{kind}.status"
     errors = tmp_path / f"failing-{kind}.err"
     # pane_elsewhere: the pane id names another session of the same server.
