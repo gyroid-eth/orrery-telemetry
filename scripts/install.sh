@@ -4889,6 +4889,26 @@ restore_launchd_plist() {
   fi
 }
 
+validate_launchd_plist_backup() {
+  local backup="$1" label="$2"
+  if [[ ! -f "$backup" || -L "$backup" ]] || ! "$PYTHON_BIN" - "$backup" "$label" <<'PY'
+import plistlib
+import sys
+from xml.parsers.expat import ExpatError
+
+try:
+    with open(sys.argv[1], "rb") as stream:
+        plist = plistlib.load(stream)
+except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+    raise SystemExit(1)
+if not isinstance(plist, dict) or plist.get("Label") != sys.argv[2]:
+    raise SystemExit(1)
+PY
+  then
+    die "cannot reuse launchd backup $backup: expected a valid plist for $label"
+  fi
+}
+
 enable_mail_autostart() {
   local kind=""
   if [[ "${NATIVE_MAIL_AUTOSTART_MANAGED_BY_INSTALL:-true}" != true ]]; then
@@ -4928,8 +4948,9 @@ enable_mail_autostart() {
   if [[ "$DRY_RUN" != true ]]; then
     # A failed launchd rollback may leave the candidate at the live path.
     # Keep the original definition until registration or restoration succeeds.
-    if [[ "$kind" == "launchd" && -f "$AGENT_MAIL_AUTOSTART_PATH.prev" && ! -L "$AGENT_MAIL_AUTOSTART_PATH.prev" ]]; then
+    if [[ "$kind" == "launchd" && ( -e "$AGENT_MAIL_AUTOSTART_PATH.prev" || -L "$AGENT_MAIL_AUTOSTART_PATH.prev" ) ]]; then
       previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
+      validate_launchd_plist_backup "$previous" "$MAIL_AUTOSTART_LABEL"
     elif [[ -f "$AGENT_MAIL_AUTOSTART_PATH" ]]; then
       previous="$AGENT_MAIL_AUTOSTART_PATH.prev"
       rm -f "$previous"
@@ -5239,8 +5260,9 @@ enable_mail_watcher() {
   fi
   local previous=""
   if [[ "$DRY_RUN" != true ]]; then
-    if [[ "$kind" == "launchd" && -f "$AGENT_MAIL_WATCHER_PATH.prev" && ! -L "$AGENT_MAIL_WATCHER_PATH.prev" ]]; then
+    if [[ "$kind" == "launchd" && ( -e "$AGENT_MAIL_WATCHER_PATH.prev" || -L "$AGENT_MAIL_WATCHER_PATH.prev" ) ]]; then
       previous="$AGENT_MAIL_WATCHER_PATH.prev"
+      validate_launchd_plist_backup "$previous" "$MAIL_WATCHER_LABEL"
     elif [[ -f "$AGENT_MAIL_WATCHER_PATH" ]]; then
       previous="$AGENT_MAIL_WATCHER_PATH.prev"
       rm -f "$previous"

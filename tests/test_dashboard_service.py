@@ -437,13 +437,10 @@ state = Path(os.environ['TEST_LAUNCHCTL_STATE'])
 calls = Path(os.environ['TEST_LAUNCHCTL_CALLS'])
 op = sys.argv[1]
 if op == 'print':
-    target = sys.argv[2]
-    if target.count('/') == 1:
-        print(target + ' = {\n  services = {\n  }\n}')
-        sys.exit(0)
+    _, uid, label = sys.argv[2].split('/')
     if state.exists():
         sys.exit(0)
-    print(f'Could not find service "{target}"', file=sys.stderr)
+    print(f'Could not find service "{label}" in domain for user gui: {uid}', file=sys.stderr)
     sys.exit(113)
 record = {'op': op}
 if op == 'bootout':
@@ -624,27 +621,22 @@ case "$1" in
     echo 0 > "$AGENTSTACK_TEST_PRINT_COUNT"
     ;;
   print)
-    case "$2" in
-      */*/*)
-        echo "Could not find service \"$2\"" >&2
-        exit 113
-        ;;
-    esac
+    case "$2" in gui/*/*) ;; *) exit 90 ;; esac
     if [ "$AGENTSTACK_TEST_BLOCKED" = before-bootstrap ] ||
        [ -f "$AGENTSTACK_TEST_LAUNCHCTL_LOG.failed-bootstrap" ]; then
       exit 125
     fi
-    printf '%s = {\n  services = {\n' "$2"
     if [ -f "$AGENTSTACK_TEST_PENDING" ]; then
       current=$(cat "$AGENTSTACK_TEST_PRINT_COUNT")
       if [ "$current" -lt 2 ]; then
         echo $((current + 1)) > "$AGENTSTACK_TEST_PRINT_COUNT"
-        printf '    123 (pe) %s.agentdashboard\n' "$AGENTSTACK_LABEL_PREFIX"
-      else
-        rm -f "$AGENTSTACK_TEST_PENDING"
+        exit 0
       fi
+      rm -f "$AGENTSTACK_TEST_PENDING"
     fi
-    printf '  }\n}\n'
+    domain="${2%/*}"
+    printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
+    exit 113
     ;;
   bootstrap)
     [ -f "$AGENTSTACK_TEST_ENABLED" ] || exit 5
@@ -752,7 +744,8 @@ case "$*" in
     if [ "$1" = print ]; then
       case "$2" in
         gui/*/*)             # not the dashboard: Mail's individual lookup
-          echo "Could not find service \"$2\"" >&2
+          domain="${2%/*}"
+          printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
           exit 113
           ;;
         gui/*) : ;;          # dashboard's domain listing
@@ -775,7 +768,8 @@ case "$1" in
             "$AGENTSTACK_HOME/dashboard/service_runner.py" "$AGENTSTACK_TEST_OLD_PID"
           exit 0
         fi
-        echo "Could not find service \"$2\"" >&2
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
         exit 113
         ;;
       *)
@@ -982,7 +976,8 @@ case "$1" in
   print)
     case "$2" in
       */*/*)
-        echo "Could not find service \"$2\"" >&2
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
         exit 113
         ;;
       *)
@@ -1340,7 +1335,8 @@ case "$1" in
   print)
     case "$2" in
       */*/*)
-        echo "Could not find service \"$2\"" >&2
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
         exit 113
         ;;
       *)

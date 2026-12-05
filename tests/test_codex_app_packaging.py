@@ -679,7 +679,8 @@ case "$1" in
     # bootstrap failure below is what must still fall back to supervised mode.
     case "$2" in
       */*/*)
-        echo "Could not find service \"${2##*/}\"" >&2
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
         exit 113
         ;;
       *)

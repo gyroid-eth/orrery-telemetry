@@ -36,29 +36,7 @@ FAKE_LAUNCHCTL = """#!/bin/bash
 echo "$@" >> "$LAUNCHCTL_LOG"
 case "$1" in
   print)
-    # Domain and individual lookups answer different questions.  The domain
-    # listing is what proves the job left after an asynchronous bootout.
-    case "$2" in
-      gui/*/*) ;;
-      gui/*)
-        if [[ -f "$PENDING_UNLOAD" ]]; then
-          count=$(( $(cat "$PRINT_COUNT" 2>/dev/null || echo 0) + 1 ))
-          echo "$count" > "$PRINT_COUNT"
-          if (( count >= 2 )); then
-            rm -f "$PENDING_UNLOAD" "$LOADED_MARKER" "$SERVING_MARKER"
-          fi
-        fi
-        echo "gui/$(id -u) = {"
-        echo "  services = {"
-        if [[ -f "$LOADED_MARKER" ]]; then
-          echo "    123        0    ${AGENTSTACK_MAIL_LAUNCHD_LABEL:-org.orrery.mail}"
-        fi
-        echo "  }"
-        echo "}"
-        exit 0
-        ;;
-      *) exit 113 ;;
-    esac
+    case "$2" in gui/*/*) ;; *) exit 90 ;; esac
     if [[ -n "${APPEAR_AFTER_N_PRINTS:-}" ]]; then
       count=$(( $(cat "$PRINT_COUNT" 2>/dev/null || echo 0) + 1 ))
       echo "$count" > "$PRINT_COUNT"
@@ -67,7 +45,8 @@ case "$1" in
         [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
       fi
       if [[ ! -f "$LOADED_MARKER" ]]; then
-        echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
+        domain="${2%/*}"
+        printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
         exit 113
       fi
     fi
@@ -75,7 +54,8 @@ case "$1" in
       # The job loads between the controller's two questions.
       touch "$LOADED_MARKER"
       [[ -n "${REAPPEAR_SERVING:-}" ]] && touch "$SERVING_MARKER"
-      echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
+      domain="${2%/*}"
+      printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
       exit 113
     fi
     if [[ -f "$PENDING_UNLOAD" ]]; then
@@ -98,7 +78,8 @@ case "$1" in
       echo "	pid = ${FORCED_JOB_PID:-$(cat "$LISTENER_PID_FILE")}"
       exit 0
     fi
-    echo "Could not find service \"$2\" in domain for user gui: $(id -u)" >&2
+    domain="${2%/*}"
+    printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2
     exit 113
     ;;
   bootout)

@@ -39,13 +39,10 @@ def _run_with_helper(
     tmp_path: pathlib.Path,
     fake: pathlib.Path,
     call: str,
-    *,
-    pipefail: bool = False,
 ) -> int:
     script = "\n".join(
         [
             "set -u",
-            *(["set -o pipefail"] if pipefail else []),
             f"PATH={shlex.quote(str(fake))}:/usr/bin:/bin",
             "export PATH",
             "AGENTSTACK_LAUNCHD_POLL_INTERVAL=0.02",
@@ -67,266 +64,59 @@ def _run_with_helper(
     return int(done.stdout.strip())
 
 
-DOMAIN_UNLOADED = """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        cat <<'EOF'
-gui/501 = {
-        type = login
-        services = {
-                "com.example.other" => {
-                }
-        }
-}
-EOF
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job" in domain for user gui: 501' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-"""
-
-DOMAIN_LOADED = """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        cat <<'EOF'
-gui/501 = {
-        services = {
-                123        0    org.example.job
-        }
-}
-EOF
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'org.example.job = { pid = 123 }'
-        exit 0 ;;
-    esac ;;
-esac
-exit 1
-"""
+SERVICE_LOOKUP = '[[ "$*" == "print gui/501/org.example.job" ]] || exit 90\n'
+SERVICE_ABSENCE = 'Could not find service "org.example.job" in domain for user gui: 501'
+SERVICE_UNLOADED = SERVICE_LOOKUP + f"printf '%s\\n' {shlex.quote(SERVICE_ABSENCE)} >&2\nexit 113\n"
+SERVICE_LOADED = SERVICE_LOOKUP + "exit 0\n"
 
 
-def test_unloaded_requires_domain_list_and_individual_absence(tmp_path):
-    fake = _fake_launchctl(tmp_path, DOMAIN_UNLOADED)
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 0
-
-
-def test_still_loaded_job_times_out(tmp_path):
-    fake = _fake_launchctl(tmp_path, DOMAIN_LOADED)
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 1
-
-
-@pytest.mark.parametrize("loaded", [False, True])
-def test_launchd_service_list_accepts_macos_symbolic_status(tmp_path, loaded):
-    # Classic rows from macOS 26.7.1, with labels and PIDs redacted.
-    row = "\t\t   12023   (pe) \torg.example.job\n" if loaded else ""
-    body = """\
-case "$2" in
-  gui/501)
-    cat <<'EOF'
-gui/501 = {
-\tservices = {
-\t\t   12021   (pe) \torg.example.other
-\t\t   12022      - \torg.example.normal
-@TARGET@\t}
-}
-EOF
-    exit 0 ;;
-  gui/501/org.example.job)
-    echo 'Could not find service "org.example.job" in domain for user gui: 501' >&2
-    exit 113 ;;
-esac
-exit 1
-"""
-    fake = _fake_launchctl(tmp_path, body.replace("@TARGET@", row))
-    assert _run_with_helper(
-        tmp_path, fake, 'agentstack_wait_launchd_unloaded gui/501 org.example.job 0',
-    ) == int(loaded)
-
-
-@pytest.mark.parametrize(("row", "closing", "label", "expected"), [
-    pytest.param("120 ??? org.example.other", "}", "org.example.job", 2, id="unknown-status"),
-    pytest.param("120 0 org.example...", "}", "org.example.job", 2, id="ascii-ellipsis"),
-    pytest.param("120 0 org.example.…", "}", "org.example.job", 2, id="unicode-ellipsis"),
-    pytest.param('"org.example…" => {}', "}", "org.example.job", 2, id="quoted-ellipsis"),
-    pytest.param("120 0 001", "}", "1", 0, id="numeric-label-mismatch"),
-    pytest.param('"001" => {}', "}", "1", 0, id="quoted-numeric-label-mismatch"),
-    pytest.param("120 0 001", "}", "001", 1, id="numeric-label-match"),
-    pytest.param("120 0 org.example.other", "}\ntruncated output", "org.example.job", 2, id="trailing-line"),
-    pytest.param("120 0 org.example.other", "} trailing text", "org.example.job", 2, id="trailing-text"),
-    pytest.param("120 0 org.example.other", "}\n \t", "org.example.job", 0, id="trailing-whitespace"),
+@pytest.mark.parametrize(("status", "diagnostic", "stream", "expected"), [
+    pytest.param(0, "", 2, 1, id="registered"),
+    pytest.param(113, "Bad request.\n" + SERVICE_ABSENCE, 2, 0, id="absent"),
+    pytest.param(113, SERVICE_ABSENCE, 1, 2, id="stdout-is-not-evidence"),
+    pytest.param(113, "No such process", 2, 2, id="unknown-diagnostic"),
+    pytest.param(113, SERVICE_ABSENCE.replace(".job\"", ".job+helper\""), 2, 2, id="other-label"),
+    pytest.param(113, SERVICE_ABSENCE.replace("501", "502"), 2, 2, id="other-domain"),
+    pytest.param(113, 'Could not find service "org.example.job"', 2, 2, id="missing-domain"),
+    pytest.param(112, "Could not find domain for user gui: 501", 2, 2, id="missing-domain-status"),
+    pytest.param(1, "Permission denied", 2, 2, id="permission"),
+    pytest.param(1, SERVICE_ABSENCE, 2, 2, id="wrong-status"),
 ])
-def test_launchd_listing_requires_complete_rows_and_exact_labels(tmp_path, row, closing, label, expected):
-    body = """\
-case "$2" in
-  gui/501)
-    cat <<'EOF'
-gui/501 = {
-  services = {
-    @ROW@
-  }
-@CLOSING@
-EOF
-    exit 0 ;;
-  gui/501/*)
-    printf 'Could not find service "%s"\n' "${2##*/}" >&2
-    exit 113 ;;
-esac
-exit 1
-"""
-    fake = _fake_launchctl(tmp_path, body.replace("@ROW@", row).replace("@CLOSING@", closing))
+def test_wait_classifies_the_target_service_lookup(tmp_path, status, diagnostic, stream, expected):
+    body = SERVICE_LOOKUP + f"printf '%s\\n' {shlex.quote(diagnostic)} >&{stream}\nexit {status}\n"
+    fake = _fake_launchctl(tmp_path, body)
     assert _run_with_helper(
-        tmp_path, fake, f"agentstack_wait_launchd_unloaded gui/501 {shlex.quote(label)} 0",
+        tmp_path, fake, "agentstack_wait_launchd_unloaded gui/501 org.example.job 0",
     ) == expected
 
 
-def test_job_leaving_late_is_observed_as_unloaded(tmp_path):
+@pytest.mark.parametrize(("replies", "timeout", "expected"), [
+    pytest.param([0, 113, 113], 2, 0, id="asynchronous-unload"),
+    pytest.param([113, 112], 2, 2, id="domain-disappears-on-confirmation"),
+    pytest.param([113, 0], 0, 1, id="service-reappears-at-deadline"),
+    pytest.param([113, 0, 113, 113], 2, 0, id="reappearance-resets-confirmation"),
+])
+def test_wait_rechecks_only_the_target_service(tmp_path, replies, timeout, expected):
     counter = tmp_path / "calls"
-    body = """\
-count=0
-[[ ! -f @COUNTER@ ]] || count=$(cat @COUNTER@)
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        if (( count < 2 )); then
-          echo 'gui/501 = {'
-          echo '  services = {'
-          echo '    123 0 org.example.job'
-          echo '  }'
-          echo '}'
-        else
-          echo 'gui/501 = {'
-          echo '  services = {'
-          echo '  }'
-          echo '}'
-        fi
-        exit 0 ;;
-      gui/501/org.example.job)
-        if (( count < 2 )); then
-          echo 'org.example.job = { pid = 123 }'
-          exit 0
-        fi
-        echo 'Could not find service "org.example.job"' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-"""
-    # Count domain observations, not individual lookups.
-    body = body.replace(
-        'case "$1" in',
-        "count=$((count + 1))\nprintf '%s' \"$count\" > @COUNTER@\ncase \"$1\" in",
-        1,
+    cases = []
+    for count, status in enumerate(replies, 1):
+        diagnostic = {
+            0: "",
+            112: "Could not find domain for user gui: 501",
+            113: SERVICE_ABSENCE,
+        }[status]
+        cases.append(f"{count}) printf '%s\\n' {shlex.quote(diagnostic)} >&2; exit {status} ;;")
+    body = SERVICE_LOOKUP + (
+        f"counter={shlex.quote(str(counter))}\n"
+        'count=0\n[[ ! -f "$counter" ]] || count=$(cat "$counter")\n'
+        'count=$((count + 1))\nprintf "%s" "$count" > "$counter"\n'
+        'case "$count" in\n' + "\n".join(cases) + "\nesac\nexit 90\n"
     )
-    fake = _fake_launchctl(tmp_path, body.replace("@COUNTER@", str(counter)))
+    fake = _fake_launchctl(tmp_path, body)
     assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 2',
-    ) == 0
-
-
-def test_domain_list_presence_is_not_overridden_by_individual_absence(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '    123        0    org.example.job'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job"' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 1
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        # The domain is gone when the absence is confirmed a second time.
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        if [[ -f COUNTER ]]; then echo 'Could not find domain gui/501' >&2; exit 1; fi
-        : > COUNTER
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job"' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-        # A zero exit with no service list cannot prove absence.
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501) echo 'gui/501 = { type = login }'; exit 0 ;;
-      *) exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-        # The individual lookup fails for a reason that is not absence.
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Operation not permitted' >&2
-        exit 1 ;;
-    esac ;;
-esac
-exit 1
-""",
-    ],
-)
-def test_unobservable_domain_or_error_is_not_unloaded(tmp_path, body):
-    counter = str(tmp_path / "counter")
-    fake = _fake_launchctl(tmp_path, body.replace("COUNTER", counter))
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
+        tmp_path, fake, f"agentstack_wait_launchd_unloaded gui/501 org.example.job {timeout}",
+    ) == expected
+    assert int(counter.read_text()) == len(replies)
 
 
 def _extract_function(path: pathlib.Path, name: str, end_marker: str | None = None) -> str:
@@ -344,8 +134,8 @@ def test_installer_wrapper_keeps_the_three_values(tmp_path):
         "\n} # end wait_for_launchd_unload",
     )
     scenarios = {
-        "unloaded": (DOMAIN_UNLOADED, 0),
-        "loaded": (DOMAIN_LOADED, 1),
+        "unloaded": (SERVICE_UNLOADED, 0),
+        "loaded": (SERVICE_LOADED, 1),
         "unobservable": (
             """\
 case "$1" in
@@ -728,137 +518,6 @@ def test_installer_records_capabilities_and_resolved_tools():
     assert 'scripts/lib/launchd_helpers.sh' in text
 
 
-def test_a_reappearing_job_does_not_reuse_a_stale_individual_status(tmp_path):
-    """Bash 3.2 keeps a previous local assignment; a stale 113 is not absence."""
-    domain_count = tmp_path / "domain-count"
-    individual_count = tmp_path / "individual-count"
-    body = """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        dc=0; [[ ! -f @D@ ]] || dc=$(cat @D@)
-        dc=$((dc + 1)); printf '%s' "$dc" > @D@
-        echo 'gui/501 = {'
-        echo '  services = {'
-        if [[ "$dc" -eq 2 ]]; then echo '    123 0 org.example.job'; fi
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        ic=0; [[ ! -f @I@ ]] || ic=$(cat @I@)
-        ic=$((ic + 1)); printf '%s' "$ic" > @I@
-        if [[ "$ic" -eq 1 ]]; then
-          echo 'Could not find service "org.example.job"' >&2
-          exit 113
-        fi
-        echo 'org.example.job = { pid = 123 }'
-        exit 0 ;;
-    esac ;;
-esac
-exit 1
-"""
-    body = body.replace("@D@", shlex.quote(str(domain_count))).replace("@I@", shlex.quote(str(individual_count)))
-    fake = _fake_launchctl(tmp_path, body)
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 1
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        # Truncated service block: no closing brace for the block/domain.
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        exit 0 ;;
-    esac ;;
-esac
-exit 1
-""",
-        # An unknown line inside the service block is not "no such service".
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '    not a known entry'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-    esac ;;
-esac
-exit 1
-""",
-        # A believable but wrong line shape.
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '    foo = bar'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-    esac ;;
-esac
-exit 1
-""",
-    ],
-)
-def test_truncated_or_unknown_service_listing_is_unobservable(tmp_path, body):
-    fake = _fake_launchctl(tmp_path, body)
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
-
-
-def test_a_large_valid_domain_listing_survives_pipefail(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        i=0
-        while [ "$i" -lt 9000 ]; do
-          echo "    $i        0    com.example.service$i"
-          i=$((i + 1))
-        done
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job"' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    # > 264 KB of services, with the caller's `pipefail` active.
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 3',
-        pipefail=True,
-    ) == 0
-
-
 def test_storage_rejects_a_group_writable_signals_directory(tmp_path):
     storage = pytest.importorskip("agentstack_mail.storage")
     import asyncio
@@ -1123,15 +782,24 @@ def test_dashboard_unobservable_unload_keeps_the_plist_and_does_not_fallback(tmp
     assert not fallback.exists()
 
 
-def _autostart_staging_scenario(tmp_path, enable_function, render_function, call, *, restore_copy_fails):
+def _autostart_staging_scenario(tmp_path, unit, *, restore_copy_fails=False, backup=None):
+    installer = ROOT / "scripts/install.sh"
+    render_name = f"render_mail_{unit}_unit"
+    enable_name = f"enable_mail_{unit}"
+    end = "\n} # end " + enable_name if unit == "watcher" else None
+    render = _extract_function(installer, render_name, "\n} # end " + render_name)
+    enable = _extract_function(installer, enable_name, end)
     home = tmp_path / "home"
     (home / "Library/LaunchAgents").mkdir(parents=True)
-    trigger = home / "Library/LaunchAgents/org.example.trigger.plist"
-    trigger.write_text("OLD", encoding="utf-8")
-    watched = home / "Library/LaunchAgents/org.example.watcher.plist"
-    watched.write_text("OLD", encoding="utf-8")
+    label = "org.example.watcher" if unit == "watcher" else "org.example.trigger"
+    live = home / "Library/LaunchAgents" / f"{label}.plist"
+    original = plistlib.dumps({"Label": label, "ProgramArguments": ["/bin/sleep", "1"]})
+    live.write_bytes(original)
+    if backup is not None:
+        live.with_suffix(".plist.prev").write_bytes(backup)
     (tmp_path / "service.env").write_text("# live\n", encoding="utf-8")
-    fake = _fake_launchctl(tmp_path, """\
+    calls = tmp_path / "launchctl-calls"
+    fake = _fake_launchctl(tmp_path, f"echo called >> {shlex.quote(str(calls))}\n" + """\
 case "$1" in
   bootstrap) exit 1 ;;
   *) exit 0 ;;
@@ -1171,10 +839,11 @@ esac
             "stop_tmux_mail_watcher() { :; }",
             "start_supervised_background() { :; }",
             f". {shlex.quote(str(ROOT / 'scripts/lib/launchd_helpers.sh'))}",
-            _extract_function(ROOT / "scripts/install.sh", "restore_launchd_plist"),
-            render_function,
-            enable_function,
-            call,
+            _extract_function(installer, "restore_launchd_plist"),
+            _extract_function(installer, "validate_launchd_plist_backup"),
+            render,
+            enable,
+            enable_name,
         ]
     )
     done = None
@@ -1185,31 +854,36 @@ esac
             text=True,
             capture_output=True,
         )
-    return done, trigger, watched
+    return done, live, original
 
 
 @pytest.mark.parametrize("unit", ["autostart", "watcher"])
 @pytest.mark.parametrize("restore_copy_fails", [False, True])
 def test_launchd_install_retry_keeps_original_plist_backup(tmp_path, unit, restore_copy_fails):
-    installer = ROOT / "scripts/install.sh"
-    render_name = f"render_mail_{unit}_unit"
-    render = _extract_function(installer, render_name, "\n} # end " + render_name)
-    enable_name = f"enable_mail_{unit}"
-    end = "\n} # end " + enable_name if unit == "watcher" else None
-    enable = _extract_function(installer, enable_name, end)
-    done, trigger, watched = _autostart_staging_scenario(
-        tmp_path, enable, render, enable_name, restore_copy_fails=restore_copy_fails,
+    done, plist, original = _autostart_staging_scenario(
+        tmp_path, unit, restore_copy_fails=restore_copy_fails,
     )
     assert done.returncode != 0
-    plist = watched if unit == "watcher" else trigger
-    assert plist.with_name(plist.name + ".prev").read_text() == "OLD"
+    assert plist.with_suffix(".plist.prev").read_bytes() == original
     assert not list(plist.parent.glob("*.staging*"))
     if restore_copy_fails:
         assert "could not restore" in done.stderr
         assert plistlib.loads(plist.read_bytes())["Label"] == plist.stem
     else:
         assert "could not observe launchd domain" in done.stderr
-        assert plist.read_text() == "OLD"
+        assert plist.read_bytes() == original
+
+
+@pytest.mark.parametrize("unit", ["autostart", "watcher"])
+@pytest.mark.parametrize("backup", [b"<plist><dict>", plistlib.dumps({"Label": "org.example.other"})],
+                         ids=["malformed", "other-label"])
+def test_launchd_install_rejects_invalid_backup_before_bootout(tmp_path, unit, backup):
+    done, plist, original = _autostart_staging_scenario(tmp_path, unit, backup=backup)
+    assert done.returncode == 1
+    assert "cannot reuse launchd backup" in done.stderr
+    assert plist.read_bytes() == original
+    assert plist.with_suffix(".plist.prev").read_bytes() == backup
+    assert not (tmp_path / "launchctl-calls").exists()
 
 
 def test_launchd_plist_restore_reports_copy_failure_without_replacing_live_file(tmp_path):
@@ -1251,61 +925,6 @@ def test_installed_capabilities_record_the_origin_flag_as_a_boolean():
         caps = namespace["manifest"]["installed_capabilities"]
         assert caps["instance_origin_key_v1"] is expected
         assert caps["dashboard_instance_resume_v1"] is True
-
-
-def test_ellipsis_in_the_service_list_is_not_a_confirmed_absence(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '    ...'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job"' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
-
-
-def test_generic_no_such_process_does_not_prove_the_job_is_gone(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'No such process' >&2
-        exit 3 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
 
 
 def test_storage_creates_multiple_missing_levels_seven_zero_zero(tmp_path):
@@ -1490,60 +1109,6 @@ def test_storage_resolves_an_allowed_os_alias_parent(tmp_path, monkeypatch):
     assert emitted is True
     for path in (real / "new", real / "new" / "signals"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
-
-
-def test_a_different_longer_label_does_not_prove_our_job_is_gone(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job.helper" in domain for user gui: 501' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
-
-
-def test_absence_subject_must_match_exactly(tmp_path):
-    fake = _fake_launchctl(
-        tmp_path,
-        """\
-case "$1" in
-  print)
-    case "$2" in
-      gui/501)
-        echo 'gui/501 = {'
-        echo '  services = {'
-        echo '  }'
-        echo '}'
-        exit 0 ;;
-      gui/501/org.example.job)
-        echo 'Could not find service "org.example.job+helper" in domain for user gui: 501' >&2
-        exit 113 ;;
-    esac ;;
-esac
-exit 1
-""",
-    )
-    assert _run_with_helper(
-        tmp_path, fake,
-        'agentstack_wait_launchd_unloaded gui/501 org.example.job 1',
-    ) == 2
 
 
 def test_storage_rejects_a_writable_directory_on_the_alias_real_side(tmp_path, monkeypatch):
