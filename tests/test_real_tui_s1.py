@@ -172,7 +172,7 @@ def test_slash_exit_respects_modal_and_the_selected_command(editor, legacy_metad
     terminal.send("C-g", "C-p")
     poll(lambda: "Press enter to confirm" not in terminal.screen(), description="dismissed approval")
     if not generation_available and profile not in {"agy", "dsh"}:
-        assert exit_terminal() == (RUNTIME["EXIT_INPUT_UNCONFIRMED"], ["completion_generation_unavailable"])
+        assert exit_terminal() == (RUNTIME["EXIT_NEEDS_TMUX_38"], ["completion_generation_unavailable"])
         assert terminal.events() == []
         composer(terminal, profile)
         return
@@ -464,7 +464,8 @@ def test_native_cli_offline(terminal, profile, monkeypatch):
         result = RUNTIME["submit_terminal_exit"](slash.command, lambda: True, slash.pane,
                                                  on_refusal=lambda reason, _: refused.append(reason))
         if not generation_available and refused == ["completion_generation_unavailable"]:
-            refusal = "EXIT_INPUT_UNCONFIRMED" if profile not in {"agy", "dsh"} else "EXIT_COMMAND_UNCONFIRMED"
+            refusal = ("EXIT_COMMAND_UNCONFIRMED" if profile in {"agy", "dsh"}
+                       else "EXIT_NEEDS_TMUX_38")
             assert result == (RUNTIME[refusal], False)
             pane_state = slash.command("display-message", "-p", "-t", slash.pane, "#{pane_dead}")
             pane_state.check_returncode()
