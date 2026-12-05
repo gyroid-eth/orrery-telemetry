@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const staticElements=new Map(),timers=new Map(),calls=[],frames=[];let seq=0,lines=40,shift=0,updates=0,failPreview=false,truncated=false,controls=false;
-let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false,pagedClipped=false,tailHistory=true,holdPage=false,releasePage=null,snapshotSeq=0,snapshotId=null,snapshotRows=null,choiceSuffix='';
+let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false,pagedClipped=false,tailHistory=true,holdPage=false,releasePage=null,snapshotSeq=0,snapshotId=null,snapshotRows=null,choiceSuffix='',failTail=false;
 class Element{
  constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;this.attrs={};}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
@@ -49,25 +49,26 @@ const context={document:doc,console,TextEncoder,AbortController,MutationObserver
   else if(op==='targets')value={...value,targets:[target(1),target(2)],truncated:false};
   else if(op==='preview'){
    if(failPreview)throw Error('fixture offline');
+   if(failTail&&!Number.isInteger(payload.offset))throw Error('fixture offline');
    if(holdPreview)await new Promise(resolve=>releasePreview=resolve);
    if(paged){
     const take=Number.isInteger(payload.lines)?payload.lines:lines;
     if(Number.isInteger(payload.offset)){
-     if(holdPage)await new Promise(resolve=>releasePage=resolve);
      if(payload.offset===0||!payload.snapshot||payload.snapshot!==snapshotId){
       snapshotRows=Array.from({length:total},(_,i)=>'row '+i);
       snapshotId='snap'+(++snapshotSeq);
      }
+     if(holdPage)await new Promise(resolve=>releasePage=resolve);
      const offset=payload.offset;
      if(pagedEmpty&&offset>0&&take>22){
-      value={...value,target:target(payload.choice[0]),text:'',observed_at:1+updates,truncated:true,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset,at_top:false,clipped:false};
+      value={...value,target:{...target(payload.choice[0]),choice:payload.choice},text:'',observed_at:1+updates,truncated:true,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset,at_top:false,clipped:false};
       return {ok:true,text:async()=>JSON.stringify(value)};
      }
      const start=Math.max(0,snapshotRows.length-offset-take);
      const end=Math.max(0,snapshotRows.length-offset);
      const text=snapshotRows.slice(start,end).join('\n');
      const next=Math.min(snapshotRows.length,offset+(end-start));
-     value={...value,target:target(payload.choice[0]),text,observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset:next,at_top:start===0,clipped:pagedClipped};
+     value={...value,target:{...target(payload.choice[0]),choice:payload.choice},text,observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset:next,at_top:start===0,clipped:pagedClipped};
     }else{
      const start=Math.max(0,total-take);
      value={...value,target:target(payload.choice[0]),text:Array.from({length:total-start},(_,i)=>'row '+(start+i)).join('\n'),observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,history:tailHistory};
@@ -598,4 +599,46 @@ def test_a_changed_choice_tries_the_new_shape_again():
       const tail=previewCalls().at(-1);
       assert.equal(tail.payload.lines,44,'a new choice starts with the new shape');
       assert.equal(q('.terminal-older').hidden,false);
+    """)
+
+
+def test_a_first_page_from_the_old_choice_is_discarded_after_reconnect():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      holdPage=true;
+      const pending=q('.terminal-older').onclick();
+      await settle();
+      assert.equal(typeof releasePage,'function');
+      failTail=true;await tick();await tick();
+      failTail=false;total=310;choiceSuffix='zzzz';await tick();await settle();
+      const p=q('#terminal-output'),shown=p.textContent,rows=shown.split(String.fromCharCode(10)).length;
+      assert.ok(shown.endsWith('row 309'),'the new choice tail is shown');
+      assert.equal(q('.terminal-latest').hidden,true);
+      holdPage=false;releasePage();await pending;await settle();
+      assert.equal(p.textContent,shown,'the old choice page is dropped');
+      assert.equal(p.textContent.split(String.fromCharCode(10)).length,rows);
+    """)
+
+
+def test_latest_works_while_a_page_is_pending_and_does_not_jump_first():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      const p=q('#terminal-output'),older=q('.terminal-older'),latest=q('.terminal-latest');
+      p.scrollTop=120;p.events.scroll();
+      const top=p.scrollTop,shown=p.textContent;
+      holdPage=true;
+      const page=older.onclick();
+      await settle();
+      assert.equal(latest.disabled,false,'Latest stays available during a page');
+      holdPreview=true;
+      await latest.onclick();await settle();
+      assert.equal(p.scrollTop,top,'Latest must not jump to the old history bottom');
+      assert.equal(p.textContent,shown);
+      holdPage=false;releasePage();await page;await settle();
+      holdPreview=false;releasePreview();await settle();
+      assert.ok(p.textContent.endsWith('row 299'));
+      assert.equal(latest.hidden,true);
     """)

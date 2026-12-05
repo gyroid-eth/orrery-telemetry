@@ -801,7 +801,7 @@ const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id
 const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let historyView=false,historyPossible=false,olderController=null;
-let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null;
+let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null,forceTail=false;
 let keyBusy='',keyOperation=0,stopBusy=false;
 let sendOptions=null;
 /* The same roster signal the cockpit uses: a verified, fresh observation of a
@@ -898,7 +898,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
+function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
 function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
@@ -1033,7 +1033,7 @@ function terminalText(pre,value){
 }
 function choose(value){
  if(busy()||phase==='unknown')return;
- stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;render();poll();
+ stop();cancelIntent();choice=value;target=null;text='';output='';preview=null;previewOK=false;phase='editing';message='';failures=0;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;render();poll();
 }
 function terminalFollowing(pre){
  const width=pre.clientWidth,height=pre.clientHeight,old=pre._scrollView;
@@ -1096,7 +1096,7 @@ function refreshOutput(){
  const terminalMeta=q('.reader-terminal-meta');if(terminalMeta)terminalMeta.textContent=limits?'Latest '+(limits.max_lines||MAX_TERMINAL_LINES)+' lines · up to '+((limits.max_bytes||MAX_TERMINAL_BYTES)/1024)+' KiB'+(delayed?'':' · every 3s')+(shown?' · '+age.textContent:''):'Waiting for a verified terminal snapshot.';
  const dot=q('.reader-state');if(tab==='terminal'&&dot){dot.dataset.state=previewOK&&!delayed?'work':'unknown';dot.title=delayed?'Terminal preview delayed':previewOK?'Terminal updating every 3s':'Waiting for terminal preview';dot.setAttribute('aria-label',dot.title);}
  const older=q('.terminal-older');if(older){const canPage=previewOK&&pagingSupported&&(historyView?!historyAtTop:historyPossible);older.hidden=!canPage;older.disabled=!!olderController;}
- const latest=q('.terminal-latest');if(latest){latest.hidden=!historyView;latest.disabled=!!olderController;}
+ const latest=q('.terminal-latest');if(latest){latest.hidden=!historyView;latest.disabled=false;}
  const nav=q('.terminal-history-nav');if(nav)nav.hidden=older.hidden&&latest.hidden;
  const clipped=q('.terminal-clipped');if(clipped)clipped.hidden=!(historyView&&historyClipped);
  const review=q('#terminal-review');if(review)review.disabled=!canReview()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
@@ -1147,6 +1147,7 @@ async function poll(reconnect=false){
    const hadPicker=hasPanePicker(),changedChoice=c.choice!==candidates[0].choice;
    choices=targets;choice=c=candidates[0];
    if(changedChoice){
+    olderController?.abort();olderController=null;forceTail=true;
     pagingSupported=true;historyView=false;historySnapshot=null;historyOffset=0;
     historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;
    }
@@ -1181,6 +1182,11 @@ async function poll(reconnect=false){
    reviewLost=prepared===opened&&!valid;
   }
   target=Object.freeze({...data.target,epoch:data.epoch});preview=data;output=data.text;previewOK=true;checkingView=false;failures=0;
+  if(forceTail){
+   const fresh=q('#terminal-output');
+   if(fresh){fresh._scrollView=null;fresh.scrollTop=fresh.scrollHeight;}
+   forceTail=false;
+  }
   if(replyReference?.target===referenceProof)replyReference.target=referenceTarget();
   if(reviewLost){
    cancelIntent();phase='editing';message='Terminal reconnected. Review input again.';render();
@@ -1201,12 +1207,10 @@ async function poll(reconnect=false){
 function showLatest(){
  if(!historyView)return;
  historyView=false;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;
- historyText='';historyPreview=null;
+ historyText='';historyPreview=null;forceTail=true;
  olderController?.abort();olderController=null;
  previewController?.abort();previewController=null;
  checkingView=true;
- const pre=q('#terminal-output');
- if(pre){pre.scrollTop=pre.scrollHeight;pre._scrollView=null;}
  message='';refreshOutput();
  poll();
 }
@@ -1223,7 +1227,7 @@ async function loadEarlier(){
   typeof data.target?.revision==='string'&&typeof data.text==='string'&&
   new TextEncoder().encode(data.text).length<=(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES);
  const unchanged=()=>g===generation&&olderController===controller&&sheet.open&&
-  q('#terminal-output')===pre&&(first?!historyView:
+  choice?.choice===c.choice&&q('#terminal-output')===pre&&(first?!historyView:
    historyView&&historySnapshot===beforeSnapshot&&historyOffset===beforeOffset);
  const fetchPage=size=>{
   const body={epoch:capability.epoch,choice:c.choice,offset:first?0:beforeOffset,lines:size,bytes:MAX_TERMINAL_BYTES};
