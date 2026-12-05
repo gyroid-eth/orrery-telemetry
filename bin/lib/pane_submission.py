@@ -1417,10 +1417,11 @@ def _claude_notice_rows(height, start):
     cannot show.
     """
     current = max(0, height - start)
+    room = min(CLAUDE_NOTICE_MIN_ROWS, max(0, height - 4))
     share = max(1, height // 4)
     if share <= CLAUDE_NOTICE_MIN_ROWS <= height - 4:
         current = min(current, share)
-    room = min(CLAUDE_NOTICE_MIN_ROWS, max(0, height - 4), share)
+        room = min(room, share)
     return min(CLAUDE_NOTICE_MAX_ROWS, max(current, room))
 
 

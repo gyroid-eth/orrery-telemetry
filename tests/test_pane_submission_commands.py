@@ -1889,6 +1889,26 @@ def test_claude_notice_rows_does_not_trust_a_high_prompt_in_a_short_window(heigh
     assert submission['_claude_notice_rows'](height, 2) == rows
 
 
+def test_a_nine_row_window_keeps_the_space_below_the_prompt():
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    # The quarter rule only applies to the 10-27 row windows where the
+    # composer's share is at most the measured minimum.  A 9-row window still
+    # uses the rows below the prompt, as before.
+    assert submission['_claude_notice_rows'](9, 6) == 5
+
+
+def test_a_nine_row_window_accepts_the_shortest_fetch_notice(monkeypatch, tmp_path):
+    submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    head = 'ORRERY Mail notification: message #1 from Sender [high]: '
+    notice = head + '件名' + submission['NOTICE_FETCH']
+
+    result, pasted, waits = _submit_claude_at(monkeypatch, tmp_path, 39, 9, 2, notice)
+
+    assert result == 'accepted' and not waits
+    [short] = pasted
+    assert short.endswith(submission['NOTICE_FETCH'])
+
+
 def test_a_six_row_claude_notice_does_not_fit_a_20_row_window():
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     head = 'ORRERY Mail notification: message #1 from Sender [high]: '
