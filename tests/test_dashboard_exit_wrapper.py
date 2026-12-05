@@ -91,20 +91,98 @@ def test_exit_sends_slash_exit_to_codex_behind_a_bash_wrapper(monkeypatch):
     assert sent == [("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")]
 
 
-def test_exit_refuses_unverified_codex_picker_before_pasting(monkeypatch, caplog):
+@pytest.mark.parametrize(('value', 'expected'), [
+    ('3.6', False), ('3.7c', False), ('3.6a', False),
+    ('3.8', True), ('3.8-rc', True), ('next-3.9', True), ('tmux 3.10', True),
+    ('3.8.1', True), ('unknown-2', None), ('3', None), ('unknown', None), ('', None),
+])
+def test_tmux_version_comparison_uses_the_numeric_part(value, expected):
     server = _load_server()
-    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", legacy_metadata=True)
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    assert runtime["tmux_version_at_least_38"](value) is expected
+
+
+def test_exit_explains_tmux_38_requirement_before_pasting(monkeypatch, caplog):
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             empty_generation_after=0, version="3.6")
     assert not result["ok"]
-    assert "Cannot confirm" in result["error"]
+    assert result["error"] == runtime["EXIT_NEEDS_TMUX_38"]
     assert "reason=completion_generation_unavailable" in caplog.text
     assert sent == []
+
+
+def test_exit_unknown_server_version_uses_the_unreadable_message(monkeypatch):
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             empty_generation_after=0, version="not-a-version")
+    assert not result["ok"] and sent == []
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+@pytest.mark.parametrize('options', [
+    {'empty_generation_after': 0},
+    {'legacy_metadata': True},
+], ids=['missing-generation', 'missing-key-state'])
+def test_exit_new_tmux_without_a_generation_uses_the_unreadable_message(monkeypatch, options):
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             version="3.8", **options)
+    assert not result["ok"] and sent == []
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+def test_exit_new_tmux_with_a_lost_generation_uses_the_unreadable_message(monkeypatch):
+    # The first capture reports a generation, then it disappears. The server
+    # is new, so the missing field is not evidence of an old tmux.
+    server = _load_server()
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent",
+                             empty_generation_after=1, version="3.8")
+    assert not result["ok"] and sent == []
+    assert result["error"] == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+def test_exit_transport_gap_on_new_tmux_uses_the_unreadable_message(monkeypatch):
+    # The first two captures lack the generation and a later one would return
+    # it. The server is 3.8, so this is an observation gap, not old tmux.
+    from _exit_terminal import ExitTerminal
+    server = _load_server()
+    terminal = ExitTerminal(monkeypatch, server, "SandyTuring", pane_command="bash",
+                            generation_missing_before=2, version="3.8")
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    error, interrupted = runtime["submit_terminal_exit"](
+        lambda *args, **kwargs: terminal.command(list(args), **kwargs),
+        lambda: True, "%41", interrupt_key=None)
+    assert not interrupted and terminal.mutations == []
+    assert error == runtime["EXIT_GENERATION_UNREADABLE"]
+
+
+def test_exit_reports_tmux_38_without_a_refusal_callback(monkeypatch):
+    # The cockpit/fresh-target path calls submit_terminal_exit without a
+    # callback, so the generation check must not depend on on_refusal.
+    from _exit_terminal import ExitTerminal
+    server = _load_server()
+    terminal = ExitTerminal(monkeypatch, server, "SandyTuring",
+                            pane_command="bash", empty_generation_after=0, version="3.6")
+    runtime = server._MODE_API["runtime_tmux_api"]()
+    error, interrupted = runtime["submit_terminal_exit"](
+        lambda *args, **kwargs: terminal.command(list(args), **kwargs),
+        lambda: True, "%41")
+    assert not interrupted and terminal.mutations == []
+    assert error == runtime["EXIT_NEEDS_TMUX_38"]
 
 
 def test_unavailable_exit_capture_is_reported_without_sending_keys(monkeypatch, tmp_path, caplog):
     server = _load_server()
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", fail_capture=True)
+    runtime = server._MODE_API["runtime_tmux_api"]()
     assert not result["ok"] and not sent
+    assert result["error"] == runtime["EXIT_INPUT_UNCONFIRMED"]
     assert "Exit refused session=SandyTuring reason=input_not_found frame unavailable" in caplog.text
     assert not list(tmp_path.rglob("*.ansi"))
 
@@ -240,6 +318,12 @@ while True:
                                            "#{pane_output_generation}")
             generation.check_returncode()
             generation_available = bool(generation.stdout.strip())
+            server_version = transport.command("display-message", "-p", "-t", "ExitProbe",
+                                               "#{version}")
+            server_version.check_returncode()
+            old_tmux = api["tmux_version_at_least_38"](server_version.stdout) is False
+            generation_refusal = (api["EXIT_NEEDS_TMUX_38"] if old_tmux
+                                  else api["EXIT_GENERATION_UNREADABLE"])
             consumer = api["LegacyConsumer"](pathlib.Path(directory), transport=transport,
                                               proof_reader=lambda *a, **kw: [])
             monkeypatch.setattr(server, "_legacy_tmux_consumer", lambda: consumer)
@@ -252,18 +336,30 @@ while True:
             result = server.do_exit("ExitProbe")
             evidence = list((tmp_path / "child-agents/ExitProbe.exit-refusals").glob("*.ansi"))
             assert len(evidence) == (0 if result["ok"] else 1)
+            if screen in ("composer", "hermes", "hermes-wrong", "hermes-edited") and not generation_available:
+                # Old tmux rejects before pasting: no /exit in the pane, and
+                # the message names the actual requirement.
+                assert not result["ok"] and result["error"] == generation_refusal, result
+                assert received.read_bytes() == b""
+                if evidence:
+                    metadata, ansi = evidence[0].read_bytes().split(b"\n", 1)
+                    observed = json.loads(metadata)
+                    assert observed["height"] == 27 and observed["width"] == (
+                        46 if screen.startswith("hermes") else 80)
+                    assert observed["reason"] == "completion_generation_unavailable"
+                return
             if evidence:
                 metadata, ansi = evidence[0].read_bytes().split(b"\n", 1)
                 observed = json.loads(metadata)
                 assert observed["height"] == 27 and observed["width"] == (46 if screen.startswith("hermes") else 80)
                 if screen == "hermes-wrong":
                     assert b"/exit-other" in ansi and observed["reason"] == "completion_mismatch"
-            if screen in ("composer", "hermes") and generation_available:
+            if screen in ("composer", "hermes"):
                 assert result["ok"], result
                 assert received.read_bytes() == b"\x1b[200~/exit\x1b[201~\r"
-            elif screen in ("composer", "hermes", "hermes-wrong", "hermes-edited"):
-                assert not result["ok"] and "Cannot confirm /exit" in result["error"], result
-                restored = screen == "hermes-wrong" and generation_available
+            elif screen in ("hermes-wrong", "hermes-edited"):
+                assert result["error"] == api["EXIT_COMMAND_UNCONFIRMED"], result
+                restored = screen == "hermes-wrong"
                 keys = b"\x7f" * 5 if restored else b""
                 assert received.read_bytes() == b"\x1b[200~/exit\x1b[201~" + keys
                 capture = subprocess.run([*tmux, "capture-pane", "-p", "-t", "ExitProbe"],
@@ -271,7 +367,7 @@ while True:
                 assert ("❯ /exit user draft" in capture.stdout) is (screen == "hermes-edited")
                 assert ("/exit" in capture.stdout) is not restored
             else:
-                assert "Close any selection or approval" in result["error"], result
+                assert result["error"] == api["EXIT_INPUT_UNCONFIRMED"], result
                 assert received.read_bytes() == b""
         finally:
             subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
