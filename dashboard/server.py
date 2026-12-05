@@ -2364,8 +2364,8 @@ class _RunningPersistentBridge:
     pid: int
 
 
-def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
-    """Return the unique live bridge with matching launcher markers for each name."""
+def _verified_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, list[_RunningPersistentBridge]]:
+    """Return all live bridges with matching launcher markers for each name."""
     manifests = {
         name: list(_persistent_bridge_manifests(
             name, [profile for profile in records if profile["interaction"] == "headless"],
@@ -2375,19 +2375,22 @@ def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, _R
     live = _live_persistent_pids({
         manifest["pid"] for candidates in manifests.values() for _, manifest in candidates
     })
-    bridges = {}
+    bridges: dict[str, list[_RunningPersistentBridge]] = defaultdict(list)
     for name, candidates in manifests.items():
-        matches = []
         for path, manifest in candidates:
             pid = manifest["pid"]
             if pid in live and agent_process.environment_matches(pid, {
                 "AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
                 "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
             }) is True:
-                matches.append(_RunningPersistentBridge(manifest["agent_id"], pid))
-        if len(matches) == 1:
-            bridges[name] = matches[0]
-    return bridges
+                bridges[name].append(_RunningPersistentBridge(manifest["agent_id"], pid))
+    return dict(bridges)
+
+
+def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
+    """Use a bridge for display only when its live process is unambiguous."""
+    return {name: matches[0] for name, matches in _verified_persistent_bridges(profiles).items()
+            if len(matches) == 1}
 
 
 def _bridge_pid_in_pane(pid: int, session: dict, process_tree) -> bool:
@@ -12273,17 +12276,23 @@ def do_kill(session: str, mode: str = "both") -> dict:
     # glyph) を信頼源として再利用する。
     target = None
     bridge = None
+    verified_bridges = []
     try:
         sessions = tmux_state()
         has_pane = session in sessions
         target = lookup_agent(session, sessions=sessions)  # by name: however old the agent is
         if target is not None and not target.get("running"):
             profiles = _persistent_profiles().get(session, [])
-            bridge = _running_persistent_bridges({session: profiles}).get(session)
-            if bridge is not None and has_pane and _bridge_pid_in_pane(
-                bridge.pid, sessions[session], _process_tree_snapshot(fresh=True),
-            ):
-                target = {**target, "category": "agent", "running": True}
+            verified_bridges = _verified_persistent_bridges({session: profiles}).get(session, [])
+            bridge = verified_bridges[0] if len(verified_bridges) == 1 else None
+            if has_pane and verified_bridges and (mode != "retire" or bridge is not None):
+                pane_tree = _process_tree_snapshot(fresh=True)
+                if pane_tree is None and mode != "retire":
+                    return {"ok": False,
+                            "error": f"could not verify the process tree for '{session}' - refusing to kill",
+                            "category": target.get("category")}
+                if bridge is not None and _bridge_pid_in_pane(bridge.pid, sessions[session], pane_tree):
+                    target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
@@ -12336,7 +12345,7 @@ def do_kill(session: str, mode: str = "both") -> dict:
             actions.append("retire-no-record")
         elif row["retired_at"]:
             actions.append("retire-already")
-        elif bridge is not None and row["id"] == bridge.agent_id:
+        elif any(row["id"] == match.agent_id for match in verified_bridges):
             actions.append("retire-running")
             if mode == "retire" or not has_pane:
                 return {"ok": False, "error": running_error, "category": "agent", "actions": actions}

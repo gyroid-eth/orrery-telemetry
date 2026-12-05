@@ -730,6 +730,9 @@ def test_multiple_manifests_are_ambiguous_only_after_verifying_processes(bridge_
                 assert not _deck_row("BridgeBot")["running"]
                 net, = server.graph_payload(1, True)["nodes"]
                 assert not net["running"]
+                results = [server.do_kill("BridgeBot", mode=mode) for mode in ("retire", "both")]
+                assert effects == []
+                assert all(not result["ok"] and result["actions"] == ["retire-running"] for result in results)
             return
         if old_manifest == "wrong-markers":
             _write_manifest(profiles, current.pid, profile_name=old_profile.stem, manifest_path=old_path)
@@ -784,6 +787,33 @@ def _record_kill_effects(monkeypatch, *, has_session):
 
     monkeypatch.setattr(server, "_tmux_run", tmux_write)
     return effects
+
+
+def test_kill_refuses_when_fresh_tree_is_unavailable_for_live_bridge(bridge_roster, monkeypatch):
+    profiles, tree = bridge_roster
+    effects = _record_kill_effects(monkeypatch, has_session=True)
+    fresh_reads = []
+
+    def process_tree(*, fresh=False):
+        if fresh:
+            fresh_reads.append(fresh)
+            return None
+        return tree
+
+    monkeypatch.setattr(server, "_process_tree_snapshot", process_tree)
+    with _bridge_process(profiles) as bridge:
+        tree[0][bridge.pid] = "python3"
+        tree[1][101] = [bridge.pid]
+        assert _deck_row("BridgeBot")["running"] is True
+        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "both")]
+        assert effects == []
+        for result in results:
+            assert not result["ok"] and result["category"] == "finished"
+            assert "process tree" in result["error"] and "refusing to kill" in result["error"]
+
+    assert server.do_kill("BridgeBot", mode="both")["ok"] is True
+    assert effects == ["retire_agent", "kill-session"]
+    assert len(fresh_reads) == 2
 
 
 @pytest.mark.parametrize("has_session", [True, False], ids=["pane", "standalone"])
