@@ -88,6 +88,10 @@ legacy_http_bearer_enabled() {
 RESOLVED_AGENT="$(resolve_agent_name)"
 AGENT_NAME="${1:-${RESOLVED_AGENT:-${AGENT_NAME:-}}}"
 PROJECT_KEY="${PROJECT_KEY:-$PROJECT_KEY_DEFAULT}"
+# Set only by a dashboard resume in instance scope. Empty means the exit was
+# not given enough identity to verify an instance-scope target.
+EXPECTED_INSTANCE_ID="${AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID:-}"
+EXPECTED_AGENT_ID="${AGENTSTACK_CLEANUP_AGENT_ID:-}"
 
 if [[ -z "$AGENT_NAME" ]]; then
     exit 0
@@ -101,7 +105,8 @@ fi
 confirm_cleanup_rpc() {
     "${AGENTSTACK_PYTHON:-python3}" -c '
 import json,sys
-method,name,project=sys.argv[1:]
+method,name,project=sys.argv[1:4]
+expected=sys.argv[4] if len(sys.argv)>4 else ""
 def unwrap(value):
     if not isinstance(value,dict) or value.get("error") or value.get("isError"):
         raise ValueError("RPC failed")
@@ -116,12 +121,25 @@ def unwrap(value):
     return value
 try:
     value=unwrap(json.load(sys.stdin))
-    if method=="release":ok=type(value.get("released")) is int and value["released"]>=0
-    elif method=="retire":ok=value.get("status")=="retired" and value.get("agent_name")==name and value.get("project_key")==project
-    else:ok=value.get("name")==name and bool(value.get("retired_at"))
+    if method=="health_check":
+        ok=(value.get("status")=="ok" and value.get("scope_mode")=="instance"
+            and value.get("server_instance_id")==expected)
+    elif method=="release":ok=type(value.get("released")) is int and value["released"]>=0
+    elif method=="retire":
+        # An omitted key means instance scope; Mail echoes it as null.
+        echoed=value.get("project_key")
+        ok=(value.get("status")=="retired" and value.get("agent_name")==name
+            and (echoed is None if not project else echoed==project))
+    elif method=="identity":
+        ok=value.get("name")==name and (
+            not expected or (type(value.get("id")) is int and str(value["id"])==expected))
+    else:
+        ok=(value.get("name")==name and bool(value.get("retired_at"))
+            and (not expected
+                 or (type(value.get("id")) is int and str(value["id"])==expected)))
     sys.exit(0 if ok else 1)
 except (ValueError,TypeError,KeyError):sys.exit(1)
-' "$1" "$AGENT_NAME" "$PROJECT_KEY"
+' "$1" "$AGENT_NAME" "$PROJECT_KEY" "${2:-}"
 }
 STATE_FILE="$STATE_DIR/${AGENT_NAME}.json"
 TOKEN_KEY="$(printf '%s' "$AGENT_NAME" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '_')"
@@ -148,11 +166,26 @@ PYEOF
     fi
 fi
 
+# Instance scope has one Mail project. Its startup registers without a project
+# key, so the retire-only exit must omit the key too; passing the canonical
+# key would select one retained project's cutover roster and refuse an agent
+# that came from another project. The dashboard sets this only for that case.
+if [[ "${AGENTSTACK_CLEANUP_INSTANCE_SCOPE:-0}" == "1" ]]; then
+    PROJECT_KEY=""
+    # An omitted key retires whatever row carries this name in that instance,
+    # so both identities are mandatory. A caller that cannot supply them gets
+    # no keyless retirement.
+    if [[ -z "$EXPECTED_INSTANCE_ID" || -z "$EXPECTED_AGENT_ID" ]]; then
+        echo "[cleanup-child-agent] instance scope needs the Mail instance and agent IDs; leaving '$AGENT_NAME' active" >&2
+        exit 1
+    fi
+fi
+
 if [[ ! -s "$TOKEN_FILE" && ! -s "$STATE_FILE" && -z "${CHILD_REGISTRATION_TOKEN:-}" ]]; then
     exit 0
 fi
 
-if [[ -z "$PROJECT_KEY" ]]; then
+if [[ -z "$PROJECT_KEY" && "${AGENTSTACK_CLEANUP_INSTANCE_SCOPE:-0}" != "1" ]]; then
     echo "[cleanup-child-agent] project key is unavailable for '$AGENT_NAME'; leaving child state intact" >&2
     exit 1
 fi
@@ -260,14 +293,55 @@ if [[ "${AGENTSTACK_CLEANUP_RETIRE_ONLY:-0}" == "1" ]]; then
     fi
 fi
 
+# Mail trusts the local boundary when it retires a row, so an omitted key is
+# only safe while the URL still serves the instance that issued the resume.
+# The same URL can later serve another instance with a same-named agent.
+whois_args=$(python3 -c '
+import json, sys
+args = {"agent_name": sys.argv[2], "include_recent_commits": False}
+if sys.argv[1]:
+    args["project_key"] = sys.argv[1]
+print(json.dumps(args))
+' "$PROJECT_KEY" "$AGENT_NAME")
+
+# These checks are reads. A single timeout must not leave the row active
+# after a resume that worked, so retry briefly before giving up.
+confirm_read_rpc() {
+    local tool="$1" method="$2" expected="$3" arguments="$4" attempt=1 result
+    while :; do
+        if result=$(call_mcp "$tool" "$arguments") && \
+            printf '%s' "$result" | confirm_cleanup_rpc "$method" "$expected"; then
+            return 0
+        fi
+        if [[ "$attempt" -ge 3 ]]; then
+            return 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+}
+
+if [[ -n "$EXPECTED_INSTANCE_ID" ]]; then
+    if ! confirm_read_rpc health_check health_check "$EXPECTED_INSTANCE_ID" "{}"; then
+        echo "[cleanup-child-agent] Mail instance identity unconfirmed; leaving '$AGENT_NAME' active" >&2
+        exit 1
+    fi
+fi
+if [[ -n "$EXPECTED_AGENT_ID" ]]; then
+    if ! confirm_read_rpc whois identity "$EXPECTED_AGENT_ID" "$whois_args"; then
+        echo "[cleanup-child-agent] Mail row for '$AGENT_NAME' does not match; leaving it active" >&2
+        exit 1
+    fi
+fi
+
 # Reservations of a retire-only exit belong to its SessionEnd hook.
 if [[ "${AGENTSTACK_CLEANUP_RETIRE_ONLY:-0}" != "1" ]]; then
 release_args=$(python3 -c "
 import json, sys
-print(json.dumps({
-    'project_key': sys.argv[1],
-    'agent_name': sys.argv[2],
-}))
+args = {'agent_name': sys.argv[2]}
+if sys.argv[1]:
+    args['project_key'] = sys.argv[1]
+print(json.dumps(args))
 " "$PROJECT_KEY" "$AGENT_NAME")
 if ! release_result=$(call_mcp "release_file_reservations" "$release_args") || \
     ! printf '%s' "$release_result" | confirm_cleanup_rpc release; then
@@ -294,11 +368,10 @@ else:
     token = os.environ.get("CHILD_REGISTRATION_TOKEN", "")
 if not token:
     raise SystemExit(1)
-print(json.dumps({
-    "project_key": project_key,
-    "agent_name": agent_name,
-    "registration_token": token,
-}))
+arguments = {"agent_name": agent_name, "registration_token": token}
+if project_key:
+    arguments["project_key"] = project_key
+print(json.dumps(arguments))
 ' "$PROJECT_KEY" "$AGENT_NAME" "$TOKEN_FILE" "$STATE_FILE") || retire_args=""
 if [[ -n "$retire_args" ]]; then
     if ! retire_result=$(call_mcp "retire_agent" "$retire_args") || \
@@ -311,9 +384,7 @@ else
     exit 1
 fi
 
-whois_args=$(python3 -c 'import json,sys; print(json.dumps({"project_key":sys.argv[1],"agent_name":sys.argv[2]}))' "$PROJECT_KEY" "$AGENT_NAME")
-if ! whois_result=$(call_mcp "whois" "$whois_args") || \
-    ! printf '%s' "$whois_result" | confirm_cleanup_rpc whois; then
+if ! confirm_read_rpc whois whois "$EXPECTED_AGENT_ID" "$whois_args"; then
     echo "[cleanup-child-agent] retired identity not confirmed; keeping private state" >&2
     exit 1
 fi
