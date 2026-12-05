@@ -252,19 +252,31 @@ def serve_reader(session=None, root=None):
                 payload=dict(contract, target=selected, text=state.get('preview_text', 'Generated terminal tail\nReady.'), max_lines=state.get('preview_lines',120), max_bytes=state.get('preview_bytes',12288), observed_at=time.time())
                 history=state.get('preview_history')
                 if history is not None:
-                    rows=list(history)
                     take=request_data.get('lines',state.get('preview_lines',200))
-                    before=request_data.get('before',0)
-                    start=max(0,len(rows)-before-take) if before else max(0,len(rows)-take)
-                    end=len(rows)-before if before else len(rows)
-                    payload['text']='\n'.join(rows[start:end])
                     payload['max_lines'],payload['max_bytes']=take,state.get('preview_bytes',16384)
-                    payload['before']=min(len(rows),before+(end-start))
-                    payload['at_top']=start==0
-                    payload['history_size']=len(rows)
-                    if state.get('preview_page_empty') and before and take>22:
-                        payload['text']='';payload['truncated']=True;payload['at_top']=False
+                    if 'offset' in request_data:
+                        rows=state.get('preview_snapshot_rows')
+                        if request_data['offset']==0 or request_data.get('snapshot')!=state.get('preview_snapshot'):
+                            rows=list(history)
+                            state['preview_snapshot']='snap%d' % (state.get('preview_snapshot_seq',0)+1)
+                            state['preview_snapshot_seq']=state.get('preview_snapshot_seq',0)+1
+                            state['preview_snapshot_rows']=rows
+                        offset=request_data['offset']
+                        start=max(0,len(rows)-offset-take)
+                        end=max(0,len(rows)-offset)
+                        payload['text']='\n'.join(rows[start:end])
+                        payload['snapshot']=state['preview_snapshot']
+                        payload['offset']=min(len(rows),offset+(end-start))
+                        payload['at_top']=start==0
+                        payload['clipped']=bool(state.get('preview_clipped'))
+                        if state.get('preview_page_empty') and offset>0 and take>22:
+                            payload['text']='';payload['truncated']=True;payload['at_top']=False
+                        else:
+                            payload['truncated']=False
                     else:
+                        rows=list(history)
+                        payload['text']='\n'.join(rows[-take:])
+                        payload['history']=bool(state.get('preview_tail_history',True))
                         payload['truncated']=False
                     payload['controls_removed']=False
                 if state.get('question') is not None:payload['question']=state['question']

@@ -33,10 +33,10 @@ FILE_FORMAT=re.compile(r'(?:[a-z0-9]{1,32})?\Z')
 ATTACHMENT_JSON_LIMITS={'image':MAX_IMAGE_JSON,'file':MAX_FILE_JSON}
 MAX_PREVIEW_LINES=200
 MAX_PREVIEW_BYTES=16384
-MAX_PREVIEW_BEFORE=100000
-MAX_HISTORY_SIZE=2147483647
+MAX_PREVIEW_OFFSET=1000000
 MAX_PREVIEW_JSON_BYTES=65536
 HEX=re.compile(r'[a-f0-9]{64}\Z')
+SNAPSHOT=re.compile(r'[a-f0-9]{32}\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 EFFORT=re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
@@ -63,7 +63,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
     if operation=='preview':
-        fields|={key for key in ('before','lines','bytes','history_size') if key in payload}
+        fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
     if operation=='session':
         action=payload.get('action')
         if not isinstance(action,str) or action not in SESSION_ACTIONS or not _matches(EPOCH,payload.get('epoch')):
@@ -110,11 +110,12 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
         fields.add('mode')
     if set(payload)!=fields:return False
     if operation=='preview':
-        for key,low,high in (('before',0,MAX_PREVIEW_BEFORE),('lines',1,MAX_PREVIEW_LINES),
-                             ('bytes',4,MAX_PREVIEW_BYTES),('history_size',0,MAX_HISTORY_SIZE)):
+        for key,low,high in (('lines',1,MAX_PREVIEW_LINES),('bytes',4,MAX_PREVIEW_BYTES),
+                             ('offset',0,MAX_PREVIEW_OFFSET)):
             if key in payload and (type(payload[key]) is not int or not low<=payload[key]<=high):
                 return False
-        if 'history_size' in payload and 'before' not in payload:return False
+        if 'snapshot' in payload and ('offset' not in payload or not _matches(SNAPSHOT,payload['snapshot'])):
+            return False
     if operation=='file' and payload['file'] is not None:
         file=payload['file']
         return (isinstance(file,dict) and set(file)=={'format','data'}
@@ -262,13 +263,9 @@ class InputClient:
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
         self.fresh=False
         self.managed_send=managed_send
+        self.legacy_preview=set()
 
-    def call(self,operation,payload=None,*,steer=False):
-        payload={} if payload is None else payload
-        fresh=self.fresh
-        if ((steer and operation not in STEER_OPERATIONS)
-                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
-            raise InputUnavailable('input_request_invalid')
+    def _send_request(self,operation,payload,*,steer,preview_header):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -278,7 +275,32 @@ class InputClient:
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
-        value=self._post(operation,data,**options)
+        if preview_header:return self._post(operation,data,**options)
+        return self._post(operation,data,preview_header=False,**options)
+
+    def call(self,operation,payload=None,*,steer=False):
+        payload={} if payload is None else payload
+        fresh=self.fresh
+        if ((steer and operation not in STEER_OPERATIONS)
+                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
+            raise InputUnavailable('input_request_invalid')
+        legacy=operation=='preview' and payload.get('choice') in self.legacy_preview
+        if legacy:
+            payload={'epoch':payload['epoch'],'choice':payload['choice']}
+            if not request_fields(operation,payload,fresh=fresh,steer=steer):
+                raise InputUnavailable('input_request_invalid')
+        try:
+            value=self._send_request(operation,payload,steer=steer,preview_header=not legacy)
+        except InputUnavailable:
+            if operation!='preview' or legacy:raise
+            # A bridge that predates paging rejects both the expanded header and
+            # the new fields. Keep the tail usable with its original shape.
+            legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
+            if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer):
+                raise InputUnavailable('input_request_invalid')
+            value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False)
+            payload=legacy_payload
+            self.legacy_preview.add(payload['choice'])
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
@@ -306,9 +328,9 @@ class InputClient:
             value['targets']=targets;return value
         if operation=='preview':
             expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
-            paging='before' in payload
-            if paging:expected|={'before','at_top'}
-            if 'history_size' in value:expected.add('history_size')
+            paging='offset' in payload
+            if paging:expected|={'snapshot','offset','at_top','clipped'}
+            if 'history' in value:expected.add('history')
             if 'question' in value:
                 _checked_question(value['question'])
                 expected.add('question')
@@ -320,10 +342,11 @@ class InputClient:
             lines,size=value['max_lines'],value['max_bytes']
             if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
                     or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
-            if paging and (type(value['before']) is not int or not 0<=value['before']<=MAX_PREVIEW_BEFORE
-                           or type(value['at_top']) is not bool):raise InputUnavailable('input_response_invalid')
-            if 'history_size' in value and (type(value['history_size']) is not int
-                                            or not 0<=value['history_size']<=MAX_HISTORY_SIZE):
+            if paging and (not _matches(SNAPSHOT,value['snapshot'])
+                           or type(value['offset']) is not int or not 0<=value['offset']<=MAX_PREVIEW_OFFSET
+                           or type(value['at_top']) is not bool or type(value['clipped']) is not bool):
+                raise InputUnavailable('input_response_invalid')
+            if 'history' in value and type(value['history']) is not bool:
                 raise InputUnavailable('input_response_invalid')
             if (value['target']['choice']!=payload['choice'] or not isinstance(value['text'],str)
                     or len(value['text'].encode('utf-8'))>size or len(value['text'].splitlines())>lines
@@ -380,7 +403,7 @@ class InputClient:
                 raise InputUnavailable('input_response_invalid')
         return value
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -393,7 +416,7 @@ class InputClient:
                 try: sock.shutdown(socket.SHUT_RDWR)
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
-            headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
+            headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})

@@ -793,13 +793,22 @@ html.graph-fullscreen #settings{z-index:40}
 .terminal-scroll:not(.conversation-mode){display:flex;flex-direction:column}
 .terminal-scroll:not(.conversation-mode)>*{flex:0 0 auto}
 .terminal-scroll:not(.conversation-mode)>.terminal-preview{flex:1 1 0%}
-.terminal-preview{--terminal-gutter:12px;flex:1 1 auto;height:auto;min-height:120px;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:8px;overflow:hidden;background:var(--bg)}
+.terminal-preview{--terminal-gutter:12px;position:relative;flex:1 1 auto;height:auto;min-height:120px;display:flex;flex-direction:column;border:1px solid var(--hair);border-radius:8px;overflow:hidden;background:var(--bg)}
 .terminal-preview-head{flex:none;display:flex;justify-content:space-between;gap:9px;padding:10px var(--terminal-gutter) 8px;color:var(--ink-dim);font:10px var(--mono);border-bottom:1px solid color-mix(in srgb,var(--hair) 50%,transparent)}
-.terminal-older{flex:none;display:flex;align-items:center;justify-content:center;width:auto;min-height:34px;margin:0 var(--terminal-gutter);padding:0;border:0;border-bottom:1px solid color-mix(in srgb,var(--hair) 50%,transparent);background:none;color:var(--ink-dim);cursor:pointer}
+.terminal-history-nav{flex:none;display:flex;align-items:center;margin:0 var(--terminal-gutter);border-bottom:1px solid color-mix(in srgb,var(--hair) 50%,transparent)}
+.terminal-history-nav[hidden]{display:none}
+.terminal-older{flex:1;display:flex;align-items:center;justify-content:center;min-height:34px;margin:0;padding:0;border:0;background:none;color:var(--ink-dim);cursor:pointer}
 .terminal-older[hidden]{display:none}
 .terminal-older svg{width:18px;height:18px}
 .terminal-older:focus-visible{outline:1px solid var(--amber);outline-offset:-1px}
 .terminal-older:active{color:var(--ink)}
+.terminal-clipped{flex:none;margin:0;padding:4px var(--terminal-gutter);border-bottom:1px solid color-mix(in srgb,var(--hair) 50%,transparent);color:var(--ink-faint);font:9px/1.5 var(--mono)}
+.terminal-clipped[hidden]{display:none}
+.terminal-latest{flex:none;display:grid;place-items:center;width:36px;height:34px;padding:0;border:0;border-left:1px solid color-mix(in srgb,var(--hair) 50%,transparent);background:none;color:var(--ink-dim);cursor:pointer}
+.terminal-latest[hidden]{display:none}
+.terminal-latest svg{width:18px;height:18px}
+.terminal-latest:focus-visible{outline:1px solid var(--amber);outline-offset:-1px}
+.terminal-latest:active{color:var(--ink)}
 .terminal-stream{display:inline-flex;align-items:center;gap:6px}.terminal-stream:before{content:'';width:5px;height:5px;border-radius:50%;background:var(--amber)}
 .mobile .terminal-output{flex:1;min-height:0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.85 var(--mono);padding:12px var(--terminal-gutter) 15px;margin:0;color:var(--ink);user-select:text;background:none;border:0;scrollbar-width:thin}
 .mobile .terminal-observed{display:flex;justify-content:space-between;gap:8px;font:9px/1.5 var(--mono);color:var(--ink-dim);margin:7px 0 16px}
@@ -1308,7 +1317,8 @@ html[data-color-theme=light] .mobile .conversation-preview-save{border-color:var
 /* Terminal uses the same full-screen reading surface, with an aligned tail. */
 .reader-fullscreen>.reader-terminal{display:flex;flex-direction:column;overflow:hidden}
 .reader-terminal .terminal-preview{position:relative;flex:1;height:auto;min-height:0;border:0;border-radius:0;background:none}
-.reader-terminal .terminal-older{position:absolute;z-index:2;top:0;left:0;right:0;margin:0;background:color-mix(in srgb,var(--panel) 94%,transparent)}
+.reader-terminal .terminal-history-nav{position:absolute;z-index:2;top:0;left:0;right:0;margin:0;background:color-mix(in srgb,var(--panel) 94%,transparent)}
+.reader-terminal .terminal-clipped{padding-top:34px}
 .reader-terminal .terminal-preview-head,.reader-terminal .terminal-observed{display:none}
 .mobile .reader-terminal-meta,.mobile .reader-terminal .terminal-preview-note{flex:none;font:9px/1.6 var(--mono);color:var(--ink-dim);margin:0;padding:1px 0}
 .reader-terminal .terminal-preview-note:empty{display:none}

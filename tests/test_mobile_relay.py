@@ -1189,24 +1189,24 @@ def test_session_client_marks_only_managed_send_requests(managed):
 
 @pytest.mark.parametrize('fields,ok', [
     ({}, True),
-    ({'before': 0}, True),
     ({'lines': 200}, True),
     ({'bytes': 16384}, True),
-    ({'before': 100000, 'lines': 1, 'bytes': 4}, True),
-    ({'before': 20, 'history_size': 120}, True),
-    ({'before': 20, 'history_size': 0}, True),
-    ({'before': 20, 'history_size': 2147483647}, True),
-    ({'before': -1}, False),
-    ({'before': 100001}, False),
+    ({'offset': 0}, True),
+    ({'offset': 44, 'snapshot': 'a' * 32}, True),
+    ({'offset': 0, 'snapshot': '0123456789abcdef' * 2}, True),
+    ({'offset': -1}, False),
+    ({'offset': 1000001}, False),
+    ({'offset': True}, False),
+    ({'snapshot': 'a' * 32}, False),
+    ({'offset': 0, 'snapshot': ''}, False),
+    ({'offset': 0, 'snapshot': 'g' * 32}, False),
     ({'lines': 0}, False),
     ({'lines': 201}, False),
     ({'bytes': 0}, False),
     ({'bytes': 3}, False),
     ({'bytes': 16385}, False),
+    ({'before': 0}, False),
     ({'history_size': 20}, False),
-    ({'before': 20, 'history_size': -1}, False),
-    ({'before': 20, 'history_size': 2147483648}, False),
-    ({'before': True}, False),
     ({'cursor': 0}, False),
 ])
 def test_preview_paging_fields_are_bounded(fields, ok):
@@ -1215,12 +1215,16 @@ def test_preview_paging_fields_are_bounded(fields, ok):
     assert request_fields('preview', payload) is ok
 
 
-def test_preview_paging_passes_the_cursor_and_requested_capacity():
+def _preview_target():
+    return dict(name='TailFixture', pane_label='Pane 0', choice='b'*64, revision='c'*64)
+
+
+def test_preview_paging_passes_offset_and_snapshot():
     from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
 
-    value = dict(contract=CONTRACT, epoch='a'*32, target=dict(name='TailFixture', pane_label='Pane 0',
-        choice='b'*64, revision='c'*64), text='earlier rows', truncated=False, controls_removed=False,
-        observed_at=1, max_lines=20, max_bytes=16384, before=40, at_top=False, history_size=120)
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='earlier rows',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=20,
+                 max_bytes=16384, snapshot='a'*32, offset=40, at_top=False, clipped=False)
     seen = []
 
     class Adapter(BaseHTTPRequestHandler):
@@ -1236,12 +1240,76 @@ def test_preview_paging_passes_the_cursor_and_requested_capacity():
 
     with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
         client = InputClient(port, 'owner@example.test')
-        payload = dict(epoch='a'*32, choice='b'*64, before=20, history_size=110, lines=20, bytes=16384)
+        payload = dict(epoch='a'*32, choice='b'*64, offset=20, snapshot='a'*32,
+                       lines=20, bytes=16384)
         result = client.call('preview', payload)
-        assert result['before'] == 40 and result['at_top'] is False and result['history_size'] == 120
+        assert (result['offset'], result['at_top'], result['clipped']) == (40, False, False)
+        assert result['snapshot'] == 'a'*32
         assert seen[0][0] == '/_mobile/terminal/preview' and seen[0][2] == '200/16384'
         assert {key: seen[0][1][key] for key in payload} == payload
         assert seen[0][1]['contract'] == CONTRACT and seen[0][1]['owner'] == 'owner@example.test'
-        del value['at_top']
+        del value['clipped']
         with pytest.raises(InputUnavailable):
             client.call('preview', payload)
+
+
+def test_preview_tail_accepts_history_and_rejects_a_non_boolean():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='tail',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=40,
+                 max_bytes=6144, history=True)
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(200)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, lines=40, bytes=6144)
+        assert client.call('preview', payload)['history'] is True
+        value['history'] = 'yes'
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+
+
+def test_preview_falls_back_to_a_legacy_bridge_and_stops_paging():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    calls = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append((self.headers.get('X-ORRERY-Mobile-Preview'), body))
+            if self.headers.get('X-ORRERY-Mobile-Preview') or any(
+                    key in body for key in ('offset', 'snapshot', 'lines', 'bytes')):
+                data = json.dumps({'error': 'input_request_denied'}).encode()
+                status = 403
+            else:
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(),
+                    text='legacy tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144), ensure_ascii=False).encode()
+                status = 200
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        paging = dict(epoch='a'*32, choice='b'*64, offset=0, lines=40, bytes=16384)
+        assert client.call('preview', paging)['text'] == 'legacy tail'
+        assert calls[0][0] == '200/16384'
+        assert calls[1][0] is None
+        assert {'offset', 'snapshot', 'lines', 'bytes'}.isdisjoint(calls[1][1])
+        assert calls[1][1]['epoch'] == paging['epoch'] and calls[1][1]['choice'] == paging['choice']
+        assert client.call('preview', paging)['text'] == 'legacy tail'
+        assert len(calls) == 3 and calls[2][0] is None

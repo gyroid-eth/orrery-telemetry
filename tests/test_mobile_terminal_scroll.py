@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const staticElements=new Map(),timers=new Map(),calls=[],frames=[];let seq=0,lines=40,shift=0,updates=0,failPreview=false,truncated=false,controls=false;
-let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false;
+let viewHeight=200,viewWidth=350,rowHeight=20,holdPreview=false,releasePreview=null,emptyPreview=false,paged=false,total=0,pagedEmpty=false,pagedClipped=false,tailHistory=true,holdPage=false,releasePage=null,snapshotSeq=0,snapshotId=null,snapshotRows=null;
 class Element{
  constructor(tag='div',cls=''){this.tag=tag;this.className=cls;this.children=[];this.dataset={};this.style={setProperty(key,value){this[key]=value;}};this.events={};this.classList={add:(...v)=>{const s=new Set((this.className||'').split(' ').filter(Boolean));v.forEach(x=>s.add(x));this.className=[...s].join(' ');},remove:(...v)=>{const d=new Set(v),s=new Set((this.className||'').split(' ').filter(x=>x&&!d.has(x)));this.className=[...s].join(' ');},toggle:(v,f)=>{const s=new Set((this.className||'').split(' ').filter(Boolean)),on=f===undefined?!s.has(v):Boolean(f);if(on)s.add(v);else s.delete(v);this.className=[...s].join(' ');return on;},contains:v=>(this.className||'').split(' ').includes(v)};this.isConnected=true;this.open=false;this._text='';this._top=0;this.attrs={};}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
@@ -52,17 +52,26 @@ const context={document:doc,console,TextEncoder,AbortController,MutationObserver
    if(holdPreview)await new Promise(resolve=>releasePreview=resolve);
    if(paged){
     const take=Number.isInteger(payload.lines)?payload.lines:lines;
-    if(pagedEmpty&&payload.before>0&&take>22){
-     value={...value,target:target(payload.choice[0]),text:'',observed_at:1+updates,truncated:true,controls_removed:false,max_lines:take,max_bytes:16384,before:payload.before,at_top:false};
-     return {ok:true,text:async()=>JSON.stringify(value)};
+    if(Number.isInteger(payload.offset)){
+     if(holdPage)await new Promise(resolve=>releasePage=resolve);
+     if(payload.offset===0||!payload.snapshot||payload.snapshot!==snapshotId){
+      snapshotRows=Array.from({length:total},(_,i)=>'row '+i);
+      snapshotId='snap'+(++snapshotSeq);
+     }
+     const offset=payload.offset;
+     if(pagedEmpty&&offset>0&&take>22){
+      value={...value,target:target(payload.choice[0]),text:'',observed_at:1+updates,truncated:true,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset,at_top:false,clipped:false};
+      return {ok:true,text:async()=>JSON.stringify(value)};
+     }
+     const start=Math.max(0,snapshotRows.length-offset-take);
+     const end=Math.max(0,snapshotRows.length-offset);
+     const text=snapshotRows.slice(start,end).join('\n');
+     const next=Math.min(snapshotRows.length,offset+(end-start));
+     value={...value,target:target(payload.choice[0]),text,observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,snapshot:snapshotId,offset:next,at_top:start===0,clipped:pagedClipped};
+    }else{
+     const start=Math.max(0,total-take);
+     value={...value,target:target(payload.choice[0]),text:Array.from({length:total-start},(_,i)=>'row '+(start+i)).join('\n'),observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,history:tailHistory};
     }
-    const rows=Array.from({length:total},(_,i)=>'row '+i);
-    const before=Number.isInteger(payload.before)?payload.before:0;
-    const start=before===0?Math.max(0,total-take):Math.max(0,total-before-take);
-    const end=before===0?total:Math.max(0,total-before);
-    const text=rows.slice(start,end).join('\n');
-    const next=before===0?total-start:Math.min(total,before+(end-start));
-    value={...value,target:target(payload.choice[0]),text,observed_at:1+updates,truncated:false,controls_removed:false,max_lines:take,max_bytes:16384,before:next,at_top:start===0,history_size:total};
    }else value={...value,target:target(payload.choice[0]),text:emptyPreview?'':Array.from({length:lines},(_,i)=>'line '+(i+shift)).join('\n')+'\nupdate '+updates,observed_at:1+updates,truncated,controls_removed:controls};
   }else value={...value,target:target(1),intent:'e'.repeat(64),state:op==='prepare'?'prepared':op==='commit'?'accepted':'cancelled',text:payload.text,expires_in:30,confirmation:'f'.repeat(64)};
   return {ok:true,text:async()=>JSON.stringify(value)};
@@ -389,78 +398,82 @@ def test_downward_intent_does_nothing_if_native_scroll_is_not_at_bottom_at_the_f
     """)
 
 
-def test_first_preview_probes_history_once_then_uses_the_display_height():
+def test_tail_uses_the_measured_height_and_follows_the_history_flag():
     run("""
-      paged=true;total=24;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
-      const p=q('#terminal-output');
-      assert.equal(p.textContent.split('\\n').length,24);
-      assert.equal(q('.terminal-older').hidden,true,'a pane without scrollback must not offer history');
-      let previews=calls.filter(c=>c.op==='preview');
-      assert.equal(previews[0].payload.before,0);
-      assert.equal(previews[0].payload.lines,200);
-      assert.equal(previews[0].payload.bytes,16384);
-      await tick();
-      previews=calls.filter(c=>c.op==='preview');
-      assert.equal(previews.at(-1).payload.lines,44,'ceil(400/20)+24');
-      assert.equal(q('.terminal-older').hidden,true);
+      paged=true;total=24;tailHistory=false;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      const p=q('#terminal-output'),older=q('.terminal-older');
+      assert.equal(older.hidden,true);
+      let tail=previewCalls().at(-1);
+      assert.equal(tail.payload.lines,44,'ceil(400/20)+24');
+      assert.equal(tail.payload.offset,undefined);
+      assert.equal(tail.payload.history_size,undefined);
+      total=300;tailHistory=true;await tick();
+      tail=previewCalls().at(-1);
+      assert.equal(tail.payload.lines,44);
+      assert.equal(older.hidden,false,'each tail reply decides whether history exists');
     """)
 
 
-def test_history_button_pages_rows_and_keeps_the_reader_position():
+def test_history_button_opens_a_snapshot_pages_up_and_latest_returns_to_tail():
     run("""
-      paged=true;total=300;context.OrreryMobileTerminal.close();await open();viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
-      await tick();
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
       const p=q('#terminal-output'),older=q('.terminal-older');
       assert.equal(older.hidden,false);
-      p.scrollTop=200;p.events.scroll();
-      const top=p.scrollTop,shown=p.textContent;
-      const before=previewCalls().at(-1).payload.before;
-      assert.equal(before,0);
       await older.onclick();await settle();
-      const page=previewCalls().at(-1);
-      assert.equal(page.payload.before,44);
-      assert.equal(page.payload.lines,44);
-      assert.equal(page.payload.history_size,300,'the prior history size travels with the cursor');
-      assert.ok(p.textContent.startsWith('row 212\\n'));
-      assert.ok(p.textContent.endsWith(shown));
-      assert.equal(p.scrollTop,top+44*rowHeight,'the first visible row stays under the reader');
-      assert.equal(q('.terminal-older').hidden,false);
-      assert.equal(q('.terminal-stream').textContent,'Reading earlier output');
+      let page=previewCalls().at(-1);
+      assert.equal(page.payload.offset,0);
+      assert.equal(page.payload.snapshot,undefined);
+      assert.equal(p.textContent.split(String.fromCharCode(10))[0],'row 256','the first page is the bottom of the copy');
+      assert.equal(q('.terminal-latest').hidden,false);
+      const firstTop=p.scrollTop;
+      await older.onclick();await settle();
+      page=previewCalls().at(-1);
+      assert.equal(page.payload.offset,44);
+      assert.equal(typeof page.payload.snapshot,'string');
+      assert.equal(p.textContent.split(String.fromCharCode(10))[0],'row 212');
+      assert.ok(p.textContent.endsWith('row 299'));
+      assert.equal(p.scrollTop,firstTop+44*rowHeight,'the first visible row stays under the reader');
+      await q('.terminal-latest').onclick();await settle();
+      assert.equal(q('.terminal-latest').hidden,true);
+      assert.equal(p.textContent.split(String.fromCharCode(10))[0],'row 256','Latest returns to the live tail');
     """)
 
 
-def test_history_pages_stop_at_the_oldest_rows():
+def test_history_pages_stop_at_the_top_and_show_the_oldest_rows():
     run("""
-      paged=true;total=250;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
-      await tick();
-      const older=q('.terminal-older'),p=q('#terminal-output');
+      paged=true;total=250;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      const p=q('#terminal-output'),older=q('.terminal-older');
       assert.equal(older.hidden,false);
       for(let i=0;i<10&&!older.hidden;i++){await older.onclick();await settle();}
       assert.equal(p.textContent.split(String.fromCharCode(10))[0],'row 0');
-      assert.equal(q('.terminal-older').hidden,true,'no earlier rows remain');
+      assert.equal(older.hidden,true,'no earlier rows remain');
+      assert.equal(q('.terminal-latest').hidden,false,'Latest remains available');
     """)
 
 
-def test_empty_byte_limited_page_retries_once_with_fewer_rows():
+def test_empty_byte_limited_page_retries_once_with_the_same_snapshot_and_offset():
     run("""
-      paged=true;pagedEmpty=true;total=300;viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
-      await tick();
-      const older=q('.terminal-older'),before=previewCalls().at(-1).payload.before;
-      assert.equal(older.hidden,false);
-      await older.onclick();await settle();
-      const pages=previewCalls().filter(c=>c.payload.before>0);
+      paged=true;pagedEmpty=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      await q('.terminal-older').onclick();await settle();
+      const pages=previewCalls().filter(c=>c.payload.offset>0);
       assert.equal(pages.length,2);
       assert.equal(pages[0].payload.lines,44);
       assert.equal(pages[1].payload.lines,22);
-      assert.equal(pages[1].payload.before,pages[0].payload.before);
-      assert.ok(q('#terminal-output').textContent.split('\\n').length>44);
+      assert.equal(pages[1].payload.offset,pages[0].payload.offset);
+      assert.equal(pages[1].payload.snapshot,pages[0].payload.snapshot);
+      assert.ok(q('#terminal-output').textContent.split(String.fromCharCode(10)).length>44);
     """)
 
 
 def test_preview_rows_follow_the_measured_height_and_stay_bounded():
     run("""
-      paged=true;total=300;context.OrreryMobileTerminal.close();await open();
-      viewHeight=400;rowHeight=20;await tick();
+      paged=true;total=300;tailHistory=true;
+      viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
       assert.equal(previewCalls().at(-1).payload.lines,44);
       viewHeight=600;await tick();
       assert.equal(previewCalls().at(-1).payload.lines,54);
@@ -469,17 +482,77 @@ def test_preview_rows_follow_the_measured_height_and_stay_bounded():
     """)
 
 
-def test_reading_history_stops_tail_updates_until_the_reader_returns():
+def test_history_keeps_tail_polls_running_without_drawing():
     run("""
-      paged=true;total=300;context.OrreryMobileTerminal.close();await open();viewHeight=400;rowHeight=20;context.OrreryMobileTerminal.close();await open();
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      const p=q('#terminal-output'),shown=p.textContent;
+      const before=previewCalls().filter(c=>c.payload.offset===undefined).length;
+      total=310;updates++;await tick();
+      assert.ok(previewCalls().filter(c=>c.payload.offset===undefined).length>before,'the tail poll continues');
+      assert.equal(p.textContent,shown,'the history view stays put');
+      await q('.terminal-latest').onclick();await settle();
+      assert.ok(p.textContent.endsWith('row 309'));
+    """)
+
+
+def test_clipped_history_keeps_the_older_output_notice():
+    run("""
+      paged=true;pagedClipped=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      assert.equal(q('.terminal-clipped').hidden,false);
+      await q('.terminal-older').onclick();await settle();
+      assert.equal(q('.terminal-clipped').hidden,false);
+      assert.equal(q('.terminal-clipped').textContent,'Older output omitted');
+    """)
+
+
+def test_a_page_is_discarded_when_the_history_view_was_left_meanwhile():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      const p=q('#terminal-output');
+      holdPage=true;
+      const pending=q('.terminal-older').onclick();
+      await settle();
+      total=310;updates++;await tick();
+      await q('.terminal-latest').onclick();await settle();
+      const latest=p.textContent;
+      assert.ok(latest.startsWith('row 266'));
+      holdPage=false;releasePage();await pending;await settle();
+      assert.equal(p.textContent,latest,'a page from the old history view is not added');
+    """)
+
+
+def test_background_clears_a_page_fetch_and_resume_polls_again():
+    run("""
+      paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      await q('.terminal-older').onclick();await settle();
+      const p=q('#terminal-output'),shown=p.textContent;
+      holdPage=true;
+      const pending=q('.terminal-older').onclick();
+      await settle();
+      doc.hidden=true;doc.events.visibilitychange();
+      holdPage=false;releasePage();await pending;await settle();
+      const before=previewCalls().length;
+      doc.hidden=false;doc.events.visibilitychange();await settle();
+      assert.ok(previewCalls().length>before,'resume polls again');
+      assert.equal(p.textContent,shown,'the aborted page did not change the view');
+    """)
+
+
+def test_a_legacy_reply_disables_paging_for_that_pane():
+    run("""
+      paged=false;viewHeight=400;rowHeight=20;
+      context.OrreryMobileTerminal.close();await open();
+      assert.equal(q('.terminal-older').hidden,true);
       await tick();
-      const older=q('.terminal-older'),p=q('#terminal-output');
-      await older.onclick();await settle();
-      const shown=p.textContent,count=previewCalls().length;
-      updates++;shift+=3;await tick();
-      assert.equal(previewCalls().length,count,'history reading must pause the tail');
-      assert.equal(p.textContent,shown);
-      p.scrollTop=bottom(p);p._historyHold=false;p.events.scroll();await settle();
-      assert.ok(previewCalls().length>count,'reaching the tail resumes the preview');
-      assert.ok(p.textContent.endsWith('row 299'));
+      const request=previewCalls().at(-1).payload;
+      assert.equal(request.lines,undefined);
+      assert.equal(request.bytes,undefined);
+      assert.deepEqual(Object.keys(request).sort(),['choice','epoch']);
     """)
