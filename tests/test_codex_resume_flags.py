@@ -1399,6 +1399,10 @@ exec bash -c '
         assert codex_home == str(generated_home)
         assert reserved == "1"
         assert (generated_home / "sessions").readlink() == source_home / "sessions"
+        assert (generated_home / "archived_sessions").readlink() == (
+            source_home / "archived_sessions"
+        )
+        assert (source_home / "archived_sessions").is_dir()
         assert (generated_home / "auth.json").readlink() == source_home / "auth.json"
         assert (generated_home / "rules").readlink() == source_home / "rules"
         config_text = (generated_home / "config.toml").read_text(encoding="utf-8")
@@ -1430,6 +1434,24 @@ exec bash -c '
         launch_id=launch_id,
     )
 
+    resume_codex_home = tmp_path / "dashboard default codex home"
+    (resume_codex_home / "sessions").mkdir(parents=True)
+    if not invalid_config and registered_token == OWNER_TOKEN:
+        # Simulate a home built before archived_sessions was linked: Codex
+        # wrote the archive into the generated home, not the shared home.
+        archived = generated_home / "archived_sessions"
+        if archived.is_symlink():
+            archived.unlink()
+        elif archived.exists():
+            shutil.rmtree(archived)
+        shared_archive = source_home / "archived_sessions"
+        if shared_archive.is_dir() and not shared_archive.is_symlink():
+            shared_archive.rmdir()
+        archived.mkdir()
+        (archived / "rollout-archived-a.jsonl").write_text(
+            '{"type": "session_meta"}\n', encoding="utf-8"
+        )
+
     resume_env = {
         **env,
         "AGENTSTACK_RESERVED_IDENTITY": "1",
@@ -1438,13 +1460,15 @@ exec bash -c '
         "AGENTSTACK_CODEX_LAUNCH_ORIGIN": "standalone",
         "AGENT_NAME": "TopLevelCodex",
     }
+    if not invalid_config and registered_token == OWNER_TOKEN:
+        # The dashboard's new shell does not carry the startup CODEX_HOME.
+        resume_env["CODEX_HOME"] = str(resume_codex_home)
     resumed = run_bootstrap(resume_env)
     assert resumed.returncode == 0, resumed.stderr
     assert mail_calls.read_text(encoding="utf-8").splitlines() == [
         "health_check", "health_check", "unretire_agent",
     ]
     _, resumed_path, resumed_id, resumed_home, _ = resumed.stdout.splitlines()[-5:]
-    assert resumed_home == codex_home
     assert resumed_path == launch_path
     assert resumed_id and resumed_id != launch_id
     resume_launch = json.loads(Path(resumed_path).read_text(encoding="utf-8"))
@@ -1459,13 +1483,22 @@ exec bash -c '
         assert resumed_home == str(source_home)
     else:
         assert warning not in resumed.stderr
+        assert resumed_home == codex_home
         assert resumed_home == str(generated_home)
         # The resumed CLI reaches the conversation through the same shared
-        # sessions directory that the startup launch used.
+        # sessions directory that the startup launch used, even though this
+        # shell's CODEX_HOME is the dashboard default.
         assert (generated_home / "sessions").readlink() == source_home / "sessions"
         assert os.path.realpath(generated_home / "sessions") == os.path.realpath(
             source_home / "sessions"
         )
+        # The archive written into the old generated home survives the rebuild.
+        shared_archive = source_home / "archived_sessions"
+        assert (shared_archive / "rollout-archived-a.jsonl").is_file()
+        assert (generated_home / "archived_sessions").readlink() == shared_archive
+        assert (
+            generated_home / "archived_sessions" / "rollout-archived-a.jsonl"
+        ).is_file()
         resumed_config = (generated_home / "config.toml").read_text(encoding="utf-8")
         for token in tokens:
             assert token not in resumed_config
