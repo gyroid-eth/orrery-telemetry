@@ -571,7 +571,9 @@ def run_sheet(body, terminal=True):
         pytest.skip('node is unavailable')
     spec = importlib.util.spec_from_file_location('scroll_harness', ROOT / 'tests/test_mobile_terminal_scroll.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-    harness = module.HARNESS
+    script = module.HARNESS
+    source = (ROOT / 'dashboard/mobile/mobile.js').read_text()
+    source = '/* Common, opt-in pane terminal.' + source.split('/* Common, opt-in pane terminal.', 1)[1]
     for old, new in [
         ("enabled:true,ack", "enabled:TERMINAL,ack"),
         ("vm.runInNewContext(SOURCE,context);", """let convRoot=null;const mounted=[],pend=[];let unmounts=0;
@@ -583,17 +585,17 @@ context.OrreryMobileConversation={enabled:async()=>true,mount(n){convRoot=new El
 vm.runInNewContext(SOURCE,context);"""),
         ("(async()=>{await settle();await open();BODY;context.OrreryMobileTerminal.close();console.log('ok');})()",
          "(async()=>{await settle();BODY;console.log('ok');})()"),
+        ("setAttribute(key,value){this.attrs[key]=String(value);}",
+         "setAttribute(key,value){this.attrs[key]=String(value);this[key]=value;}"),
+        ("setProperty(key,value){this[key]=value;}",
+         "setProperty(key,value){this[key]=value;},getPropertyValue(key){return this[key]||'';}"),
+        ("document:doc,console", "history:{state:null,pushState(v){this.state=v;},back(){}},document:doc,console"),
+        ("TERMINAL", "true" if terminal else "false"),
+        ("BODY", body),
+        ("SOURCE", json.dumps(source)),
     ]:
-        assert harness.count(old) == 1, old
-        harness = harness.replace(old, new)
-    harness = harness.replace("setAttribute(){}", "setAttribute(k,v){this[k]=v;}")
-    harness = harness.replace("setProperty(key,value){this[key]=value;}", "setProperty(key,value){this[key]=value;},getPropertyValue(key){return this[key]||'';}")
-    harness = harness.replace("createElement:t=>new Element(t)", "createElement:t=>new Element(t),createElementNS:(_ns,t)=>new Element(t)")
-    harness = harness.replace("document:doc,console", "history:{state:null,pushState(v){this.state=v;},back(){}},document:doc,console")
-    source = (ROOT / 'dashboard/mobile/mobile.js').read_text()
-    source = '/* Common, opt-in pane terminal.' + source.split('/* Common, opt-in pane terminal.', 1)[1]
-    script = (harness.replace('TERMINAL', 'true' if terminal else 'false')
-              .replace('SOURCE', json.dumps(source)).replace('BODY', body))
+        assert script.count(old) == 1, old
+        script = script.replace(old, new)
     result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr + result.stdout
     assert result.stdout.strip() == 'ok'
