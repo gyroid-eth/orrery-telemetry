@@ -52,11 +52,6 @@ from collections.abc import Callable
 from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
-try:
-    import fcntl
-except ImportError:  # Windows has no POSIX persistent wrapper.
-    fcntl = None
-
 # Public dashboard compatibility generation (docs/tests read this source).
 API_GENERATION = 72
 # Mode admission is shared with hooks and operator/service entry points.
@@ -2163,7 +2158,7 @@ HISTORY_DAYS_DEFAULT = 30.0
 
 
 def _owned_private_json(path: pathlib.Path, *, limit: int = 1_048_576) -> dict:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(path, flags)
@@ -2190,7 +2185,7 @@ def _persistent_profiles() -> dict[str, dict]:
     """Return validated persistent profiles for display and bridge liveness.
 
     ``surface`` describes the display/runtime carrier (tmux, Codex App) and is
-    independent of the profile. Lock paths and agent IDs are internal fields.
+    independent of the profile. Manifest paths and agent IDs are internal fields.
     """
     project_key = _project_key()
     if not project_key:
@@ -2235,7 +2230,7 @@ def _persistent_profiles() -> dict[str, dict]:
     for path in entries:
         try:
             value = _owned_private_json(path)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             continue
         if value.get("kind") != "orrery-persistent-agent-v1":
             continue
@@ -2269,14 +2264,10 @@ def _persistent_profiles() -> dict[str, dict]:
         connection_value = value.get("connection")
         if not isinstance(connection_value, str) or not connection_value:
             continue
-        connection_path = pathlib.Path(
-            os.path.expandvars(connection_value)
-        ).expanduser()
-        if not connection_path.is_absolute():
-            connection_path = path.parent / connection_path
         try:
-            authority = _owned_private_json(connection_path.absolute())
-        except (OSError, ValueError):
+            connection_path = (path.parent / Path(os.path.expandvars(connection_value)).expanduser()).absolute()
+            authority = _owned_private_json(connection_path)
+        except (OSError, RuntimeError, ValueError):
             continue
         if (
             authority.get("kind") != "orrery-mail-connection-v1"
@@ -2290,40 +2281,82 @@ def _persistent_profiles() -> dict[str, dict]:
             "interaction": interaction,
         }
         if interaction == "headless":
-            profiles[name]["agent_id"] = agent_id
-            state_dir = value.get("state_dir")
-            if isinstance(state_dir, str) and state_dir:
+            profiles[name].update(agent_id=agent_id, profile_path=path.absolute(),
+                                  server_instance_id=server_instance_id, project_key=saved_project)
+            runtime_dir = authority.get("runtime_dir")
+            if isinstance(runtime_dir, str) and runtime_dir:
                 try:
-                    state_path = Path(os.path.expandvars(state_dir)).expanduser()
-                    profiles[name]["instance_lock"] = path.parent / state_path / "instance.lock"
+                    runtime_path = connection_path.parent / Path(os.path.expandvars(runtime_dir)).expanduser()
+                    profiles[name]["manifest_path"] = runtime_path / "persistent" / f"{name}.json"
                 except RuntimeError:
-                    pass  # Unknown home directory in the state path.
+                    pass  # An unresolved runtime path cannot supply liveness.
     return profiles
 
 
-def _persistent_bridge_running(path: Path | None) -> bool:
-    """Probe the exclusive lock inherited by the headless bridge on exec."""
-    if path is None or fcntl is None:
-        return False
+def _persistent_bridge_manifest(name: str, profile: dict) -> dict | None:
+    path = profile.get("manifest_path")
+    if path is None:
+        return None
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        manifest = _owned_private_json(path)
+        pid = manifest.get("pid")
+        started_at = manifest.get("started_at")
+        saved_path = manifest.get("profile_path")
+        if (manifest.get("kind") != "orrery-persistent-runtime-v1"
+                or manifest.get("interaction") != "headless" or manifest.get("name") != name
+                or type(manifest.get("agent_id")) is not int
+                or any(manifest.get(field) != profile[field] for field in ("agent_id", "project_key", "server_instance_id"))
+                or type(pid) is not int or not 0 < pid < 2**31
+                or type(started_at) is not int or not 0 < started_at <= time.time()
+                or not isinstance(saved_path, str) or not Path(saved_path).is_absolute()
+                or Path(saved_path).resolve() != profile["profile_path"].resolve()):
+            return None
+        return manifest
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _persistent_process_starts(pids: set[int]) -> dict[int, int]:
+    if not pids:
+        return {}
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,uid=,stat=,lstart="],
+            capture_output=True, text=True, timeout=3, env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    starts = {}
+    for line in result.stdout.splitlines():
+        fields = line.split(maxsplit=3)
+        if len(fields) != 4 or fields[1] != str(os.getuid()) or fields[2].startswith(("Z", "X")):
+            continue
         try:
-            info = os.fstat(descriptor)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600):
-                return False
-            try:
-                # Concurrent dashboard readers can share the probe. Only the
-                # launcher holds an exclusive lock for the life of the bridge.
-                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-        finally:
-            os.close(descriptor)
-    except (OSError, ValueError):
-        return False
-    # Closing the descriptor releases any probe lock we acquired.
-    return False
+            pid = int(fields[0])
+            if pid not in pids:
+                continue
+            birth = datetime.strptime(fields[3].strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        starts[pid] = int(birth.timestamp())
+    return starts
+
+
+def _running_persistent_bridges(profiles: dict[str, dict]) -> dict[str, int]:
+    """Match manifest ownership and process incarnation without touching the launcher lock."""
+    manifests = {name: manifest for name, profile in profiles.items()
+                 if (manifest := _persistent_bridge_manifest(name, profile)) is not None}
+    starts = _persistent_process_starts({manifest["pid"] for manifest in manifests.values()})
+    running = {}
+    for name, manifest in manifests.items():
+        pid = manifest["pid"]
+        if pid not in starts or starts[pid] > manifest["started_at"]:
+            continue
+        markers = {"AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
+                   "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(profiles[name]["manifest_path"])}
+        if agent_process.environment_matches(pid, markers) is not False:
+            running[name] = manifest["agent_id"]
+    return running
 
 
 def _parse_history_days(raw: str | None) -> float | None:
@@ -2343,18 +2376,22 @@ def _parse_history_days(raw: str | None) -> float | None:
     return days
 
 
-def _history_cutoff(days: float | None) -> tuple[str, tuple]:
+def _history_cutoff(days: float | None, *, live_ids: tuple[int, ...] = ()) -> tuple[str, tuple]:
     """SQL fragment + params that bound `agents.last_active_ts` to the window.
 
     `None` means no bound: the DECK's `all` history and the by-name lookups
     behind jump / kill / exit, which must find an agent however old it is."""
     if days is None:
         return "", ()
-    return "AND a.last_active_ts > datetime('now', ?)", (f"-{days:g} days",)
+    window = (f"-{days:g} days",)
+    if live_ids:
+        placeholders = ",".join("?" for _ in live_ids)
+        return f"AND (a.last_active_ts > datetime('now', ?) OR a.id IN ({placeholders}))", (*window, *live_ids)
+    return "AND a.last_active_ts > datetime('now', ?)", window
 
 
 def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree,
-                    profile: dict | None = None) -> tuple[str, str, bool, dict | None]:
+                    bridge_running: bool = False) -> tuple[str, str, bool, dict | None]:
     """(program, category, running, watcher health) of one live tmux session.
 
     The one place that decides whether a session is running. build_agents()
@@ -2366,10 +2403,9 @@ def _tmux_row_state(name: str, s: dict, m: dict | None, process_tree,
     if not program and s.get("mail_disabled") == "1" and s.get("claude_conversation_receipt"):
         # The owner may still be retired and absent from the active Mail roster.
         program = (_claude_registration(name) or {}).get("program", "")
-    if profile and profile.get("interaction") == "headless":
-        running = _persistent_bridge_running(profile.get("instance_lock"))
+    if bridge_running:
         return program, classify(name, s["cmd"], s["title"], True,
-                                 program=program, agent_alive=running), running, None
+                                 program=program, agent_alive=True), True, None
     agent_alive = (
         _agent_process_alive(s.get("pane_pid"), process_tree, program)
         if m is not None
@@ -2473,17 +2509,20 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
 
     `history_days` limits an agent without a tmux session to the same window
     as build_agents(history_days); the default, None, is the whole history."""
+    profile = _persistent_profiles().get(name)
+    bridge_id = _running_persistent_bridges({name: profile}).get(name) if profile else None
     s = (tmux_state() if sessions is None else sessions).get(name)
     if s is not None:
         m = _mail_agent_for(name)
         process_tree = _process_tree_snapshot() if m is not None else None
-        profile = _persistent_profiles().get(name)
-        program, cat, running, _ = _tmux_row_state(name, s, m, process_tree, profile)
+        program, cat, running, _ = _tmux_row_state(name, s, m, process_tree, bridge_id is not None)
         row = {"name": name, "category": cat, "running": running,
                "attached": s["attached"], "program": program, "created": s["created"],
                **harness_runtime.metadata(RUNTIME_DIR, name, program)}
         if _INSTANCE_SCOPE is not None:
             row["mail_agent_id"] = m.get("mail_agent_id") if m is not None else None
+        if profile and profile.get("interaction") == "headless":
+            row.update(interaction="headless", bridge_running=bridge_id is not None)
         return row
     project_key = _project_key()
     if not project_key:
@@ -2493,7 +2532,7 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
         con = _db()
         con.row_factory = sqlite3.Row
         retired_flag = "a.retired_at IS NOT NULL" if _has_retired_at() else "0"
-        cutoff_sql, cutoff_params = _history_cutoff(history_days)
+        cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=(bridge_id,) if bridge_id is not None else ())
         r = con.execute(
             f"""
             SELECT a.id, a.name, a.model, a.program, {retired_flag} AS retired
@@ -2519,6 +2558,10 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
             runtime = None
     if runtime:
         _apply_codex_app_runtime(row, runtime)
+    if profile and profile.get("agent_id") == r["id"]:
+        row.update(interaction="headless", bridge_running=bridge_id == r["id"])
+        if row["bridge_running"]:
+            row.update(category="agent", running=True)
     row.update(harness_runtime.metadata(RUNTIME_DIR, name, row["program"]))
     return row
 
@@ -3626,8 +3669,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
+    running_bridges = _running_persistent_bridges(persistent_profiles)
     classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree,
-                                             persistent_profiles.get(name))
+                                             name in running_bridges)
                        for name, session in sessions.items()}
     with _TPATH_LOCK:
         claude_path_generation = _TPATH_GENERATION
@@ -3737,7 +3781,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             # 既定は過去30日に絞って historical noise を除外（全件出すと deck が
             # 飽和する）。DECK の history セレクタが 7d / 30d / all を選ぶ。
             retired_at = "a.retired_at" if _has_retired_at() else "NULL"
-            cutoff_sql, cutoff_params = _history_cutoff(history_days)
+            cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=tuple(running_bridges.values()))
             cur.execute(
                 f"""
                 SELECT a.id, a.name, a.model, a.program, a.task_description, a.last_active_ts,
@@ -3786,12 +3830,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     _apply_codex_app_runtime(row, runtime)
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
-                    profile = persistent_profiles.get(r["name"], {})
-                    if pane_row is not None and profile.get("agent_id") == r["id"]:
-                        # The profile lock can establish bridge liveness without a
-                        # conversation receipt. Keep pane data and actions unbound.
-                        _, category, running, _ = classifications[r["name"]]
-                        row.update(category=category, running=running)
+                if running_bridges.get(r["name"]) == r["id"]:
+                    # A bridge process can be observed independently of a pane or conversation.
+                    row.update(category="agent", running=True)
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -4902,7 +4943,7 @@ def _graph_health(g: dict) -> dict:
     }
 
 
-def _graph_keep(nodes: list[dict], days: float, show_all: bool):
+def _graph_keep(nodes: list[dict], days: float, show_all: bool, *, running_bridges: dict[str, int]):
     """Which nodes a graph view shows: all of them, or the running and recent.
 
     Returns (keep, mx, sessions, codex_apps, process_tree) so the full payload
@@ -4922,7 +4963,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool):
     else:
         # running_set: claude/node プロセスが alive な tmux session のみ。
         # zsh husk (session 残存だが claude 非稼働) は除外する。
-        running_set: set[str] = set()
+        running_set = set(running_bridges)
         for nm, s in sessions.items():
             t = (s.get("title") or "").strip()
             running = s["cmd"] in ("node", "claude") or bool(
@@ -4985,8 +5026,11 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     nodes = g.get("nodes", [])
     if show_all:
         keep = {n["name"] for n in nodes}
+    elif not nodes:
+        keep = set()
     else:
-        keep = _graph_keep(nodes, days, show_all)[0] if nodes else set()
+        running_bridges = _running_persistent_bridges(_persistent_profiles())
+        keep = _graph_keep(nodes, days, show_all, running_bridges=running_bridges)[0]
     return {
         "spawn": [s for s in g.get("spawn", []) if s["source"] in keep and s["target"] in keep],
         **_graph_health(g),
@@ -5005,7 +5049,11 @@ def graph_payload(days: float, show_all: bool) -> dict:
     local_candidates = list(_unregistered_legacy_children(_project_key(), {n["name"] for n in nodes}))
     if not nodes and not local_candidates:
         return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
-    keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all)
+    persistent_profiles = _persistent_profiles()
+    running_bridges = _running_persistent_bridges(persistent_profiles)
+    keep, mx, sessions, codex_apps, process_tree = _graph_keep(
+        nodes, days, show_all, running_bridges=running_bridges,
+    )
     now_real = int(time.time())
     claude_index = None
 
@@ -5039,12 +5087,14 @@ def graph_payload(days: float, show_all: bool) -> dict:
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
+        bridge_running = name in running_bridges
         if not s:
             if program == "codex-app" and (rec := codex_apps.get(name)):
-                return _codex_app_live(rec)
-            # tmux セッション無し = プロセス終了済み（DB登録のみ残る）
-            return {"present": False, "running": False, "attached": False,
-                    "live": "", "state": "gone", "sig": 0.0}
+                app = _codex_app_live(rec)
+                if app["running"] or not bridge_running:
+                    return app
+            return {"present": bridge_running, "running": bridge_running, "attached": False,
+                    "live": "", "state": "run" if bridge_running else "gone", "sig": 0.0}
         t = (s.get("title") or "").strip()
         running = s["cmd"] in ("node", "claude") or (
             bool(t) and _is_activity_glyph(t[:1])
@@ -5056,6 +5106,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
             running = False
         elif program and program.startswith("codex") and not running:
             running = True
+        running = running or bridge_running
         live_txt = ""
         if t and t not in (s.get("cmd", ""), name) and not t.startswith("/"):
             live_txt = t
@@ -5085,7 +5136,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
             "running": running,
             "attached": s.get("attached", False),
             "live": live_txt,
-            "state": ("unknown" if program in harness_runtime.HARNESSES and agent_alive is None
+            "state": ("unknown" if not bridge_running and program in harness_runtime.HARNESSES and agent_alive is None
                       else "run" if running else "finished"),
             "sig": round(sig, 3) if running else 0.0,
             "ctx_used": context.get("ctx_used", rt.get("ctx_used")),
@@ -5101,7 +5152,6 @@ def graph_payload(days: float, show_all: bool) -> dict:
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
     annots = _annotations()       # {agent: {role, emoji, group}}（mtime キャッシュ）
     substitutions = _name_substitutions()  # {registered: requested}
-    persistent_profiles = _persistent_profiles()
     fn = [
         {**n, "rel": _rel(n["last_active"], mx) if n["last_active"] else "—",
          "deliv": len(didx.get(n["name"], [])),
@@ -12046,6 +12096,15 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     if conversation_tools is not None:
         resume_options["conversation_tools"] = conversation_tools
     has_session = _has_session(session) if resume_expected is None else resume_expected["category"] == "finished"
+    try:
+        found = lookup_agent(session)
+    except Exception:  # noqa: BLE001
+        found = None
+    if found and found.get("bridge_running"):
+        if resume_expected is not None:
+            return _resume_target_changed()
+        if not has_session:
+            return {"ok": True, "action": "already_running", "terminal": "detached"}
     if not has_session:
         # tmux セッションが無い = retire済み/過去セッション(gone)。
         # UI の表示時点を信用せず、同じ capability を API 境界で再検査する。
@@ -12067,13 +12126,7 @@ def _do_jump(session: str, *, open_terminal: bool | None = None,
     # (2026-06-04「dashboard から resume が起こらない」報告の真因)
     # 信頼源は build_agents() の category（do_kill と同じ流儀。do_jump 内に
     # 独自 running 判定を書かない＝2026-05-20 自己kill 事故の教訓）。
-    cat = "finished" if resume_expected is not None else None
-    if resume_expected is None:
-        try:
-            found = lookup_agent(session)  # by name: however old the agent is
-            cat = found["category"] if found else None
-        except Exception:  # noqa: BLE001
-            cat = None
+    cat = "finished" if resume_expected is not None else found["category"] if found else None
     # Claude/Codex finished sessions are husks whose provider-native resume
     # path can restore the conversation. Antigravity currently has no ORRERY
     # resume implementation; killing its surviving human shell here would turn
@@ -15096,6 +15149,8 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
         return {"ok": False, "error": f"agent '{session}' not found"}
+    if target.get("interaction") == "headless":
+        return {"ok": False, "error": "A headless bridge has no terminal composer. Stop it through its launcher."}
     if target["category"] not in ("agent", "finished"):
         return {"ok": False,
                 "error": f"agent '{session}' category={target['category']} "
