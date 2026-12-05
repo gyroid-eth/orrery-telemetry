@@ -25,6 +25,7 @@ def _write_profile(
     provider: object = "claude",
     server_instance_id: str = "mail-instance-fixture",
     state_dir: str = "/state",
+    runtime_dir: str = "runtime",
 ) -> None:
     connection = path.with_name(f"{path.stem}-connection.json")
     connection.write_text(
@@ -32,7 +33,7 @@ def _write_profile(
             {
                 "kind": "orrery-mail-connection-v1",
                 "expected_server_instance_id": server_instance_id,
-                "runtime_dir": "runtime",
+                "runtime_dir": runtime_dir,
             }
         )
         + "\n",
@@ -329,16 +330,16 @@ def _manifest_path(profiles, name="BridgeBot"):
     return profiles / "runtime" / "persistent" / f"{name}.json"
 
 
-def _write_manifest(profiles, pid, *, profile_name="BridgeBot", **overrides):
-    manifest = _manifest_path(profiles, profile_name)
-    manifest.parent.mkdir(parents=True, exist_ok=True)
+def _write_manifest(profiles, pid, *, profile_name="BridgeBot", manifest_path=None, **overrides):
     profile = profiles / f"{profile_name}.json"
     saved = json.loads(profile.read_text())
+    manifest = manifest_path or _manifest_path(profiles, saved["name"])
+    manifest.parent.mkdir(parents=True, exist_ok=True)
     value = {
         "kind": "orrery-persistent-runtime-v1",
         "pid": pid,
         "profile_path": str(profile),
-        "name": profile_name,
+        "name": saved["name"],
         "agent_id": saved["agent_id"],
         "project_key": saved["project_key"],
         "server_instance_id": "mail-instance-fixture",
@@ -363,7 +364,8 @@ def _bridge_process(profiles, *, launch_profile=None, launch_manifest=None, **ma
     try:
         assert bridge.stdout.readline().strip() == "ready"
         manifest_overrides.setdefault("profile_path", str(profile))
-        _write_manifest(profiles, bridge.pid, **manifest_overrides)
+        _write_manifest(profiles, bridge.pid, profile_name=profile.stem, manifest_path=manifest,
+                        **manifest_overrides)
         yield bridge
     finally:
         try:
@@ -471,24 +473,41 @@ def test_standalone_bridge_leaves_normal_jump_and_exit_refusals(bridge_roster, m
         assert not terminal.mutations
 
 
-def test_verified_python_bridge_under_pane_cannot_receive_exit(bridge_roster, monkeypatch):
+def test_verified_python_bridge_under_pane_is_live_and_protected(bridge_roster, monkeypatch):
     from _exit_terminal import ExitTerminal
+    from test_dashboard_embed_resume import _panel_outcome
+    from test_dashboard_exit_card import _card_buttons
 
     profiles, tree = bridge_roster
     terminal = ExitTerminal(monkeypatch, server, "BridgeBot", editor="claude", pane_command="zsh")
     monkeypatch.setattr(server, "_tmux", lambda args: terminal.command(args).stdout)
     monkeypatch.setattr(server, "_pane_agent_process", lambda _pane: "")
-    baseline = _deck_row("BridgeBot")
+    node = {"name": "BridgeBot", "program": "claude-code", "last_active": 1, "_mail_agent_id": 1}
+    now_node = {"name": "PlainBot", "program": "claude-code", "last_active": int(time.time())}
+    monkeypatch.setattr(server, "_raw_graph",
+                        lambda **_kw: {"nodes": [node, now_node], "edges": [], "spawn": []})
     with _bridge_process(profiles) as bridge:
         tree[0][bridge.pid] = "python3"
-        tree[1][104] = [bridge.pid]
-        row = _deck_row("BridgeBot")
-        assert (row["category"], row["running"]) == (baseline["category"], False)
-        assert "terminal" not in row
+        tree[1][101] = [bridge.pid]
+        deck = _deck_row("BridgeBot")
+        net = next(row for row in server.graph_payload(1, True)["nodes"] if row["name"] == "BridgeBot")
         assert server.do_exit("BridgeBot") == {
             "ok": False, "error": "The agent has already exited. Close the remaining shell from its terminal.",
         }
         assert not terminal.mutations
+        effects = _record_kill_effects(monkeypatch, has_session=True)
+        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "both", "retire")]
+        assert ((deck["category"], deck["running"]), (net["state"], net["running"]), effects) == (
+            ("agent", True), ("run", True), [],
+        )
+        assert all(not result["ok"] and "is running" in result["error"] for result in results)
+        assert "terminal" not in deck and "terminal" not in net
+        assert "BridgeBot" in {row["name"] for row in server.graph_payload(1, False)["nodes"]}
+        assert _card_buttons(deck) == {"kill": False, "exit": True}
+        for view in ("deck", "net"):
+            panel = _panel_outcome(view, deck_row=deck, net_row=net)
+            assert panel["calls"] == [["/api/jump", {"session": "BridgeBot", "open": False}],
+                                      ["/api/exit", {"session": "BridgeBot"}]]
 
 
 def test_profiles_sharing_a_state_dir_do_not_share_liveness(bridge_roster, monkeypatch):
@@ -687,6 +706,41 @@ def test_network_bridge_requires_matching_mail_id(bridge_roster, monkeypatch):
             row, = server.graph_payload(1, True)["nodes"]
             assert (row["state"], row["running"]) == ("gone", False)
             assert "terminal" not in row
+
+
+@pytest.mark.parametrize("old_manifest", ["dead-pid", "wrong-markers", "second-live-bridge"])
+def test_multiple_manifests_are_ambiguous_only_after_verifying_processes(bridge_roster, monkeypatch, old_manifest):
+    profiles, _ = bridge_roster
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
+    effects = _record_kill_effects(monkeypatch, has_session=False)
+    project = json.loads((profiles / "BridgeBot.json").read_text())["project_key"]
+    old_profile = profiles / "BridgeBot-old.json"
+    _write_profile(old_profile, name="BridgeBot", project=project, interaction="headless",
+                   runtime_dir="old-runtime")
+    old_path = profiles / "old-runtime" / "persistent" / "BridgeBot.json"
+    node = {"name": "BridgeBot", "program": "claude-code", "last_active": int(time.time()), "_mail_agent_id": 1}
+    monkeypatch.setattr(server, "_raw_graph", lambda **_kw: {"nodes": [node], "edges": [], "spawn": []})
+
+    if old_manifest == "dead-pid":
+        with _bridge_process(profiles, launch_profile=old_profile, launch_manifest=old_path):
+            pass
+    with _bridge_process(profiles) as current:
+        if old_manifest == "second-live-bridge":
+            with _bridge_process(profiles, launch_profile=old_profile, launch_manifest=old_path):
+                assert not _deck_row("BridgeBot")["running"]
+                net, = server.graph_payload(1, True)["nodes"]
+                assert not net["running"]
+            return
+        if old_manifest == "wrong-markers":
+            _write_manifest(profiles, current.pid, profile_name=old_profile.stem, manifest_path=old_path)
+        deck = _deck_row("BridgeBot")
+        net, = server.graph_payload(1, True)["nodes"]
+        results = [server.do_kill("BridgeBot", mode=mode) for mode in ("tmux", "retire", "both")]
+        assert ((deck["category"], deck["running"]), (net["state"], net["running"]), effects) == (
+            ("agent", True), ("run", True), [],
+        )
+        assert deck["terminal"] is False and net["terminal"] is False
+        assert all(not result["ok"] and "is running" in result["error"] for result in results)
 
 
 def test_broken_connection_does_not_break_other_operations(bridge_roster):

@@ -48,7 +48,7 @@ from socketserver import TCPServer
 import urllib.parse
 import urllib.request
 from collections import defaultdict, deque, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, wait
 from urllib.parse import urlparse, parse_qs
 
@@ -2301,8 +2301,8 @@ def _persistent_profile_display(profiles: list[dict], *, bridge_running: bool = 
                  if profile.get("project_key", project_key) == project_key), {})
 
 
-def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, dict] | None:
-    """Resolve one manifest to its profile when the association can be verified."""
+def _persistent_bridge_manifests(name: str, profiles: list[dict]) -> Iterator[tuple[Path, dict]]:
+    """Yield each distinct manifest that matches a verified profile."""
     by_path: dict[str, list[dict]] = defaultdict(list)
     for profile in profiles:
         path = profile.get("manifest_path")
@@ -2312,7 +2312,6 @@ def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, 
             except (OSError, ValueError):
                 continue
 
-    matched = None
     for candidates in by_path.values():
         path = candidates[0]["manifest_path"]
         try:
@@ -2332,10 +2331,7 @@ def _persistent_bridge_manifest(name: str, profiles: list[dict]) -> tuple[Path, 
                    and all(manifest.get(field) == profile[field] for field in identity_fields)
                    for profile in candidates):
             continue
-        if matched is not None:
-            return None
-        matched = path, manifest
-    return matched
+        yield path, manifest
 
 
 def _live_persistent_pids(pids: set[int]) -> set[int]:
@@ -2362,24 +2358,63 @@ def _live_persistent_pids(pids: set[int]) -> set[int]:
     return live
 
 
-def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, int]:
-    """Return agent IDs only for live processes with matching launcher markers."""
-    manifests = {}
-    for name, records in profiles.items():
-        candidates = [profile for profile in records if profile["interaction"] == "headless"]
-        if candidates and (match := _persistent_bridge_manifest(name, candidates)) is not None:
-            manifests[name] = match
+@dataclass(frozen=True)
+class _RunningPersistentBridge:
+    agent_id: int
+    pid: int
 
-    live = _live_persistent_pids({manifest["pid"] for _, manifest in manifests.values()})
+
+def _running_persistent_bridges(profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
+    """Return the unique live bridge with matching launcher markers for each name."""
+    manifests = {
+        name: list(_persistent_bridge_manifests(
+            name, [profile for profile in records if profile["interaction"] == "headless"],
+        ))
+        for name, records in profiles.items()
+    }
+    live = _live_persistent_pids({
+        manifest["pid"] for candidates in manifests.values() for _, manifest in candidates
+    })
     bridges = {}
-    for name, (path, manifest) in manifests.items():
-        pid = manifest["pid"]
-        if pid in live and agent_process.environment_matches(pid, {
-            "AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
-            "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
-        }) is True:
-            bridges[name] = manifest["agent_id"]
+    for name, candidates in manifests.items():
+        matches = []
+        for path, manifest in candidates:
+            pid = manifest["pid"]
+            if pid in live and agent_process.environment_matches(pid, {
+                "AGENTSTACK_PERSISTENT_PROFILE": manifest["profile_path"],
+                "AGENTSTACK_PERSISTENT_RUNTIME_MANIFEST": str(path),
+            }) is True:
+                matches.append(_RunningPersistentBridge(manifest["agent_id"], pid))
+        if len(matches) == 1:
+            bridges[name] = matches[0]
     return bridges
+
+
+def _bridge_pid_in_pane(pid: int, session: dict, process_tree) -> bool:
+    """Check the active pane process and its descendants for a verified PID."""
+    root = session.get("pane_pid")
+    if not root or process_tree is None:
+        return False
+    names, children = process_tree
+    if root not in names or pid not in names:
+        return False
+    pending, seen = [root], set()
+    while pending:
+        current = pending.pop()
+        if current == pid:
+            return True
+        if current not in seen:
+            seen.add(current)
+            pending.extend(children.get(current, ()))
+    return False
+
+
+def _persistent_bridges_for_display(bridges: dict[str, _RunningPersistentBridge], sessions: dict,
+                                    process_tree) -> dict[str, _RunningPersistentBridge]:
+    return {
+        name: bridge for name, bridge in bridges.items()
+        if name not in sessions or _bridge_pid_in_pane(bridge.pid, sessions[name], process_tree)
+    }
 
 
 def _parse_history_days(raw: str | None) -> float | None:
@@ -3671,11 +3706,18 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     retired_names = _retired_names(_project_key())
     substitutions = _name_substitutions()
     persistent_profiles = _persistent_profiles()
-    running_bridges = _running_persistent_bridges(
-        {name: profiles for name, profiles in persistent_profiles.items() if name not in sessions}
+    running_bridges = _persistent_bridges_for_display(
+        _running_persistent_bridges(persistent_profiles), sessions, process_tree,
     )
-    classifications = {name: _tmux_row_state(name, session, mail_agents.get(name), process_tree)
-                       for name, session in sessions.items()}
+    classifications = {}
+    for name, session in sessions.items():
+        state = _tmux_row_state(name, session, mail_agents.get(name), process_tree)
+        if name in running_bridges:
+            program = state[0]
+            category = classify(name, session["cmd"], session["title"], True,
+                                program=program, agent_alive=True)
+            state = (program, category, True, None)
+        classifications[name] = state
     with _TPATH_LOCK:
         claude_path_generation = _TPATH_GENERATION
     record_timing("inputs")
@@ -3784,7 +3826,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             # 既定は過去30日に絞って historical noise を除外（全件出すと deck が
             # 飽和する）。DECK の history セレクタが 7d / 30d / all を選ぶ。
             retired_at = "a.retired_at" if _has_retired_at() else "NULL"
-            live_ids = tuple(running_bridges.values())
+            live_ids = tuple(bridge.agent_id for bridge in running_bridges.values())
             cutoff_sql, cutoff_params = _history_cutoff(history_days, live_ids=live_ids)
             cur.execute(
                 f"""
@@ -3834,8 +3876,11 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     _apply_codex_app_runtime(row, runtime)
                 if _INSTANCE_SCOPE is not None:
                     _add_mail_observation(row, r["id"], observed=runtime is not None)
-                if not row["running"] and running_bridges.get(r["name"]) == r["id"]:
-                    row.update(category="agent", running=True, terminal=False)
+                bridge = running_bridges.get(r["name"])
+                if not row["running"] and bridge is not None and bridge.agent_id == r["id"]:
+                    row.update(category="agent", running=True)
+                    if pane_row is None:
+                        row["terminal"] = False
                 if row["category"] in {"retired", "gone"} and pane_row is None and r["name"] not in codex_apps:
                     history_owners[id(row)] = (r["id"], r["retired_at"])
                 if pane_row is None:
@@ -4039,7 +4084,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         else:
             row.update(harness_metadata())
         profile = _persistent_profile_display(
-            persistent_profiles.get(name, []), bridge_running=row.get("terminal") is False,
+            persistent_profiles.get(name, []),
+            bridge_running=row.get("terminal") is False or (name in sessions and name in running_bridges),
         )
         row.update(
             profile_provider=profile.get("profile_provider", ""),
@@ -4948,13 +4994,14 @@ def _graph_health(g: dict) -> dict:
     }
 
 
-def _graph_running_bridges(nodes: list[dict], profiles: dict[str, list[dict]]) -> set[str]:
+def _graph_running_bridges(nodes: list[dict], profiles: dict[str, list[dict]]) -> dict[str, _RunningPersistentBridge]:
     running_bridges = _running_persistent_bridges(profiles)
-    return {n["name"] for n in nodes
-            if n.get("_mail_agent_id") is not None and running_bridges.get(n["name"]) == n["_mail_agent_id"]}
+    return {n["name"]: bridge for n in nodes
+            if (bridge := running_bridges.get(n["name"])) is not None and n.get("_mail_agent_id") == bridge.agent_id}
 
 
-def _graph_keep(nodes: list[dict], days: float, show_all: bool, running_bridges: set[str]):
+def _graph_keep(nodes: list[dict], days: float, show_all: bool,
+                running_bridges: dict[str, _RunningPersistentBridge]):
     """Which nodes a graph view shows: all of them, or the running and recent.
 
     Returns (keep, mx, sessions, codex_apps, process_tree) so the full payload
@@ -4966,15 +5013,16 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool, running_bridges:
     programs = {n["name"]: (n.get("program") or "") for n in nodes}
     process_tree = (
         _process_tree_snapshot()
-        if any(_supports_agent_process_liveness(program) for program in programs.values())
+        if running_bridges.keys() & sessions.keys()
+        or any(_supports_agent_process_liveness(program) for program in programs.values())
         else None
     )
     if show_all:
         keep = {n["name"] for n in nodes}
     else:
-        # running_set: claude/node プロセスが alive な tmux session のみ。
-        # zsh husk (session 残存だが claude 非稼働) は除外する。
-        running_set = running_bridges - sessions.keys()
+        # Running agents stay visible past the activity cutoff. A bridge in
+        # tmux must be in the active pane's process tree.
+        running_set = set(_persistent_bridges_for_display(running_bridges, sessions, process_tree))
         for nm, s in sessions.items():
             t = (s.get("title") or "").strip()
             running = s["cmd"] in ("node", "claude") or bool(
@@ -5063,7 +5111,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
     persistent_profiles = _persistent_profiles()
     running_bridges = _graph_running_bridges(nodes, persistent_profiles)
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
-    running_bridges -= sessions.keys()
+    running_bridges = _persistent_bridges_for_display(running_bridges, sessions, process_tree)
     profile_display = {name: _persistent_profile_display(profiles, bridge_running=name in running_bridges)
                        for name, profiles in persistent_profiles.items()}
     now_real = int(time.time())
@@ -5099,8 +5147,8 @@ def graph_payload(days: float, show_all: bool) -> dict:
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
+        bridge_running = name in running_bridges
         if not s:
-            bridge_running = name in running_bridges
             if program == "codex-app" and (rec := codex_apps.get(name)):
                 app = _codex_app_live(rec)
                 if app["running"] or not bridge_running:
@@ -5114,7 +5162,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         running = s["cmd"] in ("node", "claude") or (
             bool(t) and _is_activity_glyph(t[:1])
         )
-        agent_alive = _agent_process_alive(s.get("pane_pid"), process_tree, program)
+        agent_alive = True if bridge_running else _agent_process_alive(s.get("pane_pid"), process_tree, program)
         if agent_alive is not None:
             running = agent_alive
         elif program in harness_runtime.HARNESSES:
@@ -12224,15 +12272,18 @@ def do_kill(session: str, mode: str = "both") -> dict:
     # kill する事故が発生。build_agents の compound 判定 (cmd OR activity
     # glyph) を信頼源として再利用する。
     target = None
-    bridge_id = None
+    bridge = None
     try:
         sessions = tmux_state()
         has_pane = session in sessions
         target = lookup_agent(session, sessions=sessions)  # by name: however old the agent is
-        # A pane's tmux cleanup is independent of the Mail registration to retire.
-        if target is not None and not target.get("running") and (not has_pane or mode != "tmux"):
+        if target is not None and not target.get("running"):
             profiles = _persistent_profiles().get(session, [])
-            bridge_id = _running_persistent_bridges({session: profiles}).get(session)
+            bridge = _running_persistent_bridges({session: profiles}).get(session)
+            if bridge is not None and has_pane and _bridge_pid_in_pane(
+                bridge.pid, sessions[session], _process_tree_snapshot(fresh=True),
+            ):
+                target = {**target, "category": "agent", "running": True}
     except Exception as e:
         return {"ok": False, "error": f"failed to enumerate agents: {e}"}
     if target is None:
@@ -12242,7 +12293,8 @@ def do_kill(session: str, mode: str = "both") -> dict:
         return {"ok": False,
                 "error": running_error,
                 "category": target.get("category")}
-    if mode == "tmux" and not has_pane and bridge_id is not None and target.get("mail_agent_id") == bridge_id:
+    if (mode == "tmux" and not has_pane and bridge is not None
+            and target.get("mail_agent_id") == bridge.agent_id):
         return {"ok": False, "error": running_error, "category": "agent"}
     # attached=True は「人間が現に画面で見ている tmux client がいる」状態。
     # running 判定が /compact 等で false negative になっても、attached は
@@ -12284,7 +12336,7 @@ def do_kill(session: str, mode: str = "both") -> dict:
             actions.append("retire-no-record")
         elif row["retired_at"]:
             actions.append("retire-already")
-        elif bridge_id is not None and row["id"] == bridge_id:
+        elif bridge is not None and row["id"] == bridge.agent_id:
             actions.append("retire-running")
             if mode == "retire" or not has_pane:
                 return {"ok": False, "error": running_error, "category": "agent", "actions": actions}
