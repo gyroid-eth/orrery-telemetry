@@ -1,6 +1,7 @@
 """S2b acceptance: synthetic sources/private HOME and real HTTP/Unix socket."""
 
 import asyncio
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -238,10 +239,28 @@ def test_signal_interruption_same_pair(prepared, point):
     ).exists()
 
 
+# Keep the actual CLI, middleware and HTTP application under test. Only the
+# test transport's bind is supplied by the parent, avoiding release/rebind races
+# between parallel workers. FastMCP's HTTP runner delegates to Uvicorn.serve.
+_RESERVED_SOCKET_CLI = """
+import socket
+import sys
+import uvicorn
+from agentstack_mail.cli import main
+
+with socket.socket(fileno=int(sys.argv.pop(1))) as listener:
+    original_serve = uvicorn.Server.serve
+
+    async def serve(server, sockets=None):
+        assert sockets is None
+        return await original_serve(server, sockets=[listener])
+
+    uvicorn.Server.serve = serve
+    main()
+"""
+
+
 def server_for(prepared, profile="s2b"):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     env = {
         k: v for k, v in os.environ.items() if not k.startswith(("AGENTSTACK_", "AGS_"))
     }
@@ -251,13 +270,17 @@ def server_for(prepared, profile="s2b"):
         AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE="passthrough",
         AGENTSTACK_MAIL_ENV_FILE=str(prepared["root"] / "absent"),
     )
-    prepared["url"] = f"http://127.0.0.1:{port}/mcp"
-    with (prepared["root"] / "server.log").open("w") as log:
+    with (prepared["root"] / "server.log").open("w") as log, socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        prepared["url"] = f"http://127.0.0.1:{port}/mcp"
         proc = subprocess.Popen(
             [
                 sys.executable,
-                "-m",
-                "agentstack_mail.cli",
+                "-c",
+                _RESERVED_SOCKET_CLI,
+                str(listener.fileno()),
                 "--port",
                 str(port),
                 "--global-config",
@@ -267,7 +290,9 @@ def server_for(prepared, profile="s2b"):
             cwd=prepared["root"],
             stdout=log,
             stderr=subprocess.STDOUT,
+            pass_fds=(listener.fileno(),),
         )
+        listener.close()  # The child now owns the only open descriptor.
         try:
             deadline = time.monotonic() + 25
             last_error = "HTTP health has not answered"
@@ -310,6 +335,30 @@ def server_for(prepared, profile="s2b"):
 @pytest.fixture
 def server(prepared):
     yield from server_for(prepared)
+
+
+def test_server_reserves_port_through_process_spawn(prepared, monkeypatch):
+    """A second worker must not claim the selected TCP port before startup."""
+    import errno
+
+    original = subprocess.Popen
+    checked = []
+
+    def competing_spawn(argv, *args, **kwargs):
+        if "--global-config" in argv and "--port" in argv:
+            port = int(argv[argv.index("--port") + 1])
+            with socket.socket() as competitor:
+                with pytest.raises(OSError) as caught:
+                    competitor.bind(("127.0.0.1", port))
+                assert caught.value.errno == errno.EADDRINUSE
+            checked.append(port)
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", competing_spawn)
+    with closing(server_for(prepared)) as service:
+        state = next(service)
+        assert checked == [int(state["url"].split(":")[-1].split("/")[0])]
+        assert asyncio.run(http(state, "health_check"))["status"] == "ok"
 
 
 async def http(state, name, args=None):
