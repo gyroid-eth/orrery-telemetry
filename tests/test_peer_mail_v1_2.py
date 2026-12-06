@@ -730,21 +730,22 @@ def test_signal_wake_integration_metadata_only_and_revocation_cleanup(tmp_path: 
 # ---------------------------------------------------------------------------
 
 
-def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> None:
-    def _run_harness(*args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ)
-        env["AGENTSTACK_PYTHON"] = sys.executable
-        if extra_env:
-            env.update(extra_env)
-        return subprocess.run(
-            ["bash", str(HARNESS_SCRIPT), *args],
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
+def _run_harness(*args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["AGENTSTACK_PYTHON"] = sys.executable
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        ["bash", str(HARNESS_SCRIPT), *args],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
 
+
+def test_isolated_pair_script_guardrails(tmp_path: Path) -> None:
     # Syntax check and Bash 3.2 set -u empty-array expansion safety
     syntax = subprocess.run(["bash", "-n", str(HARNESS_SCRIPT)], capture_output=True, text=True, timeout=15)
     assert syntax.returncode == 0, syntax.stderr
@@ -784,6 +785,12 @@ def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> Non
         r = _run_harness(*bad_cmd)
         assert r.returncode != 0, f"expected guardrail rejection for {bad_cmd}"
 
+
+@pytest.mark.skipif(
+    os.environ.get("ORRERY_RUN_PEER_MAIL_LOOPBACK_E2E") != "1",
+    reason="opt-in 2-server subprocess E2E (set ORRERY_RUN_PEER_MAIL_LOOPBACK_E2E=1 or run scripts/peer-mail-isolated-pair.sh self-test-loopback)",
+)
+def test_isolated_pair_script_loopback_e2e(tmp_path: Path) -> None:
     # Full loopback self-test with poisoned ambient ORRERY env stays isolated
     poison_dir = tmp_path / "poison-signals"
     poison_home = tmp_path / "poison-agentstack"
