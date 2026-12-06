@@ -305,7 +305,23 @@ def stack_env(stack: Stack):
     return env
 
 
-def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
+def _only_unexpected_process_table_failure(plan, expected_reason_codes):
+    failures = [check for check in plan["preflight_checks"]["checks"] if not check["ok"]]
+    if len(failures) != 1:
+        return False
+    failure = failures[0]
+    if (failure["code"] != "PREFLIGHT_LEGACY_MAIL_LOOP"
+            or failure["severity"] != "unknown"
+            or not failure["message"].startswith("The process table cannot be inspected,")):
+        return False
+    reasons = [reason for reason in plan["reasons"]
+               if reason["code"] not in expected_reason_codes]
+    return len(reasons) == 1 and all(
+        reasons[0][field] == failure[field] for field in ("code", "severity", "message"))
+
+
+def run(stack: Stack, *args, mode=None, explicit=False, json_output=True,
+        expected_reason_codes=()):
     env = stack_env(stack)
     argv = [str(CLI), "plan", "--home", str(stack.home)]
     if json_output:
@@ -318,7 +334,68 @@ def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
     if not json_output:
         return done.returncode, done.stdout, done
-    return done.returncode, json.loads(done.stdout), done
+    plan = json.loads(done.stdout)
+    if _only_unexpected_process_table_failure(plan, expected_reason_codes):
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        plan = json.loads(done.stdout)
+    return done.returncode, plan, done
+
+
+@pytest.mark.parametrize("case,retry", [
+    ("process-table-only", True),
+    ("expected-collision", True),
+    ("unreadable-on-retry", True),
+    ("legacy-loop-running", False),
+    ("another-preflight-failure", False),
+    ("unexpected-collision", False),
+])
+def test_run_retries_only_an_unavailable_process_table(tmp_path, monkeypatch, case, retry):
+    issue = {
+        "code": "PREFLIGHT_LEGACY_MAIL_LOOP",
+        "severity": "unknown",
+        "message": "The process table cannot be inspected, so an old Mail restart loop is unknown.",
+    }
+    if case == "legacy-loop-running":
+        issue.update(severity="blocked", message="An old Mail restart loop is still running.")
+    reasons = [issue]
+    checks = [{**issue, "ok": False}]
+    expected_reason_codes = ()
+    if case == "another-preflight-failure":
+        other = {"code": "PREFLIGHT_TOOL", "severity": "blocked", "message": "Unsafe tool"}
+        reasons.append(other)
+        checks.append({**other, "ok": False})
+    if case in {"expected-collision", "unexpected-collision"}:
+        reasons.append({"code": "AGENT_NAME_COLLISION", "severity": "blocked", "message": "Collision"})
+        if case == "expected-collision":
+            expected_reason_codes = ("AGENT_NAME_COLLISION",)
+    first = {"reasons": reasons, "preflight_checks": {"checks": checks}}
+    first_rc = 2 if any(reason["severity"] == "blocked" for reason in reasons) else 3
+    first_result = subprocess.CompletedProcess([], first_rc, json.dumps(first), "")
+    if case == "unreadable-on-retry":
+        second, second_result = first, first_result
+    else:
+        second = {"reasons": reasons[1:], "preflight_checks": {"checks": []}}
+        second_rc = 2 if second["reasons"] else 0
+        second_result = subprocess.CompletedProcess([], second_rc, json.dumps(second), "")
+    responses = iter([first_result, second_result])
+    commands = []
+
+    def run_plan(argv, **kwargs):
+        commands.append(argv)
+        return next(responses)
+
+    stack = Stack(tmp_path, projects=[])
+    try:
+        monkeypatch.setattr(subprocess, "run", run_plan)
+        rc, plan, done = run(stack, expected_reason_codes=expected_reason_codes)
+        assert len(commands) == (2 if retry else 1)
+        if retry:
+            assert commands[0] == commands[1]
+        assert plan == (second if retry else first)
+        assert done is (second_result if retry else first_result)
+        assert rc == done.returncode
+    finally:
+        stack.close()
 
 
 def digest(root: Path) -> dict[str, str]:
@@ -563,7 +640,7 @@ def test_independent_retired_name_collisions_are_planned_together(tmp_path):
     ])
     try:
         before = _snapshot(stack)
-        rc, plan, _ = run(stack)
+        rc, plan, _ = run(stack, expected_reason_codes=("AGENT_NAME_COLLISION",))
         assert (rc, plan["result"]) == (2, "blocked")
         collisions = {entry["name"]: entry for entry in plan["database"]["collisions"]["agent_names"]}
         for name in ("Gone", "Old"):

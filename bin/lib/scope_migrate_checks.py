@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from time import sleep
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -789,11 +790,11 @@ def _pid_alive(pid):
     return True
 
 
-def _process_table():
+def _process_table(*, uid=None):
     """This user's visible processes as (pid, uid, argv), or None if unreadable."""
     rows = _read_proc_processes()
     if rows is None:
-        return _darwin_processes() if sys.platform == "darwin" else _ps_processes()
+        return _darwin_processes(uid=uid) if sys.platform == "darwin" else _ps_processes()
     return rows
 
 
@@ -1729,29 +1730,39 @@ def _darwin_process_states():
     return states or None
 
 
-def _darwin_processes():
+def _darwin_processes(*, uid=None):
     states = _darwin_process_states()
     if states is None:
         return None
-    rows = [(pid, uid, _darwin_arguments(pid))
-            for pid, (uid, state) in states.items() if not state.startswith("Z")]
-    if all(arguments is not None for _, _, arguments in rows):
-        return rows
-    current = _darwin_process_states()
-    if current is None:
-        return rows
+    uid = os.getuid() if uid is None else uid
+    rows = {pid: _darwin_arguments(pid)
+            for pid, (owner, state) in states.items()
+            if owner == uid and not state.startswith("Z")}
+    pending = [pid for pid, arguments in rows.items() if arguments is None]
+    for delay in (0.05, 0.1, 0.2):
+        if not pending:
+            break
+        sleep(delay)
+        current = _darwin_process_states()
+        if current is None:
+            break
 
-    # Retry only failed reads for PIDs still alive under the original UID.
-    rechecked = []
-    for pid, uid, arguments in rows:
-        if arguments is None:
+        # Retry only failed reads for PIDs still alive under the original UID.
+        remaining = []
+        for pid in pending:
             latest = current.get(pid)
             if latest is None or latest[1].startswith("Z"):
+                del rows[pid]
                 continue
-            if latest[0] == uid:
-                arguments = _darwin_arguments(pid)
-        rechecked.append((pid, uid, arguments))
-    return rechecked
+            if latest[0] != uid:
+                continue
+            arguments = _darwin_arguments(pid)
+            if arguments is None:
+                remaining.append(pid)
+            else:
+                rows[pid] = arguments
+        pending = remaining
+    return [(pid, uid, arguments) for pid, arguments in rows.items()]
 
 
 def _ps_command():
@@ -1974,7 +1985,7 @@ def legacy_mail_loops(home, *, current_runners=(), current_pids=(), uid=None,
         return {"verified": False, "loops": []}
     current = {_normalise_path(path) for path in current_runners if isinstance(path, str)}
     current_pids = {pid for pid in current_pids if type(pid) is int}
-    rows = _process_table() if processes is None else processes
+    rows = _process_table(uid=uid) if processes is None else processes
     if rows is None:
         return {"verified": False, "loops": []}
     loops = []
