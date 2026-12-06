@@ -1298,3 +1298,61 @@ def test_direct_loopback_peer_flow_without_sender_token(
     finally:
         mail_db.reset_database_state()
         mail_config.clear_settings_cache()
+
+
+def test_runtime_defaults_remote_principal_for_single_endpoint(tmp_path: Path) -> None:
+    db_path = tmp_path / "mail.sqlite3"
+    _seed_instance_db(db_path, instance_id="inst-a", project_slug="proj-a", agent_name="AgentAlpha")
+    cert = generate_self_signed_ip_cert(tmp_path / "srv.pem", tmp_path / "srv.key", bind_ip="127.0.0.1")
+
+    ep_b = {
+        "peer_id": "pair-ab",
+        "remote_instance_id": "inst-b",
+        "base_url": "https://127.0.0.1:19443",
+        "ca_cert_path": cert["cert_path"],
+        "cert_sha256": cert["cert_sha256"],
+        "remote_principal": "peer:inst-b",
+    }
+    ep_c = {
+        "peer_id": "pair-ac",
+        "remote_instance_id": "inst-c",
+        "base_url": "https://127.0.0.1:19444",
+        "ca_cert_path": cert["cert_path"],
+        "cert_sha256": cert["cert_sha256"],
+        "remote_principal": "peer:inst-c",
+    }
+
+    def _build(name: str, **overrides: Any) -> peer_mail_cli.PeerMailRuntimeStack:
+        cfg: dict[str, Any] = {
+            "enabled": True,
+            "label": "machine-a",
+            "db_path": str(db_path),
+            "bind_ip": "127.0.0.1",
+            "https_port": 0,
+            "tls_cert_path": cert["cert_path"],
+            "tls_key_path": cert["key_path"],
+            "endpoints": [ep_b],
+        }
+        cfg.update(overrides)
+        cfg_path = tmp_path / f"{name}.json"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        return peer_mail_cli.build_peer_mail_runtime_stack(cfg_path)
+
+    # 1. Single endpoint without top-level principal (absent or empty map) defaults to endpoints[0].remote_principal.
+    stack_single = _build("single")
+    assert stack_single.https_server._resolve_principal("127.0.0.1") == "peer:inst-b"
+    stack_empty_map = _build("single-empty-map", principal_by_client_ip={})
+    assert stack_empty_map.https_server._resolve_principal("127.0.0.1") == "peer:inst-b"
+
+    # 2. Zero or two endpoints without top-level principal still fail closed.
+    stack_zero = _build("zero", endpoints=[])
+    assert stack_zero.https_server._resolve_principal("127.0.0.1") is None
+    stack_two = _build("two", endpoints=[ep_b, ep_c])
+    assert stack_two.https_server._resolve_principal("127.0.0.1") is None
+
+    # 3. Explicit top-level remote_principal or principal_by_client_ip takes precedence.
+    stack_explicit = _build("explicit-principal", remote_principal="peer:explicit")
+    assert stack_explicit.https_server._resolve_principal("127.0.0.1") == "peer:explicit"
+    stack_by_ip = _build("by-ip", principal_by_client_ip={"127.0.0.1": "peer:by-ip"})
+    assert stack_by_ip.https_server._resolve_principal("127.0.0.1") == "peer:by-ip"
+    assert stack_by_ip.https_server._resolve_principal("127.0.0.2") is None

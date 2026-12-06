@@ -179,14 +179,20 @@ def build_peer_mail_runtime_stack(
     )
 
     principal_by_ip = cfg.get("principal_by_client_ip")
+    principal_by_ip_map = (
+        principal_by_ip if isinstance(principal_by_ip, Mapping) and principal_by_ip else None
+    )
+    remote_principal = cfg.get("remote_principal")
+    if not remote_principal and not principal_by_ip_map and len(endpoints) == 1:
+        remote_principal = endpoints[0].remote_principal
     https_server = PeerMailHttpsServer(
         bind_ip=bind_ip,
         port=https_port,
         cert_path=cert_path,
         key_path=key_path,
         service=service,
-        remote_principal=cfg.get("remote_principal"),
-        principal_by_client_ip=principal_by_ip if isinstance(principal_by_ip, Mapping) else None,
+        remote_principal=remote_principal,
+        principal_by_client_ip=principal_by_ip_map,
         handshake_timeout=float(cfg.get("tls_handshake_timeout_seconds", 5.0)),
         request_timeout=float(cfg.get("http_request_timeout_seconds", 10.0)),
     )
