@@ -65,12 +65,16 @@ def _copy_consistent(source: Path, directory: Path) -> Path:
 
 def _open_copy(target: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(str(target), timeout=5.0)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA query_only=ON")
-    check = connection.execute("PRAGMA quick_check").fetchone()
-    if not check or check[0] != "ok":
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only=ON")
+        check = connection.execute("PRAGMA quick_check").fetchone()
+        if not check or check[0] != "ok":
+            raise sqlite3.DatabaseError(
+                "The Mail database snapshot is inconsistent.")
+    except BaseException:
         connection.close()
-        raise sqlite3.DatabaseError("The Mail database snapshot is inconsistent.")
+        raise
     return connection
 
 
@@ -115,11 +119,13 @@ def read_snapshot(source: Path | str, reader):
 
     The source's ``-wal`` and ``-shm`` are never opened directly by the copy
     path, so a stopped database gains no sidecars. ``reader`` is retried only
-    for ``sqlite3.DatabaseError`` (corruption or an inconsistent copy); errors
-    that describe an unsupported schema propagate unchanged.
+    for ``sqlite3.DatabaseError`` (corruption or an inconsistent copy);
+    ``sqlite3.OperationalError`` and other errors that describe an unsupported
+    schema propagate unchanged.
     """
     source = Path(source)
     last: BaseException | None = None
+    changed = False
     for _attempt in range(COPY_ATTEMPTS):
         directory = tempfile.TemporaryDirectory(prefix="orrery-sqlite-snapshot-")
         connection = None
@@ -127,6 +133,8 @@ def read_snapshot(source: Path | str, reader):
             target = _copy_consistent(source, Path(directory.name))
             connection = _open_copy(target)
         except (OSError, sqlite3.Error, _SnapshotChanged) as exc:
+            if isinstance(exc, _SnapshotChanged):
+                changed = True
             last = exc
             if connection is not None:
                 connection.close()
@@ -134,12 +142,14 @@ def read_snapshot(source: Path | str, reader):
             continue
         try:
             return reader(connection)
+        except sqlite3.OperationalError:
+            raise
         except sqlite3.DatabaseError as exc:
             last = exc
         finally:
             connection.close()
             directory.cleanup()
-    if _sidecar_exists(source):
+    if changed and _sidecar_exists(source):
         try:
             return _read_with_backup(source, reader)
         except (OSError, sqlite3.Error) as exc:
