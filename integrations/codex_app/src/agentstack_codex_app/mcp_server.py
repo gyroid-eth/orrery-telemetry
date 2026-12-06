@@ -14,7 +14,6 @@ import re
 import stat
 import sys
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -52,11 +51,8 @@ else:
 SERVER_NAME = "agentstack"
 SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
-PEER_MAIL_CAPABILITY = "peer_mail_v1"
 _AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
 _PEER_ADDRESS = re.compile(r"@?[A-Za-z][A-Za-z0-9_-]{0,127}@[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-_OPAQUE_REF_TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
-_PEER_CURSOR_MAX_LEN = 256
 _IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 
 
@@ -82,7 +78,6 @@ class ProxyConfig:
     # direct binding can only call itself a root, which a child told "your
     # parent is X" reads as an identity mismatch (WSL2 report, 2026-10-01).
     parent_agent: str | None = None
-    peer_mail_enabled: bool = False
 
     @property
     def is_direct(self) -> bool:
@@ -126,8 +121,6 @@ class ProxyConfig:
             raise ValueError(
                 "AGENTSTACK_CODEX_APP_BOOTSTRAP_WAIT must be between 0 and 5"
             )
-        peer_mail_raw = (env.get("AGENTSTACK_PEER_MAIL_ENABLED") or "").strip().lower()
-        peer_mail_enabled = peer_mail_raw in {"1", "true", "yes", "on"}
         return cls(
             runtime_dir=runtime_dir_from_env(env),
             endpoint=endpoint,
@@ -138,7 +131,6 @@ class ProxyConfig:
             token_file=direct_token_file,
             program=direct_program,
             parent_agent=direct_parent,
-            peer_mail_enabled=peer_mail_enabled,
         )
 
 
@@ -154,7 +146,6 @@ class AgentStackProxy:
         bootstrap_wait_seconds: float = 1.0,
         poll_interval: float = 0.05,
         sleeper: Callable[[float], None] = time.sleep,
-        peer_mail_enabled: bool = False,
     ) -> None:
         self.identities = identities
         self.snapshots = snapshots
@@ -162,20 +153,8 @@ class AgentStackProxy:
         self.bootstrap_wait_seconds = bootstrap_wait_seconds
         self.poll_interval = poll_interval
         self.sleeper = sleeper
-        self._peer_mail_requested = bool(peer_mail_enabled)
-        self._peer_mail_verified: bool | None = None
         self._binding: dict[str, Any] | None = None
         self._owner_token: str | None = None
-
-    @property
-    def peer_mail_enabled(self) -> bool:
-        """Expose peer_mail_v1 ONLY when requested AND confirmed by the Mail server's health_check."""
-        if not self._peer_mail_requested:
-            return False
-        if self._peer_mail_verified is None:
-            checker = getattr(self.agent_mail, "supports_peer_mail_v1", None)
-            self._peer_mail_verified = bool(checker()) if callable(checker) else False
-        return self._peer_mail_verified
 
     def candidate_reservations(
         self,
@@ -246,64 +225,33 @@ class AgentStackProxy:
         since_ts: str | None = None,
         topic: str | None = None,
         since_id: int | None = None,
-        peer_cursor: str | None = None,
-        peer_message_ref: dict[str, Any] | None = None,
-        mail_capability: str | None = None,
-    ) -> list[dict[str, Any]] | dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         binding, owner_token = self._resolve(session_id, agent_id)
         if not _is_integer(limit) or not 1 <= limit <= 100:
-            raise ProxyError("INVALID_REQUEST: limit must be between 1 and 100")
+            raise ProxyError("limit must be between 1 and 100")
         _optional_text(since_ts, "since_ts", 128)
         _optional_text(topic, "topic", 64)
         if not valid_inbox_cursor(since_id):
             raise ProxyError(INBOX_CURSOR_ERROR)
-        urgent_flag = _boolean(urgent_only, "urgent_only")
-        bodies_flag = _boolean(include_bodies, "include_bodies")
-        extra_kwargs: dict[str, Any] = {}
-        wants_peer = _validate_peer_capability(mail_capability, enabled=self.peer_mail_enabled)
-        has_remote_param = (peer_cursor is not None) or (peer_message_ref is not None)
-        if has_remote_param and not wants_peer:
-            raise ProxyError(
-                f"PEER_MAIL_UNSUPPORTED: remote fetch_inbox requires explicit mail_capability={PEER_MAIL_CAPABILITY!r}"
-            )
-        if wants_peer:
-            if not self.peer_mail_enabled:
-                raise ProxyError("PEER_MAIL_UNSUPPORTED: remote inbox requires verified peer_mail_v1 capability")
-            if since_id is not None or since_ts is not None or urgent_flag or topic is not None:
-                raise ProxyError(
-                    "INVALID_REQUEST: remote fetch_inbox cannot be combined with since_id, since_ts, urgent_only, or topic"
-                )
-            if peer_cursor is not None and peer_message_ref is not None:
-                raise ProxyError("INVALID_REQUEST: peer_cursor and peer_message_ref are mutually exclusive")
-            if peer_cursor is not None:
-                extra_kwargs["peer_cursor"] = _required_text(peer_cursor, "peer_cursor", _PEER_CURSOR_MAX_LEN)
-            if peer_message_ref is not None:
-                extra_kwargs["peer_message_ref"] = _validate_opaque_ref(peer_message_ref, "peer_message_ref")
-                if not bodies_flag:
-                    raise ProxyError(
-                        "INVALID_REQUEST: single-item remote fetch_inbox with peer_message_ref requires include_bodies=true"
-                    )
-            extra_kwargs["mail_capability"] = PEER_MAIL_CAPABILITY
         return self.agent_mail.fetch_inbox(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
             registration_token=owner_token,
             limit=limit,
-            urgent_only=urgent_flag,
-            include_bodies=bodies_flag,
+            urgent_only=_boolean(urgent_only, "urgent_only"),
+            include_bodies=_boolean(include_bodies, "include_bodies"),
             since_ts=since_ts,
             topic=topic,
             since_id=since_id,
-            **extra_kwargs,
         )
 
     def send_message(
         self,
         session_id: str,
         *,
+        to: list[str],
         subject: str,
         body_md: str,
-        to: list[str] | None = None,
         agent_id: str | None = None,
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
@@ -311,69 +259,17 @@ class AgentStackProxy:
         ack_required: bool = False,
         thread_id: str | None = None,
         topic: str | None = None,
-        peer_recipient_ref: dict[str, Any] | None = None,
-        request_uuid: str | None = None,
-        mail_capability: str | None = None,
     ) -> dict[str, Any]:
         binding, owner_token = self._resolve(session_id, agent_id)
-        allow_peer = self.peer_mail_enabled
-        wants_peer = _validate_peer_capability(mail_capability, enabled=allow_peer)
-        raw_addrs = [
-            addr
-            for group in (to, cc, bcc)
-            if isinstance(group, list)
-            for addr in group
-            if isinstance(addr, str)
-        ]
-        has_remote_indicator = (
-            (peer_recipient_ref is not None)
-            or (request_uuid is not None)
-            or any("@" in addr for addr in raw_addrs)
-        )
-        if has_remote_indicator and not wants_peer:
-            raise ProxyError(
-                f"PEER_MAIL_UNSUPPORTED: remote send_message requires explicit mail_capability={PEER_MAIL_CAPABILITY!r}"
-            )
-        clean_ref: dict[str, Any] | None = None
-        clean_uuid: str | None = None
-        if wants_peer:
-            if not allow_peer:
-                raise ProxyError("PEER_MAIL_UNSUPPORTED: remote send_message requires verified peer_mail_v1 capability")
-            clean_uuid = _validate_request_uuid(request_uuid)
-            if peer_recipient_ref is not None:
-                clean_ref = _validate_opaque_ref(peer_recipient_ref, "peer_recipient_ref")
-        recipients = _agent_names(
-            to, "to", required=(clean_ref is None), allow_peer=wants_peer
-        )
-        carbon_copy = _agent_names(cc, "cc", allow_peer=wants_peer)
-        blind_copy = _agent_names(bcc, "bcc", allow_peer=wants_peer)
+        recipients = _agent_names(to, "to", required=True)
+        carbon_copy = _agent_names(cc, "cc")
+        blind_copy = _agent_names(bcc, "bcc")
         _required_text(subject, "subject", 500)
         _required_text(body_md, "body_md", 100_000)
         _optional_text(thread_id, "thread_id", 128)
         _optional_text(topic, "topic", 64)
         if importance not in _IMPORTANCE:
             raise ProxyError("importance must be low, normal, high, or urgent")
-        if wants_peer:
-            if clean_ref is None:
-                if len(recipients or []) != 1 or any("@" not in target for target in (recipients or [])):
-                    raise ProxyError(
-                        "INVALID_REQUEST: peer_mail_v1 send_message requires exactly one remote recipient in 'to'"
-                    )
-            elif recipients is not None and (len(recipients) != 1 or "@" not in recipients[0]):
-                raise ProxyError(
-                    "INVALID_REQUEST: peer_mail_v1 send_message with peer_recipient_ref requires at most one remote recipient"
-                )
-            if carbon_copy or blind_copy:
-                raise ProxyError("INVALID_REQUEST: peer_mail_v1 send_message does not allow cc or bcc")
-            if thread_id is not None:
-                raise ProxyError("INVALID_REQUEST: peer_mail_v1 send_message does not allow arbitrary thread_id")
-        extra_kwargs: dict[str, Any] = {}
-        if clean_ref is not None:
-            extra_kwargs["peer_recipient_ref"] = clean_ref
-        if clean_uuid is not None:
-            extra_kwargs["request_uuid"] = clean_uuid
-        if wants_peer:
-            extra_kwargs["mail_capability"] = PEER_MAIL_CAPABILITY
         return self.agent_mail.send_message(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
@@ -387,66 +283,6 @@ class AgentStackProxy:
             ack_required=_boolean(ack_required, "ack_required"),
             thread_id=thread_id,
             topic=topic,
-            **extra_kwargs,
-        )
-
-    def reply_message(
-        self,
-        session_id: str,
-        *,
-        body_md: str,
-        agent_id: str | None = None,
-        message_id: int | None = None,
-        peer_message_ref: dict[str, Any] | None = None,
-        to: list[str] | None = None,
-        cc: list[str] | None = None,
-        bcc: list[str] | None = None,
-        subject_prefix: str = "Re:",
-        request_uuid: str | None = None,
-        mail_capability: str | None = None,
-    ) -> dict[str, Any]:
-        if not self.peer_mail_enabled:
-            raise ProxyError("PEER_MAIL_UNSUPPORTED: reply_message is not enabled without verified peer_mail_v1 capability")
-        binding, owner_token = self._resolve(session_id, agent_id)
-        wants_peer = _validate_peer_capability(mail_capability, enabled=True)
-        has_remote_indicator = (peer_message_ref is not None) or (request_uuid is not None)
-        if has_remote_indicator and not wants_peer:
-            raise ProxyError(
-                f"PEER_MAIL_UNSUPPORTED: remote reply_message requires explicit mail_capability={PEER_MAIL_CAPABILITY!r}"
-            )
-        _required_text(body_md, "body_md", 100_000)
-        _required_text(subject_prefix, "subject_prefix", 64)
-        if message_id is not None:
-            _positive_ids([message_id], "message_id")
-        clean_ref: dict[str, Any] | None = None
-        clean_uuid: str | None = None
-        if wants_peer:
-            if message_id is not None:
-                raise ProxyError("INVALID_REQUEST: message_id and peer_message_ref are mutually exclusive")
-            if peer_message_ref is None:
-                raise ProxyError("INVALID_REQUEST: remote reply_message requires peer_message_ref")
-            clean_ref = _validate_opaque_ref(peer_message_ref, "peer_message_ref")
-            clean_uuid = _validate_request_uuid(request_uuid)
-            if cc or bcc:
-                raise ProxyError("INVALID_REQUEST: peer_mail_v1 reply_message does not allow cc or bcc")
-        elif message_id is None:
-            raise ProxyError("INVALID_REQUEST: reply_message requires message_id or peer_message_ref")
-        recipients = _agent_names(to, "to", allow_peer=wants_peer)
-        carbon_copy = _agent_names(cc, "cc", allow_peer=False)
-        blind_copy = _agent_names(bcc, "bcc", allow_peer=False)
-        return self.agent_mail.reply_message(
-            project_key=binding["project_key"],
-            agent_name=binding["agent_name"],
-            registration_token=owner_token,
-            body_md=body_md,
-            message_id=message_id,
-            peer_message_ref=clean_ref,
-            to=recipients,
-            cc=carbon_copy,
-            bcc=blind_copy,
-            subject_prefix=subject_prefix,
-            request_uuid=clean_uuid,
-            mail_capability=PEER_MAIL_CAPABILITY if wants_peer else None,
         )
 
     def acknowledge_message(
@@ -538,7 +374,6 @@ class AgentStackProxy:
         *,
         name: str,
         agent_id: str | None = None,
-        mail_capability: str | None = None,
     ) -> dict[str, Any]:
         """Look up another agent's profile, e.g. to confirm a recipient name.
 
@@ -549,27 +384,11 @@ class AgentStackProxy:
         `_dispatch` after bootstrap.
         """
         binding, owner_token = self._resolve(session_id, agent_id)
-        allow_peer = self.peer_mail_enabled
-        wants_peer = _validate_peer_capability(mail_capability, enabled=allow_peer)
-        has_remote_indicator = isinstance(name, str) and "@" in name
-        if has_remote_indicator and not wants_peer:
-            raise ProxyError(
-                f"PEER_MAIL_UNSUPPORTED: remote whois requires explicit mail_capability={PEER_MAIL_CAPABILITY!r}"
-            )
-        extra_kwargs: dict[str, Any] = {}
-        if wants_peer:
-            if not isinstance(name, str) or _PEER_ADDRESS.fullmatch(name) is None:
-                raise ProxyError("INVALID_REQUEST: remote whois name must match '@Name@machine' or 'Name@machine'")
-            target = name
-            extra_kwargs["caller_agent_name"] = binding["agent_name"]
-            extra_kwargs["mail_capability"] = PEER_MAIL_CAPABILITY
-        else:
-            target = _agent_names([name], "name", required=True, allow_peer=False)[0]
+        target = _agent_names([name], "name", required=True)[0]
         return self.agent_mail.whois(
             project_key=binding["project_key"],
             agent_name=target,
             registration_token=owner_token,
-            **extra_kwargs,
         )
 
     def show_files(
@@ -603,7 +422,7 @@ class AgentStackProxy:
             parent_agent = binding.get("parent_agent")
             lineage["kind"] = "child" if parent_agent else "root"
             lineage["parent_agent"] = parent_agent
-        payload = {
+        return {
             "external_id": binding["external_id"],
             "surface": binding["surface"],
             "session_id": binding["session_id"],
@@ -627,9 +446,6 @@ class AgentStackProxy:
             ),
             "lineage": lineage,
         }
-        if self.peer_mail_enabled:
-            payload["mail_capability"] = PEER_MAIL_CAPABILITY
-        return payload
 
     def bind_direct(
         self,
@@ -726,30 +542,24 @@ class StdioMcpServer:
                 if isinstance(params, dict)
                 else None
             )
-            capabilities: dict[str, Any] = {"tools": {"listChanged": False}}
-            init_result: dict[str, Any] = {
-                "protocolVersion": (
-                    requested if isinstance(requested, str)
-                    else DEFAULT_PROTOCOL_VERSION
-                ),
-                "capabilities": capabilities,
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "version": SERVER_VERSION,
+            return _rpc_result(
+                request_id,
+                {
+                    "protocolVersion": (
+                        requested if isinstance(requested, str)
+                        else DEFAULT_PROTOCOL_VERSION
+                    ),
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": SERVER_VERSION,
+                    },
                 },
-            }
-            if self.proxy.peer_mail_enabled:
-                init_result["mail_capability"] = PEER_MAIL_CAPABILITY
-            return _rpc_result(request_id, init_result)
+            )
         if method == "ping":
             return _rpc_result(request_id, {})
         if method == "tools/list":
-            tools = (
-                peer_mail_tool_definitions()
-                if self.proxy.peer_mail_enabled
-                else TOOL_DEFINITIONS
-            )
-            return _rpc_result(request_id, {"tools": tools})
+            return _rpc_result(request_id, {"tools": TOOL_DEFINITIONS})
         if method == "tools/call":
             params = request.get("params")
             if not isinstance(params, dict):
@@ -809,8 +619,6 @@ def _dispatch(
         "show_files": proxy.show_files,
         "whois": proxy.whois,
     }
-    if proxy.peer_mail_enabled:
-        handlers["reply_message"] = proxy.reply_message
     handler = handlers.get(name)
     if handler is None:
         raise ProxyError("tool is not allowlisted")
@@ -849,7 +657,6 @@ def _dispatch(
             "project_key",
             "agent_name",
             "sender_name",
-            "caller_agent_name",
         }.intersection(call_arguments)
         if supplied_identity:
             raise ProxyError(
@@ -913,7 +720,6 @@ def _dispatch(
         ("project_key", "project_key"),
         ("agent_name", "agent_name"),
         ("sender_name", "agent_name"),
-        ("caller_agent_name", "agent_name"),
     ):
         if field not in call_arguments:
             continue
@@ -927,7 +733,7 @@ def _dispatch(
             )
     # Anything else the schema does not list would reach the handler as
     # "unexpected keyword argument", which names neither the cause nor the fix.
-    accepted = _accepted_arguments(name, peer_mail_enabled=proxy.peer_mail_enabled)
+    accepted = _accepted_arguments(name)
     unknown = sorted(set(call_arguments) - accepted - {"session_id", "agent_id"})
     if unknown:
         raise ProxyError(
@@ -943,9 +749,8 @@ _MODEL_SUPPLIED_CREDENTIALS = ("registration_token", "sender_token")
 _RAW_WHOIS_OPTIONS = ("include_recent_commits", "commit_limit", "format")
 
 
-def _accepted_arguments(name: str, *, peer_mail_enabled: bool = False) -> set[str]:
-    definitions = peer_mail_tool_definitions() if peer_mail_enabled else TOOL_DEFINITIONS
-    for tool in definitions:
+def _accepted_arguments(name: str) -> set[str]:
+    for tool in TOOL_DEFINITIONS:
         if tool["name"] == name:
             return set(tool["inputSchema"]["properties"])
     return set()
@@ -965,45 +770,8 @@ def _optional_text(value: Any, field: str, maximum: int) -> str | None:
     return _required_text(value, field, maximum)
 
 
-def _validate_peer_capability(value: Any, *, enabled: bool) -> bool:
-    if value is None:
-        return False
-    if not enabled:
-        raise ProxyError("PEER_MAIL_UNSUPPORTED: mail_capability requires verified peer_mail_v1 support")
-    if value != PEER_MAIL_CAPABILITY:
-        raise ProxyError(
-            f"PEER_MAIL_UNSUPPORTED: unsupported mail_capability {value!r}; expected {PEER_MAIL_CAPABILITY!r}"
-        )
-    return True
-
-
-def _validate_opaque_ref(value: Any, field: str) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value.keys()) != {"v", "ref"}:
-        raise ProxyError(f"INVALID_REQUEST: {field} must be an object with exact keys 'v' and 'ref'")
-    version = value.get("v")
-    token = value.get("ref")
-    if type(version) is not int or version != 1:
-        raise ProxyError(f"INVALID_REQUEST: {field}.v must be integer 1")
-    if not isinstance(token, str) or _OPAQUE_REF_TOKEN.fullmatch(token) is None:
-        raise ProxyError(f"INVALID_REQUEST: {field}.ref must be a valid opaque token string")
-    return {"v": 1, "ref": token}
-
-
-def _validate_request_uuid(value: Any) -> str:
-    if not isinstance(value, str) or not value:
-        raise ProxyError("INVALID_REQUEST: request_uuid is required and must be a canonical UUID string")
-    try:
-        parsed = uuid.UUID(value)
-    except (ValueError, AttributeError, TypeError) as exc:
-        raise ProxyError("INVALID_REQUEST: request_uuid must be a canonical UUID string") from exc
-    canonical = str(parsed)
-    if value.lower() != canonical:
-        raise ProxyError("INVALID_REQUEST: request_uuid must be a canonical hyphenated UUID string")
-    return canonical
-
-
 def _agent_names(
-    values: Any, field: str, *, required: bool = False, allow_peer: bool = False
+    values: Any, field: str, *, required: bool = False
 ) -> list[str] | None:
     if values is None:
         if required:
@@ -1018,7 +786,7 @@ def _agent_names(
         if not isinstance(value, str):
             raise ProxyError(f"{field} contains an invalid agent name")
         valid_local = _AGENT_NAME.fullmatch(value) is not None
-        valid_peer = allow_peer and _PEER_ADDRESS.fullmatch(value) is not None
+        valid_peer = _PEER_ADDRESS.fullmatch(value) is not None
         if not (valid_local or valid_peer):
             raise ProxyError(f"{field} contains an invalid agent name")
         normalized.append(value)
@@ -1333,82 +1101,6 @@ TOOL_DEFINITIONS = [
 ]
 
 
-def peer_mail_tool_definitions() -> list[dict[str, Any]]:
-    """Return the bound proxy tool definitions extended with peer_mail_v1 capabilities."""
-    cap_schema = {"type": ["string", "null"], "enum": [PEER_MAIL_CAPABILITY, None]}
-    opaque_ref_schema = {
-        "type": ["object", "null"],
-        "additionalProperties": False,
-        "properties": {
-            "v": {"type": "integer", "const": 1},
-            "ref": {"type": "string", "minLength": 16, "maxLength": 128},
-        },
-        "required": ["v", "ref"],
-    }
-    tools: list[dict[str, Any]] = []
-    for base in TOOL_DEFINITIONS:
-        item = json.loads(json.dumps(base))
-        if item["name"] == "fetch_inbox":
-            props = item["inputSchema"]["properties"]
-            props["peer_cursor"] = {"type": ["string", "null"], "minLength": 1, "maxLength": _PEER_CURSOR_MAX_LEN}
-            props["peer_message_ref"] = json.loads(json.dumps(opaque_ref_schema))
-            props["mail_capability"] = cap_schema
-            item["description"] = (
-                "Fetch this bound agent's local inbox (since_id -> list) or remote "
-                "peer inbox under mail_capability='peer_mail_v1' (peer_cursor or "
-                "opaque object peer_message_ref with include_bodies=true -> "
-                "{items, next_peer_cursor}) without exposing credentials."
-            )
-        elif item["name"] == "send_message":
-            props = item["inputSchema"]["properties"]
-            props["to"] = {"type": ["array", "null"], "items": {"type": "string"}, "minItems": 1}
-            props["peer_recipient_ref"] = json.loads(json.dumps(opaque_ref_schema))
-            props["request_uuid"] = {"type": ["string", "null"], "minLength": 36, "maxLength": 36}
-            props["mail_capability"] = cap_schema
-            item["inputSchema"]["required"] = ["subject", "body_md"]
-            item["description"] = (
-                "Send an ORRERY Mail message as this bound agent (locally or to "
-                "a single remote recipient under mail_capability='peer_mail_v1' "
-                "with required UUID request_uuid and opaque peer_recipient_ref "
-                "or '@Name@machine')."
-            )
-        elif item["name"] == "whois":
-            props = item["inputSchema"]["properties"]
-            props["name"]["maxLength"] = 258
-            props["mail_capability"] = cap_schema
-            item["description"] = (
-                "Look up one local agent by exact name or confirm a remote peer "
-                "recipient using '@Name@machine' / 'Name@machine' under "
-                "mail_capability='peer_mail_v1' (returns opaque object peer_recipient_ref)."
-            )
-        tools.append(item)
-    tools.append(
-        {
-            "name": "reply_message",
-            "description": (
-                "Reply to a local message (message_id) or an ingested remote "
-                "peer message under mail_capability='peer_mail_v1' with required "
-                "UUID request_uuid and opaque peer_message_ref as this bound agent."
-            ),
-            "inputSchema": _schema(
-                {
-                    "message_id": {"type": ["integer", "null"], "minimum": 1},
-                    "peer_message_ref": json.loads(json.dumps(opaque_ref_schema)),
-                    "body_md": {"type": "string", "minLength": 1},
-                    "to": {"type": ["array", "null"], "items": {"type": "string"}},
-                    "cc": {"type": ["array", "null"], "items": {"type": "string"}},
-                    "bcc": {"type": ["array", "null"], "items": {"type": "string"}},
-                    "subject_prefix": {"type": "string", "minLength": 1, "maxLength": 64},
-                    "request_uuid": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
-                    "mail_capability": cap_schema,
-                },
-                ["body_md"],
-            ),
-        }
-    )
-    return tools
-
-
 def serve() -> None:
     """Start the allowlisted MCP proxy over stdio."""
 
@@ -1441,7 +1133,6 @@ def serve() -> None:
         snapshots,
         AgentMailClient(transport),
         bootstrap_wait_seconds=config.bootstrap_wait_seconds,
-        peer_mail_enabled=config.peer_mail_enabled,
     )
     if config.is_direct:
         proxy.bind_direct(

@@ -1,4 +1,4 @@
-"""Authenticated HTTPS ingress and outbound TLS-pinned transport for Peer-Mail v1."""
+"""Mutual-TLS (mTLS) HTTPS transport and ECDSA P-256 cert helpers for Peer Mail."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ import secrets
 import socket
 import ssl
 import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 from urllib.parse import urlparse
 
 from cryptography import x509
@@ -24,23 +26,31 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from .peer_mail_service import PeerMailService, PeerMailServiceError, WireHttpResponse
-from .peer_mail_wire import (
-    ERROR_INVALID_REQUEST,
-    ERROR_NOT_AUTHORIZED,
-    ERROR_UNAVAILABLE,
-    HEADER_META,
-    HEADER_SIGNATURE,
-    PROTOCOL_VERSION,
-    VALID_PATHS,
-    canonical_json_bytes,
-)
+DELIVER_PATH = "/v1/deliver"
+MAX_DELIVER_BODY_BYTES = 256 * 1024  # 256 KiB
 
-MAX_INGRESS_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+class PeerMailDeliveryError(RuntimeError):
+    """Structured error raised when outbound Peer Mail delivery fails."""
+
+    def __init__(self, code: str, message: str, *, status: int = 500) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = int(status)
+
+
+@dataclass(frozen=True, slots=True)
+class PeerEndpoint:
+    """Configured remote Peer Mail HTTPS endpoint pinned by leaf cert SHA-256."""
+
+    label: str
+    base_url: str
+    ca_cert_path: str
+    cert_sha256: str
 
 
 # ---------------------------------------------------------------------------
-# Explicit IP & TLS Certificate / Fingerprint Helpers
+# Explicit IP & mTLS Certificate / Fingerprint Helpers
 # ---------------------------------------------------------------------------
 
 
@@ -86,10 +96,10 @@ def generate_self_signed_ip_cert(
     key_path: str | Path,
     *,
     bind_ip: str,
-    days: int = 30,
+    days: int = 90,
     common_name: str | None = None,
 ) -> dict[str, Any]:
-    """Generate a self-signed ECDSA P-256 certificate pinned to an explicit IP SAN with 0o600 private key."""
+    """Generate a self-signed ECDSA P-256 mTLS certificate (serverAuth + clientAuth) with 0o600 key."""
     ip_obj = validate_explicit_bind_ip(bind_ip)
     if type(days) is not int or days < 1 or days > 3650:
         raise ValueError("days must be an integer between 1 and 3650")
@@ -128,7 +138,7 @@ def generate_self_signed_ip_cert(
             critical=True,
         )
         .add_extension(
-            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]),
             critical=False,
         )
         .sign(private_key=private_key, algorithm=hashes.SHA256())
@@ -166,8 +176,40 @@ def generate_self_signed_ip_cert(
     }
 
 
+def _normalize_peers(peers: Mapping[str, PeerEndpoint] | Sequence[PeerEndpoint]) -> list[PeerEndpoint]:
+    items = list(peers.values()) if isinstance(peers, Mapping) else list(peers)
+    normalized: list[PeerEndpoint] = []
+    seen_labels: set[str] = set()
+    for ep in items:
+        parsed = urlparse(ep.base_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.port is None:
+            raise ValueError(f"peer base_url must be https://<ip>:<port>, got {ep.base_url!r}")
+        if parsed.query or parsed.fragment or (parsed.path not in {"", "/"}):
+            raise ValueError(f"peer base_url must not contain path/query/fragment: {ep.base_url!r}")
+        validate_explicit_bind_ip(parsed.hostname)
+        fp = ep.cert_sha256.strip().lower()
+        if len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
+            raise ValueError(f"peer {ep.label!r} cert_sha256 must be a 64-char hex SHA-256 digest")
+        ca_path = Path(ep.ca_cert_path)
+        if not ca_path.is_file():
+            raise FileNotFoundError(f"peer {ep.label!r} ca_cert_path does not exist: {ca_path}")
+        label_key = ep.label.lower()
+        if label_key in seen_labels:
+            raise ValueError(f"duplicate peer label: {ep.label!r}")
+        seen_labels.add(label_key)
+        normalized.append(
+            PeerEndpoint(
+                label=ep.label,
+                base_url=ep.base_url.rstrip("/"),
+                ca_cert_path=str(ca_path),
+                cert_sha256=fp,
+            )
+        )
+    return normalized
+
+
 # ---------------------------------------------------------------------------
-# Dedicated HTTPS Ingress Server (In-Process PeerMailService)
+# Dedicated mTLS HTTPS Ingress Server (Single Route: POST /v1/deliver)
 # ---------------------------------------------------------------------------
 
 
@@ -182,7 +224,7 @@ class _PeerHttpsThreadingServer(ThreadingHTTPServer):
 
 
 class PeerMailHttpsServer:
-    """Dedicated TLS 1.2+ HTTPS ingress bound to an explicit non-wildcard IP calling PeerMailService directly."""
+    """mTLS HTTPS server bound to an explicit non-wildcard IP serving POST /v1/deliver."""
 
     def __init__(
         self,
@@ -191,11 +233,9 @@ class PeerMailHttpsServer:
         port: int,
         cert_path: str | Path,
         key_path: str | Path,
-        service: PeerMailService,
-        remote_principal: str | None = None,
-        principal_by_client_ip: Mapping[str, str] | None = None,
-        remote_principal_resolver: Callable[[str], str | None] | None = None,
-        max_body_bytes: int = MAX_INGRESS_BODY_BYTES,
+        peers: Mapping[str, PeerEndpoint] | Sequence[PeerEndpoint],
+        on_deliver: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]],
+        max_body_bytes: int = MAX_DELIVER_BODY_BYTES,
         handshake_timeout: float = 5.0,
         request_timeout: float = 10.0,
     ) -> None:
@@ -209,14 +249,15 @@ class PeerMailHttpsServer:
         if not self.cert_path.is_file() or not self.key_path.is_file():
             raise FileNotFoundError("HTTPS cert_path and key_path must exist")
         self.cert_sha256 = cert_sha256_fingerprint(self.cert_path)
-        self._service = service
-        self._remote_principal = remote_principal
-        self._principal_by_client_ip = (
-            {str(ipaddress.ip_address(k.strip("[]"))): str(v) for k, v in principal_by_client_ip.items()}
-            if principal_by_client_ip is not None
-            else None
-        )
-        self._remote_principal_resolver = remote_principal_resolver
+        self._peers = _normalize_peers(peers)
+        self._peer_pins: list[tuple[str, str]] = []
+        seen_fps: set[str] = set()
+        for ep in self._peers:
+            if ep.cert_sha256 in seen_fps:
+                raise ValueError(f"duplicate peer cert_sha256 across peers: {ep.cert_sha256}")
+            seen_fps.add(ep.cert_sha256)
+            self._peer_pins.append((ep.cert_sha256, ep.label))
+        self._on_deliver = on_deliver
         self.max_body_bytes = int(max_body_bytes)
         self.handshake_timeout = max(0.1, float(handshake_timeout))
         self.request_timeout = max(0.1, float(request_timeout))
@@ -234,49 +275,46 @@ class PeerMailHttpsServer:
         host = f"[{self.bind_ip}]" if self._ip_obj.version == 6 else self.bind_ip
         return f"https://{host}:{self.bound_port}"
 
-    def _resolve_principal(self, client_ip: str) -> str | None:
-        if self._remote_principal_resolver is not None:
-            return self._remote_principal_resolver(client_ip)
-        if self._principal_by_client_ip is not None:
-            try:
-                norm_ip = str(ipaddress.ip_address(client_ip.strip("[]")))
-            except ValueError:
-                return None
-            return self._principal_by_client_ip.get(norm_ip)
-        return self._remote_principal
+    def _identify_peer_label(self, conn: Any) -> str | None:
+        getpeercert = getattr(conn, "getpeercert", None)
+        if getpeercert is None:
+            return None
+        peer_der = getpeercert(binary_form=True)
+        if not peer_der:
+            return None
+        actual_fp = hashlib.sha256(peer_der).hexdigest()
+        matched: str | None = None
+        for expected_fp, label in self._peer_pins:
+            if hmac.compare_digest(actual_fp, expected_fp):
+                matched = label
+        return matched
 
     def start(self) -> None:
         if self._httpd is not None:
             return
         owner = self
 
-        class _IngressHandler(BaseHTTPRequestHandler):
+        class _DeliverHandler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
-            def _send_raw(self, status: int, body_bytes: bytes, extra_headers: Mapping[str, str] | None = None) -> None:
+            def _send_json(self, status: int, body: Mapping[str, Any]) -> None:
+                raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body_bytes)))
+                self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")
-                if extra_headers:
-                    for hk, hv in extra_headers.items():
-                        self.send_header(hk, hv)
                 self.end_headers()
                 if self.command != "HEAD":
-                    self.wfile.write(body_bytes)
-
-            def _reject(self, status: int, code: str) -> None:
-                payload = canonical_json_bytes({"v": PROTOCOL_VERSION, "code": code})
-                self._send_raw(status, payload)
+                    self.wfile.write(raw)
 
             def _handle_non_post(self) -> None:
-                if self.path not in VALID_PATHS:
-                    self._reject(404, ERROR_INVALID_REQUEST)
+                if self.path != DELIVER_PATH:
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
                     return
-                self._reject(405, ERROR_INVALID_REQUEST)
+                self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
 
             do_GET = _handle_non_post
             do_PUT = _handle_non_post
@@ -286,68 +324,61 @@ class PeerMailHttpsServer:
             do_OPTIONS = _handle_non_post
 
             def do_POST(self) -> None:
-                if self.path not in VALID_PATHS:
-                    self._reject(404, ERROR_INVALID_REQUEST)
+                if self.path != DELIVER_PATH:
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
+                    return
+
+                peer_label = owner._identify_peer_label(self.connection)
+                if peer_label is None:
+                    self._send_json(403, {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."})
                     return
 
                 content_length_raw = self.headers.get("Content-Length")
                 if content_length_raw is None:
-                    self._reject(400, ERROR_INVALID_REQUEST)
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Content-Length header is required."})
                     return
                 try:
                     content_length = int(content_length_raw)
                 except ValueError:
-                    self._reject(400, ERROR_INVALID_REQUEST)
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Invalid Content-Length header."})
                     return
                 if content_length < 0:
-                    self._reject(400, ERROR_INVALID_REQUEST)
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Negative Content-Length."})
                     return
                 if content_length > owner.max_body_bytes:
-                    self._reject(413, ERROR_INVALID_REQUEST)
+                    self._send_json(
+                        413,
+                        {"error": "PAYLOAD_TOO_LARGE", "message": f"Payload exceeds {owner.max_body_bytes} bytes."},
+                    )
                     return
 
                 body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
                 if len(body_bytes) != content_length:
-                    self._reject(400, ERROR_INVALID_REQUEST)
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Truncated request body."})
                     return
 
-                meta_vals = self.headers.get_all(HEADER_META) or []
-                sig_vals = self.headers.get_all(HEADER_SIGNATURE) or []
-                if len(meta_vals) != 1 or len(sig_vals) != 1:
-                    self._reject(403, ERROR_NOT_AUTHORIZED)
-                    return
-
-                client_ip = str(self.client_address[0])
-                principal = owner._resolve_principal(client_ip)
-                if not principal:
-                    self._reject(403, ERROR_NOT_AUTHORIZED)
-                    return
-
-                fwd_headers = {
-                    HEADER_META: meta_vals[0],
-                    HEADER_SIGNATURE: sig_vals[0],
-                }
                 try:
-                    resp = owner._service.handle_wire_request(
-                        method="POST",
-                        path=self.path,
-                        headers=fwd_headers,
-                        body_bytes=body_bytes,
-                        remote_principal=principal,
-                    )
+                    payload = json.loads(body_bytes.decode("utf-8"))
                 except Exception:
-                    self._reject(503, ERROR_UNAVAILABLE)
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be valid UTF-8 JSON."})
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be a JSON object."})
                     return
 
-                out_headers: dict[str, str] = {}
-                for hk in (HEADER_META, HEADER_SIGNATURE):
-                    if hk in resp.headers:
-                        out_headers[hk] = resp.headers[hk]
-                self._send_raw(resp.status, resp.body_bytes, out_headers)
+                try:
+                    status, resp_body = owner._on_deliver(peer_label, payload)
+                except Exception:
+                    self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal delivery error."})
+                    return
+                self._send_json(int(status), resp_body)
 
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ssl_ctx.verify_mode = ssl.CERT_REQUIRED
         ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
+        for ep in self._peers:
+            ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
 
         def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
             tls_sock: ssl.SSLSocket | None = None
@@ -374,13 +405,12 @@ class PeerMailHttpsServer:
                 "process_request_thread": _process_request_thread,
             },
         )
-        httpd = server_cls((self.bind_ip, self.requested_port), _IngressHandler)
-
+        httpd = server_cls((self.bind_ip, self.requested_port), _DeliverHandler)
         self._httpd = httpd
         self._thread = threading.Thread(
             target=httpd.serve_forever,
             kwargs={"poll_interval": 0.1},
-            name="peer-mail-https-ingress",
+            name="peer-mail-https",
             daemon=True,
         )
         self._thread.start()
@@ -405,76 +435,31 @@ class PeerMailHttpsServer:
 
 
 # ---------------------------------------------------------------------------
-# Outbound Authenticated HTTPS Transport (TLS + SHA-256 Leaf Cert Pinning)
+# Outbound mTLS HTTPS Client (Client Cert + Pinned Server Cert SHA-256)
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class PeerHttpsEndpoint:
-    peer_id: str
-    remote_instance_id: str
-    base_url: str
-    ca_cert_path: str
-    expected_cert_sha256: str
-    remote_principal: str
-
-
-class HttpsPeerTransport:
-    """Outbound PeerWireTransport using TLS 1.2+ CA verification + exact DER cert SHA-256 pinning."""
+class PeerMailHttpsClient:
+    """Outbound mTLS client posting JSON to {base_url}/v1/deliver with 1-shot retry."""
 
     def __init__(
         self,
-        endpoints: Sequence[PeerHttpsEndpoint] = (),
         *,
-        timeout: float = 15.0,
+        cert_path: str | Path,
+        key_path: str | Path,
+        peers: Mapping[str, PeerEndpoint] | Sequence[PeerEndpoint],
+        timeout: float = 10.0,
+        retry_delay: float = 1.0,
     ) -> None:
-        self.timeout = float(timeout)
-        self._endpoints: dict[tuple[str, str], PeerHttpsEndpoint] = {}
-        self.history: list[dict[str, Any]] = []
-        for ep in endpoints:
-            self.register_endpoint(ep)
+        self.cert_path = Path(cert_path)
+        self.key_path = Path(key_path)
+        if not self.cert_path.is_file() or not self.key_path.is_file():
+            raise FileNotFoundError("client cert_path and key_path must exist")
+        self.timeout = max(0.1, float(timeout))
+        self.retry_delay = max(0.0, float(retry_delay))
+        self._peers: dict[str, PeerEndpoint] = {ep.label.lower(): ep for ep in _normalize_peers(peers)}
 
-    def register_endpoint(self, endpoint: PeerHttpsEndpoint) -> None:
-        parsed = urlparse(endpoint.base_url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.port is None:
-            raise ValueError(f"endpoint base_url must be https://<ip>:<port>, got {endpoint.base_url!r}")
-        if parsed.query or parsed.fragment or (parsed.path not in {"", "/"}):
-            raise ValueError(f"endpoint base_url must not contain path/query/fragment: {endpoint.base_url!r}")
-        validate_explicit_bind_ip(parsed.hostname)
-        fp = endpoint.expected_cert_sha256.strip().lower()
-        if len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
-            raise ValueError("expected_cert_sha256 must be a 64-char lowercase hex SHA-256 digest")
-        if not Path(endpoint.ca_cert_path).is_file():
-            raise FileNotFoundError(f"ca_cert_path does not exist: {endpoint.ca_cert_path}")
-        clean = PeerHttpsEndpoint(
-            peer_id=endpoint.peer_id,
-            remote_instance_id=endpoint.remote_instance_id,
-            base_url=endpoint.base_url.rstrip("/"),
-            ca_cert_path=str(Path(endpoint.ca_cert_path)),
-            expected_cert_sha256=fp,
-            remote_principal=endpoint.remote_principal,
-        )
-        self._endpoints[(clean.peer_id, clean.remote_instance_id)] = clean
-
-    def can_deliver(self, *, peer_id: str, remote_instance_id: str) -> bool:
-        return (peer_id, remote_instance_id) in self._endpoints
-
-    def post(
-        self,
-        *,
-        peer_id: str,
-        remote_instance_id: str,
-        path: str,
-        headers: Mapping[str, str],
-        body_bytes: bytes,
-    ) -> WireHttpResponse:
-        endpoint = self._endpoints.get((peer_id, remote_instance_id))
-        if endpoint is None:
-            raise PeerMailServiceError(
-                ERROR_UNAVAILABLE,
-                f"no HTTPS peer endpoint configured for ({peer_id!r}, {remote_instance_id!r})",
-                status=503,
-            )
+    def _deliver_once(self, endpoint: PeerEndpoint, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
         parsed = urlparse(endpoint.base_url)
         assert parsed.hostname is not None and parsed.port is not None
 
@@ -483,6 +468,7 @@ class HttpsPeerTransport:
         ssl_ctx.check_hostname = True
         ssl_ctx.verify_mode = ssl.CERT_REQUIRED
         ssl_ctx.load_verify_locations(cafile=endpoint.ca_cert_path)
+        ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
 
         conn = http.client.HTTPSConnection(
             host=parsed.hostname,
@@ -494,61 +480,75 @@ class HttpsPeerTransport:
             conn.connect()
             sock = conn.sock
             if sock is None:
-                raise PeerMailServiceError(ERROR_NOT_AUTHORIZED, "TLS socket missing after connect", status=403)
+                raise PeerMailDeliveryError("NOT_AUTHORIZED", "TLS socket missing after connect.", status=403)
             peer_der = sock.getpeercert(binary_form=True)
             if not peer_der:
-                raise PeerMailServiceError(ERROR_NOT_AUTHORIZED, "remote peer did not present a TLS certificate", status=403)
+                raise PeerMailDeliveryError("NOT_AUTHORIZED", "Remote peer did not present a TLS certificate.", status=403)
             actual_fp = hashlib.sha256(peer_der).hexdigest()
-            if not hmac.compare_digest(actual_fp, endpoint.expected_cert_sha256):
-                raise PeerMailServiceError(
-                    ERROR_NOT_AUTHORIZED,
-                    "remote TLS certificate SHA-256 fingerprint does not match pinned peer certificate",
+            if not hmac.compare_digest(actual_fp, endpoint.cert_sha256):
+                raise PeerMailDeliveryError(
+                    "NOT_AUTHORIZED",
+                    "Remote TLS certificate SHA-256 fingerprint does not match pinned peer certificate.",
                     status=403,
                 )
 
-            req_headers = dict(headers)
-            req_headers["Content-Type"] = "application/json"
-            req_headers["Content-Length"] = str(len(body_bytes))
-            req_headers["Connection"] = "close"
-
-            conn.request("POST", path, body=bytes(body_bytes), headers=req_headers)
+            headers = {
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body_bytes)),
+                "Connection": "close",
+            }
+            conn.request("POST", DELIVER_PATH, body=body_bytes, headers=headers)
             resp = conn.getresponse()
-            resp_status = int(resp.status)
-            resp_body_bytes = resp.read()
-            resp_headers: dict[str, str] = {}
-            for hk in (HEADER_META, HEADER_SIGNATURE):
-                val = resp.getheader(hk)
-                if val is not None:
-                    resp_headers[hk] = val
-        except PeerMailServiceError:
-            raise
-        except ssl.SSLError as exc:
-            raise PeerMailServiceError(ERROR_NOT_AUTHORIZED, f"TLS verification failed: {exc}", status=403) from exc
-        except (OSError, http.client.HTTPException) as exc:
-            raise PeerMailServiceError(ERROR_UNAVAILABLE, f"HTTPS transport error: {exc}", status=503) from exc
+            status = int(resp.status)
+            raw = resp.read()
         finally:
             conn.close()
 
         try:
-            body_obj = json.loads(resp_body_bytes.decode("utf-8")) if resp_body_bytes else {}
-            if not isinstance(body_obj, dict):
-                body_obj = {}
+            parsed_body = json.loads(raw.decode("utf-8")) if raw else {}
+            if not isinstance(parsed_body, dict):
+                parsed_body = {}
         except Exception:
-            body_obj = {}
+            parsed_body = {}
+        return status, parsed_body
 
-        self.history.append(
-            {
-                "peer_id": peer_id,
-                "remote_instance_id": remote_instance_id,
-                "path": path,
-                "status": resp_status,
-            }
-        )
-        return WireHttpResponse(
-            status=resp_status,
-            headers=resp_headers,
-            body_bytes=resp_body_bytes,
-            body=body_obj,
-            authenticated_principal=endpoint.remote_principal,
-            signed=(HEADER_META in resp_headers and HEADER_SIGNATURE in resp_headers),
+    def deliver(self, peer_label: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        endpoint = self._peers.get(peer_label.lower())
+        if endpoint is None:
+            raise PeerMailDeliveryError(
+                "PEER_NOT_CONFIGURED",
+                f"PEER_NOT_CONFIGURED: Unknown peer label {peer_label!r}.",
+                status=400,
+            )
+
+        body_bytes = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                status, resp_body = self._deliver_once(endpoint, body_bytes)
+                if 200 <= status < 300:
+                    return resp_body
+                code = str(resp_body.get("error") or f"HTTP_{status}")
+                message = str(resp_body.get("message") or f"Peer '{endpoint.label}' returned HTTP {status}.")
+                raise PeerMailDeliveryError(code, message, status=status)
+            except PeerMailDeliveryError:
+                raise
+            except ssl.SSLError as exc:
+                raise PeerMailDeliveryError(
+                    "NOT_AUTHORIZED",
+                    f"NOT_AUTHORIZED: TLS authentication failed for peer '{endpoint.label}': {exc}",
+                    status=403,
+                ) from exc
+            except (TimeoutError, OSError, http.client.HTTPException) as exc:
+                last_exc = exc
+                if attempt == 0 and self.retry_delay > 0:
+                    time.sleep(self.retry_delay)
+                elif attempt == 0:
+                    continue
+        detail = str(last_exc) if last_exc is not None else "connection failed"
+        raise PeerMailDeliveryError(
+            "PEER_UNREACHABLE",
+            f"PEER_UNREACHABLE: Could not reach peer machine '{endpoint.label}' ({detail}). "
+            "The peer machine may be asleep or disconnected; retry sending later.",
+            status=503,
         )

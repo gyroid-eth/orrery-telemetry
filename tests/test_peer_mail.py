@@ -1,0 +1,1462 @@
+"""Comprehensive test suite for generic all-agents mTLS Peer Mail."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MAIL_SRC = REPO_ROOT / "packages" / "agentstack_mail" / "src"
+CODEX_SRC = REPO_ROOT / "integrations" / "codex_app" / "src"
+for _p in (str(MAIL_SRC), str(CODEX_SRC), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from agentstack_codex_app.agent_mail_client import AgentMailClient, HttpJsonRpcTransport
+from agentstack_codex_app.delivery import DeliveryManager
+from agentstack_codex_app.identity_store import IdentityStore, build_binding
+from agentstack_codex_app.mcp_server import AgentStackProxy
+from agentstack_codex_app.snapshot import SnapshotStore, runtime_record
+from agentstack_codex_app.wake import WakeCoordinator, WakePolicy
+from agentstack_mail import cli as mail_cli
+from agentstack_mail import peer_mail_cli
+from agentstack_mail.peer_mail import (
+    PeerDeliveryStore,
+    PeerMailRuntime,
+    discover_default_peer_config,
+    load_peer_mail_config,
+    parse_peer_address,
+)
+from agentstack_mail.peer_mail_https import (
+    PeerEndpoint,
+    PeerMailDeliveryError,
+    PeerMailHttpsClient,
+    PeerMailHttpsServer,
+    cert_sha256_fingerprint,
+    generate_self_signed_ip_cert,
+    validate_explicit_bind_ip,
+)
+
+HARNESS_SCRIPT = REPO_ROOT / "scripts" / "peer-mail-isolated-pair.sh"
+
+
+def _free_ports(count: int) -> list[int]:
+    socks: list[socket.socket] = []
+    ports: list[int] = []
+    try:
+        for _ in range(count):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            ports.append(int(s.getsockname()[1]))
+            socks.append(s)
+    finally:
+        for s in socks:
+            s.close()
+    return ports
+
+
+def _mcp_call(mcp_port: int, tool_name: str, arguments: dict[str, Any]) -> tuple[bool, Any]:
+    url = f"http://127.0.0.1:{mcp_port}/mcp"
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": arguments},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if "error" in data:
+        return False, data["error"]
+    result = data.get("result") or {}
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict) and set(structured.keys()) == {"result"}:
+        structured = structured["result"]
+    if structured is None:
+        for item in result.get("content") or []:
+            if isinstance(item, dict) and item.get("type") == "text":
+                try:
+                    structured = json.loads(item["text"])
+                except Exception:
+                    structured = {"text": item["text"]}
+                break
+    return not bool(result.get("isError")), (structured if structured is not None else result)
+
+
+def _wait_liveness(port: int, proc: subprocess.Popen[str], timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/health/liveness"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"server on port {port} exited early with rc={proc.returncode}")
+        try:
+            with urllib.request.urlopen(url, timeout=1.0) as resp:
+                if resp.status in (200, 204):
+                    return
+        except Exception:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"timed out waiting for server liveness on port {port}")
+
+
+@dataclass
+class _NodeHandle:
+    label: str
+    root: Path
+    db_path: Path
+    signals_dir: Path
+    cert_path: Path
+    key_path: Path
+    cert_sha256: str
+    mcp_port: int
+    https_port: int
+    project_key: str
+    proc: subprocess.Popen[str]
+
+    @property
+    def mcp_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_port}/mcp"
+
+    def call(self, tool_name: str, arguments: dict[str, Any]) -> Any:
+        ok, payload = _mcp_call(self.mcp_port, tool_name, arguments)
+        assert ok, f"MCP tool {tool_name} failed on {self.label}: {payload!r}"
+        return payload
+
+    def call_raw(self, tool_name: str, arguments: dict[str, Any]) -> tuple[bool, Any]:
+        return _mcp_call(self.mcp_port, tool_name, arguments)
+
+    def signals_for(self, agent_name: str) -> list[Path]:
+        return sorted(self.signals_dir.rglob(f"agents/{agent_name}/*.signal"))
+
+    def register(self, name: str, *, program: str = "claude-code", project_key: str | None = None) -> dict[str, Any]:
+        pk = project_key or self.project_key
+        token = uuid.uuid4().hex
+        self.call("ensure_project", {"human_key": pk})
+        res = self.call(
+            "register_agent",
+            {
+                "project_key": pk,
+                "name": name,
+                "program": program,
+                "model": "test-model",
+                "registration_token": token,
+            },
+        )
+        return {**res, "registration_token": token}
+
+
+def _start_mail_node(
+    node_root: Path,
+    *,
+    label: str,
+    mcp_port: int,
+    https_port: int,
+    project_key: str,
+    cert_path: Path,
+    key_path: Path,
+    cert_sha256: str,
+) -> _NodeHandle:
+    home_dir = node_root / "home"
+    signals_dir = node_root / "signals"
+    archive_dir = node_root / "archive"
+    home_dir.mkdir(parents=True, exist_ok=True)
+    signals_dir.mkdir(parents=True, exist_ok=True)
+    db_path = node_root / "storage.sqlite3"
+    log_path = node_root / "server.log"
+
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home_dir),
+        "TMPDIR": str(node_root),
+        "PYTHONPATH": f"{REPO_ROOT}:{MAIL_SRC}",
+        "AGENTSTACK_MAIL_ENV_FILE": str(node_root / "missing.env"),
+        "AGENTSTACK_MAIL_DATABASE_URL": f"sqlite+aiosqlite:///{db_path}",
+        "AGENTSTACK_MAIL_STORAGE_ROOT": str(archive_dir),
+        "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED": "true",
+        "AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR": str(signals_dir),
+        "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE": "passthrough",
+        "AGENTSTACK_MAIL_MANAGED_LIVENESS": "1",
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
+    }
+    log_f = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "agentstack_mail.cli",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(mcp_port),
+        ],
+        env=env,
+        stdout=log_f,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    log_f.close()
+    return _NodeHandle(
+        label=label,
+        root=node_root,
+        db_path=db_path,
+        signals_dir=signals_dir,
+        cert_path=cert_path,
+        key_path=key_path,
+        cert_sha256=cert_sha256,
+        mcp_port=mcp_port,
+        https_port=https_port,
+        project_key=project_key,
+        proc=proc,
+    )
+
+
+@pytest.fixture(scope="module")
+def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _NodeHandle]:
+    """Real 2-node mTLS ORRERY Mail pair booted via auto-discovered peer-mail.json."""
+    root = tmp_path_factory.mktemp("peer_mail_pair")
+    dir_a = root / "peer-a"
+    dir_b = root / "peer-b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    mcp_a, https_a, mcp_b, https_b = _free_ports(4)
+
+    cert_a = generate_self_signed_ip_cert(dir_a / "peer.pem", dir_a / "peer.key", bind_ip="127.0.0.1", common_name="peer-a")
+    cert_b = generate_self_signed_ip_cert(dir_b / "peer.pem", dir_b / "peer.key", bind_ip="127.0.0.1", common_name="peer-b")
+
+    # Auto-discovered <db_dir>/peer-mail.json on both nodes (no --peer-mail-config flag needed!)
+    (dir_a / "peer-mail.json").write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "self_label": "peer-a",
+                "bind_ip": "127.0.0.1",
+                "https_port": https_a,
+                "tls_cert_path": cert_a["cert_path"],
+                "tls_key_path": cert_a["key_path"],
+                "peers": {
+                    "peer-b": {
+                        "base_url": f"https://127.0.0.1:{https_b}",
+                        "ca_cert_path": cert_b["cert_path"],
+                        "cert_sha256": cert_b["cert_sha256"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (dir_b / "peer-mail.json").write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "self_label": "peer-b",
+                "bind_ip": "127.0.0.1",
+                "https_port": https_b,
+                "tls_cert_path": cert_b["cert_path"],
+                "tls_key_path": cert_b["key_path"],
+                "peers": {
+                    "peer-a": {
+                        "base_url": f"https://127.0.0.1:{https_a}",
+                        "ca_cert_path": cert_a["cert_path"],
+                        "cert_sha256": cert_a["cert_sha256"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    node_a = _start_mail_node(
+        dir_a,
+        label="peer-a",
+        mcp_port=mcp_a,
+        https_port=https_a,
+        project_key="/work/project-a",
+        cert_path=Path(cert_a["cert_path"]),
+        key_path=Path(cert_a["key_path"]),
+        cert_sha256=cert_a["cert_sha256"],
+    )
+    node_b = _start_mail_node(
+        dir_b,
+        label="peer-b",
+        mcp_port=mcp_b,
+        https_port=https_b,
+        project_key="/work/project-b",
+        cert_path=Path(cert_b["cert_path"]),
+        key_path=Path(cert_b["key_path"]),
+        cert_sha256=cert_b["cert_sha256"],
+    )
+    try:
+        _wait_liveness(mcp_a, node_a.proc)
+        _wait_liveness(mcp_b, node_b.proc)
+        yield node_a, node_b
+    finally:
+        for node in (node_a, node_b):
+            if node.proc.poll() is None:
+                node.proc.terminate()
+                try:
+                    node.proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    node.proc.kill()
+                    node.proc.wait(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# 1. All 4 Sender Types E2E Over Real mTLS 2-Server Pair
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_raw_claude_send_signal_and_reply(mtls_pair: tuple[_NodeHandle, _NodeHandle]) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("RawClaudeA", program="claude-code")
+    node_b.register("RawClaudeB", program="claude-code")
+
+    send_res = node_a.call(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "RawClaudeA",
+            "to": ["RawClaudeB@peer-b"],
+            "subject": "Raw Claude ping",
+            "body_md": "Hello from direct MCP Claude",
+        },
+    )
+    assert send_res["count"] == 1
+    assert send_res["deliveries"][0]["project"] == "peer:peer-b"
+
+    inbox_b = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "RawClaudeB", "include_bodies": True},
+    )
+    assert len(inbox_b) == 1
+    msg_b = inbox_b[0]
+    assert msg_b["from"] == "RawClaudeA@peer-a"
+    assert msg_b["body_md"] == "Hello from direct MCP Claude"
+    assert len(node_b.signals_for("RawClaudeB")) == 1
+
+    reply_res = node_b.call(
+        "reply_message",
+        {
+            "project_key": node_b.project_key,
+            "sender_name": "RawClaudeB",
+            "message_id": msg_b["id"],
+            "body_md": "Reply from RawClaudeB",
+        },
+    )
+    assert reply_res["count"] == 1
+    assert reply_res["reply_to"] == msg_b["id"]
+
+    inbox_a = node_a.call(
+        "fetch_inbox",
+        {"project_key": node_a.project_key, "agent_name": "RawClaudeA", "include_bodies": True},
+    )
+    assert len(inbox_a) == 1
+    assert inbox_a[0]["from"] == "RawClaudeB@peer-b"
+    assert inbox_a[0]["body_md"] == "Reply from RawClaudeB"
+    assert len(node_a.signals_for("RawClaudeA")) == 1
+
+
+def test_e2e_bound_proxy_claude_child_send_signal_and_reply(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
+) -> None:
+    node_a, node_b = mtls_pair
+    reg_a = node_a.register("ChildClaudeA", program="claude-code")
+    node_b.register("TargetBeta", program="claude-code")
+
+    proxy_a = AgentStackProxy(
+        IdentityStore(tmp_path / "id-child"),
+        SnapshotStore(tmp_path / "snap-child.json"),
+        AgentMailClient(HttpJsonRpcTransport(node_a.mcp_url)),
+    )
+    binding_a = proxy_a.bind_direct(
+        agent_name="ChildClaudeA",
+        project_key=node_a.project_key,
+        owner_token=reg_a["registration_token"],
+        program="claude-code",
+    )
+
+    res = proxy_a.send_message(
+        binding_a["session_id"],
+        to=["TargetBeta@peer-b"],
+        subject="From bound Claude child",
+        body_md="Proxy child payload",
+        thread_id="thread-child-1",
+    )
+    assert res["count"] == 1
+
+    inbox_b = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "TargetBeta", "include_bodies": True},
+    )
+    assert any(m["from"] == "ChildClaudeA@peer-a" and m["body_md"] == "Proxy child payload" for m in inbox_b)
+    msg_b = next(m for m in inbox_b if m["from"] == "ChildClaudeA@peer-a")
+    assert len(node_b.signals_for("TargetBeta")) >= 1
+
+    node_b.call(
+        "reply_message",
+        {
+            "project_key": node_b.project_key,
+            "sender_name": "TargetBeta",
+            "message_id": msg_b["id"],
+            "body_md": "Reply back to bound child",
+        },
+    )
+    inbox_a = proxy_a.fetch_inbox(binding_a["session_id"], include_bodies=True)
+    assert len(inbox_a) == 1
+    assert inbox_a[0]["from"] == "TargetBeta@peer-b"
+    assert inbox_a[0]["body_md"] == "Reply back to bound child"
+    assert len(node_a.signals_for("ChildClaudeA")) == 1
+
+
+def test_e2e_codex_proxy_and_wake_coordinator_roundtrip(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
+) -> None:
+    node_a, node_b = mtls_pair
+    reg_a = node_a.register("CodexSender", program="codex")
+    reg_b = node_b.register("CodexReceiver", program="codex")
+
+    # Configure Codex Bridge identity + snapshot + WakeCoordinator on node_b
+    wall = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    mono = [0.0]
+    identities_b = IdentityStore(tmp_path / "codex-b-id")
+    binding_b = identities_b.save(
+        build_binding(
+            session_id="codex-sess-b",
+            agent_id=None,
+            agent_name="CodexReceiver",
+            project_key=node_b.project_key,
+            now=wall.isoformat(),
+        )
+    )
+    identities_b.store_owner_token(binding_b["external_id"], reg_b["registration_token"])
+    snapshots_b = SnapshotStore(tmp_path / "codex-b-snap.json")
+    snapshots_b.upsert(
+        runtime_record(
+            binding_b,
+            {"cwd": node_b.project_key, "model": "codex-test"},
+            state="waiting",
+            last_seen_at=wall.isoformat(),
+        )
+    )
+
+    woke_calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _FakeProc:
+        def poll(self) -> int | None:
+            return 0
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def diagnostic_tail(self) -> str:
+            return ""
+
+    class _FakeAdapter:
+        def start(self, session_id: str, messages: Any, *, cwd: str | None = None) -> _FakeProc:
+            woke_calls.append((session_id, tuple(messages)))
+            return _FakeProc()
+
+    proj_b_slug = node_b.call("ensure_project", {"human_key": node_b.project_key})["slug"]
+    coordinator = WakeCoordinator(
+        DeliveryManager(tmp_path / "codex-b-delivery.sqlite3", clock=lambda: wall + timedelta(seconds=mono[0])),
+        identities_b,
+        snapshots_b,
+        _FakeAdapter(),
+        signals_dir=node_b.signals_dir,
+        project_slug=lambda _: proj_b_slug,
+        policy=WakePolicy(coalesce_seconds=0.0),
+        monotonic=lambda: mono[0],
+    )
+
+    # Codex sender proxy on node_a sends to CodexReceiver@peer-b
+    proxy_a = AgentStackProxy(
+        IdentityStore(tmp_path / "codex-a-id"),
+        SnapshotStore(tmp_path / "codex-a-snap.json"),
+        AgentMailClient(HttpJsonRpcTransport(node_a.mcp_url)),
+    )
+    binding_a = proxy_a.bind_direct(
+        agent_name="CodexSender",
+        project_key=node_a.project_key,
+        owner_token=reg_a["registration_token"],
+        program="codex",
+    )
+    proxy_a.send_message(
+        binding_a["session_id"],
+        to=["@CodexReceiver@peer-b"],
+        subject="Codex cross-host task",
+        body_md="Please review the build",
+        thread_id="codex-thread-1",
+    )
+
+    # Normal .signal wakes WakeCoordinator on node_b
+    assert len(node_b.signals_for("CodexReceiver")) == 1
+    coordinator.tick([binding_b])
+    mono[0] += 1.0
+    coordinator.tick([binding_b])
+    assert len(woke_calls) == 1
+    woke_sid, woke_msgs = woke_calls[0]
+    assert woke_sid == "codex-sess-b"
+    assert len(woke_msgs) == 1
+    assert woke_msgs[0].sender == "CodexSender@peer-a"
+    assert woke_msgs[0].subject == "Codex cross-host task"
+
+    # Codex receiver reads via bound proxy and replies with normal send_message
+    proxy_b = AgentStackProxy(
+        identities_b,
+        snapshots_b,
+        AgentMailClient(HttpJsonRpcTransport(node_b.mcp_url)),
+    )
+    proxy_b.bootstrap("codex-sess-b")
+    inbox_b = proxy_b.fetch_inbox("codex-sess-b", include_bodies=True)
+    assert len(inbox_b) == 1
+    assert inbox_b[0]["from"] == "CodexSender@peer-a"
+
+    proxy_b.send_message(
+        "codex-sess-b",
+        to=[inbox_b[0]["from"]],
+        subject="Re: Codex cross-host task",
+        body_md="Build looks good",
+        thread_id=inbox_b[0]["thread_id"],
+    )
+    inbox_a = proxy_a.fetch_inbox(binding_a["session_id"], include_bodies=True)
+    assert len(inbox_a) == 1
+    assert inbox_a[0]["from"] == "CodexReceiver@peer-b"
+    assert inbox_a[0]["body_md"] == "Build looks good"
+    assert len(node_a.signals_for("CodexSender")) == 1
+
+
+def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
+) -> None:
+    node_a, node_b = mtls_pair
+    reg_a = node_a.register("AntigravityAlpha", program="antigravity")
+    reg_b = node_b.register("AntigravityBeta", program="antigravity")
+
+    proxy_a = AgentStackProxy(
+        IdentityStore(tmp_path / "agy-a-id"),
+        SnapshotStore(tmp_path / "agy-a-snap.json"),
+        AgentMailClient(HttpJsonRpcTransport(node_a.mcp_url)),
+    )
+    bind_a = proxy_a.bind_direct(
+        agent_name="AntigravityAlpha",
+        project_key=node_a.project_key,
+        owner_token=reg_a["registration_token"],
+        program="antigravity",
+    )
+    proxy_b = AgentStackProxy(
+        IdentityStore(tmp_path / "agy-b-id"),
+        SnapshotStore(tmp_path / "agy-b-snap.json"),
+        AgentMailClient(HttpJsonRpcTransport(node_b.mcp_url)),
+    )
+    bind_b = proxy_b.bind_direct(
+        agent_name="AntigravityBeta",
+        project_key=node_b.project_key,
+        owner_token=reg_b["registration_token"],
+        program="antigravity",
+    )
+
+    # Confirm bound proxy does NOT expose reply_message (standard tool surface untouched)
+    assert not hasattr(proxy_a, "reply_message")
+
+    proxy_a.send_message(
+        bind_a["session_id"],
+        to=["AntigravityBeta@peer-b"],
+        subject="Antigravity check",
+        body_md="Ping from AntigravityAlpha",
+        thread_id="agy-thread-42",
+    )
+    assert len(node_b.signals_for("AntigravityBeta")) == 1
+
+    inbox_b = proxy_b.fetch_inbox(bind_b["session_id"], include_bodies=True)
+    assert len(inbox_b) == 1
+    assert inbox_b[0]["from"] == "AntigravityAlpha@peer-a"
+    assert inbox_b[0]["thread_id"] == "agy-thread-42"
+
+    # Reply using ONLY send_message(to=["AntigravityAlpha@peer-a"], thread_id=...)
+    proxy_b.send_message(
+        bind_b["session_id"],
+        to=["AntigravityAlpha@peer-a"],
+        subject="Re: Antigravity check",
+        body_md="Pong from AntigravityBeta",
+        thread_id=inbox_b[0]["thread_id"],
+    )
+    assert len(node_a.signals_for("AntigravityAlpha")) == 1
+
+    inbox_a = proxy_a.fetch_inbox(bind_a["session_id"], include_bodies=True)
+    assert len(inbox_a) == 1
+    assert inbox_a[0]["from"] == "AntigravityBeta@peer-b"
+    assert inbox_a[0]["thread_id"] == "agy-thread-42"
+    assert inbox_a[0]["body_md"] == "Pong from AntigravityBeta"
+
+
+# ---------------------------------------------------------------------------
+# 2. No Conflict with Local Qualified Project Recipient (Name@other-project)
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_local_qualified_project_routing_untouched(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("LocalAlice", program="claude-code", project_key=node_a.project_key)
+    other_proj = node_a.call("ensure_project", {"human_key": "/work/other-proj"})
+    other_slug = other_proj["slug"]
+    node_a.register("LocalBob", program="claude-code", project_key="/work/other-proj")
+    node_b.register("RemoteBob", program="claude-code")
+
+    # Approve cross-project local contact between LocalAlice (project-a) and LocalBob (other-proj)
+    node_a.call(
+        "request_contact",
+        {
+            "project_key": node_a.project_key,
+            "from_agent": "LocalAlice",
+            "to_agent": "LocalBob",
+            "to_project": "/work/other-proj",
+        },
+    )
+    node_a.call(
+        "respond_contact",
+        {
+            "project_key": "/work/other-proj",
+            "to_agent": "LocalBob",
+            "from_agent": "LocalAlice",
+            "from_project": node_a.project_key,
+            "accept": True,
+        },
+    )
+
+    # Send simultaneously to local qualified project AND remote peer!
+    res = node_a.call(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "LocalAlice",
+            "to": [f"LocalBob@{other_slug}", "RemoteBob@peer-b"],
+            "subject": "Split local and remote",
+            "body_md": "One local project, one remote peer",
+        },
+    )
+    assert res["count"] == 2
+    projects = {d["project"] for d in res["deliveries"]}
+    assert "/work/other-proj" in projects
+    assert "peer:peer-b" in projects
+
+    local_inbox = node_a.call(
+        "fetch_inbox",
+        {"project_key": "/work/other-proj", "agent_name": "LocalBob", "include_bodies": True},
+    )
+    assert any(m["subject"] == "Split local and remote" for m in local_inbox)
+
+    remote_inbox = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "RemoteBob", "include_bodies": True},
+    )
+    assert any(m["subject"] == "Split local and remote" and m["from"] == "LocalAlice@peer-a" for m in remote_inbox)
+
+
+# ---------------------------------------------------------------------------
+# 3. Unreachable / Sleeping Peer & Remote Recipient Errors
+# ---------------------------------------------------------------------------
+
+
+def test_e2e_remote_recipient_not_found_and_retired(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("ErrorProbeA", program="claude-code")
+    reg_retired = node_b.register("RetiredTarget", program="claude-code")
+    node_b.call(
+        "retire_agent",
+        {
+            "project_key": node_b.project_key,
+            "agent_name": "RetiredTarget",
+            "registration_token": reg_retired["registration_token"],
+        },
+    )
+
+    ok_missing, err_missing = node_a.call_raw(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "ErrorProbeA",
+            "to": ["NoSuchAgent@peer-b"],
+            "subject": "Missing test",
+            "body_md": "Should 404",
+        },
+    )
+    assert not ok_missing
+    assert "RECIPIENT_NOT_FOUND" in json.dumps(err_missing)
+
+    ok_retired, err_retired = node_a.call_raw(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "ErrorProbeA",
+            "to": ["RetiredTarget@peer-b"],
+            "subject": "Retired test",
+            "body_md": "Should 410",
+        },
+    )
+    assert not ok_retired
+    assert "AGENT_RETIRED" in json.dumps(err_retired)
+
+
+def test_unreachable_peer_fails_fast_with_sleep_message(tmp_path: Path) -> None:
+    cert_a = generate_self_signed_ip_cert(tmp_path / "a.pem", tmp_path / "a.key", bind_ip="127.0.0.1")
+    cert_b = generate_self_signed_ip_cert(tmp_path / "b.pem", tmp_path / "b.key", bind_ip="127.0.0.1")
+    (unused_port,) = _free_ports(1)
+
+    client = PeerMailHttpsClient(
+        cert_path=cert_a["cert_path"],
+        key_path=cert_a["key_path"],
+        peers=[
+            PeerEndpoint(
+                label="peer-sleep",
+                base_url=f"https://127.0.0.1:{unused_port}",
+                ca_cert_path=cert_b["cert_path"],
+                cert_sha256=cert_b["cert_sha256"],
+            )
+        ],
+        timeout=1.0,
+        retry_delay=0.05,
+    )
+    with pytest.raises(PeerMailDeliveryError) as exc_info:
+        client.deliver(
+            "peer-sleep",
+            {
+                "delivery_id": str(uuid.uuid4()),
+                "sender_name": "Alpha",
+                "recipient_name": "Beta",
+                "subject": "Wake up?",
+                "body_md": "Are you there?",
+            },
+        )
+    assert exc_info.value.code == "PEER_UNREACHABLE"
+    assert "may be asleep or disconnected; retry sending later" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# 4. mTLS Security & Deduplication
+# ---------------------------------------------------------------------------
+
+
+def test_mtls_rejects_untrusted_client_and_wrong_server_pin_and_wildcard_bind(tmp_path: Path) -> None:
+    for bad_ip in ("0.0.0.0", "::", "[::]", ""):
+        with pytest.raises(ValueError):
+            validate_explicit_bind_ip(bad_ip)
+
+    cert_srv = generate_self_signed_ip_cert(tmp_path / "srv.pem", tmp_path / "srv.key", bind_ip="127.0.0.1")
+    cert_trusted = generate_self_signed_ip_cert(tmp_path / "ok.pem", tmp_path / "ok.key", bind_ip="127.0.0.1")
+    cert_rogue = generate_self_signed_ip_cert(tmp_path / "rogue.pem", tmp_path / "rogue.key", bind_ip="127.0.0.1")
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def _on_deliver(peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        seen.append((peer_label, payload))
+        return 200, {"status": "Delivered", "id": 1}
+
+    trusted_ep = PeerEndpoint(
+        label="trusted-peer",
+        base_url="https://127.0.0.1:19999",
+        ca_cert_path=cert_trusted["cert_path"],
+        cert_sha256=cert_trusted["cert_sha256"],
+    )
+    with PeerMailHttpsServer(
+        bind_ip="127.0.0.1",
+        port=0,
+        cert_path=cert_srv["cert_path"],
+        key_path=cert_srv["key_path"],
+        peers=[trusted_ep],
+        on_deliver=_on_deliver,
+    ) as srv:
+        # 1. Untrusted client cert is rejected during mTLS handshake
+        rogue_client = PeerMailHttpsClient(
+            cert_path=cert_rogue["cert_path"],
+            key_path=cert_rogue["key_path"],
+            peers=[
+                PeerEndpoint(
+                    label="srv",
+                    base_url=srv.base_url,
+                    ca_cert_path=cert_srv["cert_path"],
+                    cert_sha256=cert_srv["cert_sha256"],
+                )
+            ],
+            retry_delay=0.0,
+        )
+        with pytest.raises(PeerMailDeliveryError) as rogue_exc:
+            rogue_client.deliver("srv", {"delivery_id": "d1"})
+        assert rogue_exc.value.code in {"NOT_AUTHORIZED", "PEER_UNREACHABLE"}
+        assert seen == []
+
+        # 2. Wrong server cert SHA-256 pin is rejected with NOT_AUTHORIZED
+        wrong_pin_client = PeerMailHttpsClient(
+            cert_path=cert_trusted["cert_path"],
+            key_path=cert_trusted["key_path"],
+            peers=[
+                PeerEndpoint(
+                    label="srv",
+                    base_url=srv.base_url,
+                    ca_cert_path=cert_srv["cert_path"],
+                    cert_sha256="0" * 64,
+                )
+            ],
+            retry_delay=0.0,
+        )
+        with pytest.raises(PeerMailDeliveryError) as pin_exc:
+            wrong_pin_client.deliver("srv", {"delivery_id": "d2"})
+        assert pin_exc.value.code == "NOT_AUTHORIZED"
+        assert seen == []
+
+        # 3. Trusted client with matching pin succeeds and server resolves peer_label strictly by cert SHA-256
+        ok_client = PeerMailHttpsClient(
+            cert_path=cert_trusted["cert_path"],
+            key_path=cert_trusted["key_path"],
+            peers=[
+                PeerEndpoint(
+                    label="srv",
+                    base_url=srv.base_url,
+                    ca_cert_path=cert_srv["cert_path"],
+                    cert_sha256=cert_srv["cert_sha256"],
+                )
+            ],
+            retry_delay=0.0,
+        )
+        resp = ok_client.deliver("srv", {"delivery_id": "d3"})
+        assert resp["status"] == "Delivered"
+        assert len(seen) == 1 and seen[0][0] == "trusted-peer"
+
+
+def test_duplicate_delivery_id_deduplicates_single_message_and_signal(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    node_a, node_b = mtls_pair
+    node_b.register("DedupTarget", program="claude-code")
+
+    client = PeerMailHttpsClient(
+        cert_path=node_a.cert_path,
+        key_path=node_a.key_path,
+        peers=[
+            PeerEndpoint(
+                label="peer-b",
+                base_url=f"https://127.0.0.1:{node_b.https_port}",
+                ca_cert_path=str(node_b.cert_path),
+                cert_sha256=node_b.cert_sha256,
+            )
+        ],
+    )
+    dup_id = str(uuid.uuid4())
+    payload = {
+        "delivery_id": dup_id,
+        "sender_name": "DedupSender",
+        "recipient_name": "DedupTarget",
+        "subject": "Exactly once",
+        "body_md": "Retry payload",
+    }
+    first = client.deliver("peer-b", payload)
+    second = client.deliver("peer-b", payload)
+    assert first["id"] == second["id"]
+    assert second.get("duplicate") is True
+
+    inbox = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "DedupTarget", "include_bodies": True},
+    )
+    assert len(inbox) == 1
+    assert len(node_b.signals_for("DedupTarget")) == 1
+
+
+def test_e2e_remote_rejects_attachments_and_bcc_and_preserves_cc(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
+) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("PolicySenderA", program="claude-code")
+    node_a.register("PolicyLocalGuard", program="claude-code")
+    node_b.register("PolicyRemoteB", program="claude-code")
+
+    dummy_file = tmp_path / "note.txt"
+    dummy_file.write_text("attachment", encoding="utf-8")
+
+    # 1. Remote attachment_paths rejected BEFORE any local or remote write
+    ok_att, err_att = node_a.call_raw(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "PolicySenderA",
+            "to": ["PolicyLocalGuard", "PolicyRemoteB@peer-b"],
+            "subject": "Has attachment",
+            "body_md": "Must fail upfront",
+            "attachment_paths": [str(dummy_file)],
+        },
+    )
+    assert not ok_att
+    assert "attachment_paths" in json.dumps(err_att)
+
+    # 2. Remote bcc rejected BEFORE any local or remote write
+    ok_bcc, err_bcc = node_a.call_raw(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "PolicySenderA",
+            "to": ["PolicyLocalGuard"],
+            "bcc": ["PolicyRemoteB@peer-b"],
+            "subject": "Has remote bcc",
+            "body_md": "Must fail upfront",
+        },
+    )
+    assert not ok_bcc
+    assert "bcc" in json.dumps(err_bcc)
+
+    # Confirm zero writes happened to local or remote inbox
+    assert node_a.call("fetch_inbox", {"project_key": node_a.project_key, "agent_name": "PolicyLocalGuard"}) == []
+    assert node_b.call("fetch_inbox", {"project_key": node_b.project_key, "agent_name": "PolicyRemoteB"}) == []
+
+    # 3. Remote cc preserves recipient kind='cc'
+    cc_res = node_a.call(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "PolicySenderA",
+            "to": ["PolicyLocalGuard"],
+            "cc": ["PolicyRemoteB@peer-b"],
+            "subject": "CC preservation",
+            "body_md": "Remote recipient is CC",
+        },
+    )
+    assert cc_res["count"] == 2
+    inbox_b = node_b.call(
+        "fetch_inbox",
+        {"project_key": node_b.project_key, "agent_name": "PolicyRemoteB", "include_bodies": True},
+    )
+    assert len(inbox_b) == 1
+    assert inbox_b[0]["kind"] == "cc"
+
+
+def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("AmbigSenderA", program="claude-code")
+    node_b.register("SharedAgent", program="claude-code", project_key="/work/legacy-p1")
+    node_b.register("SharedAgent", program="claude-code", project_key="/work/legacy-p2")
+
+    ok, err = node_a.call_raw(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "AmbigSenderA",
+            "to": ["SharedAgent@peer-b"],
+            "subject": "Ambiguous target",
+            "body_md": "Must fail 409",
+        },
+    )
+    assert not ok
+    assert "AMBIGUOUS_RECIPIENT" in json.dumps(err)
+
+
+def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: Path) -> None:
+    node_root = tmp_path / "collide-node"
+    node_root.mkdir()
+    db_path = node_root / "storage.sqlite3"
+    (mcp_port, https_port, peer_port) = _free_ports(3)
+    cert_a = generate_self_signed_ip_cert(node_root / "a.pem", node_root / "a.key", bind_ip="127.0.0.1")
+    cert_b = generate_self_signed_ip_cert(node_root / "b.pem", node_root / "b.key", bind_ip="127.0.0.1")
+
+    # Pre-seed DB with a local project whose slug is 'peer-collide'
+    from agentstack_mail.app import build_mcp_server
+    from agentstack_mail.config import clear_settings_cache
+    from agentstack_mail.db import reset_database_state
+    from fastmcp import Client
+    import asyncio
+
+    prev_env = {k: os.environ.get(k) for k in ("AGENTSTACK_MAIL_DATABASE_URL", "AGENTSTACK_MAIL_STORAGE_ROOT", "AGENTSTACK_MAIL_ENV_FILE", "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED")}
+    try:
+        os.environ["AGENTSTACK_MAIL_ENV_FILE"] = str(node_root / "missing.env")
+        os.environ["AGENTSTACK_MAIL_DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["AGENTSTACK_MAIL_STORAGE_ROOT"] = str(node_root / "archive")
+        os.environ["AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED"] = "false"
+        reset_database_state()
+        clear_settings_cache()
+
+        async def _seed_project() -> str:
+            mcp = build_mcp_server()
+            async with Client(mcp) as client:
+                res = await client.call_tool("ensure_project", {"human_key": "/peer-collide"})
+                data = res.structured_content
+                if isinstance(data, dict) and "result" in data:
+                    data = data["result"]
+                return str(data["slug"])
+
+        slug = asyncio.run(_seed_project())
+        assert slug == "peer-collide"
+
+        # Now configure PeerMailRuntime with peer label == slug -> lifespan startup must fail closed!
+        cfg_path = node_root / "peer-mail.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "enabled": True,
+                    "self_label": "machine-a",
+                    "bind_ip": "127.0.0.1",
+                    "https_port": https_port,
+                    "tls_cert_path": cert_a["cert_path"],
+                    "tls_key_path": cert_a["key_path"],
+                    "peers": {
+                        slug: {
+                            "base_url": f"https://127.0.0.1:{peer_port}",
+                            "ca_cert_path": cert_b["cert_path"],
+                            "cert_sha256": cert_b["cert_sha256"],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        runtime = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=db_path)
+
+        async def _boot_colliding() -> None:
+            mcp = build_mcp_server(peer_mail_runtime=runtime)
+            async with Client(mcp):
+                pass
+
+        with pytest.raises(RuntimeError, match="collides with existing local project slug"):
+            asyncio.run(_boot_colliding())
+        assert not runtime.is_running
+    finally:
+        reset_database_state()
+        clear_settings_cache()
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Path) -> None:
+    node_root = tmp_path / "partial-node"
+    node_root.mkdir()
+    mcp_port, https_port, dead_peer_port = _free_ports(3)
+    cert_a = generate_self_signed_ip_cert(node_root / "a.pem", node_root / "a.key", bind_ip="127.0.0.1")
+    cert_b = generate_self_signed_ip_cert(node_root / "b.pem", node_root / "b.key", bind_ip="127.0.0.1")
+
+    (node_root / "peer-mail.json").write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "self_label": "host-a",
+                "bind_ip": "127.0.0.1",
+                "https_port": https_port,
+                "tls_cert_path": cert_a["cert_path"],
+                "tls_key_path": cert_a["key_path"],
+                "timeout_seconds": 1.0,
+                "retry_delay_seconds": 0.05,
+                "peers": {
+                    "peer-down": {
+                        "base_url": f"https://127.0.0.1:{dead_peer_port}",
+                        "ca_cert_path": cert_b["cert_path"],
+                        "cert_sha256": cert_b["cert_sha256"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    node = _start_mail_node(
+        node_root,
+        label="host-a",
+        mcp_port=mcp_port,
+        https_port=https_port,
+        project_key="/work/partial-proj",
+        cert_path=Path(cert_a["cert_path"]),
+        key_path=Path(cert_a["key_path"]),
+        cert_sha256=cert_a["cert_sha256"],
+    )
+    try:
+        _wait_liveness(mcp_port, node.proc)
+        node.register("PartialSender", program="claude-code")
+        node.register("PartialLocalRcpt", program="claude-code")
+
+        res = node.call(
+            "send_message",
+            {
+                "project_key": node.project_key,
+                "sender_name": "PartialSender",
+                "to": ["PartialLocalRcpt", "SleepyTarget@peer-down"],
+                "subject": "Mixed partial",
+                "body_md": "Local should stay committed",
+            },
+        )
+        assert res["count"] == 1
+        assert res["deliveries"][0]["project"] == node.project_key
+        assert len(res["errors"]) == 1
+        assert res["errors"][0]["error"] == "PEER_UNREACHABLE"
+        assert res["errors"][0]["recipient"] == "SleepyTarget@peer-down"
+
+        local_inbox = node.call(
+            "fetch_inbox",
+            {"project_key": node.project_key, "agent_name": "PartialLocalRcpt", "include_bodies": True},
+        )
+        assert len(local_inbox) == 1
+        assert local_inbox[0]["subject"] == "Mixed partial"
+    finally:
+        if node.proc.poll() is None:
+            node.proc.terminate()
+            try:
+                node.proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                node.proc.kill()
+                node.proc.wait(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# 5. Auto-Load, Default-OFF, Broadcast & Dashboard Isolation
+# ---------------------------------------------------------------------------
+
+
+def test_default_off_autoload_and_env_disable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    db_path = tmp_path / "storage.sqlite3"
+    db_url = f"sqlite+aiosqlite:///{db_path}"
+    peer_cfg_path = tmp_path / "peer-mail.json"
+
+    # Absent -> default OFF
+    monkeypatch.delenv("AGENTSTACK_MAIL_PEER_CONFIG", raising=False)
+    assert discover_default_peer_config(db_url) is None
+    assert mail_cli._resolve_peer_mail_config(None, database_url=db_url) is None
+
+    # CLI init-tls produces ECDSA P-256 cert with BOTH serverAuth + clientAuth and 0600 key
+    cert_path = tmp_path / "peer.pem"
+    key_path = tmp_path / "peer.key"
+    rc = peer_mail_cli.main(["init-tls", "--cert", str(cert_path), "--key", str(key_path), "--bind-ip", "127.0.0.1"])
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["cert_sha256"] == cert_sha256_fingerprint(cert_path)
+    assert (key_path.stat().st_mode & 0o777) == 0o600
+    loaded_cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    eku = loaded_cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert ExtendedKeyUsageOID.SERVER_AUTH in eku
+    assert ExtendedKeyUsageOID.CLIENT_AUTH in eku
+
+    # enabled: false -> stays OFF
+    peer_cfg_path.write_text(
+        json.dumps(
+            {
+                "enabled": False,
+                "self_label": "machine-a",
+                "bind_ip": "127.0.0.1",
+                "https_port": 18766,
+                "tls_cert_path": str(cert_path),
+                "tls_key_path": str(key_path),
+                "peers": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert discover_default_peer_config(db_url) is None
+    assert mail_cli._resolve_peer_mail_config(None, database_url=db_url) is None
+
+    # enabled: true -> auto-loads
+    peer_cfg_path.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "self_label": "machine-a",
+                "bind_ip": "127.0.0.1",
+                "https_port": 18766,
+                "tls_cert_path": str(cert_path),
+                "tls_key_path": str(key_path),
+                "peers": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert discover_default_peer_config(db_url) == peer_cfg_path
+    assert mail_cli._resolve_peer_mail_config(None, database_url=db_url) == str(peer_cfg_path)
+    cfg = load_peer_mail_config(peer_cfg_path)
+    assert cfg.self_label == "machine-a"
+
+    # Explicit disable via AGENTSTACK_MAIL_PEER_CONFIG=off / false / 0
+    for val in ("off", "OFF", "false", "0"):
+        monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", val)
+        assert mail_cli._resolve_peer_mail_config(None, database_url=db_url) is None
+
+    # parse_peer_address only matches known_labels
+    assert parse_peer_address("Beta@machine-b", {"machine-b"}) == ("Beta", "machine-b")
+    assert parse_peer_address("@Beta@MACHINE-B", {"machine-b"}) == ("Beta", "machine-b")
+    assert parse_peer_address("LocalBob@other-proj", {"machine-b"}) is None
+
+
+def test_broadcast_skips_peer_mail_shadow_agents(mtls_pair: tuple[_NodeHandle, _NodeHandle]) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("BcastRemoteSender", program="claude-code")
+    node_b.register("BcastLocalOne", program="claude-code")
+    node_b.register("BcastLocalTwo", program="claude-code")
+
+    # Create a shadow row BcastRemoteSender@peer-a on node_b by delivering a remote message
+    node_a.call(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "BcastRemoteSender",
+            "to": ["BcastLocalOne@peer-b"],
+            "subject": "Seed shadow",
+            "body_md": "Hello",
+        },
+    )
+
+    bcast_res = node_b.call(
+        "send_message",
+        {
+            "project_key": node_b.project_key,
+            "sender_name": "BcastLocalOne",
+            "to": [],
+            "broadcast": True,
+            "subject": "Local broadcast",
+            "body_md": "Local agents only",
+        },
+    )
+    assert bcast_res["count"] == 1
+    recipients = bcast_res["deliveries"][0]["payload"]["to"]
+    assert "BcastLocalTwo" in recipients
+    assert not any("@peer-a" in r for r in recipients)
+
+
+def test_dashboard_queries_exclude_peer_mail_shadow_agents(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, node_b = mtls_pair
+    from dashboard import server as dash_server
+
+    monkeypatch.setattr(dash_server, "DB_PATH", str(node_b.db_path))
+    monkeypatch.setattr(dash_server, "PROJECT_KEY", node_b.project_key)
+    monkeypatch.setattr(dash_server, "tmux_state", lambda: {})
+    monkeypatch.setattr(dash_server, "_codex_app_runtimes", lambda: {})
+    monkeypatch.setattr(dash_server, "_INSTANCE_SCOPE", None)
+    dash_server._HIST_CACHE.clear()
+
+    with sqlite3.connect(str(node_b.db_path)) as con:
+        con.row_factory = sqlite3.Row
+        # Confirm shadow row actually exists in DB
+        shadow_names = [
+            r["name"]
+            for r in con.execute("SELECT name FROM agents WHERE program = 'peer-mail'").fetchall()
+        ]
+        assert shadow_names, "expected at least one peer-mail shadow row in node_b DB"
+        regs = dash_server._mail_registrations(con)
+        for sname in shadow_names:
+            assert sname not in regs
+
+    for sname in shadow_names:
+        assert dash_server.lookup_agent(sname) is None
+
+    agents = dash_server.build_agents(history_days=None, defer_history=True)
+    agent_names = {a["name"] for a in agents}
+    assert "RawClaudeB" in agent_names
+    for sname in shadow_names:
+        assert sname not in agent_names
+
+    # Telemetry / history still shows inbound mail sender "RawClaudeA@peer-a" while alive_agents excludes shadow rows
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
+    with sqlite3.connect(str(node_b.db_path)) as con, con:
+        con.execute("UPDATE agents SET inception_ts = ? WHERE name = 'RawClaudeB'", (old_ts,))
+    hist = dash_server.agent_history_payload("RawClaudeB", hours=24)
+    assert hist["ok"] is True
+    assert "RawClaudeB" in hist["initial_state"]["alive_agents"]
+    assert any(ev.get("sender") == "RawClaudeA@peer-a" for ev in hist["events"])
+    shadow_hist = dash_server.agent_history_payload(shadow_names[0], hours=24)
+    assert shadow_hist["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# 6. Harness Script Guardrails & Opt-In Loopback E2E
+# ---------------------------------------------------------------------------
+
+
+def test_harness_script_syntax_and_guardrails(tmp_path: Path) -> None:
+    # Bash syntax check
+    syn = subprocess.run(["bash", "-n", str(HARNESS_SCRIPT)], capture_output=True, text=True)
+    assert syn.returncode == 0, syn.stderr
+
+    # Bash 3.2 empty-array expansion safety check
+    script_text = HARNESS_SCRIPT.read_text(encoding="utf-8")
+    assert not re.search(r'"\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"', script_text)
+
+    fake_home = tmp_path / "fakehome"
+    fake_home.mkdir()
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(fake_home),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
+    }
+
+    # Refuse live ~/.agentstack overlap
+    r_live = subprocess.run(
+        [
+            "bash",
+            str(HARNESS_SCRIPT),
+            "init-pair",
+            "--dir-a",
+            str(fake_home / ".agentstack" / "pm-a"),
+            "--dir-b",
+            str(tmp_path / "pm-b"),
+            "--https-port-a",
+            "19101",
+            "--mcp-port-a",
+            "19102",
+            "--https-port-b",
+            "19103",
+            "--mcp-port-b",
+            "19104",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r_live.returncode != 0
+    assert ".agentstack" in r_live.stderr
+
+    # Refuse repo root overlap
+    r_repo = subprocess.run(
+        [
+            "bash",
+            str(HARNESS_SCRIPT),
+            "init-pair",
+            "--dir-a",
+            str(REPO_ROOT / "pm-should-fail"),
+            "--dir-b",
+            str(tmp_path / "pm-b2"),
+            "--https-port-a",
+            "19111",
+            "--mcp-port-a",
+            "19112",
+            "--https-port-b",
+            "19113",
+            "--mcp-port-b",
+            "19114",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r_repo.returncode != 0
+    assert "repository root" in r_repo.stderr
+
+    # Refuse live ports 8765 / 8770 / 8791
+    for live_port in ("8765", "8770", "8791"):
+        r_port = subprocess.run(
+            [
+                "bash",
+                str(HARNESS_SCRIPT),
+                "init-pair",
+                "--dir-a",
+                str(tmp_path / f"p-a-{live_port}"),
+                "--dir-b",
+                str(tmp_path / f"p-b-{live_port}"),
+                "--https-port-a",
+                live_port,
+                "--mcp-port-a",
+                "19122",
+                "--https-port-b",
+                "19123",
+                "--mcp-port-b",
+                "19124",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r_port.returncode != 0
+        assert "live service port" in r_port.stderr
+
+    # Refuse wildcard bind IP
+    r_wild = subprocess.run(
+        [
+            "bash",
+            str(HARNESS_SCRIPT),
+            "init-pair",
+            "--dir-a",
+            str(tmp_path / "w-a"),
+            "--dir-b",
+            str(tmp_path / "w-b"),
+            "--bind-ip",
+            "0.0.0.0",
+            "--https-port-a",
+            "19131",
+            "--mcp-port-a",
+            "19132",
+            "--https-port-b",
+            "19133",
+            "--mcp-port-b",
+            "19134",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r_wild.returncode != 0
+    assert "wildcard" in r_wild.stderr.lower()
+
+    # Refuse unmarked directory cleanup
+    unmarked = tmp_path / "unmarked-dir"
+    unmarked.mkdir()
+    r_clean = subprocess.run(
+        ["bash", str(HARNESS_SCRIPT), "cleanup", "--state-dir", str(unmarked)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r_clean.returncode != 0
+    assert "ownership marker" in r_clean.stderr
+    assert unmarked.is_dir()
+
+
+@pytest.mark.skipif(
+    os.environ.get("ORRERY_RUN_PEER_MAIL_LOOPBACK_E2E") != "1",
+    reason="opt-in 2-server subprocess loopback E2E (set ORRERY_RUN_PEER_MAIL_LOOPBACK_E2E=1)",
+)
+def test_isolated_pair_script_loopback_e2e(tmp_path: Path) -> None:
+    fake_home = tmp_path / "loopback-home"
+    fake_home.mkdir()
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(fake_home),
+        "AGENTSTACK_PYTHON": sys.executable,
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
+    }
+    res = subprocess.run(
+        ["bash", str(HARNESS_SCRIPT), "self-test-loopback"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    payload = json.loads(res.stdout)
+    assert payload == {"ok": True, "self_test_loopback": "passed"}
