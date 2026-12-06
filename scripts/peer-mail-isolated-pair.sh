@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Isolated 1-pair bidirectional HTTPS Peer-Mail v1 verification harness (Bash 3.2+).
+# Isolated 2-node mTLS Peer Mail verification harness (Bash 3.2+).
 # Never touches live ~/.agentstack, repo root, live ports (8765/8770/8791), or wildcard binds.
 
 set -euo pipefail
@@ -123,21 +123,30 @@ assert_harness_marker() {
     fi
 }
 
+create_node_dir() {
+    local raw_dir="$1"
+    guard_state_dir "${raw_dir}"
+    mkdir "${raw_dir}" || die "failed to atomically create new state dir: ${raw_dir}"
+    chmod 700 "${raw_dir}"
+    local abs_dir
+    abs_dir="$(canonical_path "${raw_dir}")"
+    (umask 077 && printf '%s\n' "${abs_dir}" > "${abs_dir}/${MARKER_NAME}")
+    mkdir -m 700 "${abs_dir}/tls" "${abs_dir}/signals" "${abs_dir}/logs" "${abs_dir}/home" "${abs_dir}/tmp"
+}
+
 mcp_call() {
-    local state_dir="$1"
+    local mcp_port="$1"
     local tool_name="$2"
     local args_json="$3"
-    run_py - "${state_dir}/meta.json" "${tool_name}" "${args_json}" <<'PY'
+    run_py - "${mcp_port}" "${tool_name}" "${args_json}" <<'PY'
 import json, sys, urllib.request
-meta = json.load(open(sys.argv[1], encoding="utf-8"))
-tool_name = sys.argv[2]
-args = json.loads(sys.argv[3])
-url = f"http://127.0.0.1:{meta['mcp_port']}/mcp"
+mcp_port, tool_name, args_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+url = f"http://127.0.0.1:{mcp_port}/mcp"
 payload = json.dumps({
     "jsonrpc": "2.0",
     "id": 1,
     "method": "tools/call",
-    "params": {"name": tool_name, "arguments": args},
+    "params": {"name": tool_name, "arguments": json.loads(args_raw)},
 }).encode("utf-8")
 req = urllib.request.Request(
     url,
@@ -169,192 +178,86 @@ print(json.dumps(structured if structured is not None else result, indent=2, sor
 PY
 }
 
-cmd_init() {
-    local state_dir="" label="" bind_ip="" https_port="" mcp_port="" agent="" project_slug="isolated-pair"
+cmd_init_pair() {
+    local dir_a="" dir_b="" label_a="machine-a" label_b="machine-b" bind_ip="127.0.0.1"
+    local https_a="" mcp_a="" https_b="" mcp_b=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --label) label="$2"; shift 2 ;;
+            --dir-a) dir_a="$2"; shift 2 ;;
+            --dir-b) dir_b="$2"; shift 2 ;;
+            --label-a) label_a="$2"; shift 2 ;;
+            --label-b) label_b="$2"; shift 2 ;;
             --bind-ip) bind_ip="$2"; shift 2 ;;
-            --https-port) https_port="$2"; shift 2 ;;
-            --mcp-port) mcp_port="$2"; shift 2 ;;
-            --agent) agent="$2"; shift 2 ;;
-            --project-slug) project_slug="$2"; shift 2 ;;
-            *) die "unknown init flag: $1" ;;
+            --https-port-a) https_a="$2"; shift 2 ;;
+            --mcp-port-a) mcp_a="$2"; shift 2 ;;
+            --https-port-b) https_b="$2"; shift 2 ;;
+            --mcp-port-b) mcp_b="$2"; shift 2 ;;
+            *) die "unknown init-pair flag: $1" ;;
         esac
     done
-    guard_state_dir "${state_dir}"
-    [[ -n "${label}" ]] || die "--label is required"
-    [[ -n "${agent}" ]] || die "--agent is required"
     guard_bind_ip "${bind_ip}"
-    guard_port "--https-port" "${https_port}"
-    guard_port "--mcp-port" "${mcp_port}"
-    [[ "${https_port}" != "${mcp_port}" ]] || die "--https-port and --mcp-port must differ"
+    guard_port "--https-port-a" "${https_a}"
+    guard_port "--mcp-port-a" "${mcp_a}"
+    guard_port "--https-port-b" "${https_b}"
+    guard_port "--mcp-port-b" "${mcp_b}"
 
-    # Atomic directory creation: fail closed if state_dir already exists (prevents symlink/pre-existing dir overwrite).
-    mkdir "${state_dir}" || die "failed to atomically create new --state-dir (already exists or parent missing): ${state_dir}"
-    chmod 700 "${state_dir}"
-    local abs_dir
-    abs_dir="$(canonical_path "${state_dir}")"
-    (umask 077 && printf '%s\n' "${abs_dir}" > "${abs_dir}/${MARKER_NAME}")
-    mkdir -m 700 "${abs_dir}/tls" "${abs_dir}/signals" "${abs_dir}/logs" "${abs_dir}/home" "${abs_dir}/tmp"
+    create_node_dir "${dir_a}"
+    create_node_dir "${dir_b}"
+    local abs_a abs_b
+    abs_a="$(canonical_path "${dir_a}")"
+    abs_b="$(canonical_path "${dir_b}")"
 
-    local db_path="${abs_dir}/mail.sqlite3"
-    local cert_path="${abs_dir}/tls/server.pem"
-    local key_path="${abs_dir}/tls/server.key"
-    local cfg_path="${abs_dir}/peer-mail-config.json"
+    run_py -m agentstack_mail.peer_mail_cli init-tls \
+        --cert "${abs_a}/tls/peer.pem" --key "${abs_a}/tls/peer.key" \
+        --bind-ip "${bind_ip}" --common-name "peer-mail-${label_a}" >/dev/null
+    run_py -m agentstack_mail.peer_mail_cli init-tls \
+        --cert "${abs_b}/tls/peer.pem" --key "${abs_b}/tls/peer.key" \
+        --bind-ip "${bind_ip}" --common-name "peer-mail-${label_b}" >/dev/null
 
-    run_py -m agentstack_mail.peer_mail_cli prepare-db --db "${db_path}" --init-fresh >/dev/null
-    run_py -m agentstack_mail.peer_mail_cli init-tls --cert "${cert_path}" --key "${key_path}" --bind-ip "${bind_ip}" --common-name "peer-mail-${label}" >/dev/null
-
-    run_py - "${db_path}" "${abs_dir}" "${label}" "${bind_ip}" "${https_port}" "${mcp_port}" "${agent}" "${project_slug}" "${cert_path}" "${key_path}" "${cfg_path}" <<'PY'
-import json, os, secrets, sqlite3, sys
-from pathlib import Path
-from agentstack_mail.peer_mail_https import cert_sha256_fingerprint
-from agentstack_mail.peer_mail_store import PeerMailStore
-
-db_path, abs_dir, label, bind_ip, https_port, mcp_port, agent, project_slug, cert_path, key_path, cfg_path = sys.argv[1:]
-token = secrets.token_hex(32)
-conn = sqlite3.connect(db_path)
-conn.execute(
-    "INSERT OR IGNORE INTO projects (slug, human_key, created_at) VALUES (?, ?, datetime('now'))",
-    (project_slug, f"/{project_slug}"),
-)
-proj_id = conn.execute("SELECT id FROM projects WHERE slug = ?", (project_slug,)).fetchone()[0]
-conn.execute(
-    """
-    INSERT INTO agents (
-        project_id, name, program, model, task_description,
-        inception_ts, last_active_ts, attachments_policy, contact_policy,
-        registration_token, credential_generation
-    ) VALUES (?, ?, 'isolated-pair', 'test', 'peer-mail isolated pair agent', datetime('now'), datetime('now'), 'auto', 'open', ?, 1)
-    """,
-    (proj_id, agent, token),
-)
-agent_id = conn.execute("SELECT id FROM agents WHERE project_id = ? AND name = ?", (proj_id, agent)).fetchone()[0]
-conn.commit()
-conn.close()
-
-store = PeerMailStore(db_path)
-instance_id = store.local_instance_id()
-cert_sha256 = cert_sha256_fingerprint(cert_path)
-cfg = {
-    "enabled": True,
-    "label": label,
-    "db_path": db_path,
-    "bind_ip": bind_ip,
-    "https_port": int(https_port),
-    "tls_cert_path": cert_path,
-    "tls_key_path": key_path,
-    "local_principal": f"peer:{label}",
-    "signals_dir": str(Path(abs_dir) / "signals"),
-    "project_slug": project_slug,
-    "endpoints": [],
-}
-Path(cfg_path).write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-meta = {
-    "state_dir": abs_dir,
-    "label": label,
-    "bind_ip": bind_ip,
-    "https_port": int(https_port),
-    "mcp_port": int(mcp_port),
-    "agent": agent,
-    "agent_id": int(agent_id),
-    "sender_token": token,
-    "project_slug": project_slug,
-    "project_key": f"/{project_slug}",
-    "db_path": db_path,
-    "instance_id": instance_id,
-    "cert_path": cert_path,
-    "cert_sha256": cert_sha256,
-    "config_path": cfg_path,
-    "signals_dir": str(Path(abs_dir) / "signals"),
-}
-meta_path = Path(abs_dir, "meta.json")
-meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-os.chmod(meta_path, 0o600)
-public_meta = {k: v for k, v in meta.items() if k != "sender_token"}
-print(json.dumps({"ok": True, **public_meta}, indent=2, sort_keys=True))
-PY
-}
-
-cmd_pair() {
-    local state_dir="" peer_id="" out_dir="" in_dir="" remote_inst="" remote_label="" remote_url=""
-    local remote_cert="" remote_principal="" remote_agent_id="" key_id_out="" key_hex_out=""
-    local key_id_in="" key_hex_in="" expires_in="2592000" approve_wake="0"
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --peer-id) peer_id="$2"; shift 2 ;;
-            --outbound-direction) out_dir="$2"; shift 2 ;;
-            --inbound-direction) in_dir="$2"; shift 2 ;;
-            --remote-instance-id) remote_inst="$2"; shift 2 ;;
-            --remote-label) remote_label="$2"; shift 2 ;;
-            --remote-url) remote_url="$2"; shift 2 ;;
-            --remote-cert) remote_cert="$2"; shift 2 ;;
-            --remote-principal) remote_principal="$2"; shift 2 ;;
-            --remote-agent-id) remote_agent_id="$2"; shift 2 ;;
-            --key-id-out) key_id_out="$2"; shift 2 ;;
-            --key-hex-out) key_hex_out="$2"; shift 2 ;;
-            --key-id-in) key_id_in="$2"; shift 2 ;;
-            --key-hex-in) key_hex_in="$2"; shift 2 ;;
-            --expires-in) expires_in="$2"; shift 2 ;;
-            --approve-wake) approve_wake="1"; shift ;;
-            *) die "unknown pair flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    local db_path="${state_dir}/mail.sqlite3"
-    local cfg_path="${state_dir}/peer-mail-config.json"
-    local local_agent
-    local_agent="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["agent"])' "${state_dir}/meta.json")"
-
-    run_py -m agentstack_mail.peer_mail_cli pair-register \
-        --db "${db_path}" --peer-id "${peer_id}" --direction "${out_dir}" --role outbound \
-        --remote-instance-id "${remote_inst}" --remote-label "${remote_label}" \
-        --remote-principal "${remote_principal}" --key-id "${key_id_out}" \
-        --key-hex "${key_hex_out}" --expires-in "${expires_in}" >/dev/null
-
-    run_py -m agentstack_mail.peer_mail_cli pair-register \
-        --db "${db_path}" --peer-id "${peer_id}" --direction "${in_dir}" --role inbound \
-        --remote-instance-id "${remote_inst}" --remote-label "${remote_label}" \
-        --remote-principal "${remote_principal}" --key-id "${key_id_in}" \
-        --key-hex "${key_hex_in}" --expires-in "${expires_in}" >/dev/null
-
-    run_py -m agentstack_mail.peer_mail_cli approve-receive \
-        --db "${db_path}" --peer-id "${peer_id}" --direction "${in_dir}" \
-        --agent "${local_agent}" --contact-policy open >/dev/null
-
-    if [[ "${approve_wake}" == "1" ]]; then
-        [[ -n "${remote_agent_id}" ]] || die "--approve-wake requires --remote-agent-id"
-        run_py -m agentstack_mail.peer_mail_cli approve-wake \
-            --db "${db_path}" --peer-id "${peer_id}" --direction "${in_dir}" \
-            --source-instance-id "${remote_inst}" --source-agent-id "${remote_agent_id}" \
-            --target-agent "${local_agent}" >/dev/null
-    fi
-
-    run_py - "${cfg_path}" "${peer_id}" "${remote_inst}" "${remote_url}" "${remote_cert}" "${remote_principal}" <<'PY'
+    run_py - "${abs_a}" "${abs_b}" "${label_a}" "${label_b}" "${bind_ip}" \
+        "${https_a}" "${mcp_a}" "${https_b}" "${mcp_b}" <<'PY'
 import json, sys
 from pathlib import Path
 from agentstack_mail.peer_mail_https import cert_sha256_fingerprint
 
-cfg_path, peer_id, remote_inst, remote_url, remote_cert, remote_principal = sys.argv[1:]
-cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
-fp = cert_sha256_fingerprint(remote_cert)
-endpoints = [e for e in cfg.get("endpoints", []) if not (e.get("peer_id") == peer_id and e.get("remote_instance_id") == remote_inst)]
-endpoints.append({
-    "peer_id": peer_id,
-    "remote_instance_id": remote_inst,
-    "base_url": remote_url.rstrip("/"),
-    "ca_cert_path": str(Path(remote_cert).resolve()),
-    "cert_sha256": fp,
-    "remote_principal": remote_principal,
-})
-cfg["endpoints"] = endpoints
-cfg["remote_principal"] = remote_principal
-Path(cfg_path).write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(json.dumps({"ok": True, "peer_id": peer_id, "remote_cert_sha256": fp}, indent=2, sort_keys=True))
+abs_a, abs_b, label_a, label_b, bind_ip, https_a, mcp_a, https_b, mcp_b = sys.argv[1:]
+fp_a = cert_sha256_fingerprint(Path(abs_a) / "tls" / "peer.pem")
+fp_b = cert_sha256_fingerprint(Path(abs_b) / "tls" / "peer.pem")
+host = f"[{bind_ip}]" if ":" in bind_ip else bind_ip
+
+for my_dir, my_label, my_https, my_mcp, peer_dir, peer_label, peer_https, peer_fp in (
+    (abs_a, label_a, int(https_a), int(mcp_a), abs_b, label_b, int(https_b), fp_b),
+    (abs_b, label_b, int(https_b), int(mcp_b), abs_a, label_a, int(https_a), fp_a),
+):
+    cfg = {
+        "enabled": True,
+        "self_label": my_label,
+        "bind_ip": bind_ip,
+        "https_port": my_https,
+        "tls_cert_path": f"{my_dir}/tls/peer.pem",
+        "tls_key_path": f"{my_dir}/tls/peer.key",
+        "peers": {
+            peer_label: {
+                "base_url": f"https://{host}:{peer_https}",
+                "ca_cert_path": f"{peer_dir}/tls/peer.pem",
+                "cert_sha256": peer_fp,
+            }
+        },
+    }
+    Path(my_dir, "peer-mail.json").write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    meta = {
+        "state_dir": my_dir,
+        "self_label": my_label,
+        "bind_ip": bind_ip,
+        "https_port": my_https,
+        "mcp_port": my_mcp,
+        "db_path": f"{my_dir}/storage.sqlite3",
+        "config_path": f"{my_dir}/peer-mail.json",
+        "signals_dir": f"{my_dir}/signals",
+    }
+    Path(my_dir, "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+print(json.dumps({"ok": True, "dir_a": abs_a, "dir_b": abs_b, "fp_a": fp_a, "fp_b": fp_b}, indent=2, sort_keys=True))
 PY
 }
 
@@ -372,8 +275,8 @@ cmd_start() {
     abs_dir="$(canonical_path "${state_dir}")"
     mcp_port="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["mcp_port"])' "${abs_dir}/meta.json")"
     guard_port "mcp_port" "${mcp_port}"
-    db_path="${abs_dir}/mail.sqlite3"
-    cfg_path="${abs_dir}/peer-mail-config.json"
+    db_path="${abs_dir}/storage.sqlite3"
+    cfg_path="${abs_dir}/peer-mail.json"
     pid_file="${abs_dir}/server.pid"
     log_file="${abs_dir}/logs/server.log"
 
@@ -387,17 +290,17 @@ cmd_start() {
         rm -f "${pid_file}"
     fi
 
-    mkdir -p -m 700 "${abs_dir}/home" "${abs_dir}/tmp"
+    mkdir -p -m 700 "${abs_dir}/home" "${abs_dir}/tmp" "${abs_dir}/signals"
     env -i \
         PATH="${PATH:-/usr/bin:/bin}" \
         HOME="${abs_dir}/home" \
         PYTHONPATH="${PY_PATH}" \
         TMPDIR="${abs_dir}/tmp" \
-        AGENTSTACK_SIGNALS_DIR="${abs_dir}/signals" \
         AGENTSTACK_MAIL_ENV_FILE="${abs_dir}/missing.env" \
         AGENTSTACK_MAIL_DATABASE_URL="sqlite+aiosqlite:///${db_path}" \
         AGENTSTACK_MAIL_STORAGE_ROOT="${abs_dir}/archive" \
-        AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED="false" \
+        AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED="true" \
+        AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR="${abs_dir}/signals" \
         AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE="passthrough" \
         AGENTSTACK_MAIL_MANAGED_LIVENESS="1" \
         "${PYTHON_BIN}" -m agentstack_mail.cli \
@@ -409,18 +312,11 @@ cmd_start() {
     local poll_rc=0
     run_py -c '
 import subprocess, sys, time, urllib.request
-
-port = sys.argv[1]
-pid = sys.argv[2]
+port, pid = sys.argv[1], sys.argv[2]
 url = f"http://127.0.0.1:{port}/health/liveness"
 deadline = time.monotonic() + 60.0
-
 while time.monotonic() < deadline:
-    ps = subprocess.run(
-        ["ps", "-o", "stat=", "-p", pid],
-        capture_output=True,
-        text=True,
-    )
+    ps = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
     stat = ps.stdout.strip()
     if ps.returncode != 0 or not stat or stat.startswith("Z"):
         raise SystemExit(2)
@@ -431,7 +327,6 @@ while time.monotonic() < deadline:
     except Exception:
         pass
     time.sleep(0.25)
-
 raise SystemExit(1)
 ' "${mcp_port}" "${pid}" 2>/dev/null || poll_rc=$?
     if [[ "${poll_rc}" -eq 0 ]]; then
@@ -480,149 +375,6 @@ cmd_stop() {
         fi
     fi
     printf '{"ok":true,"status":"stopped"}\n'
-}
-
-cmd_whois() {
-    local state_dir="" to_addr=""
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --to) to_addr="$2"; shift 2 ;;
-            *) die "unknown whois flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    [[ -n "${to_addr}" ]] || die "--to is required"
-    local args_json
-    args_json="$(run_py -c '
-import json, sys
-m = json.load(open(sys.argv[1]))
-print(json.dumps({
-    "project_key": m["project_key"],
-    "agent_name": sys.argv[2],
-    "mail_capability": "peer_mail_v1",
-    "caller_agent_name": m["agent"],
-    "sender_token": m["sender_token"],
-}))
-' "${state_dir}/meta.json" "${to_addr}")"
-    mcp_call "${state_dir}" "whois" "${args_json}"
-}
-
-cmd_send() {
-    local state_dir="" to_addr="" subject="" body="" req_uuid=""
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --to) to_addr="$2"; shift 2 ;;
-            --subject) subject="$2"; shift 2 ;;
-            --body) body="$2"; shift 2 ;;
-            --request-uuid) req_uuid="$2"; shift 2 ;;
-            *) die "unknown send flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    [[ -n "${to_addr}" && -n "${subject}" ]] || die "--to and --subject are required"
-    local args_json
-    args_json="$(run_py -c '
-import json, sys, uuid
-m = json.load(open(sys.argv[1]))
-print(json.dumps({
-    "project_key": m["project_key"],
-    "sender_name": m["agent"],
-    "caller_agent_name": m["agent"],
-    "sender_token": m["sender_token"],
-    "to": [sys.argv[2]],
-    "subject": sys.argv[3],
-    "body_md": sys.argv[4],
-    "mail_capability": "peer_mail_v1",
-    "request_uuid": sys.argv[5] or str(uuid.uuid4()),
-}))
-' "${state_dir}/meta.json" "${to_addr}" "${subject}" "${body}" "${req_uuid}")"
-    mcp_call "${state_dir}" "send_message" "${args_json}"
-}
-
-cmd_inbox() {
-    local state_dir="" include_bodies="false"
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --include-bodies) include_bodies="true"; shift ;;
-            *) die "unknown inbox flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    local args_json
-    args_json="$(run_py -c '
-import json, sys
-m = json.load(open(sys.argv[1]))
-print(json.dumps({
-    "project_key": m["project_key"],
-    "agent_name": m["agent"],
-    "caller_agent_name": m["agent"],
-    "sender_token": m["sender_token"],
-    "mail_capability": "peer_mail_v1",
-    "include_bodies": sys.argv[2] == "true",
-}))
-' "${state_dir}/meta.json" "${include_bodies}")"
-    mcp_call "${state_dir}" "fetch_inbox" "${args_json}"
-}
-
-cmd_reply() {
-    local state_dir="" msg_ref="" body=""
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --message-ref) msg_ref="$2"; shift 2 ;;
-            --body) body="$2"; shift 2 ;;
-            *) die "unknown reply flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    [[ -n "${msg_ref}" ]] || die "--message-ref is required"
-    local args_json
-    args_json="$(run_py -c '
-import json, sys, uuid
-m = json.load(open(sys.argv[1]))
-print(json.dumps({
-    "project_key": m["project_key"],
-    "sender_name": m["agent"],
-    "caller_agent_name": m["agent"],
-    "sender_token": m["sender_token"],
-    "peer_message_ref": json.loads(sys.argv[2]),
-    "body_md": sys.argv[3],
-    "mail_capability": "peer_mail_v1",
-    "request_uuid": str(uuid.uuid4()),
-}))
-' "${state_dir}/meta.json" "${msg_ref}" "${body}")"
-    mcp_call "${state_dir}" "reply_message" "${args_json}"
-}
-
-cmd_revoke() {
-    local state_dir="" peer_id="" direction=""
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --state-dir) state_dir="$2"; shift 2 ;;
-            --peer-id) peer_id="$2"; shift 2 ;;
-            --direction) direction="$2"; shift 2 ;;
-            *) die "unknown revoke flag: $1" ;;
-        esac
-    done
-    guard_state_dir "${state_dir}"
-    assert_harness_marker "${state_dir}"
-    [[ -n "${peer_id}" ]] || die "--peer-id is required"
-    local extra=()
-    if [[ -n "${direction}" ]]; then
-        extra=(--direction "${direction}")
-    fi
-    run_py -m agentstack_mail.peer_mail_cli revoke \
-        --db "${state_dir}/mail.sqlite3" \
-        --peer-id "${peer_id}" \
-        --config "${state_dir}/peer-mail-config.json" \
-        ${extra[@]+"${extra[@]}"}
 }
 
 cmd_cleanup() {
@@ -677,90 +429,48 @@ print(" ".join(out))
 ')"
     read -r port_a_https port_a_mcp port_b_https port_b_mcp <<< "${ports}"
 
-    local key_ab key_ba
-    key_ab="$(run_py -c 'import secrets; print(secrets.token_hex(32))')"
-    key_ba="$(run_py -c 'import secrets; print(secrets.token_hex(32))')"
-
-    cmd_init --state-dir "${_LOOPBACK_DIR_A}" --label machine-a --bind-ip 127.0.0.1 \
-        --https-port "${port_a_https}" --mcp-port "${port_a_mcp}" --agent AgentAlpha >/dev/null
-    cmd_init --state-dir "${_LOOPBACK_DIR_B}" --label machine-b --bind-ip 127.0.0.1 \
-        --https-port "${port_b_https}" --mcp-port "${port_b_mcp}" --agent AgentBeta >/dev/null
-
-    local inst_a id_a inst_b id_b
-    inst_a="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance_id"])' "${_LOOPBACK_DIR_A}/meta.json")"
-    id_a="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["agent_id"])' "${_LOOPBACK_DIR_A}/meta.json")"
-    inst_b="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance_id"])' "${_LOOPBACK_DIR_B}/meta.json")"
-    id_b="$(run_py -c 'import json,sys; print(json.load(open(sys.argv[1]))["agent_id"])' "${_LOOPBACK_DIR_B}/meta.json")"
-
-    cmd_pair --state-dir "${_LOOPBACK_DIR_A}" --peer-id pair-ab \
-        --outbound-direction a_to_b --inbound-direction b_to_a \
-        --remote-instance-id "${inst_b}" --remote-label machine-b \
-        --remote-url "https://127.0.0.1:${port_b_https}" --remote-cert "${_LOOPBACK_DIR_B}/tls/server.pem" \
-        --remote-principal peer:machine-b --remote-agent-id "${id_b}" \
-        --key-id-out K-ab-1 --key-hex-out "${key_ab}" \
-        --key-id-in K-ba-1 --key-hex-in "${key_ba}" --approve-wake >/dev/null
-
-    cmd_pair --state-dir "${_LOOPBACK_DIR_B}" --peer-id pair-ab \
-        --outbound-direction b_to_a --inbound-direction a_to_b \
-        --remote-instance-id "${inst_a}" --remote-label machine-a \
-        --remote-url "https://127.0.0.1:${port_a_https}" --remote-cert "${_LOOPBACK_DIR_A}/tls/server.pem" \
-        --remote-principal peer:machine-a --remote-agent-id "${id_a}" \
-        --key-id-out K-ba-1 --key-hex-out "${key_ba}" \
-        --key-id-in K-ab-1 --key-hex-in "${key_ab}" --approve-wake >/dev/null
+    cmd_init_pair \
+        --dir-a "${_LOOPBACK_DIR_A}" --dir-b "${_LOOPBACK_DIR_B}" \
+        --label-a machine-a --label-b machine-b --bind-ip 127.0.0.1 \
+        --https-port-a "${port_a_https}" --mcp-port-a "${port_a_mcp}" \
+        --https-port-b "${port_b_https}" --mcp-port-b "${port_b_mcp}" >/dev/null
 
     cmd_start --state-dir "${_LOOPBACK_DIR_A}" >/dev/null
     cmd_start --state-dir "${_LOOPBACK_DIR_B}" >/dev/null
 
-    # Baseline whois + Scenario 1: duplicate send with same request_uuid -> 1 message & 1 signal
-    cmd_whois --state-dir "${_LOOPBACK_DIR_A}" --to "@AgentBeta@machine-b" >/dev/null
-    local dup_uuid="11111111-1111-4111-8111-111111111111"
-    cmd_send --state-dir "${_LOOPBACK_DIR_A}" --to "@AgentBeta@machine-b" \
-        --subject "Loopback check" --body "Hello from machine-a" --request-uuid "${dup_uuid}" >/dev/null
-    cmd_send --state-dir "${_LOOPBACK_DIR_A}" --to "@AgentBeta@machine-b" \
-        --subject "Loopback check" --body "Hello from machine-a" --request-uuid "${dup_uuid}" >/dev/null
+    mcp_call "${port_a_mcp}" "ensure_project" '{"human_key":"/isolated-pair-a"}' >/dev/null
+    mcp_call "${port_a_mcp}" "register_agent" '{"project_key":"/isolated-pair-a","name":"Alpha","program":"claude-code","model":"test"}' >/dev/null
+    mcp_call "${port_b_mcp}" "ensure_project" '{"human_key":"/isolated-pair-b"}' >/dev/null
+    mcp_call "${port_b_mcp}" "register_agent" '{"project_key":"/isolated-pair-b","name":"Beta","program":"claude-code","model":"test"}' >/dev/null
 
-    local inbox_b msg_ref_b sig_count_b
-    inbox_b="$(cmd_inbox --state-dir "${_LOOPBACK_DIR_B}" --include-bodies)"
-    msg_ref_b="$(run_py -c '
+    mcp_call "${port_a_mcp}" "send_message" '{"project_key":"/isolated-pair-a","sender_name":"Alpha","to":["Beta@machine-b"],"subject":"Loopback hello","body_md":"Hello from machine-a"}' >/dev/null
+
+    local inbox_b msg_id_b sig_b
+    inbox_b="$(mcp_call "${port_b_mcp}" "fetch_inbox" '{"project_key":"/isolated-pair-b","agent_name":"Beta","include_bodies":true}')"
+    msg_id_b="$(run_py -c '
 import json, sys
-data = json.loads(sys.argv[1])
-items = data.get("items") or []
-assert len(items) == 1, f"expected 1 inbox item after duplicate send, got {len(items)}"
-print(json.dumps(items[0]["peer_message_ref"], separators=(",", ":")))
+items = json.loads(sys.argv[1])
+assert isinstance(items, list) and len(items) == 1, f"expected 1 message, got {items!r}"
+assert items[0]["from"] == "Alpha@machine-a", items[0]
+assert items[0]["body_md"] == "Hello from machine-a", items[0]
+print(items[0]["id"])
 ' "${inbox_b}")"
-    sig_count_b="$(find "${_LOOPBACK_DIR_B}/signals" -name 'peer_*.signal' | wc -l | tr -d ' ')"
-    [[ "${sig_count_b}" == "1" ]] || die "expected 1 wake signal on machine-b, got ${sig_count_b}"
+    sig_b="$(find "${_LOOPBACK_DIR_B}/signals" -name '*.signal' | wc -l | tr -d ' ')"
+    [[ "${sig_b}" -ge 1 ]] || die "expected normal .signal on machine-b, got ${sig_b}"
 
-    # Scenario 2: wrong/unapproved recipient -> rejected, 0 new messages
-    if cmd_send --state-dir "${_LOOPBACK_DIR_A}" --to "@UnknownAgent@machine-b" \
-        --subject "Should fail" --body "Rejected" >/dev/null 2>&1; then
-        die "expected send to unapproved recipient to fail"
-    fi
-    inbox_b="$(cmd_inbox --state-dir "${_LOOPBACK_DIR_B}")"
-    run_py -c 'import json,sys; assert len(json.loads(sys.argv[1]).get("items") or []) == 1' "${inbox_b}"
+    mcp_call "${port_b_mcp}" "reply_message" "{\"project_key\":\"/isolated-pair-b\",\"sender_name\":\"Beta\",\"message_id\":${msg_id_b},\"body_md\":\"Reply from machine-b\"}" >/dev/null
 
-    # Scenario 3: receiver restart mid-flow -> send & reply succeed without loss or duplicate
-    cmd_stop --state-dir "${_LOOPBACK_DIR_B}" >/dev/null
-    cmd_start --state-dir "${_LOOPBACK_DIR_B}" >/dev/null
-    cmd_send --state-dir "${_LOOPBACK_DIR_A}" --to "@AgentBeta@machine-b" \
-        --subject "After restart" --body "Delivered after receiver restart" >/dev/null
-    inbox_b="$(cmd_inbox --state-dir "${_LOOPBACK_DIR_B}" --include-bodies)"
-    run_py -c 'import json,sys; assert len(json.loads(sys.argv[1]).get("items") or []) == 2' "${inbox_b}"
-    cmd_reply --state-dir "${_LOOPBACK_DIR_B}" --message-ref "${msg_ref_b}" --body "Reply from machine-b" >/dev/null
-    local inbox_a
-    inbox_a="$(cmd_inbox --state-dir "${_LOOPBACK_DIR_A}" --include-bodies)"
-    run_py -c 'import json,sys; assert len(json.loads(sys.argv[1]).get("items") or []) == 1' "${inbox_a}"
-
-    # Scenario 4: revoke -> pending signals cleared & subsequent send rejected (0 new messages)
-    cmd_revoke --state-dir "${_LOOPBACK_DIR_B}" --peer-id pair-ab >/dev/null
-    sig_count_b="$(find "${_LOOPBACK_DIR_B}/signals" -name 'peer_*.signal' | wc -l | tr -d ' ')"
-    [[ "${sig_count_b}" == "0" ]] || die "expected 0 wake signals after revoke, got ${sig_count_b}"
-    if cmd_send --state-dir "${_LOOPBACK_DIR_A}" --to "@AgentBeta@machine-b" \
-        --subject "After revoke" --body "Must fail" >/dev/null 2>&1; then
-        die "expected send after revoke to fail"
-    fi
-    inbox_b="$(cmd_inbox --state-dir "${_LOOPBACK_DIR_B}")"
-    run_py -c 'import json,sys; assert len(json.loads(sys.argv[1]).get("items") or []) == 2' "${inbox_b}"
+    local inbox_a sig_a
+    inbox_a="$(mcp_call "${port_a_mcp}" "fetch_inbox" '{"project_key":"/isolated-pair-a","agent_name":"Alpha","include_bodies":true}')"
+    run_py -c '
+import json, sys
+items = json.loads(sys.argv[1])
+assert isinstance(items, list) and len(items) == 1, f"expected 1 reply, got {items!r}"
+assert items[0]["from"] == "Beta@machine-b", items[0]
+assert items[0]["body_md"] == "Reply from machine-b", items[0]
+' "${inbox_a}"
+    sig_a="$(find "${_LOOPBACK_DIR_A}/signals" -name '*.signal' | wc -l | tr -d ' ')"
+    [[ "${sig_a}" -ge 1 ]] || die "expected normal .signal on machine-a, got ${sig_a}"
 
     printf '{"ok":true,"self_test_loopback":"passed"}\n'
 }
@@ -770,17 +480,11 @@ usage() {
 Usage: scripts/peer-mail-isolated-pair.sh <subcommand> [options]
 
 Subcommands:
-  init               Create a new isolated state dir, DB, and IP-SAN TLS cert
-  pair               Register bidirectional links and approve receiving (optional --approve-wake)
-  start              Start opt-in isolated ORRERY Mail + Peer-Mail HTTPS ingress
-  stop               Stop isolated server safely (verifies PID command line)
-  whois              Confirm a remote address (@Agent@machine)
-  send               Send a remote Markdown message (optional --request-uuid)
-  inbox              Fetch remote peer inbox (optional --include-bodies)
-  reply              Reply to a received remote message (--message-ref)
-  revoke             Revoke peer link and clear pending wake signals
+  init-pair          Create two isolated state dirs, mTLS certs, and peer-mail.json configs
+  start              Start an isolated ORRERY Mail server with Peer Mail mTLS enabled
+  stop               Stop an isolated server safely (verifies PID command line)
   cleanup            Stop server and remove verified harness state dir
-  self-test-loopback Run full loopback E2E covering duplicate, wrong recipient, restart, and revoke
+  self-test-loopback Run full 2-node mTLS loopback E2E (send, inbox, .signal, reply)
 EOF
 }
 
@@ -792,15 +496,9 @@ main() {
     fi
     shift
     case "${subcmd}" in
-        init) cmd_init "$@" ;;
-        pair) cmd_pair "$@" ;;
+        init-pair) cmd_init_pair "$@" ;;
         start) cmd_start "$@" ;;
         stop) cmd_stop "$@" ;;
-        whois) cmd_whois "$@" ;;
-        send) cmd_send "$@" ;;
-        inbox) cmd_inbox "$@" ;;
-        reply) cmd_reply "$@" ;;
-        revoke) cmd_revoke "$@" ;;
         cleanup) cmd_cleanup "$@" ;;
         self-test-loopback) cmd_self_test_loopback "$@" ;;
         *) die "unknown subcommand: ${subcmd}" ;;

@@ -2516,7 +2516,7 @@ def _mail_registrations(con, name: str | None = None) -> dict[str, dict]:
     rows = con.execute(
         f"""
         SELECT id, name, model, program, task_description, last_active_ts
-        FROM agents WHERE {retired_filter}{" AND name = ?" if name is not None else ""}
+        FROM agents WHERE {retired_filter} AND COALESCE(program, '') != 'peer-mail'{" AND name = ?" if name is not None else ""}
         ORDER BY name, last_active_ts, id
         """,
         (name,) if name is not None else (),
@@ -2585,6 +2585,7 @@ def lookup_agent(name: str, history_days: float | None = None, *, sessions: dict
             SELECT a.id, a.name, a.model, a.program, {retired_flag} AS retired
             FROM agents a JOIN projects p ON a.project_id = p.id
             WHERE p.human_key = ? AND a.name = ?
+              AND COALESCE(a.program, '') != 'peer-mail'
               {cutoff_sql}
             ORDER BY a.last_active_ts DESC LIMIT 1
             """,
@@ -3839,6 +3840,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 FROM agents a
                 JOIN projects p ON a.project_id = p.id
                 WHERE p.human_key = ?
+                  AND COALESCE(a.program, '') != 'peer-mail'
                   {cutoff_sql}
                 ORDER BY a.last_active_ts DESC
                 """,
@@ -9899,6 +9901,7 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
                     FROM agents a
                     JOIN projects p ON p.id = a.project_id
                     WHERE p.human_key = ? AND a.name = ?
+                      AND COALESCE(a.program, '') != 'peer-mail'
                     ORDER BY a.last_active_ts DESC
                     LIMIT 1
                     """,
