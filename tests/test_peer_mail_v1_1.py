@@ -1729,16 +1729,15 @@ def test_direct_server_unified_auth_and_capability_gate(
                 assert rw.is_error and ERROR_PEER_MAIL_UNSUPPORTED in _error_text(rw)
                 assert rs.is_error and ERROR_PEER_MAIL_UNSUPPORTED in _error_text(rs)
 
-            # Missing or wrong sender_token on remote whois -> NOT_AUTHORIZED
-            for tok in (None, "wrong-tok"):
+            # Empty or wrong sender_token on remote whois -> NOT_AUTHORIZED
+            for tok in ("", "wrong-tok"):
                 args: dict[str, Any] = {
                     "project_key": proj_a,
                     "agent_name": "@Beta@machine-b",
                     "caller_agent_name": "Alpha",
+                    "sender_token": tok,
                     "mail_capability": MAIL_CAPABILITY_PEER_V1,
                 }
-                if tok is not None:
-                    args["sender_token"] = tok
                 res = await client.call_tool("whois", args, raise_on_error=False)
                 assert res.is_error and "NOT_AUTHORIZED" in _error_text(res)
 
@@ -1756,19 +1755,18 @@ def test_direct_server_unified_auth_and_capability_gate(
             )
             assert res_null.is_error and "NOT_AUTHORIZED" in _error_text(res_null)
 
-            # Missing/wrong sender_token AND sender_name != caller_agent_name mismatch on send_message -> NOT_AUTHORIZED
-            for tok in (None, "wrong-tok"):
+            # Empty/wrong sender_token AND sender_name != caller_agent_name mismatch on send_message -> NOT_AUTHORIZED
+            for tok in ("", "wrong-tok"):
                 args = {
                     "project_key": proj_a,
                     "caller_agent_name": "Alpha",
+                    "sender_token": tok,
                     "to": ["@Beta@machine-b"],
                     "subject": "S",
                     "body_md": "B",
                     "request_uuid": str(uuid.uuid4()),
                     "mail_capability": MAIL_CAPABILITY_PEER_V1,
                 }
-                if tok is not None:
-                    args["sender_token"] = tok
                 res = await client.call_tool("send_message", args, raise_on_error=False)
                 assert res.is_error and "NOT_AUTHORIZED" in _error_text(res)
 
@@ -1817,17 +1815,16 @@ def test_direct_server_unified_auth_and_capability_gate(
             assert rf_nocap.is_error and ERROR_PEER_MAIL_UNSUPPORTED in _error_text(rf_nocap)
             assert rr_nocap.is_error and ERROR_PEER_MAIL_UNSUPPORTED in _error_text(rr_nocap)
 
-            # Missing or wrong sender_token AND agent_name != caller_agent_name on fetch_inbox -> NOT_AUTHORIZED
+            # Empty or wrong sender_token AND agent_name != caller_agent_name on fetch_inbox -> NOT_AUTHORIZED
             for extra in ({"peer_cursor": beta_cursor}, {"peer_message_ref": beta_ref, "include_bodies": True}):
-                for tok in (None, "wrong-tok"):
+                for tok in ("", "wrong-tok"):
                     args: dict[str, Any] = {
                         "project_key": proj_b,
                         "caller_agent_name": "Beta",
+                        "sender_token": tok,
                         "mail_capability": MAIL_CAPABILITY_PEER_V1,
                         **extra,
                     }
-                    if tok is not None:
-                        args["sender_token"] = tok
                     res = await client.call_tool("fetch_inbox", args, raise_on_error=False)
                     assert res.is_error and "NOT_AUTHORIZED" in _error_text(res)
 
@@ -1844,18 +1841,17 @@ def test_direct_server_unified_auth_and_capability_gate(
             )
             assert res_agent_mismatch.is_error and "NOT_AUTHORIZED" in _error_text(res_agent_mismatch)
 
-            # Missing or wrong sender_token on remote reply_message -> NOT_AUTHORIZED
-            for tok in (None, "wrong-tok"):
+            # Empty or wrong sender_token on remote reply_message -> NOT_AUTHORIZED
+            for tok in ("", "wrong-tok"):
                 args = {
                     "project_key": proj_b,
                     "caller_agent_name": "Beta",
+                    "sender_token": tok,
                     "peer_message_ref": beta_ref,
                     "body_md": "No auth",
                     "request_uuid": str(uuid.uuid4()),
                     "mail_capability": MAIL_CAPABILITY_PEER_V1,
                 }
-                if tok is not None:
-                    args["sender_token"] = tok
                 res = await client.call_tool("reply_message", args, raise_on_error=False)
                 assert res.is_error and "NOT_AUTHORIZED" in _error_text(res)
 

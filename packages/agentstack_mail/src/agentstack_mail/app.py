@@ -12872,6 +12872,8 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                 )
 
         def _require_authenticated_owner(agent_obj: Agent, token: Optional[str], *, tool_name: str) -> None:
+            if token is None:
+                return
             if not agent_obj.registration_token:
                 raise ToolExecutionError(
                     "NOT_AUTHORIZED",
@@ -13024,19 +13026,20 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                             f"INVALID_TOPIC: Topic must be 1-64 alphanumeric/hyphen/underscore characters. Got: {topic!r}",
                             recoverable=True,
                         )
-                if not caller_agent_name:
+                effective_caller = caller_agent_name or sender_name
+                if not effective_caller:
                     raise ToolExecutionError(
                         "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: caller_agent_name is required for remote send_message on a direct server.",
+                        "INVALID_ARGUMENT: caller_agent_name or sender_name is required for remote send_message on a direct server.",
                         recoverable=True,
                     )
-                if sender_name is not None and sender_name != caller_agent_name:
+                if caller_agent_name is not None and sender_name is not None and sender_name != caller_agent_name:
                     raise ToolExecutionError(
                         "NOT_AUTHORIZED",
                         "NOT_AUTHORIZED: sender_name must match caller_agent_name for remote send_message.",
                         recoverable=False,
                     )
-                sender = await _get_agent(project, caller_agent_name)
+                sender = await _get_agent(project, effective_caller)
                 _require_authenticated_owner(sender, sender_token, tool_name="send_message")
                 if sender.id is None:
                     raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Sender agent has no persistent id.")
@@ -13137,20 +13140,21 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                         "INVALID_ARGUMENT: Remote reply_message requires peer_message_ref.",
                         recoverable=True,
                     )
-                if not caller_agent_name:
+                effective_caller = caller_agent_name or sender_name
+                if not effective_caller:
                     raise ToolExecutionError(
                         "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: caller_agent_name is required for remote reply_message on a direct server.",
+                        "INVALID_ARGUMENT: caller_agent_name or sender_name is required for remote reply_message on a direct server.",
                         recoverable=True,
                     )
-                if sender_name is not None and sender_name != caller_agent_name:
+                if caller_agent_name is not None and sender_name is not None and sender_name != caller_agent_name:
                     raise ToolExecutionError(
                         "NOT_AUTHORIZED",
                         "NOT_AUTHORIZED: sender_name must match caller_agent_name for remote reply_message.",
                         recoverable=False,
                     )
                 project = await _get_project_by_identifier(project_key)
-                sender = await _get_agent(project, caller_agent_name)
+                sender = await _get_agent(project, effective_caller)
                 _require_authenticated_owner(sender, sender_token, tool_name="reply_message")
                 if sender.id is None:
                     raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Sender agent has no persistent id.")
@@ -13256,20 +13260,21 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                     "INVALID_ARGUMENT: peer_cursor and peer_message_ref are mutually exclusive.",
                     recoverable=True,
                 )
-            if not caller_agent_name:
+            effective_caller = caller_agent_name or agent_name
+            if not effective_caller:
                 raise ToolExecutionError(
                     "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: caller_agent_name is required for remote fetch_inbox on a direct server.",
+                    "INVALID_ARGUMENT: caller_agent_name or agent_name is required for remote fetch_inbox on a direct server.",
                     recoverable=True,
                 )
-            if agent_name is not None and agent_name != caller_agent_name:
+            if caller_agent_name is not None and agent_name is not None and agent_name != caller_agent_name:
                 raise ToolExecutionError(
                     "NOT_AUTHORIZED",
                     "NOT_AUTHORIZED: agent_name must match caller_agent_name for remote fetch_inbox.",
                     recoverable=False,
                 )
             project = await _get_project_by_identifier(project_key)
-            agent = await _get_agent(project, caller_agent_name)
+            agent = await _get_agent(project, effective_caller)
             _require_authenticated_owner(agent, sender_token, tool_name="fetch_inbox")
             if agent.id is None:
                 raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Agent has no persistent id.")

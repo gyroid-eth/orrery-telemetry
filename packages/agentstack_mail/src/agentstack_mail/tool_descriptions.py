@@ -154,7 +154,8 @@ PEER_MAIL_TOOL_DESCRIPTIONS = MappingProxyType(
             "recipient using '@Name@machine' / 'Name@machine' with explicit "
             "mail_capability='peer_mail_v1' (returns opaque object "
             "peer_recipient_ref {'v': 1, 'ref': '...'} without confirmation_id; "
-            "direct servers require caller_agent_name and sender_token)."
+            "direct servers require caller_agent_name; sender_token is optional "
+            "and verified when supplied)."
         ),
         "send_message": (
             "Send a Markdown message locally (to/cc/bcc) or to a single remote "
@@ -162,7 +163,8 @@ PEER_MAIL_TOOL_DESCRIPTIONS = MappingProxyType(
             "required UUID request_uuid and peer_recipient_ref {'v': 1, 'ref': '...'} "
             "or to=['@Name@machine'] (Markdown only; no cc/bcc, attachments, "
             "mixed recipients, or custom thread_id; direct servers require "
-            "caller_agent_name and sender_token)."
+            "caller_agent_name or sender_name; sender_token is optional and "
+            "verified when supplied)."
         ),
         "fetch_inbox": (
             "List inbox messages without mutating read/ack state. Local calls "
@@ -170,14 +172,15 @@ PEER_MAIL_TOOL_DESCRIPTIONS = MappingProxyType(
             "mail_capability='peer_mail_v1', limit 1..100, and peer_cursor or "
             "peer_message_ref {'v': 1, 'ref': '...'} (single-item read requires "
             "include_bodies=true; no since_id/since_ts/urgent_only/topic; "
-            "direct servers require caller_agent_name and sender_token)."
+            "direct servers require caller_agent_name or agent_name; "
+            "sender_token is optional and verified when supplied)."
         ),
         "reply_message": (
             "Reply within an existing local thread (message_id) or to an "
             "ingested remote message under explicit mail_capability='peer_mail_v1' "
             "with required UUID request_uuid and opaque peer_message_ref "
             "{'v': 1, 'ref': '...'} (direct servers require caller_agent_name "
-            "and sender_token)."
+            "or sender_name; sender_token is optional and verified when supplied)."
         ),
     }
 )

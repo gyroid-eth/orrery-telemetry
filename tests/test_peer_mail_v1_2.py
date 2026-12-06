@@ -19,11 +19,21 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastmcp import Client
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+for _src in (
+    REPO_ROOT / "packages" / "agentstack_mail" / "src",
+    REPO_ROOT / "integrations" / "codex_app" / "src",
+):
+    if str(_src) not in sys.path:
+        sys.path.insert(0, str(_src))
 
 from agentstack_codex_app.wake import (
     WakeMessage,
@@ -45,7 +55,13 @@ from agentstack_mail.peer_mail_https import (
     generate_self_signed_ip_cert,
     validate_explicit_bind_ip,
 )
-from agentstack_mail.peer_mail_service import PeerMailService, PeerMailServiceError, WireHttpResponse
+from agentstack_mail.peer_mail_service import (
+    MAIL_CAPABILITY_PEER_V1,
+    InMemoryPeerTransport,
+    PeerMailService,
+    PeerMailServiceError,
+    WireHttpResponse,
+)
 from agentstack_mail.peer_mail_store import (
     PeerMailStore,
     PreflightError,
@@ -62,7 +78,6 @@ from agentstack_mail.peer_mail_wake import (
 )
 from agentstack_mail.peer_mail_wire import ERROR_NOT_AUTHORIZED, ERROR_UNAVAILABLE
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 HARNESS_SCRIPT = REPO_ROOT / "scripts" / "peer-mail-isolated-pair.sh"
 DOC_JA = REPO_ROOT / "docs" / "peer-mail.md"
 DOC_EN = REPO_ROOT / "docs" / "peer-mail.en.md"
@@ -718,7 +733,7 @@ def test_signal_wake_integration_metadata_only_and_revocation_cleanup(tmp_path: 
 def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> None:
     def _run_harness(*args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
-        env.pop("AGENTSTACK_PYTHON", None)
+        env["AGENTSTACK_PYTHON"] = sys.executable
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -727,7 +742,7 @@ def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> Non
             env=env,
             capture_output=True,
             text=True,
-            timeout=90,
+            timeout=180,
         )
 
     # Syntax check and Bash 3.2 set -u empty-array expansion safety
@@ -779,6 +794,7 @@ def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> Non
             "AGENTSTACK_MAIL_MANAGEMENT_SOCKET": str(poison_sock),
             "AGENTSTACK_SIGNALS_DIR": str(poison_dir),
             "AGENTSTACK_HOME": str(poison_home),
+            "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
         },
     )
     assert loopback.returncode == 0, f"stdout={loopback.stdout}\nstderr={loopback.stderr}"
@@ -1017,3 +1033,268 @@ def test_prepare_db_rollback_leaves_target_untouched_on_preflight_or_ddl_failure
     assert auto_report.ok is True
     assert auto_report.agents_autoincrement is True
     assert auto_report.agents_unique_project_name is True
+
+
+def test_direct_loopback_peer_flow_without_sender_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dir_a = tmp_path / "loopback-a"
+    dir_b = tmp_path / "loopback-b"
+    db_a = dir_a / "mail.sqlite3"
+    db_b = dir_b / "mail.sqlite3"
+    store_a, agent_a_id = _seed_instance_db(
+        db_a, instance_id="inst-a", project_slug="proj-a", agent_name="Alpha"
+    )
+    store_b, agent_b_id = _seed_instance_db(
+        db_b, instance_id="inst-b", project_slug="proj-b", agent_name="Beta"
+    )
+
+    now = int(time.time())
+    expires_at = now + 86_400
+    key_ab = secrets.token_bytes(32)
+    key_ba = secrets.token_bytes(32)
+
+    store_a.register_peer_link(
+        peer_id="pair-ab",
+        direction="a_to_b",
+        local_instance_id="inst-a",
+        remote_instance_id="inst-b",
+        remote_label="machine-b",
+        role="outbound",
+        key_id="K1",
+        key=key_ab,
+        remote_principal="peer:inst-b",
+        expires_at=expires_at,
+        remote_scope_mode="instance",
+        now=now,
+    )
+    store_a.register_peer_link(
+        peer_id="pair-ab",
+        direction="b_to_a",
+        local_instance_id="inst-a",
+        remote_instance_id="inst-b",
+        remote_label="machine-b",
+        role="inbound",
+        key_id="K1",
+        key=key_ba,
+        remote_principal="peer:inst-b",
+        expires_at=expires_at,
+        remote_scope_mode="instance",
+        now=now,
+    )
+    store_a.set_inbound_grant(
+        peer_id="pair-ab", direction="b_to_a", target_agent_id=agent_a_id, receive_status="approved", now=now
+    )
+
+    store_b.register_peer_link(
+        peer_id="pair-ab",
+        direction="b_to_a",
+        local_instance_id="inst-b",
+        remote_instance_id="inst-a",
+        remote_label="machine-a",
+        role="outbound",
+        key_id="K1",
+        key=key_ba,
+        remote_principal="peer:inst-a",
+        expires_at=expires_at,
+        remote_scope_mode="instance",
+        now=now,
+    )
+    store_b.register_peer_link(
+        peer_id="pair-ab",
+        direction="a_to_b",
+        local_instance_id="inst-b",
+        remote_instance_id="inst-a",
+        remote_label="machine-a",
+        role="inbound",
+        key_id="K1",
+        key=key_ab,
+        remote_principal="peer:inst-a",
+        expires_at=expires_at,
+        remote_scope_mode="instance",
+        now=now,
+    )
+    store_b.set_inbound_grant(
+        peer_id="pair-ab", direction="a_to_b", target_agent_id=agent_b_id, receive_status="approved", now=now
+    )
+
+    transport = InMemoryPeerTransport()
+    svc_a = PeerMailService(store_a, transport=transport, local_principal="peer:inst-a")
+    svc_b = PeerMailService(store_b, transport=transport, local_principal="peer:inst-b")
+    transport.register("inst-b", svc_b, caller_principal_seen_by_target="peer:inst-a")
+    transport.register("inst-a", svc_a, caller_principal_seen_by_target="peer:inst-b")
+
+    def _payload(result: Any) -> Any:
+        if getattr(result, "structured_content", None) is not None:
+            data = result.structured_content
+            if isinstance(data, dict) and set(data) == {"result"}:
+                return data["result"]
+            return data
+        for part in getattr(result, "content", []) or []:
+            text = getattr(part, "text", None)
+            if isinstance(text, str):
+                return json.loads(text)
+        return None
+
+    def _error_text(result: Any) -> str:
+        return " ".join(getattr(p, "text", str(p)) for p in (getattr(result, "content", None) or []))
+
+    def _activate_server(root_dir: Path, db_path: Path, svc: PeerMailService) -> Any:
+        monkeypatch.setenv("AGENTSTACK_MAIL_ENV_FILE", str(root_dir / "missing.env"))
+        monkeypatch.setenv("AGENTSTACK_MAIL_DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+        monkeypatch.setenv("AGENTSTACK_MAIL_STORAGE_ROOT", str(root_dir / "archive"))
+        monkeypatch.setenv("AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED", "false")
+        monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", "passthrough")
+        mail_db.reset_database_state()
+        mail_config.clear_settings_cache()
+        return mail_app.build_mcp_server(peer_mail_service=svc)
+
+    try:
+        server_a = _activate_server(dir_a, db_a, svc_a)
+
+        async def _run_node_a() -> None:
+            async with Client(server_a) as client:
+                who = _payload(
+                    await client.call_tool(
+                        "whois",
+                        {
+                            "project_key": "/proj-a",
+                            "agent_name": "@Beta@machine-b",
+                            "caller_agent_name": "Alpha",
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                    )
+                )
+                assert who["reachable"] is True
+                recipient_ref = who["peer_recipient_ref"]
+
+                sent = _payload(
+                    await client.call_tool(
+                        "send_message",
+                        {
+                            "project_key": "/proj-a",
+                            "sender_name": "Alpha",
+                            "peer_recipient_ref": recipient_ref,
+                            "subject": "Direct No Token",
+                            "body_md": "Hello without sender_token",
+                            "request_uuid": str(uuid.uuid4()),
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                    )
+                )
+                assert sent["status"] == "Delivered"
+
+                for bad_tok in ("", "wrong-tok"):
+                    res_w = await client.call_tool(
+                        "whois",
+                        {
+                            "project_key": "/proj-a",
+                            "agent_name": "@Beta@machine-b",
+                            "caller_agent_name": "Alpha",
+                            "sender_token": bad_tok,
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                        raise_on_error=False,
+                    )
+                    assert res_w.is_error and "NOT_AUTHORIZED" in _error_text(res_w)
+
+                    res_s = await client.call_tool(
+                        "send_message",
+                        {
+                            "project_key": "/proj-a",
+                            "sender_name": "Alpha",
+                            "sender_token": bad_tok,
+                            "to": ["@Beta@machine-b"],
+                            "subject": "Bad Token",
+                            "body_md": "Should reject",
+                            "request_uuid": str(uuid.uuid4()),
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                        raise_on_error=False,
+                    )
+                    assert res_s.is_error and "NOT_AUTHORIZED" in _error_text(res_s)
+
+        asyncio.run(_run_node_a())
+
+        server_b = _activate_server(dir_b, db_b, svc_b)
+
+        async def _run_node_b() -> None:
+            async with Client(server_b) as client:
+                inbox = _payload(
+                    await client.call_tool(
+                        "fetch_inbox",
+                        {
+                            "project_key": "/proj-b",
+                            "agent_name": "Beta",
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                    )
+                )
+                assert len(inbox["items"]) == 1
+                msg_ref = inbox["items"][0]["peer_message_ref"]
+
+                single = _payload(
+                    await client.call_tool(
+                        "fetch_inbox",
+                        {
+                            "project_key": "/proj-b",
+                            "agent_name": "Beta",
+                            "peer_message_ref": msg_ref,
+                            "include_bodies": True,
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                    )
+                )
+                assert single["item"]["body_md"] == "Hello without sender_token"
+
+                replied = _payload(
+                    await client.call_tool(
+                        "reply_message",
+                        {
+                            "project_key": "/proj-b",
+                            "sender_name": "Beta",
+                            "peer_message_ref": msg_ref,
+                            "body_md": "Reply without sender_token",
+                            "request_uuid": str(uuid.uuid4()),
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                    )
+                )
+                assert replied["status"] == "Delivered"
+
+                for bad_tok in ("", "wrong-tok"):
+                    res_f = await client.call_tool(
+                        "fetch_inbox",
+                        {
+                            "project_key": "/proj-b",
+                            "agent_name": "Beta",
+                            "sender_token": bad_tok,
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                        raise_on_error=False,
+                    )
+                    assert res_f.is_error and "NOT_AUTHORIZED" in _error_text(res_f)
+
+                    res_r = await client.call_tool(
+                        "reply_message",
+                        {
+                            "project_key": "/proj-b",
+                            "sender_name": "Beta",
+                            "sender_token": bad_tok,
+                            "peer_message_ref": msg_ref,
+                            "body_md": "Bad token reply",
+                            "request_uuid": str(uuid.uuid4()),
+                            "mail_capability": MAIL_CAPABILITY_PEER_V1,
+                        },
+                        raise_on_error=False,
+                    )
+                    assert res_r.is_error and "NOT_AUTHORIZED" in _error_text(res_r)
+
+        asyncio.run(_run_node_b())
+
+        inbox_a = svc_a.fetch_remote_inbox(target_agent_id=agent_a_id, include_bodies=True)
+        assert len(inbox_a["items"]) == 1
+        assert inbox_a["items"][0]["body_md"] == "Reply without sender_token"
+    finally:
+        mail_db.reset_database_state()
+        mail_config.clear_settings_cache()

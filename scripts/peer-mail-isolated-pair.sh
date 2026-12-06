@@ -406,27 +406,42 @@ cmd_start() {
     local pid=$!
     printf '%s\n' "${pid}" > "${pid_file}"
 
-    local i=0
-    while [[ "${i}" -lt 60 ]]; do
-        if ! kill -0 "${pid}" 2>/dev/null; then
-            cat "${log_file}" >&2 || true
-            die "server exited prematurely (pid ${pid})"
-        fi
-        if run_py -c '
-import sys, urllib.request
-try:
-    with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/health/liveness", timeout=1) as r:
-        raise SystemExit(0 if r.status in (200, 204) else 1)
-except Exception:
-    raise SystemExit(1)
-' "${mcp_port}" 2>/dev/null; then
-            printf '{"ok":true,"status":"started","pid":%s,"mcp_port":%s}\n' "${pid}" "${mcp_port}"
-            return 0
-        fi
-        sleep 0.25
-        i=$((i + 1))
-    done
+    local poll_rc=0
+    run_py -c '
+import subprocess, sys, time, urllib.request
+
+port = sys.argv[1]
+pid = sys.argv[2]
+url = f"http://127.0.0.1:{port}/health/liveness"
+deadline = time.monotonic() + 60.0
+
+while time.monotonic() < deadline:
+    ps = subprocess.run(
+        ["ps", "-o", "stat=", "-p", pid],
+        capture_output=True,
+        text=True,
+    )
+    stat = ps.stdout.strip()
+    if ps.returncode != 0 or not stat or stat.startswith("Z"):
+        raise SystemExit(2)
+    try:
+        with urllib.request.urlopen(url, timeout=1.0) as r:
+            if r.status in (200, 204):
+                raise SystemExit(0)
+    except Exception:
+        pass
+    time.sleep(0.25)
+
+raise SystemExit(1)
+' "${mcp_port}" "${pid}" 2>/dev/null || poll_rc=$?
+    if [[ "${poll_rc}" -eq 0 ]]; then
+        printf '{"ok":true,"status":"started","pid":%s,"mcp_port":%s}\n' "${pid}" "${mcp_port}"
+        return 0
+    fi
     cat "${log_file}" >&2 || true
+    if [[ "${poll_rc}" -eq 2 ]]; then
+        die "server exited prematurely (pid ${pid})"
+    fi
     die "timed out waiting for server liveness on port ${mcp_port}"
 }
 
