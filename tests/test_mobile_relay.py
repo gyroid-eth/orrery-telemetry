@@ -1405,3 +1405,547 @@ def test_preview_legacy_fallback_expires_and_tries_the_new_shape_again():
         assert payload['choice'] not in client.legacy_preview
         assert client.call('preview', payload)['text'] == 'page'
         assert calls[4][0] == '200/16384'
+
+
+def test_relay_snapshot_and_push_accept_uuid_instance_id_with_non_mail_sessions(tmp_path):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str = '4ae7652e8db94382888ba2b966981be8'
+    now = int(time.time())
+    agents_payload = {
+        'scope_mode': 'instance',
+        'mail_instance_id': uuid_str,
+        'agents': [
+            {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+            {'name': 'HelperSession', 'running': True, 'state': 'run', 'act_state': '', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': None},
+            {'name': 'BrokenRow', 'running': True, 'state': 'run', 'act_state': '', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': 'INVALID', 'mail_agent_id': 4},
+        ],
+    }
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/api/agents':
+                data = agents_payload
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'nodes': [{'name': 'Alpha', 'last_active': now - 5, 'running': True}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'status': 'available', 'window': 'day', 'scope': 'b' * 32, 'next_cursor': None,
+                        'edges': [], 'events': [], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream_port)
+        upstream = relay.Upstream(upstream_port)
+        push_service = push.PushService(
+            tmp_path / 'push', config.owner_login, config.public_origin,
+            lambda: push.project_roster(upstream('agents')),
+            lambda name: {'events': []},
+            lambda: {'on': False, 'supported': True},
+            enabled=True, sender=lambda *_: 201, ready=lambda: True,
+        )
+        push_service.public_key()
+        server = relay.make_server(config, push_service=push_service, test_port=0)
+        headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                   'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+        _, sub = recipient()
+
+        def post_push(op, payload):
+            con = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                con.request('POST', '/view/push/' + op, body=json.dumps(payload).encode(), headers=headers)
+                response = con.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                con.close()
+
+        with serving(server) as port:
+            status, _, body = request(port, '/view/snapshot')
+            assert status == 200
+            snapshot = json.loads(body)
+            assert all(src['status'] == 'available' for src in snapshot['sources'].values())
+            by_name = {a['name']: a for a in snapshot['agents']}
+            assert by_name['Alpha']['mail_instance_id'] == hex_str and by_name['Alpha']['mail_agent_id'] == 3
+            assert 'mail_instance_id' not in by_name['HelperSession']
+            assert 'mail_instance_id' not in by_name['BrokenRow']
+
+            code, result = post_push('status', {'subscription': sub, 'agent': 'Alpha'})
+            assert code == 200 and result['enabled'] is False
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 200 and result == {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False}
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': False, 'previews': False})
+            assert code == 200 and result['finished'] is False
+            code, result = post_push('status', {'subscription': sub, 'agent': 'HelperSession'})
+            assert code == 409 and result == {'error': 'agent_unavailable'}
+
+            # Duplicate (mail_instance_id, mail_agent_id) quarantines only the colliding pair.
+            agents_payload['agents'] = [
+                {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+                {'name': 'Broken', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+                {'name': 'Beta', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 9},
+            ]
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 409 and result == {'error': 'agent_unavailable'}
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Beta',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 200 and result['finished'] is True
+
+
+def test_relay_mail_page_and_message_reject_instance_mismatch_after_upstream_switch():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    now = int(time.time())
+    scope_hex = 'b' * 32
+    event_key = 'c' * 32
+    event = {'key': event_key, 'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'event_at': now - 5}
+    state = {'snapshot_mode': 'instance', 'mail_content_instance': inst_a}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = state['mail_content_instance']
+            mail_scope = {'scope_mode': 'instance', 'mail_instance_id': inst} if inst else {}
+            if self.path == '/api/agents':
+                if state['snapshot_mode'] == 'instance':
+                    data = {'scope_mode': 'instance', 'mail_instance_id': inst_a, 'agents': [
+                        {'name': 'Alpha', 'running': True, 'last_active': now - 5, 'mail_instance_id': inst_a, 'mail_agent_id': 1},
+                        {'name': 'Beta', 'running': True, 'last_active': now - 5, 'mail_instance_id': inst_a, 'mail_agent_id': 2},
+                    ]}
+                else:
+                    data = {'scope_mode': 'project', 'agents': [
+                        {'name': 'Alpha', 'running': True, 'last_active': now - 5},
+                        {'name': 'Beta', 'running': True, 'last_active': now - 5},
+                    ]}
+            elif self.path == '/api/graph?all=1':
+                snap_scope = {'scope_mode': 'instance', 'mail_instance_id': inst_a} if state['snapshot_mode'] == 'instance' else {}
+                data = {**snap_scope, 'nodes': [{'name': 'Alpha', 'last_active': now - 5}, {'name': 'Beta', 'last_active': now - 5}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                snap_scope = {'scope_mode': 'instance', 'mail_instance_id': inst_a} if state['snapshot_mode'] == 'instance' else {}
+                data = {**snap_scope, 'status': 'available', 'window': 'day', 'scope': scope_hex, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'last_ts': now - 5}],
+                        'events': [event], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                data = {**mail_scope, 'status': 'available', 'window': 'day', 'scope': scope_hex, 'next_cursor': None,
+                        'events': [event], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                if 'mode=subject' in self.path:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'subject': 'Fixture subject', 'importance': 'normal'}
+                elif 'mode=revision' in self.path:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'fingerprint': 'd' * 32, 'revision': 'e' * 32}
+                else:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'fingerprint': 'd' * 32, 'revision': 'e' * 32,
+                            'subject': 'Fixture subject', 'body': 'Fixture body', 'subject_truncated': False, 'body_truncated': False}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {**mail_scope, 'scope': scope_hex, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        with serving(relay.make_server(config, test_port=0)) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            # Same instance A succeeds.
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 200 and json.loads(body)['events'][0]['key'] == event_key
+            assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 200
+
+            # Upstream switches to instance B (and also missing instance): initial pair /view/mail
+            # and /view/message must be rejected (503), never 200.
+            for bad_inst in (inst_b, None):
+                state['mail_content_instance'] = bad_inst
+                status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+                assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+                assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 503
+                assert request(port, f'/view/message?window=day&event={event_key}&mode=content')[0] == 503
+
+        # Reverse: published project-mode snapshot rejects instance-scoped /view/mail response.
+        state['snapshot_mode'] = 'project'
+        state['mail_content_instance'] = inst_b
+        with serving(relay.make_server(config, test_port=0)) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+
+
+def test_atomic_record_and_observe_generation_prevent_concurrent_instance_races():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a, scope_b = 'a' * 32, 'b' * 32
+    key_a, key_b = 'c' * 32, 'd' * 32
+    clock = [1000.0]
+    current = {'inst': inst_a, 'scope': scope_a, 'key': key_a, 'subject': 'Subject A'}
+
+    def current_event():
+        return {'key': current['key'], 'source': 'Alpha', 'target': 'Beta',
+                'kind': 'to', 'count': 1, 'event_at': int(clock[0]) - 5}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            scope = current['scope']
+            ev = current_event()
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1,
+                                   'last_ts': int(clock[0]) - 5}],
+                        'events': [ev], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'events': [ev], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'event': ev, 'subject': current['subject'], 'importance': 'normal'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    # Scenario 1: Another thread publishes B between A's pair check and upstream page fetch.
+    # Because /view/mail reads (payload, mail_instance, generation) atomically in one record,
+    # A's request still validates against A and rejects B's page with 503.
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            current.update(inst=inst_b, scope=scope_b, key=key_b, subject='Subject B')
+
+            original_record = server.mobile_store.published_record
+            switched_mid_request = [False]
+
+            def record_then_publish_b(window):
+                record = original_record(window)
+                if not switched_mid_request[0]:
+                    switched_mid_request[0] = True
+                    clock[0] += 11
+                    worker = threading.Thread(target=server.mobile_store.snapshot_with_meta, args=('day',))
+                    worker.start()
+                    worker.join(3)
+                return record
+
+            server.mobile_store.published_record = record_then_publish_b
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert switched_mid_request[0] is True
+            assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+            # Next request sees the published B record and succeeds.
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 200 and json.loads(body)['events'][0]['key'] == key_b
+
+    # Scenario 2: Delayed observe() of older generation A arriving after newer generation B
+    # must be ignored and never evict B's issued subject key (200 stays 200, never 410).
+    current.update(inst=inst_a, scope=scope_a, key=key_a, subject='Subject A')
+    clock[0] = 2000.0
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        paused_a = threading.Event()
+        release_a = threading.Event()
+        original_observe = server.mobile_mail.observe
+
+        def delayed_observe(snapshot, **kwargs):
+            if kwargs.get('generation') == 1:
+                paused_a.set()
+                assert release_a.wait(5)
+            return original_observe(snapshot, **kwargs)
+
+        server.mobile_mail.observe = delayed_observe
+        with serving(server) as port:
+            snap_a_result = []
+            t_a = threading.Thread(target=lambda: snap_a_result.append(request(port, '/view/snapshot?window=day')))
+            t_a.start()
+            try:
+                assert paused_a.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, scope=scope_b, key=key_b, subject='Subject B')
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+                status, _, body = request(port, f'/view/message?window=day&event={key_b}&mode=subject')
+                assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+            finally:
+                release_a.set()
+                t_a.join(5)
+            assert snap_a_result and snap_a_result[0][0] == 200
+            status, _, body = request(port, f'/view/message?window=day&event={key_b}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+
+
+def test_inflight_mail_page_survives_same_scope_poll_and_rejects_cross_instance_switch():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a, scope_b = 'a' * 32, 'b' * 32
+    snap_key_a, page_key_a, snap_key_b = '1' * 32, '2' * 32, '3' * 32
+    clock = [3000.0]
+    current = {'inst': inst_a, 'scope': scope_a, 'snap_key': snap_key_a, 'subject': 'Page A subject'}
+    page_paused = threading.Event()
+    page_release = threading.Event()
+    pause_next_page = [False]
+
+    def snap_event():
+        return {'key': current['snap_key'], 'source': 'Alpha', 'target': 'Beta',
+                'kind': 'to', 'count': 1, 'event_at': int(clock[0]) - 5}
+
+    page_event_a = {'key': page_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 2950}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            scope = current['scope']
+            ev = snap_event()
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1,
+                                   'last_ts': int(clock[0]) - 5}],
+                        'events': [ev], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                # Capture the instance/scope that was active when the page request started.
+                page_inst, page_scope = inst, scope
+                if pause_next_page[0]:
+                    pause_next_page[0] = False
+                    page_paused.set()
+                    assert page_release.wait(5)
+                data = {'scope_mode': 'instance', 'mail_instance_id': page_inst,
+                        'status': 'available', 'window': 'day', 'scope': page_scope, 'next_cursor': None,
+                        'events': [page_event_a], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                target_ev = page_event_a if page_key_a in self.path else ev
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'event': target_ev, 'subject': current['subject'], 'importance': 'normal'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            # Case 1: Same instance A & same scope A: snapshot #1 -> pause /view/mail ->
+            # normal poll publishes snapshot #2 -> resume page -> 200 and its unique event opens 200 (not 410).
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            pause_next_page[0] = True
+            page_result = []
+            worker = threading.Thread(
+                target=lambda: page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+            finally:
+                page_release.set()
+                worker.join(6)
+            assert page_result and page_result[0][0] == 200
+            assert json.loads(page_result[0][2])['events'][0]['key'] == page_key_a
+            status, _, body = request(port, f'/view/message?window=day&event={page_key_a}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Page A subject'
+
+            # Case 2: Snapshot #2 (A) -> pause /view/mail (upstream captures old A) ->
+            # snapshot #3 switches to B -> resume page with old A response -> must fail with 503 (not 200).
+            page_paused.clear()
+            page_release.clear()
+            pause_next_page[0] = True
+            stale_page_result = []
+            worker2 = threading.Thread(
+                target=lambda: stale_page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker2.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, scope=scope_b, snap_key=snap_key_b, subject='Subject B')
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+            finally:
+                page_release.set()
+                worker2.join(6)
+            assert stale_page_result and stale_page_result[0][0] == 503
+            assert json.loads(stale_page_result[0][2]) == {'error': 'mail_unavailable'}
+            # B's issued event remains intact and readable.
+            status, _, body = request(port, f'/view/message?window=day&event={snap_key_b}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+
+
+def test_inflight_mail_page_rejected_when_new_instance_snapshot_has_mail_503():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a = 'a' * 32
+    snap_key_a, page_key_a = '1' * 32, '2' * 32
+    clock = [4000.0]
+    current = {'inst': inst_a, 'mail_503': False}
+    page_paused = threading.Event()
+    page_release = threading.Event()
+    pause_next_page = [False]
+    snap_event_a = {'key': snap_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 3995}
+    page_event_a = {'key': page_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 3950}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                if current['mail_503']:
+                    body = json.dumps({'status': 'unavailable', 'error': 'mail_unavailable'}).encode()
+                    self.send_response(503)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope_a, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'last_ts': 3995}],
+                        'events': [snap_event_a], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                page_inst = inst
+                if pause_next_page[0]:
+                    pause_next_page[0] = False
+                    page_paused.set()
+                    assert page_release.wait(5)
+                data = {'scope_mode': 'instance', 'mail_instance_id': page_inst,
+                        'status': 'available', 'window': 'day', 'scope': scope_a, 'next_cursor': None,
+                        'events': [page_event_a], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope_a, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            pause_next_page[0] = True
+            page_result = []
+            worker = threading.Thread(
+                target=lambda: page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, mail_503=True)
+                status, _, snap_body = request(port, '/view/snapshot?window=day')
+                assert status == 200
+                snap = json.loads(snap_body)
+                assert snap['sources']['agents']['status'] == 'available'
+                assert snap['sources']['graph']['status'] == 'available'
+                assert snap['sources']['mail']['status'] == 'unavailable'
+            finally:
+                page_release.set()
+                worker.join(6)
+            assert page_result and page_result[0][0] == 503
+            assert json.loads(page_result[0][2]) == {'error': 'mail_unavailable'}

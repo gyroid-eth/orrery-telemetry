@@ -300,3 +300,92 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
             assert status==501 and value['error']=='mobile_global_unsupported'
         assert con.execute('SELECT count(*) FROM message_recipients WHERE read_ts IS NOT NULL OR ack_ts IS NOT NULL').fetchone()[0]==0
     finally:httpd.shutdown();httpd.server_close();worker.join(3);assert not worker.is_alive()
+
+
+def test_instance_scoped_server_graph_and_mobile_mail_emit_db_verified_mail_instance_id(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from dashboard import mobile_projection, server
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str = '4ae7652e8db94382888ba2b966981be8'
+    project_key = '/workspace/instance-fixture'
+    now = int(datetime.now(timezone.utc).timestamp())
+    db_path = tmp_path / 'instance-mail.sqlite3'
+    with sqlite3.connect(db_path) as con:
+        con.executescript('''
+            CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT);
+            CREATE TABLE namespace_metadata(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,
+                                program TEXT, model TEXT, task_description TEXT,
+                                last_active_ts, inception_ts, retired_at);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                                  created_ts, subject TEXT, body_md TEXT,
+                                  importance TEXT DEFAULT 'normal');
+            CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT,
+                                            read_ts, ack_ts, PRIMARY KEY(message_id, agent_id));
+        ''')
+        con.execute('INSERT INTO mail_instances VALUES(1, ?)', (uuid_str,))
+        con.execute("INSERT INTO namespace_metadata VALUES('scope_mode', 'instance')")
+        con.execute('INSERT INTO projects VALUES(1, ?)', (project_key,))
+        con.executemany(
+            'INSERT INTO agents VALUES(?, 1, ?, ?, ?, ?, ?, ?, NULL)',
+            [
+                (1, 'Alpha', 'codex', 'gpt-fixture', '', (now - 10) * 1_000_000, (now - 20) * 1_000_000),
+                (2, 'Beta', 'codex', 'gpt-fixture', '', (now - 10) * 1_000_000, (now - 20) * 1_000_000),
+            ],
+        )
+        con.execute("INSERT INTO messages VALUES(1, 1, 1, ?, ?, ?, 'normal')",
+                    ((now - 5) * 1_000_000, 'Subject', 'Body'))
+        con.execute("INSERT INTO message_recipients VALUES(1, 2, 'to', NULL, NULL)")
+
+    scope = SimpleNamespace(
+        mail_instance_id=uuid_str,
+        canonical_project_key=project_key,
+        internal_keys=frozenset({project_key}),
+        legacy_deliverable_roots=(),
+        project_matches=lambda a, b: a == b,
+    )
+    monkeypatch.setitem(sys.modules, 'graph_data', graph_data)
+    monkeypatch.setattr(graph_data, 'DB_PATH', str(db_path))
+    monkeypatch.setattr(graph_data, 'PROJECT_HUMAN_KEY', project_key)
+    monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
+    monkeypatch.setattr(server, 'DB_PATH', str(db_path))
+    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
+    monkeypatch.setattr(server, 'FRESH_MODE', False)
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', scope)
+    monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})
+    monkeypatch.setattr(server, '_codex_app_runtimes', lambda: {})
+    monkeypatch.setattr(server, '_persistent_profiles', lambda: {})
+    monkeypatch.setattr(server, '_deliverables_index', lambda: {})
+    monkeypatch.setattr(server, '_annotations', lambda: {})
+    monkeypatch.setattr(server, '_name_substitutions', lambda: {})
+    monkeypatch.setattr(server, '_unregistered_legacy_children', lambda *_: [])
+
+    graph_full = server.graph_payload(30, True)
+    graph_spawn = server.graph_spawn_payload(30, True)
+    mail_status, mail_body = server.mobile_mail_payload('day')
+    assert graph_full['scope_mode'] == 'instance' and graph_full['mail_instance_id'] == uuid_str
+    assert graph_spawn['scope_mode'] == 'instance' and graph_spawn['mail_instance_id'] == uuid_str
+    assert mail_status == 200 and mail_body['scope_mode'] == 'instance' and mail_body['mail_instance_id'] == uuid_str
+
+    event_key = mail_body['events'][0]['key']
+    msg_status, msg_body = server.mobile_mail_content_payload('message', {'window': ['day'], 'event': [event_key]})
+    page_status, page_body = server.mobile_mail_content_payload('page', {'window': ['day']})
+    cache_status, cache_body = server.mobile_mail_content_payload('cache', {})
+    for status, body in ((msg_status, msg_body), (page_status, page_body), (cache_status, cache_body)):
+        assert status == 200 and body['scope_mode'] == 'instance' and body['mail_instance_id'] == uuid_str
+
+    projected_graph = mobile_projection.project_graph(graph_full)
+    projected_mail = mobile_projection.project_mail(mail_body, 'day')
+    assert projected_graph['mail_instance_id'] == hex_str
+    assert projected_mail['mail_instance_id'] == hex_str
+
+    # Pure project mode keeps existing shape without mail_instance_id.
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', None)
+    monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
+    assert 'mail_instance_id' not in server.graph_payload(30, True)
+    proj_status, proj_mail = server.mobile_mail_payload('day')
+    assert proj_status == 200 and 'mail_instance_id' not in proj_mail

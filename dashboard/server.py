@@ -1418,6 +1418,7 @@ def _db():
                     or len(projects) != 1 or projects[0][1] != _INSTANCE_SCOPE.canonical_project_key):
                 raise sqlite3.OperationalError("Dashboard Mail instance scope mismatch")
             con.mail_project_id = projects[0][0]
+            con.mail_instance_id = identity[0]
         except sqlite3.Error:
             con.close()
             raise
@@ -4500,6 +4501,8 @@ def _cached_raw_graph(graph_data, con=None, *, lineage_only: bool = False,
 
         # An unavailable full read must not erase a recent usable lineage.
         unavailable = data.get("error") or (mark is None and not data.get("nodes"))
+        if con is not None and not data.get("error"):
+            data["mail_instance_id"] = getattr(con, "mail_instance_id", None) or _INSTANCE_SCOPE.mail_instance_id
         if unavailable and recent(entry):
             return data
         cache["entry"] = dict(ts=now, scope=scope, mail=mark, lineage_only=lineage_only,
@@ -4526,6 +4529,12 @@ def mobile_mail_payload(window: str) -> tuple[int, dict]:
             project_id = graph_data._resolve_project_id(con)
             with graph_data.mobile_mail_read(con):
                 payload = graph_data.mobile_mail_metadata(con, project_id, window)
+            if _INSTANCE_SCOPE is not None:
+                payload = {
+                    **payload,
+                    "scope_mode": "instance",
+                    "mail_instance_id": getattr(con, "mail_instance_id", None) or _INSTANCE_SCOPE.mail_instance_id,
+                }
         return 200, payload
     except (OSError, sqlite3.Error, LookupError):
         return 503, {'status': 'unavailable', 'error': 'mail_unavailable'}
@@ -4553,6 +4562,12 @@ def mobile_mail_content_payload(route,query):
             if route=='message':value=graph_data.mobile_mail_detail(con,pid,window,query['event'][0],mode=query.get('mode',['content'])[0])
             elif route=='cache':value=graph_data.mobile_mail_cache_page(con,pid,cursor)
             else:value=graph_data.mobile_mail_page(con,pid,window,cursor,pair=pair,direction=direction)
+            if _INSTANCE_SCOPE is not None:
+                value={
+                    **value,
+                    "scope_mode": "instance",
+                    "mail_instance_id": getattr(con, "mail_instance_id", None) or _INSTANCE_SCOPE.mail_instance_id,
+                }
         return 200,value
     except LookupError:return 410,{'error':'mail_event_or_cursor_expired'}
     except ValueError:return 400,{'error':'invalid_mail_query'}
@@ -5093,9 +5108,15 @@ def graph_spawn_payload(days: float, show_all: bool) -> dict:
     else:
         running_bridges = _graph_running_bridges(nodes, _persistent_profiles())
         keep = _graph_keep(nodes, days, show_all, running_bridges)[0]
+    graph_scope = (
+        {"scope_mode": "instance", "mail_instance_id": g["mail_instance_id"]}
+        if _INSTANCE_SCOPE is not None and isinstance(g.get("mail_instance_id"), str) and not g.get("error")
+        else {}
+    )
     return {
         "spawn": [s for s in g.get("spawn", []) if s["source"] in keep and s["target"] in keep],
         **_graph_health(g),
+        **graph_scope,
     }
 
 
@@ -5107,10 +5128,15 @@ def graph_payload(days: float, show_all: bool) -> dict:
     to UTC epoch seconds before this recency filter runs."""
     g = _raw_graph()
     graph_health = _graph_health(g)
+    graph_scope = (
+        {"scope_mode": "instance", "mail_instance_id": g["mail_instance_id"]}
+        if _INSTANCE_SCOPE is not None and isinstance(g.get("mail_instance_id"), str) and not g.get("error")
+        else {}
+    )
     nodes = g.get("nodes", [])
     local_candidates = list(_unregistered_legacy_children(_project_key(), {n["name"] for n in nodes}))
     if not nodes and not local_candidates:
-        return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health}
+        return {"nodes": [], "edges": [], "spawn": [], "total": 0, **graph_health, **graph_scope}
     persistent_profiles = _persistent_profiles()
     running_bridges = _graph_running_bridges(nodes, persistent_profiles)
     keep, mx, sessions, codex_apps, process_tree = _graph_keep(nodes, days, show_all, running_bridges)
@@ -5274,6 +5300,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         "total": len(nodes) + len(local_children),
         "shown": len(fn),
         **graph_health,
+        **graph_scope,
     }
 
 

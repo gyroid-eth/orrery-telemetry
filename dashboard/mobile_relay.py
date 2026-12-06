@@ -523,9 +523,18 @@ class Handler(BaseHTTPRequestHandler):
             if set(query)-{'window'} or len(query.get('window',[]))>1 or query.get('window',['day'])[0] not in WINDOWS:
                 self._send(400,{'ok':False,'error':'invalid_window'});return
             if self.command=='HEAD':self._send(200,b'');return
-            payload=self.server.mobile_store.snapshot(query.get('window',['day'])[0])
-            self.server.mobile_mail.observe(payload)
-            if payload.get('sources',{}).get('mail',{}).get('status')=='available':self.server.mobile_mail.start_warm()
+            window=query.get('window',['day'])[0]
+            if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
+                payload,expected_inst,generation=self.server.mobile_store.snapshot_with_meta(window)
+                observed=self.server.mobile_mail.observe(
+                    payload,expected_instance=expected_inst,generation=generation)
+                if observed and payload.get('sources',{}).get('mail',{}).get('status')=='available':
+                    self.server.mobile_mail.start_warm()
+            else:
+                payload=self.server.mobile_store.snapshot(window)
+                self.server.mobile_mail.observe(payload)
+                if payload.get('sources',{}).get('mail',{}).get('status')=='available':
+                    self.server.mobile_mail.start_warm()
             payload['mail_cache']=self.server.mobile_mail.progress()
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             self._send(503 if unavailable else 200,payload);return
@@ -549,14 +558,28 @@ class Handler(BaseHTTPRequestHandler):
                     direction in {'both','forward','reverse'} and (pair[0]!=pair[1] or direction=='both') or
                     pair is None and cursor is not None)
             if not valid:self._send(400,{'error':'invalid_mail_query'});return
-            if pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
+            instance_check={}
+            page_meta={}
+            if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
+                record=self.server.mobile_store.published_record(window)
+                if pair:
+                    if record is None or not all(any(a['name']==n for a in record[0]['agents']) for n in pair):
+                        self._send(404,{'error':'pair_unavailable'});return
+                if record is not None:
+                    instance_check['expected_instance']=record[1]
+                    page_meta['generation']=record[2]
+            elif pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
                 self._send(404,{'error':'pair_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
-                if mode=='subject':payload=self.server.mobile_mail.subject(window,key)
-                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key)
-                elif pair is None:payload=self.server.mobile_mail.page(window,cursor)
-                else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction)
+                if mode=='subject':payload=self.server.mobile_mail.subject(window,key,**instance_check)
+                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key,**instance_check)
+                elif pair is None:payload=self.server.mobile_mail.page(window,cursor,**instance_check,**page_meta)
+                else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction,**instance_check,**page_meta)
+                if 'expected_instance' in instance_check:
+                    latest=self.server.mobile_store.published_record(window)
+                    if latest is None or latest[1]!=instance_check['expected_instance']:
+                        raise ValueError('mail_instance_mismatch')
                 self._send(200,payload)
             except LookupError:self._send(410,{'error':'mail_event_or_cursor_expired'})
             except (OSError,ValueError,TypeError):self._send(503,{'error':'mail_unavailable'})
