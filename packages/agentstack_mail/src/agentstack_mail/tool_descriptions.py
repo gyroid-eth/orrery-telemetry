@@ -142,3 +142,42 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         ),
     }
 )
+
+PEER_MAIL_TOOL_DESCRIPTIONS = MappingProxyType(
+    {
+        "health_check": (
+            "Return service readiness (status, endpoint, database, scope_mode, "
+            "and mail_capability='peer_mail_v1' when peer mail is enabled)."
+        ),
+        "whois": (
+            "Look up a local agent by exact name or confirm a remote peer "
+            "recipient using '@Name@machine' / 'Name@machine' with explicit "
+            "mail_capability='peer_mail_v1' (returns opaque object "
+            "peer_recipient_ref {'v': 1, 'ref': '...'} without confirmation_id; "
+            "direct servers require caller_agent_name and sender_token)."
+        ),
+        "send_message": (
+            "Send a Markdown message locally (to/cc/bcc) or to a single remote "
+            "peer recipient under explicit mail_capability='peer_mail_v1' with "
+            "required UUID request_uuid and peer_recipient_ref {'v': 1, 'ref': '...'} "
+            "or to=['@Name@machine'] (Markdown only; no cc/bcc, attachments, "
+            "mixed recipients, or custom thread_id; direct servers require "
+            "caller_agent_name and sender_token)."
+        ),
+        "fetch_inbox": (
+            "List inbox messages without mutating read/ack state. Local calls "
+            "use since_id and return a list; remote calls require explicit "
+            "mail_capability='peer_mail_v1', limit 1..100, and peer_cursor or "
+            "peer_message_ref {'v': 1, 'ref': '...'} (single-item read requires "
+            "include_bodies=true; no since_id/since_ts/urgent_only/topic; "
+            "direct servers require caller_agent_name and sender_token)."
+        ),
+        "reply_message": (
+            "Reply within an existing local thread (message_id) or to an "
+            "ingested remote message under explicit mail_capability='peer_mail_v1' "
+            "with required UUID request_uuid and opaque peer_message_ref "
+            "{'v': 1, 'ref': '...'} (direct servers require caller_agent_name "
+            "and sender_token)."
+        ),
+    }
+)
