@@ -45,7 +45,12 @@ die() {
 }
 
 run_py() {
-    env PYTHONPATH="${PY_PATH}" "${PYTHON_BIN}" "$@"
+    env -i \
+        PATH="${PATH:-/usr/bin:/bin}" \
+        HOME="${HOME:-/tmp}" \
+        PYTHONPATH="${PY_PATH}" \
+        TMPDIR="${TMPDIR:-/tmp}" \
+        "${PYTHON_BIN}" "$@"
 }
 
 canonical_path() {
@@ -192,7 +197,7 @@ cmd_init() {
     local abs_dir
     abs_dir="$(canonical_path "${state_dir}")"
     (umask 077 && printf '%s\n' "${abs_dir}" > "${abs_dir}/${MARKER_NAME}")
-    mkdir -m 700 "${abs_dir}/tls" "${abs_dir}/signals" "${abs_dir}/logs"
+    mkdir -m 700 "${abs_dir}/tls" "${abs_dir}/signals" "${abs_dir}/logs" "${abs_dir}/home" "${abs_dir}/tmp"
 
     local db_path="${abs_dir}/mail.sqlite3"
     local cert_path="${abs_dir}/tls/server.pem"
@@ -382,9 +387,13 @@ cmd_start() {
         rm -f "${pid_file}"
     fi
 
-    env \
+    mkdir -p -m 700 "${abs_dir}/home" "${abs_dir}/tmp"
+    env -i \
+        PATH="${PATH:-/usr/bin:/bin}" \
+        HOME="${abs_dir}/home" \
         PYTHONPATH="${PY_PATH}" \
-        HOME="${abs_dir}" \
+        TMPDIR="${abs_dir}/tmp" \
+        AGENTSTACK_SIGNALS_DIR="${abs_dir}/signals" \
         AGENTSTACK_MAIL_ENV_FILE="${abs_dir}/missing.env" \
         AGENTSTACK_MAIL_DATABASE_URL="sqlite+aiosqlite:///${db_path}" \
         AGENTSTACK_MAIL_STORAGE_ROOT="${abs_dir}/archive" \
@@ -598,7 +607,7 @@ cmd_revoke() {
         --db "${state_dir}/mail.sqlite3" \
         --peer-id "${peer_id}" \
         --config "${state_dir}/peer-mail-config.json" \
-        "${extra[@]}"
+        ${extra[@]+"${extra[@]}"}
 }
 
 cmd_cleanup() {

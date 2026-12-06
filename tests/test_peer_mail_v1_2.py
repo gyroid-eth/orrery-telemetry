@@ -716,9 +716,11 @@ def test_signal_wake_integration_metadata_only_and_revocation_cleanup(tmp_path: 
 
 
 def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> None:
-    def _run_harness(*args: str) -> subprocess.CompletedProcess[str]:
+    def _run_harness(*args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env.pop("AGENTSTACK_PYTHON", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             ["bash", str(HARNESS_SCRIPT), *args],
             cwd=str(REPO_ROOT),
@@ -727,6 +729,13 @@ def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> Non
             text=True,
             timeout=90,
         )
+
+    # Syntax check and Bash 3.2 set -u empty-array expansion safety
+    syntax = subprocess.run(["bash", "-n", str(HARNESS_SCRIPT)], capture_output=True, text=True, timeout=15)
+    assert syntax.returncode == 0, syntax.stderr
+    script_text = HARNESS_SCRIPT.read_text(encoding="utf-8")
+    guarded_stripped = re.sub(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}', "", script_text)
+    assert not re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}", guarded_stripped)
 
     # Atomic mkdir in init refuses pre-existing directory (prevents TOCTOU/overwrite)
     existing = tmp_path / "already-exists"
@@ -760,11 +769,24 @@ def test_isolated_pair_script_guardrails_and_loopback_e2e(tmp_path: Path) -> Non
         r = _run_harness(*bad_cmd)
         assert r.returncode != 0, f"expected guardrail rejection for {bad_cmd}"
 
-    # Full loopback self-test exercises all 4 core scenarios and leaves zero temp dirs
-    loopback = _run_harness("self-test-loopback")
+    # Full loopback self-test with poisoned ambient ORRERY env stays isolated
+    poison_dir = tmp_path / "poison-signals"
+    poison_home = tmp_path / "poison-agentstack"
+    poison_sock = tmp_path / "poison-live-mgmt.sock"
+    loopback = _run_harness(
+        "self-test-loopback",
+        extra_env={
+            "AGENTSTACK_MAIL_MANAGEMENT_SOCKET": str(poison_sock),
+            "AGENTSTACK_SIGNALS_DIR": str(poison_dir),
+            "AGENTSTACK_HOME": str(poison_home),
+        },
+    )
     assert loopback.returncode == 0, f"stdout={loopback.stdout}\nstderr={loopback.stderr}"
     payload = json.loads(loopback.stdout.strip().splitlines()[-1])
     assert payload == {"ok": True, "self_test_loopback": "passed"}
+    assert not poison_dir.exists()
+    assert not poison_home.exists()
+    assert not poison_sock.exists()
 
 
 # ---------------------------------------------------------------------------

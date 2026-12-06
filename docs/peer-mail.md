@@ -165,6 +165,8 @@ agentstack-mail --host 127.0.0.1 --port <MCP_PORT> --peer-mail-config <CONFIG_JS
 ./scripts/peer-mail-isolated-pair.sh cleanup --state-dir /tmp/peer-mail-b
 ```
 
+**WSL2 NAT ネットワークに関する注意**: WSL2 の既定 NAT ネットワークでは、外部マシンからプライベートネットワーク IP 経由で WSL2 側のピアへ直接接続できません。WSL2 側では HTTPS リスナーを `127.0.0.1` にバインドし、Windows ホスト経由の SSH トンネル（`ssh -L`）で到達するか、WSL2 をミラーリングネットワークへ切り替えてください（macOS 側のピアは Tailscale IP に直接バインドして WSL からの直接接続を受けられます）。
+
 ---
 
 ## 5. バックアップ復元・DB 複製時の扱い

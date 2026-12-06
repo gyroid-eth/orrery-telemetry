@@ -165,6 +165,8 @@ Example: `machine-a` (`100.64.0.10` / `AgentAlpha`) and `machine-b` (`100.64.0.2
 ./scripts/peer-mail-isolated-pair.sh cleanup --state-dir /tmp/peer-mail-b
 ```
 
+**WSL2 NAT networking note**: Under WSL2's default NAT networking, external machines cannot connect directly to a WSL2 peer over a private-network IP. On WSL2, bind the HTTPS listener to `127.0.0.1` and reach it via an SSH tunnel (`ssh -L`) through the Windows host, or switch WSL2 to mirrored networking. (A macOS peer can bind directly to its Tailscale IP and receive direct connections from WSL.)
+
 ---
 
 ## 5. Backup Restore and DB Clone Handling
