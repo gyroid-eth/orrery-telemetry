@@ -1455,12 +1455,14 @@ def test_relay_snapshot_and_push_accept_uuid_instance_id_with_non_mail_sessions(
         config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
                               upstream_port=upstream_port)
         upstream = relay.Upstream(upstream_port)
+        push_clock = [1000.0]
         push_service = push.PushService(
             tmp_path / 'push', config.owner_login, config.public_origin,
             lambda: push.project_roster(upstream('agents')),
             lambda name: {'events': []},
             lambda: {'on': False, 'supported': True},
             enabled=True, sender=lambda *_: 201, ready=lambda: True,
+            clock=lambda: push_clock[0],
         )
         push_service.public_key()
         server = relay.make_server(config, push_service=push_service, test_port=0)
@@ -1507,6 +1509,7 @@ def test_relay_snapshot_and_push_accept_uuid_instance_id_with_non_mail_sessions(
                 {'name': 'Beta', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
                  'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 9},
             ]
+            push_clock[0] += push.ROSTER_CACHE_TTL + 1
             code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
                                               'reply_needed': True, 'finished': True, 'previews': False})
             assert code == 409 and result == {'error': 'agent_unavailable'}
@@ -1949,3 +1952,918 @@ def test_inflight_mail_page_rejected_when_new_instance_snapshot_has_mail_503():
                 worker.join(6)
             assert page_result and page_result[0][0] == 503
             assert json.loads(page_result[0][2]) == {'error': 'mail_unavailable'}
+
+
+def test_reader_snapshot_warms_push_roster_cache_with_zero_devices_and_slow_agents(tmp_path):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    now = int(time.time())
+    agents_calls = []
+    slow_after_warm = [False]
+    release_slow = threading.Event()
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/api/agents':
+                agents_calls.append(time.monotonic())
+                if slow_after_warm[0]:
+                    release_slow.wait(7.0)
+                data = {
+                    'scope_mode': 'instance',
+                    'mail_instance_id': uuid_str,
+                    'agents': [
+                        {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                         'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+                    ],
+                }
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'nodes': [{'name': 'Alpha', 'last_active': now - 5, 'running': True}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'status': 'available', 'window': 'day', 'scope': 'b' * 32, 'next_cursor': None,
+                        'edges': [], 'events': [], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except BrokenPipeError:
+                pass
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                                  upstream_port=upstream_port)
+            upstream = relay.Upstream(upstream_port)
+            push_service = push.PushService(
+                tmp_path / 'push', config.owner_login, config.public_origin,
+                lambda: push.project_roster(upstream('agents')),
+                lambda name: {'events': []},
+                lambda: {'on': False, 'supported': True},
+                enabled=True, sender=lambda *_: 201, ready=lambda: True,
+            )
+            push_service.public_key()
+            assert not push_service.devices
+            server = relay.make_server(config, push_service=push_service, test_port=0)
+            headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                       'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+            _, sub = recipient()
+
+            def post_push(op, payload):
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                try:
+                    con.request('POST', '/view/push/' + op, body=json.dumps(payload).encode(), headers=headers)
+                    response = con.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    con.close()
+
+            with serving(server) as port:
+                status, _, _ = request(port, '/view/snapshot')
+                assert status == 200
+                assert len(agents_calls) == 1
+
+                # Subsequent /api/agents calls would block 7s (past AGENTS_TIMEOUT);
+                # status and save must reuse the Reader-seeded cache in < 1.0s with 0 extra fetches.
+                slow_after_warm[0] = True
+                started = time.monotonic()
+                code, result = post_push('status', {'subscription': sub, 'agent': 'Alpha'})
+                assert code == 200 and result['enabled'] is False
+                code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                                  'reply_needed': True, 'finished': True, 'previews': False})
+                elapsed = time.monotonic() - started
+                assert code == 200 and result == {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False}
+                assert elapsed < 1.0
+                assert len(agents_calls) == 1
+                assert len(push_service.devices) == 1
+    finally:
+        release_slow.set()
+
+
+def test_push_post_returns_503_for_roster_timeout_and_unavailable_not_400(tmp_path, monkeypatch):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    monkeypatch.setattr(relay, 'AGENTS_TIMEOUT', 0.25)
+    release_hang = threading.Event()
+
+    class HangingAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            release_hang.wait(5)
+
+    headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+               'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+    _, sub = recipient()
+
+    def post_raw(port, op, raw_body):
+        con = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+        try:
+            con.request('POST', '/view/push/' + op, body=raw_body, headers=headers)
+            response = con.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            con.close()
+
+    # 1. Real upstream timeout on cold cache -> 503 roster_timeout (never 400 request_invalid).
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), HangingAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                                  upstream_port=upstream_port)
+            upstream = relay.Upstream(upstream_port)
+            push_service = push.PushService(
+                tmp_path / 'push-timeout', config.owner_login, config.public_origin,
+                lambda: push.project_roster(upstream('agents')),
+                lambda name: {'events': []},
+                lambda: {'on': False, 'supported': True},
+                enabled=True, sender=lambda *_: 201, ready=lambda: True,
+            )
+            push_service.public_key()
+            server = relay.make_server(config, store=Store(), push_service=push_service, test_port=0)
+            with serving(server) as port:
+                for op, payload in (
+                    ('status', {'subscription': sub, 'agent': 'Alpha'}),
+                    ('save', {'subscription': sub, 'agent': 'Alpha',
+                              'reply_needed': True, 'finished': True, 'previews': False}),
+                ):
+                    code, body = post_raw(port, op, json.dumps(payload).encode())
+                    assert code == 503 and body == {'error': 'roster_timeout'}
+                # Malformed client JSON still returns 400 request_invalid.
+                code, body = post_raw(port, 'status', b'{bad-json')
+                assert code == 400 and body == {'error': 'request_invalid'}
+    finally:
+        release_hang.set()
+
+    # 2. Upstream connection failure (OSError) -> 503 roster_unavailable.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed_sock:
+        closed_sock.bind(('127.0.0.1', 0))
+        closed_port = closed_sock.getsockname()[1]
+    config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                          upstream_port=closed_port)
+    upstream = relay.Upstream(closed_port)
+    down_push = push.PushService(
+        tmp_path / 'push-down', config.owner_login, config.public_origin,
+        lambda: push.project_roster(upstream('agents')),
+        lambda name: {'events': []},
+        lambda: {'on': False, 'supported': True},
+        enabled=True, sender=lambda *_: 201, ready=lambda: True,
+    )
+    down_push.public_key()
+    with serving(relay.make_server(config, store=Store(), push_service=down_push, test_port=0)) as port:
+        code, body = post_raw(port, 'status', json.dumps({'subscription': sub, 'agent': 'Alpha'}).encode())
+        assert code == 503 and body == {'error': 'roster_unavailable'}
+
+    # 3. Non-roster OSError (e.g. missing/unreadable vapid.pem or storage I/O) returns
+    # 503 push_unavailable, NEVER roster_unavailable or roster_timeout.
+    warm_push = push.PushService(
+        tmp_path / 'push-key-io', config.owner_login, config.public_origin,
+        lambda: [{'name': 'Alpha', 'mail_instance_id': 'a' * 32, 'mail_agent_id': 1,
+                  'running': True, 'act_state': 'wait', 'retired': False}],
+        lambda name: {'events': []},
+        lambda: {'on': False, 'supported': True},
+        enabled=True, sender=lambda *_: 201, ready=lambda: True,
+    )
+    warm_push.public_key()
+    (warm_push.root / 'vapid.pem').unlink()
+    with serving(relay.make_server(config, store=Store(), push_service=warm_push, test_port=0)) as port:
+        code, body = post_raw(port, 'save', json.dumps({
+            'subscription': sub, 'agent': 'Alpha',
+            'reply_needed': True, 'finished': True, 'previews': False,
+        }).encode())
+        assert code == 503 and body == {'error': 'push_unavailable'}
+
+    class FailingPush:
+        def __init__(self, exc):
+            self._exc = exc
+        def call(self, op, value):
+            raise self._exc
+        def start(self):
+            pass
+        def close(self):
+            pass
+
+    for exc in (TimeoutError('non_roster_io'), PermissionError('vapid_unreadable')):
+        server = relay.make_server(config, store=Store(), push_service=FailingPush(exc), test_port=0)
+        with serving(server) as port:
+            code, body = post_raw(port, 'status', json.dumps({'subscription': sub, 'agent': 'Alpha'}).encode())
+            assert code == 503 and body == {'error': 'push_unavailable'}
+
+
+def test_reader_push_and_active_observer_share_one_upstream_agents_request(tmp_path, monkeypatch):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    now = int(time.time())
+    agents_calls = []
+    block_agents = [False]
+    agents_entered = threading.Event()
+    agents_release = threading.Event()
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/api/agents':
+                agents_calls.append(time.monotonic())
+                if block_agents[0]:
+                    agents_entered.set()
+                    assert agents_release.wait(5)
+                data = {
+                    'scope_mode': 'instance',
+                    'mail_instance_id': uuid_str,
+                    'agents': [
+                        {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                         'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3, 'created': 1},
+                    ],
+                }
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'nodes': [{'name': 'Alpha', 'last_active': now - 5, 'running': True}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'status': 'available', 'window': 'day', 'scope': 'b' * 32, 'next_cursor': None,
+                        'edges': [], 'events': [], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except BrokenPipeError:
+                pass
+
+    class FakeDemo:
+        def status(self):
+            return {'version': 1, 'supported': True, 'on': False, 'words': [], 'identity': None}
+
+    class FakeHistory:
+        def page(self, name):
+            return {'events': []}
+
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    monkeypatch.setattr(push, 'dependency_ready', lambda: True)
+    monkeypatch.setattr(push, 'INTERVAL', 60)
+
+    # Seed one persisted device on disk so make_server's default PushService starts with an active observer.
+    _, sub = recipient()
+    seed = push.PushService(
+        tmp_path / 'runtime/mobile-push', 'owner@example.test', 'https://viewer.example.ts.net:9443',
+        lambda: [{'name': 'Alpha', 'mail_instance_id': uuid_str, 'mail_agent_id': 3,
+                  'running': True, 'act_state': 'wait', 'retired': False}],
+        lambda name: {'events': []},
+        lambda: {'supported': True, 'on': False},
+        enabled=True, sender=lambda *_: 201, ready=lambda: True,
+    )
+    seed.public_key()
+    seed.call('save', {'subscription': sub, 'agent': 'Alpha',
+                       'reply_needed': True, 'finished': True, 'previews': False})
+    seed.close()
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config(
+                'owner@example.test', 'https://viewer.example.ts.net:9443',
+                upstream_port=upstream_port, phone_policy_reviewed=True,
+                history_enabled=True, push_enabled=True,
+            )
+            server = relay.make_server(
+                config, demo_client=FakeDemo(), history_client=FakeHistory(), test_port=0,
+            )
+            server.mobile_push.ready = lambda: True
+            assert server.mobile_push.capability()['available'] is True
+            assert len(server.mobile_push.devices) == 1
+            block_agents[0] = True
+            agents_calls.clear()
+
+            relay_joined = threading.Event()
+            push_joined = threading.Event()
+            server._agents_flight._on_join = relay_joined.set
+            server.mobile_push._on_roster_join = push_joined.set
+
+            headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                       'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+            results = {}
+
+            def run_reader(port):
+                status, _, body = request(port, '/view/snapshot', timeout=6)
+                results['reader'] = (status, json.loads(body))
+
+            def run_status(port):
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
+                try:
+                    con.request('POST', '/view/push/status',
+                                body=json.dumps({'subscription': sub, 'agent': 'Alpha'}).encode(),
+                                headers=headers)
+                    resp = con.getresponse()
+                    results['push'] = (resp.status, json.loads(resp.read()))
+                finally:
+                    con.close()
+
+            def run_tick():
+                server.mobile_push.tick()
+                results['tick'] = dict(server.mobile_push.previous)
+
+            with serving(server) as port:
+                t_reader = threading.Thread(target=run_reader, args=(port,))
+                t_push = threading.Thread(target=run_status, args=(port,))
+                t_tick = threading.Thread(target=run_tick)
+                t_reader.start()
+                try:
+                    assert agents_entered.wait(3)
+                    t_push.start()
+                    assert relay_joined.wait(3)
+                    t_tick.start()
+                    assert push_joined.wait(3)
+                finally:
+                    agents_release.set()
+                t_reader.join(5); t_push.join(5); t_tick.join(5)
+
+            assert len(agents_calls) == 1
+            assert results['reader'][0] == 200
+            assert results['reader'][1]['sources']['agents']['status'] == 'available'
+            assert results['push'] == (200, {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False})
+            assert push.digest([uuid_str.replace('-', ''), 3]) in results['tick']
+    finally:
+        agents_release.set()
+
+
+def test_reader_gap_interleaving_keeps_newer_push_transport_observation(tmp_path, monkeypatch):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    hex_a = inst_a.replace('-', '')
+    hex_b = inst_b.replace('-', '')
+    now = int(time.time())
+    agents_calls = []
+    active = {'inst': inst_a, 'agent_id': 1}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = active['inst']
+            aid = active['agent_id']
+            if self.path == '/api/agents':
+                agents_calls.append((inst, aid))
+                data = {
+                    'scope_mode': 'instance',
+                    'mail_instance_id': inst,
+                    'agents': [
+                        {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                         'last_active': now - 5, 'mail_instance_id': inst, 'mail_agent_id': aid, 'created': 1},
+                    ],
+                }
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': now - 5, 'running': True}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': 'b' * 32, 'next_cursor': None,
+                        'edges': [], 'events': [], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class FakeDemo:
+        def status(self):
+            return {'version': 1, 'supported': True, 'on': False, 'words': [], 'identity': None}
+
+    class FakeHistory:
+        def page(self, name):
+            return {'events': []}
+
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    monkeypatch.setattr(push, 'INTERVAL', 60)
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    backend.daemon_threads = True
+    push_paused = threading.Event()
+    push_release = threading.Event()
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config(
+                'owner@example.test', 'https://viewer.example.ts.net:9443',
+                upstream_port=upstream_port, phone_policy_reviewed=True,
+                history_enabled=True, push_enabled=True,
+            )
+            server = relay.make_server(
+                config, demo_client=FakeDemo(), history_client=FakeHistory(), test_port=0,
+            )
+            server.mobile_push.ready = lambda: True
+            server.mobile_push.public_key()
+
+            # Pause push caller AFTER _fetch_roster starts and BEFORE entering _AgentsSingleFlight.
+            original_roster = server.mobile_push.roster
+            pause_once = [True]
+
+            def paused_roster():
+                if pause_once[0]:
+                    pause_once[0] = False
+                    push_paused.set()
+                    assert push_release.wait(3)
+                return original_roster()
+
+            server.mobile_push.roster = paused_roster
+            _, sub = recipient()
+            device_id = push.digest(sub['endpoint'])
+            headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                       'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+            outcome = {}
+
+            def post_push(port, op, payload):
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
+                try:
+                    con.request('POST', '/view/push/' + op, body=json.dumps(payload).encode(), headers=headers)
+                    resp = con.getresponse()
+                    return resp.status, json.loads(resp.read())
+                finally:
+                    con.close()
+
+            with serving(server) as port:
+                t_save = threading.Thread(
+                    target=lambda: outcome.setdefault('save', post_push(port, 'save', {
+                        'subscription': sub, 'agent': 'Alpha',
+                        'reply_needed': True, 'finished': True, 'previews': False,
+                    }))
+                )
+                t_save.start()
+                try:
+                    assert push_paused.wait(3)
+                    # Reader enters _AgentsSingleFlight first and observes instance A.
+                    assert request(port, '/view/snapshot', timeout=5)[0] == 200
+                    assert agents_calls == [(inst_a, 1)]
+                    # Backend moves to newer instance B before push enters _AgentsSingleFlight.
+                    active.update(inst=inst_b, agent_id=99)
+                    push_release.set()
+                    t_save.join(5)
+                finally:
+                    push_release.set()
+
+                assert outcome['save'] == (200, {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False})
+                saved_agents = server.mobile_push.devices[device_id]['agents']
+                assert push.digest([hex_b, 99]) in saved_agents
+                assert push.digest([hex_a, 1]) not in saved_agents
+                # Newer B remains cached (0 extra /api/agents calls).
+                code, status_body = post_push(port, 'status', {'subscription': sub, 'agent': 'Alpha'})
+                assert code == 200 and status_body['finished'] is True
+                assert agents_calls == [(inst_a, 1), (inst_b, 99)]
+    finally:
+        push_release.set()
+
+
+def test_real_cold_seven_second_agents_exceeds_timeout_and_returns_503_roster_timeout(tmp_path):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    assert relay.AGENTS_TIMEOUT == 6
+    release_slow = threading.Event()
+
+    class SlowAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            release_slow.wait(7.0)
+            body = json.dumps({'agents': []}).encode()
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), SlowAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                                  upstream_port=upstream_port)
+            upstream = relay.Upstream(upstream_port)
+            push_service = push.PushService(
+                tmp_path / 'push-cold-7s', config.owner_login, config.public_origin,
+                lambda: push.project_roster(upstream('agents')),
+                lambda name: {'events': []},
+                lambda: {'on': False, 'supported': True},
+                enabled=True, sender=lambda *_: 201, ready=lambda: True,
+            )
+            push_service.public_key()
+            _, sub = recipient()
+            headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                       'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+            with serving(relay.make_server(config, store=Store(), push_service=push_service, test_port=0)) as port:
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+                try:
+                    started = time.monotonic()
+                    con.request('POST', '/view/push/save', body=json.dumps({
+                        'subscription': sub, 'agent': 'Alpha',
+                        'reply_needed': True, 'finished': True, 'previews': False,
+                    }).encode(), headers=headers)
+                    resp = con.getresponse()
+                    elapsed = time.monotonic() - started
+                    body = json.loads(resp.read())
+                finally:
+                    con.close()
+                assert resp.status == 503 and body == {'error': 'roster_timeout'}
+                assert relay.AGENTS_TIMEOUT - 0.1 <= elapsed < 7.5
+    finally:
+        release_slow.set()
+
+
+@pytest.mark.parametrize('truncate_mode', ['deadline', 'eof'])
+def test_truncated_agents_body_on_deadline_or_eof_returns_503_and_does_not_cache(tmp_path, monkeypatch, truncate_mode):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    monkeypatch.setattr(relay, 'AGENTS_TIMEOUT', 0.25)
+    release_stall = threading.Event()
+
+    class TruncatedAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', '100')
+            self.end_headers()
+            try:
+                self.wfile.write(b'{"agents": []}')
+                self.wfile.flush()
+                if truncate_mode == 'deadline':
+                    release_stall.wait(5)
+            except OSError:
+                pass
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), TruncatedAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                                  upstream_port=upstream_port)
+            upstream = relay.Upstream(upstream_port)
+            push_service = push.PushService(
+                tmp_path / f'push-trunc-{truncate_mode}', config.owner_login, config.public_origin,
+                lambda: push.project_roster(upstream('agents')),
+                lambda name: {'events': []},
+                lambda: {'on': False, 'supported': True},
+                enabled=True, sender=lambda *_: 201, ready=lambda: True,
+            )
+            push_service.public_key()
+            _, sub = recipient()
+            headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                       'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+            with serving(relay.make_server(config, store=Store(), push_service=push_service, test_port=0)) as port:
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+                try:
+                    con.request('POST', '/view/push/status',
+                                body=json.dumps({'subscription': sub, 'agent': 'Alpha'}).encode(),
+                                headers=headers)
+                    resp = con.getresponse()
+                    body = json.loads(resp.read())
+                finally:
+                    con.close()
+                expected = 'roster_timeout' if truncate_mode == 'deadline' else 'roster_unavailable'
+                assert resp.status == 503 and body == {'error': expected}
+                assert push_service._roster_cache is None
+    finally:
+        release_stall.set()
+
+
+@pytest.mark.parametrize('mode', ['roster_timeout', 'roster_unavailable', 'abort', 'agent_unavailable'])
+def test_push_js_maps_roster_timeout_unavailable_and_abort_to_clear_busy_message(mode):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is unavailable')
+    source = (Path(__file__).parents[1] / 'dashboard/mobile/push.js').read_text(encoding='utf-8')
+    script = r'''
+const vm = require('node:vm'), assert = require('node:assert/strict');
+const source = SOURCE, mode = MODE;
+const busyCopy = 'This Mac is busy loading agents. Wait a moment and try again.';
+
+class Element {
+  constructor(tag = 'div') {
+    this.tag = tag; this.className = ''; this.textContent = ''; this.children = [];
+    this.dataset = {}; this.attrs = {}; this.disabled = false; this.checked = false;
+    this._classes = new Set();
+    this.classList = {
+      add: (...v) => v.forEach(x => this._classes.add(x)),
+      remove: (...v) => v.forEach(x => this._classes.delete(x)),
+      toggle: (v, f) => { const on = f === undefined ? !this._classes.has(v) : Boolean(f); if (on) this._classes.add(v); else this._classes.delete(v); return on; },
+    };
+  }
+  append(...values) { this.children.push(...values); }
+  replaceChildren(...values) { this.children = [...values]; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  remove() { this.removed = true; }
+}
+
+const body = new Element('body');
+const doc = {
+  body,
+  documentElement: { dataset: { demo: 'off' } },
+  createElement: t => new Element(t),
+  createElementNS: (_ns, t) => new Element(t),
+  querySelectorAll: () => [],
+};
+
+const fakeSub = { toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + 'a'.repeat(40), keys: { auth: 'x', p256dh: 'y' } }) };
+let phase = 'open';
+
+function abortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+const context = {
+  document: doc,
+  console,
+  AbortController,
+  MutationObserver: class { observe() {} },
+  Notification: { permission: 'granted', requestPermission: async () => 'granted' },
+  PushManager: function() {},
+  navigator: {
+    serviceWorker: {
+      getRegistration: async () => ({ pushManager: { getSubscription: async () => fakeSub } }),
+    },
+  },
+  isSecureContext: true,
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: id => clearTimeout(id),
+  fetch: async (url) => {
+    if (url === '/view/push') {
+      return { ok: true, json: async () => ({ available: true, reason: '' }) };
+    }
+    if (url === '/view/push/status') {
+      if (phase === 'open') {
+        if (mode === 'abort') throw abortError();
+        if (mode === 'roster_timeout' || mode === 'roster_unavailable') {
+          return { ok: false, status: 503, json: async () => ({ error: mode }) };
+        }
+        return { ok: false, status: 409, json: async () => ({ error: mode }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ enabled: true, reply_needed: true, finished: false, previews: false }) };
+    }
+    if (url === '/view/push/save') {
+      if (mode === 'abort') throw abortError();
+      const status = mode === 'agent_unavailable' ? 409 : 503;
+      return { ok: false, status, json: async () => ({ error: mode }) };
+    }
+    throw new Error('unexpected url: ' + url);
+  },
+};
+context.window = context;
+vm.runInNewContext(source, context);
+
+function findByClass(root, cls) {
+  if (root.className === cls) return root;
+  for (const child of root.children || []) {
+    const found = findByClass(child, cls);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findInput(root, setting) {
+  if (root.tag === 'input' && root.dataset && root.dataset.setting === setting) return root;
+  for (const child of root.children || []) {
+    const found = findInput(child, setting);
+    if (found) return found;
+  }
+  return null;
+}
+
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
+
+(async () => {
+  const btn = context.OrreryMobilePush.button('Alpha');
+  await settle();
+  btn.onclick();
+  await settle();
+  const dialog = body.children.at(-1);
+  const openMsg = findByClass(dialog, 'push-message').textContent;
+  if (mode === 'agent_unavailable') {
+    assert.equal(openMsg, 'Could not check notifications. Check the connection and try again.');
+  } else {
+    assert.equal(openMsg, busyCopy);
+  }
+  context.OrreryMobilePush.close();
+
+  // Now open succeeds, then toggling "Work finished" fails on /view/push/save.
+  phase = 'save';
+  btn.onclick();
+  await settle();
+  const dialog2 = body.children.at(-1);
+  const toggle = findInput(dialog2, 'finished');
+  assert.ok(toggle);
+  toggle.checked = true;
+  await toggle.onchange();
+  await settle();
+  const saveMsg = findByClass(dialog2, 'push-message').textContent;
+  const expectedSave = mode === 'agent_unavailable' ? 'This agent is no longer available.' : busyCopy;
+  assert.equal(saveMsg, expectedSave);
+  console.log(JSON.stringify({ ok: true, mode, openMsg, saveMsg }));
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''.replace('SOURCE', json.dumps(source)).replace('MODE', json.dumps(mode))
+    result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['ok'] is True
+
+
+@pytest.mark.parametrize('case', ['cap_abort', 'key_abort', 'remove_abort', 'subscribe_abort'])
+def test_push_js_keeps_non_roster_aborts_and_push_manager_abort_distinct(case):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is unavailable')
+    source = (Path(__file__).parents[1] / 'dashboard/mobile/push.js').read_text(encoding='utf-8')
+    script = r'''
+const vm = require('node:vm'), assert = require('node:assert/strict');
+const source = SOURCE, kind = CASE;
+const busyCopy = 'This Mac is busy loading agents. Wait a moment and try again.';
+const timeoutCopy = 'The request timed out. Try again.';
+const genericCopy = 'Could not update notifications. Check the connection and try again.';
+
+class Element {
+  constructor(tag = 'div') {
+    this.tag = tag; this.className = ''; this.textContent = ''; this.children = [];
+    this.dataset = {}; this.attrs = {}; this.disabled = false; this.checked = false;
+    this._classes = new Set();
+    this.classList = {
+      add: (...v) => v.forEach(x => this._classes.add(x)),
+      remove: (...v) => v.forEach(x => this._classes.delete(x)),
+      toggle: (v, f) => { const on = f === undefined ? !this._classes.has(v) : Boolean(f); if (on) this._classes.add(v); else this._classes.delete(v); return on; },
+    };
+  }
+  append(...values) { this.children.push(...values); }
+  replaceChildren(...values) { this.children = [...values]; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  remove() { this.removed = true; }
+}
+
+const body = new Element('body');
+const doc = {
+  body,
+  documentElement: { dataset: { demo: 'off' } },
+  createElement: t => new Element(t),
+  createElementNS: (_ns, t) => new Element(t),
+  querySelectorAll: () => [],
+};
+
+const fakeSub = {
+  toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + 'a'.repeat(40), keys: { auth: 'x', p256dh: 'y' } }),
+  unsubscribe: async () => true,
+};
+let failCap = false;
+
+function abortError(msg = 'The operation was aborted.') {
+  const err = new Error(msg);
+  err.name = 'AbortError';
+  return err;
+}
+
+const registration = {
+  pushManager: {
+    getSubscription: async () => (kind === 'remove_abort' ? fakeSub : null),
+    subscribe: async () => {
+      if (kind === 'subscribe_abort') throw abortError('Push service error');
+      return fakeSub;
+    },
+  },
+};
+
+const context = {
+  document: doc,
+  console,
+  atob: s => Buffer.from(s, 'base64').toString('binary'),
+  Uint8Array,
+  AbortController,
+  MutationObserver: class { observe() {} },
+  Notification: { permission: 'granted', requestPermission: async () => 'granted' },
+  PushManager: function() {},
+  navigator: {
+    serviceWorker: {
+      getRegistration: async () => registration,
+      register: async () => registration,
+      ready: Promise.resolve(registration),
+    },
+  },
+  isSecureContext: true,
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: id => clearTimeout(id),
+  fetch: async (url) => {
+    if (url === '/view/push') {
+      if (kind === 'cap_abort' && failCap) throw abortError();
+      return { ok: true, json: async () => ({ available: true, reason: '' }) };
+    }
+    if (url === '/view/push/status') {
+      return { ok: true, status: 200, json: async () => ({ enabled: true, reply_needed: true, finished: false, previews: false }) };
+    }
+    if (url === '/view/push/key') {
+      if (kind === 'key_abort') throw abortError();
+      return { ok: true, status: 200, json: async () => ({ key: Buffer.alloc(65, 4).toString('base64url') }) };
+    }
+    if (url === '/view/push/remove') {
+      if (kind === 'remove_abort') throw abortError();
+      return { ok: true, status: 200, json: async () => ({ enabled: false }) };
+    }
+    throw new Error('unexpected url: ' + url);
+  },
+};
+context.window = context;
+vm.runInNewContext(source, context);
+
+function findByClass(root, cls) {
+  if (root.className === cls) return root;
+  for (const child of root.children || []) {
+    const found = findByClass(child, cls);
+    if (found) return found;
+  }
+  return null;
+}
+
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
+
+(async () => {
+  const btn = context.OrreryMobilePush.button('Alpha');
+  await settle();
+  if (kind === 'cap_abort') failCap = true;
+  btn.onclick();
+  await settle();
+  const dialog = body.children.at(-1);
+  if (kind === 'cap_abort') {
+    const msg = findByClass(dialog, 'push-message').textContent;
+    assert.equal(msg, timeoutCopy);
+    assert.notEqual(msg, busyCopy);
+  } else if (kind === 'key_abort' || kind === 'subscribe_abort') {
+    const enableBtn = findByClass(dialog, 'push-enable');
+    assert.ok(enableBtn);
+    await enableBtn.onclick();
+    await settle();
+    const msg = findByClass(dialog, 'push-message').textContent;
+    assert.equal(msg, kind === 'key_abort' ? timeoutCopy : genericCopy);
+    assert.notEqual(msg, busyCopy);
+  } else if (kind === 'remove_abort') {
+    const disableBtn = findByClass(dialog, 'push-disable');
+    assert.ok(disableBtn);
+    await disableBtn.onclick();
+    await settle();
+    const msg = findByClass(dialog, 'push-message').textContent;
+    assert.equal(msg, timeoutCopy);
+    assert.notEqual(msg, busyCopy);
+  }
+  console.log(JSON.stringify({ ok: true, kind }));
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''.replace('SOURCE', json.dumps(source)).replace('CASE', json.dumps(case))
+    result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['ok'] is True

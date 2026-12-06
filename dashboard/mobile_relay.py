@@ -176,6 +176,7 @@ class Upstream:
         timeout = UPSTREAM_TIMEOUT if timeout is None else timeout
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         timer = None
+        expired_flag = threading.Event()
         started = time.monotonic()
         deadline = started + timeout
         reason = 'unavailable'
@@ -183,6 +184,7 @@ class Upstream:
             con.connect()
             sock = con.sock
             def expire():
+                expired_flag.set()
                 try:sock.shutdown(socket.SHUT_RDWR)
                 except OSError:pass
             timer = threading.Timer(max(0.001,deadline-time.monotonic()),expire)
@@ -206,20 +208,35 @@ class Upstream:
                 raise ValueError('upstream_encoding')
             reason = 'size'
             length = response.getheader('Content-Length')
-            if length is not None and (not length.isdigit() or int(length)>limit):
+            declared_length = None
+            if length is not None:
+                if not length.isdigit() or int(length) > limit:
+                    raise ValueError('upstream_size')
+                declared_length = int(length)
+            data = response.read(limit + 1)
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout')
+            if len(data) > limit:
                 raise ValueError('upstream_size')
-            data=response.read(limit+1)
-            if len(data)>limit:raise ValueError('upstream_size')
+            if declared_length is not None and not response.chunked and len(data) != declared_length:
+                reason = 'protocol'
+                raise ValueError('upstream_protocol')
             reason = 'invalid_response'
             result = decode(data) if decode is not None else data
             reason = None
             return result
         except http.client.HTTPException as exc:
-            reason = 'timeout' if time.monotonic() >= deadline else 'protocol'
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout') from exc
+            reason = 'protocol'
             raise ValueError('upstream_protocol') from exc
         except OSError as exc:
-            if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+            if isinstance(exc, TimeoutError) or expired_flag.is_set() or time.monotonic() >= deadline:
                 reason = 'timeout'
+                if not isinstance(exc, TimeoutError):
+                    raise TimeoutError('upstream_timeout') from exc
             else:
                 reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
             raise
@@ -822,13 +839,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403,{'error':'request_denied'});return
         self.connection.settimeout(5)
         try:
-            size=int(self.headers['Content-Length']);data=self.rfile.read(size)
-            if len(data)!=size:raise ValueError('request_invalid')
-            value=mobile_input.decode_json(data,max_bytes=mobile_push.MAX_JSON)
+            value=self._request_json(mobile_push.MAX_JSON,5)
+        except (OSError,ValueError,TypeError):
+            self._send(400,{'error':'request_invalid'});return
+        self.connection.settimeout(max(10,AGENTS_TIMEOUT+5))
+        try:
             result=self.server.mobile_push.call(self.path.rsplit('/',1)[-1],value)
         except mobile_push.PushError as exc:
-            self._send(409,{'error':str(exc)});return
-        except (OSError,ValueError,TypeError):
+            status=exc.status if isinstance(getattr(exc,'status',None),int) else 409
+            self._send(status,{'error':str(exc)});return
+        except OSError:
+            self._send(503,{'error':'push_unavailable'});return
+        except (ValueError,TypeError):
             self._send(400,{'error':'request_invalid'});return
         self._send(200,result)
 
@@ -837,6 +859,69 @@ class Handler(BaseHTTPRequestHandler):
         self._send(405,{'ok':False,'error':'method_not_allowed'})
 
     do_PUT=do_PATCH=do_DELETE=do_OPTIONS=do_TRACE=do_CONNECT=_no_method
+
+
+class _AgentsSingleFlight:
+    """Share one in-flight /api/agents fetch across Reader and Push."""
+    def __init__(self, fetch_raw, get_push):
+        self._fetch_raw = fetch_raw
+        self._get_push = get_push
+        self._cond = threading.Condition(threading.Lock())
+        self._flight = None
+        self._on_join = None
+
+    def __call__(self, *, seed_push=False, with_seq=False):
+        with self._cond:
+            flight = self._flight
+            if flight is not None:
+                if callable(self._on_join):
+                    self._on_join()
+                while not flight['done']:
+                    self._cond.wait()
+                if flight['error'] is not None:
+                    raise flight['error']
+                return (flight['raw'], flight['seq']) if with_seq else flight['raw']
+            push_obj = self._get_push()
+            push_active = push_obj is not None and getattr(push_obj, 'enabled', True)
+            note = getattr(push_obj, 'note_raw_roster', None) if seed_push and push_active else None
+            begin = getattr(push_obj, 'begin_roster_observation', None) if push_active else None
+            clock = getattr(push_obj, 'clock', None) if callable(note) else None
+            seq = begin() if callable(begin) else None
+            started = clock() if callable(clock) else None
+            flight = {'done': False, 'raw': None, 'error': None, 'seq': seq}
+            self._flight = flight
+
+        raw = None
+        error = None
+        try:
+            raw = self._fetch_raw()
+        except BaseException as exc:
+            error = exc
+        else:
+            if callable(note):
+                try:
+                    if started is not None:
+                        finished = clock()
+                        if 0 <= finished - started <= 30:
+                            if seq is not None:
+                                note(raw, observed_at=finished, seq=seq)
+                            else:
+                                note(raw, observed_at=finished)
+                    else:
+                        note(raw)
+                except Exception:
+                    pass
+        finally:
+            with self._cond:
+                flight['raw'] = raw
+                flight['error'] = error
+                flight['done'] = True
+                if self._flight is flight:
+                    self._flight = None
+                self._cond.notify_all()
+        if error is not None:
+            raise error
+        return (raw, seq) if with_seq else raw
 
 
 class ReaderServer(ThreadingHTTPServer):
@@ -857,7 +942,16 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_can_send=can_send if can_send is not None else lambda: config.input_enabled
     server.mobile_session_controls=session_controls
     upstream=server.mobile_upstream=Upstream(config.upstream_port)
-    server.mobile_store=store if store is not None else SnapshotStore(upstream)
+    agents_flight=_AgentsSingleFlight(
+        lambda: upstream('agents'),
+        lambda: getattr(server,'mobile_push',None),
+    )
+    server._agents_flight=agents_flight
+    def fetch_upstream(key):
+        if key=='agents':
+            return agents_flight(seed_push=True)
+        return upstream(key)
+    server.mobile_store=store if store is not None else SnapshotStore(fetch_upstream)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
     server.mobile_root=Path(root)
     server.mobile_demo=demo_client if demo_client is not None else DemoClient(config.cockpit_port)
@@ -884,9 +978,13 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_history=(history_client if history_client is not None else
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'
+    def fetch_push_roster():
+        raw, seq = agents_flight(seed_push=False, with_seq=True)
+        return mobile_push.ObservedRoster(mobile_push.project_roster(raw), seq)
+
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(
         push_root,config.owner_login,config.public_origin,
-        lambda:mobile_push.project_roster(upstream('agents')),
+        fetch_push_roster,
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled)
     server.mobile_push.start()
     return server
