@@ -45,6 +45,7 @@ MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
 # Leave room to compose and return the snapshot before the phone's 8s deadline.
 AGENTS_TIMEOUT = 6
+PUSH_AGENTS_TIMEOUT = 20
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -103,10 +104,10 @@ class Upstream:
         self.port = port
         self.cockpit_reads = cockpit_reads
 
-    def __call__(self, key):
+    def __call__(self, key, *, timeout=None):
         if key == 'agents':
             return json.loads(self._read('/api/agents', 'application/json', MAX_UPSTREAM_BYTES,
-                                         timeout=AGENTS_TIMEOUT))
+                                         timeout=AGENTS_TIMEOUT if timeout is None else timeout))
         if key == 'graph':
             path = '/api/graph?all=1'
         elif key.startswith('mail:') and key[5:] in WINDOWS:
@@ -179,10 +180,12 @@ class Upstream:
         started = time.monotonic()
         deadline = started + timeout
         reason = 'unavailable'
+        expired_flag = threading.Event()
         try:
             con.connect()
             sock = con.sock
             def expire():
+                expired_flag.set()
                 try:sock.shutdown(socket.SHUT_RDWR)
                 except OSError:pass
             timer = threading.Timer(max(0.001,deadline-time.monotonic()),expire)
@@ -209,17 +212,25 @@ class Upstream:
             if length is not None and (not length.isdigit() or int(length)>limit):
                 raise ValueError('upstream_size')
             data=response.read(limit+1)
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout')
             if len(data)>limit:raise ValueError('upstream_size')
             reason = 'invalid_response'
             result = decode(data) if decode is not None else data
             reason = None
             return result
         except http.client.HTTPException as exc:
-            reason = 'timeout' if time.monotonic() >= deadline else 'protocol'
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout') from exc
+            reason = 'protocol'
             raise ValueError('upstream_protocol') from exc
         except OSError as exc:
-            if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+            if expired_flag.is_set() or isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
                 reason = 'timeout'
+                if not isinstance(exc, TimeoutError):
+                    raise TimeoutError('upstream_timeout') from exc
             else:
                 reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
             raise
@@ -523,9 +534,18 @@ class Handler(BaseHTTPRequestHandler):
             if set(query)-{'window'} or len(query.get('window',[]))>1 or query.get('window',['day'])[0] not in WINDOWS:
                 self._send(400,{'ok':False,'error':'invalid_window'});return
             if self.command=='HEAD':self._send(200,b'');return
-            payload=self.server.mobile_store.snapshot(query.get('window',['day'])[0])
-            self.server.mobile_mail.observe(payload)
-            if payload.get('sources',{}).get('mail',{}).get('status')=='available':self.server.mobile_mail.start_warm()
+            window=query.get('window',['day'])[0]
+            if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
+                payload,expected_inst,generation=self.server.mobile_store.snapshot_with_meta(window)
+                observed=self.server.mobile_mail.observe(
+                    payload,expected_instance=expected_inst,generation=generation)
+                if observed and payload.get('sources',{}).get('mail',{}).get('status')=='available':
+                    self.server.mobile_mail.start_warm()
+            else:
+                payload=self.server.mobile_store.snapshot(window)
+                self.server.mobile_mail.observe(payload)
+                if payload.get('sources',{}).get('mail',{}).get('status')=='available':
+                    self.server.mobile_mail.start_warm()
             payload['mail_cache']=self.server.mobile_mail.progress()
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             self._send(503 if unavailable else 200,payload);return
@@ -549,14 +569,28 @@ class Handler(BaseHTTPRequestHandler):
                     direction in {'both','forward','reverse'} and (pair[0]!=pair[1] or direction=='both') or
                     pair is None and cursor is not None)
             if not valid:self._send(400,{'error':'invalid_mail_query'});return
-            if pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
+            instance_check={}
+            page_meta={}
+            if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
+                record=self.server.mobile_store.published_record(window)
+                if pair:
+                    if record is None or not all(any(a['name']==n for a in record[0]['agents']) for n in pair):
+                        self._send(404,{'error':'pair_unavailable'});return
+                if record is not None:
+                    instance_check['expected_instance']=record[1]
+                    page_meta['generation']=record[2]
+            elif pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
                 self._send(404,{'error':'pair_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
-                if mode=='subject':payload=self.server.mobile_mail.subject(window,key)
-                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key)
-                elif pair is None:payload=self.server.mobile_mail.page(window,cursor)
-                else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction)
+                if mode=='subject':payload=self.server.mobile_mail.subject(window,key,**instance_check)
+                elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key,**instance_check)
+                elif pair is None:payload=self.server.mobile_mail.page(window,cursor,**instance_check,**page_meta)
+                else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction,**instance_check,**page_meta)
+                if 'expected_instance' in instance_check:
+                    latest=self.server.mobile_store.published_record(window)
+                    if latest is None or latest[1]!=instance_check['expected_instance']:
+                        raise ValueError('mail_instance_mismatch')
                 self._send(200,payload)
             except LookupError:self._send(410,{'error':'mail_event_or_cursor_expired'})
             except (OSError,ValueError,TypeError):self._send(503,{'error':'mail_unavailable'})
@@ -797,15 +831,18 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection=True
         if not self._admitted(write=True):
             self._send(403,{'error':'request_denied'});return
-        self.connection.settimeout(5)
         try:
-            size=int(self.headers['Content-Length']);data=self.rfile.read(size)
-            if len(data)!=size:raise ValueError('request_invalid')
-            value=mobile_input.decode_json(data,max_bytes=mobile_push.MAX_JSON)
+            value=self._request_json(mobile_push.MAX_JSON,5)
+        except (OSError,ValueError,TypeError):
+            self._send(400,{'error':'request_invalid'});return
+        self.connection.settimeout(PUSH_AGENTS_TIMEOUT+5)
+        try:
             result=self.server.mobile_push.call(self.path.rsplit('/',1)[-1],value)
         except mobile_push.PushError as exc:
-            self._send(409,{'error':str(exc)});return
-        except (OSError,ValueError,TypeError):
+            self._send(exc.status,{'error':str(exc)});return
+        except OSError:
+            self._send(503,{'error':'push_unavailable'});return
+        except (ValueError,TypeError):
             self._send(400,{'error':'request_invalid'});return
         self._send(200,result)
 
@@ -863,7 +900,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(
         push_root,config.owner_login,config.public_origin,
-        lambda:mobile_push.project_roster(upstream('agents')),
+        lambda:mobile_push.project_roster(upstream('agents',timeout=PUSH_AGENTS_TIMEOUT)),
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled)
     server.mobile_push.start()
     return server
