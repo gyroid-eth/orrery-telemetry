@@ -407,10 +407,33 @@ END;
 """
 
 _AUTOINCREMENT_RE = re.compile(r"\bPRIMARY\s+KEY\s+AUTOINCREMENT\b", re.IGNORECASE)
+_WITHOUT_ROWID_RE = re.compile(r"\bWITHOUT\s+ROWID\b", re.IGNORECASE)
+_PRIMARY_KEY_DESC_RE = re.compile(
+    r"\bPRIMARY\s+KEY\s*(?:DESC\b|\(\s*[\"`\[]?id[\"`\]]?\s+DESC\b)",
+    re.IGNORECASE,
+)
 _UNIQUE_PROJECT_NAME_RE = re.compile(
     r"\bUNIQUE\s*\(\s*[\"`\[]?project_id[\"`\]]?\s*,\s*[\"`\[]?name[\"`\]]?\s*\)",
     re.IGNORECASE,
 )
+
+
+def _split_sql_statements(sql: str) -> tuple[str, ...]:
+    statements: list[str] = []
+    buf: list[str] = []
+    for line in sql.splitlines():
+        buf.append(line)
+        candidate = "\n".join(buf).strip()
+        if candidate and sqlite3.complete_statement(candidate):
+            statements.append(candidate)
+            buf = []
+    leftover = "\n".join(buf).strip()
+    if leftover:
+        raise RuntimeError(f"incomplete SQL statement in peer-mail schema: {leftover[:80]!r}")
+    return tuple(statements)
+
+
+_ADDITIVE_SCHEMA_STATEMENTS: tuple[str, ...] = _split_sql_statements(_ADDITIVE_SCHEMA_SQL)
 
 
 class PeerMailStoreError(RuntimeError):
@@ -581,6 +604,17 @@ def _agents_ddl(conn: sqlite3.Connection) -> str:
     return str(row["sql"])
 
 
+def _has_agents_integer_primary_key(conn: sqlite3.Connection, ddl: str) -> bool:
+    if _WITHOUT_ROWID_RE.search(ddl) or _PRIMARY_KEY_DESC_RE.search(ddl):
+        return False
+    cols = conn.execute("PRAGMA table_info('agents')").fetchall()
+    pk_cols = [col for col in cols if int(col["pk"]) > 0]
+    if len(pk_cols) != 1:
+        return False
+    pk = pk_cols[0]
+    return str(pk["name"]) == "id" and str(pk["type"]).strip().upper() == "INTEGER"
+
+
 def _has_agents_unique_project_name(conn: sqlite3.Connection, ddl: str) -> bool:
     if _UNIQUE_PROJECT_NAME_RE.search(ddl):
         return True
@@ -610,280 +644,10 @@ def _read_scope_mode(conn: sqlite3.Connection) -> str:
     return str(row["value"])
 
 
-def _read_sqlite_sequence_for(conn: sqlite3.Connection, table_name: str) -> int:
-    has_seq = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
-    ).fetchone()
-    if has_seq is None:
-        return 0
-    row = conn.execute(
-        "SELECT seq FROM sqlite_sequence WHERE name = ?",
-        (table_name,),
-    ).fetchone()
-    return int(row["seq"]) if row is not None and row["seq"] is not None else 0
-
-
-def _extract_check_clauses(ddl: str) -> list[str]:
-    """Extract normalized CHECK(...) clauses from a table DDL for before/after verification."""
-    checks: list[str] = []
-    idx = 0
-    upper = ddl.upper()
-    while True:
-        pos = upper.find("CHECK", idx)
-        if pos == -1:
-            break
-        paren = ddl.find("(", pos + 5)
-        if paren == -1:
-            break
-        depth = 0
-        end = paren
-        while end < len(ddl):
-            ch = ddl[end]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    checks.append(" ".join(ddl[pos : end + 1].split()))
-                    break
-            end += 1
-        idx = end + 1
-    return sorted(checks)
-
-
-def _snapshot_db_for_agents_rebuild(conn: sqlite3.Connection) -> dict[str, Any]:
-    ddl = _agents_ddl(conn)
-    indexes = sorted(
-        (
-            str(row["name"]),
-            bool(row["unique"]),
-            tuple(
-                str(col["name"])
-                for col in conn.execute(f"PRAGMA index_info('{row['name']}')").fetchall()
-            ),
-        )
-        for row in conn.execute("PRAGMA index_list('agents')").fetchall()
-        if not str(row["name"]).startswith("sqlite_autoindex_")
-    )
-    unique_col_sets = sorted(
-        tuple(
-            str(col["name"])
-            for col in conn.execute(f"PRAGMA index_info('{row['name']}')").fetchall()
-        )
-        for row in conn.execute("PRAGMA index_list('agents')").fetchall()
-        if row["unique"]
-    )
-    fks = sorted(
-        (str(fk["table"]), str(fk["from"]), str(fk["to"]))
-        for fk in conn.execute("PRAGMA foreign_key_list('agents')").fetchall()
-    )
-    views = sorted(
-        (str(v["name"]), str(v["sql"]))
-        for v in conn.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type='view' AND sql IS NOT NULL"
-        ).fetchall()
-    )
-    triggers = sorted(
-        (str(t["name"]), str(t["tbl_name"]), str(t["sql"]))
-        for t in conn.execute(
-            "SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL"
-        ).fetchall()
-    )
-    agent_rows = [
-        (int(r["id"]), int(r["project_id"]), str(r["name"]))
-        for r in conn.execute("SELECT id, project_id, name FROM agents ORDER BY id ASC").fetchall()
-    ]
-    # Capture referencing rows from every table holding a FK to agents
-    ref_counts: dict[str, list[tuple[Any, ...]]] = {}
-    all_tables = [
-        str(r["name"])
-        for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-    ]
-    for tbl in sorted(all_tables):
-        if tbl == "agents":
-            continue
-        tbl_fks = conn.execute(f'PRAGMA foreign_key_list("{tbl}")').fetchall()
-        agent_cols = [str(fk["from"]) for fk in tbl_fks if str(fk["table"]).lower() == "agents"]
-        for col in sorted(agent_cols):
-            rows = conn.execute(
-                f'SELECT "{col}", COUNT(*) FROM "{tbl}" GROUP BY "{col}" ORDER BY "{col}"'
-            ).fetchall()
-            ref_counts[f"{tbl}.{col}"] = [(r[0], int(r[1])) for r in rows]
-
-    max_id = max((r[0] for r in agent_rows), default=0)
-    existing_seq = _read_sqlite_sequence_for(conn, "agents")
-    return {
-        "indexes": indexes,
-        "unique_col_sets": unique_col_sets,
-        "fks": fks,
-        "checks": _extract_check_clauses(ddl),
-        "views": views,
-        "triggers": triggers,
-        "agent_rows": agent_rows,
-        "ref_counts": ref_counts,
-        "max_id": max_id,
-        "existing_seq": existing_seq,
-    }
-
-
-def _rewrite_agents_ddl_for_autoincrement(ddl: str) -> str:
-    """Rewrite existing agents CREATE TABLE DDL verbatim into agents__peer_prep with INTEGER PRIMARY KEY AUTOINCREMENT."""
-    rewritten, count = re.subn(
-        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?agents[\"`\]]?",
-        'CREATE TABLE "agents__peer_prep"',
-        ddl,
-        count=1,
-        flags=re.IGNORECASE,
-    )
-    if count != 1:
-        raise PreflightError("failed to parse CREATE TABLE agents statement")
-
-    if _AUTOINCREMENT_RE.search(rewritten):
-        return rewritten
-
-    # Case 1: Inline `id INTEGER [NOT NULL] PRIMARY KEY`
-    inline_pk = re.compile(
-        r'(\b["`\[]?id["`\]]?\s+INTEGER\b[^,)]*?\bPRIMARY\s+KEY\b)(?!\s+AUTOINCREMENT)',
-        re.IGNORECASE,
-    )
-    if inline_pk.search(rewritten):
-        return inline_pk.sub(r"\1 AUTOINCREMENT", rewritten, count=1)
-
-    # Case 2: Table-level `PRIMARY KEY (id)` (SQLModel / SQLAlchemy default)
-    table_pk = re.compile(
-        r",\s*(?:CONSTRAINT\s+[\"`\[]?\w+[\"`\]]?\s+)?PRIMARY\s+KEY\s*\(\s*[\"`\[]?id[\"`\]]?\s*\)",
-        re.IGNORECASE,
-    )
-    if table_pk.search(rewritten):
-        without_table_pk = table_pk.sub("", rewritten, count=1)
-        id_col = re.compile(
-            r'(\b["`\[]?id["`\]]?\s+INTEGER(?:\s+NOT\s+NULL)?)',
-            re.IGNORECASE,
-        )
-        upgraded, col_count = id_col.subn(r"\1 PRIMARY KEY AUTOINCREMENT", without_table_pk, count=1)
-        if col_count == 1:
-            return upgraded
-
-    raise PreflightError("unable to safely rewrite agents DDL to INTEGER PRIMARY KEY AUTOINCREMENT")
-
-
-def _upgrade_agents_to_autoincrement(conn: sqlite3.Connection) -> tuple[bool, dict[str, Any]]:
-    """Rebuild agents on a working copy preserving all views, triggers, CHECK/UNIQUE/FK constraints, and verifying pre-commit."""
-    before = _snapshot_db_for_agents_rebuild(conn)
-    ddl = _agents_ddl(conn)
-    if _AUTOINCREMENT_RE.search(ddl):
-        if not _has_agents_unique_project_name(conn, ddl):
-            raise PreflightError("agents table is missing UNIQUE(project_id, name)")
-        return False, before
-
-    columns = conn.execute("PRAGMA table_info('agents')").fetchall()
-    if not columns:
-        raise PreflightError("agents table has no columns")
-    col_names = [str(col["name"]) for col in columns]
-    quoted_cols = ", ".join(f'"{name}"' for name in col_names)
-    create_sql = _rewrite_agents_ddl_for_autoincrement(ddl)
-
-    agent_indexes = conn.execute(
-        "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='agents' AND sql IS NOT NULL ORDER BY rowid ASC"
-    ).fetchall()
-    all_views = conn.execute(
-        "SELECT name, sql FROM sqlite_master WHERE type='view' AND sql IS NOT NULL ORDER BY rowid ASC"
-    ).fetchall()
-    all_triggers = conn.execute(
-        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL ORDER BY rowid ASC"
-    ).fetchall()
-
-    target_seq_floor = max(before["max_id"], before["existing_seq"])
-
-    conn.execute("PRAGMA foreign_keys = OFF")
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        # 1. Drop all triggers (including other-table triggers and view INSTEAD OF triggers) in reverse order.
-        for trg in reversed(all_triggers):
-            escaped = str(trg["name"]).replace('"', '""')
-            conn.execute(f'DROP TRIGGER IF EXISTS "{escaped}"')
-        # 2. Drop all views in reverse order.
-        for view in reversed(all_views):
-            escaped = str(view["name"]).replace('"', '""')
-            conn.execute(f'DROP VIEW IF EXISTS "{escaped}"')
-
-        # 3. Create working table with verbatim constraints + AUTOINCREMENT, copy all rows.
-        conn.execute(create_sql)
-        conn.execute(
-            f'INSERT INTO "agents__peer_prep" ({quoted_cols}) SELECT {quoted_cols} FROM "agents"'
-        )
-        copied_max_id = int(
-            conn.execute('SELECT COALESCE(MAX(id), 0) FROM "agents__peer_prep"').fetchone()[0]
-        )
-
-        # 4. Drop old agents directly (never rename old table first), then rename working table to agents.
-        conn.execute('DROP TABLE "agents"')
-        conn.execute('ALTER TABLE "agents__peer_prep" RENAME TO "agents"')
-
-        # 5. Restore indexes, views, and all triggers (other tables + view INSTEAD OF triggers included).
-        for idx in agent_indexes:
-            conn.execute(str(idx["sql"]))
-        for view in all_views:
-            conn.execute(str(view["sql"]))
-        for trg in all_triggers:
-            conn.execute(str(trg["sql"]))
-
-        # 6. Guarantee sqlite_sequence >= max(copied_max_id, existing_seq).
-        final_seq = max(copied_max_id, target_seq_floor)
-        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'agents__peer_prep'")
-        seq_row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='agents'").fetchone()
-        if seq_row is None:
-            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('agents', ?)", (final_seq,))
-        elif int(seq_row["seq"]) < final_seq:
-            conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'agents'", (final_seq,))
-
-        # 7. MANDATORY PRE-COMMIT COMPARISON & INTEGRITY VERIFICATION inside the same transaction!
-        after = _snapshot_db_for_agents_rebuild(conn)
-        if after["agent_rows"] != before["agent_rows"]:
-            raise PreflightError("agents IDs/rows mismatch before commit during rebuild")
-        if after["ref_counts"] != before["ref_counts"]:
-            raise PreflightError("referencing foreign-key counts mismatch before commit during rebuild")
-        if after["indexes"] != before["indexes"]:
-            raise PreflightError("agents indexes mismatch before commit during rebuild")
-        if after["fks"] != before["fks"]:
-            raise PreflightError("agents foreign keys mismatch before commit during rebuild")
-        if after["checks"] != before["checks"]:
-            raise PreflightError("agents CHECK constraints mismatch before commit during rebuild")
-        for uq in before["unique_col_sets"]:
-            if uq not in after["unique_col_sets"]:
-                raise PreflightError(f"agents unique constraint lost before commit: {uq}")
-        if after["views"] != before["views"]:
-            raise PreflightError("views mismatch before commit during rebuild")
-        if after["triggers"] != before["triggers"]:
-            raise PreflightError("triggers mismatch before commit during rebuild")
-        for view_name, _ in after["views"]:
-            escaped = view_name.replace('"', '""')
-            conn.execute(f'SELECT * FROM "{escaped}" LIMIT 0').fetchall()
-        if after["existing_seq"] < final_seq:
-            raise PreflightError("sqlite_sequence ceiling below required floor before commit")
-        fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
-        if fk_errors:
-            raise PreflightError(f"foreign_key_check failed before commit ({len(fk_errors)} violation(s))")
-        integrity = conn.execute("PRAGMA integrity_check").fetchone()
-        if integrity is None or integrity[0] != "ok":
-            raise PreflightError("integrity_check failed before commit")
-
-        conn.execute("COMMIT")
-    except Exception:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-    finally:
-        conn.execute("PRAGMA foreign_keys = ON")
-
-    return True, before
-
-
 def ensure_peer_mail_schema(conn: sqlite3.Connection) -> None:
     """Create all additive peer-mail tables, runtime metadata, and guard triggers."""
-    conn.executescript(_ADDITIVE_SCHEMA_SQL)
+    for stmt in _ADDITIVE_SCHEMA_STATEMENTS:
+        conn.execute(stmt)
     conn.execute(
         "INSERT OR IGNORE INTO peer_mail_runtime_meta (key, value) VALUES ('cursor_secret_hex', ?)",
         (secrets.token_hex(32),),
@@ -982,10 +746,7 @@ def _run_preflight_probe_on_copy(db_path: Path) -> tuple[bool, bool, bool, bool,
         with closing(_connect(db_path)) as src, closing(_connect(probe_path)) as dst:
             src.backup(dst)
         with closing(_connect(probe_path)) as conn:
-            ensure_peer_mail_schema(conn)
             max_before = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM agents").fetchone()[0])
-            seq_before = _read_sqlite_sequence_for(conn, "agents")
-            sequence_ceiling_ok = (seq_before >= max_before) if max_before > 0 else True
 
             proj = conn.execute("SELECT id FROM projects ORDER BY id ASC LIMIT 1").fetchone()
             if proj is None:
@@ -1023,13 +784,13 @@ def _run_preflight_probe_on_copy(db_path: Path) -> tuple[bool, bool, bool, bool,
                 )
                 return int(cur.lastrowid)
 
-            # 1. Distinct-name allocation strictly monotonic > max(max_before, seq_before)
+            # 1. Distinct-name allocation strictly monotonic > max_before
             probe_a = f"ProbeA_{secrets.token_hex(4)}"
             probe_b = f"ProbeB_{secrets.token_hex(4)}"
             id_a = _insert_agent(probe_a)
             id_b = _insert_agent(probe_b)
-            seq_after_b = _read_sqlite_sequence_for(conn, "agents")
-            monotonic_ok = id_a > max(max_before, seq_before) and id_b > id_a and seq_after_b >= id_b
+            monotonic_ok = id_a > max_before and id_b > id_a
+            sequence_ceiling_ok = monotonic_ok
 
             # 2. Retire probe_b, then verify same-name INSERT rejected by UNIQUE(project_id, name)
             conn.execute("UPDATE agents SET retired_at = '2026-01-02 00:00:00' WHERE id = ?", (id_b,))
@@ -1165,7 +926,7 @@ def verify_peer_mail_runtime_gate(
     remote_scope_mode: str | None = None,
     require_remote_scope: bool = False,
 ) -> None:
-    """Runtime enablement gate verifying instance scope, AUTOINCREMENT, UNIQUE, FK, AND all additive peer tables/triggers."""
+    """Runtime enablement gate verifying instance scope, INTEGER PRIMARY KEY, UNIQUE, FK, AND all additive peer tables/triggers."""
     path = Path(db_path)
     if not path.is_file():
         raise PreflightError(f"database file does not exist: {path}")
@@ -1199,10 +960,9 @@ def verify_peer_mail_runtime_gate(
                 "verify health_check.scope_mode == 'instance'."
             )
         ddl = _agents_ddl(conn)
-        if not _AUTOINCREMENT_RE.search(ddl):
+        if not _has_agents_integer_primary_key(conn, ddl):
             raise PreflightError(
-                "agents table must use INTEGER PRIMARY KEY AUTOINCREMENT before enabling peer-mail v1; "
-                "run prepare_isolated_peer_mail_db first."
+                "agents table must use INTEGER PRIMARY KEY (rowid alias) before enabling peer-mail v1."
             )
         if not _has_agents_unique_project_name(conn, ddl):
             raise PreflightError("agents table must enforce UNIQUE(project_id, name)")
@@ -1243,6 +1003,7 @@ def verify_peer_mail_preflight(
     verify_peer_mail_runtime_gate(path, remote_scope_mode=remote_scope_mode)
 
     with closing(_connect(path)) as conn:
+        agents_autoincrement = bool(_AUTOINCREMENT_RE.search(_agents_ddl(conn)))
         for view in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall():
             escaped = str(view["name"]).replace('"', '""')
             conn.execute(f'SELECT * FROM "{escaped}" LIMIT 0').fetchall()
@@ -1266,7 +1027,7 @@ def verify_peer_mail_preflight(
         ok=True,
         local_scope_mode="instance",
         remote_scope_mode=remote_scope_mode,
-        agents_autoincrement=True,
+        agents_autoincrement=agents_autoincrement,
         agents_unique_project_name=True,
         foreign_keys_ok=True,
         constraints_preserved=True,
@@ -1281,56 +1042,85 @@ def verify_peer_mail_preflight(
     )
 
 
+def _check_prepare_prerequisites(
+    conn: sqlite3.Connection,
+    *,
+    remote_scope_mode: str | None = None,
+) -> None:
+    local_scope = _read_scope_mode(conn)
+    if local_scope != "instance":
+        raise PreflightError(
+            "Peer-Mail v1 requires instance scope on both endpoints "
+            f"(local scope_mode={local_scope!r}). "
+            "Check health_check.scope_mode on both sides and complete instance-scope migration first."
+        )
+    if remote_scope_mode is not None and remote_scope_mode != "instance":
+        raise PreflightError(
+            "Peer-Mail v1 requires instance scope on both endpoints "
+            f"(remote scope_mode={remote_scope_mode!r}). "
+            "Check health_check.scope_mode on both sides and complete instance-scope migration first."
+        )
+    project_count = int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
+    if project_count > 1:
+        raise PreflightError(
+            "Peer-Mail v1 instance scope requires at most one canonical project row; "
+            "verify health_check.scope_mode == 'instance'."
+        )
+    ddl = _agents_ddl(conn)
+    if not _has_agents_integer_primary_key(conn, ddl):
+        raise PreflightError(
+            "agents table must use INTEGER PRIMARY KEY (rowid alias) before enabling peer-mail v1."
+        )
+    if not _has_agents_unique_project_name(conn, ddl):
+        raise PreflightError("agents table must enforce UNIQUE(project_id, name)")
+
+
+def _check_db_integrity(conn: sqlite3.Connection) -> None:
+    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if fk_errors:
+        raise PreflightError(
+            f"database foreign_key_check failed ({len(fk_errors)} violation(s))"
+        )
+    integrity = conn.execute("PRAGMA integrity_check").fetchone()
+    if integrity is None or integrity[0] != "ok":
+        raise PreflightError("database integrity_check failed")
+
+
 def prepare_isolated_peer_mail_db(
     db_path: str | Path,
     *,
     remote_scope_mode: str | None = None,
 ) -> PreflightReport:
-    """Upgrade an isolated SQLite DB via a working copy, add additive peer-mail tables, and verify preflight."""
+    """Purely additive Peer-Mail v1 DB preparation: verify on a temp copy first, then install transactionally."""
     target = Path(db_path)
     if not target.is_file():
         raise PreflightError(f"database file does not exist: {target}")
 
-    with closing(_connect(target)) as src_check:
-        local_scope = _read_scope_mode(src_check)
-        if local_scope != "instance":
-            raise PreflightError(
-                "Peer-Mail v1 requires instance scope on both endpoints "
-                f"(local scope_mode={local_scope!r}). "
-                "Check health_check.scope_mode on both sides and complete instance-scope migration first."
-            )
-        if remote_scope_mode is not None and remote_scope_mode != "instance":
-            raise PreflightError(
-                "Peer-Mail v1 requires instance scope on both endpoints "
-                f"(remote scope_mode={remote_scope_mode!r}). "
-                "Check health_check.scope_mode on both sides and complete instance-scope migration first."
-            )
-
-    work_dir = target.parent
-    work_copy = work_dir / f".{target.name}.peer-prep-{secrets.token_hex(6)}.tmp"
-    try:
-        with closing(_connect(target)) as src, closing(_connect(work_copy)) as dst:
+    # 1. Stage on an isolated temp copy first — never mutate target until all checks pass.
+    with tempfile.TemporaryDirectory(prefix="peer-mail-prepare-") as tmpdir:
+        stage_path = Path(tmpdir) / "stage.sqlite3"
+        with closing(_connect(target)) as src, closing(_connect(stage_path)) as dst:
             src.backup(dst)
+        with closing(_connect(stage_path)) as stage_conn:
+            _check_prepare_prerequisites(stage_conn, remote_scope_mode=remote_scope_mode)
+            ensure_peer_mail_schema(stage_conn)
+            _check_db_integrity(stage_conn)
+        report = verify_peer_mail_preflight(stage_path, remote_scope_mode=remote_scope_mode)
 
-        with closing(_connect(work_copy)) as conn:
-            _upgrade_agents_to_autoincrement(conn)
+    # 2. Apply additive schema atomically inside one explicit transaction on the real target DB.
+    with closing(_connect(target)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _check_prepare_prerequisites(conn, remote_scope_mode=remote_scope_mode)
             ensure_peer_mail_schema(conn)
+            _check_db_integrity(conn)
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
-        report = verify_peer_mail_preflight(work_copy, remote_scope_mode=remote_scope_mode)
-
-        os.replace(work_copy, target)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{target}{suffix}")
-            if sidecar.exists():
-                sidecar.unlink()
-        return report
-    finally:
-        if work_copy.exists():
-            work_copy.unlink()
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{work_copy}{suffix}")
-            if sidecar.exists():
-                sidecar.unlink()
+    return report
 
 
 class PeerMailStore:

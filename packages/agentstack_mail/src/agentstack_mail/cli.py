@@ -7,7 +7,7 @@ import ipaddress
 from collections.abc import Sequence
 from typing import Any
 
-from .config import get_settings
+from .config import _build_decouple_config, get_settings
 from .path_alias import PathAliasMiddleware, expand_alias_paths
 from .local_http import LocalPageMiddleware, add_managed_liveness_route
 
@@ -63,10 +63,18 @@ def _build_mcp_server(*, peer_mail_service: Any = None) -> Any:
     return build_mcp_server(peer_mail_service=peer_mail_service)
 
 
+def _resolve_peer_mail_config(cli_value: str | None) -> str | None:
+    if cli_value is not None:
+        return cli_value.strip() or None
+    raw = _build_decouple_config()("AGENTSTACK_MAIL_PEER_CONFIG", default="")
+    return str(raw).strip() or None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the exact contract MCP boundary on its isolated HTTP endpoint."""
     args = _parser().parse_args(argv)
-    if args.global_config is not None and args.peer_mail_config is not None:
+    peer_mail_config = _resolve_peer_mail_config(args.peer_mail_config)
+    if args.global_config is not None and peer_mail_config is not None:
         raise RuntimeError("--global-config and --peer-mail-config cannot be combined")
     settings = get_settings()
     host = (
@@ -104,15 +112,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     peer_stack = None
-    if args.peer_mail_config is not None:
+    if peer_mail_config is not None:
         from .peer_mail_cli import build_peer_mail_runtime_stack, load_peer_mail_config
 
-        cfg = load_peer_mail_config(args.peer_mail_config)
+        cfg = load_peer_mail_config(peer_mail_config)
         if cfg.get("enabled", True) is False:
             server = _build_mcp_server()
         else:
             peer_stack = build_peer_mail_runtime_stack(
-                args.peer_mail_config,
+                peer_mail_config,
                 normal_database_url=settings.database.url,
                 run_preflight=True,
             )

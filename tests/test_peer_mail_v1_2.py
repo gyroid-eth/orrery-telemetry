@@ -837,3 +837,183 @@ def test_bilingual_runbooks_match_real_cli_and_script_flags() -> None:
                     for tok in tokens[2:]:
                         if tok.startswith("--"):
                             assert tok in script_flags, f"unknown harness flag {tok!r} in {doc_path.name}"
+
+
+# ---------------------------------------------------------------------------
+# 8. AGENTSTACK_MAIL_PEER_CONFIG env/.env fallback & purely additive prepare-db
+# ---------------------------------------------------------------------------
+
+
+def test_cli_peer_mail_config_env_and_dotenv_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "mail.sqlite3"
+    _seed_instance_db(db_path, instance_id="inst-env", project_slug="proj-env", agent_name="AgentEnv")
+    cert = generate_self_signed_ip_cert(tmp_path / "srv.pem", tmp_path / "srv.key", bind_ip="127.0.0.1")
+    cfg_path = tmp_path / "peer-cfg.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "label": "machine-env",
+                "db_path": str(db_path),
+                "bind_ip": "127.0.0.1",
+                "https_port": 0,
+                "tls_cert_path": cert["cert_path"],
+                "tls_key_path": cert["key_path"],
+                "endpoints": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    seen_services: list[Any] = []
+
+    class _DummyServer:
+        def run(self, **kwargs: Any) -> None:
+            return None
+
+    def _fake_build_mcp_server(*, peer_mail_service: Any = None) -> _DummyServer:
+        seen_services.append(peer_mail_service)
+        return _DummyServer()
+
+    monkeypatch.setattr(mail_cli, "_build_mcp_server", _fake_build_mcp_server)
+    monkeypatch.setattr(mail_cli, "add_managed_liveness_route", lambda _server: None)
+    monkeypatch.setenv("AGENTSTACK_MAIL_DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setenv("AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE", "passthrough")
+    monkeypatch.setenv("AGENTSTACK_MAIL_HTTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("AGENTSTACK_MAIL_HTTP_PORT", "19765")
+
+    try:
+        # 1. Unset (no CLI flag, no env, missing .env) -> default-OFF.
+        monkeypatch.delenv("AGENTSTACK_MAIL_PEER_CONFIG", raising=False)
+        monkeypatch.setenv("AGENTSTACK_MAIL_ENV_FILE", str(tmp_path / "missing.env"))
+        mail_config.clear_settings_cache()
+        mail_cli.main([])
+        assert seen_services[-1] is None
+
+        # 2. Process environment AGENTSTACK_MAIL_PEER_CONFIG -> opt-in enabled.
+        monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+        mail_config.clear_settings_cache()
+        mail_cli.main([])
+        assert isinstance(seen_services[-1], PeerMailService)
+
+        with pytest.raises(RuntimeError, match="cannot be combined"):
+            mail_cli.main(["--global-config", str(tmp_path / "global.json")])
+
+        # 3. AGENTSTACK_MAIL_ENV_FILE (.env) fallback -> opt-in enabled.
+        monkeypatch.delenv("AGENTSTACK_MAIL_PEER_CONFIG", raising=False)
+        env_file = tmp_path / "mail.env"
+        env_file.write_text(f"AGENTSTACK_MAIL_PEER_CONFIG={cfg_path}\n", encoding="utf-8")
+        monkeypatch.setenv("AGENTSTACK_MAIL_ENV_FILE", str(env_file))
+        mail_config.clear_settings_cache()
+        mail_cli.main([])
+        assert isinstance(seen_services[-1], PeerMailService)
+    finally:
+        mail_config.clear_settings_cache()
+
+
+def test_prepare_db_purely_additive_on_integer_primary_key_db(tmp_path: Path) -> None:
+    db_path = tmp_path / "plain-int-pk.sqlite3"
+    peer_mail_cli._init_fresh_instance_db(
+        db_path,
+        project_key="/proj-additive",
+        local_instance_id="inst-additive",
+    )
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        ddl_before = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'"
+        ).fetchone()[0]
+    assert "AUTOINCREMENT" not in ddl_before.upper()
+
+    rc = peer_mail_cli.main(["prepare-db", "--db", str(db_path)])
+    assert rc == 0
+
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        ddl_after = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents'"
+        ).fetchone()[0]
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+        triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall()}
+    assert ddl_after == ddl_before
+    assert peer_mail_store.REQUIRED_PEER_TABLES <= tables
+    assert peer_mail_store.REQUIRED_PEER_TRIGGERS <= triggers
+    report = peer_mail_store.verify_peer_mail_preflight(db_path)
+    assert report.ok is True
+    assert report.agents_autoincrement is False
+    assert report.agents_unique_project_name is True
+    PeerMailStore(db_path).verify_ready()
+
+
+def test_prepare_db_rollback_leaves_target_untouched_on_preflight_or_ddl_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "rollback-target.sqlite3"
+    peer_mail_cli._init_fresh_instance_db(
+        db_path,
+        project_key="/proj-rb",
+        local_instance_id="inst-rb",
+    )
+
+    def _assert_zero_peer_objects() -> None:
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+            triggers = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall()}
+        assert not (peer_mail_store.REQUIRED_PEER_TABLES & tables)
+        assert not (peer_mail_store.REQUIRED_PEER_TRIGGERS & triggers)
+        assert "trg_peer_agents_forbid_delete" not in triggers
+
+    # 1. Temp-copy preflight failure -> real target DB is never mutated (0 peer tables, 0 triggers).
+    monkeypatch.setattr(
+        peer_mail_store,
+        "_run_preflight_probe_on_copy",
+        lambda _p: (True, False, True, True, True, True),
+    )
+    with pytest.raises(PreflightError, match="behavior check failed"):
+        prepare_isolated_peer_mail_db(db_path)
+    _assert_zero_peer_objects()
+    monkeypatch.undo()
+
+    # 2. Mid-transaction DDL failure on real target DB -> BEGIN IMMEDIATE rolls back cleanly.
+    real_ensure = peer_mail_store.ensure_peer_mail_schema
+    calls = {"n": 0}
+
+    def _fail_on_target_install(conn: sqlite3.Connection) -> None:
+        calls["n"] += 1
+        real_ensure(conn)
+        if calls["n"] == 2:
+            raise sqlite3.OperationalError("simulated mid-install DDL failure")
+
+    monkeypatch.setattr(peer_mail_store, "ensure_peer_mail_schema", _fail_on_target_install)
+    with pytest.raises(sqlite3.OperationalError, match="simulated mid-install DDL failure"):
+        prepare_isolated_peer_mail_db(db_path)
+    assert calls["n"] == 2
+    _assert_zero_peer_objects()
+    monkeypatch.undo()
+
+    # 3. Clean run succeeds and reports agents_autoincrement accurately (False on plain INTEGER PRIMARY KEY).
+    report = prepare_isolated_peer_mail_db(db_path)
+    assert report.ok is True
+    assert report.agents_autoincrement is False
+    assert report.agents_unique_project_name is True
+
+    # 4. DB that actually declares AUTOINCREMENT reports agents_autoincrement=True.
+    auto_db = tmp_path / "auto-pk.sqlite3"
+    with closing(sqlite3.connect(str(auto_db))) as conn, conn:
+        conn.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, human_key TEXT NOT NULL, created_at TEXT NOT NULL)")
+        conn.execute("INSERT INTO projects (slug, human_key, created_at) VALUES ('p-auto', '/p-auto', '2026-01-01 00:00:00')")
+        conn.execute(
+            "CREATE TABLE agents ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "project_id INTEGER NOT NULL REFERENCES projects(id), "
+            "name TEXT NOT NULL, program TEXT, model TEXT, task_description TEXT, "
+            "inception_ts TEXT, last_active_ts TEXT, attachments_policy TEXT, "
+            "contact_policy TEXT, credential_generation INTEGER DEFAULT 0, retired_at TEXT, "
+            "UNIQUE (project_id, name))"
+        )
+        conn.execute("CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("INSERT INTO namespace_metadata (key, value) VALUES ('scope_mode', 'instance')")
+    auto_report = prepare_isolated_peer_mail_db(auto_db)
+    assert auto_report.ok is True
+    assert auto_report.agents_autoincrement is True
+    assert auto_report.agents_unique_project_name is True

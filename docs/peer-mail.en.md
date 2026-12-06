@@ -2,13 +2,13 @@
 
 > [日本語版](./peer-mail.md)
 
-Reference guide for opt-in isolated 1-pair bidirectional Peer Mail connecting two `instance`-scoped ORRERY Mail endpoints over authenticated HTTPS (`--peer-mail-config`).
+Reference guide for opt-in isolated 1-pair bidirectional Peer Mail connecting two `instance`-scoped ORRERY Mail endpoints over authenticated HTTPS (`--peer-mail-config` or `AGENTSTACK_MAIL_PEER_CONFIG`).
 
 ---
 
 ## 1. Default-OFF Guarantees
 
-When `--peer-mail-config` is omitted, ORRERY Mail remains **default-OFF** with zero behavioral changes:
+When neither `--peer-mail-config` nor `AGENTSTACK_MAIL_PEER_CONFIG` is set, ORRERY Mail remains **default-OFF** with zero behavioral changes:
 
 - Published MCP tool list, parameter schemas, tool descriptions, and server `instructions`
 - Local SQLite tables (`messages`, `message_recipients`, `agents`) and local `fetch_inbox` / `since_id`
@@ -21,6 +21,7 @@ When opted in, startup fails closed unless the normal Mail authentication DB (`A
 ## 2. Prerequisites
 
 - Both endpoints must use an **`instance`-scoped** SQLite database.
+- `agentstack-peer-mail prepare-db` is purely additive: it installs the 15 `peer_*` tables and 3 `agents` triggers (`trg_peer_agents_retire_revoke`, `trg_peer_agents_forbid_id_update`, `trg_peer_agents_forbid_delete`) without rebuilding the existing `agents` table. `agents.id` non-reuse is enforced by `INTEGER PRIMARY KEY` plus the forbid-delete and forbid-id-update triggers.
 - HTTPS ingress must bind to an explicit non-wildcard IP (for example, a private Tailscale IP or `127.0.0.1`; `0.0.0.0` and `::` are rejected).
 - TLS 1.2+ with ECDSA P-256 IP-SAN certificate SHA-256 pinning and separate directional HMAC-SHA-256 keys (`a_to_b` and `b_to_a`) must be exchanged out-of-band.
 - Receive approval (`approve-receive`) and auto-wake approval (`approve-wake`) are separate. Approved remote ingests emit metadata-only ORRERY Mail `.signal` files (`peer_<id>.signal`, with zero free-form subject or body) into the existing Claude / Codex wake pipeline.
@@ -30,7 +31,7 @@ When opted in, startup fails closed unless the normal Mail authentication DB (`A
 ## 3. Operator CLI (`agentstack-peer-mail`)
 
 ```bash
-# 1. Prepare an isolated instance-scope DB (--init-fresh creates a new one)
+# 1. Prepare an isolated instance-scope DB (purely additive: installs peer_* tables and agents triggers without rebuilding agents; --init-fresh creates a new DB)
 agentstack-peer-mail prepare-db --db <DB> [--init-fresh]
 
 # 2. Generate a self-signed ECDSA P-256 IP-SAN TLS cert and 0600 private key
@@ -85,7 +86,12 @@ agentstack-peer-mail revoke \
 
 ```bash
 agentstack-mail --host 127.0.0.1 --port <MCP_PORT> --peer-mail-config <CONFIG_JSON>
+
+# Or configure via the Mail .env file or process environment
+AGENTSTACK_MAIL_PEER_CONFIG=<CONFIG_JSON> agentstack-mail --host 127.0.0.1 --port <MCP_PORT>
 ```
+
+As an alternative to `--peer-mail-config`, you can set `AGENTSTACK_MAIL_PEER_CONFIG=<CONFIG_JSON>` in the Mail `.env` file (`AGENTSTACK_MAIL_ENV_FILE` or the default `~/.agentstack/mail/.env`) or in the process environment (when both are unset, Peer Mail remains default-OFF).
 
 ---
 
@@ -173,7 +179,7 @@ Example: `machine-a` (`100.64.0.10` / `AgentAlpha`) and `machine-b` (`100.64.0.2
 
 - Restoring or cloning a SQLite DB can reuse an existing `instance_id`, nonce ledger, or delivery ID sequence.
 - If a DB is restored from backup, recreate a fresh isolated DB (`prepare-db --init-fresh`) and re-register the pair with fresh keys rather than resuming copied peer state.
-- To return to local-only ORRERY Mail, restart `agentstack-mail` without `--peer-mail-config`.
+- To return to local-only ORRERY Mail, restart `agentstack-mail` without `--peer-mail-config` and with `AGENTSTACK_MAIL_PEER_CONFIG` unset.
 
 ---
 
@@ -184,3 +190,4 @@ Example: `machine-a` (`100.64.0.10` / `AgentAlpha`) and `machine-b` (`100.64.0.2
 - **Background outbox retry worker**: deferred (direct synchronous push only).
 - **Custom 1-slot auto-wake state machine and cross-process locking**: deferred (delegates wake delivery to the existing ORRERY Mail `.signal` pipeline; a same-millisecond concurrent `revoke`/ingest race without cross-process locking is a known limitation).
 - **Topology**: single isolated peer pair only (multi-peer meshes and multi-hop relay routing are out of scope).
+- **Project deletion paths**: Because `trg_peer_agents_forbid_delete` blocks deleting rows from `agents`, whole-project deletion paths that delete `agents` rows (`session.delete`) will abort while the trigger is installed.

@@ -785,12 +785,12 @@ def test_default_off_zero_regression_activation_gates_and_local_whois_strictness
 
 
 # ---------------------------------------------------------------------------
-# 3. DB Rebuild Fidelity (CHECK, Triggers, View INSTEAD OF Trigger, Sequence, Atomic Rollback)
+# 3. Purely Additive DB Preparation (Preserves agents DDL, CHECK, Triggers, Views)
 #    + Permanent Retirement Block + Fixed Routes + Auth Version
 # ---------------------------------------------------------------------------
 
 
-def test_db_rebuild_preserves_check_triggers_views_sequence_atomic_rollback_and_retirement_guards(
+def test_db_additive_prep_preserves_agents_ddl_check_triggers_views_and_retirement_guards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db_file, project_key, agents = _create_isolated_instance_db(
@@ -801,7 +801,7 @@ def test_db_rebuild_preserves_check_triggers_views_sequence_atomic_rollback_and_
         prepare_peer_db=False,
     )
     # Add CHECK constraint on agents, an other-table trigger referencing agents,
-    # a VIEW with an INSTEAD OF trigger, and an elevated sqlite_sequence row!
+    # and a VIEW with an INSTEAD OF trigger (leaving agents as plain INTEGER PRIMARY KEY).
     with closing(sqlite3.connect(db_file)) as conn, conn:
         conn.execute("PRAGMA foreign_keys = OFF")
         orig_ddl = conn.execute(
@@ -834,48 +834,32 @@ def test_db_rebuild_preserves_check_triggers_views_sequence_atomic_rollback_and_
             END
             """
         )
-        # Seed sqlite_sequence with an existing ceiling above MAX(agents.id)
-        conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('agents', 42)")
         conn.execute("PRAGMA foreign_keys = ON")
+        ddl_before = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='agents'").fetchone()[0]
+        rows_before = conn.execute("SELECT id, name FROM agents ORDER BY id").fetchall()
+        assert "AUTOINCREMENT" not in ddl_before.upper()
 
-    with pytest.raises(PreflightError, match="AUTOINCREMENT"):
+    # Missing additive peer tables/triggers on an INTEGER PRIMARY KEY DB MUST still be rejected!
+    with pytest.raises(PreflightError, match=r"additive tables are not prepared"):
         verify_peer_mail_preflight(db_file, remote_scope_mode="instance")
 
-    # Simulate a pre-commit comparison mismatch -> MUST roll back cleanly leaving DB untouched!
-    original_snapshot = peer_store_mod._snapshot_db_for_agents_rebuild
-    calls = {"count": 0}
-
-    def _tampered_second_snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
-        calls["count"] += 1
-        snap = original_snapshot(conn)
-        if calls["count"] == 2:
-            snap["checks"] = ["BROKEN_CHECK"]
-        return snap
-
-    monkeypatch.setattr(peer_store_mod, "_snapshot_db_for_agents_rebuild", _tampered_second_snapshot)
-    with pytest.raises(PreflightError, match="CHECK"):
-        prepare_isolated_peer_mail_db(db_file, remote_scope_mode="instance")
-    monkeypatch.setattr(peer_store_mod, "_snapshot_db_for_agents_rebuild", original_snapshot)
-
-    # Verify rollback left original DB intact (still no AUTOINCREMENT, view & triggers untouched)
-    with closing(sqlite3.connect(db_file)) as conn:
-        ddl_after_rb = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='agents'").fetchone()[0]
-        assert "AUTOINCREMENT" not in ddl_after_rb.upper()
-        assert [r[0] for r in conn.execute("SELECT name FROM agent_names_view ORDER BY id").fetchall()] == ["Alpha", "Beta"]
-
-    # Real preparation MUST succeed and preserve CHECK, triggers, view INSTEAD OF trigger, and sequence >= 42!
+    # Purely additive preparation MUST succeed without altering agents DDL, preserving CHECK,
+    # views, INSTEAD OF triggers, other-table triggers, and existing IDs!
     report = prepare_isolated_peer_mail_db(db_file, remote_scope_mode="instance")
     assert report.ok is True
     assert report.views_preserved is True
     assert report.constraints_preserved is True
     assert report.sequence_ceiling_ok is True
+    assert report.monotonic_id_verified is True
     assert report.normal_entrypoint_guards_ok is True
 
     with closing(sqlite3.connect(db_file)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
+        ddl_after = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='agents'").fetchone()[0]
+        assert ddl_after == ddl_before
+        assert "AUTOINCREMENT" not in ddl_after.upper()
+        assert conn.execute("SELECT id, name FROM agents ORDER BY id").fetchall() == rows_before
         assert [r[0] for r in conn.execute("SELECT name FROM agent_names_view ORDER BY id").fetchall()] == ["Alpha", "Beta"]
-        seq_row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'agents'").fetchone()
-        assert seq_row is not None and int(seq_row[0]) >= 42
 
         # View INSTEAD OF trigger and other-table trigger still work!
         conn.execute("INSERT INTO agent_names_view (id, name, contact_policy) VALUES (999, 'Ping', 'open')")
@@ -897,6 +881,15 @@ def test_db_rebuild_preserves_check_triggers_views_sequence_atomic_rollback_and_
             conn.execute("DELETE FROM agents WHERE name = 'Alpha'")
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("DELETE FROM projects WHERE id = ?", (proj_id,))
+
+        # New inserts strictly allocate > MAX(id)!
+        max_before = int(conn.execute("SELECT MAX(id) FROM agents").fetchone()[0])
+        cur = conn.execute(
+            "INSERT INTO agents (project_id, name, program, model, task_description, inception_ts, last_active_ts, attachments_policy, contact_policy, credential_generation) "
+            "VALUES (?, 'Gamma', 'cli', 'm', '', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'auto', 'open', 0)",
+            (proj_id,),
+        )
+        assert int(cur.lastrowid) > max_before
 
     # Register peer pair, refuse overwriting ACTIVE (peer_id, direction), rotate key, revoke, refuse reactivating!
     store = PeerMailStore(db_file, local_instance_id="inst-prep")

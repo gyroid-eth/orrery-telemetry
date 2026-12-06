@@ -2,13 +2,13 @@
 
 > [English version](./peer-mail.en.md)
 
-2 台のマシン上で動作する `instance` スコープの ORRERY Mail インスタンス同士を、明示的オプトイン（`--peer-mail-config`）で結ぶ隔離 1 ペア双方向 Peer Mail 機能のリファレンスです。
+2 台のマシン上で動作する `instance` スコープの ORRERY Mail インスタンス同士を、明示的オプトイン（`--peer-mail-config` または `AGENTSTACK_MAIL_PEER_CONFIG`）で結ぶ隔離 1 ペア双方向 Peer Mail 機能のリファレンスです。
 
 ---
 
 ## 1. 既定オフ（Default-OFF）の保証
 
-`--peer-mail-config` を指定しない通常の ORRERY Mail は **既定オフ** であり、以下は一切変化しません。
+`--peer-mail-config` も `AGENTSTACK_MAIL_PEER_CONFIG` も指定しない通常の ORRERY Mail は **既定オフ** であり、以下は一切変化しません。
 
 - 公開ツール一覧・入力スキーマ・ツール説明・サーバー `instructions`
 - ローカル SQLite テーブル（`messages`・`message_recipients`・`agents`）と `fetch_inbox` / `since_id` の挙動
@@ -21,6 +21,7 @@
 ## 2. 前提条件
 
 - 両エンドポイントの SQLite DB が **`instance` スコープ** であること
+- `agentstack-peer-mail prepare-db` は既存の `agents` テーブルを再構築せず、15 個の `peer_*` テーブルと 3 個の `agents` トリガー（`trg_peer_agents_retire_revoke` / `trg_peer_agents_forbid_id_update` / `trg_peer_agents_forbid_delete`）を追加する純粋な追加操作です。`agents.id` の非再利用は `INTEGER PRIMARY KEY` と削除・ID 変更禁止トリガーの組み合わせで保証されます。
 - 明示的な非ワイルドカード IP（例: Tailscale IP や `127.0.0.1`）にバインドすること（`0.0.0.0` / `::` は拒否）
 - TLS 1.2 以上・ECDSA P-256 IP-SAN 証明書ピン留め（SHA-256）と方向別単一 HMAC-SHA-256 鍵（`a_to_b` / `b_to_a`）を帯域外で交換すること
 - 受信承認（`approve-receive`）と自動起床承認（`approve-wake`）は分離されています。自動起床が承認された受信メッセージは、既存の ORRERY Mail `.signal` 経路（`peer_<id>.signal`、件名・本文を含まないメタデータ通知）を通じて Claude / Codex パイプラインへ通知されます。
@@ -30,7 +31,7 @@
 ## 3. オペレーター CLI（`agentstack-peer-mail`）
 
 ```bash
-# 1. 隔離 instance-scope DB を準備（新規作成時は --init-fresh）
+# 1. 隔離 instance-scope DB を準備（純粋な追加操作で peer_* テーブルと agents トリガーを追加、新規作成時は --init-fresh）
 agentstack-peer-mail prepare-db --db <DB> [--init-fresh]
 
 # 2. IP-SAN 自己署名 TLS 証明書と 0600 秘密鍵を生成
@@ -85,7 +86,12 @@ agentstack-peer-mail revoke \
 
 ```bash
 agentstack-mail --host 127.0.0.1 --port <MCP_PORT> --peer-mail-config <CONFIG_JSON>
+
+# または Mail の .env ファイル / プロセス環境変数で指定
+AGENTSTACK_MAIL_PEER_CONFIG=<CONFIG_JSON> agentstack-mail --host 127.0.0.1 --port <MCP_PORT>
 ```
+
+`--peer-mail-config` の代わりに、Mail の `.env` ファイル（`AGENTSTACK_MAIL_ENV_FILE` または既定の `~/.agentstack/mail/.env`）またはプロセス環境変数に `AGENTSTACK_MAIL_PEER_CONFIG=<CONFIG_JSON>` を設定して起動することもできます（両方未設定の場合は既定オフ）。
 
 ---
 
@@ -173,7 +179,7 @@ agentstack-mail --host 127.0.0.1 --port <MCP_PORT> --peer-mail-config <CONFIG_JS
 
 - SQLite DB をバックアップから復元または別環境へ複製すると、既存の `instance_id` や使用済み nonce・配信 ID が再利用される恐れがあります。
 - 復元・複製時は古いピア状態をそのまま再開せず、隔離 DB を新規作成（`prepare-db --init-fresh`）して新しい鍵でペアを再登録してください。
-- ローカル専用へ戻す場合は `--peer-mail-config` を外して通常の `agentstack-mail` を起動してください。
+- ローカル専用へ戻す場合は `--peer-mail-config` と `AGENTSTACK_MAIL_PEER_CONFIG` を外して通常の `agentstack-mail` を起動してください。
 
 ---
 
@@ -184,3 +190,4 @@ agentstack-mail --host 127.0.0.1 --port <MCP_PORT> --peer-mail-config <CONFIG_JS
 - **バックグラウンド outbox 再送ワーカー**: 現行スコープ外（同期直接 push のみ）。
 - **専用の 1 スロット自動起床状態機械・プロセス間ロック**: 現行スコープ外（既存の ORRERY Mail `.signal` パイプラインへ委譲し、同一ミリ秒での並列 `revoke`/受信競合はプロセス間ロックなしの既知の限界）。
 - **スコープ**: 隔離された 1 ペア直接通信のみ（マルチピアメッシュや多段リレーは対象外）。
+- **project 削除経路**: `trg_peer_agents_forbid_delete` が `agents` 行の削除を禁止するため、このトリガーが入っている間は `agents` 行を削除する project 削除経路（`session.delete`）は中断（abort）します。
