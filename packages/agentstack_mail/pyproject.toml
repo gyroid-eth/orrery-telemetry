@@ -47,6 +47,7 @@ classifiers = [
 
 [project.scripts]
 agentstack-mail = "agentstack_mail.cli:main"
+agentstack-peer-mail = "agentstack_mail.peer_mail_cli:main"
 agentstack-mail-global-prepare-s2b = "agentstack_mail.global_prepare_s2b:main"
 agentstack-mail-global-prepare-s2c = "agentstack_mail.global_prepare_s2c:main"
 agentstack-mail-global-prepare = "agentstack_mail.global_prepare:main"

@@ -15,6 +15,7 @@
 | [API reference](api.md) | Dashboard HTTP API（`8770`）のエンドポイント・応答契約・API 世代の更新ルール |
 | [Hooks と運用 helper](hooks.md) | 各ハーネス向けフック・ランチャー・運用補助スクリプトの仕様 |
 | [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・運用・抜出し契約 |
+| [Peer Mail（オプトイン隔離マシン間 ORRERY Mail）](peer-mail.md) | オプトイン認証付き HTTPS 直接 push・受信/自動起床承認・オペレーター CLI・隔離 1 ペア検証手順 |
 | [ローカル HTTP の信頼境界](local-http-security.md) | loopback 待ち受け・認証・アクセス境界のセキュリティ契約 |
 | [tmux consumer の共有境界](runtime-tmux.md) | `tmux` セッションと観測コンシューマー間の共有仕様 |
 | [決定的 daemon の正規 binding と通知](daemon-agents.md) | 常駐デーモンの正規登録バインディングと通知契約 |

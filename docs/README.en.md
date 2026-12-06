@@ -15,6 +15,7 @@ The active specifications and contracts to consult first when developing, integr
 | [API reference](api.en.md) | Dashboard HTTP API (`8770`) endpoints, response contracts, and API generation bump rules |
 | [Hooks and operational helpers](hooks.en.md) | Harness hooks, launchers, and operational helper scripts |
 | [ORRERY Mail extraction](agentstack-mail.en.md) | Bundled ORRERY Mail service (`18765`) architecture, operation, and extraction contract |
+| [Peer Mail (opt-in isolated cross-machine ORRERY Mail)](peer-mail.en.md) | Opt-in authenticated HTTPS direct push, receive/auto-wake approvals, operator CLI, and isolated 1-pair verification runbook |
 | [ローカル HTTP の信頼境界 (Japanese)](local-http-security.md) | Local HTTP loopback binding, authentication, and trust boundaries |
 | [Shared boundary for tmux consumers](runtime-tmux.en.md) | Shared boundary between `tmux` sessions and telemetry consumers |
 | [Canonical bindings and notifications for deterministic daemons](daemon-agents.en.md) | Deterministic daemon registration bindings and notification contracts |
