@@ -433,7 +433,7 @@ def test_old_mail_restart_loop_is_detected_without_the_port(tmp_path, monkeypatc
     runner = home / "mail-service/renders/old/run-agentstack-mail.sh"
     _write_executable(runner, "#!/bin/sh\nsleep 30\n")
     pid = os.getpid() + 1
-    monkeypatch.setattr(checks, "_process_table", lambda: [(pid, os.getuid(), ["/bin/sh", str(runner)])])
+    monkeypatch.setattr(checks, "_process_table", lambda **kwargs: [(pid, os.getuid(), ["/bin/sh", str(runner)])])
     monkeypatch.setattr(checks, "_process_ppid", lambda pid: 1)
     monkeypatch.setattr(checks, "_process_birth_token", lambda pid: None)
     result = checks.legacy_mail_loops(home)
@@ -450,13 +450,14 @@ def test_old_mail_restart_loop_is_detected_without_the_port(tmp_path, monkeypatc
 @pytest.mark.parametrize("unreadable_live", [False, True])
 def test_darwin_process_scan_rechecks_unreadable_pids(tmp_path, monkeypatch, unreadable_live):
     uid = os.getuid()
-    zombie, gone, dying, readable, unreadable = range(os.getpid() + 1, os.getpid() + 6)
+    zombie, gone, dying, readable, unreadable, foreign = range(os.getpid() + 1, os.getpid() + 7)
     first = f"{zombie} {uid} Z+\n{gone} {uid} S\n{dying} {uid} R+\n{readable} {uid} S\n"
+    first += f"{foreign} {uid + 1} S\n"
     second = f"{dying} {uid} Z\n{readable} {uid} S\n"
     if unreadable_live:
         first += f"{unreadable} {uid} S\n"
         second += f"{unreadable} {uid} S\n"
-    snapshots = iter([first, second])
+    snapshots = iter([first] + [second] * (3 if unreadable_live else 1))
     argv_reads = []
 
     def fake_ps(argv, **kwargs):
@@ -470,14 +471,71 @@ def test_darwin_process_scan_rechecks_unreadable_pids(tmp_path, monkeypatch, unr
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(checks.subprocess, "run", fake_ps)
     monkeypatch.setattr(checks, "_darwin_arguments", read_argv)
+    monkeypatch.setattr(checks, "sleep", lambda delay: None)
     rows = checks._darwin_processes()
     expected = [(readable, uid, ["/bin/sleep", "1"])]
     if unreadable_live:
         expected.append((unreadable, uid, None))
     assert rows == expected
-    assert zombie not in argv_reads
+    assert argv_reads == [gone, dying, readable] + (
+        [unreadable] * 4 if unreadable_live else [])
     assert checks.legacy_mail_loops(tmp_path, processes=rows) == {
         "verified": not unreadable_live, "loops": [],
+    }
+
+
+@pytest.mark.parametrize("followups,recovered", [
+    pytest.param(("alive",), "harmless", id="first-retry"),
+    pytest.param(("alive", "alive"), "harmless", id="second-retry"),
+    pytest.param(("alive", "alive", "alive"), "legacy-loop", id="third-retry-legacy-loop"),
+    pytest.param(("alive", "alive", "alive"), None, id="three-failed-retries"),
+    pytest.param(("unavailable",), None, id="snapshot-unavailable"),
+    pytest.param(("uid-changed",), None, id="uid-changed"),
+    pytest.param(("alive", "uid-changed"), None, id="uid-changed-before-second-retry"),
+    pytest.param(("alive", "alive", "unavailable"), None, id="snapshot-lost-before-third-retry"),
+    pytest.param(("alive", "gone"), None, id="gone-before-second-retry"),
+    pytest.param(("alive", "alive", "zombie"), None, id="zombie-before-third-retry"),
+])
+def test_darwin_process_scan_retries_only_live_pids_with_the_same_uid(
+        tmp_path, monkeypatch, followups, recovered):
+    pid = os.getpid() + 1
+    uid = os.getuid()
+    runner = str(tmp_path / "mail-service/run-agentstack-mail.sh")
+    expected = {
+        "harmless": ["/bin/sleep", "1"],
+        "legacy-loop": ["/bin/sh", runner],
+        None: None,
+    }[recovered]
+    states = {
+        "alive": {pid: (uid, "S")},
+        "unavailable": None,
+        "uid-changed": {pid: (uid + 1, "S")},
+        "gone": {},
+        "zombie": {pid: (uid, "Z+")},
+    }
+    snapshots = iter([{pid: (uid, "R")}, *(states[state] for state in followups)])
+    reads = []
+    waits = []
+
+    def read_argv(observed_pid):
+        reads.append(observed_pid)
+        return expected if len(reads) == len(followups) + 1 else None
+
+    monkeypatch.setattr(checks, "_darwin_process_states", lambda: next(snapshots))
+    monkeypatch.setattr(checks, "_darwin_arguments", read_argv)
+    monkeypatch.setattr(checks, "sleep", waits.append)
+    monkeypatch.setattr(checks, "_process_ppid", lambda pid: None)
+    monkeypatch.setattr(checks, "_process_birth_token", lambda pid: None)
+
+    rows = checks._darwin_processes()
+    assert reads == [pid] * (1 + followups.count("alive"))
+    assert waits == [0.05, 0.1, 0.2][:len(followups)]
+    removed = followups[-1] in {"gone", "zombie"}
+    assert rows == ([] if removed else [(pid, uid, expected)])
+    assert checks.legacy_mail_loops(tmp_path, processes=rows) == {
+        "verified": recovered is not None or removed,
+        "loops": [{"pid": pid, "path": runner, "listening": None}]
+        if recovered == "legacy-loop" else [],
     }
 
 
