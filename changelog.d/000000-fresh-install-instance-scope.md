@@ -2,7 +2,7 @@
 
 新規に ORRERY Mail を install すると、空のデータベースを初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance`、`connections/local.json`、`protected-roots.json` を書き込み、最初から `instance` scope で起動します。切替は不要です。明示的な `scope_mode=project` や業務テーブルに 1 件でもデータがある DB は初期化しません。初期化が途中で止まった場合は、次回の実行が不足しているファイルだけを補完します。既存の `project` scope 環境、`--update-mail`、既存の `install-state.json` は変更しません。データのある `instance` DB と設定が食い違う場合は、`project` profile を書かずに停止します。
 
-`instance` DB では、再 install の全経路で `scope_mode`、`expected_server_instance_id`、`canonical_project_key`、profile の alias を DB と照合します。`project` の `PROJECT_KEY` が symlink でも、`env.sh`・DB・`local.json`・Codex App Bridge は入力表記で一致し、`protected-roots.json` だけが解決済み物理パスを記録します。既存の有効な台帳は保持し、不正な台帳は上書きせず停止します。読み取り専用の検査は DB と WAL を複製してから開くため、`storage.sqlite3-shm` を変更しません。
+`instance` DB では、再 install の全経路で `scope_mode`、`expected_server_instance_id`、`canonical_project_key`、profile の alias を DB と照合します。`project` の `PROJECT_KEY` が symlink でも、`env.sh`・DB・`local.json`・Codex App Bridge は入力表記で一致し、`protected-roots.json` だけが解決済み物理パスを記録します。既存の有効な台帳は保持し、不正な台帳は上書きせず停止します。読み取り専用の検査は DB と WAL を複製してから開くため、`storage.sqlite3-shm` を変更しません。複製中に `wal_checkpoint(TRUNCATE)` が走った場合は stat の変化を検知して最大 3 回複製し直し、なお不整合なら読み取り専用 URI からの SQLite Backup API でスナップショットを取得します。
 
 新規環境の `agentstack-scope-migrate plan` は `ready` / `not-needed` を返します。既に `instance` の DB では、Cockpit など移行前提の capability が未記録でも plan を止めず、その旨を `notes` に出します。一方、旧 Mail の再起動ループや危険なディレクトリなど稼働中の異常は `blocked` のままです。
 

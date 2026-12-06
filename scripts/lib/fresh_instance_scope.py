@@ -22,7 +22,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -217,41 +216,8 @@ def _historical_use(connection: sqlite3.Connection, tables: set[str]) -> bool:
     return False
 
 
-def _open_snapshot(path: Path):
-    """Open a private copy of the database and its WAL.
-
-    SQLite may create or rewrite ``-shm`` when it opens a WAL database, even
-    with ``mode=ro``. A read-only inspection must not touch the installed
-    sidecars, so the source is copied first and only the copy is opened.
-    """
-    last_error = None
-    for _attempt in range(2):
-        directory = tempfile.TemporaryDirectory(prefix="orrery-fresh-scope-")
-        target = Path(directory.name) / "mail.sqlite3"
-        connection = None
-        try:
-            shutil.copyfile(path, target)
-            wal = Path(str(path) + "-wal")
-            if wal.is_file():
-                shutil.copyfile(wal, Path(str(target) + "-wal"))
-            connection = sqlite3.connect(str(target), timeout=5.0)
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA query_only=ON")
-            check = connection.execute("PRAGMA quick_check").fetchone()
-            if not check or check[0] != "ok":
-                raise sqlite3.DatabaseError("The Mail database snapshot is inconsistent.")
-            return connection, directory
-        except (OSError, sqlite3.Error) as exc:
-            last_error = exc
-            if connection is not None:
-                connection.close()
-            directory.cleanup()
-    raise last_error if last_error is not None else sqlite3.DatabaseError(
-        "The Mail database snapshot could not be opened.")
-
-
-def _read_database(path: Path) -> dict:
-    report = {
+def _database_report() -> dict:
+    return {
         "state": "absent",
         "scope_mode": "project",
         "scope_mode_present": False,
@@ -263,36 +229,39 @@ def _read_database(path: Path) -> dict:
         "tables": [],
         "metadata": {},
     }
+
+
+def _read_database(path: Path) -> dict:
+    report = _database_report()
     if not str(path).strip() or str(path) == "." or not path.exists():
         return report
-    connection = None
-    directory = None
-    try:
-        connection, directory = _open_snapshot(path)
+
+    def read(connection: sqlite3.Connection) -> dict:
+        result = _database_report()
         tables = {
             row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")
         }
-        report["tables"] = sorted(tables)
+        result["tables"] = sorted(tables)
         if not set(CORE_TABLES) <= tables:
-            report["state"] = "unsupported"
-            return report
-        report["state"] = "readable"
+            result["state"] = "unsupported"
+            return result
+        result["state"] = "readable"
         business_tables = _business_tables(tables)
-        report["business_tables"] = business_tables
+        result["business_tables"] = business_tables
         for name in business_tables:
-            report["counts"][name] = int(
+            result["counts"][name] = int(
                 connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
-        report["used"] = _historical_use(connection, tables)
+        result["used"] = _historical_use(connection, tables)
         if "namespace_metadata" in tables:
             metadata = {}
             for key, value in connection.execute(
                     "SELECT key, value FROM namespace_metadata WHERE key IN "
                     "('scope_mode', 'legacy_project_keys_json', 'legacy_agent_ids_json')"):
                 metadata[key] = value
-            report["metadata"] = metadata
-            report["scope_mode_present"] = "scope_mode" in metadata
-        report["projects"] = [
+            result["metadata"] = metadata
+            result["scope_mode_present"] = "scope_mode" in metadata
+        result["projects"] = [
             {"id": int(row[0]), "slug": str(row[1]), "human_key": str(row[2])}
             for row in connection.execute(
                 "SELECT id, slug, human_key FROM projects ORDER BY id")
@@ -301,18 +270,18 @@ def _read_database(path: Path) -> dict:
             row = connection.execute(
                 "SELECT instance_id FROM mail_instances ORDER BY id LIMIT 1").fetchone()
             if row and row[0]:
-                report["instance_id"] = str(row[0])
-        metadata = report["metadata"]
-        report["scope_mode"] = str(metadata.get("scope_mode", "project"))
+                result["instance_id"] = str(row[0])
+        result["scope_mode"] = str(result["metadata"].get("scope_mode", "project"))
+        return result
+
+    from bin.lib import sqlite_snapshot
+
+    try:
+        return sqlite_snapshot.read_snapshot(path, read)
     except (sqlite3.Error, OSError, ValueError) as exc:
         report["state"] = "unreadable"
         report["detail"] = type(exc).__name__
-    finally:
-        if connection is not None:
-            connection.close()
-        if directory is not None:
-            directory.cleanup()
-    return report
+        return report
 
 
 def _project_key_of(database: dict) -> str:
@@ -794,10 +763,10 @@ def initialize(home: Path | str, mail_db: Path | str, project_key: str = "",
                 return decision
             raise ScopeError("FRESH_SCOPE_DATABASE_MISSING",
                              "The fresh Mail database does not exist; refusing to create it here.")
-        if dry_run and decision["reason"] in {"existing-install-state", "update-mail"}:
-            # The installer leaves these installations alone, but a profile
-            # that disagrees with the database must fail in a dry run too.
-            verify_install_scope(home, mail_db)
+        # The database may be corrupt or unsupported. A dry run must reach the
+        # same conclusion as the real run's later --verify-only check: only an
+        # instance profile makes that state fatal.
+        verify_install_scope(home, mail_db)
         return decision
     if eligible == "already-instance":
         # Reuse is not a waiver: the database and the local state must still

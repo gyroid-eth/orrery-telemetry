@@ -830,6 +830,51 @@ def test_closed_wal_database_gains_no_sidecars(tmp_path):
         stack.close()
 
 
+def test_checkpoint_between_database_and_wal_copies_is_retried(tmp_path, monkeypatch):
+    from bin.lib import scope_migrate, sqlite_snapshot
+
+    home = tmp_path / "home"
+    home.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    writer = sqlite3.connect(database)
+    try:
+        # Leave the whole schema in the WAL: copying the main file before a
+        # checkpoint and the WAL after it would produce an empty snapshot.
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.executescript(
+            "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
+            " created_at TEXT, archived_at TEXT);"
+            "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
+            " program TEXT, model TEXT, retired_at TEXT);"
+            "CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT, created_at TEXT);"
+        )
+        writer.execute("INSERT INTO mail_instances VALUES (1, 'fixture-instance', NULL)")
+        writer.execute("INSERT INTO projects VALUES (1, 'one', '/k/one', '2026-01-01', NULL)")
+        writer.execute("INSERT INTO agents VALUES (1, 1, 'Alpha', 'fixture', 'fixture', NULL)")
+        writer.commit()
+        assert Path(str(database) + "-wal").stat().st_size > 0
+
+        real_copy = sqlite_snapshot._copy_file
+        checkpoints = []
+
+        def copying(source, target):
+            real_copy(source, target)
+            if Path(source) == database and not checkpoints:
+                writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                checkpoints.append(True)
+
+        monkeypatch.setattr(sqlite_snapshot, "_copy_file", copying)
+        report = scope_migrate.inspect_database(database, home, {})
+    finally:
+        writer.close()
+
+    assert checkpoints == [True]
+    assert report["state"] == "readable", report
+    assert report["agent_count"] == 1, report
+    assert report["projects"][0]["human_key"] == "/k/one"
+
+
 def test_tmux_watcher_alone_is_a_writer(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
                   services=None,
@@ -1220,7 +1265,8 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
     (home / "bin/lib").mkdir(parents=True)
     (home / "hooks").mkdir()
     shutil.copy(ROOT / "bin/agentstack-scope-migrate", home / "bin/")
-    for name in ("scope_migrate.py", "protected_roots.py", "instance_scope.py"):
+    for name in ("scope_migrate.py", "sqlite_snapshot.py", "protected_roots.py",
+                 "instance_scope.py"):
         shutil.copy(ROOT / "bin/lib" / name, home / "bin/lib" / name)
     shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py",
                 home / "bin/lib/reservation_paths.py")
@@ -1400,7 +1446,7 @@ def test_cli_uses_bundled_namespace_planner_and_ledger_helpers(tmp_path, layout)
         (stack.home / "hooks").mkdir()
         _install_protected_roots_reader(stack.home)
         shutil.copy(ROOT / "hooks/installed-env.py", stack.home / "hooks/installed-env.py")
-        for name in ("scope_migrate.py", "instance_scope.py"):
+        for name in ("scope_migrate.py", "sqlite_snapshot.py", "instance_scope.py"):
             shutil.copy(ROOT / "bin/lib" / name, stack.home / "bin/lib" / name)
         shutil.copy(ROOT / "bin/agentstack-scope-migrate", stack.home / "bin/")
         package = stack.home / "bin/lib/scope_namespace"

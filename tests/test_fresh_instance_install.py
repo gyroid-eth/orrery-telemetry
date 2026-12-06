@@ -47,7 +47,7 @@ MAIL_ENTRYPOINTS = (
     "agentstack-enroll",
 )
 
-from bin.lib import instance_scope, protected_roots, scope_migrate  # noqa: E402
+from bin.lib import instance_scope, protected_roots, scope_migrate, sqlite_snapshot  # noqa: E402
 
 
 def _schema(connection: sqlite3.Connection) -> None:
@@ -99,6 +99,44 @@ def _instance_metadata() -> dict[str, str]:
         "legacy_project_keys_json": "[]",
         "legacy_agent_ids_json": "{}",
     }
+
+
+def _wal_instance_database(path: Path, project: Path) -> sqlite3.Connection:
+    """Build a complete instance DB whose schema and rows live only in the WAL."""
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA wal_autocheckpoint=0")
+    _schema(connection)
+    connection.execute(
+        "CREATE TABLE namespace_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    connection.executemany("INSERT INTO namespace_metadata VALUES (?, ?)",
+                           _instance_metadata().items())
+    connection.execute(
+        "INSERT INTO projects VALUES (1, 'fixture', ?,"
+        " '2026-01-01 00:00:00.000000', NULL)", (str(project),))
+    connection.commit()
+    return connection
+
+
+def _write_instance_local_state(home: Path, project: Path) -> None:
+    connections = home / "connections"
+    connections.mkdir(parents=True, exist_ok=True)
+    profile = connections / "local.json"
+    profile.write_text(json.dumps({
+        "kind": "orrery-mail-connection-v1",
+        "scope_mode": "instance",
+        "canonical_project_key": str(project),
+        "legacy_project_keys": [],
+        "expected_server_instance_id": "fixture-instance",
+    }), encoding="utf-8")
+    profile.chmod(0o600)
+    ledger = home / "protected-roots.json"
+    ledger.write_text(json.dumps({
+        "schema_version": 1,
+        "state": "active",
+        "roots": [{"path": str(project.resolve()), "shared_id": None}],
+    }), encoding="utf-8")
+    ledger.chmod(0o600)
 
 
 def _run(home: Path, database: Path, project: Path | str = "",
@@ -1036,6 +1074,106 @@ def test_dry_run_does_not_touch_sqlite_sidecars(tmp_path):
     assert not (home / "connections/local.json").exists()
 
 
+def _checkpoint_between_copies(monkeypatch, database: Path, writer: sqlite3.Connection):
+    """Checkpoint once after the main file copy, before the WAL copy."""
+    real_copy = sqlite_snapshot._copy_file
+    checkpoints = []
+
+    def copying(source, target):
+        real_copy(source, target)
+        if Path(source) == database and not checkpoints:
+            writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            checkpoints.append(True)
+
+    monkeypatch.setattr(sqlite_snapshot, "_copy_file", copying)
+    return checkpoints
+
+
+def test_read_database_retries_a_checkpoint_during_the_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    writer = _wal_instance_database(database, project)
+    try:
+        assert Path(str(database) + "-wal").stat().st_size > 0
+        checkpoints = _checkpoint_between_copies(monkeypatch, database, writer)
+
+        report = _module()._read_database(database)
+    finally:
+        writer.close()
+
+    assert checkpoints == [True]
+    assert report["state"] == "readable", report
+    assert report["scope_mode"] == "instance"
+    assert report["instance_id"] == "fixture-instance"
+    assert report["projects"][0]["human_key"] == str(project)
+
+
+def test_verify_install_scope_retries_a_checkpoint_during_the_copy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    writer = _wal_instance_database(database, project)
+    _write_instance_local_state(home, project)
+    try:
+        checkpoints = _checkpoint_between_copies(monkeypatch, database, writer)
+
+        result = _module().verify_install_scope(home, database)
+    finally:
+        writer.close()
+
+    assert checkpoints == [True]
+    assert result == {"state": "instance", "checked": True}
+
+
+@pytest.mark.parametrize("contents", [b"", b"not a sqlite database"])
+def test_dry_run_rejects_an_unreadable_database_with_an_instance_profile(
+        tmp_path, contents):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    database.write_bytes(contents)
+    (home / "connections").mkdir()
+    (home / "connections/local.json").write_text(json.dumps({
+        "kind": "orrery-mail-connection-v1",
+        "scope_mode": "instance",
+        "canonical_project_key": str(project),
+        "legacy_project_keys": [],
+        "expected_server_instance_id": "fixture-instance",
+    }), encoding="utf-8")
+    digest = hashlib.sha256(database.read_bytes()).hexdigest()
+
+    result = _run(home, database, project, "--dry-run")
+
+    assert result.returncode != 0
+    assert "FRESH_SCOPE_DATABASE_UNREADABLE" in result.stderr
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == digest
+    assert not (home / "protected-roots.json").exists()
+
+
+@pytest.mark.parametrize("contents", [b"", b"not a sqlite database"])
+def test_dry_run_keeps_project_scope_for_an_unreadable_database_without_a_profile(
+        tmp_path, contents):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    database.write_bytes(contents)
+
+    result = _run(home, database, project, "--dry-run")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "keep project scope" in result.stdout
+    assert not (home / "connections/local.json").exists()
+
+
 def test_inspect_only_reports_initialize_for_an_empty_project_database(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -1265,6 +1403,38 @@ def test_dry_run_installer_rejects_an_instance_id_mismatch(tmp_path):
         assert "FRESH_SCOPE_INCONSISTENT_INSTANCE" in result.stderr
         assert hashlib.sha256(database.read_bytes()).hexdigest() == database_digest
         assert hashlib.sha256(shm.read_bytes()).hexdigest() == shm_digest
+    finally:
+        stack.teardown()
+
+
+def test_dry_run_installer_rejects_an_unreadable_database_with_an_instance_profile(
+        tmp_path):
+    stack = Stack(tmp_path)
+    try:
+        stack.state_root.mkdir()
+        (stack.state_root / "archive").mkdir()
+        database = stack.state_root / "storage.sqlite3"
+        database.write_bytes(b"not a sqlite database")
+        install_dir = stack.home / ".agentstack"
+        install_dir.mkdir(parents=True, exist_ok=True)
+        (install_dir / "env.sh").write_text(
+            "export AGENTSTACK_MAIL_STATE_ROOT="
+            + shlex.quote(str(stack.state_root)) + "\n", encoding="utf-8")
+        (install_dir / "connections").mkdir()
+        (install_dir / "connections/local.json").write_text(json.dumps({
+            "kind": "orrery-mail-connection-v1",
+            "scope_mode": "instance",
+            "canonical_project_key": str(stack.project),
+            "legacy_project_keys": [],
+            "expected_server_instance_id": "fixture-instance",
+        }), encoding="utf-8")
+        digest = hashlib.sha256(database.read_bytes()).hexdigest()
+
+        result = stack.install("--dry-run")
+
+        assert result.returncode != 0
+        assert "FRESH_SCOPE_DATABASE_UNREADABLE" in result.stderr
+        assert hashlib.sha256(database.read_bytes()).hexdigest() == digest
     finally:
         stack.teardown()
 

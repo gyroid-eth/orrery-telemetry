@@ -3063,6 +3063,7 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-protected-roots" "$BIN_DIR/agentstack-protected-roots"
     cp "$REPO_ROOT/bin/agentstack-scope-migrate" "$BIN_DIR/agentstack-scope-migrate"
     cp "$REPO_ROOT/bin/lib/scope_migrate.py" "$BIN_DIR/lib/scope_migrate.py"
+    cp "$REPO_ROOT/bin/lib/sqlite_snapshot.py" "$BIN_DIR/lib/sqlite_snapshot.py"
     if [[ -f "$REPO_ROOT/bin/lib/scope_migrate_checks.py" ]]; then
       cp "$REPO_ROOT/bin/lib/scope_migrate_checks.py" "$BIN_DIR/lib/scope_migrate_checks.py"
     fi
