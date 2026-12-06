@@ -1601,6 +1601,7 @@ def test_already_instance_keeps_missing_component_capability_in_notes(tmp_path):
         assert plan["cutover"] == {
             "result": "not-needed", "reason": "ALREADY_INSTANCE", "exit_code": 0}
         assert plan["preflight_checks"]["result"] == "ready"
+        assert plan["preflight_checks"]["issues"] == []
         assert any("CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" in note
                    for note in plan["notes"])
         assert "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" not in {

@@ -1761,11 +1761,13 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
                 issues.append(issue)
         if migration_not_needed:
             # Keep the nested report consistent with the plan: only findings
-            # that still apply to an already-instance database can block it.
+            # that still apply to an already-instance database can block it,
+            # and the nested issue list must match that result.
             remaining = [
                 item for item in preflight_checks["issues"]
                 if item["severity"] != "unknown" and not _migration_only(item)
             ]
+            preflight_checks["issues"] = remaining
             preflight_checks["result"] = (
                 "blocked" if remaining else "ready")
     else:

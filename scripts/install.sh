@@ -2194,7 +2194,29 @@ PY
 
   PROVISION_NATIVE_MAIL=true
   if [[ -f "$expected_db" && -d "$NATIVE_MAIL_STATE_ROOT/archive" ]]; then
-    say "no native listener found; installer will start existing ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+    # Report the action this run will actually take. The decision is read-only
+    # and falls back to the conservative wording when it cannot be inspected.
+    local -a scope_args=(
+      --home "$INSTALL_DIR"
+      --mail-db "$expected_db"
+      --project-key "$PROJECT_KEY"
+      --inspect-only
+    )
+    [[ "$UPDATE_MAIL" != true ]] || scope_args+=(--update-mail)
+    local scope_action
+    scope_action="$("$PYTHON_BIN" "$SCRIPT_DIR/lib/fresh_instance_scope.py" \
+      "${scope_args[@]}" 2>/dev/null || true)"
+    case "$scope_action" in
+      initialize)
+        say "no native listener found; installer will initialize empty ORRERY Mail state in instance scope at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+      resume-incomplete)
+        say "no native listener found; installer will resume incomplete instance-scope ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+      *)
+        say "no native listener found; installer will start existing ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+    esac
   else
     say "no native listener or state found; installer will provision ORRERY Mail at $MCP_URL"
   fi
@@ -4580,9 +4602,9 @@ ensure_native_agentstack_mail() {
     return
   fi
   if [[ "$NATIVE_MAIL_EXISTING" == true ]]; then
-    if [[ "$DRY_RUN" != true ]]; then
-      verify_native_mail_scope_consistency
-    fi
+    # The scope check is read-only, so a dry run must report a database and
+    # profile that disagree instead of exiting zero.
+    verify_native_mail_scope_consistency
     if [[ "$MAIL_UPDATE_PLANNED" == true ]]; then
       update_native_mail
       return

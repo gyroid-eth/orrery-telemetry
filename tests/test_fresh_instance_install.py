@@ -530,6 +530,7 @@ def test_symlink_project_key_matches_env_database_and_profile(tmp_path):
 
     delivery = delivery_scope_from_env({
         "AGENTSTACK_HOME": str(home),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.fresh-instance",
         "AGENTSTACK_PROJECT_KEY": expected,
     })
     assert delivery is not None
@@ -568,6 +569,7 @@ def test_reinstall_aligns_real_path_to_symlink_canonical(tmp_path):
 
     delivery = delivery_scope_from_env({
         "AGENTSTACK_HOME": str(home),
+        "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.fresh-instance",
         "AGENTSTACK_PROJECT_KEY": aligned.stdout.strip(),
     })
     assert delivery is not None
@@ -648,6 +650,46 @@ def test_verify_only_rejects_instance_profile_on_project_database(tmp_path):
     assert result.returncode != 0
     assert "FRESH_SCOPE_INCONSISTENT_INSTANCE" in result.stderr
     assert profile_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("scope_mode", [None, "project"])
+def test_verify_only_allows_an_unreadable_database_without_instance_profile(
+        tmp_path, scope_mode):
+    home = tmp_path / "home"
+    home.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    database.touch()
+    if scope_mode is not None:
+        connections = home / "connections"
+        connections.mkdir()
+        profile_path = connections / "local.json"
+        profile_path.write_text(
+            json.dumps({"scope_mode": scope_mode}) + "\n", encoding="utf-8")
+        profile_path.chmod(0o600)
+
+    result = _run(home, database, "", "--verify-only")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no instance database to verify" in result.stdout
+
+
+def test_verify_only_rejects_an_unreadable_database_with_an_instance_profile(tmp_path):
+    home = tmp_path / "home"
+    connections = home / "connections"
+    connections.mkdir(parents=True)
+    database = tmp_path / "storage.sqlite3"
+    database.touch()
+    profile_path = connections / "local.json"
+    profile_path.write_text(json.dumps({
+        "kind": "orrery-mail-connection-v1",
+        "scope_mode": "instance",
+    }) + "\n", encoding="utf-8")
+    profile_path.chmod(0o600)
+
+    result = _run(home, database, "", "--verify-only")
+
+    assert result.returncode != 0
+    assert "FRESH_SCOPE_DATABASE_UNREADABLE" in result.stderr
 
 
 def test_already_instance_reuse_rejects_profile_alias_not_in_database(tmp_path):
@@ -994,6 +1036,55 @@ def test_dry_run_does_not_touch_sqlite_sidecars(tmp_path):
     assert not (home / "connections/local.json").exists()
 
 
+def test_inspect_only_reports_initialize_for_an_empty_project_database(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    _fresh_database(database)
+    digest = hashlib.sha256(database.read_bytes()).hexdigest()
+
+    result = _run(home, database, project, "--inspect-only")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "initialize"
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == digest
+    assert not (home / "connections/local.json").exists()
+
+
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_dry_run_rejects_instance_id_mismatch_without_touching_the_database(
+        tmp_path, with_manifest):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    _fresh_database(database)
+    assert _run(home, database, project).returncode == 0
+    profile_path = home / "connections/local.json"
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile["expected_server_instance_id"] = "another-instance"
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    if with_manifest:
+        (home / "install-state.json").write_text("{}\n", encoding="utf-8")
+    shm = Path(str(database) + "-shm")
+    shm.write_bytes(b"sentinel-shm")
+    database_digest = hashlib.sha256(database.read_bytes()).hexdigest()
+    shm_digest = hashlib.sha256(shm.read_bytes()).hexdigest()
+    ledger = home / "protected-roots.json"
+    ledger_digest = hashlib.sha256(ledger.read_bytes()).hexdigest()
+
+    result = _run(home, database, project, "--dry-run")
+
+    assert result.returncode != 0
+    assert "FRESH_SCOPE" in result.stderr
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == database_digest
+    assert hashlib.sha256(shm.read_bytes()).hexdigest() == shm_digest
+    assert hashlib.sha256(ledger.read_bytes()).hexdigest() == ledger_digest
+
+
 # ---------------------------------------------------------------------------
 # End-to-end installer tests
 
@@ -1026,14 +1117,33 @@ def _candidate(service_root: Path, source: str) -> Path:
 
 class Stack:
     def __init__(self, tmp_path: Path) -> None:
+        # Some pytest/host combinations leave the per-test directory
+        # group-writable; enforce privacy so the installer's trusted-tool
+        # ancestor check accepts the fake bin on every host (macOS CI).
+        tmp_path.chmod(0o700)
         self.home = tmp_path / "home"
         self.home.mkdir()
-        self.env = _base_env(tmp_path, self.home, _fake_linux_bin(tmp_path))
+        self.fake_bin = _fake_linux_bin(tmp_path)
+        # The fixture's tools must satisfy the same ownership/mode checks the
+        # installer applies, regardless of the host's umask and Homebrew
+        # permissions, so the recorded tmux is always the fake one below.
+        self.fake_bin.chmod(0o700)
+        self.tmux = self.fake_bin / "tmux"
+        self.tmux.write_text(
+            "#!/bin/sh\n"
+            'echo "no server running on fixture-socket" >&2\n'
+            "exit 1\n", encoding="utf-8")
+        self.tmux.chmod(0o700)
+        self.env = _base_env(tmp_path, self.home, self.fake_bin)
         # Keep the per-UID legacy tmux socket out of the host's default
         # directory: the plan must not depend on a real session list.
         self.tmux_tmpdir = tmp_path / "tmux"
         self.tmux_tmpdir.mkdir(mode=0o700)
         self.env["TMUX_TMPDIR"] = str(self.tmux_tmpdir)
+        self.env["AGENTSTACK_SCOPE_TOOL_DIRS"] = os.pathsep.join(
+            (str(self.fake_bin), "/usr/bin", "/bin"))
+        self.env["AGENTSTACK_SCOPE_TMUX_ROOT"] = str(self.tmux_tmpdir)
+        self.env["AGENTSTACK_SCOPE_TMUX_ROOT_ONLY"] = "1"
         self.service_root = self.home / ".agentstack" / "mail-service"
         self.state_root = tmp_path / "native-state"
         # Keep the env spelling for the scope comparison; the ledger records
@@ -1093,6 +1203,72 @@ class Stack:
                        launchd=False)
 
 
+def test_stack_provides_private_fixture_tools(tmp_path):
+    stack = Stack(tmp_path)
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+    assert stack.fake_bin.stat().st_mode & 0o777 == 0o700
+    assert stack.tmux.stat().st_mode & 0o777 == 0o700
+    assert stack.tmux.read_text(encoding="utf-8").startswith("#!/bin/sh\n")
+    assert stack.env["AGENTSTACK_SCOPE_TOOL_DIRS"].split(os.pathsep) == [
+        str(stack.fake_bin), "/usr/bin", "/bin"]
+    assert stack.env["AGENTSTACK_SCOPE_TMUX_ROOT"] == str(stack.tmux_tmpdir)
+    assert stack.env["AGENTSTACK_SCOPE_TMUX_ROOT_ONLY"] == "1"
+
+
+def test_dry_run_reports_initializing_a_stopped_empty_database(tmp_path):
+    stack = Stack(tmp_path)
+    try:
+        # The state directory exists with an archive, but no install record and
+        # no connection profile: this is the fresh-start path, not a resume.
+        stack.state_root.mkdir()
+        (stack.state_root / "archive").mkdir()
+        _fresh_database(stack.state_root / "storage.sqlite3")
+        install_dir = stack.home / ".agentstack"
+        install_dir.mkdir(parents=True, exist_ok=True)
+        (install_dir / "env.sh").write_text(
+            "export AGENTSTACK_MAIL_STATE_ROOT="
+            + shlex.quote(str(stack.state_root)) + "\n", encoding="utf-8")
+
+        result = stack.install("--dry-run")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "initialize empty ORRERY Mail state in instance scope" in result.stdout
+        assert "start existing ORRERY Mail state" not in result.stdout
+    finally:
+        stack.teardown()
+
+
+def test_dry_run_installer_rejects_an_instance_id_mismatch(tmp_path):
+    stack = Stack(tmp_path)
+    try:
+        stack.state_root.mkdir()
+        (stack.state_root / "archive").mkdir()
+        database = stack.state_root / "storage.sqlite3"
+        _fresh_database(database)
+        install_dir = stack.home / ".agentstack"
+        assert _run(install_dir, database, stack.project).returncode == 0
+        (install_dir / "env.sh").write_text(
+            "export AGENTSTACK_MAIL_STATE_ROOT="
+            + shlex.quote(str(stack.state_root)) + "\n", encoding="utf-8")
+        profile_path = install_dir / "connections" / "local.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        profile["expected_server_instance_id"] = "another-instance"
+        profile_path.write_text(json.dumps(profile), encoding="utf-8")
+        shm = Path(str(database) + "-shm")
+        shm.write_bytes(b"sentinel-shm")
+        database_digest = hashlib.sha256(database.read_bytes()).hexdigest()
+        shm_digest = hashlib.sha256(shm.read_bytes()).hexdigest()
+
+        result = stack.install("--dry-run")
+
+        assert result.returncode != 0
+        assert "FRESH_SCOPE_INCONSISTENT_INSTANCE" in result.stderr
+        assert hashlib.sha256(database.read_bytes()).hexdigest() == database_digest
+        assert hashlib.sha256(shm.read_bytes()).hexdigest() == shm_digest
+    finally:
+        stack.teardown()
+
+
 def _assert_instance_install(stack: Stack) -> dict:
     health = _wait_health(stack.mail_url)
     assert health["scope_mode"] == "instance"
@@ -1137,6 +1313,10 @@ def test_fresh_install_starts_in_instance_scope(tmp_path):
         assert installed.returncode == 0, installed.stdout + installed.stderr
         assert "initialized instance scope" in installed.stdout
         _assert_instance_install(stack)
+        manifest = json.loads(stack.manifest().read_text(encoding="utf-8"))
+        recorded_tmux = manifest["resolved_tools"].get("tmux")
+        assert recorded_tmux is not None
+        assert Path(recorded_tmux).resolve() == stack.tmux.resolve()
 
         plan = stack.plan()
         assert plan.returncode == 0, plan.stdout + plan.stderr
@@ -1145,6 +1325,8 @@ def test_fresh_install_starts_in_instance_scope(tmp_path):
         assert value["result"] == "ready"
         assert value["database"]["namespace_plan"] == "already-instance"
         assert value["database"]["scope_mode"] == "instance"
+        assert value["preflight_checks"]["result"] == "ready"
+        assert value["preflight_checks"]["issues"] == []
 
         _roundtrip(stack)
     finally:

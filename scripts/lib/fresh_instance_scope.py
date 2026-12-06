@@ -673,8 +673,24 @@ def verify_install_scope(home: Path | str, mail_db: Path | str) -> dict:
                              "The connection profile is instance scoped but the Mail database is missing.")
         return {"state": "absent", "checked": False}
     if database["state"] != "readable":
-        raise ScopeError("FRESH_SCOPE_DATABASE_UNREADABLE",
-                         f"The Mail database cannot be read safely ({database['state']}).")
+        # An unknown or non-SQLite external listener is a normal reuse case
+        # when the installation has not adopted instance scope yet. Only a
+        # profile that already claims instance scope makes the unreadable
+        # database a hard error.
+        try:
+            profile = _read_json_file(home / "connections" / "local.json")
+        except ScopeError as exc:
+            raise ScopeError(
+                "FRESH_SCOPE_INCONSISTENT_INSTANCE",
+                "The unreadable Mail database has an unreadable connection profile.") from exc
+        scope = "project" if profile is None else profile.get("scope_mode", "project")
+        if scope == "project":
+            return {"state": database["state"], "checked": False}
+        if scope == "instance":
+            raise ScopeError("FRESH_SCOPE_DATABASE_UNREADABLE",
+                             f"The Mail database cannot be read safely ({database['state']}).")
+        raise ScopeError("FRESH_SCOPE_INCONSISTENT_INSTANCE",
+                         "The unreadable Mail database has an unknown connection profile scope.")
     if database["scope_mode"] not in {"project", "instance"}:
         raise ScopeError("FRESH_SCOPE_INCONSISTENT_INSTANCE",
                          "The Mail database has an unknown scope marker.")
@@ -768,13 +784,20 @@ def initialize(home: Path | str, mail_db: Path | str, project_key: str = "",
     home = Path(home)
     mail_db = Path(mail_db)
     decision = inspect(mail_db, home, project_key, update_mail=update_mail)
-    if dry_run:
-        return decision
     eligible = decision["eligible"]
     if eligible == "project":
         if decision["reason"] == "database-absent":
+            if dry_run:
+                # Report a profile that contradicts the missing database even
+                # though a dry run creates nothing.
+                verify_install_scope(home, mail_db)
+                return decision
             raise ScopeError("FRESH_SCOPE_DATABASE_MISSING",
                              "The fresh Mail database does not exist; refusing to create it here.")
+        if dry_run and decision["reason"] in {"existing-install-state", "update-mail"}:
+            # The installer leaves these installations alone, but a profile
+            # that disagrees with the database must fail in a dry run too.
+            verify_install_scope(home, mail_db)
         return decision
     if eligible == "already-instance":
         # Reuse is not a waiver: the database and the local state must still
@@ -793,6 +816,13 @@ def initialize(home: Path | str, mail_db: Path | str, project_key: str = "",
         # A profile that survived an interruption must already agree with the
         # database before the missing ledger (or anything else) is repaired.
         _verify_scope(home, mail_db, require_ledger=False)
+    if dry_run:
+        # A dry run validates exactly what the real run would: the desired
+        # roots and the existing ledger are read-only, and the database is
+        # never opened for writing here or by _existing_ledger().
+        _safe_roots(project_key, extra_roots)
+        _existing_ledger(ledger_path)
+        return decision
     # Resolve the desired roots before any file changes.
     desired_roots = _safe_roots(project_key, extra_roots)
 
@@ -842,6 +872,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--http-bearer-mode", default="disabled")
     parser.add_argument("--update-mail", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--inspect-only", action="store_true",
+                        help="print the read-only eligible action and exit zero")
     parser.add_argument("--verify-only", action="store_true",
                         help="check an existing instance database and local profile only")
     parser.add_argument("--align-project-key", action="store_true",
@@ -853,6 +885,16 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     home = Path(args.home).expanduser()
     mail_db = Path(args.mail_db).expanduser()
+    if args.inspect_only:
+        # A read-only preview for the installer's own progress message. Any
+        # inspection failure is reported as "project" so the caller keeps the
+        # conservative wording instead of promising an initialization.
+        try:
+            print(inspect(mail_db, home, args.project_key,
+                          update_mail=args.update_mail)["eligible"])
+        except (ScopeError, OSError, sqlite3.Error, ValueError):
+            print("project")
+        return 0
     if args.align_project_key:
         try:
             print(align_project_key(home, args.project_key, mail_db))
