@@ -26,6 +26,7 @@ from xml.parsers.expat import ExpatError
 
 try:  # Imported as bin.lib.scope_migrate.
     from . import scope_migrate_checks as checks
+    from . import sqlite_snapshot
 except ImportError:  # Executed directly by bin/agentstack-scope-migrate.
     try:
         import scope_migrate_checks as checks  # type: ignore[no-redef]
@@ -34,6 +35,7 @@ except ImportError:  # Executed directly by bin/agentstack-scope-migrate.
         # still compute its read-only plan. The next install publishes the
         # module; until then the legacy inspection path below is used.
         checks = None  # type: ignore[assignment]
+    import sqlite_snapshot  # type: ignore[no-redef]
 
 # Reading the plan must not leave bytecode caches in the installation or repo.
 sys.dont_write_bytecode = True
@@ -280,34 +282,9 @@ def _load_planning(home: Path, state: dict, *, requires: str | None = None) -> t
     raise PlannerUnavailable("The namespace planner is not available in this checkout.")
 
 
-def _copy_snapshot(source: Path, directory: Path) -> Path:
-    """Copy the database and WAL bytes without opening SQLite on the source."""
-    target = directory / "mail.sqlite3"
-    shutil.copyfile(source, target)
-    wal = Path(str(source) + "-wal")
-    if wal.is_file():
-        shutil.copyfile(wal, Path(str(target) + "-wal"))
-    return target
-
-
-def _open_read_snapshot(path: Path):
-    """Open an isolated copy so SQLite cannot create or change -wal/-shm."""
-    last = None
-    for _attempt in range(2):
-        directory = tempfile.TemporaryDirectory(prefix="agentstack-scope-")
-        try:
-            snapshot = _copy_snapshot(path, Path(directory.name))
-            connection = sqlite3.connect(str(snapshot), timeout=5.0)
-            connection.execute("PRAGMA query_only=ON")
-            check = connection.execute("PRAGMA quick_check").fetchone()
-            if not check or check[0] != "ok":
-                connection.close()
-                raise PlanUnavailable("The Mail database snapshot is not consistent.")
-            return connection, directory
-        except (OSError, sqlite3.Error, PlanUnavailable) as exc:
-            directory.cleanup()
-            last = exc
-    raise PlanUnavailable("The Mail database could not be snapshotted safely.") from last
+def _open_read_snapshot(path: Path, reader):
+    """Run ``reader`` over a consistent copy so SQLite cannot touch sidecars."""
+    return sqlite_snapshot.read_snapshot(path, reader)
 
 
 def _table_names(connection) -> set[str]:
@@ -332,9 +309,8 @@ def _expired(value: object) -> bool:
     return moment <= datetime.now(timezone.utc)
 
 
-def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = False) -> dict:
-    """Read project, agent and window rows without changing the database."""
-    report = {
+def _database_report(path: Path) -> dict:
+    return {
         "path": str(path),
         "state": "absent",
         "scope_mode": "project",
@@ -346,28 +322,32 @@ def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = Fal
         "issues": [],
         "namespace_plan": "not-needed",
     }
+
+
+def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = False) -> dict:
+    """Read project, agent and window rows without changing the database."""
+    report = _database_report(path)
     if not path.exists():
         return report
-    connection = None
-    snapshot_dir = None
-    try:
-        connection, snapshot_dir = _open_read_snapshot(path)
+
+    def read(connection) -> dict:
+        result = _database_report(path)
         with connection:
             tables = _table_names(connection)
             if not {"projects", "agents"}.issubset(tables):
                 raise PlanUnavailable("The Mail database has an unknown schema.")
-            report["state"] = "readable"
+            result["state"] = "readable"
             metadata = {}
             if "namespace_metadata" in tables:
                 metadata = dict(connection.execute(
                     "SELECT key, value FROM namespace_metadata WHERE key IN "
                     "('scope_mode', 'legacy_project_keys_json', 'legacy_agent_ids_json')"))
             scope_mode = metadata.get("scope_mode", "project")
-            report["scope_mode"] = scope_mode if isinstance(scope_mode, str) else "invalid"
+            result["scope_mode"] = scope_mode if isinstance(scope_mode, str) else "invalid"
             if "mail_instances" in tables:
                 row = connection.execute(
                     "SELECT instance_id FROM mail_instances ORDER BY id LIMIT 1").fetchone()
-                report["instance_id"] = str(row[0]) if row and row[0] else ""
+                result["instance_id"] = str(row[0]) if row and row[0] else ""
             projects = connection.execute(
                 "SELECT id, slug, human_key FROM projects ORDER BY id").fetchall()
             counts: dict[int, int] = {}
@@ -377,55 +357,53 @@ def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = Fal
                 "SELECT id, project_id, name, retired_at FROM agents ORDER BY id").fetchall()
             for _agent_id, project_id, _name, _retired in agents:
                 counts[project_id] = counts.get(project_id, 0) + 1
-            report["projects"] = [
+            result["projects"] = [
                 {"id": int(pid), "slug": str(slug), "human_key": str(key),
                  "agents": counts.get(pid, 0)}
                 for pid, slug, key in projects
             ]
-            report["agent_count"] = len(agents)
+            result["agent_count"] = len(agents)
             windows = []
             if "window_identities" in tables:
                 windows = connection.execute(
                     "SELECT id, project_id, window_uuid, display_name, expires_ts "
                     "FROM window_identities ORDER BY id").fetchall()
-            report["window_count"] = len(windows)
+            result["window_count"] = len(windows)
             if scope_mode != "project":
                 planner = _load_planning(home, state, requires="instance_scope_aliases")
                 try:
                     aliases = planner.instance_scope_aliases(metadata, len(projects))
                 except planner.PlanningError:
-                    report["namespace_plan"] = "invalid-instance"
-                    report["issues"].append(_issue(
+                    result["namespace_plan"] = "invalid-instance"
+                    result["issues"].append(_issue(
                         "SCOPE_STATE_INVALID",
                         "Mail instance scope metadata or project layout is invalid.",
                         "Restore a verified database with valid scope metadata before continuing.", "blocked"))
                 else:
-                    report["namespace_plan"] = "already-instance"
-                    report["legacy_project_keys"] = sorted(aliases)
-                return report
+                    result["namespace_plan"] = "already-instance"
+                    result["legacy_project_keys"] = sorted(aliases)
+                return result
             if len(projects) > 1:
-                report["namespace_plan"] = "ready"
-            _plan_names(agents, projects, report, home, state)
-            _plan_windows(windows, projects, report, home, state)
+                result["namespace_plan"] = "ready"
+            _plan_names(agents, projects, result, home, state)
+            _plan_windows(windows, projects, result, home, state)
             if offline:
-                report["canonical_project_ids"] = [row[0] for row in connection.execute(
+                result["canonical_project_ids"] = [row[0] for row in connection.execute(
                     "SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")]
                 reservations = connection.execute(
                     "SELECT expires_ts FROM file_reservations WHERE released_ts IS NULL")
                 if any(not _expired(expiry) for expiry, in reservations):
-                    report["issues"].append(_issue(
+                    result["issues"].append(_issue(
                         "ACTIVE_RESERVATIONS", "Unreleased file reservations are still active.",
                         "Release the reservations or wait for them to expire.", "blocked"))
+        return result
+
+    try:
+        return _open_read_snapshot(path, read)
     except PlanUnavailable:
         raise
     except Exception as exc:  # sqlite3.Error, OSError, ValueError
         raise PlanUnavailable("The Mail database could not be read safely.") from exc
-    finally:
-        if connection is not None:
-            connection.close()
-        if snapshot_dir is not None:
-            snapshot_dir.cleanup()
-    return report
 
 
 def plan_scope_agent_names(planner, records, project_ids):
@@ -1559,6 +1537,21 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
     return {"code": code, "message": message, "fix": fix, "severity": severity}
 
 
+# Cutover capabilities only. A database that already reports instance scope
+# has nothing to cut over, so a missing component generation is a note, not a
+# reason to block. Runtime findings such as a legacy Mail loop, unsafe
+# directories or a deployment mismatch still block even for instance scope.
+_INSTANCE_SCOPE_NOTE_CODES = frozenset({
+    "CAPABILITY_MISSING_INSTANCE_ORIGIN_KEY_V1",
+    "CAPABILITY_MISSING_DASHBOARD_INSTANCE_RESUME_V1",
+    "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1",
+})
+
+
+def _migration_only(issue: dict) -> bool:
+    return issue.get("code") in _INSTANCE_SCOPE_NOTE_CODES
+
+
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
                keep_explicit: bool = False, keep_legacy: bool = False,
                fresh_mcp_url: str | None = None, *, offline: bool = False,
@@ -1736,11 +1729,25 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
     if known_install and checks is not None:
         preflight_checks = checks.preflight_report(
             home, state, settings, mail, database, protection, offline=offline)
+        migration_not_needed = already_instance and not offline
         for issue in preflight_checks["issues"]:
             if already_instance and issue["severity"] == "unknown":
                 notes.append(f"{issue['code']}: {issue['message']}")
+            elif migration_not_needed and _migration_only(issue):
+                notes.append(f"{issue['code']}: {issue['message']}")
             else:
                 issues.append(issue)
+        if migration_not_needed:
+            # Keep the nested report consistent with the plan: only findings
+            # that still apply to an already-instance database can block it,
+            # and the nested issue list must match that result.
+            remaining = [
+                item for item in preflight_checks["issues"]
+                if item["severity"] != "unknown" and not _migration_only(item)
+            ]
+            preflight_checks["issues"] = remaining
+            preflight_checks["result"] = (
+                "blocked" if remaining else "ready")
     else:
         preflight_checks = {
             "result": "ready", "checks": [], "issues": [],

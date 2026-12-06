@@ -6,6 +6,12 @@ human summary or JSON. The ordinary updater preserves the installed scope.
 An isolated runner exercises the backup, conversion, candidate activation,
 and recovery with fixture-owned writers.
 
+A new installation starts in `instance` scope: when the installer initializes
+an empty Mail database it writes one canonical project and
+`namespace_metadata.scope_mode=instance`, so no cutover is needed (the plan
+reports `ready` / `not-needed`). Existing `project`-scope installations are
+left unchanged. Only follow this document when you deliberately switch one.
+
 The installed `~/.agentstack/bin/agentstack-scope-migrate` never sources
 `env.sh`. It reads `AGENTSTACK_PYTHON` as literal data and falls back to
 `python3`. The planner files (`namespace_plan.py`, `utils.py`) are installed

@@ -359,18 +359,22 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
             "mcp_url": mail_url,
             "mail_env": str(service_env_path),
             "http_bearer_mode": "disabled",
+            # A fresh installation starts in instance scope.
+            "scope_mode": "instance",
+            "canonical_project_key": env["AGENTSTACK_PROJECT_KEY"],
+            "legacy_project_keys": [],
+            "expected_server_instance_id": health["server_instance_id"],
         }
         assert connection_profile_path.stat().st_mode & 0o777 == 0o600
 
-        pinned_instance = "11111111-2222-4333-8444-555555555555"
-        scope = {
+        retained_scope = {
             "scope_mode": "instance",
-            "expected_server_instance_id": pinned_instance,
+            "expected_server_instance_id": health["server_instance_id"],
             "canonical_project_key": env["AGENTSTACK_PROJECT_KEY"],
-            "legacy_project_keys": [str(home / "old-project")],
+            "legacy_project_keys": [],
             "legacy_deliverable_roots": [str(home / "deliverables")],
         }
-        connection_profile.update(scope)
+        connection_profile.update(retained_scope)
         connection_profile_path.write_text(
             json.dumps(connection_profile) + "\n", encoding="utf-8"
         )
@@ -386,7 +390,30 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
         )
         assert reinstalled.returncode == 0, reinstalled.stdout + reinstalled.stderr
         refreshed = json.loads(connection_profile_path.read_text(encoding="utf-8"))
-        assert {key: refreshed[key] for key in scope} == scope
+        assert {key: refreshed[key] for key in retained_scope} == retained_scope
+
+        # A profile that disagrees with the database must be refused before
+        # the installer rewrites it, and the existing profile must survive.
+        mismatched = dict(refreshed)
+        mismatched["expected_server_instance_id"] = (
+            "11111111-2222-4333-8444-555555555555")
+        connection_profile_path.write_text(
+            json.dumps(mismatched) + "\n", encoding="utf-8"
+        )
+        connection_profile_path.chmod(0o600)
+        refused = subprocess.run(
+            ["/bin/bash", str(INSTALLER), "--assume-yes"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=180,
+        )
+        assert refused.returncode != 0
+        assert "FRESH_SCOPE_VERIFICATION_FAILED" in refused.stderr
+        assert json.loads(connection_profile_path.read_text(encoding="utf-8"))[
+            "expected_server_instance_id"] == mismatched["expected_server_instance_id"]
 
         manifest = json.loads(
             (home / ".agentstack" / "install-state.json").read_text(

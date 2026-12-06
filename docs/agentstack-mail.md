@@ -101,13 +101,20 @@ command は実装済みです。Installer は既定でこの provider を、固�
 
 ### Mail スコープの互換機能
 
+新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical
+project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
+`instance` scope で始まります。切替作業は不要です。既存の `project` scope 環境
+（`install-state.json` がある、`--update-mail`、`connections/local.json` が
+`project`）は installer が変更しません。切り替える場合だけ
+`agentstack-scope-migrate` を使います。
+
 `health_check` は `capabilities.single_scope_v1` と現在の `scope_mode` を返します。
-既存環境では `scope_mode` は `project` です。対象の Mail ツールは schema 上
+既存の `project` scope 環境では `scope_mode` は `project` です。対象の Mail ツールは schema 上
 `project_key`（`ensure_project` と `macro_start_session` は `human_key`）を省略できますが、
 project モードで省略または空を指定すると `MIGRATION_REQUIRED` を返します。
 従来の明示指定を引き続き使えます。この版の更新で DB は統合されません。
 
-今後の切替処理は単一の canonical project と `namespace_metadata.scope_mode=instance`
+切替処理は単一の canonical project と `namespace_metadata.scope_mode=instance`
 を揃えてから公開します。旧 project の識別子一覧は `legacy_project_keys_json`、
 各識別子の旧 agent 名と永続 agent ID の組は `legacy_agent_ids_json` に記録します。
 instance モードの `ensure_project` は、インスタンス全体を指す公開キー

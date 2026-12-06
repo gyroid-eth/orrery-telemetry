@@ -2194,7 +2194,29 @@ PY
 
   PROVISION_NATIVE_MAIL=true
   if [[ -f "$expected_db" && -d "$NATIVE_MAIL_STATE_ROOT/archive" ]]; then
-    say "no native listener found; installer will start existing ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+    # Report the action this run will actually take. The decision is read-only
+    # and falls back to the conservative wording when it cannot be inspected.
+    local -a scope_args=(
+      --home "$INSTALL_DIR"
+      --mail-db "$expected_db"
+      --project-key "$PROJECT_KEY"
+      --inspect-only
+    )
+    [[ "$UPDATE_MAIL" != true ]] || scope_args+=(--update-mail)
+    local scope_action
+    scope_action="$("$PYTHON_BIN" "$SCRIPT_DIR/lib/fresh_instance_scope.py" \
+      "${scope_args[@]}" 2>/dev/null || true)"
+    case "$scope_action" in
+      initialize)
+        say "no native listener found; installer will initialize empty ORRERY Mail state in instance scope at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+      resume-incomplete)
+        say "no native listener found; installer will resume incomplete instance-scope ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+      *)
+        say "no native listener found; installer will start existing ORRERY Mail state at $NATIVE_MAIL_STATE_ROOT"
+        ;;
+    esac
   else
     say "no native listener or state found; installer will provision ORRERY Mail at $MCP_URL"
   fi
@@ -2463,6 +2485,8 @@ validate_repo_assets() {
   [[ -f "$REPO_ROOT/dashboard/systemd_dashboard.py" ]] || die "missing dashboard/systemd_dashboard.py"
   [[ -f "$SCRIPT_DIR/lib/mail_required_features.json" ]] || die "missing scripts/lib/mail_required_features.json"
   [[ -f "$SCRIPT_DIR/lib/mail_update_notice.py" ]] || die "missing scripts/lib/mail_update_notice.py"
+  [[ -f "$SCRIPT_DIR/lib/fresh_instance_scope.py" ]] || \
+    die "missing scripts/lib/fresh_instance_scope.py"
   [[ -f "$SCRIPT_DIR/lib/agentstack-persistent-launcher.sh" ]] || \
     die "missing scripts/lib/agentstack-persistent-launcher.sh"
   [[ -f "$SCRIPT_DIR/selftest.py" ]] || die "missing scripts/selftest.py"
@@ -3039,6 +3063,7 @@ install_payload() {
     cp "$REPO_ROOT/bin/agentstack-protected-roots" "$BIN_DIR/agentstack-protected-roots"
     cp "$REPO_ROOT/bin/agentstack-scope-migrate" "$BIN_DIR/agentstack-scope-migrate"
     cp "$REPO_ROOT/bin/lib/scope_migrate.py" "$BIN_DIR/lib/scope_migrate.py"
+    cp "$REPO_ROOT/bin/lib/sqlite_snapshot.py" "$BIN_DIR/lib/sqlite_snapshot.py"
     if [[ -f "$REPO_ROOT/bin/lib/scope_migrate_checks.py" ]]; then
       cp "$REPO_ROOT/bin/lib/scope_migrate_checks.py" "$BIN_DIR/lib/scope_migrate_checks.py"
     fi
@@ -3638,6 +3663,9 @@ write_enrollment_connection_profile() {
     plan "leave local operator enrollment connection profile unchanged (enrollment unavailable)"
     return
   fi
+  if [[ "$DRY_RUN" != true && "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
+    verify_native_mail_scope_consistency
+  fi
   plan "write local operator enrollment connection profile $profile"
   if [[ "$DRY_RUN" == true ]]; then
     return
@@ -3743,6 +3771,55 @@ initialize_native_mail_state() {
       die "refusing to use an unsafe signals directory: $SIGNALS_DIR"
     fi
     chmod 700 "$SIGNALS_DIR"
+  fi
+}
+
+# A database this run just bootstrapped starts in instance scope. The helper
+# leaves project-scope installations alone: an existing install record, an
+# update run, or a project connection profile keeps everything unchanged. It
+# runs while Mail is stopped, after the empty schema exists and before the
+# service starts, so an interrupted initialization resumes on the next run.
+initialize_fresh_instance_scope() {
+  local args=(
+    --home "$INSTALL_DIR"
+    --mail-db "$MAIL_DB"
+    --project-key "$PROJECT_KEY"
+    --extra-protected-roots "${EXTRA_PROTECTED_ROOTS-}"
+    --mcp-url "$MCP_URL"
+    --mail-env "$MAIL_ENV"
+    --management-socket "$NATIVE_MAIL_MANAGEMENT_SOCKET"
+    --runtime-dir "$RUNTIME_DIR"
+    --http-bearer-mode "$MAIL_HTTP_BEARER_MODE"
+  )
+  [[ "$UPDATE_MAIL" != true ]] || args+=(--update-mail)
+  [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+  "$PYTHON_BIN" "$SCRIPT_DIR/lib/fresh_instance_scope.py" "${args[@]}" || \
+    die "refusing to start ORRERY Mail: the fresh instance scope could not be initialized"
+}
+
+# Every profile write must first prove that an existing instance database and
+# its local state still agree. The helper inspects a copy, so this check cannot
+# change the database or its sidecars. It exits zero for project scope, where
+# the installer preserves the current connection profile.
+verify_native_mail_scope_consistency() {
+  "$PYTHON_BIN" "$SCRIPT_DIR/lib/fresh_instance_scope.py" \
+    --home "$INSTALL_DIR" --mail-db "$MAIL_DB" --verify-only || \
+    die "refusing to rewrite the Mail connection profile: the instance database and local profile disagree"
+}
+
+# An existing instance profile is authoritative for the project-key spelling.
+# Reinstalling through a symlink (or its target) must not leave env.sh and the
+# database disagreeing about the same physical directory.
+align_project_key_with_instance_descriptor() {
+  local aligned
+  if ! aligned="$("$PYTHON_BIN" "$SCRIPT_DIR/lib/fresh_instance_scope.py" \
+      --home "$INSTALL_DIR" --mail-db "$MAIL_DB" \
+      --project-key "$PROJECT_KEY" --align-project-key)"; then
+    die "refusing to use a project key outside the active Mail instance: $PROJECT_KEY"
+  fi
+  if [[ "$aligned" != "$PROJECT_KEY" ]]; then
+    say "aligned project key with the existing instance descriptor: $aligned"
+    PROJECT_KEY="$aligned"
   fi
 }
 
@@ -4526,6 +4603,9 @@ ensure_native_agentstack_mail() {
     return
   fi
   if [[ "$NATIVE_MAIL_EXISTING" == true ]]; then
+    # The scope check is read-only, so a dry run must report a database and
+    # profile that disagree instead of exiting zero.
+    verify_native_mail_scope_consistency
     if [[ "$MAIL_UPDATE_PLANNED" == true ]]; then
       update_native_mail
       return
@@ -4536,6 +4616,10 @@ ensure_native_agentstack_mail() {
   ensure_native_mail_candidate
   write_native_mail_env
   initialize_native_mail_state
+  initialize_fresh_instance_scope
+  if [[ "$DRY_RUN" != true ]]; then
+    verify_native_mail_scope_consistency
+  fi
   start_native_mail
 }
 
@@ -6388,6 +6472,9 @@ PY
   # treating that listener as a reusable ORRERY Mail service.
   if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then retire_legacy_mail_services; fi
   resolve_native_mail_connection
+  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
+    align_project_key_with_instance_descriptor
+  fi
   if ! check_agent_mail_provisioning_dependencies; then
     exit 1
   fi
