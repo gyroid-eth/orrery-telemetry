@@ -109,20 +109,45 @@ def _mcp_call(mcp_port: int, tool_name: str, arguments: dict[str, Any]) -> tuple
     return not bool(result.get("isError")), (structured if structured is not None else result)
 
 
-def _wait_liveness(port: int, proc: subprocess.Popen[str], timeout: float = 30.0) -> None:
-    deadline = time.monotonic() + timeout
+def _read_log_tail(log_path: Path | None, *, max_chars: int = 2000) -> str:
+    if log_path is None:
+        return ""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    tail = text[-max_chars:].strip()
+    if not tail:
+        return ""
+    return f"\n--- server log tail ({log_path.name}) ---\n{tail}"
+
+
+def _wait_liveness(
+    port: int,
+    proc: subprocess.Popen[str],
+    *,
+    log_path: Path | None = None,
+    deadline: float | None = None,
+    timeout: float = 90.0,
+) -> None:
+    deadline = deadline if deadline is not None else (time.monotonic() + timeout)
     url = f"http://127.0.0.1:{port}/health/liveness"
-    while time.monotonic() < deadline:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while True:
         if proc.poll() is not None:
-            raise RuntimeError(f"server on port {port} exited early with rc={proc.returncode}")
+            tail = _read_log_tail(log_path)
+            raise RuntimeError(f"server on port {port} exited early with rc={proc.returncode}{tail}")
         try:
-            with urllib.request.urlopen(url, timeout=1.0) as resp:
+            with opener.open(url, timeout=1.0) as resp:
                 if resp.status in (200, 204):
                     return
         except Exception:
             pass
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.1)
-    raise RuntimeError(f"timed out waiting for server liveness on port {port}")
+    tail = _read_log_tail(log_path)
+    raise RuntimeError(f"timed out waiting for server liveness on port {port}{tail}")
 
 
 @dataclass
@@ -130,6 +155,7 @@ class _NodeHandle:
     label: str
     root: Path
     db_path: Path
+    log_path: Path
     signals_dir: Path
     cert_path: Path
     key_path: Path
@@ -225,6 +251,7 @@ def _start_mail_node(
         label=label,
         root=node_root,
         db_path=db_path,
+        log_path=log_path,
         signals_dir=signals_dir,
         cert_path=cert_path,
         key_path=key_path,
@@ -312,8 +339,9 @@ def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _N
         cert_sha256=cert_b["cert_sha256"],
     )
     try:
-        _wait_liveness(mcp_a, node_a.proc)
-        _wait_liveness(mcp_b, node_b.proc)
+        deadline = time.monotonic() + 90.0
+        _wait_liveness(mcp_a, node_a.proc, log_path=node_a.log_path, deadline=deadline)
+        _wait_liveness(mcp_b, node_b.proc, log_path=node_b.log_path, deadline=deadline)
         yield node_a, node_b
     finally:
         for node in (node_a, node_b):
@@ -1060,13 +1088,21 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
 
 
 def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Path) -> None:
+    import asyncio
+    from agentstack_mail import app as mail_app
+    from agentstack_mail import config as mail_config
+    from agentstack_mail import db as mail_db
+    from fastmcp import Client
+
     node_root = tmp_path / "partial-node"
     node_root.mkdir()
-    mcp_port, https_port, dead_peer_port = _free_ports(3)
+    db_path = node_root / "storage.sqlite3"
+    https_port, dead_peer_port = _free_ports(2)
     cert_a = generate_self_signed_ip_cert(node_root / "a.pem", node_root / "a.key", bind_ip="127.0.0.1")
     cert_b = generate_self_signed_ip_cert(node_root / "b.pem", node_root / "b.key", bind_ip="127.0.0.1")
 
-    (node_root / "peer-mail.json").write_text(
+    cfg_path = node_root / "peer-mail.json"
+    cfg_path.write_text(
         json.dumps(
             {
                 "enabled": True,
@@ -1088,51 +1124,98 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
         ),
         encoding="utf-8",
     )
-    node = _start_mail_node(
-        node_root,
-        label="host-a",
-        mcp_port=mcp_port,
-        https_port=https_port,
-        project_key="/work/partial-proj",
-        cert_path=Path(cert_a["cert_path"]),
-        key_path=Path(cert_a["key_path"]),
-        cert_sha256=cert_a["cert_sha256"],
+
+    project_key = "/work/partial-proj"
+    env_keys = (
+        "AGENTSTACK_MAIL_DATABASE_URL",
+        "AGENTSTACK_MAIL_STORAGE_ROOT",
+        "AGENTSTACK_MAIL_ENV_FILE",
+        "AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED",
+        "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE",
     )
+    prev_env = {k: os.environ.get(k) for k in env_keys}
     try:
-        _wait_liveness(mcp_port, node.proc)
-        node.register("PartialSender", program="claude-code")
-        node.register("PartialLocalRcpt", program="claude-code")
+        os.environ["AGENTSTACK_MAIL_ENV_FILE"] = str(node_root / "missing.env")
+        os.environ["AGENTSTACK_MAIL_DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        os.environ["AGENTSTACK_MAIL_STORAGE_ROOT"] = str(node_root / "archive")
+        os.environ["AGENTSTACK_MAIL_NOTIFICATIONS_ENABLED"] = "false"
+        os.environ["AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE"] = "passthrough"
+        mail_db.reset_database_state()
+        mail_config.clear_settings_cache()
 
-        res = node.call(
-            "send_message",
-            {
-                "project_key": node.project_key,
-                "sender_name": "PartialSender",
-                "to": ["PartialLocalRcpt", "SleepyTarget@peer-down"],
-                "subject": "Mixed partial",
-                "body_md": "Local should stay committed",
-            },
-        )
+        runtime = PeerMailRuntime(load_peer_mail_config(cfg_path), db_path=db_path)
+
+        def _unwrap(tool_result: Any) -> Any:
+            data = tool_result.structured_content
+            if isinstance(data, dict) and set(data.keys()) == {"result"}:
+                data = data["result"]
+            if data is None:
+                for item in getattr(tool_result, "content", None) or []:
+                    text = getattr(item, "text", None)
+                    if isinstance(text, str):
+                        return json.loads(text)
+            return data
+
+        async def _exercise() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            mcp = mail_app.build_mcp_server(peer_mail_runtime=runtime)
+            async with Client(mcp) as client:
+                await client.call_tool("ensure_project", {"human_key": project_key})
+                for name in ("PartialSender", "PartialLocalRcpt"):
+                    await client.call_tool(
+                        "register_agent",
+                        {
+                            "project_key": project_key,
+                            "name": name,
+                            "program": "claude-code",
+                            "model": "test-model",
+                            "registration_token": uuid.uuid4().hex,
+                        },
+                    )
+                send_res = _unwrap(
+                    await client.call_tool(
+                        "send_message",
+                        {
+                            "project_key": project_key,
+                            "sender_name": "PartialSender",
+                            "to": ["PartialLocalRcpt", "Ghost@peer-down"],
+                            "subject": "Mixed partial",
+                            "body_md": "Keep local receipt",
+                        },
+                    )
+                )
+                inbox_res = _unwrap(
+                    await client.call_tool(
+                        "fetch_inbox",
+                        {
+                            "project_key": project_key,
+                            "agent_name": "PartialLocalRcpt",
+                            "include_bodies": True,
+                        },
+                    )
+                )
+                return send_res, inbox_res
+
+        res, local_inbox = asyncio.run(_exercise())
+        assert not runtime.is_running
         assert res["count"] == 1
-        assert res["deliveries"][0]["project"] == node.project_key
+        assert res["deliveries"][0]["project"] == project_key
+        assert "PartialLocalRcpt" in res["deliveries"][0]["payload"]["to"]
         assert len(res["errors"]) == 1
+        assert res["errors"][0]["project"] == "peer:peer-down"
         assert res["errors"][0]["error"] == "PEER_UNREACHABLE"
-        assert res["errors"][0]["recipient"] == "SleepyTarget@peer-down"
+        assert res["errors"][0]["recipient"] == "Ghost@peer-down"
 
-        local_inbox = node.call(
-            "fetch_inbox",
-            {"project_key": node.project_key, "agent_name": "PartialLocalRcpt", "include_bodies": True},
-        )
         assert len(local_inbox) == 1
         assert local_inbox[0]["subject"] == "Mixed partial"
+        assert local_inbox[0]["body_md"] == "Keep local receipt"
     finally:
-        if node.proc.poll() is None:
-            node.proc.terminate()
-            try:
-                node.proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                node.proc.kill()
-                node.proc.wait(timeout=5)
+        mail_db.reset_database_state()
+        mail_config.clear_settings_cache()
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 # ---------------------------------------------------------------------------
