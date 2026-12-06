@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -111,12 +112,14 @@ class PeerMailService:
         clock: Callable[[], int] | None = None,
         local_principal: str | None = None,
         confirmation_ttl_seconds: int = MAX_CONFIRMATION_TTL_SECONDS,
+        on_remote_ingested: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.store = store
         self.transport = transport
         self._clock = clock or (lambda: int(time.time()))
         self.local_principal = local_principal
         self.confirmation_ttl_seconds = min(max(1, int(confirmation_ttl_seconds)), MAX_CONFIRMATION_TTL_SECONDS)
+        self.on_remote_ingested = on_remote_ingested
         self._confirmation_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.before_address_confirm_commit: Callable[[], None] | None = None
         self.before_ingest_commit: Callable[[], None] | None = None
@@ -252,6 +255,14 @@ class PeerMailService:
                     clock=active_clock,
                     before_commit_point=self.before_ingest_commit,
                 )
+                if self.on_remote_ingested is not None:
+                    try:
+                        self.on_remote_ingested(response_body)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "post-commit peer wake callback failed (ingest receipt preserved): %s",
+                            exc,
+                        )
             elif path == PATH_RECEIPT:
                 response_body = self.store.query_receipt(
                     auth_ctx,
@@ -341,6 +352,12 @@ class PeerMailService:
                 ERROR_NOT_AUTHORIZED,
                 "remote HTTPS peer principal mismatch",
                 status=403,
+            )
+        if raw_resp.status == 503 and not raw_resp.signed:
+            raise PeerMailServiceError(
+                ERROR_UNAVAILABLE,
+                "remote peer ingress is temporarily unavailable (503)",
+                status=503,
             )
         try:
             verified = verify_response(

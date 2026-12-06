@@ -45,20 +45,29 @@ def _parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="explicit isolated global S1 preparation configuration",
     )
+    parser.add_argument(
+        "--peer-mail-config",
+        metavar="FILE",
+        help="opt-in isolated Peer-Mail v1 runtime configuration JSON",
+    )
     return parser
 
 
-def _build_mcp_server() -> Any:
+def _build_mcp_server(*, peer_mail_service: Any = None) -> Any:
     # Keep the FastMCP/application import behind argument parsing so --help is
     # fast, warning-free, and unable to initialize runtime state.
     from .app import build_mcp_server
 
-    return build_mcp_server()
+    if peer_mail_service is None:
+        return build_mcp_server()
+    return build_mcp_server(peer_mail_service=peer_mail_service)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the exact contract MCP boundary on its isolated HTTP endpoint."""
     args = _parser().parse_args(argv)
+    if args.global_config is not None and args.peer_mail_config is not None:
+        raise RuntimeError("--global-config and --peer-mail-config cannot be combined")
     settings = get_settings()
     host = (
         args.host if args.host is not None else settings.http.host
@@ -94,31 +103,54 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         )
 
-    if args.global_config is None:
+    peer_stack = None
+    if args.peer_mail_config is not None:
+        from .peer_mail_cli import build_peer_mail_runtime_stack, load_peer_mail_config
+
+        cfg = load_peer_mail_config(args.peer_mail_config)
+        if cfg.get("enabled", True) is False:
+            server = _build_mcp_server()
+        else:
+            peer_stack = build_peer_mail_runtime_stack(
+                args.peer_mail_config,
+                normal_database_url=settings.database.url,
+                run_preflight=True,
+            )
+            peer_stack.start()
+            try:
+                server = _build_mcp_server(peer_mail_service=peer_stack.service)
+            except Exception:
+                peer_stack.stop()
+                raise
+    elif args.global_config is None:
         server = _build_mcp_server()
     else:
         from .global_server import build_global_server
 
         server = build_global_server(args.global_config)
     add_managed_liveness_route(server)
-    server.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        path=canonical_path,
-        middleware=middleware,
-        log_level=settings.log_level.lower(),
-        json_response=True,
-        stateless_http=True,
-        # FastMCP 2.13 otherwise supplies zero seconds, which immediately
-        # cancels lifespan cleanup and leaves SQLite WAL/SHM sidecars behind.
-        # Keep this below the service supervisor's 10-second TERM grace.
-        uvicorn_config={
-            "loop": "asyncio",
-            "ws": "none",
-            "timeout_graceful_shutdown": _GRACEFUL_SHUTDOWN_SECONDS,
-        },
-    )
+    try:
+        server.run(
+            transport="streamable-http",
+            host=host,
+            port=port,
+            path=canonical_path,
+            middleware=middleware,
+            log_level=settings.log_level.lower(),
+            json_response=True,
+            stateless_http=True,
+            # FastMCP 2.13 otherwise supplies zero seconds, which immediately
+            # cancels lifespan cleanup and leaves SQLite WAL/SHM sidecars behind.
+            # Keep this below the service supervisor's 10-second TERM grace.
+            uvicorn_config={
+                "loop": "asyncio",
+                "ws": "none",
+                "timeout_graceful_shutdown": _GRACEFUL_SHUTDOWN_SECONDS,
+            },
+        )
+    finally:
+        if peer_stack is not None:
+            peer_stack.stop()
 
 
 if __name__ == "__main__":

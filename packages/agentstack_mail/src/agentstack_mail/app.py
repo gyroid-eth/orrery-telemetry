@@ -120,7 +120,7 @@ from .peer_mail_service import (
     PeerMailServiceError,
     parse_peer_address,
 )
-from .peer_mail_store import PeerMailStoreError
+from .peer_mail_store import PeerMailStoreError, verify_peer_mail_db_binding
 from .tool_descriptions import PEER_MAIL_TOOL_DESCRIPTIONS
 
 
@@ -5355,6 +5355,11 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         "Outputs are JSON by default; pass format='toon' (or set AGENTSTACK_MAIL_OUTPUT_FORMAT=toon) to receive "
         "{format:'toon', data:'<TOON>'}."
     )
+    if peer_mail_service is not None:
+        instructions += (
+            ' For new remote peer messages use to: ["Name@machine"] with mail_capability="peer_mail_v1" and request_uuid; '
+            "reply_message with peer_message_ref automatically returns to the original remote sender and machine."
+        )
 
     mcp = CompatibilityFastMCP(
         name=SERVICE_IDENTITY["display_name"], instructions=instructions, lifespan=lifespan
@@ -12826,8 +12831,9 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
 
     if peer_mail_service is not None:
         # Enforce mandatory instance-scope + isolated-DB + peer-table/trigger gate
-        # BEFORE exposing any remote schema!
+        # AND exact DB/instance_id binding with normal Mail settings BEFORE exposing any remote schema!
         peer_mail_service.store.verify_ready()
+        verify_peer_mail_db_binding(settings.database.url, peer_mail_service.store)
 
         _local_whois = whois
         _local_send_message = send_message

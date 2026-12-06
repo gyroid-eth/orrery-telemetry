@@ -894,6 +894,64 @@ def ensure_peer_mail_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def resolve_sqlite_db_path(database_url: str) -> Path:
+    """Resolve a SQLite database URL or path to its canonical real path."""
+    raw = str(database_url or "").strip()
+    if not raw:
+        raise PreflightError("normal Mail database URL is empty")
+    if "://" in raw:
+        scheme, rest = raw.split("://", 1)
+        if not scheme.lower().startswith("sqlite"):
+            raise PreflightError(f"unsupported non-SQLite normal Mail database URL scheme: {scheme!r}")
+        if rest.startswith("/"):
+            path_part = rest[1:]
+        else:
+            path_part = rest
+        path_part = path_part.split("?", 1)[0]
+    else:
+        path_part = raw
+    if not path_part or path_part == ":memory:":
+        raise PreflightError(f"cannot bind Peer-Mail storage to non-file SQLite database: {database_url!r}")
+    return Path(os.path.realpath(str(Path(path_part).expanduser())))
+
+
+def verify_peer_mail_db_binding(
+    normal_database_url: str,
+    peer_store: "PeerMailStore",
+    *,
+    normal_instance_id: str | None = None,
+) -> None:
+    """Fail closed unless PeerMailStore uses the exact same canonical SQLite file and server instance_id as normal Mail."""
+    normal_path = resolve_sqlite_db_path(normal_database_url)
+    peer_path = Path(os.path.realpath(str(peer_store.db_path.expanduser())))
+    if normal_path != peer_path:
+        raise PreflightError(
+            f"Peer-Mail storage DB ({peer_path}) does not match normal Mail DB ({normal_path}); "
+            "MCP authentication and Peer-Mail storage MUST share the exact same database."
+        )
+
+    expected_inst = normal_instance_id
+    if expected_inst is None:
+        with closing(_connect(normal_path)) as conn:
+            has_inst = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_instances'"
+            ).fetchone()
+            if has_inst is not None:
+                row = conn.execute("SELECT instance_id FROM mail_instances WHERE id = 1").fetchone()
+                if row is not None and row["instance_id"]:
+                    expected_inst = str(row["instance_id"])
+    if not expected_inst:
+        raise PreflightError(
+            "normal Mail server mail_instances.instance_id is missing; cannot bind Peer-Mail instance identity"
+        )
+    peer_inst = peer_store.local_instance_id()
+    if peer_inst != expected_inst:
+        raise PreflightError(
+            f"Peer-Mail local_instance_id ({peer_inst!r}) does not match normal Mail server "
+            f"instance_id ({expected_inst!r})"
+        )
+
+
 def _check_normal_write_entrypoint_rejects_explicit_id() -> bool:
     """Verify normal published MCP tools disallow physical delete and reject explicit new 'id' on register_agent."""
     if _FORBIDDEN_NORMAL_TOOLS & PUBLISHED_TOOLS:
@@ -2585,7 +2643,14 @@ class PeerMailStore:
                         (remote_message_id, target_agent_id, clean["kind"]),
                     )
 
-                    notification_id = f"pm1:{clean['source_instance_id']}:{clean['remote_delivery_id']}"
+                    notification_id = (
+                        "pm1n-"
+                        + hashlib.sha256(
+                            f"{clean['source_instance_id']}\x00{clean['remote_delivery_id']}\x00{target_agent_id}".encode(
+                                "utf-8"
+                            )
+                        ).hexdigest()[:32]
+                    )
                     notif_payload = {
                         "type": "remote_mail",
                         "mail_capability": "peer_mail_v1",
@@ -3533,3 +3598,113 @@ class PeerMailStore:
                 name: int(conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0])
                 for name in tables
             }
+
+    def list_peer_links(self) -> list[dict[str, Any]]:
+        with closing(_connect(self.db_path)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM peer_links ORDER BY peer_id ASC, direction ASC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_agent_by_name(self, name: str) -> dict[str, Any] | None:
+        with closing(_connect(self.db_path)) as conn:
+            row = conn.execute(
+                "SELECT id, project_id, name, contact_policy, retired_at FROM agents WHERE lower(name) = lower(?) LIMIT 1",
+                (name,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_remote_message_id_by_delivery(
+        self, source_instance_id: str, remote_delivery_id: str
+    ) -> int | None:
+        with closing(_connect(self.db_path)) as conn:
+            row = conn.execute(
+                "SELECT id FROM peer_remote_messages WHERE source_instance_id = ? AND remote_delivery_id = ?",
+                (source_instance_id, remote_delivery_id),
+            ).fetchone()
+        return int(row["id"]) if row is not None else None
+
+    def get_eligible_wake_signal_record(
+        self, remote_message_id: int, *, now: int | None = None
+    ) -> dict[str, Any] | None:
+        """Return wake signal metadata only when queue is pending and both link and wake approval are active."""
+        ts = int(self._resolve_clock(now=now)())
+        with closing(_connect(self.db_path)) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    q.notification_id,
+                    q.remote_message_id,
+                    q.source_agent_id,
+                    m.source_name,
+                    m.importance,
+                    a.name AS recipient_name,
+                    l.remote_label,
+                    r.remote_message_ref
+                FROM peer_wake_queue AS q
+                JOIN peer_remote_messages AS m ON m.id = q.remote_message_id
+                JOIN agents AS a ON a.id = q.target_agent_id
+                JOIN peer_links AS l
+                  ON l.peer_id = q.peer_id AND l.direction = q.direction
+                JOIN peer_wake_approvals AS w
+                  ON w.peer_id = q.peer_id
+                 AND w.direction = q.direction
+                 AND w.source_instance_id = q.source_instance_id
+                 AND w.source_agent_id = q.source_agent_id
+                 AND w.target_agent_id = q.target_agent_id
+                JOIN peer_ingest_receipts AS r
+                  ON r.source_instance_id = m.source_instance_id
+                 AND r.remote_delivery_id = m.remote_delivery_id
+                WHERE q.remote_message_id = ?
+                  AND q.status = 'pending'
+                  AND a.retired_at IS NULL
+                  AND l.status = 'active'
+                  AND l.expires_at > ?
+                  AND w.status = 'approved'
+                """,
+                (int(remote_message_id), ts),
+            ).fetchone()
+        if row is None:
+            return None
+        record = dict(row)
+        record["peer_message_ref"] = json.loads(str(record.pop("remote_message_ref")))
+        return record
+
+    def mark_wake_queue_completed(self, remote_message_id: int, *, now: int | None = None) -> bool:
+        ts = int(self._resolve_clock(now=now)())
+        with closing(_connect(self.db_path)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                """
+                UPDATE peer_wake_queue
+                   SET status = 'completed', updated_at = ?
+                 WHERE remote_message_id = ? AND status = 'pending'
+                """,
+                (ts, int(remote_message_id)),
+            )
+            conn.execute("COMMIT")
+            return cur.rowcount > 0
+
+    def list_remote_message_ids_for_peer(
+        self, peer_id: str, *, direction: str | None = None, target_agent_id: int | None = None
+    ) -> list[tuple[str, int]]:
+        """Return (recipient_name, remote_message_id) pairs for peer messages (used to clear signal files on revoke)."""
+        clauses = ["m.peer_id = ?"]
+        params: list[Any] = [peer_id]
+        if direction is not None:
+            clauses.append("m.direction = ?")
+            params.append(direction)
+        if target_agent_id is not None:
+            clauses.append("m.target_agent_id = ?")
+            params.append(int(target_agent_id))
+        with closing(_connect(self.db_path)) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT a.name AS recipient_name, m.id AS remote_message_id
+                FROM peer_remote_messages AS m
+                JOIN agents AS a ON a.id = m.target_agent_id
+                WHERE {' AND '.join(clauses)}
+                """,
+                tuple(params),
+            ).fetchall()
+        return [(str(r["recipient_name"]), int(r["remote_message_id"])) for r in rows]
