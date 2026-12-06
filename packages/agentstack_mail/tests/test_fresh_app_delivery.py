@@ -48,6 +48,57 @@ async def until(action,predicate,seconds=15):
         await asyncio.sleep(.1)
 
 
+
+def read_wake_marker(path):
+    # A secure read can fail while the worker atomically replaces
+    # an existing marker. Retry only if the inode really changed; a
+    # stable missing, malformed or unsafe record is still an error.
+    before = path.lstat()
+    try:
+        return _read_private(path)
+    except B1Error as error:
+        if error.code != 'FRESH_PRIVATE_FILE_UNAVAILABLE':
+            raise
+        after = path.lstat()
+        if (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino):
+            raise
+        return None
+
+
+def test_wake_marker_reader_retries_only_observed_replacement(tmp_path, monkeypatch):
+    marker = tmp_path / 'marker.json'
+    next_marker = tmp_path / 'next.json'
+    _write_private(marker, {'phase': 'unknown'})
+    _write_private(next_marker, {'phase': 'failed'})
+    real_fstat = os.fstat
+    def racing_fstat(fd):
+        if next_marker.exists():
+            os.replace(next_marker, marker)
+            assert real_fstat(fd).st_nlink == 0
+        return real_fstat(fd)
+    monkeypatch.setattr(os, 'fstat', racing_fstat)
+    assert read_wake_marker(marker) is None
+    assert read_wake_marker(marker) == {'phase': 'failed'}
+
+
+@pytest.mark.parametrize('kind', ['invalid', 'symlink', 'hardlink', 'permissions'])
+def test_wake_marker_reader_rejects_stable_unsafe_or_invalid_file(tmp_path, kind):
+    marker = tmp_path / 'marker.json'
+    target = tmp_path / 'target.json'
+    if kind == 'invalid':
+        marker.write_text('not JSON'); marker.chmod(0o600)
+    elif kind == 'permissions':
+        _write_private(marker, {'phase': 'failed'}); marker.chmod(0o644)
+    else:
+        _write_private(target, {'phase': 'failed'})
+        if kind == 'symlink':
+            marker.symlink_to(target)
+        else:
+            os.link(target, marker)
+    with pytest.raises(B1Error):
+        read_wake_marker(marker)
+
+
 def test_real_hook_root_sub_recipient_flush_completion_and_uncertain_ipc(tmp_path,monkeypatch):
     async def run():
         async with desktop(tmp_path,monkeypatch,overrides={'AGENTSTACK_CODEX_APP_COLD_WAKE':'0',
@@ -175,8 +226,8 @@ def test_waiting_root_only_existing_resume_process_and_failure_keeps_pending(tmp
             assert result['aid']==root.context['mail_agent_id'] and result['aid']!=template.context['mail_agent_id']
             assert result['proxy_rc']==0
             marker=app.path(sid).with_suffix('.wake.json')
-            async def read_marker():return _read_private(marker)
-            final=await until(read_marker,lambda v:v.get('phase') in {'done','failed'})
+            async def read_marker():return read_wake_marker(marker)
+            final=await until(read_marker,lambda v:v is not None and v.get('phase') in {'done','failed'})
             assert final['phase']==('done' if exit_code==0 else 'failed')
             values=await pair(runtime,message['message_id'],root.context['mail_agent_id'])
             assert (values[0] is not None)==(exit_code==0) and values[1:]==(None,None)
