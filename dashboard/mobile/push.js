@@ -8,12 +8,13 @@ const states=new Map();let panel=null,agent='',current=defaults(),sub=null,avail
 const supported=()=>window.isSecureContext&&'Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window;
 const demo=()=>document.documentElement.dataset.demo==='on';
 async function request(operation,value){
- const c=new AbortController(),timer=setTimeout(()=>c.abort(),8000);
+ const roster=operation==='status'||operation==='save';
+ const c=new AbortController(),timer=setTimeout(()=>c.abort(),roster?25000:8000);
  try{
   const r=await fetch('/view/push'+(operation?'/'+operation:''),{method:operation?'POST':'GET',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal,...(operation?{headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}:{})});
   const v=await r.json();if(!r.ok)throw Error(v.error||'push_unavailable');return v;
  }catch(e){
-  if(e&&e.name==='AbortError')throw Error(operation==='status'||operation==='save'?'roster_timeout':'request_timeout');
+  if(e&&e.name==='AbortError')throw Error(roster?'roster_timeout':'request_timeout');
   throw e;
  }finally{clearTimeout(timer);}
 }
@@ -29,9 +30,9 @@ function updateBells(name,value){
  });
 }
 function close(){if(panel){panel.close();panel.remove();panel=null;}agent='';}
-const busyMessage='This Mac is busy loading agents. Wait a moment and try again.';
-const timeoutMessage='The request timed out. Try again.';
-const explain=code=>({device_limit:'This Mac already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:busyMessage,roster_unavailable:busyMessage,request_timeout:timeoutMessage}[code]||'Could not update notifications. Check the connection and try again.');
+const BUSY_MSG='This Mac is busy loading agents. Wait a moment and try again.';
+const TIMEOUT_MSG='The request timed out. Try again.';
+const explain=code=>({device_limit:'This Mac already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
 function draw(){
  if(!panel)return;panel.replaceChildren();
  const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','','Done');done.type='button';done.onclick=close;head.append(title,done);panel.append(handle,head,make('p','push-agent',agent));
@@ -54,7 +55,7 @@ async function open(name){
   if(!supported()){message='Use Android Chrome over HTTPS to enable notifications.';return;}
   const v=await state(name);if(panel!==own)return;available=v.available;current=v.state;sub=v.sub;updateBells(name,current);
   message=!available?'Phone notifications have not been set up on this Mac.':Notification.permission==='denied'?'Notifications are blocked. Allow ORRERY in Chrome’s site settings.':'';
- }catch(e){const code=e&&e.message;message=code==='roster_timeout'||code==='roster_unavailable'?busyMessage:code==='request_timeout'?timeoutMessage:'Could not check notifications. Check the connection and try again.';}
+ }catch(e){message=e&&{roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[e.message]||'Could not check notifications. Check the connection and try again.';}
  finally{if(panel===own){busy=false;draw();}}
 }
 async function enablePhone(){
@@ -72,18 +73,18 @@ async function enablePhone(){
   sub=selected;
   const result=await request('save',{subscription:selected.toJSON(),agent:name,reply_needed:settings.reply_needed,finished:settings.finished,previews:settings.previews});
   if(panel!==own)return;current=result;updateBells(name,current);message='Enabled on this phone.';
- }catch(e){message=explain(e&&e.message);}
+ }catch(e){message=explain(e.message);}
  finally{if(panel===own){busy=false;draw();}}
 }
 async function change(key,value){
  if(busy||!sub||key==='previews'&&demo())return;const own=panel,name=agent,change={...current,[key]:value};busy=true;message='Saving…';draw();
  try{const result=await request('save',{subscription:sub.toJSON(),agent:name,reply_needed:change.reply_needed,finished:change.finished,previews:change.previews});if(panel!==own)return;current=result;updateBells(name,current);message='Saved for this phone.';}
- catch(e){message=explain(e&&e.message);}finally{if(panel===own){busy=false;draw();}}
+ catch(e){message=explain(e.message);}finally{if(panel===own){busy=false;draw();}}
 }
 async function disablePhone(){
  if(busy||!sub)return;const own=panel,name=agent,old=sub;busy=true;message='Disabling…';draw();
  try{await request('remove',{subscription:old.toJSON()});await old.unsubscribe();if(panel!==own)return;sub=null;current=defaults();states.clear();document.querySelectorAll('.reader-push-bell').forEach(b=>{b.classList.remove('on');b.setAttribute('aria-pressed','false');});message='Disabled on this phone.';}
- catch(e){message=explain(e&&e.message);}finally{if(panel===own){busy=false;draw();}}
+ catch(e){message=explain(e.message);}finally{if(panel===own){busy=false;draw();}}
 }
 function button(name){
  const b=make('button','reader-icon reader-push-bell');b.type='button';b.dataset.agent=name;b.setAttribute('aria-label','Notifications for '+name);b.setAttribute('aria-pressed',String(!!states.get(name)?.finished));b.title='Agent notifications';

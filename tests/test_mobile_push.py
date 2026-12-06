@@ -296,7 +296,6 @@ def test_simultaneous_work_baselines_carry_over_without_losing_completions(env,a
     # Review proof: the ninth selected agent used to lose its whole turn.
     agents=[dict(env.agent,name='Agent'+str(n),mail_agent_id=n+1) for n in range(agents_count)]
     env.state['agents']=agents
-    env.state['now']+=push.ROSTER_CACHE_TTL+1
     for agent in agents:
         env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=False,finished=True,previews=False))
     reads=[]
@@ -317,7 +316,6 @@ def test_simultaneous_work_baselines_carry_over_without_losing_completions(env,a
 def test_unavailable_baselines_do_not_starve_unattempted_or_new_baselines(env):
     agents=[dict(env.agent,name='Agent'+str(n),mail_agent_id=n+1) for n in range(17)]
     env.state['agents']=agents
-    env.state['now']+=push.ROSTER_CACHE_TTL+1
     for agent in agents:
         env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=True,finished=True,previews=True))
     reads=[]
@@ -404,7 +402,6 @@ def test_failed_history_reads_do_not_starve_healthy_completion(env,unavailable_p
     # used to occupy all eight slots until a healthy ninth turn expired.
     agents=[dict(env.agent,name='Agent'+str(n),mail_agent_id=n+1) for n in range(9)]
     env.state['agents']=agents
-    env.state['now']+=push.ROSTER_CACHE_TTL+1
     for agent in agents:
         env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=False,finished=True,previews=False))
     attempts=[]
@@ -435,7 +432,6 @@ def test_failed_history_reads_do_not_starve_healthy_completion(env,unavailable_p
 def test_failed_question_previews_share_history_slots_with_completion_checks(env):
     agents=[dict(env.agent,name='Agent'+str(n),mail_agent_id=n+1) for n in range(9)]
     env.state['agents']=agents
-    env.state['now']+=push.ROSTER_CACHE_TTL+1
     for agent in agents:
         env.service.call('save',dict(subscription=env.sub,agent=agent['name'],reply_needed=True,finished=True,previews=True))
     attempts=[]
@@ -602,9 +598,13 @@ def test_mixed_uuid_and_non_mail_roster_allows_valid_agent_toggle_and_delivery(t
     events=[{'id':'old','kind':'text','role':'assistant','text':'Previous result.'}]
     calls=[]
     now=[100]
+    roster_calls=[0]
+    def load_roster():
+        roster_calls[0]+=1
+        return push.project_roster(raw_roster)
     service=push.PushService(
         tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        lambda:push.project_roster(raw_roster),
+        load_roster,
         lambda name:{'events':events},
         lambda:{'on':False,'supported':True},
         enabled=True,
@@ -627,8 +627,13 @@ def test_mixed_uuid_and_non_mail_roster_allows_valid_agent_toggle_and_delivery(t
     assert push.digest([hex_str,1]) in next(iter(service.devices.values()))['agents']
 
     for unavailable in ('HelperSession','BrokenRow'):
+        before=roster_calls[0]
+        assert service.call('status',{'subscription':sub,'agent':unavailable})=={
+            'enabled':True,'reply_needed':True,'finished':False,'previews':False}
+        assert roster_calls[0]==before
         with pytest.raises(push.PushError,match='agent_unavailable'):
-            service.call('status',{'subscription':sub,'agent':unavailable})
+            service.call('save',{'subscription':sub,'agent':unavailable,
+                                 'reply_needed':True,'finished':True,'previews':False})
 
     for act in ('wait','work'):
         raw_roster['agents'][0]['act_state']=act
@@ -697,9 +702,13 @@ def test_duplicate_mail_identity_isolates_colliding_rows_without_stopping_push(t
 
     # Defense-in-depth: even if a custom roster bypasses project_roster with colliding I/A,
     # colliding rows remain isolated while Beta continues to work.
+    direct_roster_calls=[0]
+    def direct_roster():
+        direct_roster_calls[0]+=1
+        return raw_roster['agents']
     direct_service=push.PushService(
         tmp_path/'push2','owner@example.test','https://phone.example.ts.net:9443',
-        lambda:raw_roster['agents'],
+        direct_roster,
         lambda name:{'events':[]},
         lambda:{'on':False,'supported':True},
         enabled=True,
@@ -708,9 +717,15 @@ def test_duplicate_mail_identity_isolates_colliding_rows_without_stopping_push(t
         clock=lambda:now[0],
     )
     direct_service.public_key()
-    with pytest.raises(push.PushError,match='agent_unavailable'):
-        direct_service.call('status',{'subscription':sub,'agent':'Alpha'})
+    assert direct_service.call('status',{'subscription':sub,'agent':'Alpha'})=={
+        'enabled':False,'reply_needed':True,'finished':False,'previews':False}
     assert direct_service.call('status',{'subscription':sub,'agent':'Beta'})['enabled'] is False
+    assert direct_roster_calls[0]==0
+    with pytest.raises(push.PushError,match='agent_unavailable'):
+        direct_service.call('save',{'subscription':sub,'agent':'Alpha',
+                                    'reply_needed':True,'finished':True,'previews':False})
+    assert direct_service.call('save',{'subscription':sub,'agent':'Beta',
+                                       'reply_needed':True,'finished':True,'previews':False})['finished'] is True
 
 
 def test_scoped_instance_and_explicit_null_mail_fields_never_mint_legacy_push_id():
@@ -735,13 +750,12 @@ def test_stale_pre_cutover_keys_at_agent_limit_are_reclaimed_on_save(tmp_path):
         {'name':'NewAgent','mail_instance_id':uuid_str,'mail_agent_id':200,
          'running':True,'act_state':'wait','retired':False},
     ]
-    now=[1000.0]
     service=push.PushService(
         tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
         lambda:push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':active_roster}),
         lambda name:{'events':[]},
         lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
+        enabled=True,sender=lambda *_:201,ready=lambda:True,
     )
     service.public_key()
     _,sub=recipient()
@@ -791,7 +805,6 @@ def test_stale_pre_cutover_keys_at_agent_limit_are_reclaimed_on_save(tmp_path):
          'running':True,'act_state':'wait','retired':False}
         for i in range(push.MAX_AGENTS+1)
     ]
-    now[0]+=push.ROSTER_CACHE_TTL+1
     service.devices[device_id]['agents']={
         push.digest([hex_str,i+1]):f'Live{i}' for i in range(push.MAX_AGENTS)
     }
@@ -810,14 +823,13 @@ def test_absent_or_null_id_agent_subscription_is_never_evicted_by_other_agent_sa
         for i in range(push.MAX_AGENTS+1)
     ]
     current_roster=[list(full_roster)]
-    now=[1000.0]
     def load_service():
         return push.PushService(
             tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
             lambda:push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':current_roster[0]}),
             lambda name:{'events':[]},
             lambda:{'on':False,'supported':True},
-            enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
+            enabled=True,sender=lambda *_:201,ready=lambda:True,
         )
     service=load_service()
     service.public_key()
@@ -840,7 +852,6 @@ def test_absent_or_null_id_agent_subscription_is_never_evicted_by_other_agent_sa
 
     # Case B: Live0 transiently loses its mail_agent_id. Still never evicted.
     current_roster[0]=[{**full_roster[0],'mail_agent_id':None},*full_roster[1:]]
-    now[0]+=push.ROSTER_CACHE_TTL+1
     with pytest.raises(push.PushError,match='agent_limit'):
         service.call('save',{'subscription':sub,'agent':f'Live{push.MAX_AGENTS}',
                              'reply_needed':True,'finished':True,'previews':False})
@@ -850,578 +861,3 @@ def test_absent_or_null_id_agent_subscription_is_never_evicted_by_other_agent_sa
     current_roster[0]=list(full_roster)
     reloaded=load_service()
     assert reloaded.call('status',{'subscription':sub,'agent':'Live0'})['finished'] is True
-
-
-def test_warm_cache_from_observer_tick_with_slow_agents_returns_fast(tmp_path):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    calls=[]
-    def slow_roster():
-        calls.append(time.monotonic())
-        time.sleep(7.0)
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':uuid_str,
-            'agents':[{'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':1,
-                       'running':True,'act_state':'wait','retired':False,'created':1}],
-        })
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        slow_roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,
-    )
-    service.public_key()
-    _,sub=recipient()
-
-    # Even with 0 devices enabled, observer tick warms a cold roster cache once
-    # and skips refetching while the cached snapshot remains fresh.
-    service.tick()
-    assert len(calls)==1
-    service.tick()
-    assert len(calls)==1
-
-    config=relay.Config(service.owner,service.origin)
-    server=relay.make_server(config,push_service=service,test_port=0)
-    headers={'Host':'phone.example.ts.net:9443','Tailscale-User-Login':service.owner,
-             'Origin':service.origin,'Content-Type':'application/json'}
-
-    def post(op,payload):
-        con=http.client.HTTPConnection('127.0.0.1',port,timeout=4)
-        try:
-            con.request('POST','/view/push/'+op,body=json.dumps(payload).encode(),headers=headers)
-            response=con.getresponse()
-            return response.status,json.loads(response.read())
-        finally:
-            con.close()
-
-    with serving(server) as port:
-        started=time.monotonic()
-        code,body=post('status',{'subscription':sub,'agent':'SampleAgent'})
-        assert code==200 and body['enabled'] is False
-        code,body=post('save',{'subscription':sub,'agent':'SampleAgent',
-                               'reply_needed':True,'finished':True,'previews':False})
-        elapsed=time.monotonic()-started
-        assert code==200 and body=={'enabled':True,'reply_needed':True,'finished':True,'previews':False}
-        assert elapsed<1.0
-        assert len(calls)==1
-
-
-def test_single_flight_coalesces_concurrent_cold_roster_fetches(tmp_path):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    entered,release=threading.Event(),threading.Event()
-    calls=[]
-    fail_mode=[False]
-
-    def roster():
-        calls.append(1)
-        entered.set()
-        assert release.wait(3)
-        if fail_mode[0]:
-            raise TimeoutError('slow_agents')
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':uuid_str,
-            'agents':[{'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':1,
-                       'running':True,'act_state':'wait','retired':False,'created':1}],
-        })
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,
-    )
-    service.public_key()
-    _,sub=recipient()
-    results={}
-
-    def run_call(target_service,key,op,payload):
-        try:
-            results[key]=('ok',target_service.call(op,payload))
-        except push.PushError as exc:
-            results[key]=('err',str(exc),exc.status)
-
-    joined=threading.Event()
-    service._on_roster_join=joined.set
-    t1=threading.Thread(target=run_call,args=(service,'status','status',{'subscription':sub,'agent':'SampleAgent'}))
-    t2=threading.Thread(target=run_call,args=(service,'save','save',{'subscription':sub,'agent':'SampleAgent',
-                                                                      'reply_needed':True,'finished':True,'previews':False}))
-    t1.start()
-    try:
-        assert entered.wait(2)
-        t2.start()
-        assert joined.wait(2)
-        release.set()
-        t1.join(3);t2.join(3)
-    finally:
-        release.set()
-    assert len(calls)==1
-    assert results['status'][0]=='ok' and results['save']==('ok',{'enabled':True,'reply_needed':True,'finished':True,'previews':False})
-
-    # Concurrent cold failure also coalesces into one upstream attempt and both raise 503 roster_timeout.
-    calls.clear();results.clear();entered.clear();release.clear();joined.clear();fail_mode[0]=True
-    cold=push.PushService(
-        tmp_path/'push2','owner@example.test','https://phone.example.ts.net:9443',
-        roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,
-    )
-    cold.public_key()
-    cold._on_roster_join=joined.set
-    t3=threading.Thread(target=run_call,args=(cold,'status','status',{'subscription':sub,'agent':'SampleAgent'}))
-    t4=threading.Thread(target=run_call,args=(cold,'save','save',{'subscription':sub,'agent':'SampleAgent',
-                                                                   'reply_needed':True,'finished':True,'previews':False}))
-    t3.start()
-    try:
-        assert entered.wait(2)
-        t4.start()
-        assert joined.wait(2)
-        release.set()
-        t3.join(3);t4.join(3)
-    finally:
-        release.set()
-    assert len(calls)==1
-    assert results['status']==('err','roster_timeout',503)
-    assert results['save']==('err','roster_timeout',503)
-
-
-def test_roster_cache_ttl_expiry_and_identity_uniqueness_preserved(tmp_path):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    now=[100.0]
-    roster_calls=[0]
-    mode=['ok']
-    rows=[
-        {'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':1,'running':True,'act_state':'wait','retired':False},
-        {'name':'Beta','mail_instance_id':uuid_str,'mail_agent_id':2,'running':True,'act_state':'wait','retired':False},
-        {'name':'Gamma','mail_instance_id':uuid_str,'mail_agent_id':3,'running':True,'act_state':'wait','retired':False},
-    ]
-
-    def fetch_roster():
-        roster_calls[0]+=1
-        if mode[0]=='timeout':
-            raise TimeoutError('agents_timeout')
-        if mode[0]=='oserror':
-            raise ConnectionRefusedError('agents_down')
-        return push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':rows})
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        fetch_roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],roster_ttl=20.0,
-    )
-    service.public_key()
-    _,sub=recipient()
-
-    assert service.call('status',{'subscription':sub,'agent':'Alpha'})['enabled'] is False
-    assert roster_calls[0]==1
-
-    # Within TTL: uses cached roster without calling roster() again.
-    now[0]=115.0
-    assert service.call('save',{'subscription':sub,'agent':'Beta',
-                                'reply_needed':True,'finished':True,'previews':False})['finished'] is True
-    assert roster_calls[0]==1
-
-    # Mutate backend: Alpha retired, Beta collides with Broken, Gamma stays valid.
-    rows[:]=[
-        {'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':1,'running':False,'act_state':'','retired':True},
-        {'name':'Beta','mail_instance_id':uuid_str,'mail_agent_id':2,'running':True,'act_state':'wait','retired':False},
-        {'name':'Broken','mail_instance_id':uuid_str,'mail_agent_id':2,'running':True,'act_state':'wait','retired':False},
-        {'name':'Gamma','mail_instance_id':uuid_str,'mail_agent_id':3,'running':True,'act_state':'wait','retired':False},
-    ]
-
-    # Past TTL: refreshes and rejects newly retired and colliding rows with 409 agent_unavailable.
-    now[0]=121.0
-    with pytest.raises(push.PushError,match='agent_unavailable') as retired_exc:
-        service.call('status',{'subscription':sub,'agent':'Alpha'})
-    assert retired_exc.value.status==409
-    assert roster_calls[0]==2
-    with pytest.raises(push.PushError,match='agent_unavailable') as colliding_exc:
-        service.call('save',{'subscription':sub,'agent':'Beta',
-                             'reply_needed':True,'finished':False,'previews':False})
-    assert colliding_exc.value.status==409
-    assert roster_calls[0]==2
-    assert service.call('status',{'subscription':sub,'agent':'Gamma'})['enabled'] is True
-    assert roster_calls[0]==2
-
-    # Backward clock jump invalidates the cache and refreshes.
-    now[0]=50.0
-    assert service.call('status',{'subscription':sub,'agent':'Gamma'})['enabled'] is True
-    assert roster_calls[0]==3
-
-    # After TTL expiry, never fall back to expired roster on TimeoutError or OSError.
-    now[0]=75.0
-    mode[0]='timeout'
-    with pytest.raises(push.PushError,match='roster_timeout') as timeout_exc:
-        service.call('status',{'subscription':sub,'agent':'Gamma'})
-    assert timeout_exc.value.status==503
-    assert roster_calls[0]==4
-
-    mode[0]='oserror'
-    with pytest.raises(push.PushError,match='roster_unavailable') as unavail_exc:
-        service.call('save',{'subscription':sub,'agent':'Gamma',
-                             'reply_needed':True,'finished':True,'previews':False})
-    assert unavail_exc.value.status==503
-    assert roster_calls[0]==5
-
-
-def test_superseded_roster_fetch_never_overwrites_newer_publication_or_binds_stale_identity(tmp_path):
-    inst_a='11111111-1111-4111-8111-111111111111'
-    inst_b='22222222-2222-4222-8222-222222222222'
-    hex_a=inst_a.replace('-','')
-    hex_b=inst_b.replace('-','')
-    now=[100.0]
-    entered,release=threading.Event(),threading.Event()
-    calls=[0]
-
-    def slow_instance_a():
-        calls[0]+=1
-        entered.set()
-        assert release.wait(3)
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':inst_a,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_a,'mail_agent_id':1,
-                       'running':True,'act_state':'wait','retired':False}],
-        })
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        slow_instance_a,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
-    )
-    service.public_key()
-    _,sub=recipient()
-    device_id=push.digest(sub['endpoint'])
-    outcome={}
-
-    def do_save():
-        try:
-            outcome['result']=service.call('save',{'subscription':sub,'agent':'Alpha',
-                                                   'reply_needed':True,'finished':True,'previews':False})
-        except push.PushError as exc:
-            outcome['error']=(str(exc),exc.status)
-
-    worker=threading.Thread(target=do_save)
-    worker.start()
-    try:
-        assert entered.wait(2)
-        # Newer Reader observation publishes Alpha under instance B while instance A fetch is still in flight.
-        now[0]=102.0
-        assert service.note_raw_roster({
-            'scope_mode':'instance','mail_instance_id':inst_b,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_b,'mail_agent_id':99,
-                       'running':True,'act_state':'wait','retired':False}],
-        },observed_at=now[0]) is True
-        # Advance clock before slow instance A finishes so completion time > B's timestamp.
-        now[0]=104.0
-        release.set()
-        worker.join(3)
-    finally:
-        release.set()
-
-    assert outcome['result']=={'enabled':True,'reply_needed':True,'finished':True,'previews':False}
-    saved_agents=service.devices[device_id]['agents']
-    assert push.digest([hex_b,99]) in saved_agents
-    assert push.digest([hex_a,1]) not in saved_agents
-    # Cache remains instance B (0 extra fetches).
-    assert service.call('status',{'subscription':sub,'agent':'Alpha'})['finished'] is True
-    assert calls[0]==1
-
-    # Out-of-order external observation with older seq is also rejected.
-    older_seq=service.begin_roster_observation()
-    newer_seq=service.begin_roster_observation()
-    assert service.note_raw_roster({
-        'scope_mode':'instance','mail_instance_id':inst_b,
-        'agents':[{'name':'Alpha','mail_instance_id':inst_b,'mail_agent_id':99,
-                   'running':False,'act_state':'','retired':True}],
-    },observed_at=now[0],seq=newer_seq) is True
-    assert service.note_raw_roster({
-        'scope_mode':'instance','mail_instance_id':inst_a,
-        'agents':[{'name':'Alpha','mail_instance_id':inst_a,'mail_agent_id':1,
-                   'running':True,'act_state':'wait','retired':False}],
-    },observed_at=now[0]+1,seq=older_seq) is False
-    with pytest.raises(push.PushError,match='agent_unavailable'):
-        service.call('status',{'subscription':sub,'agent':'Alpha'})
-
-    # If the newer publication retired Alpha while an older fetch was in flight, save must fail 409.
-    entered.clear();release.clear();outcome.clear()
-    now[0]=150.0
-    worker2=threading.Thread(target=do_save)
-    worker2.start()
-    try:
-        assert entered.wait(2)
-        assert service.note_raw_roster({
-            'scope_mode':'instance','mail_instance_id':inst_b,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_b,'mail_agent_id':99,
-                       'running':False,'act_state':'','retired':True}],
-        },observed_at=now[0]) is True
-        release.set()
-        worker2.join(3)
-    finally:
-        release.set()
-    assert outcome['error']==('agent_unavailable',409)
-
-
-def test_wall_clock_rollback_replaces_future_dated_cache_without_resurrection(tmp_path):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    now=[100.0]
-    calls=[0]
-    fail=[False]
-    rows=[{'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':1,
-           'running':True,'act_state':'wait','retired':False}]
-
-    def fetch_roster():
-        calls[0]+=1
-        if fail[0]:
-            raise TimeoutError('late')
-        return push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':rows})
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        fetch_roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],roster_ttl=20.0,
-    )
-    service.public_key()
-    _,sub=recipient()
-
-    # Cache stamped at 100.0 with Alpha active.
-    assert service.call('status',{'subscription':sub,'agent':'Alpha'})['enabled'] is False
-    assert calls[0]==1
-
-    # Wall clock rolls back to 95.0; backend retires Alpha and adds Beta.
-    now[0]=95.0
-    rows[:]=[
-        {'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':1,'running':False,'act_state':'','retired':True},
-        {'name':'Beta','mail_instance_id':uuid_str,'mail_agent_id':2,'running':True,'act_state':'wait','retired':False},
-    ]
-    assert service.call('status',{'subscription':sub,'agent':'Beta'})['enabled'] is False
-    assert calls[0]==2
-
-    # When wall clock reaches 100.0 again, Alpha must stay retired (old rows never resurrect) with 0 extra fetches.
-    now[0]=100.0
-    with pytest.raises(push.PushError,match='agent_unavailable'):
-        service.call('status',{'subscription':sub,'agent':'Alpha'})
-    assert service.call('status',{'subscription':sub,'agent':'Beta'})['enabled'] is False
-    assert calls[0]==2
-
-    # Even if a refresh fails after a rollback, the cleared future-dated entry cannot resurrect at 100.0.
-    now[0]=94.0
-    fail[0]=True
-    with pytest.raises(push.PushError,match='roster_timeout'):
-        service.call('status',{'subscription':sub,'agent':'Beta'})
-    now[0]=100.0
-    with pytest.raises(push.PushError,match='roster_timeout'):
-        service.call('status',{'subscription':sub,'agent':'Beta'})
-
-
-def test_waiter_revalidates_completed_flight_when_superseded_before_consumption(tmp_path):
-    inst_a='11111111-1111-4111-8111-111111111111'
-    inst_b='22222222-2222-4222-8222-222222222222'
-    hex_a=inst_a.replace('-','')
-    hex_b=inst_b.replace('-','')
-    now=[100.0]
-    entered,release,joined=threading.Event(),threading.Event(),threading.Event()
-
-    def fetch_instance_a():
-        entered.set()
-        assert release.wait(3)
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':inst_a,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_a,'mail_agent_id':1,
-                       'running':True,'act_state':'wait','retired':False}],
-        })
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        fetch_instance_a,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
-    )
-    service.public_key()
-    _,sub=recipient()
-    device_id=push.digest(sub['endpoint'])
-    results={}
-
-    def publish_b_before_consume():
-        service._before_waiter_consume=None
-        assert service.note_raw_roster({
-            'scope_mode':'instance','mail_instance_id':inst_b,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_b,'mail_agent_id':99,
-                       'running':True,'act_state':'wait','retired':False}],
-        },observed_at=now[0]) is True
-
-    service._on_roster_join=joined.set
-    service._before_waiter_consume=publish_b_before_consume
-
-    def run_leader():
-        results['leader']=service.call('status',{'subscription':sub,'agent':'Alpha'})
-
-    def run_waiter():
-        results['waiter']=service.call('save',{'subscription':sub,'agent':'Alpha',
-                                               'reply_needed':True,'finished':True,'previews':False})
-
-    t_leader=threading.Thread(target=run_leader)
-    t_waiter=threading.Thread(target=run_waiter)
-    t_leader.start()
-    try:
-        assert entered.wait(2)
-        t_waiter.start()
-        assert joined.wait(2)
-        release.set()
-        t_leader.join(3);t_waiter.join(3)
-    finally:
-        release.set()
-
-    assert results['waiter']=={'enabled':True,'reply_needed':True,'finished':True,'previews':False}
-    saved_agents=service.devices[device_id]['agents']
-    assert push.digest([hex_b,99]) in saved_agents
-    assert push.digest([hex_a,1]) not in saved_agents
-
-    # Same wakeup race when B retired Alpha: waiter must reject with 409 agent_unavailable.
-    entered.clear();release.clear();joined.clear();results.clear()
-    now[0]=150.0
-    def publish_retired_b():
-        service._before_waiter_consume=None
-        assert service.note_raw_roster({
-            'scope_mode':'instance','mail_instance_id':inst_b,
-            'agents':[{'name':'Alpha','mail_instance_id':inst_b,'mail_agent_id':99,
-                       'running':False,'act_state':'','retired':True}],
-        },observed_at=now[0]) is True
-
-    service._before_waiter_consume=publish_retired_b
-    def run_waiter_retired():
-        try:
-            results['waiter']=('ok',service.call('save',{'subscription':sub,'agent':'Alpha',
-                                                         'reply_needed':True,'finished':True,'previews':False}))
-        except push.PushError as exc:
-            results['waiter']=('err',str(exc),exc.status)
-
-    t_leader2=threading.Thread(target=run_leader)
-    t_waiter2=threading.Thread(target=run_waiter_retired)
-    t_leader2.start()
-    try:
-        assert entered.wait(2)
-        t_waiter2.start()
-        assert joined.wait(2)
-        release.set()
-        t_leader2.join(3);t_waiter2.join(3)
-    finally:
-        release.set()
-    assert results['waiter']==('err','agent_unavailable',409)
-
-
-def test_active_observer_tick_joins_inflight_fetch_started_during_demo_check(tmp_path):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    hex_str=uuid_str.replace('-','')
-    now=[100.0]
-    roster_calls=[0]
-    demo_entered,demo_release=threading.Event(),threading.Event()
-    roster_entered,roster_release=threading.Event(),threading.Event()
-    tick_joined=threading.Event()
-    pause_demo=[False]
-    pause_roster=[False]
-
-    def demo():
-        if pause_demo[0]:
-            pause_demo[0]=False
-            demo_entered.set()
-            assert demo_release.wait(3)
-        return {'on':False,'supported':True}
-
-    def roster():
-        roster_calls[0]+=1
-        if pause_roster[0]:
-            roster_entered.set()
-            assert roster_release.wait(3)
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':uuid_str,
-            'agents':[{'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':7,
-                       'running':True,'act_state':'wait','retired':False,'created':1}],
-        })
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        roster,lambda name:{'events':[]},demo,
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
-    )
-    service.public_key()
-    _,sub=recipient()
-    service.call('save',{'subscription':sub,'agent':'Alpha',
-                         'reply_needed':True,'finished':True,'previews':False})
-
-    # Expire cache so both tick() and status see a cold cache.
-    now[0]=100.0+push.ROSTER_CACHE_TTL+5
-    base_now=now[0]
-    roster_calls[0]=0
-    pause_demo[0]=True
-    pause_roster[0]=True
-    service._on_roster_join=tick_joined.set
-    results={}
-
-    t_tick=threading.Thread(target=service.tick)
-    t_status=threading.Thread(target=lambda:results.setdefault('status',service.call('status',{'subscription':sub,'agent':'Alpha'})))
-
-    t_tick.start()
-    try:
-        # tick() started at observed=base_now and paused inside demo().
-        assert demo_entered.wait(2)
-        # Cold push fetch starts at base_now + 1 while tick() is still in demo().
-        now[0]=base_now+1.0
-        t_status.start()
-        assert roster_entered.wait(2)
-        # tick() reaches _fetch_roster at now = base_now + 2 and must join the flight started at base_now + 1.
-        now[0]=base_now+2.0
-        demo_release.set()
-        assert tick_joined.wait(2)
-        roster_release.set()
-        t_tick.join(3);t_status.join(3)
-    finally:
-        demo_release.set();roster_release.set()
-
-    assert roster_calls[0]==1
-    assert results['status']=={'enabled':True,'reply_needed':True,'finished':True,'previews':False}
-    assert push.digest([hex_str,7]) in service.previous
-
-
-@pytest.mark.parametrize('jump,expected_code',[(31.0,'roster_timeout'),(-5.0,'roster_unavailable')])
-def test_clock_rollback_and_forward_jump_during_cold_flight_fail_closed(tmp_path,jump,expected_code):
-    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
-    now=[100.0]
-    entered,release,joined=threading.Event(),threading.Event(),threading.Event()
-
-    def jumping_roster():
-        entered.set()
-        assert release.wait(3)
-        now[0]+=jump
-        return push.project_roster({
-            'scope_mode':'instance','mail_instance_id':uuid_str,
-            'agents':[{'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':1,
-                       'running':True,'act_state':'wait','retired':False}],
-        })
-
-    service=push.PushService(
-        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
-        jumping_roster,lambda name:{'events':[]},lambda:{'on':False,'supported':True},
-        enabled=True,sender=lambda *_:201,ready=lambda:True,clock=lambda:now[0],
-    )
-    service.public_key()
-    _,sub=recipient()
-    service._on_roster_join=joined.set
-    outcomes={}
-
-    def run_call(label,op,payload):
-        try:
-            outcomes[label]=('ok',service.call(op,payload))
-        except push.PushError as exc:
-            outcomes[label]=('err',str(exc),exc.status)
-
-    t1=threading.Thread(target=run_call,args=('save','save',{'subscription':sub,'agent':'Alpha',
-                                                             'reply_needed':True,'finished':True,'previews':False}))
-    t2=threading.Thread(target=run_call,args=('status','status',{'subscription':sub,'agent':'Alpha'}))
-    t1.start()
-    try:
-        assert entered.wait(2)
-        t2.start()
-        assert joined.wait(2)
-        release.set()
-        t1.join(3);t2.join(3)
-    finally:
-        release.set()
-
-    assert outcomes['save']==('err',expected_code,503)
-    assert outcomes['status']==('err',expected_code,503)
-    assert not service.devices
-    assert service._roster_cache is None

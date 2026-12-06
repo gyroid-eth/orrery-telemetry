@@ -29,7 +29,6 @@ VERSION = '2.5.0'
 MAX_JSON = 16384
 MAX_DEVICES, MAX_AGENTS, MAX_PENDING, MAX_SENT = 8, 128, 64, 512
 INTERVAL, MAX_AGE, MAX_ATTEMPTS = 5, 120, 3
-ROSTER_CACHE_TTL = 20.0
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 ENDPOINT = re.compile(r'https://fcm\.googleapis\.com/(?:fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}\Z')
 
@@ -39,15 +38,6 @@ class PushError(ValueError):
     def __init__(self, code, *, status=409):
         super().__init__(code)
         self.status = status
-
-
-class ObservedRoster:
-    """Projected roster paired with its transport-assigned observation sequence."""
-    __slots__ = ('agents', 'seq')
-
-    def __init__(self, agents, seq):
-        self.agents = agents
-        self.seq = seq
 
 
 def digest(value):
@@ -241,22 +231,12 @@ def publish(sub, payload, key_file, contact):
 
 class PushService:
     def __init__(self, root, owner, origin, roster, history, demo, *, enabled=False,
-                 sender=publish, ready=dependency_ready, clock=time.time,
-                 roster_ttl=ROSTER_CACHE_TTL):
+                 sender=publish, ready=dependency_ready, clock=time.time):
         self.root, self.owner, self.origin = Path(root), owner, origin
         self.roster, self.history, self.demo = roster, history, demo
         self.enabled, self.sender, self.ready, self.clock = enabled, sender, ready, clock
-        self._roster_ttl = float(roster_ttl)
         self.lock = threading.RLock()
         self.observer_lock = threading.Lock()
-        self._roster_cond = threading.Condition(threading.RLock())
-        self._roster_cache = None
-        self._roster_cached_at = None
-        self._roster_cached_seq = 0
-        self._roster_seq = 0
-        self._roster_flight = None
-        self._on_roster_join = None
-        self._before_waiter_consume = None
         self.devices, self.sent = {}, OrderedDict()
         self.previous, self.pending = {}, OrderedDict()
         self.stop = threading.Event()
@@ -357,203 +337,17 @@ class PushService:
             raw = key.public_key().public_bytes(ser.Encoding.X962,ser.PublicFormat.UncompressedPoint)
             return base64.urlsafe_b64encode(raw).decode().rstrip('=')
 
-    def _next_roster_seq_locked(self):
-        self._roster_seq += 1
-        return self._roster_seq
-
-    def begin_roster_observation(self):
-        with self._roster_cond:
-            return self._next_roster_seq_locked()
-
-    def _fresh_roster_locked(self):
-        if self._roster_cache is None or self._roster_cached_at is None or self._roster_ttl <= 0:
-            return None
-        age = self.clock() - self._roster_cached_at
-        if age < 0:
-            self._roster_cache = None
-            self._roster_cached_at = None
-            return None
-        if age <= self._roster_ttl:
-            return [dict(a) for a in self._roster_cache]
-        return None
-
-    def _has_fresh_roster(self):
-        with self._roster_cond:
-            return self._fresh_roster_locked() is not None
-
-    def note_roster(self, agents, observed_at=None, *, seq=None):
-        if not isinstance(agents, list):
-            return False
-        sliced = agents[:5000]
-        if any(not isinstance(a, dict) for a in sliced):
-            return False
-        stamp = self.clock() if observed_at is None else observed_at
-        snapshot = [dict(a) for a in sliced]
-        with self._roster_cond:
-            if seq is None:
-                seq = self._next_roster_seq_locked()
-            elif seq > self._roster_seq:
-                self._roster_seq = seq
-            if seq <= self._roster_cached_seq:
-                return False
-            self._roster_cache = snapshot
-            self._roster_cached_at = stamp
-            self._roster_cached_seq = seq
-            self._roster_cond.notify_all()
-        return True
-
-    def note_raw_roster(self, raw, observed_at=None, *, seq=None):
-        if not self.enabled or self.error:
-            return False
-        try:
-            projected = project_roster(raw)
-        except (ValueError, TypeError, KeyError):
-            return False
-        return self.note_roster(projected, observed_at=observed_at, seq=seq)
-
-    def _fetch_roster(self, *, allow_cached=True, observed=None):
-        for _ in range(4):
-            with self._roster_cond:
-                if allow_cached:
-                    cached = self._fresh_roster_locked()
-                    if cached is not None:
-                        return cached
-                flight = self._roster_flight
-                can_join = False
-                if flight is not None:
-                    if allow_cached:
-                        can_join = True
-                    else:
-                        now = self.clock()
-                        ref = now if observed is None else observed
-                        flight_started = flight['started']
-                        can_join = (
-                            (0 <= ref - flight_started <= INTERVAL and 0 <= now - flight_started <= 30)
-                            or (ref <= flight_started <= now and now - flight_started <= 30)
-                        )
-                if can_join:
-                    if callable(self._on_roster_join):
-                        self._on_roster_join()
-                    while not flight['done']:
-                        if allow_cached:
-                            cached = self._fresh_roster_locked()
-                            if cached is not None:
-                                return cached
-                        self._roster_cond.wait()
-                    if callable(self._before_waiter_consume):
-                        self._before_waiter_consume()
-                    if flight['error'] is not None:
-                        err = flight['error']
-                        if isinstance(err, PushError):
-                            raise PushError(str(err), status=err.status)
-                        raise err
-                    if flight['superseded'] or flight['seq'] < self._roster_cached_seq:
-                        cached = self._fresh_roster_locked()
-                        if cached is not None and (allow_cached or self._roster_cached_seq > flight['seq']):
-                            return cached
-                        continue
-                    return [dict(a) for a in flight['result']]
-                if flight is not None:
-                    while not flight['done']:
-                        self._roster_cond.wait()
-                    continue
-                started = self.clock()
-                start_seq = self._next_roster_seq_locked()
-                flight = {
-                    'done': False,
-                    'result': None,
-                    'error': None,
-                    'superseded': False,
-                    'started': started,
-                    'seq': start_seq,
-                }
-                self._roster_flight = flight
-
-            result = None
-            error = None
-            obs_seq = start_seq
-            try:
-                raw_roster = self.roster()
-                if isinstance(raw_roster, ObservedRoster):
-                    if isinstance(raw_roster.seq, int) and raw_roster.seq > 0:
-                        obs_seq = raw_roster.seq
-                    raw_roster = raw_roster.agents
-                if not isinstance(raw_roster, list):
-                    raise TypeError('roster_invalid')
-                sliced = raw_roster[:5000]
-                if any(not isinstance(a, dict) for a in sliced):
-                    raise TypeError('roster_invalid')
-                result = [dict(a) for a in sliced]
-            except TimeoutError:
-                error = PushError('roster_timeout', status=503)
-            except OSError:
-                error = PushError('roster_unavailable', status=503)
-            except PushError as exc:
-                error = exc
-            except (ValueError, TypeError):
-                error = PushError('roster_unavailable', status=503)
-            except BaseException as exc:
-                error = exc
-            finally:
-                finished = self.clock() if error is None else None
-                superseded = False
-                newer_cached = None
-                return_result = None
-                with self._roster_cond:
-                    if obs_seq > self._roster_seq:
-                        self._roster_seq = obs_seq
-                    if error is None:
-                        elapsed = finished - started
-                        if elapsed > 30 or (observed is not None and finished - observed > 30):
-                            error = PushError('roster_timeout', status=503)
-                        elif elapsed < 0 or (observed is not None and finished - observed < 0):
-                            if self._roster_cached_at is not None and finished < self._roster_cached_at:
-                                self._roster_cache = None
-                                self._roster_cached_at = None
-                            error = PushError('roster_unavailable', status=503)
-                        elif obs_seq < self._roster_cached_seq:
-                            superseded = True
-                            newer_cached = self._fresh_roster_locked()
-                        elif obs_seq > self._roster_cached_seq or self._roster_cache is None:
-                            self._roster_cache = result
-                            self._roster_cached_at = finished
-                            self._roster_cached_seq = obs_seq
-                    if error is None and superseded and newer_cached is not None:
-                        flight['result'] = newer_cached
-                        flight['seq'] = self._roster_cached_seq
-                        flight['error'] = None
-                        flight['superseded'] = False
-                        return_result = [dict(a) for a in newer_cached]
-                    elif error is None and superseded:
-                        flight['result'] = None
-                        flight['seq'] = obs_seq
-                        flight['error'] = None
-                        flight['superseded'] = True
-                    else:
-                        flight['result'] = result if error is None else None
-                        flight['seq'] = obs_seq
-                        flight['error'] = error
-                        flight['superseded'] = False
-                        if error is None:
-                            return_result = [dict(a) for a in result]
-                    flight['done'] = True
-                    if self._roster_flight is flight:
-                        self._roster_flight = None
-                    self._roster_cond.notify_all()
-            if error is not None:
-                raise error
-            if superseded and return_result is None:
-                continue
-            return return_result
-        raise PushError('roster_unavailable', status=503)
-
-    def _cached_roster(self):
-        return self._fetch_roster(allow_cached=True)
-
     def _resolve_agent(self, name):
         if not isinstance(name,str) or not NAME.fullmatch(name):
             raise PushError('agent_unavailable')
-        roster = self._cached_roster()
+        try:
+            roster = self.roster()
+        except TimeoutError:
+            raise PushError('roster_timeout', status=503) from None
+        except PushError:
+            raise
+        except (OSError, ValueError):
+            raise PushError('roster_unavailable', status=503) from None
         unique = _unique_identities(roster)
         active = {k for a in roster if not a.get('retired') and (k := identity(a)) in unique}
         rows = [a for a in roster if a.get('name') == name and not a.get('retired')]
@@ -571,6 +365,17 @@ class PushService:
                   'save':{'subscription','agent','reply_needed','finished','previews'}}
         if operation not in fields or not isinstance(value,dict) or set(value) != fields[operation]:
             raise PushError('request_invalid')
+        if operation == 'status':
+            if not isinstance(value['agent'], str) or not NAME.fullmatch(value['agent']):
+                raise PushError('agent_unavailable')
+            sub = subscription(value['subscription'])
+            with self.lock:
+                device = self.devices.get(digest(sub['endpoint']))
+                if device is not None and device['subscription'] != sub:
+                    raise PushError('subscription_invalid')
+                if device is None or value['agent'] not in device['agents'].values():
+                    return {'enabled':device is not None,'reply_needed':device['reply_needed'] if device else True,
+                            'finished':False,'previews':device['previews'] if device else False}
         key, active_keys = self._resolve_agent(value['agent']) if operation in {'status','save'} else (None, set())
         with self.lock:
             if operation == 'key':
@@ -663,16 +468,8 @@ class PushService:
         # provider must not prevent the phone from turning notifications off.
         with self.observer_lock:
             observed = self.clock()
-            if not self.capability()['available']:
+            if not self.devices or not self.capability()['available']:
                 self._reset();return
-            if not self.devices:
-                self._reset()
-                if not self._has_fresh_roster():
-                    try:
-                        self._cached_roster()
-                    except PushError:
-                        pass
-                return
             if self.last_tick is None or not 0<=observed-self.last_tick<=30:
                 self._reset()
             self.last_tick=observed
@@ -680,11 +477,12 @@ class PushService:
                 if self._demo_state() is None:
                     raise PushError('demo_unknown')
                 if not self._fresh(observed):return
-                agents_slice = self._fetch_roster(allow_cached=False, observed=observed)
+                agents = self.roster()
             except (OSError,ValueError,TypeError):
                 self._reset();return
             if not self._fresh(observed):return
             latest={};reads=[]
+            agents_slice = agents[:5000]
             unique = _unique_identities(agents_slice)
             with self.lock:devices=[{**d,'agents':dict(d['agents'])} for d in self.devices.values()]
             for agent in agents_slice:
