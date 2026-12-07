@@ -899,28 +899,6 @@
   #net svg{position:absolute;inset:0;width:100%;height:100%;
     cursor:grab;display:block}
   #net svg:active{cursor:grabbing}
-  .edge{stroke:var(--cyan);fill:none;opacity:.34;
-    transition:opacity .15s,stroke-width .15s;pointer-events:none}
-  .edge.spawn{stroke:var(--amber);opacity:.42;
-    stroke-dasharray:5 4;stroke-width:1.5!important}
-  #net.focus .edge{opacity:.06}
-  #net.focus .edge.hl{opacity:.92;stroke-width:2.4}
-  /* 透明な太線をエッジに重ねてクリック面積を確保 (見えない hit-line)。
-     可視 .edge は pointer-events:none、こちらだけクリック受け取り。 */
-  .edge-hit{stroke:transparent;stroke-width:14;fill:none;
-    cursor:pointer;pointer-events:stroke}
-  .edge-hit:hover + .edge,
-  .edge.hot{opacity:.92!important;stroke-width:2.6!important}
-  /* 通信 edge の中点に件数バッジ。pair 単位で集約 (to/cc/bcc 合算)。
-     paint-order:stroke で背景色を文字の下に焼き込んで visibility 確保。 */
-  .edge-count{font-family:"IBM Plex Mono",ui-monospace,monospace;
-    font-size:10px;font-weight:600;fill:var(--cyan);
-    text-anchor:middle;dominant-baseline:middle;
-    pointer-events:none;paint-order:stroke;
-    stroke:rgba(8,10,12,.88);stroke-width:3;
-    opacity:.78;letter-spacing:.3px}
-  #net.focus .edge-count{opacity:.18}
-  #net.focus .edge-count.hl{opacity:1;font-size:11px}
   /* Mail comet: gradients and compositor-friendly opacity/transform only. */
   .mail-comet{pointer-events:none;mix-blend-mode:screen}
   .mail-comet .mc-tail{fill:url(#comet-tail-grad)}
@@ -940,9 +918,6 @@
     animation:node-snd .5s ease-out forwards;opacity:.55}
   @keyframes node-snd {
     0%{r:14;opacity:.55} 100%{r:22;opacity:0} }
-  /* edge を瞬間的に光らせる: comet 通過の余韻 */
-  .edge.firing{opacity:.92!important;stroke-width:2.4!important;
-    transition:opacity .9s ease-out,stroke-width .9s ease-out}
   /* ── content card: 送信内容のミニ封書 ───────────────
      drawer と同じ族（warm phosphor 上の dark panel）。
      importance を border-left の色で表現＝drawer の .ed-imp と整合。 */
@@ -991,103 +966,6 @@
     .mail-comet,.mail-card,.node-arr-pulse,.node-snd-pulse{
       animation:none!important;transition:opacity .2s!important}
   }
-  .node{cursor:pointer;--act:0}
-  .node circle{stroke:var(--void);stroke-width:1.5;
-    transition:opacity .15s}
-  .node .ring{fill:none;stroke:var(--amber);opacity:0;
-    transition:opacity .25s}
-  .node .pulse{fill:none;stroke:var(--amber);stroke-width:1.6;
-    opacity:0;transform-box:fill-box;transform-origin:center}
-  .node text{font-family:"Chakra Petch",sans-serif;font-weight:600;
-    font-size:10.5px;fill:var(--bone);paint-order:stroke;
-    stroke:var(--void);stroke-width:3px;letter-spacing:.5px;
-    pointer-events:none;transition:opacity .15s}
-  /* ノード色 = 系統(spawn role)。親/子/親子/無関係で塗り分け */
-  /* 系統色: 肖像ノードは枠リング(.prole)、肖像なしは小円(.dot)の塗り */
-  .node.sp-none .dot{fill:#6a6354}
-  .node.sp-parent .dot{fill:#ff9d2e}
-  .node.sp-child  .dot{fill:#9d7bff}
-  .node.sp-both   .dot{fill:#3fd6a0}
-  .node .prole{stroke:#6a6354;stroke-width:2.4}
-  .node.sp-parent .prole{stroke:#ff9d2e}   /* 親（委任元） */
-  .node.sp-child  .prole{stroke:#9d7bff}   /* 子（被委任） */
-  .node.sp-both   .prole{stroke:#3fd6a0}   /* 親かつ子（中間） */
-  /* 既定の肖像/ドット = グレースケール（＝非active の基準状態） */
-  .node .pimg{image-rendering:auto}
-
-  /* status = 生存表現（明度・リング・グロー・減光）。
-     色は spawn 系統に予約済み — status には絶対に載せない */
-
-  /* ▍ACTIVE｜励起したフォスファ：発色 + 常時ハロー + ソナー掃引 */
-  .node.run .dot,.node.run .prole{stroke-width:2.8}
-  .node.run .ring{opacity:.98;r:23;stroke-width:2.8}
-  .node.run .pimg,.node.run .prole,.node.run .dot{transform:scale(1.2);
-    transform-box:fill-box;transform-origin:center}
-  /* 稼働中の強調は「ノード名(クラスなし text)」だけに限定。
-     :not([class]) を外すと .annot-lab / .etime まで 12px に上書きされ、
-     役割チップが枠から溢れ・縮まなくなる（詳細度 0,2,1 > 0,2,0 のため）。 */
-  .node.run text:not([class]){fill:#ffe7b0;font-weight:800;font-size:12px}
-  /* 脈拍 = 生存表現。稼働中(run)のみ拍動。JS が稼働中ノードの直近
-     活発度で周期を注入（忙しい=速い／無通信=ゆっくり鼓動＝生存）。
-     transform+opacity のみ＝GPU 合成で軽量・隙間なく連続 */
-  .node.run .pulse{animation:beat 3.4s ease-out infinite}
-  @keyframes beat{
-    0%{opacity:.92;transform:scale(.5)}
-    60%{opacity:.42}
-    100%{opacity:0;transform:scale(2.6)}}
-
-  /* ▍IDLE｜点灯前：在席だが無発光。細い静止リングのみ */
-  .node.idle{opacity:.8}
-  .node.idle .ring{opacity:.3;stroke:var(--bone-dim);stroke-width:1.2;r:16}
-
-  /* ▍FINISHED｜残骸：claude 終了済・tmux セッションだけ残存（husk）。
-     旧実装は present を一律 idle 表示して非active が沈まなかった（CK P1） */
-  .node.finished{opacity:.4}
-  .node.finished .pimg,.node.finished .prole,.node.finished .dot{
-    transform:scale(.78);transform-box:fill-box;transform-origin:center}
-  .node.finished .ring{opacity:0}
-  .node.finished text{fill:var(--bone-dim)}
-
-  /* ▍GONE｜残像：登録のみ・セッション無し。最も縮小・減光 */
-  .node.gone{opacity:.42}
-  .node.gone .pimg,.node.gone .prole,.node.gone .dot{
-    transform:scale(.72);transform-box:fill-box;transform-origin:center}
-  .node.gone .ring{opacity:0}
-  .node.gone text{fill:var(--bone-dim)}
-
-  /* ▍RETIRED｜焼損：ほぼ消灯 */
-  .node.retired{opacity:.28}
-  .node.retired text{fill:#5b574d}
-  #net.focus .node{opacity:.26}
-  #net.focus .node.hl{opacity:1}
-  #net.focus .node.hl .prole,#net.focus .node.hl .dot{stroke-width:2.8}
-  .node:hover .dot,.node:hover .prole{stroke:var(--cyan)}
-  /* iOS Safari の長押しでテキスト選択メニュー / コールアウトを出さない。
-     長押しは独自に gtip 表示用に使う。*/
-  .node{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-
-  /* ── provider logo（OpenAI / Anthropic 公式 SVG を assets/ から配信）──
-     色は SVG 内で bone (#ece2cc) に統一済み。色予約（amber=spawn / cyan=comm）
-     を侵さないよう、ここでは opacity のみで state を表現する。 */
-  .node .provider-logo{pointer-events:none;opacity:.7}
-  .node.run .provider-logo{opacity:.95}
-  .node.finished .provider-logo,.node.gone .provider-logo{opacity:.45}
-  .node.retired .provider-logo{opacity:.28}
-  #net.focus .node.hl .provider-logo{opacity:1}
-
-  /* ── role annotation chip（ノード下: タスク内役割。色は系統予約のため中立）─ */
-  .node .annot-pill{fill:rgba(8,10,12,.86);stroke:var(--amber);stroke-width:1;
-    pointer-events:none}
-  .node .annot-lab{fill:var(--bone);font-family:"Chakra Petch",sans-serif;
-    font-size:7.5px;font-weight:600;letter-spacing:.3px;pointer-events:none}
-  /* The name ORRERY Mail granted is not the one we asked for. The agent works;
-     only its identity is wrong, so this marks the label rather than the node. */
-  .node .nlab-subst{fill:var(--amber);text-decoration:underline dotted}
-  .node.finished .annot-pill,.node.gone .annot-pill{stroke:var(--bone-dim);opacity:.62}
-  .node.finished .annot-lab,.node.gone .annot-lab{fill:var(--bone-dim)}
-  .node.retired .annot-pill,.node.retired .annot-lab{opacity:.4}
-  #net.focus .node:not(.hl) .annot-pill,
-  #net.focus .node:not(.hl) .annot-lab{opacity:.18}
 
   /* ── ROLE ASSIGN editor（agent パネル内: UI から役割を付与）──────────── */
   .tm-annot{display:none;padding:9px 16px 11px;
@@ -1126,116 +1004,6 @@
   .an-set:hover{background:#ffc35a;box-shadow:0 0 16px rgb(var(--theme-accent-rgb)/.7)}
   .an-clear{background:transparent;border:1px solid var(--line);color:var(--bone-dim)}
   .an-clear:hover{border-color:var(--alert);color:var(--alert)}
-
-  /* ── HP ゲージ（コンテキスト残量＝円周）＋ 動作状態 ───────────
-     色は系統(spawn)に予約。HP は同心の独立リング＝計器なので緑/黄/赤可。
-     状態(work/wait/ask)は色でなく動き・形・吹き出しで表現する。 */
-  .node .hptrack{fill:none;stroke:rgba(150,156,150,.20);
-    stroke-width:2.6;opacity:0;transition:opacity .3s}
-  .node .hp{fill:none;stroke-width:2.6;stroke-linecap:round;opacity:0;
-    transform-box:fill-box;transform-origin:center;
-    transform:rotate(-90deg);
-    transition:stroke-dashoffset .7s ease,opacity .3s,stroke .4s}
-  .node .scan{fill:none;stroke:#fff4d6;stroke-width:2.6;
-    stroke-linecap:round;opacity:0;transform-box:fill-box;transform-origin:center}
-  .node.run .hptrack{opacity:.85}
-  .node.run .hp{opacity:.96}
-  .node .hp.hp-hi{stroke:#3fd6a0}
-  .node .hp.hp-mid{stroke:#ffb44a}
-  .node .hp.hp-lo{stroke:#ff5a4d}
-  /* WORK｜生成中: 細い走査弧が残量リングを周回（活動の鼓動と同調） */
-  .node.act-work .scan{opacity:.92;
-    animation:hpscan 1.15s linear infinite}
-  @keyframes hpscan{from{transform:rotate(-90deg)}
-    to{transform:rotate(270deg)}}
-  /* WAIT｜返答待ち: 走査なし。HP リングが緩く明滅＝在席だが入力待ち */
-  .node.act-wait .hp{animation:hpbreath 3.4s ease-in-out infinite}
-  @keyframes hpbreath{0%,100%{opacity:.48}50%{opacity:1}}
-  /* 状態演出｜hover 不要で常時可視。色は系統(spawn)に予約のため
-     wait=骨色の z、ask=赤の吹き出し。work はバッジ無し（走査弧で表現）*/
-  /* WAIT｜頭上に z が立ち昇るスリープ演出（箱なし・ゲーム的） */
-  .node .zsleep{pointer-events:none}
-  .node .zsleep .z{font-family:"Chakra Petch",sans-serif;font-weight:800;
-    fill:#a9d4d0;paint-order:stroke;stroke:var(--void);stroke-width:2.6px;
-    opacity:0;transform-box:fill-box;transform-origin:center}
-  .node .zsleep .z1{font-size:8px}
-  .node .zsleep .z2{font-size:11px}
-  .node.act-wait .zsleep .z{animation:zfloat 2s ease-out infinite}
-  .node.act-wait .zsleep .z2{animation-delay:1s}
-  @keyframes zfloat{
-    0%{opacity:0;transform:translate(0,3px) scale(.55)}
-    22%{opacity:.95}
-    70%{opacity:.5}
-    100%{opacity:0;transform:translate(9px,-15px) scale(1.5)}}
-  /* 介入グリフ（ASK = `!` / QUESTION = `?`）。
-     計器盤の語彙に合わせる: 塗り潰した吹き出しではなく、細い破線の軌道環と
-     Fraunces italic の字。色は spawn 系統に予約してあるので状態は動きで表す
-     — question は静かな呼吸、ask は呼吸＋軌道の回転で急かす。
-     ORRERY 側 `.orrery-state-glyph` と同じ言語なので、両方の画面で同じ意味に見える。 */
-  .node .askbub,.node .qbub{pointer-events:none;
-    transform-box:fill-box;transform-origin:center}
-  /* The shape and the italic stay; only the colour changes. Both glyphs were
-     bone, so they were hard to see over a portrait and identical to each
-     other — the graph said "someone wants you" without saying which kind.
-     Red and cyan are the same two meanings the deck already uses. Written
-     literally rather than as --alert/--cyan because the warm theme aliases
-     cyan to amber, which would erase the distinction exactly here. */
-  .node .bubo{fill:none;stroke:var(--amber);stroke-width:1.6;
-    opacity:.72;
-    transform-box:fill-box;transform-origin:center}
-  .node .askbub .bubo{stroke:#ff6a5d;opacity:1}
-  .node .qbub .bubo{stroke:#36e8ff;opacity:.95}
-  .node .askbub .bx,.node .qbub .bq{
-    font:italic 600 16px var(--serif);letter-spacing:-.04em;
-    paint-order:stroke;stroke:rgba(8,6,5,.9);stroke-width:2.6px;
-    stroke-linejoin:round}
-  .node .askbub .bx{fill:#ff8a7d;
-    filter:drop-shadow(0 0 5px rgba(255,106,93,.7))}
-  .node .qbub .bq{fill:#7ceeff;
-    filter:drop-shadow(0 0 5px rgba(54,232,255,.65))}
-
-  /* A spring bounce, restored: it reads from across the room, where a slow
-     fade in opacity does not. Both states bounce; colour tells them apart.
-     It scales the character and not the group: the group's fill-box is
-     dominated by the ring, which is centred on the node, so scaling the group
-     drags the `!` inward — at scale(.45) its centre sits 10px from the node
-     centre against a 24px portrait radius, i.e. on the face, at the bottom of
-     every bounce. Scaling the glyph about its own centre keeps it outside. */
-  .node.act-question .qbub .bq,
-  .node.act-ask .askbub .bx{animation:statebounce 1.25s cubic-bezier(.3,1.5,.5,1) infinite;
-    transform-box:fill-box;transform-origin:center}
-  .node.act-question .qbub .bq{animation-duration:1.6s}
-  @keyframes statebounce{
-    0%{transform:scale(.45) translateY(4px);opacity:.35}
-    35%{transform:scale(1.22) translateY(-3px);opacity:1}
-    52%{transform:scale(.92) translateY(0)}
-    66%{transform:scale(1.08)}
-    80%{transform:scale(.98)}
-    100%{transform:scale(1);opacity:1}}
-  .node.act-ask .hp{animation:askflash 1.6s ease-in-out infinite}
-  @keyframes askflash{50%{stroke:var(--alert);opacity:.5}}
-  /* 稼働経過時間（work のみ）。詠唱時計風の淡いモノスペース */
-  .node .etime{font-family:"IBM Plex Mono",monospace;font-size:9px;
-    font-weight:600;letter-spacing:.5px;fill:#ffcf7a;
-    paint-order:stroke;stroke:var(--void);stroke-width:3px;
-    pointer-events:none;opacity:.92}
-  .node.run .etime{animation:etick 1.05s ease-in-out infinite}
-  @keyframes etick{0%,100%{opacity:.55}50%{opacity:.95}}
-
-  /* ── Murmur（呟き吹き出し）｜30sごと or 状態遷移で短時間表示 ── */
-  .node .murmur{pointer-events:none;transform-box:fill-box;
-    transform-origin:center;opacity:0;
-    animation:murmur 3.8s ease-out forwards}
-  .node .murmur .mbp{fill:#1e2228;stroke:#a09680;stroke-width:1.1}
-  .node .murmur .mtx{font-family:"Chakra Petch",sans-serif;font-weight:600;
-    font-size:9px;letter-spacing:.2px;fill:#ece1c4}
-  @keyframes murmur{
-    0%{opacity:0;transform:scale(.55) translateY(5px)}
-    7%{opacity:1;transform:scale(1.12) translateY(-2px)}
-    14%{transform:scale(1) translateY(0)}
-    85%{opacity:1}
-    100%{opacity:0;transform:scale(1) translateY(-3px)}
-  }
 
   .nettool{position:absolute;top:16px;left:18px;z-index:6;
     display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -1735,22 +1503,6 @@
   #gtip .gt-gauge-mid i{
     background:linear-gradient(90deg,var(--bone-dim),var(--amber))}
   #gtip .gt-gauge-lo i{background:var(--amber)}
-  @media (prefers-reduced-motion:reduce){
-    .node.run .pulse{animation:none;opacity:0}
-    .node.run .ring{opacity:.95}
-    /* HP/状態は静止表示で残す（情報は消さない） */
-    .node.act-work .scan{animation:none;opacity:.92}
-    .node.act-wait .hp{animation:none;opacity:.9}
-    .node.act-wait .zsleep .z{animation:none;opacity:.85}
-    .node.act-wait .zsleep .z1{opacity:0}
-    .node.act-ask .askbub,
-    .node.act-ask .askbub .bx{animation:none;opacity:1}
-    .node.act-ask .hp{animation:none}
-    .node.act-question .qbub,
-    .node.act-question .qbub .bq{animation:none;opacity:1}
-    .node.act-question .hp{animation:none}
-    .node.run .etime{animation:none;opacity:.9}
-    .node .murmur{animation:none;opacity:1}}
 
   /* ── agent detail overlay ── */
   .term{flex:none;cursor:pointer;font-family:"Chakra Petch",sans-serif;
@@ -2208,128 +1960,9 @@
       radial-gradient(ellipse 68% 62% at 50% 42%,rgba(28,33,42,.68),transparent 72%),
       var(--bg);
     background-size:48px 48px,48px 48px,auto;background-position:center}
-  .node .pimg{image-rendering:auto}
-  .node .node-halo{
-    fill:url(#node-halo-grad);opacity:0;pointer-events:none;transition:opacity .2s}
-  .node.run .node-halo{opacity:.34}
-  .node.selnode .node-halo{opacity:.24}
-  #net.focus .node.hl .node-halo{opacity:.2}
-  .node .portrait-shade{fill:var(--shade);opacity:.08;pointer-events:none;transition:opacity .15s}
-  .node.run .portrait-shade{opacity:0}
-  .node.finished .portrait-shade,.node.gone .portrait-shade{opacity:.54}
-  .node.retired .portrait-shade{opacity:.66}
-  .node.run .pimg,.node.run .portrait-shade,.node.run .prole,.node.run .dot{
-    transform:scale(1.2);transform-box:fill-box;transform-origin:center}
-  .node.finished .pimg,.node.finished .portrait-shade,
-  .node.finished .prole,.node.finished .dot{
-    transform:scale(.78);transform-box:fill-box;transform-origin:center}
-  .node.gone .pimg,.node.gone .portrait-shade,
-  .node.gone .prole,.node.gone .dot{
-    transform:scale(.72);transform-box:fill-box;transform-origin:center}
-  .node.sp-none .dot{fill:var(--ink-faint)}
-  .node.sp-parent .dot{fill:var(--ln-local)}
-  .node.sp-child .dot{fill:var(--ln-remote)}
-  .node.sp-both .dot{fill:var(--ln-delegate)}
-  .node .prole{stroke:var(--ink-faint);stroke-width:1.55}
-  .node.sp-parent .prole{stroke:var(--ln-local)}
-  .node.sp-child .prole{stroke:var(--ln-remote)}
-  .node.sp-both .prole{stroke:var(--ln-delegate)}
-  .node .ring{stroke:var(--ink-dim);stroke-width:1.1;opacity:0}
-  .node.run .ring{opacity:0}
-  .node.selnode .ring{opacity:1;stroke:var(--amber);stroke-width:1.25}
-  .node .ctx-track,.node .ctx-arc-glow,.node .ctx-arc{
-    fill:none;stroke-linecap:round;transform:rotate(-90deg);
-    transform-box:fill-box;transform-origin:center}
-  .node .ctx-track{stroke:rgba(236,229,214,.1);stroke-width:1.3}
-  .node .ctx-arc-glow{stroke:var(--amber);stroke-width:4.2;opacity:.16}
-  .node .ctx-arc{stroke:var(--amber);stroke-width:1.55}
-  .node .ctx-arc-glow.ctx-low{stroke:var(--alert);opacity:.22}
-  .node .ctx-arc.ctx-low{stroke:var(--alert)}
-  .node .motion-ring{
-    fill:none;stroke:var(--amber);stroke-width:1.6;stroke-linecap:round;
-    stroke-dasharray:30 70;opacity:0;transform-box:fill-box;transform-origin:center}
-  .node.act-work .motion-ring{opacity:.9;animation:motion-spin 1.5s linear infinite}
-  @keyframes motion-spin{to{transform:rotate(360deg)}}
-  .node text{
-    font-family:var(--mono);font-weight:500;font-size:10px;letter-spacing:.055em;
-    stroke:var(--bg);stroke-width:2.2px}
-  .node text:not([class]){
-    font-family:var(--serif);font-weight:500;font-size:10.5px;letter-spacing:.02em}
-  .node.run text:not([class]){fill:var(--ink);font-size:11px;font-weight:500}
-  .node .annot-lab{
-    font-family:var(--mono);font-size:6.8px;font-weight:500;
-    letter-spacing:.13em;fill:var(--ink-dim)}
-  .node .annot-pill{
-    fill:rgba(17,19,25,.72);stroke:rgba(255,255,255,.09);stroke-width:.75}
-  /* Murmur balloon: the same weight as the role pill next to it. */
-  .node .murmur .mbp,.node .murmur .mtail{
-    fill:var(--panel);fill-opacity:.94;
-    stroke:var(--ink-dim);stroke-opacity:.45;stroke-width:.75;stroke-linejoin:round}
-  .node .murmur .mtail{fill-opacity:1}
-  .node .murmur .mtx{
-    font-family:var(--mono);font-weight:500;font-size:9px;letter-spacing:.02em;
-    fill:var(--ink)}
-  .node .provider-badge{pointer-events:none}
-  .node .provider-seat-shadow{fill:rgba(0,0,0,.45)}
-  .node .provider-seat{
-    fill:rgba(17,19,25,.9);stroke:rgba(255,255,255,.14);stroke-width:.8}
-  .node .provider-local{--provider-local-lime:#c3d77b}
-  .node .provider-local-ring{stroke:var(--provider-local-lime);stroke-width:1.1}
   /* Local の SVG 全体を黒くせず、既存の light 処理は maker 画像へ適用する。 */
   html[data-color-theme="light"] .idrow .prov-logo.prov-local,
   html[data-color-theme="light"] .idrow .prov-logo.prov-local.on{filter:none}
-  .node .provider-logo{opacity:.82}
-  .node.run .provider-logo{opacity:.96}
-  .node.finished .provider-badge,.node.gone .provider-badge{opacity:.48}
-  .node.retired .provider-badge{opacity:.26}
-  .edge{stroke:var(--ink-dim);opacity:.22}
-  .edge.spawn{
-    stroke:var(--ln-delegate);opacity:.4;stroke-width:1.25!important;
-    stroke-dasharray:none!important}
-  .edge-count{
-    fill:var(--ink-dim);stroke:var(--bg);stroke-width:2.4;
-    font-family:var(--mono);font-size:9px;font-weight:500}
-  .peer-clouds-layer{pointer-events:none}
-  .peer-cloud{transition:opacity .18s ease}
-  .peer-cloud.tone-local{--cloud-rgb:242,182,90;--cloud-ink:#f2b65a;--cloud-ink-light:#8a5608}
-  .peer-cloud.tone-peer-a{--cloud-rgb:104,182,214;--cloud-ink:#68b6d6;--cloud-ink-light:#1b6582}
-  .peer-cloud.tone-peer-b{--cloud-rgb:180,142,240;--cloud-ink:#b48ef0;--cloud-ink-light:#5a3c96}
-  .peer-cloud.tone-peer-c{--cloud-rgb:99,201,138;--cloud-ink:#63c98a;--cloud-ink-light:#1f6f42}
-  .peer-cloud.tone-peer-d{--cloud-rgb:232,127,154;--cloud-ink:#e87f9a;--cloud-ink-light:#8f2b48}
-  .peer-cloud-veil{opacity:.85}
-  .peer-cloud-core{opacity:.92}
-  .peer-cloud-pill{
-    fill:rgba(15,18,24,.84);stroke:rgba(var(--cloud-rgb),.42);stroke-width:1}
-  .peer-cloud-text{
-    font-family:var(--mono);font-size:10px;font-weight:600;
-    letter-spacing:.08em;fill:var(--cloud-ink)}
-  .peer-cloud-shape{fill:var(--cloud-ink)}
-  .peer-cloud-emoji{
-    font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
-    font-size:11px;line-height:1}
-  #net.focus .peer-cloud{opacity:.48}
-  html[data-color-theme="light"] #net .peer-cloud .peer-cloud-text,
-  html[data-color-theme="light"] #net .peer-cloud .peer-cloud-shape{
-    fill:var(--cloud-ink-light,color-mix(in srgb,var(--cloud-color,var(--cloud-ink)) 62%,#14120e))}
-  html[data-color-theme="light"] #net .peer-cloud[data-custom-color="1"] .peer-cloud-text,
-  html[data-color-theme="light"] #net .peer-cloud[data-custom-color="1"] .peer-cloud-shape{
-    fill:color-mix(in srgb,var(--cloud-color,var(--cloud-ink)) 62%,#14120e)}
-  html[data-color-theme="light"] .peer-cloud-veil{opacity:.95}
-  html[data-color-theme="light"] .peer-cloud-core{opacity:1}
-  html[data-color-theme="light"] .peer-cloud-pill{
-    fill:rgba(252,250,245,.92);stroke:rgba(var(--cloud-rgb),.74);stroke-width:1.1}
-  #net .node.remote-node .ring{
-    stroke:var(--machine-color,#68b6d6);stroke-opacity:.55;opacity:1;stroke-width:1.25}
-  #net .node.remote-node.finished .ring,
-  #net .node.remote-node.gone .ring{opacity:.72}
-  #net .node.remote-node.retired .ring{opacity:.45}
-  #net .node.remote-node.selnode .ring{
-    opacity:1;stroke:var(--machine-color,var(--amber));stroke-opacity:1;stroke-width:1.45}
-  #net .node.remote-node.act-work .motion-ring{
-    stroke:var(--machine-color,#68b6d6);opacity:1;
-    filter:drop-shadow(0 0 4px rgb(var(--machine-rgb,104,182,214)/.72))}
-  .mobile #net .node.remote-node.act-work[data-decode-active] .motion-ring{
-    filter:drop-shadow(0 0 calc(max(.28,var(--decode-ring-glow,0))*14px) rgb(var(--machine-rgb,104,182,214)/max(.65,var(--decode-ring-glow,0))))}
   .machine-badge{
     display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
   .machine-badge-shape{width:9px;height:9px;flex:none;display:inline-block}
@@ -2406,10 +2039,6 @@
     opacity:0!important;pointer-events:none!important;
     transform:translateY(-10px)!important;
     transition:opacity .18s ease,transform .18s ease}
-  #net.dense .node text,#net.dense .annot-pill,#net.dense .annot-lab,
-  #net.dense .edge-count,#net.dense .provider-badge,#net.dense .ctx-track,
-  #net.dense .ctx-arc,#net.dense .ctx-arc-glow,
-  #net.dense .askbub,#net.dense .qbub{display:none}
   /* Replay owns its own transient ? overlay.  Suppress live bubbles while the
      replay layer is active so one state never renders two intervention glyphs. */
   body.replay-on .node .askbub,
@@ -2662,7 +2291,7 @@
     border-color:var(--hair);border-left:2px solid var(--amber)}
   .bub.tool .tk,.bub.tool.res .tk{color:var(--amber)}
   @media (prefers-reduced-motion:reduce){
-    .node.act-work .motion-ring,.legend .motion-sample.working{animation:none}}
+    .legend .motion-sample.working{animation:none}}
   @media (max-width:760px){
     main{grid-template-columns:1fr;padding-left:13px;padding-right:13px}
     body>header{padding:9px 13px}.gauges{display:none}.controls{width:100%}
@@ -2730,6 +2359,7 @@
 .effort-not-supported{display:block;font:12px/1.5 var(--sans);color:var(--ink-dim);padding:4px 0}
   #wsl-anchor[hidden]{display:none}
 </style>
+<link rel="stylesheet" href="/network_graph.css">
 <link rel="stylesheet" href="theme_light.css">
 <link rel="stylesheet" href="mail_markdown.css">
 <link rel="stylesheet" href="help_map.css">

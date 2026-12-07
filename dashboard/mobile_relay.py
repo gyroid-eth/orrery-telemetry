@@ -318,6 +318,7 @@ def static_assets(root=HERE):
         '/reader_send_motion.js': (root/'mobile/reader_send_motion.js', 'text/javascript; charset=utf-8'),
         '/reader_send_motion.css': (root/'mobile/reader_send_motion.css', 'text/css; charset=utf-8'),
         '/network_core.js': (root/'network_core.js', 'text/javascript; charset=utf-8'),
+        '/network_graph.css': (root/'network_graph.css', 'text/css; charset=utf-8'),
         '/local_model_makers.js': (root/'local_model_makers.js', 'text/javascript; charset=utf-8'),
         '/network_node.js': (root/'network_node.js', 'text/javascript; charset=utf-8'),
     }
