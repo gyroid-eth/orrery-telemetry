@@ -15824,6 +15824,7 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/conversation/document",
+    "/view/conversation/path",
     "/view/terminal/targets",
     "/view/terminal/preview",
     "/view/terminal/prepare",

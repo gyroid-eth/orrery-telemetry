@@ -135,23 +135,33 @@ def test_conversation_route_requires_owner_and_outer_host():
 class Cockpit(BaseHTTPRequestHandler):
     requests = []
     reply = None
+    post_reply = None
     def log_message(self, *a):
         pass
-    def do_GET(self):
-        type(self).requests.append((self.path, dict(self.headers)))
-        status, payload = type(self).reply(parse_qs(urlsplit(self.path).query))
+    def send_json(self, status, payload):
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+    def do_GET(self):
+        type(self).requests.append((self.path, dict(self.headers)))
+        status, payload = type(self).reply(parse_qs(urlsplit(self.path).query))
+        self.send_json(status, payload)
+    def do_POST(self):
+        type(self).requests.append((self.path, dict(self.headers)))
+        payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
+        status, value = ((type(self).post_reply(payload) if type(self).post_reply
+                          else (404, {'ok': False, 'error': 'not_found'})))
+        self.send_json(status, value)
 
 
 @contextmanager
 def cockpit(reply):
     Cockpit.requests = []
     Cockpit.reply = staticmethod(reply)
+    Cockpit.post_reply = None
     server = ThreadingHTTPServer(('127.0.0.1', 0), Cockpit)
     with serving(server) as port:
         yield port
@@ -1008,3 +1018,77 @@ def test_generated_notification_is_a_short_activity_not_a_user_message():
     assert event['kind'] == 'tool' and event['role'] == 'assistant'
     assert event['text'] == 'Background task completed · check'
     assert 'system_detail' not in event and '/fixture/' not in json.dumps(event)
+
+
+# --- literal body paths reuse the cockpit's existing probe and click routes ---
+
+def test_probe_paths_and_clicked_path_preview_use_existing_cockpit_routes():
+    texts = ['/tmp/reader-path/report.md and', '/tmp/reader-path/absent.md']
+    def post(payload):
+        if 'texts' in payload:
+            assert payload == {'texts': texts}
+            return 200, {'ok': True, 'paths': [
+                {'shown': '/tmp/reader-path/report.md', 'path': '/tmp/reader-path/report.md'}, None]}
+        assert payload == {'path': '/tmp/reader-path/report.md'}
+        return 200, {'ok': True, 'kind': 'text', 'mime': 'text/plain', 'text': '# Report',
+                     'label': 'report.md', 'truncated': False, 'document': 'c' * 32,
+                     'document_path': '/tmp/reader-path/report.md'}
+    with cockpit(lambda q: (200, {'ok': True, 'events': [], 'has_older': False})) as port:
+        Cockpit.post_reply = staticmethod(post)
+        client = history.HistoryClient(port)
+        assert client.probe_paths('Vega', texts) == {
+            'ok': True, 'paths': [{'shown': '/tmp/reader-path/report.md',
+                                   'path': '/tmp/reader-path/report.md'}, None]}
+        preview = client.path('Vega', '/tmp/reader-path/report.md')
+    assert [urlsplit(path).path for path, _ in Cockpit.requests] == [
+        '/telemetry/conversation/path-probe', '/telemetry/conversation/path-image']
+    assert history.TOKEN.fullmatch(preview['document'])
+    assert preview['document_path'] == '/tmp/reader-path/report.md'
+    assert 'path' not in preview
+
+
+def test_path_and_probe_inputs_are_refused_before_cockpit(monkeypatch):
+    client = history.HistoryClient(1)
+    monkeypatch.setattr(client, '_get', lambda *a, **k: pytest.fail('must not reach cockpit'))
+    for value in ['relative.md', '', '/tmp/' + 'x' * 2000, '/tmp/bad\npath']:
+        with pytest.raises(history.HistoryUnavailable):
+            client.path('Vega', value)
+    for texts in [[], ['x'] * 33, ['x' * 2001], ['bad\x00'], ['ok'] * 32 + ['extra']]:
+        with pytest.raises(history.HistoryUnavailable):
+            client.probe_paths('Vega', texts)
+
+
+def test_relay_path_route_probes_and_previews_a_known_agent():
+    def post(payload):
+        if 'texts' in payload:
+            return 200, {'ok': True, 'paths': [
+                {'shown': '/tmp/reader-path/report.md', 'path': '/tmp/reader-path/report.md'}
+                if len(payload['texts']) == 1 else None for _ in payload['texts']]}
+        return 200, {'ok': True, 'kind': 'text', 'mime': 'text/plain', 'text': '# Report',
+                     'label': 'report.md', 'truncated': False, 'document': 'c' * 32,
+                     'document_path': '/tmp/reader-path/report.md'}
+    with cockpit(lambda q: (200, {'ok': True, 'events': [], 'has_older': False})) as cport:
+        Cockpit.post_reply = staticmethod(post)
+        with serving(reader(client=history.HistoryClient(cport))) as port:
+            headers = {**OWNER, 'Content-Type': 'application/json',
+                       'Origin': 'https://' + OWNER['Host']}
+            def request(payload):
+                con = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    con.request('POST', '/view/conversation/path', body=history.encode(payload),
+                                headers=headers)
+                    response = con.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    con.close()
+            status, value = request({'name': 'Vega', 'texts': ['/tmp/reader-path/report.md']})
+            assert status == 200 and value['paths'][0]['path'] == '/tmp/reader-path/report.md'
+            status, value = request({'name': 'Vega', 'path': '/tmp/reader-path/report.md'})
+            assert status == 200 and value['kind'] == 'text' and history.TOKEN.fullmatch(value['document'])
+            assert request({'name': 'Atlas', 'path': '/tmp/reader-path/report.md'})[0] == 200
+            assert request({'name': 'Nobody', 'path': '/tmp/reader-path/report.md'})[0] == 404
+            assert request({'name': 'Vega', 'path': 'relative.md'})[0] == 400
+            assert request({'name': 'Vega', 'path': '/tmp/x', 'extra': 1})[0] == 400
+            assert request({'name': 'Vega', 'texts': []})[0] == 400
+            status, value = request({'name': 'Vega', 'texts': ['/' + 'x' * 1000] * 20})
+            assert status == 200 and value['paths'] == [None] * 20

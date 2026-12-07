@@ -40,7 +40,10 @@ def test_shown_image_is_outside_folded_tools_and_opens_existing_preview(phone,th
     assert js("document.querySelector('[data-shown-for=shown]').hidden===false")
     assert js("document.querySelector('[data-id=shown] .previewable')!==null")
     assert js("document.querySelector('[data-shown-for=shown]').innerText.includes('notes.md')")
-    assert js("document.querySelector('[data-shown-for=shown] .conversation-chip').tagName")== 'SPAN'
+    assert js("document.querySelector('[data-shown-for=shown] .conversation-chip').tagName")== 'BUTTON'
+    js("document.querySelector('[data-shown-for=shown] .conversation-chip').click()")
+    wait("document.querySelector('.conversation-preview-image')?.naturalWidth===640")
+    js("document.querySelector('.conversation-preview-close').click()")
     assert any('thumbnail=1' in path for path in state['get_calls'])
     js((ROOT/'dashboard/theme_core.js').read_text())
     js((ROOT/'dashboard/theme_controller.js').read_text())
@@ -209,3 +212,38 @@ def test_offscreen_thumbnail_waits_until_the_reader_scrolls_to_it(phone):
     assert not any('thumbnail=1' in p for p in state['get_calls'])
     js("document.querySelector('.conversation-list').scrollTop=0")
     wait("document.querySelector('.conversation-thumbnail-image')?.naturalWidth===320")
+
+
+def test_bare_backtick_and_markdown_paths_open_the_existing_preview(phone, tmp_path):
+    _, js, wait, state = phone
+    note = tmp_path / '資料 (draft).md'
+    note.write_text('# Notes\n\nBody\n')
+    picture = tmp_path / '図 1.PNG'
+    picture.write_bytes(png(640, 320))
+    home = '~/notes/図.md'
+    home_target = '/home/fixture/notes/図.md'
+    state['path_files'] = [str(note), home, str(picture)]
+    state['path_targets'] = {home: home_target}
+    state['path_previews'] = {
+        str(note): dict(ok=True, kind='text', mime='text/plain', text='# Notes\n\nBody\n',
+                        label=note.name, truncated=False, document='c' * 32,
+                        document_path=str(note)),
+        home_target: dict(ok=True, kind='text', mime='text/plain', text='# Home note\n',
+                          label='図.md', truncated=False, document='d' * 32, document_path=home_target),
+        str(picture): image(png(640, 320), width=640, height=320, label=picture.name),
+    }
+    state['events'] = [dict(id='paths', kind='text', role='assistant', ts='',
+                            text=f'本文 {note} と `{home}`。\n\n[資料](<{note}>)\n\n{picture}')]
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelectorAll('[data-id=paths] a[data-local-path]').length>=4", 8)
+    assert js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+              ".map(a=>a.dataset.localPath)") == [str(note), home_target, str(note), str(picture)]
+    assert any(call.get('texts') and str(note) in call['texts'][0] for call in state.get('path_calls', []))
+    js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+       ".find(a=>a.textContent==='資料').click()")
+    wait("document.querySelector('.conversation-preview-markdown h1')?.textContent==='Notes'")
+    js("document.querySelector('.conversation-preview-close').click()")
+    js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+       ".find(a=>a.dataset.localPath.endsWith('.PNG')).click()")
+    wait("document.querySelector('.conversation-preview-image')?.naturalWidth===640")
+    assert js("document.querySelector('.conversation-preview').getAttribute('aria-label')") == 'Preview of 図 1.PNG'
