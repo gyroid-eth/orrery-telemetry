@@ -195,6 +195,7 @@ html[data-color-theme=light] .mobile #net {
     radial-gradient(ellipse 68% 62% at 50% 42%,rgb(var(--theme-ink-rgb) / .045),transparent 72%);
 }
 #net svg.mobile-icon{position:static;inset:auto;width:19px;height:19px;cursor:inherit}
+#net .machine-badge svg,#net .graph-status-machine svg{position:static;inset:auto;width:10px;height:10px;flex:0 0 auto;cursor:inherit;display:inline-block}
 .mobile #net .node:is(.finished,.retired,.gone,.unknown){opacity:.55}
 .mobile #net .node:is(.finished,.retired,.gone,.unknown) .pimg{transform:none}
 .mobile #net .node:is(.finished,.retired,.gone,.unknown) .portrait-shade{opacity:.18}
@@ -240,7 +241,7 @@ html[data-color-theme=light] .graph-status-flag.ask{color:#a1382e}
 html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .mobile #net .graph-status-agent .badge{inset:auto -3px -3px auto;width:15px;height:15px;cursor:inherit}
 .mobile .graph-status-agents p{padding:10px 8px;color:var(--ink-dim)}
-.machine-badge{display:inline-flex;align-items:center;gap:4px;min-width:0;vertical-align:middle}
+.machine-badge{display:inline-flex;align-items:center;gap:5px;min-width:0;vertical-align:middle}
 .machine-badge-shape{width:9px;height:9px;flex:none;display:inline-block}
 .machine-badge-emoji{font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;font-size:11px;line-height:1;font-style:normal;flex:none}
 .machine-badge-name{color:var(--machine-color,inherit);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
