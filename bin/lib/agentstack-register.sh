@@ -695,6 +695,69 @@ print(program + "\t" + model)
 ' "$2"
 }
 
+# Group one whois reply read from stdin into available | occupied | unknown.
+#
+# Current Mail reports a free name as a typed tool error, and a name owned by
+# a pre-cutover project as AGENT_ORIGIN_MISMATCH. Older Mail has no typed
+# errors at all, so a reply without one falls back to the wording rules this
+# launcher used before the codes existed:
+#   - "requires registration_token" / "already authenticated" -> occupied
+#   - "not found" / "does not exist" / "no such agent" / "unknown agent" -> available
+# A typed error wins over the text. Anything else - including older Mail's
+# "does not match the original Mail project", whose text is identical to the
+# current origin-mismatch message - is unknown, never a free name.
+ags_classify_agent_name_response() {
+  local response
+  response="$(cat)"
+  case "$(printf '%s' "$response" | ags_classify_mcp_response)" in
+    ok)
+      if [[ -n "$(printf '%s' "$response" | ags_extract_agent_name)" ]]; then
+        printf 'occupied\n'
+      else
+        printf 'unknown\n'
+      fi
+      ;;
+    tool-error)
+      printf '%s' "$response" | "${AGENTSTACK_PYTHON:-python3}" -c '
+import json, re, sys
+
+try:
+    reply = json.load(sys.stdin)
+except Exception:
+    print("unknown")
+    raise SystemExit(0)
+
+result = reply.get("result", reply) if isinstance(reply, dict) else None
+if not isinstance(result, dict):
+    print("unknown")
+    raise SystemExit(0)
+
+structured = result.get("structuredContent")
+error = structured.get("error") if isinstance(structured, dict) else None
+code = error.get("type") if result.get("isError") is True and isinstance(error, dict) else None
+if isinstance(code, str):
+    print({"NOT_FOUND": "available", "AGENT_ORIGIN_MISMATCH": "occupied"}.get(code, "unknown"))
+    raise SystemExit(0)
+
+text = "\n".join(
+    part.get("text", "")
+    for part in (result.get("content") or [])
+    if isinstance(part, dict) and isinstance(part.get("text"), str)
+)
+if re.search(r"requires[ _]registration_token|already authenticated", text, re.I):
+    print("occupied")
+elif re.search(r"not found|does not exist|no such agent|unknown agent", text, re.I):
+    print("available")
+else:
+    print("unknown")
+'
+      ;;
+    *)
+      printf 'unknown\n'
+      ;;
+  esac
+}
+
 ags_agent_name_status_once() {
   if ags_global_context_selected; then
     local context_mode
@@ -703,39 +766,11 @@ ags_agent_name_status_once() {
   fi
   local project_key="$1" lookup_name="$2" response
   if ! response="$(ags_mcp_call "whois" "project_key=$project_key" "agent_name=$lookup_name" \
-    include_recent_commits=false format=json 2>/dev/null)"; then
+    include_recent_commits=false format=json 2>/dev/null)" || [[ -z "$response" ]]; then
     printf 'unknown\n'
     return 0
   fi
-
-  # Only a typed whois error can establish absence. Text-only errors, auth
-  # failures and successful replies without a profile are inconclusive.
-  case "$(ags_classify_mcp_response <<<"$response")" in
-    ok)
-      if [[ -n "$(ags_extract_agent_name <<<"$response")" ]]; then
-        printf 'occupied\n'
-        return 0
-      fi
-      ;;
-    tool-error)
-      "${AGENTSTACK_PYTHON:-python3}" -c '
-import json, sys
-
-reply = json.load(sys.stdin)
-result = reply.get("result", reply)
-structured = result.get("structuredContent")
-error = structured.get("error") if isinstance(structured, dict) else None
-code = error.get("type") if result.get("isError") is True and isinstance(error, dict) else None
-if code == "NOT_FOUND":
-    print("available")
-elif code == "AGENT_ORIGIN_MISMATCH":
-    print("occupied")
-else:
-    print("unknown")
-' <<<"$response" && return 0
-      ;;
-  esac
-  printf 'unknown\n'
+  printf '%s\n' "$response" | ags_classify_agent_name_response
 }
 
 ags_agent_name_status() {

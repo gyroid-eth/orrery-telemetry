@@ -18,8 +18,8 @@ from _installed_client_payload import copy_client_library
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Current ORRERY Mail reports a free name as a typed tool error, not as prose.
-# A text-only "agent not found" is deliberately inconclusive (see
-# test_name_availability.py), so the whois stub must carry the same shape.
+# The whois stub carries that shape so these tests exercise the current
+# protocol; older Mail's text-only reply is covered by test_name_availability.py.
 _WHOIS_NOT_FOUND_RESPONSE = (
     '{"jsonrpc":"2.0","id":"1","result":{"isError":true,'
     '"content":[{"type":"text","text":"Error calling tool whois: agent not found"}],'

@@ -41,6 +41,16 @@ def _whois_error(code: str | None, message: str) -> str:
 _ORIGIN_MESSAGE = "The agent does not match the original Mail project."
 _NOT_FOUND = _whois_error("NOT_FOUND", _ORIGIN_MESSAGE)
 _SERVER_ERROR = _whois_error("DATABASE_ERROR", "internal server error")
+# Mail versions before the typed error codes describe a free name only in the
+# message text. Those replies must keep classifying the way they did then.
+_LEGACY_NOT_FOUND = _whois_error(
+    None, "Agent 'Free-Bohr' not found in project '/p'."
+)
+_LEGACY_AUTH_WALL = _whois_error(
+    None,
+    "whois requires registration_token for agent 'Live-Bohr', unless this MCP "
+    "session has already authenticated as that agent.",
+)
 
 
 def _run_bash(script: str, env: dict[str, str] | None = None,
@@ -74,17 +84,92 @@ def _status(response: str) -> str:
     return _run_bash(script, {"STUB_RESPONSE": response}).stdout.strip()
 
 
+_SPAWN = _ROOT / "hooks" / "spawn_child.sh"
+
+
+def _child_status(response: str) -> str:
+    """Classify one stubbed whois response on the direct-launch path.
+
+    The real child_agent_name_status is extracted from spawn_child.sh and run
+    against a stubbed transport, so the shared classification is exercised
+    exactly as the launcher uses it.
+    """
+    text = _SPAWN.read_text(encoding="utf-8")
+    start = text.index("child_agent_name_status() {")
+    end = text.index("\nchild_agent_exists()", start)
+    script = (
+        f'source "{_LIB}" >/dev/null 2>&1; '
+        'PROJECT_KEY=/p; '
+        'call_mcp() { printf \'%s\' "$STUB_RESPONSE"; }; '
+        + text[start:end]
+        + '\nchild_agent_name_status "Some-Bohr"'
+    )
+    return _run_bash(script, {"STUB_RESPONSE": response}).stdout.strip()
+
+
 def test_status_classifies_every_whois_outcome():
     assert _status(_FOUND) == "occupied"
     assert _status(_NOT_FOUND) == "available"
     assert _status(_whois_error("AGENT_ORIGIN_MISMATCH", _ORIGIN_MESSAGE)) == "occupied"
     assert _status(_whois_error("PERMISSION_ERROR", "registration token not found")) == "unknown"
     assert _status(_whois_error("PROJECT_NOT_FOUND", "project not found")) == "unknown"
-    assert _status(_whois_error(None, "agent not found")) == "unknown"
     assert _status(_SERVER_ERROR) == "unknown"
     assert _status('{"jsonrpc":"2.0","id":"1","result":{"structuredContent":{}}}') == "unknown"
     assert _status('{"jsonrpc":"2.0","id":"1","error":{"code":-32603,"message":"NOT_FOUND"}}') == "unknown"
     assert _status("") == "unknown"
+
+
+def test_status_keeps_the_legacy_wording_rules_for_older_mail():
+    # No typed error: behave exactly as the launcher did before the codes.
+    assert _status(_LEGACY_NOT_FOUND) == "available"
+    assert _status(_LEGACY_AUTH_WALL) == "occupied"
+    assert _status(_whois_error(None, "no such agent")) == "available"
+    assert _status(_whois_error(None, "unknown agent")) == "available"
+    assert _status(_whois_error(None, "does not exist")) == "available"
+    assert _status(_whois_error(None, "already authenticated")) == "occupied"
+    # The old origin-mismatch text cannot be told apart from the current one,
+    # so it stays unknown instead of becoming a free name.
+    assert _status(_whois_error(None, _ORIGIN_MESSAGE)) == "unknown"
+    assert _status(_whois_error(None, "internal server error")) == "unknown"
+    # Some old transports signal the failure with the text envelope alone.
+    text_only = (
+        '{"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text",'
+        '"text":"Error calling tool \'whois\': Agent \'Free-Bohr\' not found '
+        'in project \'/p\'."}]}}'
+    )
+    assert _status(text_only) == "available"
+
+
+def test_typed_error_wins_over_the_legacy_text():
+    # New Mail types the origin mismatch; the message text alone would read as
+    # unknown, but the code says the name belongs to another project.
+    assert _status(_whois_error("NOT_FOUND", "not found in project")) == "available"
+    assert _status(_whois_error("AGENT_ORIGIN_MISMATCH", "not found")) == "occupied"
+    assert _status(_whois_error("PROJECT_NOT_FOUND", "not found")) == "unknown"
+
+
+def test_direct_launch_picker_uses_the_shared_classification():
+    # The direct-launch picker used to ignore result.isError, so a tool error
+    # with no top-level JSON-RPC error read as a free name.
+    assert _child_status(_FOUND) == "occupied"
+    assert _child_status(_NOT_FOUND) == "available"
+    assert _child_status(_LEGACY_NOT_FOUND) == "available"
+    assert _child_status(_whois_error("AGENT_ORIGIN_MISMATCH", _ORIGIN_MESSAGE)) == "occupied"
+    assert _child_status(_LEGACY_AUTH_WALL) == "occupied"
+    assert _child_status(_whois_error(None, _ORIGIN_MESSAGE)) == "unknown"
+    assert _child_status(_whois_error("PERMISSION_ERROR", "authentication failed")) == "unknown"
+    assert _child_status(_SERVER_ERROR) == "unknown"
+    assert _child_status("") == "unknown"
+
+
+def test_direct_launch_picker_no_longer_has_its_own_error_rule():
+    text = _SPAWN.read_text(encoding="utf-8")
+    start = text.index("child_agent_name_status() {")
+    end = text.index("\nchild_agent_exists()", start)
+    block = text[start:end]
+    assert "ags_classify_agent_name_response" in block
+    assert "mcp_response_has_error" not in block
+    assert "grep -qiE" not in block
 
 
 def test_status_checks_normalized_name_after_exact_miss():
