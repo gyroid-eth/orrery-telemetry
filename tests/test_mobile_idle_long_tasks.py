@@ -1,7 +1,11 @@
 """An idle phone page must not build long tasks or redraw unchanged Mail rows."""
 import time
+from pathlib import Path
 
 from mobile_reader_browser import phone
+
+PORTRAIT = (Path(__file__).resolve().parents[1] / 'dashboard/portraits_64/Curie.png').read_bytes()
+FLUSH = "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))"
 
 
 def agents(count=20, remote=False):
@@ -46,8 +50,8 @@ def peer_snapshot(count=8, machines=False):
     )
 
 
-def load(js, state, *, mail=48, states=12, peer_count=0, machines=False):
-    rows = agents()
+def load(js, state, *, mail=48, states=12, peer_count=0, machines=False, count=20):
+    rows = agents(count)
     state['snapshot']['agents'] = rows
     state['snapshot']['graph'].update(
         nodes=rows,
@@ -126,6 +130,65 @@ def test_peer_refresh_updates_meters_without_rebuilding_the_menu(phone):
     wait("[...document.querySelectorAll('.graph-status-agents .agent-context-meter')]"
          ".map(m=>m.getAttribute('aria-valuenow')).join(',')!==metersBefore", 5)
     assert js("document.querySelector('.graph-status-agents .graph-status-agent')===savedButton")
+
+
+def test_animated_graph_does_not_measure_layout_on_every_frame(phone):
+    client, js, wait, state = phone
+    js("OrreryMobileTerminal.close()")
+    state['portrait'] = PORTRAIT
+    load(js, state, mail=0, states=0, count=28)
+    wait("testNetwork?.agents.length===28", 12)
+    js("testNetwork.mode='all';testNetwork.layoutKey='';testNetwork.renderKey='';"
+       "testNetwork.update(testNetwork.snapshot);testNetwork.fit();")
+    wait("testNetwork.elements.node.size===28", 10)
+    js("new Promise(r=>setTimeout(r,2000))")
+    install(js, client)
+    js("""window.bboxCalls=0;window.rectCalls=0;
+      const bbox=SVGGraphicsElement.prototype.getBBox;
+      SVGGraphicsElement.prototype.getBBox=function(){bboxCalls++;return bbox.call(this);};
+      const rect=Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect=function(){
+        if(this.id==='gsvg')rectCalls++;return rect.call(this);};""")
+    tasks = long_tasks(client, js, "testNetwork.hot=180;testNetwork.run()", 1.5)
+    # The direct cause is measurable: a frame must not re-measure the cloud
+    # text or the SVG box. Long tasks below are a sanity bound; the acceptance
+    # window is measured separately over 30 settled seconds.
+    assert js("bboxCalls") <= 3
+    assert js("rectCalls") <= 4
+    assert all(duration <= 100 for duration in tasks), tasks
+
+
+def test_resize_drops_the_cached_box_before_reflow(phone):
+    client, js, wait, state = phone
+    js("OrreryMobileTerminal.close()")
+    load(js, state, mail=0, states=0)
+    wait("testNetwork?.agents.length===20", 12)
+    js("testNetwork.pause();testNetwork.hot=0;testNetwork.rect=null;testNetwork.dimensions();")
+    before = js("testNetwork.viewport.w")
+    client.call('Emulation.setDeviceMetricsOverride', width=844, height=390, deviceScaleFactor=2, mobile=True)
+    wait("window.innerWidth===844", 5)
+    js("new Promise(r=>setTimeout(r,120))")
+    assert js("testNetwork.raf") > 0
+    assert js("testNetwork.viewport.w") > before
+
+
+def test_graph_shown_after_hidden_measures_the_real_box(phone):
+    client, js, wait, state = phone
+    js("OrreryMobileTerminal.close()")
+    load(js, state, mail=0, states=0)
+    wait("testNetwork?.agents.length===20", 12)
+    client.call('Emulation.setDeviceMetricsOverride', width=844, height=390, deviceScaleFactor=2, mobile=True)
+    wait("window.innerWidth===844", 5)
+    js("testNetwork.pause()")
+    # Hide, take the 0×0 reading, and show again in one task: the observer
+    # cannot clear the cached box between those steps.
+    dims = js("(()=>{const panel=document.getElementById('graph-panel');panel.hidden=true;"
+              "testNetwork.rect=null;testNetwork.dimensions();panel.hidden=false;"
+              "const d=testNetwork.dimensions();return [d.w,d.h];})()")
+    measured = js("[document.getElementById('gsvg').getBoundingClientRect().width,"
+                  "document.getElementById('gsvg').getBoundingClientRect().height]")
+    assert measured[0] > 0 and measured[1] > 0
+    assert abs(dims[0] - measured[0]) <= 1 and abs(dims[1] - measured[1]) <= 1
 
 
 def test_mail_page_response_reuses_rows_without_long_tasks(phone):

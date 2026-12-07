@@ -29,6 +29,10 @@ class NetworkView{
   this.highlighted='';this.dragged='';this.draggedNodes=new Map();this.bgPointers=new Map();
   this.peerSnap=null;this.peerFetchedAt=0;this.peerPending=false;this.graphSpawn=[];
   this.onOpen=onOpen;this.onPeerUpdate=onPeerUpdate;
+  // The SVG's box is stable while the graph animates. Reading it per frame
+  // forces layout; invalidate only when it can actually change.
+  this.rect=null;
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{this.rect=null;}).observe(this.svg);
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
   this.focusNames=new Map();
   try{
@@ -38,14 +42,25 @@ class NetworkView{
   core.createDefs(this.svg);this.initControls();this.initPointers();
   this.comets=new window.OrreryMobileComets.MailComets(this);
  }
- dimensions(){const r=this.svg.getBoundingClientRect();return {w:r.width||354,h:r.height||350};}
+ measure(){
+  let rect=this.rect;
+  if(!rect){
+   const r=this.svg.getBoundingClientRect();
+   rect={w:r.width,h:r.height};
+   // A hidden panel measures 0×0. Remembering that would make the first
+   // synchronous fit after it is shown use the 354×350 fallback.
+   if(rect.w>0&&rect.h>0)this.rect=rect;
+  }
+  return rect;
+ }
+ dimensions(){const r=this.measure();return {w:r.w||354,h:r.h||350};}
  world(size=this.map.size){
   const scale=this.mode==='all'?1:Math.max(1,Math.sqrt(size/18));
   const baseW=this.mode==='all'?1050:600*scale;
   const baseH=this.mode==='all'?850:480*scale;
-  const r=this.svg.getBoundingClientRect();
-  if(r.width>0&&r.height>0){
-   const ratio=Math.max(0.45,Math.min(2.2,r.height/r.width));
+  const r=this.measure();
+  if(r.w>0&&r.h>0){
+   const ratio=Math.max(0.45,Math.min(2.2,r.h/r.w));
    const area=baseW*baseH;
    return {w:Math.round(Math.sqrt(area/ratio)),h:Math.round(Math.sqrt(area*ratio))};
   }
@@ -516,10 +531,13 @@ class NetworkView{
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
-  this.svg.setAttribute('viewBox',`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`);
+  const box=`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`;
+  if(this.svg.getAttribute('viewBox')!==box)this.svg.setAttribute('viewBox',box);
   this.comets.placeCaptions();
   this.syncFocusNames();
-  document.getElementById('zoom-label').textContent=Math.round(v.k*100)+'%';
+  const zoom=Math.round(v.k*100)+'%';
+  const label=document.getElementById('zoom-label');
+  if(label.textContent!==zoom)label.textContent=zoom;
   this.net.classList.toggle('overview',v.k<.75);
  }
  zoom(factor){
@@ -753,6 +771,9 @@ class NetworkView{
   this.svg.addEventListener('pointerleave',()=>{if(!draggedNodes.size&&!bgPointers.size)highlight('');});
   this.svg.addEventListener('wheel',e=>{e.preventDefault();this.zoom(e.deltaY<0?1.15:1/1.15);},{passive:false});
   window.addEventListener('resize',()=>{
+   // The browser fires this before the ResizeObserver callback, so drop the
+   // cached box here or applyView() reads the pre-rotation size.
+   this.rect=null;
    const prev=this.viewport;
    this.applyView();
    if(this.snapshot&&prev&&(prev.w!==this.viewport.w||prev.h!==this.viewport.h)){

@@ -909,9 +909,17 @@ function paint(gmap,gEls,NSIZE=13){
       cl.core.setAttribute('height',coreH.toFixed(1));
       cl.core.setAttribute('rx',coreR.toFixed(1));
       cl.core.setAttribute('ry',coreR.toFixed(1));
-      let tw=0;
-      try{if(cl.text.getBBox)tw=cl.text.getBBox().width;}catch(_){tw=0;}
-      if(!(tw>0))tw=String(cl.name||cl.text.textContent||'').length*6.2;
+      // getBBox forces layout. The label is fixed text in a fixed style, so
+      // measure it once and again only when that text or the font changes.
+      const labelText=cl.text.textContent||'';
+      const fontStatus=typeof document!=='undefined'&&document.fonts?document.fonts.status:'';
+      const widthKey=labelText+'|'+(cl.text.getAttribute('class')||'')+'|'+fontStatus;
+      let tw=cl._widthKey===widthKey&&cl._width>0?cl._width:0;
+      if(!(tw>0)){
+       try{if(cl.text.getBBox)tw=cl.text.getBBox().width;}catch(_){tw=0;}
+       if(tw>0){cl._width=tw;cl._widthKey=widthKey;}
+      }
+      if(!(tw>0))tw=String(cl.name||labelText||'').length*6.2;
       const glyphW=cl.isEmoji?12:0,gap=cl.isEmoji?4:0,padX=8;
       const contentW=glyphW+gap+tw;
       const pw=Math.max(46,contentW+padX*2), ph=18;
