@@ -408,18 +408,79 @@ def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple
     return "AMBIGUOUS", backup or publishing, text
 
 def _rollback_cmd(home: Path, backup: str) -> str:
-    return f"bin/agentstack-cutover rollback --home {shlex.quote(str(home))} --backup {shlex.quote(backup) if backup else '<backup>'}"
+    return f"bin/agentstack-cutover rollback --home {shlex.quote(str(home))} --backup {shlex.quote(backup)}"
+
+
+def _backup_dir_state(home: Path) -> str:
+    """Whether the backup directory is empty, non-empty, or cannot be read."""
+    parent = home / BACKUPS_REL
+    if parent.is_symlink():
+        return "unknown"
+    try:
+        if not parent.exists():
+            return "empty"
+        if not parent.is_dir():
+            return "unknown"
+        return "present" if any(parent.iterdir()) else "empty"
+    except OSError:
+        return "unknown"
+
+
+def _mail_start_cmd(home: Path) -> str:
+    return f"AGENTSTACK_HOME={shlex.quote(str(home))} {shlex.quote(str(home / 'bin/agentstack-mailctl'))} start"
+
+
+def _service_start_cmd(home: Path, service: ManagedService) -> str:
+    if service.kind in {"nohup", "pidfile"}:
+        return f"AGENTSTACK_HOME={shlex.quote(str(home))} {shlex.quote(str(home / 'dashboard/agentctl.sh'))} start"
+    if not service.target or not SAFE_UNIT_RE.fullmatch(service.target):
+        return ""
+    if service.kind == "launchd":
+        return f"launchctl bootstrap gui/$(id -u) {shlex.quote(service.path)}" if service.path else ""
+    if service.kind == "systemd-user":
+        return f"systemctl --user start -- {shlex.quote(service.target)}"
+    return ""
+
+
+def _recovery_steps(home: Path, services: list[ManagedService] | None) -> list[str]:
+    """Commands that bring back every stopped service, Mail and its marker first."""
+    services = services or []
+    steps = [_mail_start_cmd(home)] if any(svc.is_mail for svc in services) else []
+    for svc in ordered_for_start(services):
+        if svc.is_mail:
+            continue
+        command = _service_start_cmd(home, svc)
+        if command:
+            steps.append(command)
+    steps.append(f"rm -f {shlex.quote(str(home / SENTINEL_REL))}")
+    return steps
 
 def _emit(payload: dict[str, Any], lines: list[str], *, json_output: bool, err: bool = False) -> None:
     print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) if json_output else "\n".join(lines),
           file=sys.stderr if (err and not json_output) else sys.stdout)
 
-def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_output: bool, exit_code: int) -> int:
-    cmd = _rollback_cmd(home, backup)
+def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_output: bool, exit_code: int,
+                   services: list[ManagedService] | None = None) -> int:
+    cmd = _rollback_cmd(home, backup) if backup else ""
     write_sentinel(home, "recovery_required", backup=backup, error=error)
-    _emit({"status": status, "home": str(home), "backup": backup, "error": error, "rollback_command": cmd},
-          [f"cutover: recovery required ({error})", "  services remain stopped and maintenance sentinel is active.", f"  rollback: {cmd}"],
-          json_output=json_output, err=True)
+    payload = {"status": status, "home": str(home), "backup": backup, "error": error,
+               "rollback_command": cmd, "recovery_steps": []}
+    lines = [f"cutover: recovery required ({error})",
+             "  services remain stopped and maintenance sentinel is active."]
+    if cmd:
+        lines.append(f"  rollback: {cmd}")
+    else:
+        backup_dir = shlex.quote(str(home / BACKUPS_REL))
+        if _backup_dir_state(home) == "empty":
+            steps = _recovery_steps(home, services)
+            payload["recovery_steps"] = steps
+            lines += [f"  nothing was written under {backup_dir}; no backup exists.",
+                      "  recover in this order:"]
+            lines += [f"    {index}. {step}" for index, step in enumerate(steps, 1)]
+        else:
+            lines += [f"  a backup may have been written, but no publishing backup could be identified under {backup_dir}.",
+                      "  inspect that folder before restoring services; the rollback procedure depends on what it holds."]
+    _emit(payload, lines, json_output=json_output, err=True)
     return exit_code
 
 def _run_preflight(home: Path, cli_runner) -> tuple[int, dict[str, Any]]:
@@ -508,7 +569,7 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
             clear_sentinel(home)
         except Exception as restore_exc:
             return _fail_recovery(home, "STOP_RESTORE_FAILED", "", f"stop failed: {exc}; restore failed: {restore_exc}",
-                                  json_output=json_output, exit_code=EXIT_UNKNOWN)
+                                  json_output=json_output, exit_code=EXIT_UNKNOWN, services=stopped)
         _emit({"status": "STOP_FAILED", "error": str(exc), "restored": restored},
               [f"cutover: aborted before apply; failed to stop writers: {exc}"], json_output=json_output, err=True)
         return EXIT_BLOCKED
@@ -517,14 +578,14 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         status, backup, detail = _parse_apply_outcome(home, proc.returncode, proc.stdout, proc.stderr)
     except KeyboardInterrupt:
         return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", _find_publishing_backup(home), "interrupted",
-                              json_output=json_output, exit_code=130)
+                              json_output=json_output, exit_code=130, services=stopped)
     if status == "APPLY_BLOCKED":
         reason = _pre_publish_refusal(detail) or "CUTOVER_APPLY_BLOCKED"
         try:
             restarted = _start_services(home, stopped, mcp_url, ctrl)
         except Exception as exc:
             return _fail_recovery(home, "RESTART_FAILED", "", f"{detail}; restart failed: {exc}",
-                                  json_output=json_output, exit_code=EXIT_UNKNOWN)
+                                  json_output=json_output, exit_code=EXIT_UNKNOWN, services=stopped)
         clear_sentinel(home)
         _emit({"status": "BLOCKED", "reason": reason, "home": str(home), "detail": detail, "backup": "",
                "restarted": restarted},
@@ -537,7 +598,8 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         try:
             restarted = _start_services(home, stopped, mcp_url, ctrl)
         except Exception as exc:
-            return _fail_recovery(home, "RESTART_FAILED", backup, str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN)
+            return _fail_recovery(home, "RESTART_FAILED", backup, str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN,
+                                  services=stopped)
         clear_sentinel(home)
         ok, cmd = status != "CUTOVER_ROLLED_BACK", (_rollback_cmd(home, backup) if backup else "")
         payload = {"status": status, "home": str(home), "backup": backup, "restarted": restarted, "rollback_command": cmd,
@@ -550,7 +612,8 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         _emit(payload, lines, json_output=json_output, err=not ok)
         return EXIT_READY if ok else EXIT_BLOCKED
     return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", backup, detail or status,
-                          json_output=json_output, exit_code=EXIT_BLOCKED if status == "CUTOVER_RECOVERY_REQUIRED" else EXIT_UNKNOWN)
+                          json_output=json_output, exit_code=EXIT_BLOCKED if status == "CUTOVER_RECOVERY_REQUIRED" else EXIT_UNKNOWN,
+                          services=stopped)
 
 
 def cmd_rollback(home: Path, backup: Path, *, json_output: bool = False, controller: Any = None, cli_runner=_default_cli_runner) -> int:

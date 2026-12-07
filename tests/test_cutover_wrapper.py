@@ -427,6 +427,146 @@ def test_run_recovery_required_keeps_services_stopped_and_updates_sentinel(tmp_p
     assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in err
 
 
+def test_system_controller_starts_mail_without_sweep_before_other_services(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("AGENTSTACK_MAILCTL_SWEEP", raising=False)
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True, mode=0o700)
+    marker = home / "runtime/agentstack-mail.stopped"
+    mailctl = home / "bin/agentstack-mailctl"
+    mailctl.write_text(
+        "#!/bin/sh\nset -eu\n"
+        'case "$1" in\n'
+        '  stop) mkdir -p "$AGENTSTACK_HOME/runtime"; : > "$AGENTSTACK_HOME/runtime/agentstack-mail.stopped" ;;\n'
+        '  start) rm -f "$AGENTSTACK_HOME/runtime/agentstack-mail.stopped" ;;\n'
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    mailctl.chmod(0o700)
+    units = {"dashboard": "org.example.dashboard.service", "watcher": "org.example.watcher.service",
+             "autostart": "org.example.mail.timer"}
+    (home / "install-state.json").write_text(json.dumps({"services": [
+        {"kind": "nohup", "role": "ORRERY Mail", "pidfile": str(home / "runtime/mail.pid")},
+        {"kind": "systemd-user", "unit": units["dashboard"], "path": str(home / "runtime/dashboard.pid")},
+        {"kind": "systemd-user", "role": "mail-watcher", "unit": units["watcher"]},
+        {"kind": "systemd-user", "role": "agent-mail-autostart", "unit": units["autostart"]},
+    ]}), encoding="utf-8")
+    calls: list[list[str]] = []
+    mailctl_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == str(mailctl):
+            mailctl_calls.append((list(cmd), dict(kwargs.get("env") or {})))
+            return subprocess.run(cmd, capture_output=True, text=True, env=kwargs.get("env"), timeout=10)
+        if "show" in cmd:
+            return _proc(0, stdout="inactive\n")
+        return _proc(0)
+
+    with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0, mcp_url=f"http://127.0.0.1:{port}/mcp")
+
+        def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+            if args[0] == "plan":
+                return _proc(0, stdout=json.dumps(plan))
+            return _proc(cw.EXIT_BLOCKED, stderr="PLAN_BLOCKED (ACTIVE_WRITER)\n")
+
+        ctrl = cw.SystemServiceController(platform="linux", run_cmd=fake_run, sleep=lambda _s: None, timeout=5.0)
+        rc = cw.main(["run", "--home", str(home)], controller=ctrl, cli_runner=runner)
+
+    assert rc == cw.EXIT_BLOCKED
+    assert [cmd for cmd, _env in mailctl_calls] == [[str(mailctl), "stop"], [str(mailctl), "start"]]
+    assert not marker.exists()
+    start_env = next(env for cmd, env in mailctl_calls if cmd == [str(mailctl), "start"])
+    assert start_env["AGENTSTACK_HOME"] == str(home)
+    assert "AGENTSTACK_MAILCTL_SWEEP" not in start_env
+    assert not (home / cw.SENTINEL_REL).exists()
+    start_index = calls.index([str(mailctl), "start"])
+    systemd_starts = [i for i, cmd in enumerate(calls) if cmd[:3] == ["systemctl", "--user", "start"]]
+    assert systemd_starts and start_index < min(systemd_starts)
+
+
+def test_run_recovery_without_backup_lists_runnable_restore_commands(tmp_path, capsys):
+    home = tmp_path / "home"
+    (home / "dashboard").mkdir(parents=True, mode=0o700)
+    agentctl = home / "dashboard/agentctl.sh"
+    agentctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    agentctl.chmod(0o700)
+    plist = home / "org.example.bridge.plist"
+    services = [
+        cw.ManagedService("mail-server", "nohup", str(home / "runtime/mail.pid"), is_mail=True),
+        cw.ManagedService("dashboard", "nohup", str(home / "runtime/dashboard.pid")),
+        cw.ManagedService("codex-app-bridge", "launchd", "org.example.bridge", str(plist)),
+        cw.ManagedService("mail-watcher", "systemd-user", "org.example.watcher.service"),
+        cw.ManagedService("mail-autostart", "systemd-user", "org.example.mail.timer"),
+    ]
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+
+    def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        return _proc(cw.EXIT_BLOCKED, stderr="PLAN_BLOCKED (ACTIVE_WRITER)\n")
+
+    ctrl = FakeController(services, fail_start_id="mail-server")
+    rc = cw.main(["run", "--home", str(home), "--json"], controller=ctrl, cli_runner=runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_UNKNOWN
+    assert payload["status"] == "RESTART_FAILED"
+    assert payload["backup"] == ""
+    assert payload["rollback_command"] == ""
+    steps = payload["recovery_steps"]
+    assert steps[0] == (f"AGENTSTACK_HOME={shlex.quote(str(home))} "
+                        f"{shlex.quote(str(home / 'bin/agentstack-mailctl'))} start")
+    assert steps[1] == f"launchctl bootstrap gui/$(id -u) {plist}"
+    assert steps[2] == (f"AGENTSTACK_HOME={shlex.quote(str(home))} "
+                        f"{shlex.quote(str(home / 'dashboard/agentctl.sh'))} start")
+    assert "systemctl --user start -- org.example.watcher.service" in steps
+    assert "systemctl --user start -- org.example.mail.timer" in steps
+    assert steps[-1] == f"rm -f {home / cw.SENTINEL_REL}"
+    assert steps.index("systemctl --user start -- org.example.watcher.service") < \
+        steps.index("systemctl --user start -- org.example.mail.timer")
+    assert "<backup>" not in json.dumps(payload)
+
+    rc = cw.main(["run", "--home", str(home)], controller=FakeController(services, fail_start_id="mail-server"),
+                 cli_runner=runner)
+    err = capsys.readouterr().err
+    assert rc == cw.EXIT_UNKNOWN
+    assert "nothing was written" in err
+    assert "--backup" not in err and "<backup>" not in err
+    for step in steps:
+        assert step in err
+    sentinel = json.loads((home / cw.SENTINEL_REL).read_text(encoding="utf-8"))
+    assert sentinel["phase"] == "recovery_required"
+
+
+def test_fail_recovery_with_unidentified_backup_does_not_assert_a_procedure(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    backup_dir = home / cw.BACKUPS_REL / "run-partial"
+    backup_dir.mkdir(parents=True, mode=0o700)
+    (backup_dir / "manifest.json").write_text(json.dumps({"phase": "preparing"}), encoding="utf-8")
+    services = [cw.ManagedService("mail-server", "nohup", str(home / "runtime/mail.pid"), is_mail=True)]
+
+    rc = cw._fail_recovery(home, "RESTART_FAILED", "", "boom", json_output=True,
+                           exit_code=cw.EXIT_UNKNOWN, services=services)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_UNKNOWN
+    assert payload["rollback_command"] == ""
+    assert payload["recovery_steps"] == []
+
+    rc = cw._fail_recovery(home, "RESTART_FAILED", "", "boom", json_output=False,
+                           exit_code=cw.EXIT_UNKNOWN, services=services)
+    err = capsys.readouterr().err
+    assert rc == cw.EXIT_UNKNOWN
+    assert "may have been written" in err
+    assert str(home / cw.BACKUPS_REL) in err
+    assert "rm -f" not in err
+    assert "agentstack-mailctl" not in err
+
+
 def test_rollback_happy_path_and_failure_path(tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
