@@ -657,18 +657,6 @@ ags_apply_contact_policy() {
   fi
 }
 
-# Three-valued name availability: a name we cannot check is NOT a free name.
-# Prints one of: available | occupied | unknown
-#
-# whois signals all three through an error channel, so the error TEXT decides:
-#   - "Agent '<name>' not found in project ..."   -> available (server answered)
-#   - "requires registration_token for agent ..." -> occupied (token-strict
-#     server confirming the agent exists but refusing an unauthenticated read)
-#   - empty response, transport failure, anything else -> unknown
-#
-# Previously every error mapped to "does not exist", so an auth error or a
-# timeout read as "this name is free" and a fresh session could register under
-# a live agent's identity. Availability decisions must be fail-closed.
 ags_sanitize_agent_name() {
   # Keep this byte-for-byte compatible with Mail's [^A-Za-z0-9]+ removal and
   # 128-character limit. The C locale makes the shell character class ASCII.
@@ -714,26 +702,40 @@ ags_agent_name_status_once() {
     if [[ "$context_mode" == "global" ]]; then printf 'unknown\n'; return 0; fi
   fi
   local project_key="$1" lookup_name="$2" response
-  response="$(ags_mcp_call "whois" "project_key=$project_key" "agent_name=$lookup_name" 2>/dev/null || true)"
-  if [[ -z "$response" ]]; then
+  if ! response="$(ags_mcp_call "whois" "project_key=$project_key" "agent_name=$lookup_name" \
+    include_recent_commits=false format=json 2>/dev/null)"; then
     printf 'unknown\n'
     return 0
   fi
-  if printf '%s' "$response" | ags_mcp_has_error; then
-    if printf '%s' "$response" | grep -qiE "requires[ _]registration_token|already authenticated"; then
-      printf 'occupied\n'
-    elif printf '%s' "$response" | grep -qiE "not found|does not exist|no such agent|unknown agent"; then
-      printf 'available\n'
-    else
-      printf 'unknown\n'
-    fi
-    return 0
-  fi
-  if [[ -n "$(printf '%s' "$response" | ags_extract_agent_name)" ]]; then
-    printf 'occupied\n'
-  else
-    printf 'available\n'
-  fi
+
+  # Only a typed whois error can establish absence. Text-only errors, auth
+  # failures and successful replies without a profile are inconclusive.
+  case "$(ags_classify_mcp_response <<<"$response")" in
+    ok)
+      if [[ -n "$(ags_extract_agent_name <<<"$response")" ]]; then
+        printf 'occupied\n'
+        return 0
+      fi
+      ;;
+    tool-error)
+      "${AGENTSTACK_PYTHON:-python3}" -c '
+import json, sys
+
+reply = json.load(sys.stdin)
+result = reply.get("result", reply)
+structured = result.get("structuredContent")
+error = structured.get("error") if isinstance(structured, dict) else None
+code = error.get("type") if result.get("isError") is True and isinstance(error, dict) else None
+if code == "NOT_FOUND":
+    print("available")
+elif code == "AGENT_ORIGIN_MISMATCH":
+    print("occupied")
+else:
+    print("unknown")
+' <<<"$response" && return 0
+      ;;
+  esac
+  printf 'unknown\n'
 }
 
 ags_agent_name_status() {

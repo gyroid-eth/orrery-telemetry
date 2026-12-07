@@ -233,6 +233,25 @@ def test_explicit_retained_key_has_legacy_origin(store, tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("rename", [False, True])
+def test_whois_error_code_distinguishes_absence_from_cutover_name(store, tmp_path, rename):
+    async def run():
+        async with Client(app.build_mcp_server()) as client:
+            first, _, _ = await merge_projects(client, store, tmp_path, rename=rename)
+            for project_key, name, code in (
+                (first["human_key"], "FreshLake", "NOT_FOUND"),
+                (first["human_key"], "Green-Pond", "AGENT_ORIGIN_MISMATCH"),
+                (str(tmp_path / "unknown"), "FreshLake", "PROJECT_NOT_FOUND"),
+            ):
+                result = await client.call_tool(
+                    "whois", {"project_key": project_key, "agent_name": name}, raise_on_error=False
+                )
+                assert result.is_error
+                assert result.structured_content == {"error": {"type": code}}
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("field", ["human_key", "slug"])
 def test_agent_registered_after_cutover_answers_to_every_retained_key(store, tmp_path, field):
     async def run():

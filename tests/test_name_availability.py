@@ -22,27 +22,25 @@ import tempfile
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _LIB = _ROOT / "bin" / "lib" / "agentstack-register.sh"
 
-# Real responses measured against mcp-agent-mail (stock whois reports a missing
-# agent through the error channel, so the error text is what disambiguates).
 _FOUND = (
     '{"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text",'
     '"text":"{\\"id\\":323,\\"name\\":\\"Live-Bohr\\",\\"program\\":\\"claude-code\\"}"}]}}'
 )
-_NOT_FOUND = (
-    '{"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text",'
-    "\"text\":\"Error calling tool 'whois': Agent 'Free-Bohr' not found in project '/p'.\"}],"
-    '"isError":true}}'
-)
-_AUTH_WALL = (
-    '{"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text",'
-    "\"text\":\"Error calling tool 'whois': whois requires registration_token for agent "
-    "'Live-Bohr', unless this MCP session has already authenticated as that agent.\"}],"
-    '"isError":true}}'
-)
-_SERVER_ERROR = (
-    '{"jsonrpc":"2.0","id":"1","result":{"content":[{"type":"text",'
-    "\"text\":\"Error calling tool 'whois': internal server error\"}],\"isError\":true}}"
-)
+
+
+def _whois_error(code: str | None, message: str) -> str:
+    result = {
+        "isError": True,
+        "content": [{"type": "text", "text": f"Error calling tool 'whois': {message}"}],
+    }
+    if code is not None:
+        result["structuredContent"] = {"error": {"type": code}}
+    return json.dumps({"jsonrpc": "2.0", "id": "1", "result": result})
+
+
+_ORIGIN_MESSAGE = "The agent does not match the original Mail project."
+_NOT_FOUND = _whois_error("NOT_FOUND", _ORIGIN_MESSAGE)
+_SERVER_ERROR = _whois_error("DATABASE_ERROR", "internal server error")
 
 
 def _run_bash(script: str, env: dict[str, str] | None = None,
@@ -79,15 +77,17 @@ def _status(response: str) -> str:
 def test_status_classifies_every_whois_outcome():
     assert _status(_FOUND) == "occupied"
     assert _status(_NOT_FOUND) == "available"
-    # The token-strict server refusing an unauthenticated read PROVES the agent
-    # exists. This is the case that used to read as "free".
-    assert _status(_AUTH_WALL) == "occupied"
-    # Anything we cannot classify is unknown, never available.
+    assert _status(_whois_error("AGENT_ORIGIN_MISMATCH", _ORIGIN_MESSAGE)) == "occupied"
+    assert _status(_whois_error("PERMISSION_ERROR", "registration token not found")) == "unknown"
+    assert _status(_whois_error("PROJECT_NOT_FOUND", "project not found")) == "unknown"
+    assert _status(_whois_error(None, "agent not found")) == "unknown"
     assert _status(_SERVER_ERROR) == "unknown"
+    assert _status('{"jsonrpc":"2.0","id":"1","result":{"structuredContent":{}}}') == "unknown"
+    assert _status('{"jsonrpc":"2.0","id":"1","error":{"code":-32603,"message":"NOT_FOUND"}}') == "unknown"
     assert _status("") == "unknown"
 
 
-def test_status_normalizes_name_before_whois_for_older_mail():
+def test_status_checks_normalized_name_after_exact_miss():
     with tempfile.TemporaryDirectory() as tmp:
         call_log = pathlib.Path(tmp) / "call.log"
         script = (
@@ -109,8 +109,8 @@ def test_status_normalizes_name_before_whois_for_older_mail():
 
         assert result.stdout.strip() == "occupied"
         assert call_log.read_text(encoding="utf-8").splitlines() == [
-            "whois project_key=/p agent_name=Brave-Hubble",
-            "whois project_key=/p agent_name=BraveHubble",
+            "whois project_key=/p agent_name=Brave-Hubble include_recent_commits=false format=json",
+            "whois project_key=/p agent_name=BraveHubble include_recent_commits=false format=json",
         ]
 
 
@@ -130,7 +130,7 @@ def test_status_prefers_exact_legacy_name_before_normalized_fallback():
 
         assert result.stdout.strip() == "occupied"
         assert call_log.read_text(encoding="utf-8").strip() == (
-            "whois project_key=/p agent_name=Zesty-Einstein"
+            "whois project_key=/p agent_name=Zesty-Einstein include_recent_commits=false format=json"
         )
 
 
