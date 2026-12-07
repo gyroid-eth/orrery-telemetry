@@ -608,7 +608,7 @@ $('#agent-filter').onclick=()=>{agentFilter='';renderActivity();};
 let previousFocus=null;
 function settings(open){
  $('#settings').hidden=!open;$('#settings').setAttribute('aria-hidden',String(!open));$('#settings-btn').setAttribute('aria-expanded',String(open));
- if(open){previousFocus=document.activeElement;$('#settings-close').focus();}else previousFocus?.focus();
+ if(open){network?.syncControls?.();if(!network?.peerSnap)network?.pollPeerSnapshot?.(true);previousFocus=document.activeElement;$('#settings-close').focus();}else previousFocus?.focus();
 }
 $('#settings-btn').onclick=()=>settings($('#settings').hidden);$('#settings-close').onclick=()=>settings(false);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden)settings(false);});

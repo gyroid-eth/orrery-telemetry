@@ -32,16 +32,19 @@ class NetworkView{
   const scale=Math.max(1,Math.sqrt(size/18));
   return {w:600*scale,h:480*scale};
  }
- pollPeerSnapshot(){
-  if(this.peerPending||Date.now()-this.peerFetchedAt<5000||typeof fetch!=='function')return;
+ pollPeerSnapshot(force=false){
+  if(this.peerPending||(!force&&Date.now()-this.peerFetchedAt<5000)||typeof fetch!=='function')return;
   this.peerPending=true;this.peerFetchedAt=Date.now();
-  fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'}).then(r=>r.ok?r.json():null).catch(()=>null).then(snap=>{
+  fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'}).then(r=>r.ok?r.json():undefined).catch(()=>undefined).then(snap=>{
    this.peerPending=false;
+   if(snap===undefined){this.peerFetchedAt=0;return;}
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
    this.peerSnap=next;
    if(this.snapshot&&(next||prev)){
     this.update(this.snapshot);
     this.onPeerUpdate?.(next);
+   }else{
+    this.syncControls?.();
    }
   });
  }
@@ -458,6 +461,7 @@ class NetworkView{
    const multi=this.isMultiMachine();
    for(const row of rows.children){
     const k=row.dataset.p,v=this.params[k];
+    if(!k||!tuning[k])continue;
     if(row.dataset.multimachine==='1')row.hidden=!multi;
     row.querySelector('input').value=v;row.querySelector('.val').textContent=tuning[k].fmt(v);scrubbers.get(k)?.sync();
    }
