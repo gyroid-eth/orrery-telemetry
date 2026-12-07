@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -884,6 +885,36 @@ def test_scope_python_prefers_recorded_mail_venv_over_configured_python(tmp_path
     assert cw._scope_python(home) == configured
 
 
+@pytest.mark.parametrize("stage_rc,stage_err,expected", [
+    (0, "", "ok"),
+    (2, "CUTOVER_UNVERIFIED (PlannerUnavailable)", "CUTOVER_UNVERIFIED (PlannerUnavailable)"),
+])
+def test_dry_run_with_writers_still_rehearses(tmp_path, capsys, monkeypatch, stage_rc, stage_err, expected):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0, writers=[_harness_writer()])
+    calls: list[list[str]] = []
+
+    def runner(_cli: Path, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        return _proc(stage_rc, stdout="CUTOVER_REHEARSED" if stage_rc == 0 else "", stderr=stage_err)
+
+    monkeypatch.setattr(cw, "_payload_blocker", lambda _home: "")
+    monkeypatch.setattr(cw, "_default_cli_runner", runner)
+    rc = cw.main(["run", "--home", str(home), "--dry-run", "--json"], controller=ctrl,
+                 cli_runner=cw._default_cli_runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["status"] == "BLOCKED" and payload["reason"] == "CUTOVER_ACTIVE_WRITER"
+    assert payload["stage"] == expected
+    assert [args[0] for args in calls] == ["plan", "rehearse"]
+    assert ctrl.events == []
+    assert not (home / cw.SENTINEL_REL).exists()
+
+
 def _process_table_shim(directory: Path) -> Path:
     """A sitecustomize.py that gives child processes an empty process table."""
     directory.mkdir(parents=True, mode=0o700)
@@ -1096,6 +1127,10 @@ def _run_installer_helpers(
         body = installer.split(marker, 1)[1].split(end_marker, 1)[0]
         return f"{marker}{body}{end_marker}"
 
+    def extract_array(name: str) -> str:
+        body = installer.split(f"\n{name}=(\n", 1)[1].split("\n)\n", 1)[0]
+        return f"{name}=(\n{body}\n)"
+
     repo_head = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True, timeout=5
     ).strip()
@@ -1191,8 +1226,8 @@ def _run_installer_helpers(
     shell_script = "\n".join([
         "set -euo pipefail",
         *[f"{k}={shlex.quote(v)}" for k, v in variables.items()],
-        "RUNTIME_CLIENT_CONTRACT_SOURCES=()",
-        "RUNTIME_PUBLIC_ENTRY_SOURCES=()",
+        extract_array("RUNTIME_CLIENT_CONTRACT_SOURCES"),
+        extract_array("RUNTIME_PUBLIC_ENTRY_SOURCES"),
         "plan() { :; }",
         "warn() { :; }",
         'copy_core_tree() { mkdir -p "$HOOKS_DIR"; cp "$REPO_ROOT/hooks/installed-env.py" "$HOOKS_DIR/installed-env.py"; }',
@@ -1243,7 +1278,10 @@ def test_e2e_installed_layout_cutover_run_completes(tmp_path, monkeypatch, capsy
         stub.chmod(0o700)
     path_env = str(stubs) + os.pathsep + os.environ["PATH"]
     monkeypatch.setenv("HOME", str(user))
-    monkeypatch.setenv("TMPDIR", str(user))
+    # macOS hands out temporary directories behind a symlink (/var -> /private/var).
+    (tmp_path / "linked-tmp").symlink_to(user, target_is_directory=True)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "linked-tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", None)
     monkeypatch.setenv("TMUX_TMPDIR", str(user))
     monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT", str(user))
     monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT_ONLY", "1")
@@ -1465,6 +1503,9 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
         port=port,
         python_path=str(shim_dir),
     )
+
+    with open(home / "bin/lib/scope_migrate_checks.py", "a", encoding="utf-8") as stream:
+        stream.write("\n_process_table = lambda **kwargs: []\n")
 
     installed_cli = home / "bin/agentstack-cutover"
     installed_lib = home / "bin/lib/cutover_wrapper.py"

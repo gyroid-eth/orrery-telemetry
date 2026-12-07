@@ -381,17 +381,22 @@ def _writer_display(writer: dict[str, Any]) -> str:
         return f"harness {harness}" if harness else "harness session"
     return str(writer.get("path") or writer.get("detail") or writer.get("kind") or "writer")
 
-def _emit_active_writers(home: Path, writers: list[dict[str, Any]], *, json_output: bool) -> None:
+def _emit_active_writers(home: Path, writers: list[dict[str, Any]], *, json_output: bool,
+                          stage: str | None = None) -> None:
     payload = {
         "status": "BLOCKED", "reason": "CUTOVER_ACTIVE_WRITER", "home": str(home),
         "active_writers": [{"id": str(writer.get("id") or ""), "kind": str(writer.get("kind") or ""),
                             "path": str(writer.get("path") or ""),
                             "harness": str(writer.get("role") or "")} for writer in writers],
     }
+    if stage is not None:
+        payload["stage"] = stage
     lines = ["cutover: blocked (CUTOVER_ACTIVE_WRITER)",
              "  running writers this command does not stop:"]
     lines += [f"  - {writer.get('id')}: {_writer_display(writer)}" for writer in writers]
     lines.append(f"  {SESSION_ACTIVE_NOTE}")
+    if stage is not None:
+        lines.append(f"  stage: {stage}")
     _emit(payload, lines, json_output=json_output, err=True)
 
 def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple[str, str, str]:
@@ -566,7 +571,13 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         return EXIT_BLOCKED
     active_writers = _unmanaged_running_writers(plan, stop_plan)
     if active_writers:
-        _emit_active_writers(home, active_writers, json_output=json_output)
+        stage = None
+        if dry_run and cli_runner is _default_cli_runner:
+            staged = _rehearse(home, canonical_project_id, cli_runner)
+            detail = (staged.stderr or staged.stdout).strip()
+            stage = "ok" if staged.returncode == 0 else (
+                detail.splitlines()[0] if detail else f"exit {staged.returncode}")
+        _emit_active_writers(home, active_writers, json_output=json_output, stage=stage)
         return EXIT_BLOCKED
     if cli_runner is _default_cli_runner:
         staged = _rehearse(home, canonical_project_id, cli_runner)

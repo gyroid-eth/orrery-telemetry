@@ -480,7 +480,7 @@ def rehearse(home, keep_legacy=False, canonical_id=None, tmux_base=None):
     if canonical_id not in eligible:
         raise CutoverError("CANONICAL_PROJECT_REQUIRED")
     with tempfile.TemporaryDirectory(prefix="rehearse-") as temporary:
-        backup = Path(temporary)
+        backup = Path(temporary).resolve()
         stage = backup / "stage"
         stage.mkdir(mode=0o700)
         files = {}
