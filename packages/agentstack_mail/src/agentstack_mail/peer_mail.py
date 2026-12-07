@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import http.client
 import json
 import os
 import re
+import socket
 import sqlite3
+import ssl
 import threading
 import time
 import urllib.request
@@ -15,15 +18,19 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Set as AbstractSet
 from contextlib import closing
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from .peer_mail_https import (
+    AGENTS_PATH,
+    DELIVER_PATH,
     PeerEndpoint,
     PeerMailDeliveryError,
     PeerMailHttpsClient,
     PeerMailHttpsServer,
+    _PeerHttpsThreadingServer,
     cert_sha256_fingerprint,
     validate_explicit_bind_ip,
 )
@@ -31,11 +38,136 @@ from .peer_mail_https import (
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+RELAY_PATH_PREFIX = "/v1/relay/"
+MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
+MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
+_RELAY_UPSTREAM_TIMEOUT = 14.0
+RELAY_ALLOWED_GET_PATHS = frozenset(
+    {
+        "/view/history",
+        "/view/conversation",
+        "/view/conversation/preview",
+        "/view/conversation/diff",
+        "/view/conversation/detail",
+        "/view/conversation/document-media",
+        "/view/terminal",
+        "/view/portrait",
+        "/reader-pane",
+    }
+)
+RELAY_ALLOWED_POST_PATHS = frozenset(
+    {
+        "/view/conversation/document",
+        "/view/terminal/targets",
+        "/view/terminal/preview",
+        "/view/terminal/prepare",
+        "/view/terminal/commit",
+        "/view/terminal/cancel",
+        "/view/terminal/status",
+        "/view/terminal/image",
+        "/view/terminal/file",
+        "/view/terminal/keys",
+        "/view/terminal/interrupt",
+        "/view/terminal/steer",
+        "/view/terminal/approve",
+        "/view/terminal/answer",
+        "/view/terminal/escape",
+    }
+)
 _SECRET_KEY_RE = re.compile(
     r"(?:^|_)(?:secret|password|passwd|credential|credentials|api_?key|private_?key|"
     r"bearer|authorization|auth_header|cookie|token|env|environ)(?:_|$)",
     re.IGNORECASE,
 )
+
+
+def _sanitize_header_value(raw: str | None, *, max_len: int = 256) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > max_len:
+        return None
+    if not all(0x20 <= ord(c) < 0x7F for c in val):
+        return None
+    return val
+
+
+def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | None:
+    """Validate an allowlisted mobile-relay path/query; return (path, target) or None."""
+    method_upper = method.upper() if isinstance(method, str) else ""
+    if method_upper not in {"GET", "HEAD", "POST"}:
+        return None
+    if not isinstance(raw_target, str) or not raw_target.startswith("/"):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_target) or "#" in raw_target or "\\" in raw_target:
+        return None
+    lowered = raw_target.lower()
+    if "//" in raw_target or ".." in raw_target or any(
+        tok in lowered for tok in ("%2e", "%2f", "%5c", "%00", "%0d", "%0a")
+    ):
+        return None
+    path, sep, query = raw_target.partition("?")
+    if "%" in path:
+        return None
+    if method_upper in {"GET", "HEAD"}:
+        if path not in RELAY_ALLOWED_GET_PATHS:
+            return None
+        return path, (f"{path}?{query}" if sep else path)
+    if sep or path not in RELAY_ALLOWED_POST_PATHS:
+        return None
+    return path, path
+
+
+def _load_local_mobile_relay_config() -> tuple[int, str, str, str] | None:
+    """Read local mobile relay config from AGENTSTACK_MOBILE_CONFIG or ~/.agentstack/mobile.json."""
+    env_cfg = (os.environ.get("AGENTSTACK_MOBILE_CONFIG") or "").strip()
+    if env_cfg:
+        cfg_path = Path(env_cfg).expanduser()
+    else:
+        base = Path(os.environ.get("AGENTSTACK_HOME") or (Path.home() / ".agentstack")).expanduser()
+        cfg_path = base / "mobile.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("access") is False:
+        return None
+    listen_port = data.get("listen_port", 8781)
+    if type(listen_port) is not int or not 1 <= listen_port <= 65535:
+        return None
+    owner_login = data.get("owner_login")
+    if (
+        not isinstance(owner_login, str)
+        or not 1 <= len(owner_login) <= 254
+        or not owner_login.isascii()
+        or any(ord(c) <= 32 or ord(c) >= 127 for c in owner_login)
+    ):
+        return None
+    public_origin_raw = data.get("public_origin")
+    if (
+        not isinstance(public_origin_raw, str)
+        or not 1 <= len(public_origin_raw) <= 254
+        or not public_origin_raw.isascii()
+        or any(ord(c) <= 32 or ord(c) >= 127 for c in public_origin_raw)
+    ):
+        return None
+    parsed = urlparse(public_origin_raw)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or not parsed.netloc
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    host_authority = parsed.netloc
+    public_origin = f"{parsed.scheme}://{host_authority}"
+    return listen_port, owner_login, public_origin, host_authority
 
 
 def _parse_ts_epoch(raw: Any) -> int:
@@ -355,6 +487,279 @@ class PeerDeliveryStore:
             )
 
 
+RelayHandler = Callable[
+    [str, str, str, Mapping[str, str], bytes | None],
+    tuple[int, str, bytes, list[tuple[str, str]]],
+]
+
+
+class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
+    """PeerMailHttpsServer subclass adding allowlisted mTLS /v1/relay/<tail> forwarding."""
+
+    def __init__(
+        self,
+        *,
+        on_relay: RelayHandler | None = None,
+        max_relay_body_bytes: int = MAX_RELAY_POST_BYTES,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._on_relay = on_relay
+        self.max_relay_body_bytes = int(max_relay_body_bytes)
+
+    def start(self) -> None:
+        if self._httpd is not None:
+            return
+        owner = self
+
+        class _RelayDeliverHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, status: int, body: Mapping[str, Any]) -> None:
+                raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(raw)
+
+            def _send_raw(
+                self,
+                status: int,
+                content_type: str,
+                body: bytes,
+                extra_headers: list[tuple[str, str]] | None = None,
+                *,
+                head_content_length: str | None = None,
+            ) -> None:
+                self.send_response(int(status))
+                self.send_header("Content-Type", content_type)
+                length_val = head_content_length if (self.command == "HEAD" and head_content_length is not None) else str(len(body))
+                self.send_header("Content-Length", length_val)
+                self.send_header("Cache-Control", "no-store")
+                for key, value in extra_headers or ():
+                    self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _is_known_path(self) -> bool:
+                if self.path == DELIVER_PATH:
+                    return True
+                return owner._on_agents is not None and self.path == AGENTS_PATH
+
+            def _handle_non_post(self) -> None:
+                if not self._is_known_path():
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
+                    return
+                self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
+
+            def _handle_relay(self, method: str) -> None:
+                peer_label = owner._identify_peer_label(self.connection)
+                if peer_label is None:
+                    self._send_json(
+                        403,
+                        {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
+                    )
+                    return
+                raw_tail = "/" + self.path[len(RELAY_PATH_PREFIX) :]
+                if validate_relay_target(method, raw_tail) is None:
+                    self._send_json(404, {"ok": False, "error": "not_found"})
+                    return
+                try:
+                    self.connection.settimeout(max(owner.request_timeout, _RELAY_UPSTREAM_TIMEOUT + 2.0))
+                except OSError:
+                    pass
+
+                body_bytes: bytes | None = None
+                if method == "POST":
+                    if self.headers.get("Transfer-Encoding"):
+                        self._send_json(400, {"ok": False, "error": "invalid_request"})
+                        return
+                    content_length_raw = self.headers.get("Content-Length")
+                    if content_length_raw is None:
+                        self._send_json(400, {"ok": False, "error": "content_length_required"})
+                        return
+                    try:
+                        content_length = int(content_length_raw)
+                    except ValueError:
+                        self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+                        return
+                    if content_length < 0:
+                        self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+                        return
+                    if content_length > owner.max_relay_body_bytes:
+                        self._send_json(413, {"ok": False, "error": "payload_too_large"})
+                        return
+                    body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+                    if len(body_bytes) != content_length:
+                        self._send_json(400, {"ok": False, "error": "truncated_request_body"})
+                        return
+
+                req_headers: dict[str, str] = {}
+                for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+                    val = _sanitize_header_value(self.headers.get(hdr))
+                    if val is not None:
+                        req_headers[hdr] = val
+                if method in {"GET", "HEAD"}:
+                    rng = _sanitize_header_value(self.headers.get("Range"))
+                    if rng is not None:
+                        req_headers["Range"] = rng
+
+                assert owner._on_relay is not None
+                try:
+                    status, content_type, resp_bytes, extra_headers = owner._on_relay(
+                        peer_label, method, raw_tail, req_headers, body_bytes
+                    )
+                except Exception:
+                    self._send_json(503, {"ok": False, "error": "mobile_relay_unavailable"})
+                    return
+                head_len = None
+                filtered_extra: list[tuple[str, str]] = []
+                for k, v in extra_headers:
+                    if k.lower() == "x-head-content-length":
+                        head_len = v
+                    else:
+                        filtered_extra.append((k, v))
+                self._send_raw(status, content_type, resp_bytes, filtered_extra, head_content_length=head_len)
+
+            def do_GET(self) -> None:
+                if self.path == AGENTS_PATH and owner._on_agents is not None:
+                    peer_label = owner._identify_peer_label(self.connection)
+                    if peer_label is None:
+                        self._send_json(
+                            403,
+                            {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
+                        )
+                        return
+                    try:
+                        status, resp_body = owner._on_agents(peer_label)
+                    except Exception:
+                        self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal roster error."})
+                        return
+                    self._send_json(int(status), resp_body)
+                    return
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("GET")
+                    return
+                self._handle_non_post()
+
+            def do_HEAD(self) -> None:
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("HEAD")
+                    return
+                self._handle_non_post()
+
+            do_PUT = _handle_non_post
+            do_DELETE = _handle_non_post
+            do_PATCH = _handle_non_post
+            do_OPTIONS = _handle_non_post
+
+            def do_POST(self) -> None:
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("POST")
+                    return
+                if self.path != DELIVER_PATH:
+                    if owner._on_agents is not None and self.path == AGENTS_PATH:
+                        self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
+                        return
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
+                    return
+
+                peer_label = owner._identify_peer_label(self.connection)
+                if peer_label is None:
+                    self._send_json(403, {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."})
+                    return
+
+                content_length_raw = self.headers.get("Content-Length")
+                if content_length_raw is None:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Content-Length header is required."})
+                    return
+                try:
+                    content_length = int(content_length_raw)
+                except ValueError:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Invalid Content-Length header."})
+                    return
+                if content_length < 0:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Negative Content-Length."})
+                    return
+                if content_length > owner.max_body_bytes:
+                    self._send_json(
+                        413,
+                        {"error": "PAYLOAD_TOO_LARGE", "message": f"Payload exceeds {owner.max_body_bytes} bytes."},
+                    )
+                    return
+
+                body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+                if len(body_bytes) != content_length:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Truncated request body."})
+                    return
+
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be valid UTF-8 JSON."})
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be a JSON object."})
+                    return
+
+                try:
+                    status, resp_body = owner._on_deliver(peer_label, payload)
+                except Exception:
+                    self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal delivery error."})
+                    return
+                self._send_json(int(status), resp_body)
+
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+        ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
+        for ep in self._peers:
+            ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
+
+        def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
+            tls_sock: ssl.SSLSocket | None = None
+            try:
+                tls_sock = ssl_ctx.wrap_socket(
+                    request,
+                    server_side=True,
+                    do_handshake_on_connect=False,
+                )
+                tls_sock.settimeout(owner.handshake_timeout)
+                tls_sock.do_handshake()
+                tls_sock.settimeout(owner.request_timeout)
+                srv.finish_request(tls_sock, client_address)
+            except Exception:
+                srv.handle_error(tls_sock or request, client_address)
+            finally:
+                srv.shutdown_request(tls_sock or request)
+
+        server_cls = type(
+            "_BoundPeerHttpsServer",
+            (_PeerHttpsThreadingServer,),
+            {
+                "address_family": socket.AF_INET6 if self._ip_obj.version == 6 else socket.AF_INET,
+                "process_request_thread": _process_request_thread,
+            },
+        )
+        httpd = server_cls((self.bind_ip, self.requested_port), _RelayDeliverHandler)
+        self._httpd = httpd
+        self._thread = threading.Thread(
+            target=httpd.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="peer-mail-https",
+            daemon=True,
+        )
+        self._thread.start()
+
+
 class PeerMailRuntime:
     """In-process Peer Mail runtime owning mTLS server, client, and deduplication store."""
 
@@ -388,7 +793,7 @@ class PeerMailRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
         self._started = False
-        self.server = PeerMailHttpsServer(
+        self.server = _PeerMailRelayHttpsServer(
             bind_ip=config.bind_ip,
             port=config.https_port,
             cert_path=config.tls_cert_path,
@@ -396,6 +801,7 @@ class PeerMailRuntime:
             peers=config.peers,
             on_deliver=self._dispatch_inbound,
             on_agents=self._handle_agents,
+            on_relay=self._handle_relay,
             handshake_timeout=config.handshake_timeout_seconds,
             request_timeout=config.request_timeout_seconds,
         )
@@ -435,18 +841,6 @@ class PeerMailRuntime:
             return 504, {"error": "TIMEOUT", "message": "Inbound delivery timed out."}
 
     @staticmethod
-    def _infer_provider(program: str, model: str) -> str:
-        prog = program.lower()
-        mod = model.lower()
-        if "claude" in prog or "claude" in mod or any(k in mod for k in ("opus", "sonnet", "haiku")):
-            return "anthropic"
-        if "codex" in prog or mod.startswith(("gpt", "o1", "o3", "o4")):
-            return "openai"
-        if "gemini" in prog or "antigravity" in prog or "gemini" in mod:
-            return "google"
-        return ""
-
-    @staticmethod
     def _dashboard_agents_url() -> str:
         raw = (os.environ.get("AGENTSTACK_DASHBOARD_URL") or "").strip()
         if raw:
@@ -461,22 +855,22 @@ class PeerMailRuntime:
             port = 8770
         return f"http://127.0.0.1:{port}/api/agents?scope=live"
 
-    def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
+    def _collect_dashboard_agents_with_state(self) -> tuple[list[dict[str, Any]] | None, bool]:
         with self._roster_cache_lock:
             cached = self._roster_cache
         if cached is not None and (time.monotonic() - cached[0]) < self._DASHBOARD_ROSTER_TTL:
-            return list(cached[1])
+            return list(cached[1]), False
         url = self._dashboard_agents_url()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(url, timeout=self._DASHBOARD_ROSTER_TIMEOUT) as resp:
                 if int(getattr(resp, "status", 0)) != 200:
-                    return list(cached[1]) if cached is not None else None
+                    return (list(cached[1]), True) if cached is not None else (None, True)
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception:
-            return list(cached[1]) if cached is not None else None
+            return (list(cached[1]), True) if cached is not None else (None, True)
         if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
-            return list(cached[1]) if cached is not None else None
+            return (list(cached[1]), True) if cached is not None else (None, True)
 
         agents: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -522,73 +916,120 @@ class PeerMailRuntime:
             agents.append(cleaned)
         with self._roster_cache_lock:
             self._roster_cache = (time.monotonic(), list(agents))
-        return agents
+        return agents, False
 
-    def _collect_sqlite_agents(self) -> list[dict[str, Any]]:
-        if not self.db_path.is_file():
-            return []
-        try:
-            with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=2.0)) as conn:
-                conn.row_factory = sqlite3.Row
-                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
-                if not cols or "name" not in cols or "id" not in cols:
-                    return []
-                retired_clause = "retired_at IS NULL AND " if "retired_at" in cols else ""
-                program_expr = "COALESCE(program, '')" if "program" in cols else "''"
-                model_expr = "COALESCE(model, '')" if "model" in cols else "''"
-                order_clause = "ORDER BY last_active_ts DESC, id DESC" if "last_active_ts" in cols else "ORDER BY id DESC"
-                rows = conn.execute(
-                    f"""
-                    SELECT id, name, {program_expr} AS program, {model_expr} AS model
-                    FROM agents
-                    WHERE {retired_clause}{program_expr} != 'peer-mail'
-                      AND instr(name, '@') = 0
-                    {order_clause}
-                    LIMIT 50
-                    """
-                ).fetchall()
-        except sqlite3.Error:
-            return []
-
-        agents: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for row in rows:
-            name = str(row["name"] or "").strip()
-            if not name or "@" in name or name.lower() in seen:
-                continue
-            program = str(row["program"] or "").strip()
-            if program == "peer-mail":
-                continue
-            model = str(row["model"] or "").strip()
-            seen.add(name.lower())
-            agents.append(
-                {
-                    "id": str(row["id"]),
-                    "name": name,
-                    "program": program,
-                    "provider": self._infer_provider(program, model),
-                    "model": model,
-                    "running": False,
-                    "act_state": "unknown",
-                    "presence_observed": False,
-                    "role": "",
-                }
-            )
-        return agents
+    def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
+        return self._collect_dashboard_agents_with_state()[0]
 
     def collect_local_roster(self) -> dict[str, Any]:
-        agents = self._collect_dashboard_agents()
+        agents, stale = self._collect_dashboard_agents_with_state()
         if agents is None:
-            agents = self._collect_sqlite_agents()
+            return {
+                "machine_label": self.config.self_label,
+                "observed_at": int(time.time()),
+                "agents": [],
+                "roster_observed": False,
+                "roster_stale": True,
+                "peer_edges": collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50),
+            }
         return {
             "machine_label": self.config.self_label,
             "observed_at": int(time.time()),
             "agents": agents,
+            "roster_observed": True,
+            "roster_stale": stale,
             "peer_edges": collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50),
         }
 
     def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
         return 200, self.collect_local_roster()
+
+    def _handle_relay(
+        self,
+        _peer_label: str,
+        method: str,
+        raw_tail: str,
+        req_headers: Mapping[str, str],
+        body_bytes: bytes | None,
+    ) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+        validated = validate_relay_target(method, raw_tail)
+        if validated is None:
+            return (
+                404,
+                "application/json",
+                json.dumps({"ok": False, "error": "not_found"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        relay_path, target = validated
+        mobile_cfg = _load_local_mobile_relay_config()
+        if mobile_cfg is None:
+            return (
+                503,
+                "application/json",
+                json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        listen_port, owner_login, public_origin, host_authority = mobile_cfg
+        is_reader_pane = relay_path == "/reader-pane"
+        headers: dict[str, str] = {
+            "Host": host_authority,
+            "Origin": public_origin,
+            "Tailscale-User-Login": owner_login,
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "navigate" if is_reader_pane else "cors",
+            "Sec-Fetch-Dest": "document" if is_reader_pane else "empty",
+            "Connection": "close",
+        }
+        if method == "POST":
+            payload = body_bytes if body_bytes is not None else b""
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(payload))
+        else:
+            payload = None
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+            val = _sanitize_header_value(req_headers.get(hdr))
+            if val is not None:
+                headers[hdr] = val
+        if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            rng = _sanitize_header_value(req_headers.get("Range"))
+            if rng is not None:
+                headers["Range"] = rng
+
+        conn = http.client.HTTPConnection("127.0.0.1", listen_port, timeout=_RELAY_UPSTREAM_TIMEOUT)
+        try:
+            conn.request(method, target, body=payload, headers=headers)
+            resp = conn.getresponse()
+            status = int(resp.status)
+            content_type = _sanitize_header_value(resp.getheader("Content-Type")) or "application/octet-stream"
+            extra_headers: list[tuple[str, str]] = []
+            for passthrough in ("Accept-Ranges", "Content-Range"):
+                pval = _sanitize_header_value(resp.getheader(passthrough))
+                if pval is not None:
+                    extra_headers.append((passthrough, pval))
+            if method == "HEAD":
+                upstream_len = resp.getheader("Content-Length")
+                if upstream_len is not None and upstream_len.isascii() and upstream_len.isdigit():
+                    extra_headers.append(("X-Head-Content-Length", upstream_len))
+                raw_resp = b""
+            else:
+                raw_resp = resp.read(MAX_RELAY_RESPONSE_BYTES + 1)
+                if len(raw_resp) > MAX_RELAY_RESPONSE_BYTES:
+                    return (
+                        503,
+                        "application/json",
+                        json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                        [],
+                    )
+            return status, content_type, raw_resp, extra_headers
+        except (OSError, http.client.HTTPException, TimeoutError):
+            return (
+                503,
+                "application/json",
+                json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        finally:
+            conn.close()
 
     def start(self) -> None:
         if self._started:
@@ -648,6 +1089,10 @@ class PeerMailRuntime:
 __all__ = [
     "AGENT_NAME_PATTERN",
     "LABEL_PATTERN",
+    "MAX_RELAY_POST_BYTES",
+    "RELAY_ALLOWED_GET_PATHS",
+    "RELAY_ALLOWED_POST_PATHS",
+    "RELAY_PATH_PREFIX",
     "VALID_IMPORTANCE",
     "PeerDeliveryStore",
     "PeerEndpoint",
@@ -660,4 +1105,5 @@ __all__ = [
     "parse_peer_address",
     "sqlite_path_from_database_url",
     "validate_peer_label",
+    "validate_relay_target",
 ]
