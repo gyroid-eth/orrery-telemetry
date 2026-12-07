@@ -1547,7 +1547,7 @@ def _windows_browser_npx():
             break
         if re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f]+", windows_path):
             return {"command": str(node), "args": [windows_path]}
-    raise ToolsError("My Chrome requires Windows Node.js with npm when running in WSL")
+    raise ToolsError("My Browser requires Windows Node.js with npm when running in WSL")
 
 
 WSL_TEMPORARY_BROWSER_MISSING = "Temporary Chrome needs Chrome or Chromium installed inside WSL."
@@ -1600,7 +1600,7 @@ def _browser_mcp(mode, codex_config=None):
         configured = _native_codex_browser(codex_config, explicit=True)
         if configured:
             if not _personal_chrome(configured[1]):
-                raise ToolsError("My Chrome requires Chrome DevTools with autoConnect")
+                raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
             return configured
     if mode == "temporary":
         runtime, browser_args = _temporary_browser_runtime()
@@ -2106,7 +2106,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
                 servers[browser_server] = definition
                 config["mcp_servers"] = servers
             if not _personal_chrome(servers[browser_server]):
-                raise ToolsError("My Chrome requires Chrome DevTools with autoConnect")
+                raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
         else:
             browser_server = codex_browser_server(servers)
         entry = table_entry(servers[browser_server])
@@ -2286,7 +2286,7 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
                  "asks for debugging approval, wait for the operator to choose Allow.")
     elif mode:
-        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
+        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Browser.")
         if mode == "personal" and provider != "claude":
             head += (' If Chrome shows “Allow remote debugging?”, wait for the operator to allow '
                      'the connection. If the browser tool times out connecting, report that to ' + report_to + '.')

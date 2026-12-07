@@ -271,13 +271,13 @@ def test_local_tool_selection_and_launch_failure(phone, reason, message):
 def test_browser_icon_opens_offered_modes_and_posts_the_choice(phone, offer_ego):
     _, js, wait, state = phone
     modes = ['off', 'temporary', 'personal']
-    labels = ['Off', 'Temporary Chrome', 'My Chrome']
+    labels = ['Off', 'Temporary Chrome', 'My Browser']
     if offer_ego:
         modes.append('ego')
         labels.append('ego lite')
     open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes}})
     hint = '' if offer_ego else '. Other modes need a compatible Chrome setup.'
-    assert js("document.querySelector('#spawn-browser').ariaLabel") == 'Browser: My Chrome' + hint
+    assert js("document.querySelector('#spawn-browser').ariaLabel") == 'Browser: My Browser' + hint
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
     assert js("[...document.querySelectorAll('#spawn-browser-menu > button:not([hidden])')].map(b=>b.textContent)") == labels
@@ -389,23 +389,46 @@ def test_ego_public_default_and_hints_follow_catalog_reload(phone):
     (['off','personal'], 'off'),
 ])
 @pytest.mark.parametrize('unavailable', [False, True], ids=['probe-timeout', 'chrome-stopped'])
-def test_my_chrome_diagnosis_controls_default_and_manual_choice(phone, modes, fallback, unavailable):
+def test_legacy_my_browser_diagnosis_controls_default_and_manual_choice(phone, modes, fallback, unavailable):
     _, js, wait, _ = phone
     reason = ('Chrome is not running on Windows. Start Google Chrome.' if unavailable else
               'ORRERY cannot check Windows Chrome from WSL. Check Windows interop.')
     open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes},
         'personal_browser_status':{'hermes':{'reason':reason, 'unavailable':unavailable}}})
     assert js("document.querySelector('#spawn-browser').dataset.browserMode") == fallback
-    assert js("document.querySelector('#spawn-notice').textContent") == 'My Chrome: ' + reason
+    assert js("document.querySelector('#spawn-notice').textContent") == 'My Browser: ' + reason
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
-    personal = browser_choice('My Chrome')
+    personal = browser_choice('My Browser')
     assert js(f"{personal}.disabled") is unavailable
     if not unavailable:
         js(f"{personal}.click()")
         assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'personal'
     js("document.querySelector('#spawn-editor').requestSubmit()")
-    assert js("document.querySelector('#spawn-notice').textContent") == 'My Chrome: ' + reason
+    assert js("document.querySelector('#spawn-notice').textContent") == 'My Browser: ' + reason
+
+
+@pytest.mark.parametrize('unavailable', [False, True])
+def test_my_browser_displays_the_settings_choice_and_its_status(phone, unavailable):
+    _, js, wait, _ = phone
+    reason = 'Start Brave Browser.' if unavailable else 'Choose Allow in Brave Browser.'
+    source = {**local_catalog(), 'browser_modes': {'hermes': ['off', 'temporary']},
+              'browser': {'personal': {'id': 'brave', 'status_by_harness': {'hermes': {
+                  'state': 'stopped' if unavailable else 'approval', 'reason': reason,
+                  'unavailable': unavailable,
+              }}}}}
+    open_local_editor(phone, lambda: source)
+    label = 'My Browser · Brave Browser'
+    assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'temporary'
+    assert js("document.querySelector('#spawn-notice').textContent") == label + ': ' + reason
+    js("document.querySelector('#spawn-browser').click()")
+    wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
+    personal = browser_choice(label)
+    assert js(f"{personal}.disabled") is unavailable
+    if not unavailable:
+        js(f"{personal}.click()")
+        js("document.querySelector('#spawn-editor').requestSubmit()")
+        assert label in js("document.querySelector('#spawn-summary').textContent")
 
 
 @pytest.mark.parametrize('mixed_catalog', [False, True])
