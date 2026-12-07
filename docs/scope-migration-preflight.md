@@ -1,15 +1,12 @@
-# project → instance のスコープ移行を調べる
+# project scope → instance scope の事前検査と低レベル仕様
 
-事前検査は既存の Mail を読み、複数の project 名前空間を一つの instance に
-統合できるかを調べます。人向けの要約または JSON を出します。通常の updater は
-導入済みのスコープを維持します。バックアップ、変換、候補の起動、中断復旧は
-専用の writer を持つ隔離 runner で検証します。
+> English version: [scope-migration-preflight.en.md](scope-migration-preflight.en.md)
+>
+> **通常の切り替えには [`agentstack-cutover` の手順（instance-scope-cutover.md）](instance-scope-cutover.md) を使ってください。** この文書は、内部の事前検査 CLI（`agentstack-scope-migrate plan`）および `agentstack-scope-migrate apply` を直接使う低レベル手順のリファレンスです。
 
-新規 install は空の Mail DB を初期化するときに単一の canonical project と
-`namespace_metadata.scope_mode=instance` を書き込むため、最初から `instance`
-scope で始まり、切替は不要です（plan は `ready` / `not-needed`）。既存の
-`project` scope 環境は installer が変更しません。切り替える場合だけ、この
-文書の手順で `agentstack-scope-migrate` を実行してください。
+事前検査は既存の **project scope**（古い方式）の Mail を読み、複数の project 名前空間を一つの **instance scope**（新しい方式）に統合できるかを調べます。人向けの要約または JSON を出します。通常の updater は導入済みのスコープを維持します。バックアップ、変換、候補の起動、中断復旧は専用の writer を持つ隔離 runner で検証します。
+
+新規 install は空の Mail DB を初期化するときに単一の canonical project と `namespace_metadata.scope_mode=instance` を書き込むため、最初から **instance scope**（新しい方式）で始まり、切替は不要です（plan は `ready` / `not-needed`）。既存の **project scope**（古い方式）環境は installer が変更しません。切り替える場合は [project scope から instance scope へ切り替える](instance-scope-cutover.md) に従って `agentstack-cutover` を実行してください。
 
 install 済みの `~/.agentstack/bin/agentstack-scope-migrate` は `env.sh` を
 source しません。`AGENTSTACK_PYTHON` は literal に読み、無ければ `python3` を
@@ -193,11 +190,13 @@ supervisor の識別情報に結び付け、停止直前に再検証します。
 期限が切れてから再試行してください。
 通常の updater は導入済みのスコープを維持します。
 
-## メンテナンス時間帯に切り替える
+## 低レベル手順: `agentstack-scope-migrate apply` を直接使う場合
+
+通常の環境では [`agentstack-cutover`](instance-scope-cutover.md) を使ってください。`agentstack-cutover` はサービスの停止・再起動を自動で行い、Mail が再び動き出した後は切り戻せません。以下の手動 `apply` / `rollback` は、独自のサービス管理などで全 writer を手動停止したまま操作する場合の低レベル手順です。
 
 対象の Telemetry チェックアウトから、ORRERY Mail パッケージを含む開発用仮想環境で
 実行します。導入済みの軽量 CLI では引き続き `plan` を使えます。停止時間帯に入る前に、
-Mail、Dashboard、ランチャー、導入済みなら Codex App ブリッジをスコープ対応版へ
+Mail、Dashboard、ランチャー、導入済みなら Codex App ブリッジを instance scope 対応版へ
 更新してください。
 
 1. 管理下 Mail の稼働中に厳密な事前検査を実行し、残すプロジェクト、名前・ウィンドウの衝突、

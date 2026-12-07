@@ -91,7 +91,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"project","api":72}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","api":72}
 ```
 
 version の解決順は [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md#version)を参照してください。
@@ -99,15 +99,15 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 - `version`: いつの配布物か（`YYYY.MM.DD`、同日の追加リリースは `YYYY.MM.DD.N`。[CHANGELOG](../CHANGELOG.md)）。互換性の約束ではありません
 - `api`: この API を使う側（[ORRERY cockpit](https://github.com/gyroid-eth/orrery) など）との**互換の世代**です。利用者が頼る endpoint や field を**足す・意味を変える**ときだけ 1 つ上げ、[changelog の断片](../changelog.d/)に書きます（release 時に CHANGELOG へ集約。[貢献・release 手順](../CONTRIBUTING.md#changelog-fragments-and-releases)）。release のたびには上げません。利用者は、必要な機能があるかを `version` の日付ではなく `api` で判定してください（cockpit は、`api` が必要な世代に足りないと起動時に警告します）。この運用は `api` 2 からで、それより前の版はどれも、中身にかかわらず 1 を返します
 
-- `scope_mode` は API 62 から legacy Dashboard が返す Mail の範囲です。`project` は従来の project、`instance` は `mail_instance_id` で識別する単一の Mail 台帳です。旧 legacy 応答でフィールドがなければ `project` と扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
+- `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。
 
-ChatGPT の読み取りアダプターは、legacy の API 37–50、52、53、55–72 と、fresh の API 34–50、52、53、55–72 に対応します。legacy では API 世代を検証してから次の範囲で読みます。
+ChatGPT の読み取りアダプターは、通常（standard）の API 37–50、52、53、55–72 と、fresh の API 34–50、52、53、55–72 に対応します。API 世代を検証してから次の範囲で読みます。
 
 | アダプターと Dashboard | 結果 |
 |---|---|
-| 更新済みアダプター、`scope_mode` がない旧 legacy Dashboard | 明示した project で読み取り |
-| 更新済みアダプター、`scope_mode: project` | 明示した project で読み取り |
-| 更新済みアダプター、`scope_mode: instance` | `ORRERY_MCP_PROJECT_KEY` を外し、一致する Mail instance を読み取り |
+| 更新済みアダプター、`scope_mode: instance`（新しい方式） | `ORRERY_MCP_PROJECT_KEY` を外し、一致する Mail instance を読み取り |
+| 更新済みアダプター、`scope_mode: project`（古い方式） | 明示した project で読み取り |
+| 更新済みアダプター、`scope_mode` がない旧 Dashboard（古い方式） | 明示した project で読み取り |
 | 旧アダプター、新 Dashboard（両方の範囲） | 未対応の API 世代として停止。checkout を更新して `serve` を再起動 |
 
 ### 明示 fresh dashboard（API 34、API1 / API2a / API2b-1）
@@ -479,11 +479,11 @@ python3 -m dashboard.context_rotation_evidence \
 
 checkout またはインストール先のルートで実行します。runtime には既存ディレクトリの物理絶対パスを指定します。helper は runtime 配下の所有者専用ディレクトリ `context-rotation-checkpoints` に権限 `0600` の記録をアトミックに保存します。数値のエージェント ID に対応する記録を削除すると取り消せます。信頼できる Git の作業ディレクトリを `--workdir` に渡すと Git の状態を記録します。変更フラグはワークツリーとインデックスが対象です。未保存のエディタ編集は別に確認してください。一覧 API は根拠を読み取るだけです。
 
-### 単一スコープの読み取り（legacy、API 62）
+### instance scope の読み取り（標準ランタイム、API 62）
 
 `/api/agents` は全体と `scope=live` の両方に `scope_mode` を返します。`instance` では top-level と各行に `mail_instance_id`、各行に `mail_agent_id` と `observation` を返します。全体の応答では、未登録の tmux 行も `mail_agent_id: null` で確認できます。同名 pane があっても登録 ID を返し、pane と登録の結び付きを確かめられるまで観測は `unknown` です。`scope=live` と個別の `history-binding` は同じ起動証跡で照合します。読み取り側は `/api/version` と roster の Mail ID が完全一致することを照合し、正の数値 ID が一意に一致する登録だけを ID で取得します。`days` の期間指定は引き続き使えます。
 
-### 所属projectの読み取りメタデータ（legacy の project モード、API 37）
+### 所属 project の読み取りメタデータ（古い方式・project scope、API 37）
 
 legacyの応答全体に `project_key` を追加します。これはtmuxのない履歴登録を抽出するDashboardのprojectであり、一覧全体がそのprojectに限定されるという意味ではありません。各agent行にもnullableな `project_key` を追加します。tmux行は既存の1回の登録index読取りで所属を確認し、同名が別projectにも存在する場合、未登録、登録indexが読めない場合はnullです。履歴行は既存のproject完全一致SQLから得た所属を示します。projectはMailの名前空間で、作業フォルダではありません。
 

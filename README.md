@@ -35,8 +35,9 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 
 新規に install した ORRERY Mail は、空のデータベースを初期化する時点で単一の
 canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
-`instance` scope で始まります。切替作業は不要です。既存の `project` scope 環境は
-installer が変更しません。切り替える場合だけ `agentstack-scope-migrate` を使います。
+**instance scope**（新しい方式）で始まります。切り替え作業は不要です。既存の
+**project scope**（古い方式）環境は通常の installer / updater では変更しません。
+切り替える場合だけ [`agentstack-cutover`](docs/instance-scope-cutover.md) を使います（`agentstack-scope-migrate plan` は読むだけの事前検査です）。
 
 ---
 
