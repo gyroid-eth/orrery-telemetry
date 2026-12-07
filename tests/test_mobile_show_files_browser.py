@@ -249,6 +249,33 @@ def test_bare_backtick_and_markdown_paths_open_the_existing_preview(phone, tmp_p
     assert js("document.querySelector('.conversation-preview').getAttribute('aria-label')") == 'Preview of 図 1.PNG'
 
 
+def test_long_inline_code_path_with_japanese_punctuation_opens_the_file(phone, tmp_path):
+    _, js, wait, state = phone
+    folder = tmp_path
+    for name in ('長い資料、その一 と ノート', '続きの、資料 その二 と メモ'):
+        folder = folder / (name + 'あ' * 60)
+    folder.mkdir(parents=True)
+    note = folder / '最終 (draft).md'
+    note.write_text('# Notes\n\nBody\n')
+    path = str(note)
+    assert len(path) > 150 and '、' in path and ' ' in path
+    state['path_files'] = [path]
+    state['path_previews'] = {
+        path: dict(ok=True, kind='text', mime='text/plain', text='# Notes\n\nBody\n',
+                   label=note.name, truncated=False, document='e' * 32, document_path=path),
+    }
+    state['events'] = [dict(id='code', kind='text', role='assistant', ts='', text=f'`{path}`')]
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('[data-id=code] a[data-local-path]')!==null", 8)
+    link = "document.querySelector('[data-id=code] a[data-local-path]')"
+    assert js(f"{link}.dataset.localPath") == path
+    assert js(f"{link}.closest('code')!==null") is True
+    assert js(f"{link}.textContent") == path
+    js(f"{link}.click()")
+    wait("document.querySelector('.conversation-preview-markdown h1')?.textContent==='Notes'")
+    assert [call['path'] for call in state['path_calls'] if 'path' in call] == [path]
+
+
 def test_demo_masks_code_paths_but_opens_the_original(phone, tmp_path):
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
         pytest.skip('paired Demo scripts required')

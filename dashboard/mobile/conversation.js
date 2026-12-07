@@ -706,10 +706,25 @@ function layoutMailRoutes(){
  }
  for(const card of list.querySelectorAll('.conversation-mail'))layoutMailThread(card);
 }
+// The bundled renderer ends a bare path at Japanese punctuation. Backticks
+// bound an inline code span, so the whole value is one path candidate: the
+// server links the longest prefix that exists and a trailing argument stays
+// text. Fenced code and link labels keep their previous text.
+function inlineCodePaths(host){
+ for(const node of host.children||[]){
+  if(node.tagName==='PRE'||node.tagName==='A')continue;
+  if(node.tagName!=='CODE'){inlineCodePaths(node);continue;}
+  const value=node.textContent;
+  if(!/^(?:~\/|\/(?!\/))/.test(value)||value.length<=1||value.length>2000||/[\x00-\x1f\x7f]/.test(value))continue;
+  const candidate=make('span');candidate.dataset.pathCandidate=value;candidate.textContent=value;
+  node.replaceChildren(candidate);
+ }
+}
 function body(text,assistant=false,images){
  const box=make('div','conversation-text'),m=markdown();
  if(m&&assistant){
   m.renderDocument(text,box,{codeControls:true});
+  inlineCodePaths(box);
   renderMarkdownImages(box,images,m,{barePaths:true});
   if(m.observePaths){
    m.observePaths(box,{probePaths:async texts=>(await pathRequest({texts})).paths});
