@@ -17,6 +17,7 @@ MESSAGE = "TMUX_KILL_SERVER_DENIED:"
 
 def invoke(argv, payload, cwd):
     env = {"HOME": str(cwd), "PATH": os.defpath, "AGENTSTACK_HOME": str(ROOT),
+           "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.tmux-guard",
            "AGENTSTACK_PYTHON": sys.executable}
     return subprocess.run(argv, input=json.dumps(payload), text=True, cwd=cwd,
                           env=env, capture_output=True, timeout=10)
