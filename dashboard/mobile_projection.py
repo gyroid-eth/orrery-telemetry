@@ -141,6 +141,28 @@ def name(value):
     return value
 
 
+_SHADOW_MACHINE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z')
+
+
+def _is_peer_shadow_name(value):
+    """Return True only for well-formed Name@machine peer-mail shadow identifiers."""
+    if not isinstance(value, str) or value.count('@') != 1:
+        return False
+    agent_part, machine_part = value.split('@', 1)
+    return bool(NAME.fullmatch(agent_part) and _SHADOW_MACHINE.fullmatch(machine_part))
+
+
+def _is_peer_shadow_agent(row):
+    if row.get('program') == 'peer-mail':
+        raw_name = row.get('name')
+        return isinstance(raw_name, str) and (NAME.fullmatch(raw_name) is not None or _is_peer_shadow_name(raw_name))
+    return _is_peer_shadow_name(row.get('name'))
+
+
+def _has_shadow_endpoint(row):
+    return _is_peer_shadow_name(row.get('source')) or _is_peer_shadow_name(row.get('target'))
+
+
 def rows(raw, field, limit):
     if not isinstance(raw, dict) or raw.get('error') or not isinstance(raw.get(field), list):
         raise ValueError('upstream_schema')
@@ -345,6 +367,8 @@ def project_graph(raw, *, retain_decode_at=False):
         raise ValueError('invalid_mail_identity')
     nodes = []
     for x in node_rows:
+        if _is_peer_shadow_agent(x):
+            continue
         node = project_agent(x, retain_decode_at=retain_decode_at)
         if instance is not None and 'mail_instance_id' in node and node['mail_instance_id'] != instance:
             node.pop('mail_instance_id', None)
@@ -353,13 +377,15 @@ def project_graph(raw, *, retain_decode_at=False):
     _quarantine_duplicate_mail_ids(nodes)
     spawn = []
     for row in rows(raw, 'spawn', 10000):
+        if _has_shadow_endpoint(row):
+            continue
         spawn.append({'source': name(row.get('source')), 'target': name(row.get('target')),
                       **delivery_identity(row, instance, optional=instance_scoped)})
     return {'nodes': nodes, 'spawn': spawn, 'degraded': raw.get('degraded') is True,
             **({'mail_instance_id': instance} if instance is not None else {})}
 
 
-def project_mail(raw, window):
+def project_mail(raw, window, *, skip_shadow=True):
     if not isinstance(raw, dict) or raw.get('status') != 'available' or raw.get('window') != window:
         raise ValueError('mail_unavailable')
     if any(type(raw.get(k)) is not bool for k in ('events_truncated','edges_truncated','degraded')):
@@ -375,6 +401,8 @@ def project_mail(raw, window):
         ts = number(row.get('last_ts'))
         if row.get('kind') not in {'to', 'cc'} or count is None or ts is None or int(count) != count:
             raise ValueError('mail_schema')
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
         edges.append({'source': name(row.get('source')), 'target': name(row.get('target')),
                       'count': int(count), 'last_ts': ts, 'kind': row['kind'],
                       **delivery_identity(row, instance, optional=instance_scoped)})
@@ -384,6 +412,8 @@ def project_mail(raw, window):
         ts = number(row.get('event_at'))
         if not isinstance(key, str) or not EVENT_KEY.fullmatch(key) or ts is None or row.get('kind') not in {'to','cc'} or row.get('count') != 1:
             raise ValueError('mail_event_schema')
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
         event = {'key': key, 'source': name(row.get('source')), 'target': name(row.get('target')),
                  'kind': row['kind'], 'count': 1, 'event_at': ts,
                  **delivery_identity(row, instance, optional=instance_scoped)}
@@ -818,7 +848,7 @@ def mail_events(raw):
     window=raw.get('window')
     if window not in WINDOWS:raise ValueError('invalid_window')
     return project_mail({**raw,'edges':[],'events_truncated':False,
-                         'edges_truncated':False,'degraded':False},window)
+                         'edges_truncated':False,'degraded':False},window,skip_shadow=False)
 
 
 def checked_content(raw, *, content=True):

@@ -308,3 +308,197 @@ console.log(JSON.stringify({{
     assert got["peerDRing"]["stroke"] == "#e87f9a" and got["peerDRing"]["stroke-opacity"] == "0.55"
     assert "machine-badge-emoji" in got["badgeEmoji"] and "<svg" not in got["badgeEmoji"] and "#f2b65a" in got["badgeEmoji"]
     assert "machine-badge-shape" in got["badgeHex"] and "<polygon" in got["badgeHex"] and "#e87f9a" in got["badgeHex"]
+
+
+def test_mobile_focus_24h_preserves_local_and_remote_clouds_and_intra_edges(tmp_path: Path) -> None:
+    """Reproduce Mobile Focus + 24h + peer-snapshot with SQLite peer-mail shadow rows."""
+    import sqlite3
+    import time
+    from dashboard import graph_data
+    from dashboard.mobile_projection import SnapshotStore
+
+    now = int(time.time())
+    us = now * 1_000_000
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript("""
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(
+                id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT, program TEXT,
+                model TEXT, task_description TEXT, retired_at TEXT,
+                last_active_ts INTEGER, inception_ts INTEGER
+            );
+            CREATE TABLE messages(
+                id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                created_ts INTEGER, importance TEXT, subject TEXT, body_md TEXT
+            );
+            CREATE TABLE message_recipients(
+                message_id INTEGER, agent_id INTEGER, kind TEXT,
+                read_ts INTEGER, ack_ts INTEGER, PRIMARY KEY(message_id, agent_id)
+            );
+            INSERT INTO projects VALUES(1, '/tmp/project');
+        """)
+        con.executemany(
+            "INSERT INTO agents VALUES(?,1,?,?,?,'',NULL,?,?)",
+            [
+                (1, "Alpha", "claude-code", "claude-opus", us, us - 100_000_000),
+                (2, "Beta", "antigravity", "gemini", us, us - 50_000_000),
+                (3, "Gamma", "claude-code", "claude-sonnet", us, us - 50_000_000),
+                (4, "RemoteOne@host-b", "peer-mail", "none", us, us - 80_000_000),
+            ],
+        )
+        con.executemany(
+            "INSERT INTO messages VALUES(?,1,?,?,'normal','sub','body')",
+            [(1, 1, us - 10_000_000), (2, 1, us - 10_000_000), (3, 1, us - 5_000_000)],
+        )
+        con.executemany(
+            "INSERT INTO message_recipients VALUES(?,?,'to',NULL,NULL)",
+            [(1, 2), (2, 3), (3, 4)],
+        )
+        old_key, old_id = graph_data.PROJECT_HUMAN_KEY, graph_data.PROJECT_ID
+        graph_data.PROJECT_HUMAN_KEY, graph_data.PROJECT_ID = "", 1
+        try:
+            raw_graph = graph_data.build_graph(connection=con)
+            raw_mail = graph_data.mobile_mail_metadata(con, 1, "day", now=now)
+        finally:
+            graph_data.PROJECT_HUMAN_KEY, graph_data.PROJECT_ID = old_key, old_id
+    finally:
+        con.close()
+
+    raw_agents = {
+        "agents": [
+            {"name": "Alpha", "running": True, "state": "run", "act_state": "work", "last_active": now},
+            {"name": "Beta", "running": True, "state": "run", "act_state": "wait", "last_active": now},
+            {"name": "Gamma", "running": True, "state": "run", "act_state": "wait", "last_active": now},
+        ]
+    }
+    store = SnapshotStore(
+        lambda key: {"agents": raw_agents, "graph": raw_graph, "mail:day": raw_mail}[key],
+        clock=lambda: now,
+    )
+    snapshot = store.snapshot("day")
+    assert snapshot["sources"]["graph"]["status"] == "available"
+    assert snapshot["sources"]["mail"]["status"] == "available"
+    assert {(e["source"], e["target"]) for e in snapshot["graph"]["edges"]} == {
+        ("Alpha", "Beta"),
+        ("Alpha", "Gamma"),
+    }
+
+    snap_json = json.dumps(snapshot)
+    got = _node(f"""
+const fs = require('fs');
+class StyleMap {{
+  constructor() {{ this.map = {{}}; }}
+  setProperty(k, v) {{ this.map[k] = String(v); }}
+  removeProperty(k) {{ delete this.map[k]; }}
+  getPropertyValue(k) {{ return this.map[k] || ''; }}
+}}
+class ClassList {{
+  constructor(el) {{ this.el = el; }}
+  _set() {{ return new Set(String(this.el.attrs.class || '').split(/\\s+/).filter(Boolean)); }}
+  _save(s) {{ this.el.attrs.class = [...s].join(' '); }}
+  add(...xs) {{ const s = this._set(); xs.forEach(x => s.add(x)); this._save(s); }}
+  remove(...xs) {{ const s = this._set(); xs.forEach(x => s.delete(x)); this._save(s); }}
+  toggle(x, f) {{ const s = this._set(); const on = f === undefined ? !s.has(x) : Boolean(f); if (on) s.add(x); else s.delete(x); this._save(s); return on; }}
+  contains(x) {{ return this._set().has(x); }}
+}}
+class El {{
+  constructor(tag, attrs = {{}}) {{
+    this.tag = this.tagName = tag; this.attrs = {{...attrs}};
+    this.children = []; this.dataset = {{}}; this.textContent = ''; this.value = '';
+    this.style = new StyleMap(); this.classList = new ClassList(this);
+  }}
+  get className() {{ return this.attrs.class || ''; }}
+  set className(v) {{ this.attrs.class = String(v); }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  removeAttribute(k) {{ delete this.attrs[k]; }}
+  addEventListener() {{}}
+  prepend(x) {{ this.children.unshift(x); x.parent = this; }}
+  appendChild(e) {{ if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }}
+  append(...xs) {{ for (const x of xs) if (x && typeof x === 'object') this.appendChild(x); }}
+  insertBefore(e, ref) {{ const i = this.children.indexOf(ref); if (i < 0) return this.appendChild(e); this.children.splice(i, 0, e); e.parent = this; return e; }}
+  replaceWith(e) {{ if (this.parent) {{ const i = this.parent.children.indexOf(this); if (i >= 0) this.parent.children[i] = e; e.parent = this.parent; }} }}
+  replaceChildren(...xs) {{ this.children = []; this.append(...xs); }}
+  get firstChild() {{ return this.children[0] || null; }}
+  get nextSibling() {{ return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null; }}
+  remove() {{ if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); }}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }}
+  querySelectorAll(sel) {{
+    const parts = sel.split(',').map(s => s.trim()), out = [];
+    const match = (el, p) => p === el.tag ? true
+      : p.startsWith('.') ? String(el.attrs.class || '').split(/\\s+/).includes(p.slice(1))
+      : p === '[data-peer-cloud-def="1"]' ? el.attrs['data-peer-cloud-def'] === '1' : false;
+    (function walk(el) {{ for (const ch of el.children) {{ if (parts.some(p => match(ch, p))) out.push(ch); walk(ch); }} }})(this);
+    return out;
+  }}
+  getBoundingClientRect() {{ return {{width: 390, height: 600, left: 0, top: 0}}; }}
+}}
+const byId = new Map(['gsvg','net','netinfo','zoom-label','agent-search','agent-results','search-clear','nctl-rows','nc-reset','peer-machines-legend','graph-panel'].map(id => [id, new El(id === 'gsvg' ? 'svg' : 'div', {{id}})]));
+byId.get('graph-panel').hidden = true;
+global.document = {{
+  getElementById: id => byId.get(id) || new El('div'),
+  querySelector: () => new El('button'),
+  querySelectorAll: () => [],
+  createElementNS: (_, t) => new El(t),
+  createElement: t => new El(t),
+  hidden: false, activeElement: null, contains: () => false,
+}};
+const core = require('./dashboard/network_core.js');
+global.window = {{
+  addEventListener(){{}},
+  OrreryNetworkCore: core,
+  OrreryMobileComets: {{MailComets: class {{ update(){{}} raise(){{}} placeCaptions(){{}} pause(){{}} }}}},
+  OrreryNetworkNode: {{render(n){{ return new El('g', {{class: 'node', name: n}}); }}}},
+}};
+global.matchMedia = () => ({{matches: false}});
+global.localStorage = {{getItem: () => null, setItem(){{}}}};
+global.performance = {{now: () => 0}};
+global.requestAnimationFrame = () => 1;
+eval(fs.readFileSync('./dashboard/mobile/network_view.js', 'utf8'));
+
+const snapshot = {snap_json};
+const peerSnap = {{
+  configured: true,
+  machines: [
+    {{id: 'peer-a', name: 'host-a', slug: 'host-a', glyph: '◆', tone_token: 'local', isLocal: true, shareable: true}},
+    {{id: 'peer-b', name: 'host-b', slug: 'host-b', glyph: '▲', tone_token: 'peer-a', isLocal: false, shareable: true}},
+  ],
+  agents: [
+    {{name: 'Alpha', qualified_name: 'Alpha@host-a', machine_id: 'peer-a', machine_slug: 'host-a', isLocal: true, shareable: true, running: true}},
+    {{name: 'Beta', qualified_name: 'Beta@host-a', machine_id: 'peer-a', machine_slug: 'host-a', isLocal: true, shareable: true, running: true}},
+    {{name: 'Gamma', qualified_name: 'Gamma@host-a', machine_id: 'peer-a', machine_slug: 'host-a', isLocal: true, shareable: true, running: true}},
+    {{name: 'RemoteOne', qualified_name: 'RemoteOne@host-b', machine_id: 'peer-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true}},
+    {{name: 'RemoteTwo', qualified_name: 'RemoteTwo@host-b', machine_id: 'peer-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true, parent_agent: 'RemoteOne'}},
+  ],
+  messages: [
+    {{delivery_state: 'delivered', shareable: true, sender_party: {{name: 'Alpha', machine_id: 'peer-a', isLocal: true}}, recipients: [{{name: 'RemoteOne', machine_id: 'peer-b', isLocal: false}}]}},
+  ],
+}};
+const merged = core.mergePeerSnapshot(snapshot.agents, snapshot.graph.edges, snapshot.graph.spawn, peerSnap);
+const nv = new window.OrreryMobileNetwork();
+nv.peerSnap = peerSnap;
+nv.peerFetchedAt = Date.now();
+nv.update(snapshot);
+console.log(JSON.stringify({{
+  mode: nv.mode,
+  selected: nv.selected,
+  mergedNodes: merged.nodes.map(n => n.name),
+  mergedEdges: merged.edges.map(e => [e.source, e.target]),
+  mergedSpawn: merged.spawn.map(e => [e.source, e.target]),
+  visibleNodes: [...nv.map.keys()],
+  visibleEdges: nv.edges.map(e => [e.source, e.target]),
+  visibleSpawn: nv.spawn.map(e => [e.source, e.target]),
+  clouds: nv.elements.clouds.map(c => ({{id: c.machineId, isLocal: c.isLocal}})),
+}}));""")
+
+    assert got["mode"] == "focus" and got["selected"] == "Alpha"
+    assert set(got["mergedNodes"]) == {"Alpha", "Beta", "Gamma", "RemoteOne@host-b", "RemoteTwo@host-b"}
+    assert set(got["visibleNodes"]) == {"Alpha", "Beta", "Gamma", "RemoteOne@host-b", "RemoteTwo@host-b"}
+    assert set(map(tuple, got["visibleEdges"])) == {
+        ("Alpha", "Beta"),
+        ("Alpha", "Gamma"),
+        ("Alpha", "RemoteOne@host-b"),
+    }
+    assert set(map(tuple, got["visibleSpawn"])) == {("RemoteOne@host-b", "RemoteTwo@host-b")}
+    assert {(c["id"], c["isLocal"]) for c in got["clouds"]} == {("peer-a", True), ("peer-b", False)}
