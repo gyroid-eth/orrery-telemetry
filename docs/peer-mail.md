@@ -120,3 +120,9 @@ WSL2 NAT 環境など直接到達できない対向マシンへは、macOS 側�
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback
 ```
+
+---
+
+## 7. 既知の制限
+
+別の機械の Reader では、16 MiB を超える PDF・動画は開けません。

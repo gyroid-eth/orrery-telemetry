@@ -1100,6 +1100,27 @@ say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# ssh の非 login shell では uv が PATH に無いことがある。preflight と
+# provisioning の両方がこの 1 つの解決結果を使う。
+UV_BIN=""
+find_uv() {
+  [[ -n "$UV_BIN" ]] && return 0
+  local found
+  found="$(command -v uv 2>/dev/null || true)"
+  if [[ -z "$found" ]]; then
+    local candidate
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+      if [[ -x "$candidate" ]]; then
+        found="$candidate"
+        say "uv: $found (not on PATH)"
+        break
+      fi
+    done
+  fi
+  [[ -n "$found" ]] || return 1
+  UV_BIN="$found"
+}
+
 # Show actual changes only for these documented, non-secret settings. Never
 # dump arbitrary saved settings: other values may contain credentials.
 report_setting_changes() {
@@ -2449,7 +2470,7 @@ check_agent_mail_provisioning_dependencies() {
      [[ -n "$NATIVE_MAIL_VENV_EXPLICIT" ]]; then
     return 0
   fi
-  if ! command -v uv >/dev/null 2>&1; then
+  if ! find_uv; then
     PREFLIGHT_ERRORS=()
     preflight_error "uv is required to provision ORRERY Mail. Install it from https://docs.astral.sh/uv/getting-started/installation/ and re-run install.sh."
     preflight_finish
@@ -3553,8 +3574,8 @@ ensure_native_mail_candidate() {
       die "bundled ORRERY Mail package is dirty; build a candidate from an exact clean commit"
   fi
   local uv_bin
-  uv_bin="$(command -v uv 2>/dev/null || true)"
-  [[ -n "$uv_bin" ]] || die "uv is required to install ORRERY Mail"
+  find_uv || die "uv is required to install ORRERY Mail"
+  uv_bin="$UV_BIN"
   mkdir -p "$(dirname "$NATIVE_MAIL_VENV")"
   if ! "$uv_bin" venv --python "$PYTHON_BIN" "$NATIVE_MAIL_VENV"; then
     die "failed to create ORRERY Mail candidate venv: $NATIVE_MAIL_VENV"

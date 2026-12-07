@@ -205,7 +205,7 @@ def test_reinstall_without_environment_keeps_every_non_default_setting(tmp_path)
     assert f"{chosen['NATIVE_MAIL_SERVICE_ROOT']}/candidates/" in out
     # The service is registered under the same label and probed on the same port.
     assert "org.agentstack.test.inherit.agentdashboard.service" in out
-    assert "http://127.0.0.1:19876/api/agents" in out
+    assert "http://127.0.0.1:19876/api/version" in out
     assert "org.agentstack.agentdashboard" not in out
     assert ":8770" not in out
 

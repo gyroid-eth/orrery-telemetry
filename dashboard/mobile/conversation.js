@@ -809,12 +809,21 @@ async function jumpReference(card,ref){
 function resolvePeerName(raw){
  const value=typeof raw==='string'?raw.trim():'';
  if(!value||value==='unknown')return '';
- if(window.OrreryMobileProfile?.forName(value))return value;
- if(machineSlug&&!value.includes('@')){
+ const at=value.lastIndexOf('@');
+ if(at>0){
+  const base=value.slice(0,at),label=value.slice(at+1).toLowerCase();
+  const local=window.OrreryMobileProfile?.localMachine?.();
+  const localLabel=local?String(local.slug||local.name||local.peer_id||'').toLowerCase():'';
+  if(localLabel&&label===localLabel&&base&&window.OrreryMobileProfile?.forName(base))return base;
+  return window.OrreryMobileProfile?.forName(value)?value:'';
+ }
+ // In another machine's conversation, an unqualified Mail peer belongs to
+ // that machine first; a same-name local agent is only the fallback.
+ if(machineSlug){
   const qualified=value+'@'+machineSlug;
   if(window.OrreryMobileProfile?.forName(qualified))return qualified;
  }
- return '';
+ return window.OrreryMobileProfile?.forName(value)?value:'';
 }
 function referenceCard(ref){
  const card=make('button','conversation-reply-reference');

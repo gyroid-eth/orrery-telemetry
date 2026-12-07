@@ -55,6 +55,7 @@ const c = require('./dashboard/network_core.js');
 class El {
   constructor(tag, attrs = {}) { this.tag = this.tagName = tag; this.attrs = {...attrs}; this.children = []; this.dataset = {}; this.textContent = ''; }
   setAttribute(k, v) { this.attrs[k] = String(v); } removeAttribute(k) { delete this.attrs[k]; } addEventListener() {}
+  getAttribute(k) { return this.attrs[k] ?? null; }
   appendChild(e) { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }
   insertBefore(e, ref) { const i = this.children.indexOf(ref); if (i < 0) return this.appendChild(e); this.children.splice(i, 0, e); e.parent = this; return e; }
   get firstChild() { return this.children[0] || null; } get nextSibling() { return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null; }
@@ -139,6 +140,7 @@ class El {
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener() {}
   appendChild(e) { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }
   insertBefore(e, ref) { const i = this.children.indexOf(ref); if (i < 0) return this.appendChild(e); this.children.splice(i, 0, e); e.parent = this; return e; }
@@ -414,6 +416,7 @@ class El {{
   set className(v) {{ this.attrs.class = String(v); }}
   setAttribute(k, v) {{ this.attrs[k] = String(v); }}
   removeAttribute(k) {{ delete this.attrs[k]; }}
+  getAttribute(k) {{ return this.attrs[k] ?? null; }}
   addEventListener() {{}}
   prepend(x) {{ this.children.unshift(x); x.parent = this; }}
   appendChild(e) {{ if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }}
