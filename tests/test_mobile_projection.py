@@ -1352,3 +1352,46 @@ def test_row_scoped_fresh_snapshot_scans_past_leading_null_mail_agent_id():
     assert by_name['Alpha']['mail_instance_id']==hex_str and by_name['Alpha']['mail_agent_id']==7
     assert snap['sources']['graph']['status']=='available' and snap['sources']['mail']['status']=='available'
     assert len(snap['graph']['edges'])==1 and len(snap['graph']['spawn'])==1
+
+
+def test_projection_skips_peer_mail_shadow_rows_while_preserving_local_edges():
+    data = inputs()
+    alpha = {**data['agents']['agents'][0], 'name': 'Alpha', 'last_active': 96}
+    beta = {**alpha, 'name': 'Beta', 'last_active': 95}
+    gamma = {**alpha, 'name': 'Gamma', 'last_active': 94}
+    shadow = {'name': 'RemoteOne@host-b', 'program': 'peer-mail', 'running': False, 'last_active': 96}
+    shadow_plain = {'name': 'ShadowRelay', 'program': 'peer-mail', 'running': False, 'last_active': 96}
+    data['agents'] = {'agents': [alpha, beta, gamma]}
+    data['graph'] = {
+        'nodes': [alpha, beta, gamma, shadow, shadow_plain],
+        'spawn': [
+            {'source': 'Alpha', 'target': 'Beta'},
+            {'source': 'RemoteOne@host-b', 'target': 'Alpha'},
+        ],
+    }
+    data['mail:day'] = {
+        **data['mail:day'],
+        'edges': [
+            {'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 2, 'last_ts': 95},
+            {'source': 'Alpha', 'target': 'Gamma', 'kind': 'to', 'count': 1, 'last_ts': 94},
+            {'source': 'RemoteOne@host-b', 'target': 'Alpha', 'kind': 'to', 'count': 3, 'last_ts': 96},
+        ],
+        'events': [
+            {'key': 'a' * 32, 'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'event_at': 95},
+            {'key': 'b' * 32, 'source': 'RemoteOne@host-b', 'target': 'Alpha', 'kind': 'to', 'count': 1, 'event_at': 96},
+        ],
+    }
+    store = SnapshotStore(lambda key: data[key], clock=lambda: 100.0)
+    snap = store.snapshot('day')
+    assert snap['sources']['graph']['status'] == 'available'
+    assert snap['sources']['mail']['status'] == 'available'
+    assert [a['name'] for a in snap['agents']] == ['Alpha', 'Beta', 'Gamma']
+    assert {(e['source'], e['target']) for e in snap['graph']['edges']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+    assert [(e['source'], e['target']) for e in snap['graph']['spawn']] == [('Alpha', 'Beta')]
+    assert [(e['source'], e['target']) for e in snap['timeline']['mail']] == [('Alpha', 'Beta')]
+
+    # Malformed non-shadow names must still be rejected by NAME validation.
+    with pytest.raises(ValueError, match='invalid_public_name'):
+        project_graph({'nodes': [{'name': '<img-onerror>'}], 'spawn': []})
+    with pytest.raises(ValueError, match='invalid_public_name'):
+        project_mail({**data['mail:all'], 'edges': [{'source': '<img-onerror>@host-b', 'target': 'Alpha', 'kind': 'to', 'count': 1, 'last_ts': 90}]}, 'all')

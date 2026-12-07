@@ -276,6 +276,15 @@ def _has_column(con: sqlite3.Connection, table: str, column: str) -> bool:
     return any(row[1] == column for row in con.execute(f"PRAGMA table_info({table})"))
 
 
+def _local_agent_filter(con: sqlite3.Connection, alias: str = "") -> str:
+    """SQL predicate excluding peer-mail shadow rows from local graph/mail reads."""
+    prefix = f"{alias}." if alias else ""
+    clause = f"instr({prefix}name, '@') = 0"
+    if _has_column(con, "agents", "program"):
+        clause += f" AND COALESCE({prefix}program, '') != 'peer-mail'"
+    return clause
+
+
 def _resolve_project_id(con) -> int:
     """明示keyを解決し、未指定の場合だけ既定projectを使う。"""
     verified_id = getattr(con, "mail_project_id", None)
@@ -311,6 +320,7 @@ def mobile_mail_metadata(
     checked = int(time.time() if now is None else now)
     lower = checked - windows[window] if windows[window] is not None else None
     epoch = _sql_epoch('m.created_ts')
+    local_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
     cte = f'''WITH delivery AS (
         SELECT m.id AS message_id, mr.agent_id AS recipient_id,
                sa.name AS source, ra.name AS target, mr.kind AS kind,
@@ -319,7 +329,7 @@ def mobile_mail_metadata(
         JOIN message_recipients mr ON mr.message_id=m.id
         JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
         JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
-        WHERE m.project_id=? AND mr.kind IN ('to','cc')
+        WHERE m.project_id=? AND mr.kind IN ('to','cc') AND {local_filter}
     ) '''
     bounds = 'event_at IS NOT NULL AND event_at<=?'
     args = [project_id, checked]
@@ -429,13 +439,14 @@ def _mobile_delivery(con,pid,window,now,pair=None,direction='both'):
         else:
             bounds+=' AND source=? AND target=?';args.extend((a,b) if direction=='forward' else (b,a))
     elif direction!='both':raise ValueError('invalid_pair')
+    local_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
     cte=f'''WITH delivery AS (
         SELECT m.id AS message_id,mr.agent_id AS recipient_id,sa.name AS source,ra.name AS target,
                mr.kind AS kind,{_sql_epoch('m.created_ts')} AS event_at
         FROM messages m JOIN message_recipients mr ON mr.message_id=m.id
         JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
         JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
-        WHERE m.project_id=? AND mr.kind IN ('to','cc')) '''
+        WHERE m.project_id=? AND mr.kind IN ('to','cc') AND {local_filter}) '''
     return cte,bounds,args
 
 
@@ -648,12 +659,13 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 "retired_at" if _has_column(con, "agents", "retired_at")
                 else "NULL AS retired_at"
             )
+            local_node_filter = _local_agent_filter(con)
             cur.execute(
                 f"""
                 SELECT id, name, program, model, task_description,
                        {retired_select}, last_active_ts, inception_ts
                 FROM agents
-                WHERE project_id = ?
+                WHERE project_id = ? AND {local_node_filter}
                 """,
                 (PROJECT_ID,),
             )
@@ -690,6 +702,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         if not lineage_only:
             edge_epoch = _sql_epoch("m.created_ts")
             edge_invalid = _sql_invalid("m.created_ts")
+            local_pair_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
             cur.execute(
                 f"""
                 WITH pair AS (
@@ -708,6 +721,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 FROM pair p
                 JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
                 JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
+                WHERE {local_pair_filter}
                 GROUP BY sa.name, ra.name, p.kind
                 """,
                 (PROJECT_ID, PROJECT_ID, PROJECT_ID),
@@ -737,6 +751,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         message_epoch = _sql_epoch("m.created_ts")
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
+        local_spawn_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
         cur.execute(
             f"""
             WITH inbound AS (
@@ -750,6 +765,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             JOIN agents sa ON sa.id = m.sender_id
             WHERE m.project_id = ?
               AND sa.id <> mr.agent_id
+              AND {local_spawn_filter}
             )
             SELECT child, parent, ts, imp, c_inc, p_inc
             FROM inbound

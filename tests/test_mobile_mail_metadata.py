@@ -389,3 +389,65 @@ def test_instance_scoped_server_graph_and_mobile_mail_emit_db_verified_mail_inst
     assert 'mail_instance_id' not in server.graph_payload(30, True)
     proj_status, proj_mail = server.mobile_mail_payload('day')
     assert proj_status == 200 and 'mail_instance_id' not in proj_mail
+
+
+def test_peer_mail_shadow_rows_are_excluded_from_graph_and_mobile_mail(monkeypatch):
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    now = 1792915200
+    us = now * 1_000_000
+    try:
+        con.executescript('''
+            CREATE TABLE agents(
+                id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT, program TEXT,
+                model TEXT, task_description TEXT, retired_at TEXT,
+                last_active_ts INTEGER, inception_ts INTEGER
+            );
+            CREATE TABLE messages(
+                id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                created_ts INTEGER, importance TEXT, subject TEXT, body_md TEXT
+            );
+            CREATE TABLE message_recipients(
+                message_id INTEGER, agent_id INTEGER, kind TEXT,
+                read_ts INTEGER, ack_ts INTEGER, PRIMARY KEY(message_id, agent_id)
+            );
+        ''')
+        con.executemany(
+            'INSERT INTO agents VALUES(?,1,?,?,?,\"\",NULL,?,?)',
+            [
+                (1, 'Alpha', 'claude-code', 'claude-opus', us, us - 100_000_000),
+                (2, 'Beta', 'antigravity', 'gemini', us, us - 50_000_000),
+                (3, 'Gamma', 'claude-code', 'claude-sonnet', us, us - 50_000_000),
+                (4, 'RemoteOne@host-b', 'peer-mail', 'none', us, us - 80_000_000),
+                (5, 'ShadowRelay', 'peer-mail', 'none', us, us - 80_000_000),
+            ],
+        )
+        con.executemany(
+            'INSERT INTO messages VALUES(?,1,?,?,\"normal\",\"sub\",\"body\")',
+            [
+                (1, 1, us - 120_000_000),
+                (2, 1, us - 90_000_000),
+                (3, 4, us - 60_000_000),
+                (4, 1, us - 30_000_000),
+            ],
+        )
+        con.executemany(
+            'INSERT INTO message_recipients VALUES(?,?,\"to\",NULL,NULL)',
+            [(1, 2), (2, 3), (3, 1), (4, 5)],
+        )
+        monkeypatch.setattr(graph_data, 'PROJECT_HUMAN_KEY', '')
+        monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
+
+        built = graph_data.build_graph(connection=con)
+        assert [n['name'] for n in built['nodes']] == ['Alpha', 'Beta', 'Gamma']
+        assert {(e['source'], e['target']) for e in built['edges']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        meta = graph_data.mobile_mail_metadata(con, 1, 'day', now=now)
+        assert meta['status'] == 'available'
+        assert {(e['source'], e['target']) for e in meta['edges']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+        assert {(e['source'], e['target']) for e in meta['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        page = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert {(e['source'], e['target']) for e in page['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+    finally:
+        con.close()
