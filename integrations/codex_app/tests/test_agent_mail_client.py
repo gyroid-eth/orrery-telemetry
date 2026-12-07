@@ -257,6 +257,49 @@ def test_p2_methods_use_only_explicit_agent_mail_tools():
     assert send_args["sender_token"] == "owner-secret"
 
 
+def test_reply_message_forwards_defaults_and_optional_recipients():
+    transport = FakeTransport({"result": {"structuredContent": {"id": 9, "reply_to": 7}}})
+    client = AgentMailClient(transport)
+
+    assert client.reply_message(
+        project_key="/workspace/example",
+        agent_name="Calm-Noether",
+        message_id=7,
+        body_md="Acknowledged",
+    ) == {"id": 9, "reply_to": 7}
+    assert transport.payloads[0]["params"] == {
+        "name": "reply_message",
+        "arguments": {
+            "project_key": "/workspace/example",
+            "sender_name": "Calm-Noether",
+            "message_id": 7,
+            "body_md": "Acknowledged",
+            "subject_prefix": "Re:",
+        },
+    }
+
+    client.reply_message(
+        project_key="/workspace/example",
+        agent_name="Calm-Noether",
+        message_id=7,
+        body_md="Looping peer",
+        to=["PeerAgent@peer-host"],
+        cc=["Quiet-Curie"],
+        bcc=["Silent-Euler"],
+        subject_prefix="RE:",
+    )
+    assert transport.payloads[1]["params"]["arguments"] == {
+        "project_key": "/workspace/example",
+        "sender_name": "Calm-Noether",
+        "message_id": 7,
+        "body_md": "Looping peer",
+        "subject_prefix": "RE:",
+        "to": ["PeerAgent@peer-host"],
+        "cc": ["Quiet-Curie"],
+        "bcc": ["Silent-Euler"],
+    }
+
+
 def test_retire_agent_uses_bridge_owner_token():
     transport = FakeTransport(
         {

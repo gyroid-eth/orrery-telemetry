@@ -581,7 +581,7 @@ def test_e2e_codex_proxy_and_wake_coordinator_roundtrip(
     assert len(node_a.signals_for("CodexSender")) == 1
 
 
-def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
+def test_e2e_antigravity_gemini_proxy_send_and_reply_message(
     mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
 ) -> None:
     node_a, node_b = mtls_pair
@@ -611,9 +611,6 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
         program="antigravity",
     )
 
-    # Confirm bound proxy does NOT expose reply_message (standard tool surface untouched)
-    assert not hasattr(proxy_a, "reply_message")
-
     proxy_a.send_message(
         bind_a["session_id"],
         to=["AntigravityBeta@peer-b"],
@@ -628,7 +625,7 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
     assert inbox_b[0]["from"] == "AntigravityAlpha@peer-a"
     assert inbox_b[0]["thread_id"] == "agy-thread-42"
 
-    # Reply using ONLY send_message(to=["AntigravityAlpha@peer-a"], thread_id=...)
+    # Reply using send_message(to=["AntigravityAlpha@peer-a"], thread_id=...)
     proxy_b.send_message(
         bind_b["session_id"],
         to=["AntigravityAlpha@peer-a"],
@@ -643,6 +640,24 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
     assert inbox_a[0]["from"] == "AntigravityBeta@peer-b"
     assert inbox_a[0]["thread_id"] == "agy-thread-42"
     assert inbox_a[0]["body_md"] == "Pong from AntigravityBeta"
+
+    # Reply back using bound proxy reply_message (defaulting `to` to original remote sender)
+    reply_result = proxy_a.reply_message(
+        bind_a["session_id"],
+        message_id=inbox_a[0]["id"],
+        body_md="Ack via bound proxy reply_message",
+    )
+    assert reply_result["reply_to"] == inbox_a[0]["id"]
+    assert reply_result["thread_id"] == "agy-thread-42"
+    assert len(node_b.signals_for("AntigravityBeta")) == 2
+
+    inbox_b_after = proxy_b.fetch_inbox(
+        bind_b["session_id"], include_bodies=True, since_id=inbox_b[0]["id"]
+    )
+    assert len(inbox_b_after) == 1
+    assert inbox_b_after[0]["from"] == "AntigravityAlpha@peer-a"
+    assert inbox_b_after[0]["thread_id"] == "agy-thread-42"
+    assert inbox_b_after[0]["body_md"] == "Ack via bound proxy reply_message"
 
 
 # ---------------------------------------------------------------------------

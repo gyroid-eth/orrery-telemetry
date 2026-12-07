@@ -32,6 +32,7 @@ _CODEX_PROXY_TOOLS = (
     "bootstrap",
     "fetch_inbox",
     "send_message",
+    "reply_message",
     "acknowledge_message",
     "reserve_files",
     "renew_reservations",
