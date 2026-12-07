@@ -17,20 +17,49 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
     blocks = re.split(r"^  ([\w-]+):\n", jobs_text, flags=re.MULTILINE)[1:]
     jobs = dict(zip(blocks[::2], blocks[1::2]))
     primary = jobs["tests"]
+    assert "    name: tests (python 3.12, shard ${{ matrix.shard }}/4)\n" in primary
+    assert "    needs: docs\n" in primary
+    assert "    runs-on: macos-latest\n" in primary
+    assert '      PYTHON_VERSION: "3.12"\n' in primary
     assert "    if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}\n" in primary
+    assert (
+        "    strategy:\n"
+        "      fail-fast: false\n"
+        "      matrix:\n"
+        "        shard: [1, 2, 3, 4]\n"
+    ) in primary
     assert "    steps: &macos_steps\n" in primary
     assert "          python-version: ${{ env.PYTHON_VERSION }}\n" in primary
 
-    for job_id, version in (("tests", "3.12"), ("tests-py311", "3.11"), ("tests-py314", "3.14")):
+    step_parts = re.split(r"^      - name: (.+)\n", primary, flags=re.MULTILINE)[1:]
+    steps = dict(zip(step_parts[::2], step_parts[1::2]))
+    assert "        id: selected\n" in steps["Run the selected area tests and dashboard smoke tests"]
+    for step_name in (
+        "Run the selected area tests and dashboard smoke tests",
+        "Run S1 terminal submission on macOS",
+        "Build and inspect agentstack-mail distribution",
+    ):
+        if_line = re.search(r"^        if: (.+)$", steps[step_name], re.MULTILINE)
+        assert if_line and "(matrix.shard || 1) == 1" in if_line[1], step_name
+
+    compare_if = re.search(
+        r"^        if: (.+)$", steps["Compare selected and full pytest reports"], re.MULTILINE,
+    )
+    assert compare_if and "!matrix.shard" in compare_if[1]
+    assert "          SHARD_INDEX: ${{ matrix.shard || '' }}\n" in steps["Run full tests"]
+    assert "          SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}\n" in steps["Run full tests"]
+
+    for job_id, version in (("tests-py311", "3.11"), ("tests-py314", "3.14")):
         job = jobs[job_id]
         assert f"    name: tests (python {version})\n" in job
         assert "    needs: docs\n" in job
         assert "    runs-on: macos-latest\n" in job
         assert f'      PYTHON_VERSION: "{version}"\n' in job
         assert "    strategy:" not in job
-        if job_id != "tests":
-            assert "    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}\n" in job
-            assert "    steps: *macos_steps\n" in job
+        assert "    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}\n" in job
+        assert "    steps: *macos_steps\n" in job
+
+    assert not re.search(r"\b(mapfile|readarray)\b", workflow)
 
 
 def test_queue_key_preserves_running_tests_and_distinguishes_revisions():

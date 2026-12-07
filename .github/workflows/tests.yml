@@ -182,13 +182,17 @@ jobs:
           PYTHONPATH=. python -m pytest -q -s tests/test_mail_watcher_recovery_scan.py tests/test_notify_importance_filter.py
 
   tests:
-    name: tests (python 3.12)
+    name: tests (python 3.12, shard ${{ matrix.shard }}/4)
     needs: docs
     if: ${{ !cancelled() && (needs.docs.outputs.scope != 'docs' || needs.docs.outputs.shadow == 'true') }}
     # 対応 OS は macOS（README「対応環境」）。ubuntu で回すと launchd / launchctl /
     # mailctl の rehearsal が環境不在で落ち、対応外の失敗と本物の回帰が混ざる。
     # 2026-09-03 の公開まで ubuntu で 22 run 連続赤だったのはこれ。
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       PYTHON_VERSION: "3.12"
     steps: &macos_steps
@@ -213,14 +217,14 @@ jobs:
         run: python3 -m pip install pytest pytest-timeout pytest-xdist build -e ./packages/agentstack_mail
       - name: Run the selected area tests and dashboard smoke tests
         id: selected
-        if: ${{ needs.docs.outputs.scope != '' && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'all' }}
+        if: ${{ (matrix.shard || 1) == 1 && needs.docs.outputs.scope != '' && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.scope != 'all' }}
         env:
           PYTHONPATH: .:packages/agentstack_mail/src
           TEST_SCOPE: ${{ needs.docs.outputs.scope }}
         run: |
           python3 scripts/ci_test_scope.py --run-selected "$TEST_SCOPE" "$RUNNER_TEMP/ci-selected.xml"
       - name: Run S1 terminal submission on macOS
-        if: ${{ !cancelled() && steps.test-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && (matrix.shard || 1) == 1 && steps.test-tools.outcome == 'success' }}
         env:
           PYTHONPATH: .
         run: python3 -m pytest --noconftest -q -n 0 tests/test_real_tui_s1.py
@@ -230,6 +234,10 @@ jobs:
       - name: Run full tests
         id: full
         if: ${{ !cancelled() && steps.test-tools.outcome == 'success' && (needs.docs.outputs.scope == 'all' || needs.docs.outputs.shadow == 'true') }}
+        shell: bash
+        env:
+          SHARD_INDEX: ${{ matrix.shard || '' }}
+          SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}
         run: |
           set -euo pipefail
           # tests/windows/ is the community Windows lane; its conftest already skips collection off win32,
@@ -237,16 +245,27 @@ jobs:
           # -n auto: the suite is a long tail of process-spawning rehearsals (12 min serial on
           # this runner); --dist loadfile keeps one file's tests on one worker, since files
           # share fixtures and fake homes.
-          PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
-            --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
-            tests/ --ignore=tests/windows --ignore=tests/test_real_tui_s1.py \
-            integrations/ packages/agentstack_mail/tests/
+          if [[ -n "${SHARD_INDEX:-}" ]]; then
+            files=()
+            while IFS= read -r line; do
+              [[ -n "$line" ]] && files+=("$line")
+            done < <(python3 scripts/ci_shard_files.py "$SHARD_INDEX" "$SHARD_TOTAL")
+            [[ ${#files[@]} -gt 0 ]] || exit 1
+            PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
+              --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
+              "${files[@]}"
+          else
+            PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
+              --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
+              tests/ --ignore=tests/windows --ignore=tests/test_real_tui_s1.py \
+              integrations/ packages/agentstack_mail/tests/
+          fi
       - name: Compare selected and full pytest reports
-        if: ${{ !cancelled() && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
+        if: ${{ !cancelled() && !matrix.shard && needs.docs.outputs.scope != 'docs' && needs.docs.outputs.shadow == 'true' }}
         run: |
           python3 scripts/ci_shadow_report.py "$RUNNER_TEMP/ci-selected.xml" "$RUNNER_TEMP/ci-full.xml" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and inspect agentstack-mail distribution
-        if: ${{ !cancelled() && (steps.full.outcome == 'success' || (needs.docs.outputs.shadow == 'false' && needs.docs.outputs.scope != 'quota' && steps.selected.outcome == 'success')) }}
+        if: ${{ !cancelled() && (matrix.shard || 1) == 1 && (steps.full.outcome == 'success' || (needs.docs.outputs.shadow == 'false' && needs.docs.outputs.scope != 'quota' && steps.selected.outcome == 'success')) }}
         run: |
           set -euo pipefail
           python3 -m build packages/agentstack_mail --outdir /tmp/agentstack-mail-dist
