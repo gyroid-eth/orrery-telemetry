@@ -64,9 +64,9 @@ ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
 CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
-MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "acknowledge_message",
-              "reserve_files", "renew_reservations", "release_reservations",
-              "runtime_status", "show_files", "whois")
+MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
+              "acknowledge_message", "reserve_files", "renew_reservations",
+              "release_reservations", "runtime_status", "show_files", "whois")
 
 
 def _home():

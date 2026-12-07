@@ -272,6 +272,32 @@ class AgentMailClient:
         _put_optional(arguments, "topic", topic)
         return self._call_tool_object("send_message", arguments)
 
+    def reply_message(
+        self,
+        *,
+        project_key: str,
+        agent_name: str,
+        message_id: int,
+        body_md: str,
+        registration_token: str | None = None,
+        to: list[str] | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+        subject_prefix: str = "Re:",
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "project_key": project_key,
+            "sender_name": agent_name,
+            "message_id": message_id,
+            "body_md": body_md,
+            "subject_prefix": subject_prefix,
+        }
+        self._with_owner_token("reply_message", arguments, registration_token)
+        _put_optional(arguments, "to", to)
+        _put_optional(arguments, "cc", cc)
+        _put_optional(arguments, "bcc", bcc)
+        return self._call_tool_object("reply_message", arguments)
+
     def acknowledge_message(
         self,
         *,
