@@ -18,6 +18,8 @@ import atexit
 import contextlib
 import functools
 import hashlib
+import hmac
+import http.client
 import importlib.util
 import inspect
 import json
@@ -32,6 +34,7 @@ import signal
 import shlex
 import shutil
 import sqlite3
+import ssl
 import asyncio
 import stat
 import subprocess
@@ -49,7 +52,7 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict, deque, OrderedDict
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs
 
 # Public dashboard compatibility generation (docs/tests read this source).
@@ -15690,6 +15693,372 @@ def _screen_http():
     return screen_http
 
 
+_PEER_SNAPSHOT_TTL = 3.0
+_PEER_SNAPSHOT_TIMEOUT = 2.5
+_PEER_REMOTE_STYLES = (
+    ("▲", "triangle", "dashed", "peer-a"),
+    ("●", "circle", "dotted", "peer-b"),
+    ("■", "square", "double", "peer-c"),
+)
+_PEER_SNAPSHOT_LOCK = threading.Lock()
+_PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
+
+
+class _PeerSnapshotError(Exception):
+    def __init__(self, status: int, message: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _resolve_peer_path(raw, base_dir: Path) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    p = Path(raw.strip()).expanduser()
+    return p if p.is_absolute() else (base_dir / p).resolve()
+
+
+def _pem_sha256_stdlib(cert_path: Path) -> str:
+    pem = cert_path.read_text(encoding="ascii")
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def _load_peer_snapshot_config() -> dict | None:
+    env_cfg = (os.environ.get("AGENTSTACK_MAIL_PEER_CONFIG") or "").strip()
+    if env_cfg:
+        cfg_path: Path | None = Path(env_cfg).expanduser()
+    else:
+        db_path = DB_PATH or _resolve_mail_db()
+        cfg_path = (Path(db_path).parent / "peer-mail.json") if db_path else None
+    if cfg_path is None or not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    enabled = data.get("enabled", True if env_cfg else False)
+    if enabled is not True:
+        return None
+    base_dir = cfg_path.parent
+    self_label = str(data.get("self_label") or "").strip()
+    cert_path = _resolve_peer_path(data.get("tls_cert_path"), base_dir)
+    key_path = _resolve_peer_path(data.get("tls_key_path"), base_dir)
+    if not self_label or cert_path is None or key_path is None or not cert_path.is_file() or not key_path.is_file():
+        return None
+    raw_peers = data.get("peers")
+    if raw_peers is None:
+        raw_peers = {}
+    if not isinstance(raw_peers, dict):
+        return None
+    peers: dict[str, dict] = {}
+    for raw_label, entry in raw_peers.items():
+        label = str(raw_label or "").strip()
+        if not label or label.lower() == self_label.lower() or not isinstance(entry, dict):
+            continue
+        base_url = str(entry.get("base_url") or "").strip().rstrip("/")
+        parsed = urlparse(base_url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            continue
+        ca_path = _resolve_peer_path(entry.get("ca_cert_path"), base_dir)
+        if ca_path is None or not ca_path.is_file():
+            continue
+        raw_sha = entry.get("cert_sha256")
+        try:
+            fp = (raw_sha.strip().lower() if isinstance(raw_sha, str) and len(raw_sha.strip()) == 64
+                  else _pem_sha256_stdlib(ca_path))
+        except Exception:
+            continue
+        peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp}
+    return {"self_label": self_label, "tls_cert_path": str(cert_path), "tls_key_path": str(key_path), "peers": peers}
+
+
+def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
+    parsed = urlparse(peer["base_url"])
+    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    try:
+        conn.connect()
+        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
+            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        conn.request("GET", "/v1/agents", headers={"Accept": "application/json", "Connection": "close"})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200:
+            raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}")
+    finally:
+        conn.close()
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("invalid JSON object")
+    return data
+
+
+def _parse_peer_edge_ts(raw) -> int:
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return 0
+        try:
+            return int(float(s))
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            return 0
+    return 0
+
+
+def _collect_local_peer_edges(db_path: str, known_labels: set[str], limit: int = 50) -> list[dict]:
+    if not db_path or not os.path.isfile(db_path) or not known_labels:
+        return []
+    label_map = {lbl.lower(): lbl for lbl in known_labels}
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not {"messages", "message_recipients", "agents"}.issubset(tables):
+                return []
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+            retired_clause = "r.retired_at IS NULL AND " if "retired_at" in cols else ""
+            s_prog = "COALESCE(s.program, '')" if "program" in cols else "''"
+            r_prog = "COALESCE(r.program, '')" if "program" in cols else "''"
+            rows = conn.execute(
+                f"SELECT m.id, s.name AS sender_name, r.name AS recipient_name,"
+                f" COALESCE(m.subject, '') AS subject, m.created_ts"
+                f" FROM messages m JOIN agents s ON m.sender_id = s.id"
+                f" JOIN message_recipients mr ON mr.message_id = m.id"
+                f" JOIN agents r ON mr.agent_id = r.id"
+                f" WHERE ({s_prog} = 'peer-mail' OR instr(s.name, '@') > 0)"
+                f" AND {retired_clause}{r_prog} != 'peer-mail' AND instr(r.name, '@') = 0"
+                f" ORDER BY m.created_ts DESC, m.id DESC LIMIT ?",
+                (max(limit * 2, limit),),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    edges = []
+    for row in rows:
+        raw_sender = str(row["sender_name"] or "").strip().lstrip("@")
+        if raw_sender.count("@") != 1:
+            continue
+        from_name, raw_lbl = raw_sender.split("@", 1)
+        from_machine = label_map.get(raw_lbl.lower())
+        to_name = str(row["recipient_name"] or "").strip()
+        if not from_name or not from_machine or not to_name or "@" in to_name:
+            continue
+        edges.append({
+            "id": int(row["id"]), "from_name": from_name, "from_machine": from_machine,
+            "to_name": to_name, "subject": str(row["subject"] or ""), "created_ts": _parse_peer_edge_ts(row["created_ts"]),
+        })
+        if len(edges) >= limit:
+            break
+    return edges
+
+
+_PEER_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:secret|password|passwd|credential|credentials|api_?key|private_?key|"
+    r"bearer|authorization|auth_header|cookie|token|env|environ)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def _strip_peer_secret_keys(value):
+    if isinstance(value, dict):
+        return {str(k): _strip_peer_secret_keys(v) for k, v in value.items()
+                if isinstance(k, str) and not _PEER_SECRET_KEY_RE.search(k)}
+    if isinstance(value, list):
+        return [_strip_peer_secret_keys(item) for item in value]
+    return value
+
+
+def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, directory_stale: bool) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "").strip()
+    category = str(raw.get("category") or "").strip().lower()
+    program = str(raw.get("program") or "").strip()
+    if not name or "@" in name or raw.get("retired") or category == "retired" or program == "peer-mail":
+        return None
+    cleaned = _strip_peer_secret_keys(raw)
+    running = bool(raw.get("running"))
+    raw_id = raw.get("mail_agent_id") if is_local else raw.get("id")
+    if raw_id in (None, ""):
+        raw_id = raw.get("id")
+    aid = str(raw_id) if raw_id not in (None, "") else name
+    inst_id = machine["mail_instance_id"]
+    annot = cleaned.get("annot")
+    role = str(cleaned.get("role") or (annot.get("role") if isinstance(annot, dict) else "") or "").strip()
+    entry = {
+        **cleaned,
+        "party": {"v": 1, "mail_instance_id": inst_id, "agent_id": aid},
+        "party_key": f"v1:{inst_id}:{aid}", "mail_instance_id": inst_id, "agent_id": aid,
+        "name": name, "qualified_name": f"{name}@{machine['slug']}",
+        "machine_id": machine["id"], "machine_name": machine["name"], "machine_slug": machine["slug"],
+        "machine_glyph": machine["glyph"], "machine_glyph_id": machine["glyph_id"],
+        "machine_pattern_id": machine["pattern_id"], "isLocal": is_local, "shareable": True,
+        "running": running, "act_state": str(raw.get("act_state") or "").strip() or ("wait" if running else "unknown"),
+        "presence_observed": True if is_local else bool(raw.get("presence_observed", False)),
+        "program": program, "provider": str(raw.get("provider") or "").strip(),
+        "model": str(raw.get("model") or "").strip(), "role": role,
+        "peer_id": machine["peer_id"], "directory_stale": bool(directory_stale),
+        "address_confirmation": {"status": "confirmed", "receive_approved": True, "wake_approved": True},
+        "allowed_actions": ["mail_open", "mail_send"], "synthetic": False,
+    }
+    if role and not isinstance(entry.get("annot"), dict):
+        entry["annot"] = {"role": role}
+    elif role and not entry["annot"].get("role"):
+        entry["annot"] = {**entry["annot"], "role": role}
+    return entry
+
+
+def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
+    cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+    with _PEER_SNAPSHOT_LOCK:
+        cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+    if cached is not None and (time.monotonic() - cached["fetched_at"]) < _PEER_SNAPSHOT_TTL:
+        return ("connected", "Connected", False, cached["synced_at"], "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []))
+    try:
+        resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
+        raw_agents = resp.get("agents") if isinstance(resp, dict) else None
+        if not isinstance(raw_agents, list):
+            raise ValueError("invalid peer roster payload")
+        raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
+        synced_at = int(time.time())
+        with _PEER_SNAPSHOT_LOCK:
+            _PEER_SNAPSHOT_CACHE[cache_key] = {
+                "fetched_at": time.monotonic(), "synced_at": synced_at,
+                "agents": list(raw_agents), "peer_edges": list(raw_edges),
+            }
+        return ("connected", "Connected", False, synced_at, "verified", None, list(raw_agents), list(raw_edges))
+    except Exception as exc:
+        auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
+        retry = now_epoch + int(_PEER_SNAPSHOT_TTL)
+        if cached is not None:
+            return ("degraded", "Degraded", True, cached["synced_at"], "failed" if auth == "failed" else "verified", retry,
+                    list(cached["agents"]), list(cached.get("peer_edges") or []))
+        return ("offline", "Offline", False, None, auth, retry, [], [])
+
+
+def _peer_snapshot_party_ref(agent: dict) -> dict:
+    return {
+        "party": agent["party"], "party_key": agent["party_key"],
+        "name": agent["name"], "machine_id": agent["machine_id"], "isLocal": agent["isLocal"],
+    }
+
+
+def _peer_snapshot_payload() -> dict:
+    cfg = _load_peer_snapshot_config()
+    if cfg is None:
+        return {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
+
+    now = int(time.time())
+    self_label = cfg["self_label"]
+    local_inst = f"peer-{self_label}"
+    local_machine = {
+        "id": local_inst, "mail_instance_id": local_inst, "peer_id": self_label,
+        "name": self_label, "slug": self_label.lower(),
+        "glyph": "◆", "glyph_id": "diamond", "pattern_id": "solid", "tone_token": "local",
+        "isLocal": True, "shareable": True,
+        "connection": {"state": "connected", "label": "Connected", "last_contact_at": now,
+                       "next_retry_at": None, "auth_state": "verified", "directory_synced_at": now, "directory_stale": False},
+    }
+    machines, agents, raw_edges_by_target = [local_machine], [], []
+    try:
+        _roster_scope()
+        parsed_local = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live").decode("utf-8"))
+        local_rows = parsed_local.get("agents") if isinstance(parsed_local, dict) else []
+    except Exception:
+        local_rows = []
+    seen_local: set[str] = set()
+    for row in local_rows or []:
+        formatted = _format_peer_snapshot_agent(row, local_machine, is_local=True, directory_stale=False)
+        if formatted is not None and formatted["name"].lower() not in seen_local:
+            seen_local.add(formatted["name"].lower())
+            agents.append(formatted)
+
+    peers = cfg["peers"]
+    local_db = DB_PATH or _resolve_mail_db()
+    if local_db and peers:
+        for edge in _collect_local_peer_edges(local_db, set(peers.keys()), limit=50):
+            raw_edges_by_target.append((self_label, edge))
+
+    peer_labels = sorted(peers.keys())
+    if peer_labels:
+        fallback = ("offline", "Offline", False, None, "unknown", now + int(_PEER_SNAPSHOT_TTL), [], [])
+        if len(peer_labels) == 1:
+            results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
+        else:
+            results = {}
+            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 8)) as pool:
+                futs = {lbl: pool.submit(_fetch_peer_roster, cfg, peers[lbl], now) for lbl in peer_labels}
+                for lbl, fut in futs.items():
+                    try:
+                        results[lbl] = fut.result()
+                    except Exception:
+                        results[lbl] = fallback
+        for idx, lbl in enumerate(peer_labels):
+            glyph, glyph_id, pattern_id, tone_token = _PEER_REMOTE_STYLES[idx % len(_PEER_REMOTE_STYLES)]
+            state, conn_label, stale, synced_at, auth, retry_at, raw_remote, remote_edges = results[lbl]
+            peer_inst = f"peer-{lbl}"
+            peer_machine = {
+                "id": peer_inst, "mail_instance_id": peer_inst, "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
+                "glyph": glyph, "glyph_id": glyph_id, "pattern_id": pattern_id, "tone_token": tone_token,
+                "isLocal": False, "shareable": True,
+                "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
+                               "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
+            }
+            machines.append(peer_machine)
+            seen_remote: set[str] = set()
+            for row in raw_remote:
+                formatted = _format_peer_snapshot_agent(row, peer_machine, is_local=False, directory_stale=stale)
+                if formatted is not None and formatted["name"].lower() not in seen_remote:
+                    seen_remote.add(formatted["name"].lower())
+                    agents.append(formatted)
+            for edge in remote_edges:
+                raw_edges_by_target.append((lbl, edge))
+
+    agent_map = {(a["peer_id"].lower(), a["name"].lower()): a for a in agents}
+    messages, seen_edges, seen_ids = [], set(), set()
+    for to_machine, edge in raw_edges_by_target:
+        if not isinstance(edge, dict):
+            continue
+        sender = agent_map.get((str(edge.get("from_machine") or "").strip().lower(), str(edge.get("from_name") or "").strip().lower()))
+        recipient = agent_map.get((to_machine.lower(), str(edge.get("to_name") or "").strip().lower()))
+        if sender is None or recipient is None:
+            continue
+        edge_id = edge.get("id")
+        subject = str(edge.get("subject") or "")
+        try:
+            created_ts = int(edge.get("created_ts") or 0)
+        except (TypeError, ValueError):
+            created_ts = 0
+        dedup_content = (sender["party_key"], recipient["party_key"], subject, created_ts)
+        dedup_src = (to_machine.lower(), edge_id, recipient["party_key"])
+        if dedup_content in seen_edges or dedup_src in seen_ids:
+            continue
+        seen_edges.add(dedup_content)
+        seen_ids.add(dedup_src)
+        messages.append({
+            "id": f"peer-edge-{to_machine}-{edge_id}-{recipient['name']}",
+            "delivery_state": "delivered", "resolution_state": "resolved",
+            "shareable": True, "synthetic": False,
+            "subject": subject, "created_ts": created_ts, "delivered_at": created_ts,
+            "sender_party": _peer_snapshot_party_ref(sender),
+            "recipients": [_peer_snapshot_party_ref(recipient)],
+        })
+    messages.sort(key=lambda m: (-m["created_ts"], m["id"]))
+    return {"configured": True, "version": 1, "synthetic": False, "machines": machines, "agents": agents, "messages": messages}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _phone_serve(self):
         def reply(code, payload):
@@ -16162,6 +16531,13 @@ class Handler(BaseHTTPRequestHandler):
             )
             if body is not None:
                 self._send(200, body, "application/json; charset=utf-8")
+        elif path == "/api/peer-snapshot":
+            payload = _peer_snapshot_payload()
+            self._send(
+                200,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                "application/json; charset=utf-8",
+            )
         elif _HISTORY_BINDING_PATH.fullmatch(path):
             # One agent's conversation binding for the cockpit's History
             # reader: the live roster's verdict without the roster (API 36).

@@ -1,0 +1,168 @@
+"""Tests for mTLS peer roster endpoint (GET /v1/agents) and dashboard GET /api/peer-snapshot."""
+
+from __future__ import annotations
+
+import http.client, json, socket, sqlite3, ssl, sys, threading, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentstack_mail.peer_mail import PeerMailConfig, PeerMailRuntime
+from agentstack_mail.peer_mail_https import (
+    AGENTS_PATH, PeerEndpoint, PeerMailDeliveryError, PeerMailHttpsClient, PeerMailHttpsServer, generate_self_signed_ip_cert,
+)
+from dashboard import server
+
+
+def _unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _seed_db(db_path: Path, agents: list[tuple[Any, ...]], msgs: list[tuple[Any, ...]] = ()) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            "CREATE TABLE agents (id INTEGER PRIMARY KEY, name TEXT, program TEXT, model TEXT, last_active_ts TEXT, retired_at TEXT);"
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, sender_id INTEGER, subject TEXT, body_md TEXT, created_ts TEXT);"
+            "CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER, kind TEXT);"
+        )
+        conn.executemany("INSERT INTO agents VALUES (?, ?, ?, ?, ?, ?)", agents)
+        for mid, sid, rid, subj, body, ts in msgs:
+            conn.execute("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", (mid, sid, subj, body, ts))
+            conn.execute("INSERT INTO message_recipients VALUES (?, ?, 'to')", (mid, rid))
+
+
+def _mock_http(payload: dict[str, Any]) -> ThreadingHTTPServer:
+    class _H(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None: return
+        def do_GET(self) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+@pytest.mark.parametrize("mode", ["dashboard", "sqlite"])
+def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
+    db_b = tmp_path / "node_b.sqlite3"
+    _seed_db(db_b, [
+        (11, "AlphaNode", "claude-code", "claude-sonnet", "2026-12-07T00:00:00Z", None),
+        (12, "ShadowRelay", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (13, "Ghost@node-a", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (14, "RetiredNode", "codex", "gpt-5", "2026-12-07T00:00:00Z", "2026-12-06T00:00:00Z"),
+    ], msgs=[
+        (101, 13, 11, "Ping from A", "secret-body", "2026-12-07T00:00:00Z"),
+        (102, 13, 14, "To retired", "ignored", "2026-12-07T00:00:00Z"),
+    ])
+    mock_dash = _mock_http({"agents": [
+        {"mail_agent_id": 55, "name": "LiveWorker", "category": "agent", "program": "claude-code", "provider": "anthropic",
+         "model": "claude-sonnet", "effort": "high", "running": True, "act_state": "work", "parent_agent": "RootLead",
+         "ctx_used": 42000, "ctx_window": 200000, "work_disp": "1m 20s", "last_disp": "30s",
+         "annot": {"role": "reviewer", "api_key": "leaked"}, "registration_token": "secret-tok", "env": {"X": "1"}},
+        {"mail_agent_id": 59, "name": "ResidentBot", "category": "bot", "program": "helper-bot", "provider": "openai", "model": "gpt-5", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 56, "name": "PeerShadow", "program": "peer-mail", "running": True},
+        {"mail_agent_id": 57, "name": "Bad@node-a", "program": "codex", "running": True},
+        {"mail_agent_id": 58, "name": "OldWorker", "category": "retired", "program": "codex", "retired": True, "running": False},
+    ]}) if mode == "dashboard" else None
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_dash.server_port if mock_dash else _unused_port()}")
+    cfg_b = PeerMailConfig(
+        enabled=True, self_label="node-b", bind_ip="127.0.0.1", https_port=0,
+        tls_cert_path=Path(cb["cert_path"]), tls_key_path=Path(cb["key_path"]),
+        peers={"node-a": PeerEndpoint("node-a", f"https://127.0.0.1:{_unused_port()}", ca["cert_path"], ca["cert_sha256"])},
+    )
+    try:
+        with PeerMailRuntime(cfg_b, db_path=db_b) as rt_b:
+            ep_b = PeerEndpoint("node-b", f"https://127.0.0.1:{rt_b.bound_port}", cb["cert_path"], cb["cert_sha256"])
+            client_a = PeerMailHttpsClient(cert_path=ca["cert_path"], key_path=ca["key_path"], peers=[ep_b])
+            res = client_a.get_agents("node-b", timeout=3.0)
+            assert res["machine_label"] == "node-b" and isinstance(res["observed_at"], int)
+            assert res["peer_edges"] == [{"id": 101, "from_name": "Ghost", "from_machine": "node-a", "to_name": "AlphaNode", "subject": "Ping from A", "created_ts": 1796601600}]
+            by_name = {a["name"]: a for a in res["agents"]}
+            if mode == "dashboard":
+                assert set(by_name) == {"LiveWorker", "ResidentBot"} and by_name["ResidentBot"]["category"] == "bot"
+                w = by_name["LiveWorker"]
+                assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
+                assert w["parent_agent"] == "RootLead" and w["ctx_used"] == 42000 and w["ctx_window"] == 200000 and w["work_disp"] == "1m 20s" and w["effort"] == "high"
+                assert w["annot"] == {"role": "reviewer"} and "registration_token" not in w and "env" not in w
+            else:
+                assert by_name == {"AlphaNode": {"id": "11", "name": "AlphaNode", "program": "claude-code", "provider": "anthropic",
+                                                 "model": "claude-sonnet", "running": False, "act_state": "unknown", "presence_observed": False, "role": ""}}
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.load_verify_locations(cafile=cb["cert_path"]); ctx.load_cert_chain(certfile=ca["cert_path"], keyfile=ca["key_path"])
+            conn = http.client.HTTPSConnection("127.0.0.1", rt_b.bound_port, timeout=3.0, context=ctx)
+            conn.request("POST", AGENTS_PATH, body=b"{}", headers={"Content-Type": "application/json", "Content-Length": "2"})
+            assert conn.getresponse().status == 405; conn.close()
+            rt_b.server._peer_pins = [("0" * 64, "node-a")]
+            with pytest.raises(PeerMailDeliveryError) as exc_info:
+                client_a.get_agents("node-b", timeout=3.0)
+            assert exc_info.value.status == 403 and exc_info.value.code == "NOT_AUTHORIZED"
+    finally:
+        if mock_dash is not None: mock_dash.shutdown(); mock_dash.server_close()
+
+
+def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [
+        (7, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None),
+        (70, "RemoteCoder@node-peer", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+    ], msgs=[(201, 70, 7, "Inbound reply", "hidden-body", "2026-12-07T00:01:00Z")])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None); monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.delenv("AGENTSTACK_MAIL_PEER_CONFIG", raising=False)
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 7, "name": "LocalLead", "category": "agent", "program": "codex", "provider": "openai",
+         "model": "gpt-5", "effort": "high", "running": True, "act_state": "work", "parent_agent": "Root",
+         "ctx_used": 12000, "ctx_window": 128000, "work_disp": "45s", "last_disp": "10s", "annot": {"role": "lead"}, "registration_token": "hidden"},
+        {"mail_agent_id": 9, "name": "LocalBot", "category": "bot", "program": "helper", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 8, "name": "OldRetired", "category": "retired", "retired": True, "running": False},
+    ])
+    server.invalidate_display_reuse(); server._PEER_SNAPSHOT_CACHE.clear()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    opener, url = urllib.request.build_opener(urllib.request.ProxyHandler({})), f"http://127.0.0.1:{httpd.server_port}/api/peer-snapshot"
+    try:
+        assert json.loads(opener.open(url, timeout=5.0).read()) == {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
+        cl, cr, co = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem", "off"))
+        remote_srv = PeerMailHttpsServer(
+            bind_ip="127.0.0.1", port=0, cert_path=cr["cert_path"], key_path=cr["key_path"],
+            peers=[PeerEndpoint("node-local", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
+            on_deliver=lambda _p, _b: (200, {"ok": True}),
+            on_agents=lambda _p: (200, {"machine_label": "node-peer", "observed_at": 1765000000, "agents": [
+                {"id": "99", "name": "RemoteCoder", "category": "bot", "program": "claude-code", "provider": "anthropic",
+                 "model": "claude-sonnet", "effort": "medium", "running": True, "act_state": "wait", "presence_observed": True,
+                 "parent_agent": "PeerLead", "ctx_used": 9000, "ctx_window": 200000, "work_disp": "2m", "last_disp": "5s", "role": "coder", "secret_key": "nope"},
+            ], "peer_edges": [{"id": 301, "from_name": "LocalLead", "from_machine": "node-local", "to_name": "RemoteCoder", "subject": "Outbound task", "created_ts": 1796601700}]}),
+        )
+        with remote_srv:
+            cfg_path = tmp_path / "peer-mail.json"
+            cfg_path.write_text(json.dumps({
+                "enabled": True, "self_label": "node-local", "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+                "tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"],
+                "peers": {
+                    "node-peer": {"base_url": f"https://127.0.0.1:{remote_srv.bound_port}", "ca_cert_path": cr["cert_path"]},
+                    "node-down": {"base_url": f"https://127.0.0.1:{_unused_port()}", "ca_cert_path": co["cert_path"], "cert_sha256": co["cert_sha256"]},
+                },
+            }), encoding="utf-8")
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+            for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
+                monkeypatch.setitem(sys.modules, mod, None)
+            snap = json.loads(opener.open(url, timeout=10.0).read())
+        by_m, by_a, by_msg = {m["peer_id"]: m for m in snap["machines"]}, {a["name"]: a for a in snap["agents"]}, {m["subject"]: m for m in snap["messages"]}
+        assert snap["configured"] is True and snap["version"] == 1 and snap["synthetic"] is False
+        assert by_m["node-local"]["isLocal"] is True and by_m["node-peer"]["connection"]["state"] == "connected" and by_m["node-down"]["connection"]["state"] == "offline"
+        assert set(by_a) == {"LocalLead", "LocalBot", "RemoteCoder"} and by_a["LocalBot"]["category"] == "bot"
+        assert by_a["LocalLead"]["party_key"] == "v1:peer-node-local:7" and by_a["LocalLead"]["ctx_used"] == 12000 and "registration_token" not in by_a["LocalLead"]
+        rc = by_a["RemoteCoder"]
+        assert rc["party_key"] == "v1:peer-node-peer:99" and rc["parent_agent"] == "PeerLead" and rc["ctx_used"] == 9000 and "secret_key" not in rc
+        assert set(by_msg) == {"Inbound reply", "Outbound task"}
+        inb = by_msg["Inbound reply"]
+        assert inb["delivery_state"] == "delivered" and inb["shareable"] is True and inb["synthetic"] is False
+        assert inb["sender_party"]["party_key"] == "v1:peer-node-peer:99" and inb["recipients"][0]["party_key"] == "v1:peer-node-local:7"
+        assert by_msg["Outbound task"]["sender_party"]["party_key"] == "v1:peer-node-local:7" and by_msg["Outbound task"]["recipients"][0]["party_key"] == "v1:peer-node-peer:99"
+    finally:
+        httpd.shutdown(); httpd.server_close()
