@@ -5918,13 +5918,13 @@ stop_supervised_background() {
 }
 
 verify_dashboard_service() {
-  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/agents"
+  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/version"
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
   if "$PYTHON_BIN" "$REPO_ROOT/dashboard/systemd_dashboard.py" ready "$PORT"; then
     SERVICE_HEALTHY=true
-    say "dashboard healthy: http://127.0.0.1:$PORT/api/agents"
+    say "dashboard healthy: http://127.0.0.1:$PORT/api/version"
   else
     SERVICE_HEALTHY=false
     warn "dashboard service did not become healthy; install files and managed blocks were still completed"
