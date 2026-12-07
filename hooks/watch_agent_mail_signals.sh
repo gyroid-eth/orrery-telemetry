@@ -917,15 +917,21 @@ deliver_worker() {
         return 0
     fi
 
-    # Read the Mail and Gemini flags with the exact pane's session and process.
-    # The submission protocol uses that identity even if the pane later moves.
-    local pane_observation pane_identity server_pid session_id observed_session session_created pane_id pane_pid
-    local mail_disabled gemini_interactive gemini_identity=""
-    pane_observation=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name:" \
-        '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}|#{==:#{AGENTSTACK_MAIL_DISABLED},1}|#{==:#{AGENTSTACK_GEMINI_INTERACTIVE},1}' \
-        2>/dev/null) || pane_observation=""
-    IFS='|' read -r server_pid session_id observed_session session_created pane_id pane_pid \
-        mail_disabled gemini_interactive <<< "$pane_observation"
+    # Read session flags through show-environment -t: formats fall back to the
+    # server environment when the session has no entry.
+    local mail_disabled
+    mail_disabled=$(run_to "$TMUX_TIMEOUT" tmux show-environment -t "=$session_name" AGENTSTACK_MAIL_DISABLED 2>/dev/null) || mail_disabled=""
+    if [[ "$mail_disabled" == "AGENTSTACK_MAIL_DISABLED=1" ]]; then
+        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
+        return 0
+    fi
+
+    # The submission protocol uses the exact session and process even if the
+    # pane later moves.
+    local pane_identity server_pid session_id observed_session session_created pane_id
+    pane_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name:" \
+        '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' 2>/dev/null) || pane_identity=""
+    IFS='|' read -r server_pid session_id observed_session session_created pane_id _ <<< "$pane_identity"
     if [[ "$observed_session" != "$session_name" || ! "$pane_id" =~ ^%[0-9]+$ ]]; then
         # An exact pane lookup proves presence. Only inventory when that
         # lookup could not distinguish absence from a temporary failure.
@@ -942,14 +948,9 @@ deliver_worker() {
         return 0
     fi
 
-    # Conversation-only sessions leave their Mail signals unread.
-    if [[ "$mail_disabled" == 1 ]]; then
-        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-        return 0
-    fi
-
-    pane_identity="$server_pid|$session_id|$observed_session|$session_created|$pane_id|$pane_pid"
-    if [[ "$gemini_interactive" == 1 ]]; then
+    local gemini_interactive gemini_identity=""
+    gemini_interactive=$(run_to "$TMUX_TIMEOUT" tmux show-environment -t "=$session_name" AGENTSTACK_GEMINI_INTERACTIVE 2>/dev/null) || gemini_interactive=""
+    if [[ "$gemini_interactive" == "AGENTSTACK_GEMINI_INTERACTIVE=1" ]]; then
         gemini_identity="$observed_session|$session_id|$session_created|$server_pid"
         if ! AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$TMUX_TIMEOUT" \
             "${AGENTSTACK_PYTHON:-python3}" "$GEMINI_INTERACTIVE_HELPER" wake-ready "$agent_name" "$gemini_identity"; then
