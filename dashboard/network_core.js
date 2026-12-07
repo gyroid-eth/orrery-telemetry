@@ -2,19 +2,31 @@
 (function(root){
 'use strict';
 const SVGNS='http://www.w3.org/2000/svg',NR=13;
-const defaults=Object.freeze({NSIZE:13,L:110,LWMUL:1,KR:2600,GR:.012,KS:.012});
+const defaults=Object.freeze({
+ NSIZE:13,L:110,LWMUL:1,KR:2600,GR:.012,KS:.012,
+ MGAP:72,MREPEL:.008,MCOHESION:.14,XLEN:1.6,XSPRING:.25
+});
 const parameters=Object.freeze({
  NSIZE:{label:'Node size',min:6,max:28,step:1,apply:'repaint'},
  L:{label:'Link distance',min:40,max:400,step:5,apply:'force'},
  LWMUL:{label:'Link width',min:.5,max:3,step:.1,apply:'rebuild'},
  KR:{label:'Repel force',min:500,max:10000,step:100,apply:'force'},
  GR:{label:'Center gravity',min:0,max:.05,step:.001,apply:'force'},
- KS:{label:'Link spring',min:0,max:.15,step:.005,apply:'force'}
+ KS:{label:'Link spring',min:0,max:.15,step:.005,apply:'force'},
+ MGAP:{label:'Machine gap',min:0,max:240,step:4,apply:'force',multiMachine:true},
+ MREPEL:{label:'Machine repel',min:0,max:.03,step:.001,apply:'force',multiMachine:true},
+ MCOHESION:{label:'Cloud cohesion',min:0,max:.5,step:.01,apply:'force',multiMachine:true},
+ XLEN:{label:'Cross link length',min:.8,max:3.5,step:.1,apply:'force',multiMachine:true},
+ XSPRING:{label:'Cross link spring',min:0,max:1,step:.05,apply:'force',multiMachine:true}
+});
+const FMT_DECIMALS=Object.freeze({
+ NSIZE:0,L:0,KR:0,MGAP:0,MCOHESION:2,XSPRING:2,GR:3,KS:3,MREPEL:3
 });
 function tuning(bindings){
  const out={};
  for(const[k,p]of Object.entries(parameters))out[k]={...bindings[k],apply:p.apply,
-  fmt:v=>k==='LWMUL'?'×'+v.toFixed(1):v.toFixed(k==='GR'||k==='KS'?3:0)};
+  multiMachine:Boolean(p.multiMachine),
+  fmt:v=>(k==='LWMUL'||k==='XLEN')?'×'+v.toFixed(1):v.toFixed(FMT_DECIMALS[k]??0)};
  return out;
 }
 function svgEl(t,attrs){const e=document.createElementNS(SVGNS,t);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
@@ -577,6 +589,11 @@ function repulsionNeighborhoods(arr){
 function step(gmap,gedges,gspawn,dims,params,simCool=1){
   const {w,h}=dims;
   const {L,KR,GR,KS}=params;
+  const MGAP=Number.isFinite(params.MGAP)?params.MGAP:defaults.MGAP;
+  const MREPEL=Number.isFinite(params.MREPEL)?params.MREPEL:defaults.MREPEL;
+  const MCOHESION=Number.isFinite(params.MCOHESION)?params.MCOHESION:defaults.MCOHESION;
+  const XLEN=Number.isFinite(params.XLEN)?params.XLEN:defaults.XLEN;
+  const XSPRING=Number.isFinite(params.XSPRING)?params.XSPRING:defaults.XSPRING;
   const arr=[...gmap.values()];
   const SP=.026;   // spawn spring（調整対象外）。KR/KS/L/GR は可変グローバル
   const neighborhoods=repulsionNeighborhoods(arr);
@@ -619,7 +636,7 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
     const list=[];
     machines.forEach((m,idx)=>{
       const fx=machines.length===2?(idx===0?0.30:0.70):(0.25+0.50*(idx/(machines.length-1)));
-      const st={id:m.id,anchor:{x:w*fx,y:h*0.5},sumX:0,sumY:0,minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity,count:0,cx:w*fx,cy:h*0.5,radius:72,rx:0,ry:0};
+      const st={id:m.id,anchor:{x:w*fx,y:h*0.5},sumX:0,sumY:0,minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity,count:0,cx:w*fx,cy:h*0.5,radius:72,rx:0,ry:0,nodes:[]};
       clusters.set(m.id,st);
       list.push(st);
     });
@@ -628,6 +645,7 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
       const st=clusters.get(String(g.machineId));
       if(!st)continue;
       st.sumX+=g.x;st.sumY+=g.y;st.count++;
+      st.nodes.push(g);
       if(g.x<st.minX)st.minX=g.x;if(g.x>st.maxX)st.maxX=g.x;
       if(g.y<st.minY)st.minY=g.y;if(g.y>st.maxY)st.maxY=g.y;
     }
@@ -641,12 +659,35 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
       for(let j=i+1;j<list.length;j++){
         const B=list[j];if(!B.count)continue;
         let dx=A.cx-B.cx,dy=A.cy-B.cy,d=Math.hypot(dx,dy);
-        const minDist=A.radius+B.radius+72;
+        const minDist=A.radius+B.radius+MGAP;
         if(d<minDist){
           if(d<40){dx=A.anchor.x-B.anchor.x||-1;dy=0;d=Math.abs(dx);}
-          const push=Math.min(1.4,(minDist-d)*0.008);
+          const push=Math.min(1.4,(minDist-d)*MREPEL);
           const ux=(dx/d)*push,uy=(dy/d)*push;
           A.rx+=ux;A.ry+=uy;B.rx-=ux;B.ry-=uy;
+        }
+      }
+    }
+    // Gentle elliptical intra-cloud separation keeps sibling 12-16 char labels
+    // clear without inflating cloud radii or altering single-machine graphs.
+    const minSepX=118,minSepY=56;
+    for(const st of list){
+      const sn=st.nodes;
+      if(sn.length<2||sn.length>256)continue;
+      for(let i=0;i<sn.length;i++){
+        const a=sn[i];
+        for(let j=i+1;j<sn.length;j++){
+          const b=sn[j];
+          const dx=a.x-b.x,dy=a.y-b.y;
+          const ex=dx/minSepX,ey=dy/minSepY,e2=ex*ex+ey*ey;
+          if(e2>=1)continue;
+          const ed=Math.sqrt(e2);
+          let gx=ex/minSepX,gy=ey/minSepY,gm=Math.hypot(gx,gy);
+          if(gm<1e-6){gx=1;gy=0;gm=1;}
+          const push=Math.min(0.75,(1-ed)*1.5);
+          const ux=(gx/gm)*push,uy=(gy/gm)*push;
+          if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+          if(!b.fixed){b.vx-=ux;b.vy-=uy;}
         }
       }
     }
@@ -654,8 +695,8 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
   const spring=(s,t,k)=>{
     const a=gmap.get(s),b=gmap.get(t);if(!a||!b)return;
     const cross=clusters&&a.machineId&&b.machineId&&a.machineId!==b.machineId;
-    const targetL=cross?L*1.6:L;
-    const effK=cross?k*0.25:k;
+    const targetL=cross?L*XLEN:L;
+    const effK=cross?k*XSPRING:k;
     let dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1,
       f=(d-targetL)*effK,ux=dx/d*f,uy=dy/d*f;
     if(!a.fixed){a.vx+=ux;a.vy+=uy;}
@@ -669,8 +710,8 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
     const ox=g.x,oy=g.y;
     const st=clusters&&g.machineId?clusters.get(String(g.machineId)):null;
     if(st){
-      g.vx+=(st.cx-g.x)*GR*0.14+(st.anchor.x-g.x)*GR*0.16+st.rx;
-      g.vy+=(st.cy-g.y)*GR*0.14+(st.anchor.y-g.y)*GR*0.10+st.ry;
+      g.vx+=(st.cx-g.x)*GR*MCOHESION+(st.anchor.x-g.x)*GR*0.16+st.rx;
+      g.vy+=(st.cy-g.y)*GR*MCOHESION+(st.anchor.y-g.y)*GR*0.10+st.ry;
     }else{
       g.vx+=(w/2-g.x)*GR*0.04;
       g.vy+=(h/2-g.y)*GR*0.04;

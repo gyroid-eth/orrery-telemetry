@@ -74,6 +74,7 @@ class NetworkView{
    }
   }
   this.renderKey=renderKey;this.countKey=countKey;
+  this.syncControls?.();
   this.comets.update(snapshot);
   this.selection();
   const mailStatus=this.snapshot.sources.mail.status;
@@ -311,6 +312,14 @@ class NetworkView{
   el.hidden=false;
   el.replaceChildren(...machines.map(m=>core.machineBadgeNode(m,m.isLocal)));
  }
+ isMultiMachine(){
+  if(core.collectMachines&&core.collectMachines(this.map).length>=2)return true;
+  if(this.peerSnap&&this.peerSnap.configured===true&&Array.isArray(this.peerSnap.machines)){
+   const shareableCount=this.peerSnap.machines.filter(m=>m&&m.shareable!==false).length;
+   if(shareableCount>=2)return true;
+  }
+  return false;
+ }
  highlightLinks(name){
   this.highlighted=this.map.has(name)?name:'';
   const selected=this.highlighted;
@@ -443,10 +452,16 @@ class NetworkView{
   const tuning=core.tuning(bindings),scrubbers=new Map();
   const save=()=>{try{localStorage.setItem('orrery.mobile.network',JSON.stringify(this.params));}catch(_){}};
   this.syncControls=()=>{
-   for(const row of rows.children){const k=row.dataset.p,v=this.params[k];row.querySelector('input').value=v;row.querySelector('.val').textContent=tuning[k].fmt(v);scrubbers.get(k)?.sync();}
+   const multi=this.isMultiMachine();
+   for(const row of rows.children){
+    const k=row.dataset.p,v=this.params[k];
+    if(row.dataset.multimachine==='1')row.hidden=!multi;
+    row.querySelector('input').value=v;row.querySelector('.val').textContent=tuning[k].fmt(v);scrubbers.get(k)?.sync();
+   }
   };
   for(const[k,p]of Object.entries(core.parameters)){
    const row=document.createElement('div');row.className='st-row';row.dataset.p=k;
+   if(p.multiMachine){row.dataset.multimachine='1';row.hidden=true;}
    const label=document.createElement('label');label.className='lab';label.htmlFor='net-'+k;label.textContent=p.label;
    const val=document.createElement('span');val.className='val';
    const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);

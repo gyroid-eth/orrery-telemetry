@@ -2182,6 +2182,7 @@
   #settings .seg button:disabled{cursor:default;color:var(--ink-faint)}
   .st-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center;
     margin:0 0 9px}
+  .st-row[hidden]{display:none}
   .st-row .lab{font-size:9px;letter-spacing:.16em;color:var(--ink-dim);text-transform:uppercase}
   #settings .st-row select{font-family:var(--mono);font-size:10px;letter-spacing:.04em;
     min-width:156px;max-width:190px;height:28px;padding:0 9px;
@@ -2495,6 +2496,26 @@
         <div class="st-row" data-p="KS">
           <span class="lab">Link force</span><span class="val"></span>
           <input type="range" min="0" max="0.15" step="0.005" aria-label="Link spring">
+        </div>
+        <div class="st-row" data-p="MGAP" data-multimachine-param="1" hidden>
+          <span class="lab">Machine gap</span><span class="val"></span>
+          <input type="range" min="0" max="240" step="4" aria-label="Machine gap">
+        </div>
+        <div class="st-row" data-p="MREPEL" data-multimachine-param="1" hidden>
+          <span class="lab">Machine repel</span><span class="val"></span>
+          <input type="range" min="0" max="0.03" step="0.001" aria-label="Machine repel">
+        </div>
+        <div class="st-row" data-p="MCOHESION" data-multimachine-param="1" hidden>
+          <span class="lab">Cloud cohesion</span><span class="val"></span>
+          <input type="range" min="0" max="0.5" step="0.01" aria-label="Cloud cohesion">
+        </div>
+        <div class="st-row" data-p="XLEN" data-multimachine-param="1" hidden>
+          <span class="lab">Cross link length</span><span class="val"></span>
+          <input type="range" min="0.8" max="3.5" step="0.1" aria-label="Cross link length">
+        </div>
+        <div class="st-row" data-p="XSPRING" data-multimachine-param="1" hidden>
+          <span class="lab">Cross link spring</span><span class="val"></span>
+          <input type="range" min="0" max="1" step="0.05" aria-label="Cross link spring">
         </div>
       </div>
       <div class="st-foot"><button class="st-reset" id="nc-reset" type="button">RESET</button></div>
@@ -34890,7 +34911,9 @@ const NR=13;  // 肖像ノード半径（基準値。表示サイズは NSIZE/NR
    状態バッジ(!/?/z)・名前・役割チップが全て一体で拡縮し協調する（座標固定要素も追従）。 */
 const NETP_DEF=window.OrreryNetworkCore.defaults;
 let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
-    KR=NETP_DEF.KR, GR=NETP_DEF.GR, KS=NETP_DEF.KS;
+    KR=NETP_DEF.KR, GR=NETP_DEF.GR, KS=NETP_DEF.KS,
+    MGAP=NETP_DEF.MGAP, MREPEL=NETP_DEF.MREPEL, MCOHESION=NETP_DEF.MCOHESION,
+    XLEN=NETP_DEF.XLEN, XSPRING=NETP_DEF.XSPRING;
 (function loadNetParams(){
   try{
     const s=JSON.parse(localStorage.getItem('agentdash.netparams')||'{}');
@@ -34900,6 +34923,11 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
     if(typeof s.KR==='number'&&isFinite(s.KR))KR=s.KR;
     if(typeof s.GR==='number'&&isFinite(s.GR))GR=s.GR;
     if(typeof s.KS==='number'&&isFinite(s.KS))KS=s.KS;
+    if(typeof s.MGAP==='number'&&isFinite(s.MGAP))MGAP=s.MGAP;
+    if(typeof s.MREPEL==='number'&&isFinite(s.MREPEL))MREPEL=s.MREPEL;
+    if(typeof s.MCOHESION==='number'&&isFinite(s.MCOHESION))MCOHESION=s.MCOHESION;
+    if(typeof s.XLEN==='number'&&isFinite(s.XLEN))XLEN=s.XLEN;
+    if(typeof s.XSPRING==='number'&&isFinite(s.XSPRING))XSPRING=s.XSPRING;
   }catch(e){}
   /* `?tune=L:170,KR:5200` は保存された値をこの表示だけ上書きする。
      kiosk/embed や撮影用の一時ウィンドウは localStorage が空の別プロファイル
@@ -34908,9 +34936,13 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
     const raw=new URLSearchParams(location.search).get('tune');
     if(raw){
       const lim={NSIZE:[6,40],L:[40,400],LWMUL:[.2,4],
-                 KR:[200,20000],GR:[0,.2],KS:[0,.2]};
+                 KR:[200,20000],GR:[0,.2],KS:[0,.2],
+                 MGAP:[0,240],MREPEL:[0,.03],MCOHESION:[0,.5],
+                 XLEN:[.8,3.5],XSPRING:[0,1]};
       const set={NSIZE:v=>NSIZE=v,L:v=>L=v,LWMUL:v=>LWMUL=v,
-                 KR:v=>KR=v,GR:v=>GR=v,KS:v=>KS=v};
+                 KR:v=>KR=v,GR:v=>GR=v,KS:v=>KS=v,
+                 MGAP:v=>MGAP=v,MREPEL:v=>MREPEL=v,MCOHESION:v=>MCOHESION=v,
+                 XLEN:v=>XLEN=v,XSPRING:v=>XSPRING=v};
       for(const pair of raw.split(',')){
         const [k,v]=pair.split(':');
         const n=parseFloat(v);
@@ -35007,7 +35039,9 @@ async function netTick(){
       }
     }
     for(const k of[...gmap.keys()])if(!seen.has(k))gmap.delete(k);
+    lastPeerSnap=peerSnap;
     syncPeerLegend();
+    syncMultiMachineControls(peerSnap);
     graphStateAt=Date.now();
     refreshPanelButtons();
     gedges=peerMerged.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
@@ -35601,7 +35635,7 @@ window.addEventListener('pointerdown',ev=>{
 });
 
 function step(){
-  return window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS},simCool);
+  return window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS,MGAP,MREPEL,MCOHESION,XLEN,XSPRING},simCool);
 }
 
 function paint(){
@@ -35653,11 +35687,34 @@ const NC_CFG=window.OrreryNetworkCore.tuning({
   LWMUL:{get:()=>LWMUL,set:v=>LWMUL=v},
   KR:{get:()=>KR,set:v=>KR=v},
   GR:{get:()=>GR,set:v=>GR=v},
-  KS:{get:()=>KS,set:v=>KS=v}
+  KS:{get:()=>KS,set:v=>KS=v},
+  MGAP:{get:()=>MGAP,set:v=>MGAP=v},
+  MREPEL:{get:()=>MREPEL,set:v=>MREPEL=v},
+  MCOHESION:{get:()=>MCOHESION,set:v=>MCOHESION=v},
+  XLEN:{get:()=>XLEN,set:v=>XLEN=v},
+  XSPRING:{get:()=>XSPRING,set:v=>XSPRING=v}
 });
+let lastPeerSnap=null;
+function isMultiMachineActive(peerSnap=lastPeerSnap){
+  const core=window.OrreryNetworkCore;
+  if(core&&core.collectMachines&&core.collectMachines(gmap).length>=2)return true;
+  if(peerSnap&&peerSnap.configured===true&&Array.isArray(peerSnap.machines)){
+    const shareableCount=peerSnap.machines.filter(m=>m&&m.shareable!==false).length;
+    if(shareableCount>=2)return true;
+  }
+  return false;
+}
+function syncMultiMachineControls(peerSnap=lastPeerSnap){
+  const rows=document.getElementById('nctl-rows');
+  if(!rows||!rows.querySelectorAll)return;
+  const show=isMultiMachineActive(peerSnap);
+  rows.querySelectorAll('.st-row[data-multimachine-param="1"]').forEach(row=>{
+    if(row.dataset&&row.dataset.multimachineParam==='1')row.hidden=!show;
+  });
+}
 function saveNetParams(){
   try{localStorage.setItem('agentdash.netparams',
-    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS}));}catch(e){}
+    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS,MGAP,MREPEL,MCOHESION,XLEN,XSPRING}));}catch(e){}
 }
 function ncSyncRow(row){
   const cfg=NC_CFG[row.dataset.p];
@@ -35697,6 +35754,7 @@ function initNetCtl(){
     saveNetParams();
     if(netBooted){buildEls();simHot=Math.max(simHot,90);runSim();}
   });
+  if(typeof syncMultiMachineControls==='function')syncMultiMachineControls();
 }
 initNetCtl();
 
