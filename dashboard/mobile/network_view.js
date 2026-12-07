@@ -209,7 +209,10 @@ class NetworkView{
  }
  refreshMetadata(){
   const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false,cloudChanged=false,labels=false,painted=false;
-  const priorPhases=this.captureWorkingRingPhases();
+  // Reading every ring animation is only needed once a node is actually
+  // rebuilt. Context-only polls must not pay for it.
+  let priorPhases=null;
+  const capturePhases=()=>priorPhases??=this.captureWorkingRingPhases();
   for(const[name,g]of this.map){
    const meta=this.metadata(agents.get(name));
    if(!Object.keys(meta).some(key=>g[key]!==meta[key]))continue;
@@ -225,6 +228,7 @@ class NetworkView{
    // cheaper than a fresh medallion and keep the portrait untouched.
    if(contextOnly){this.paintContext(this.elements.node.get(name).grp,g);continue;}
    if(cloudChanged)continue;
+   capturePhases();
    this.updateNode(name,g,prev);painted=true;
    workingRedrawn=workingRedrawn||this.elements.node.get(name).grp.classList.contains('act-work');
   }

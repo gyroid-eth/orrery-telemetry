@@ -154,7 +154,8 @@ function openGraphAgent(name,returnFocus){
  });
 }
 let graphFullscreen=null;
-const time=ts=>typeof ts==='number'?new Date(ts*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'Unknown';
+const timeFormat=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit'});
+const time=ts=>typeof ts==='number'?timeFormat.format(new Date(ts*1000)):'Unknown';
 function face(a,initialLength=2){
  const label=a.displayName||a.baseName||a.name;
  const targetName=a.qualified_name||a.name;
@@ -269,9 +270,7 @@ function contextRemaining(agent){
  return agent.running&&OrreryMobileIdentity.roster()&&Number.isFinite(used)&&used>=0&&used<=100
   ? Math.round(100-used) : null;
 }
-function contextMeter(agent){
- const remaining=contextRemaining(agent);
- if(remaining===null)return null;
+function contextMeterValue(remaining){
  const meter=node('span','agent-context-meter');
  meter.setAttribute('role','meter');
  meter.setAttribute('aria-label','Context remaining');
@@ -283,6 +282,10 @@ function contextMeter(agent){
  else if(remaining<50)meter.classList.add('is-warm');
  meter.append(fill);
  return meter;
+}
+function contextMeter(agent){
+ const remaining=contextRemaining(agent);
+ return remaining===null?null:contextMeterValue(remaining);
 }
 window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
  harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
@@ -414,46 +417,84 @@ async function remoteMailLoad(mode='latest'){
  }
 }
 
+function activityRow(e,merged,repeat,messages){
+ const article=node('article','event'+(e.to==='ask'||e.to==='question'?' review':''));
+ const stamp=node('time','',time(e.sort));
+ stamp.title=e.type==='state'?'Observed at '+stamp.textContent:stamp.textContent;
+ if(e.type==='mail'){
+  stamp.classList.toggle('repeat-minute',repeat===true);
+  article.appendChild(mailButton(e,merged?snapshot.window:mailPage?.window||snapshot.window,stamp));
+ }else{
+  article.appendChild(stamp);
+  const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
+  markRef(row,e);
+  const status=messages[e.to]||'Status changed',who=findAgentEntry(e.name)?.agent||snapshot.agents.find(a=>a.name===e.name)||{name:e.name};
+  const state=node('span','event-state');state.title=status;
+  state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
+  row.append(face(who),node('span','name',e.name),state);article.appendChild(row);
+ }
+ return article;
+}
+let activityRows=new Map();
 function renderActivity(){
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
  const events=[...mail.map(x=>({...x,type:'mail',sort:x.event_at})),...((merged?remoteMail.history.length:mailPage)?[]:snapshot.timeline.states).map(x=>({...x,type:'state',sort:x.observed_at}))].sort((a,b)=>b.sort-a.sort);
- const container=$('#events');container.replaceChildren();
+ const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
- if(merged){
-  const down=remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key));
-  const note=[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · ');
-  if(note)container.appendChild(node('p','empty',note));
- }
- let previousMailMinute=null;
+ const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
+ const mergedNote=merged?[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
+ // Rows keep their element while their event and the agents it names stay
+ // the same, so an unchanged poll touches no list DOM and a new Mail event
+ // only builds one row.
+ const visuals=new Map((network?.agents||snapshot.agents).map(a=>[a.name,
+  [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000')]));
+ // The snapshot keeps the local machine colour; the merged peer roster leaves
+ // it empty for local agents, so let the snapshot win for names it owns.
+ for(const a of snapshot.agents)visuals.set(a.name,
+  [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
+ const visual=name=>visuals.get(name)||'';
+ const base=JSON.stringify([merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
+ const rows=[];let previousMailMinute=null;const seenKeys=new Set();
+ if(mergedNote)rows.push({key:'note',sig:mergedNote,repeat:null,build:()=>node('p','empty',mergedNote)});
  for(const e of events){
   if(kind!=='all'&&e.type!==kind)continue;
   if(agentFilter){
-   const base=agentFilter.split('@')[0];
-   if(![e._from,e._to,e.source,e.target,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===base))continue;
+   const baseName=agentFilter.split('@')[0];
+   if(![e._from,e._to,e.source,e.target,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
   }
-  const article=node('article','event'+(e.to==='ask'||e.to==='question'?' review':''));
-  const stamp=node('time','',time(e.sort));
-  stamp.title=e.type==='state'?'Observed at '+stamp.textContent:stamp.textContent;
+  let repeat=null;
   if(e.type==='mail'){
    const minute=Number.isFinite(e.sort)?Math.floor(e.sort/60):null;
-   stamp.classList.toggle('repeat-minute',minute!==null&&minute===previousMailMinute);
+   repeat=minute!==null&&minute===previousMailMinute;
    previousMailMinute=minute;
-   article.appendChild(mailButton(e,merged?snapshot.window:mailPage?.window||snapshot.window,stamp));
-  }else{
-   previousMailMinute=null;
-   article.appendChild(stamp);
-   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-   markRef(row,e);
-   const status=messages[e.to]||'Status changed',who=findAgentEntry(e.name)?.agent||snapshot.agents.find(a=>a.name===e.name)||{name:e.name};
-   const state=node('span','event-state');state.title=status;
-   state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
-   row.append(face(who),node('span','name',e.name),state);article.appendChild(row);
-  }
-  container.appendChild(article);
+  }else previousMailMinute=null;
+  const sig=base+'|'+(e.type==='mail'
+   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._from||e.source),visual(e._to||e.target)].join('\u0000')
+   :[e.sort,e.name||'',e.to||'',visual(e.name)].join('\u0000'))+'|'+(repeat?1:0);
+  let key=e.type==='mail'?'m:'+e.key:'s:'+[e.name,e.observed_at,e.to].join(':');
+  if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
+  seenKeys.add(key);
+  rows.push({key,sig,repeat,build:()=>activityRow(e,merged,repeat,messages)});
  }
- if(!container.children.length)container.appendChild(node('p','empty',snapshot.sources.mail.status==='unavailable'?'Mail observations unavailable':'No matching events observed'));
+ if(!rows.length)rows.push({key:'empty',sig:base,repeat:null,
+  build:()=>node('p','empty',snapshot.sources.mail.status==='unavailable'?'Mail observations unavailable':'No matching events observed')});
+ const next=new Map();let index=0;
+ for(const row of rows){
+  let el=activityRows.get(row.key);
+  if(!el||el._sig!==row.sig){
+   el=row.build();el._sig=row.sig;el._stamp=el.querySelector('time');el._repeat=row.repeat;
+  }else if(el._repeat!==row.repeat){
+   el._stamp?.classList.toggle('repeat-minute',row.repeat===true);el._repeat=row.repeat;
+  }
+  next.set(row.key,el);
+  const current=container.children[index];
+  if(current!==el)container.insertBefore(el,current||null);
+  index++;
+ }
+ while(container.children.length>index)container.lastElementChild.remove();
+ activityRows=next;
  const notes=['Mail shows to/cc recipient events. Status changes were observed after this reader started.'];
  if(merged)notes.push('Mail from connected machines is merged by time; each machine shows up to 200 per page and only its own status changes.');
  else if(snapshot.timeline.events_truncated||mailPage)notes.push('Up to 200 Mail recipient events per page. Older/Newer replaces this page.');
@@ -535,6 +576,27 @@ new ResizeObserver(()=>{
  graphStatusMenu.style.setProperty('--graph-agent-list-height',Math.max(0,net.bottom-position.bottom-10)+'px');
 }).observe($('#net'));
 
+function paintGroupMeters(group,remainingByName){
+ for(const button of group.menu.querySelectorAll('.graph-status-agent')){
+  const remaining=remainingByName.get(button.dataset.name);
+  let meter=button.querySelector('.agent-context-meter');
+  if(remaining===null||remaining===undefined){
+   if(meter){meter.remove();button.removeAttribute('aria-description');}
+   continue;
+  }
+  if(!meter){
+   meter=contextMeterValue(remaining);
+   button.insertBefore(meter,button.querySelector('.graph-status-flag')||null);
+  }else{
+   meter.setAttribute('aria-valuenow',remaining);
+   meter.title='Context remaining: '+remaining+'%';
+   meter.firstElementChild.style.width=remaining+'%';
+   meter.classList.toggle('is-low',remaining<20);
+   meter.classList.toggle('is-warm',remaining>=20&&remaining<50);
+  }
+  button.setAttribute('aria-description',meter.title);
+ }
+}
 function renderGraphCounts(data,observed,fresh){
  lastRosterObserved=observed;lastRosterFresh=fresh;
  const summary=$('#summary'), labels=[];
@@ -580,11 +642,19 @@ function renderGraphCounts(data,observed,fresh){
    counts.multiMachine,
    groupedItems.map(({mg,agents})=>[
     mg.machineId,mg.machineName,mg.glyph,mg.emoji||'',mg.color,mg.tone_token,mg.isLocal?1:0,
-    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,contextRemaining(a)]),
+    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state]),
    ]),
   ]);
-  if(group.signature===signature)continue;
-  group.signature=signature;
+  // Context remaining moves on almost every poll. Building the rows again for
+  // a percentage would redraw the whole menu; repaint only the meters instead.
+  const meters=new Map();
+  for(const {agents} of groupedItems)for(const a of agents)meters.set(a.name,contextRemaining(a));
+  const meterKey=JSON.stringify([...meters]);
+  if(group.signature===signature){
+   if(group.meterKey!==meterKey){group.meterKey=meterKey;paintGroupMeters(group,meters);}
+   continue;
+  }
+  group.signature=signature;group.meterKey=meterKey;
   const focus=group.menu.contains(document.activeElement)?document.activeElement.dataset.name:'';
   group.menu.replaceChildren();
   const buildRow=a=>{

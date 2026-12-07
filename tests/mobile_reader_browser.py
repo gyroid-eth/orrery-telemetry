@@ -125,8 +125,9 @@ def serve_reader(session=None, root=None):
                 return self.send(state.get('graph_subject',{}),status=200 if 'graph_subject' in state else 404)
             if path == '/view/message' and state['mail']:
                 return self.send(dict(event=state['mail'], subject='Fixture subject', body=state.get('message_body','Fixture message body'), subject_truncated=False, body_truncated=False))
-            if path == '/view/mail' and state['mail']:
-                return self.send(dict(window='day', direction='both', events=[state['mail']], next_cursor=None))
+            if path == '/view/mail' and (state['mail'] or state.get('mail_page')):
+                return self.send(dict(window='day', direction='both', events=state.get('mail_page') or [state['mail']],
+                                      next_cursor=state.get('mail_next')))
             if path == '/view/history':
                 return self.send(dict(enabled=state.get('history_enabled', True)))
             if path == '/view/quotas':
