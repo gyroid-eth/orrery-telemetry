@@ -342,10 +342,17 @@
   letter-spacing: .02em;
 }
 
-:is(#net, .miniorrery.telemetry-physics) .node.run text:is(:not([class]), .name, .nlab) {
+:is(#net, .miniorrery.telemetry-physics) .node.run text:is(:not([class]), .name, .nlab, .nlab-subst) {
   fill: var(--ink, #ece5d6);
   font-size: 11px;
   font-weight: 500;
+}
+
+/* Labels are lifted out of each node group so a later medallion cannot cover
+   them. The wrapper keeps the node's classes for typography and state, but
+   the layer itself must never steal a pointer from the node underneath. */
+:is(#net, .miniorrery.telemetry-physics) .node-labels-layer {
+  pointer-events: none;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .nlab-subst {

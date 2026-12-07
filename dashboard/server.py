@@ -4897,6 +4897,18 @@ _SUBST_CACHE: dict = {"mtime": -1.0, "data": {}}
 _SUBST_LOCK = threading.Lock()
 
 
+def _same_agent_name(left: str, right: str) -> bool:
+    """Names that differ only by separators or case are the same identity.
+
+    ORRERY Mail may hand back ``AaaBbb`` for a requested ``Aaa-Bbb``. Treating
+    that as a substitution paints a healthy agent amber and says the wrong
+    name was granted, so the comparison ignores hyphens, whitespace and case.
+    """
+    def norm(value: str) -> str:
+        return re.sub(r"[\s-]+", "", str(value or "")).casefold()
+    return norm(left) == norm(right)
+
+
 def _name_substitutions() -> dict:
     """{registered: requested}. Missing or corrupt file means no claims made."""
     try:
@@ -4921,7 +4933,7 @@ def _name_substitutions() -> dict:
                 requested = str(entry.get("requested", "")).strip()[:128]
             elif isinstance(entry, str):
                 requested = entry.strip()[:128]
-            if requested and requested != name:
+            if requested and not _same_agent_name(requested, name):
                 data[name] = requested
     _SUBST_CACHE.update(mtime=mt, data=data)
     return data
@@ -4933,7 +4945,7 @@ def _record_name_substitution(registered: str, requested: str) -> None:
     Best effort by design: failing to write this must not fail a spawn that
     otherwise worked. It is logged either way.
     """
-    if not registered or not requested or registered == requested:
+    if not registered or not requested or _same_agent_name(registered, requested):
         return
     try:
         with _SUBST_LOCK:
@@ -14647,12 +14659,16 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         server_token = ""
     effective_child_token = server_token.strip() or child_token
     registered_agent_id = registration.get("id")
-    name_substituted = child_name != requested_name
+    name_substituted = not _same_agent_name(child_name, requested_name)
     if name_substituted:
         logging.warning("spawn register normalized requested name %r to %r", requested_name, child_name)
         # A log line nobody reads is how this stayed invisible. Persist it so
         # the agent carries the discrepancy in the UI for as long as it exists.
         _record_name_substitution(child_name, requested_name)
+    else:
+        # Hyphen/space/case-only differences are the same identity. Report the
+        # name that was actually granted so callers never show a phantom ask.
+        requested_name = child_name
 
     # 2) role/emoji/group annotation (best-effort, failure is non-fatal)
     annot_status = "skipped"

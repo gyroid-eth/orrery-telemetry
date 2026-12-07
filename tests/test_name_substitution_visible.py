@@ -79,6 +79,27 @@ def test_a_name_that_was_granted_is_not_marked():
         assert not (runtime / "name-substitutions.json").exists()
 
 
+def test_a_separator_or_case_only_difference_is_not_a_substitution():
+    """`Aaa-Bbb` granted as `AaaBbb` is the same identity, not a new one."""
+    with tempfile.TemporaryDirectory() as directory:
+        runtime = pathlib.Path(directory)
+        server = _load_server(runtime)
+        server._record_name_substitution("AaaBbb", "Aaa-Bbb")
+        server._record_name_substitution("AaaBbb", "aaa bbb")
+        assert server._name_substitutions() == {}
+        assert not (runtime / "name-substitutions.json").exists()
+
+
+def test_an_old_separator_only_record_is_ignored():
+    """Records written before the normalization existed must not paint amber."""
+    with tempfile.TemporaryDirectory() as directory:
+        runtime = pathlib.Path(directory)
+        (runtime / "name-substitutions.json").write_text(
+            '{"AaaBbb": {"requested": "Aaa-Bbb"}}', encoding="utf-8")
+        server = _load_server(runtime)
+        assert server._name_substitutions() == {}
+
+
 def test_a_corrupt_store_marks_nobody_rather_than_crashing():
     with tempfile.TemporaryDirectory() as directory:
         runtime = pathlib.Path(directory)
