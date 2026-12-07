@@ -1,6 +1,7 @@
 """Metadata-only Mail reads: real SQLite, mixed timestamps, no mailbox writes."""
 from datetime import datetime, timezone
 import sqlite3
+import time
 
 import pytest
 
@@ -449,5 +450,68 @@ def test_peer_mail_shadow_rows_are_excluded_from_graph_and_mobile_mail(monkeypat
 
         page = graph_data.mobile_mail_page(con, 1, 'day', now=now)
         assert {(e['source'], e['target']) for e in page['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+    finally:
+        con.close()
+
+
+def test_metadata_edges_start_from_messages_without_analyze_stats():
+    """A historical roster must not make the edge aggregate rescan messages."""
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    now = 1792915200
+    us = now * 1_000_000
+    try:
+        con.executescript("""
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,
+                program TEXT, model TEXT, task_description TEXT, inception_ts INTEGER,
+                last_active_ts INTEGER, retired_at TEXT);
+            CREATE UNIQUE INDEX uq_agent_project_name ON agents(project_id,name);
+            CREATE INDEX ix_agents_project_id ON agents(project_id);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                thread_id TEXT, subject TEXT, body_md TEXT, importance TEXT,
+                ack_required INTEGER, created_ts INTEGER, attachments TEXT);
+            CREATE INDEX idx_messages_project_created ON messages(project_id, created_ts);
+            CREATE INDEX idx_messages_project_sender_created ON messages(project_id, sender_id, created_ts);
+            CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT,
+                read_ts INTEGER, ack_ts INTEGER, PRIMARY KEY(message_id, agent_id));
+            CREATE INDEX idx_message_recipients_agent ON message_recipients(agent_id);
+            CREATE INDEX idx_message_recipients_agent_message ON message_recipients(agent_id, message_id);
+            INSERT INTO projects VALUES(1, '/project');
+        """)
+        con.executemany(
+            'INSERT INTO agents VALUES(?,1,?,?,?,?,?,?,?)',
+            [(i, f'Agent{i:04d}', 'claude-code', 'claude-opus', '', us, us, None)
+             for i in range(1, 651)] +
+            [(1000 + i, f'Old{i:04d}', 'claude-code', 'claude-opus', '', us, us, '2025-01-01')
+             for i in range(1, 2001)])
+        count = 5000
+        con.executemany(
+            'INSERT INTO messages VALUES(?,1,?,?,?,?,?,0,?,\'[]\')',
+            [(i, (i % 650) + 1, None, f'subject {i}', 'body', 'normal',
+              us - (count - i) * 60_000_000) for i in range(1, count + 1)])
+        recipients = {}
+        for i in range(1, count + 1):
+            recipients[(i, ((i * 3) % 650) + 1)] = 'to'
+            if i % 3 == 0:
+                recipients[(i, ((i * 11 + 7) % 650) + 1)] = 'cc'
+        con.executemany('INSERT INTO message_recipients VALUES(?,?,?,NULL,NULL)',
+                        [(mid, aid, kind) for (mid, aid), kind in recipients.items()])
+        con.commit()
+        trace = []
+        con.set_trace_callback(trace.append)
+        started = time.monotonic()
+        try:
+            with graph_data.mobile_mail_read(con):
+                metadata = graph_data.mobile_mail_metadata(con, 1, 'day', now=now)
+        finally:
+            con.set_trace_callback(None)
+        elapsed = time.monotonic() - started
+        assert metadata['status'] == 'available' and len(metadata['events']) == 200
+        assert elapsed < 2.0, elapsed
+        edge_sql = next(sql for sql in trace if sql.lstrip().startswith('WITH delivery'))
+        plan = [row[3] for row in con.execute('EXPLAIN QUERY PLAN ' + edge_sql)]
+        assert plan[0].startswith('SEARCH m '), plan
+        assert not any('SEARCH ra USING INDEX ix_agents_project_id' in step for step in plan), plan
     finally:
         con.close()

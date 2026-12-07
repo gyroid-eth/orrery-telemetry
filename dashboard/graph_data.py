@@ -326,9 +326,9 @@ def mobile_mail_metadata(
                sa.name AS source, ra.name AS target, mr.kind AS kind,
                {epoch} AS event_at
         FROM messages m
-        JOIN message_recipients mr ON mr.message_id=m.id
-        JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
-        JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
+        CROSS JOIN message_recipients mr ON mr.message_id=m.id
+        CROSS JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
+        CROSS JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
         WHERE m.project_id=? AND mr.kind IN ('to','cc') AND {local_filter}
     ) '''
     bounds = 'event_at IS NOT NULL AND event_at<=?'
