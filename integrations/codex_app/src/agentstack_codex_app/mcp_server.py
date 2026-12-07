@@ -285,6 +285,37 @@ class AgentStackProxy:
             topic=topic,
         )
 
+    def reply_message(
+        self,
+        session_id: str,
+        *,
+        message_id: int,
+        body_md: str,
+        agent_id: str | None = None,
+        to: list[str] | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+        subject_prefix: str = "Re:",
+    ) -> dict[str, Any]:
+        binding, owner_token = self._resolve(session_id, agent_id)
+        _positive_ids([message_id], "message_id")
+        _required_text(body_md, "body_md", 100_000)
+        _required_text(subject_prefix, "subject_prefix", 64)
+        recipients = _agent_names(to, "to")
+        carbon_copy = _agent_names(cc, "cc")
+        blind_copy = _agent_names(bcc, "bcc")
+        return self.agent_mail.reply_message(
+            project_key=binding["project_key"],
+            agent_name=binding["agent_name"],
+            registration_token=owner_token,
+            message_id=message_id,
+            body_md=body_md,
+            to=recipients,
+            cc=carbon_copy,
+            bcc=blind_copy,
+            subject_prefix=subject_prefix,
+        )
+
     def acknowledge_message(
         self,
         session_id: str,
@@ -611,6 +642,7 @@ def _dispatch(
         "bootstrap": proxy.bootstrap,
         "fetch_inbox": proxy.fetch_inbox,
         "send_message": proxy.send_message,
+        "reply_message": proxy.reply_message,
         "acknowledge_message": proxy.acknowledge_message,
         "reserve_files": proxy.reserve_files,
         "renew_reservations": proxy.renew_reservations,
@@ -990,6 +1022,21 @@ TOOL_DEFINITIONS = [
                 "topic": {"type": ["string", "null"]},
             },
             ["to", "subject", "body_md"],
+        ),
+    },
+    {
+        "name": "reply_message",
+        "description": "Reply to an ORRERY Mail message as this bound agent.",
+        "inputSchema": _schema(
+            {
+                "message_id": {"type": "integer", "minimum": 1},
+                "body_md": {"type": "string", "minLength": 1},
+                "to": {"type": ["array", "null"], "items": {"type": "string"}},
+                "cc": {"type": ["array", "null"], "items": {"type": "string"}},
+                "bcc": {"type": ["array", "null"], "items": {"type": "string"}},
+                "subject_prefix": {"type": "string", "minLength": 1},
+            },
+            ["message_id", "body_md"],
         ),
     },
     {
