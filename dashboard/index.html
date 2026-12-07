@@ -35380,7 +35380,7 @@ async function netTick(){
       g.provider_stall?.kind||'',g.provider_stall?.notification_status||'',
       typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):null,
       g.model||'',g.provider||'',providerKeyFor(g),g.deg,
-      g.annot&&g.annot.emoji||'',g.annot&&g.annot.role||''
+      g.annot&&g.annot.role||''
     ]).sort((a,b)=>a[0].localeCompare(b[0]));
     const edgeKey=gedges.map(e=>[e.source,e.target,+e.count||0])
       .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -37829,12 +37829,11 @@ function renderAnnotEditor(name,annot){
 }
 
 async function saveAnnot(name,clear){
-  const emoji='';
   const role =clear?'':(TM('an-role')?.value ||'').trim();
   try{
     const r=await fetch('/api/annotate',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name,role,emoji})});
+      body:JSON.stringify({name,role})});
     const j=await r.json();
     if(!j.ok){flashAnnot('FAILED'); return;}
     const next=j.annot||null;

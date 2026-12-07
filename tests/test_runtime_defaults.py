@@ -898,7 +898,7 @@ def test_isolated_installer_migrates_annotations_and_matches_manifest_sample(tmp
     legacy_log = install_dir / "dashboard" / "dashboard.log"
     legacy_log.write_text("legacy dashboard crash\n", encoding="utf-8")
     legacy_data = {
-        "WiseFaraday": {"role": "legacy", "emoji": "", "group": "runtime"}
+        "WiseFaraday": {"role": "legacy", "group": "runtime"}
     }
     legacy_path.write_text(json.dumps(legacy_data), encoding="utf-8")
     mail_dir = install_dir / "mail"

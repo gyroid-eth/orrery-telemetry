@@ -162,7 +162,7 @@
 
   function annotOf(a) {
     if (!a.role) return null;
-    return { role: a.role, emoji: a.emoji || '', group: a.group || 'demo' };
+    return { role: a.role, group: a.group || 'demo' };
   }
 
   function graphNode(a, t) {

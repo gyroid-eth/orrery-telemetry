@@ -4818,16 +4818,18 @@ def _deliverables_index() -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Role annotations（ノードの「タスク内役割」ラベル: 人狼デモ / delegate 構図）
+# Role annotations（ノードの「タスク内役割」ラベル: delegate 構図）
 #   $AGENTSTACK_RUNTIME_DIR/annotations.json =
-#       {agent_name: {"role": str, "emoji": str, "group": str}}
+#       {agent_name: {"role": str, "group": str, "task": str?}}
 #   tmux/agent-mail には無い情報を read-time に重ねる。色は spawn 系統に予約済
 #   なので役割は色で塗らず、ノード下のチップ文字で表現（UI 規約に従う）。
+#   Older stores may still carry an "emoji" field; readers ignore it and the
+#   next write drops it. There is no migration step.
 # --------------------------------------------------------------------------- #
 ANNOT_PATH = os.path.join(RUNTIME_DIR, "annotations.json")
 LEGACY_ANNOT_PATH = os.path.join(HERE, "annotations.json")
 _ANNOT_UNSET = object()
-_ANNOT_LIMITS = {'role': 40, 'emoji': 8, 'group': 24, 'task': 200}
+_ANNOT_LIMITS = {'role': 40, 'group': 24, 'task': 200}
 _ANNOT_CACHE: dict = {"path": "", "version": None, "data": {}}
 _ANNOT_LOCK = threading.Lock()
 
@@ -4846,10 +4848,11 @@ def _annotation_read_path() -> str:
 
 
 def _annotations() -> dict:
-    """{agent_name: {role, emoji, group}} を返す。ファイル変更時に再読込。
+    """{agent_name: {role, group, task?}} を返す。ファイル変更時に再読込。
 
     `{name: {...}}` の素形式と `{"agents": {name: {...}}}` ラッパの両対応。
-    壊れた JSON / 不在は空 dict（チップを出さないだけで全体は落とさない）。"""
+    壊れた JSON / 不在は空 dict（チップを出さないだけで全体は落とさない）。
+    A legacy "emoji" field is deliberately not read: role labels are text-only."""
     path = _annotation_read_path()
     version = file_version(path, follow_symlinks=True)
     if version is None:
@@ -4872,11 +4875,10 @@ def _annotations() -> dict:
             if not isinstance(name, str) or not isinstance(v, dict):
                 continue
             role = str(v.get("role", "")).strip()[:40]
-            emoji = str(v.get("emoji", "")).strip()[:8]
             group = str(v.get("group", "")).strip()[:24]
             task = str(v.get("task") or "").strip()[:200]
-            if role or emoji or group or task:
-                data[name] = {"role": role, "emoji": emoji, "group": group}
+            if role or group or task:
+                data[name] = {"role": role, "group": group}
                 if task:
                     data[name]['task'] = task
     _ANNOT_CACHE.update(path=path, version=version, data=data)
@@ -4961,16 +4963,17 @@ def _record_name_substitution(registered: str, requested: str) -> None:
                         requested, registered, e)
 
 
-def _write_annotation(name: str, role=_ANNOT_UNSET, emoji=_ANNOT_UNSET,
-                      group=_ANNOT_UNSET, task=_ANNOT_UNSET) -> dict:
+def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
+                      task=_ANNOT_UNSET) -> dict:
     """Patch one annotation atomically; omitted fields retain their values.
 
     Explicit empty strings clear fields. Remove the entry only when every
     field is empty. Migrate the legacy store on the next successful write.
+    A legacy "emoji" field is dropped here rather than carried forward.
     """
     if not isinstance(name, str) or not name or _NAME_RE.fullmatch(name) is None:
         return {"ok": False, "error": "invalid name"}
-    updates = dict(role=role, emoji=emoji, group=group, task=task)
+    updates = dict(role=role, group=group, task=task)
     if any(value is not _ANNOT_UNSET and value is not None and not isinstance(value, str)
            for value in updates.values()):
         return {'ok': False, 'error': 'annotation fields must be strings'}
@@ -5250,7 +5253,7 @@ def graph_payload(days: float, show_all: bool) -> dict:
         }
 
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
-    annots = _annotations()       # {agent: {role, emoji, group}}（mtime キャッシュ）
+    annots = _annotations()       # {agent: {role, group, task?}}（mtime キャッシュ）
     substitutions = _name_substitutions()  # {registered: requested}
     fn = [
         {**{k: v for k, v in n.items() if k != "_mail_agent_id"},
@@ -12573,7 +12576,7 @@ def do_kill(session: str, mode: str = "both") -> dict:
 # --------------------------------------------------------------------------- #
 # do_spawn — dashboard から子エージェントを spawn する control panel 入口。
 #   1) ORRERY Mail に HTTP/JSON-RPC で register_agent → child name 取得
-#   2) /api/annotate ロジックで role/emoji/group を反映 (失敗しても続行)
+#   2) /api/annotate ロジックで role/group を反映 (失敗しても続行)
 #   3) HTTP/JSON-RPC で send_message → child inbox にタスクメッセージ投函
 #   4) spawn_child.sh --pre-registered を background で起動 (tmux + terminal)
 #   観測専用だった dashboard を control plane として完結させる。
@@ -14738,11 +14741,11 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         # the agent carries the discrepancy in the UI for as long as it exists.
         _record_name_substitution(child_name, requested_name)
 
-    # 2) role/emoji/group annotation (best-effort, failure is non-fatal)
+    # 2) role/group annotation (best-effort, failure is non-fatal)
     annot_status = "skipped"
     if role or group:
         try:
-            ar = _write_annotation(child_name, role, "", group)
+            ar = _write_annotation(child_name, role, group)
             annot_status = "ok" if ar.get("ok") else f"fail:{ar.get('error')}"
         except Exception as e:  # noqa: BLE001
             annot_status = f"err:{e}"
