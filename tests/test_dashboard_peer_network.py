@@ -110,7 +110,7 @@ def test_desktop_and_mobile_wire_peer_snapshot_with_valid_js(tmp_path: Path) -> 
     assert m is not None and "/api/peer-snapshot" in m.group(0) and "mergePeerSnapshot(" in m.group(0)
     assert "machineColor" in m.group(0) and "machineEmoji" in m.group(0) and "machineGlyphId" in m.group(0)
     graph_css = (ROOT / "dashboard/network_graph.css").read_text(encoding="utf-8")
-    assert "/network_graph.css" in html and "tone-peer-d" in graph_css and "remote-node" in graph_css
+    assert 'href="network_graph.css"' in html and "tone-peer-d" in graph_css and "remote-node" in graph_css
     mob = (ROOT / "dashboard/mobile/network_view.js").read_text(encoding="utf-8")
     assert "/view/peer-snapshot" in mob and "mergePeerSnapshot(" in mob
     assert "machineColor" in mob and "machineEmoji" in mob and "machineGlyphId" in mob
