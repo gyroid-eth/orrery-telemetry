@@ -95,19 +95,16 @@ The service helper/controller and copy/verify/rollback-assess migration
 commands are implemented. The installer provisions this provider by default
 with the fixed `orrery-mail` client key.
 
-### Migration preflight
+### Mail scope (`instance scope` and legacy `project scope`)
 
-New installations start in `instance` scope. When the installer initializes an
-empty Mail database it writes one canonical project and
-`namespace_metadata.scope_mode=instance`, so no cutover is needed. Existing
-`project`-scope installations are left unchanged; only
-`agentstack-scope-migrate` switches them.
+**instance scope** (new) is the standard mode for ORRERY Mail. New installations start in **instance scope**: when the installer initializes an empty Mail database it writes one canonical project and `namespace_metadata.scope_mode=instance`, so no cutover is needed.
 
-`agentstack-scope-migrate plan [--json]` checks whether the project → instance
-switch is possible, reading only. It reports Mail management, project
-collisions, protections to carry and writers to stop, and returns `ready` /
-`blocked` / `unknown` with exit code 0 / 2 / 3. It writes nothing. See
-[the project → instance preflight](scope-migration-preflight.en.md).
+- **instance scope (new, default for fresh installs)**:
+  - One shared Mail roster per machine (`scope_mode: "instance"`, public key `/__orrery_global__`). Mail tools can omit `project_key` (`human_key` on `ensure_project` / `macro_start_session`).
+  - Reservation hooks read `$AGENTSTACK_HOME/protected-roots.json` (managed via `agentstack-protected-roots`) immediately before edits and match physical absolute paths.
+- **project scope (legacy, preserved on existing installs)**:
+  - Existing **project scope** installations (`scope_mode: "project"`) are left unchanged by normal installs and updates. Omitting `project_key` returns `MIGRATION_REQUIRED`, and legacy protection settings continue to apply until cutover.
+  - To switch an existing `project scope` installation to `instance scope`, use `agentstack-cutover` (`preflight` / `run --dry-run` / `run` / `rollback`) — see [Switch from project scope to instance scope](instance-scope-cutover.en.md). For read-only low-level inspection you can also run `agentstack-scope-migrate plan [--json]`, which writes nothing and returns `ready` / `blocked` / `unknown` (exit code 0 / 2 / 3); see [Preflight and low-level scope migration reference](scope-migration-preflight.en.md).
 
 ## Installation and lifecycle
 

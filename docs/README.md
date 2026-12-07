@@ -14,7 +14,8 @@
 | --- | --- |
 | [API reference](api.md) | Dashboard HTTP API（`8770`）のエンドポイント・応答契約・API 世代の更新ルール |
 | [Hooks と運用 helper](hooks.md) | 各ハーネス向けフック・ランチャー・運用補助スクリプトの仕様 |
-| [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・運用・抜出し契約 |
+| [ORRERY Mail extraction](agentstack-mail.md) | 同梱 ORRERY Mail サーバー（`18765`）の構成・`instance scope`（新しい方式）と `project scope`（古い方式）・運用契約 |
+| [project scope → instance scope の切り替え](instance-scope-cutover.md) | 既存の `project scope`（古い方式）環境を `agentstack-cutover` で `instance scope`（新しい方式）へ切り替える手順・agent 向け中断復旧 |
 | [Peer Mail（オプトイン隔離マシン間 ORRERY Mail）](peer-mail.md) | オプトイン認証付き HTTPS 直接 push・受信/自動起床承認・オペレーター CLI・隔離 1 ペア検証手順 |
 | [ローカル HTTP の信頼境界](local-http-security.md) | loopback 待ち受け・認証・アクセス境界のセキュリティ契約 |
 | [tmux consumer の共有境界](runtime-tmux.md) | `tmux` セッションと観測コンシューマー間の共有仕様 |
@@ -52,10 +53,10 @@
 <details>
 <summary>移行計画・受け入れ設計メモ（14 件・内部開発履歴）</summary>
 
-`project` スコープから `instance` スコープへの移行計画、隔離 global テスト・受け入れ契約の履歴文書です。
+`project scope`（古い方式）から `instance scope`（新しい方式）への移行計画、低レベル事前検査、隔離 global テスト・受け入れ契約の文書です。通常の切り替え手順は上の [project scope → instance scope の切り替え](instance-scope-cutover.md) を参照してください。
 
 - [project 廃止の契約と移行計画（PR1）](project-removal-plan.md)
-- [project → instance の事前検査（PR5a）](scope-migration-preflight.md)
+- [project scope → instance scope の事前検査と低レベル仕様](scope-migration-preflight.md)
 - [空の Mail へ切り替える手順（準備中）](fresh-global-update.md)
 - [Mail と配送の記録を統合する候補](namespace-state-migration.md)
 - [絶対 path の正規化と予約 adapter](absolute-reservations.md)

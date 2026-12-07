@@ -55,10 +55,12 @@ file と tool argument の境界を変えません。旧 Keychain service は既
 
 ### `check-file-reservation.sh`
 
-単一スコープの切替が完了すると、通常ランタイムの編集フックは `protected-roots.json` を編集直前に読みます。有効な台帳が空なら予約は不要です。保護フォルダ内では `agentstack-protected-roots status --json --check-path <file>` が返す物理絶対パスを取得・確認・更新・解放に使います。台帳の欠落、破損、移行中は `PROTECTED_ROOTS_STATE_INVALID` で編集を拒否します。成功後の解放フックがあるツールは、編集中に台帳が変わっても事前に確認した予約 ID を解放します。Codex CLI の `apply_patch` は引き続き手動で解放します。切替前は従来の保護フォルダ設定が有効です。
+**instance scope（新しい方式・新規 install の既定）** では、通常ランタイムの編集フックが `$AGENTSTACK_HOME/protected-roots.json` を編集直前に読みます。有効な台帳が空なら予約は不要です。保護フォルダ内では `agentstack-protected-roots status --json --check-path <file>` が返す物理絶対パスを取得・確認・更新・解放に使います。台帳の欠落、破損、移行中は `PROTECTED_ROOTS_STATE_INVALID` で編集を拒否します。成功後の解放フックがあるツールは、編集中に台帳が変わっても事前に確認した予約 ID を解放します。Codex CLI の `apply_patch` は引き続き手動で解放します。
 
-- **発火:** `Edit` / `Write` の直前。managed 起動では、計算済み `AGENTSTACK_PROTECTED_ROOTS`（設定順の意図的な `AGENTSTACK_EXTRA_PROTECTED_ROOTS`、次に実際の起動 workspace）内だけ enforcement します。保護するかどうかは root との一致で決めますが、managed 起動の予約識別子は root に依存しない物理絶対 path とし、同じ file を別の起動 folder から編集しても衝突を検知します。managed hook は file/root の canonical path を比較します。legacy/direct session は、root 未設定時の project root fallback を含む従来の root/path 解決を維持します。新しい managed 起動は path 形式の namespace を追加保護 root と見なしません。旧 session の restart 前に[保護設定の移行](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#reservation-の保護範囲と移行)を確認してください。
-- **project key:** `AGENTSTACK_PROJECT_KEY` → `PROJECT_KEY` → `${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh` の `AGENTSTACK_PROJECT_KEY` → hook input の cwd の順で解決します。installed `env.sh` は shell として source せず、対象の `export AGENTSTACK_PROJECT_KEY=...` だけを literal として読みます。この共通 resolver は registration guard、session reminder、child cleanup、`agentstack-await-reply` も使うため、launcher を経由しない editor session でも install 時と同じ project を参照します。
+**project scope（古い方式・切替前の既存環境）** では、以下の従来の保護フォルダ設定・project key 解決が適用されます。
+
+- **発火:** `Edit` / `Write` の直前。managed 起動（project scope）では、計算済み `AGENTSTACK_PROTECTED_ROOTS`（設定順の意図的な `AGENTSTACK_EXTRA_PROTECTED_ROOTS`、次に実際の起動 workspace）内だけ enforcement します。保護するかどうかは root との一致で決めますが、managed 起動の予約識別子は root に依存しない物理絶対 path とし、同じ file を別の起動 folder から編集しても衝突を検知します。managed hook は file/root の canonical path を比較します。direct session（古い方式）は、root 未設定時の project root fallback を含む従来の root/path 解決を維持します。新しい managed 起動は path 形式の namespace を追加保護 root と見なしません。旧 session の restart 前に[保護設定の移行](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#reservation-の保護範囲と移行)を確認してください。
+- **project key（古い方式・project scope 用）:** `AGENTSTACK_PROJECT_KEY` → `PROJECT_KEY` → `${AGENTSTACK_HOME:-$HOME/.agentstack}/env.sh` の `AGENTSTACK_PROJECT_KEY` → hook input の cwd の順で解決します。installed `env.sh` は shell として source せず、対象の `export AGENTSTACK_PROJECT_KEY=...` だけを literal として読みます。この共通 resolver は registration guard、session reminder、child cleanup、`agentstack-await-reply` も使うため、launcher を経由しない editor session でも install 時と同じ project を参照します。
 - **identity:** `AGENT_NAME` を優先します。無い場合は `TMUX_PANE` で対象 pane の tmux session を明示取得し、pane metadata は一致確認にだけ使います。metadata と session が違う、placeholder、または解決不能なら HTTP を送る前に exit 2 で block します。untargeted な ambient tmux session は使いません。tmux 外の client でも、`register_agent` を呼んで `<runtime>/session_index/` に記録されていれば、hook input の `session_id` から identity を解決します（優先度は env → tmux → session index）。`session_id` は `[a-zA-Z0-9_-]` 以外を含むなら使わず、symlink の index entry は読みません。identity source が1つも無い session の扱いは下記「unmanaged session」に従います。
 - **動作:** managed 起動では物理絶対 path、従来の legacy/direct session では相対 path / absolute path の両方で既存 reservation を renew-only 確認し、他者の有効な exclusive 予約との重複も read-only で照会します。重複時は予約者を理由に示します。owner `registration_token` は読み込まず tool arguments に送りません。legacy HTTP bearer は別の transport credential で、generated selector が `disabled` の native endpoint には送りません。0件なら非同期 commit を考慮して1回だけ再確認し、auto-acquire はしません。
 - **判定:** 既存 reservation は exit 0、definitive zero、HTTP rejection、JSON-RPC error、MCP `isError=true`または非boolean、schema違反、malformed response、zero後のretry failureは exit 2 です。`isError` は省略または boolean `false` だけを成功として許します。exact identity と protected scope の確定後、**最初の照会**が transport unreachable の場合だけ運用上の fail-open があります。pathなしと protected root外は enforcement 対象外なので exit 0 です。
@@ -71,7 +73,7 @@ macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI 
 
 legacy の Claude 子はインストール済みの Bash hook を継承します。legacy の Antigravity は対話型と headless の両方で PreToolUse を設定します。headless の子 worktree に追跡済みの `.agents/hooks.json` がある場合は、プロジェクトの設定を保護するために起動を止めます。
 
-単一スコープの Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。再開でも使う管理指示は `~/.gemini/config/AGENTS.md` に置きます。
+**instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。再開でも使う管理指示は `~/.gemini/config/AGENTS.md` に置きます。
 
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
 
