@@ -450,6 +450,12 @@ def test_peer_mail_shadow_rows_are_excluded_from_graph_and_mobile_mail(monkeypat
 
         page = graph_data.mobile_mail_page(con, 1, 'day', now=now)
         assert {(e['source'], e['target']) for e in page['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        # A mixed local/peer pair is not a mobile Mail pair: the shadow name
+        # fails the reader's name form and its rows stay outside the local read.
+        with pytest.raises(ValueError):
+            graph_data.mobile_mail_page(
+                con, 1, 'day', now=now, pair=('Alpha', 'RemoteOne@host-b'), direction='both')
     finally:
         con.close()
 

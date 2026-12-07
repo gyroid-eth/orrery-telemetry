@@ -763,7 +763,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();});
 
-function mailButton(event,period,stamp=null){
+function mailButton(event,period,stamp=null,relay=''){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;
  const from=person(event.source),to=person(event.target),recipient=event.kind==='cc'?'Cc':'To';
  to.classList.add('route-to');
@@ -776,7 +776,7 @@ function mailButton(event,period,stamp=null){
  }else{
   route.append(from,to,node('span','route-kind',recipient+' recipient'),node('span','open-message','Read message ›'));
  }
- route.onclick=()=>openMessage(event,period);return route;
+ route.onclick=()=>openMessage(event,period,relay);return route;
 }
 function clearDetail(close=true){
  document.querySelector('.terminal-mail-people')?.remove();
@@ -785,7 +785,7 @@ function clearDetail(close=true){
  $('#message-title').textContent='Message';
  if(close&&$('#message-sheet').open)$('#message-sheet').close();
 }
-async function openMessage(event,period){
+async function openMessage(event,period,relay=''){
  clearDetail(false);const generation=detailGeneration,controller=new AbortController();detailController=controller;
  const sheet=$('#message-sheet');if(!sheet.open)sheet.showModal();
  $('#message-route').textContent=event.source+' → '+event.target+' · '+time(event.event_at)+' · '+event.kind;
@@ -793,7 +793,7 @@ async function openMessage(event,period){
  $('#message-status').textContent='Loading one message…';
  const timeout=setTimeout(()=>controller.abort(),8000);
  try{
-  const response=await fetch('/view/message?'+new URLSearchParams({window:period,event:event.key}),{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
+  const response=await fetch(relay+'/view/message?'+new URLSearchParams({window:period,event:event.key}),{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
   const data=await response.json();
   if(generation!==detailGeneration||document.hidden||!sheet.open)return;
   if(!response.ok||!data.event||['key','source','target','kind','event_at'].some(k=>data.event[k]!==event[k])||typeof data.subject!=='string'||typeof data.body!=='string')throw Error('unavailable');
@@ -836,7 +836,11 @@ function clearPair(close=true){
 function openPair(a,b){
  if(!snapshot)return;
  clearDetail();clearPair(false);
- pair={a,b,direction:'both',window:snapshot.window,positions:[null],position:0,data:null};
+ // Both ends on one other machine: ask that machine, with the unqualified
+ // names its own Mail reader knows. The sheet keeps the qualified labels.
+ const left=findRemotePeerAgent(a),right=findRemotePeerAgent(b);
+ const remote=left&&right&&left.machineSlug===right.machineSlug?left:null;
+ pair={a:remote?left.baseName:a,b:remote?right.baseName:b,relayPrefix:remote?remote.relayPrefix:'',direction:'both',window:snapshot.window,positions:[null],position:0,data:null};
  $('#pair-title').textContent=a+' ↔ '+b;$('#pair-period').textContent=duration(snapshot.period.seconds)+' · To/Cc recipient events';
  const buttons=[...$('#pair-directions').querySelectorAll('button')];
  buttons[1].textContent=a+' → '+b;buttons[2].textContent=b+' → '+a;buttons[1].hidden=buttons[2].hidden=a===b;
@@ -855,12 +859,12 @@ async function pairLoad(move=0){
  if(positions[position])query.set('cursor',positions[position]);
  const timeout=setTimeout(()=>controller.abort(),8000);
  try{
-  const response=await fetch('/view/mail?'+query,{signal:controller.signal,cache:'no-store',credentials:'same-origin'});const data=await response.json();
+  const response=await fetch(context.relayPrefix+'/view/mail?'+query,{signal:controller.signal,cache:'no-store',credentials:'same-origin'});const data=await response.json();
   if(generation!==pairGeneration||pair!==context||document.hidden)return;
   if(!response.ok||data.window!==context.window||data.direction!==context.direction||!Array.isArray(data.events))throw Error('unavailable');
   context.data=data;context.positions=positions;context.position=position;$('#pair-sheet').scrollTop=0;
   const container=$('#pair-events');container.replaceChildren();
-  for(const event of data.events){const article=node('article','event');article.append(node('time','',time(event.event_at)),mailButton(event,context.window));container.appendChild(article);}
+  for(const event of data.events){const article=node('article','event');article.append(node('time','',time(event.event_at)),mailButton(event,context.window,null,context.relayPrefix));container.appendChild(article);}
   $('#pair-status').textContent=data.events.length?(data.next_cursor?'Up to 200 events. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
  }catch(_){if(generation===pairGeneration)$('#pair-status').textContent='Pair metadata unavailable or expired. Previous matching page is retained if present.';}
  finally{clearTimeout(timeout);if(generation===pairGeneration){pairController=null;$('#pair-newer').disabled=!context.position;$('#pair-older').disabled=!context.data?.next_cursor;$('#pair-page-label').textContent=context.position?'Older Mail':'Latest matching Mail';}}

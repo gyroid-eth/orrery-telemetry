@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -276,9 +277,11 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
             st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/reader-pane")
             assert st == 200 and "text/html" in hdrs["content-type"] and "frame-ancestors 'self'" in hdrs["content-security-policy"]
 
-            # GET history & conversation routes + terminal capability with steer header
+            # GET history, Mail pair reads & conversation routes + terminal capability with steer header
             for tail in (
                 "/view/history",
+                "/view/mail?window=day&a=RemoteBeta&b=RemoteGamma&direction=both",
+                f"/view/message?window=day&event={'a' * 32}",
                 "/view/conversation?name=RemoteWorker",
                 f"/view/conversation/preview?name=RemoteWorker&ref={'b' * 32}",
                 f"/view/conversation/diff?name=RemoteWorker&ref={'b' * 32}",
@@ -445,6 +448,30 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
         assert st == 503 and json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
 
 
+def test_peer_relay_read_allowlists_include_mail_pair_routes_only() -> None:
+    from dashboard import mobile_relay, server
+    package_src = ROOT / "packages" / "agentstack_mail" / "src"
+    if str(package_src) not in sys.path:
+        sys.path.insert(0, str(package_src))
+    from agentstack_mail import peer_mail
+
+    routes = {"/view/mail", "/view/message"}
+    get_sets = (
+        mobile_relay.PEER_RELAY_ALLOWED_GET_PATHS,
+        server._PEER_RELAY_ALLOWED_GET_PATHS,
+        peer_mail.RELAY_ALLOWED_GET_PATHS,
+    )
+    post_sets = (
+        mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS,
+        server._PEER_RELAY_ALLOWED_POST_PATHS,
+        peer_mail.RELAY_ALLOWED_POST_PATHS,
+    )
+    for paths in get_sets:
+        assert routes <= paths
+    for paths in post_sets:
+        assert not routes & paths
+
+
 # ---------------------------------------------------------------------------
 # 3. Mobile UI wiring tests (count strip, grouped headers, remote Reader)
 # ---------------------------------------------------------------------------
@@ -529,6 +556,11 @@ class El {
   }
   append(...xs) { xs.forEach(x => { if (typeof x === 'string') { const t = new El('span'); t.textContent = x; this.appendChild(t); } else if (x) this.appendChild(x); }); }
   prepend(...xs) { xs.slice().reverse().forEach(x => { if (x) this.insertBefore(x, this.children[0] || null); }); }
+  after(...xs) {
+    if (!this.parent) return;
+    const i = this.parent.children.indexOf(this);
+    xs.forEach((x, n) => { x.parent = this.parent; this.parent.children.splice(i + 1 + n, 0, x); });
+  }
   insertBefore(e, ref) {
     if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e);
     const i = this.children.indexOf(ref);
@@ -644,6 +676,12 @@ graphPanel.append(net);
    if (id === 'observation-notice' || id === 'activity-notes') el.append(new El('summary'));
    if (id === 'graph-fullscreen') { const u = new El('use'); el.append(u); }
  });
+const pairDirections = root.querySelector('#pair-directions');
+['both', 'forward', 'reverse'].forEach(direction => {
+  const button = new El('button'); button.dataset.direction = direction;
+  button.setAttribute('aria-pressed', direction === 'both' ? 'true' : 'false');
+  pairDirections.append(button);
+});
 const sidebarHead = makeId('div', '', 'sidebar-head');
 const activityHead = makeId('div', '', 'activity-head');
 root.querySelector('#activity').append(activityHead);
@@ -678,12 +716,16 @@ let localSnapPayload = {
     {name: 'LocalAlpha', running: true, act_state: 'work', state: 'run', provider: 'anthropic', mail_instance_id: 'a'.repeat(32), mail_agent_id: 1},
     {name: 'LocalWaiter', running: true, act_state: 'ask', state: 'run', provider: 'google', mail_instance_id: 'a'.repeat(32), mail_agent_id: 2},
   ],
-  graph: {edges: [], spawn: [], degraded: false, unrepresented_edges: 0},
+  graph: {edges: [
+    {source: 'RemoteBeta@host-b', target: 'RemoteGamma@host-b', kind: 'to', count: 2},
+    {source: 'LocalAlpha', target: 'RemoteBeta@host-b', kind: 'to', count: 1},
+  ], spawn: [], degraded: false, unrepresented_edges: 0},
   timeline: {scope: 'day', mail: [], states: [], edges_truncated: false, events_truncated: false, states_truncated: false, next_cursor: null},
 };
 
 let peerOffline = false;
 let nowMs = 100000;
+const remoteMailEvent = {key: 'a'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000000};
 const fetchedUrls = [];
 const sandbox = {
   window: null,
@@ -751,6 +793,13 @@ const sandbox = {
       }
       if (url.startsWith('/view/peer-relay/host-b/view/conversation?')) {
         return okJson({ok: true, agent: 'RemoteBeta', provider: 'claude', events: [], older: null, omitted: false, limited: false, tail_only: false});
+      }
+      if (url.startsWith('/view/peer-relay/host-b/view/mail?')) {
+        return okJson({window: 'day', direction: 'both', events: [remoteMailEvent], next_cursor: null});
+      }
+      if (url.startsWith('/view/peer-relay/host-b/view/message?')) {
+        return okJson({event: remoteMailEvent, subject: 'Remote subject', body: 'Remote body',
+                       subject_truncated: false, body_truncated: false});
       }
       return okJson({ok: true});
     }
@@ -830,6 +879,46 @@ for (const file of [
   sandbox.window.OrreryMobileTerminal.close();
   for (let i = 0; i < 10; i++) await Promise.resolve();
 
+  const clickEdge = (s, t) => {
+    const edge = root.querySelectorAll('#gsvg .edge-hit').find(e => e.dataset.s === s && e.dataset.t === t);
+    edge.dispatchEvent({type: 'click', currentTarget: edge, preventDefault: () => {}, stopPropagation: () => {}});
+  };
+
+  // Two agents on the same other machine: the pair asks that machine's reader
+  // with unqualified names, and a row opens the body through the same relay.
+  clickEdge('RemoteBeta@host-b', 'RemoteGamma@host-b');
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const remotePair = {
+    open: root.querySelector('#pair-sheet').open,
+    title: root.querySelector('#pair-title').textContent,
+    rows: root.querySelectorAll('#pair-events .mail-route').length,
+    url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/mail?')).at(-1),
+  };
+  root.querySelector('#pair-events .mail-route').click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const remotePairMessage = {
+    open: root.querySelector('#message-sheet').open,
+    subject: root.querySelector('#message-subject').textContent,
+    body: root.querySelector('#message-body').textContent,
+    url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/message?')).at(-1),
+  };
+  root.querySelector('#message-close').click();
+  root.querySelector('#pair-close').click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  // One local and one remote agent has no single reader to ask; the local
+  // qualified request keeps the unchanged unavailable message.
+  clickEdge('LocalAlpha', 'RemoteBeta@host-b');
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const mixedPair = {
+    open: root.querySelector('#pair-sheet').open,
+    title: root.querySelector('#pair-title').textContent,
+    status: root.querySelector('#pair-status').textContent,
+    url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/mail?')).at(-1),
+  };
+  root.querySelector('#pair-close').click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
   // Offline peer (503) shows unobtrusive notice without crashing or corrupting local views
   peerOffline = true;
   remoteBtn.click();
@@ -864,7 +953,7 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
-  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
+  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
 })();
 """
     )
@@ -899,6 +988,23 @@ for (const file of [
     assert "/view/peer-relay/host-b/view/terminal" in urls
     assert "/view/peer-relay/host-b/view/terminal/targets" in urls
     assert "/view/peer-relay/host-b/view/terminal/preview" in urls
+
+    rp = got["remotePair"]
+    assert rp["open"] is True and rp["rows"] == 1
+    assert rp["title"] == "RemoteBeta@host-b ↔ RemoteGamma@host-b"
+    assert rp["url"] == (
+        "/view/peer-relay/host-b/view/mail?window=day&a=RemoteBeta&b=RemoteGamma&direction=both"
+    )
+    rpm = got["remotePairMessage"]
+    assert rpm["open"] is True
+    assert rpm["subject"] == "Remote subject" and rpm["body"] == "Remote body"
+    assert rpm["url"] == (
+        "/view/peer-relay/host-b/view/message?window=day&event=" + "a" * 32
+    )
+    mp = got["mixedPair"]
+    assert mp["title"] == "LocalAlpha ↔ RemoteBeta@host-b"
+    assert mp["status"].startswith("Pair metadata unavailable or expired.")
+    assert mp["url"] == "/view/mail?window=day&a=LocalAlpha&b=RemoteBeta%40host-b&direction=both"
 
     assert "offline or unreachable" in got["offlineMsg"].lower()
     assert "offline or unreachable" in got["offlineConvStatus"].lower()

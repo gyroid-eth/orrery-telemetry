@@ -57,6 +57,8 @@ PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     '/view/history',
+    '/view/mail',
+    '/view/message',
     '/view/conversation',
     '/view/conversation/preview',
     '/view/conversation/diff',

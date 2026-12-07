@@ -55,6 +55,8 @@ _RELAY_UPSTREAM_TIMEOUT = 14.0
 RELAY_ALLOWED_GET_PATHS = frozenset(
     {
         "/view/history",
+        "/view/mail",
+        "/view/message",
         "/view/conversation",
         "/view/conversation/preview",
         "/view/conversation/diff",
