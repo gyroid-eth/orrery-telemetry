@@ -203,6 +203,8 @@ def project_agent(row, *, retain_decode_at=False):
             result['effort_count'] = count
         if index is not None:
             result['effort_index'] = index
+    if running is True and row.get('effort_live') is True:
+        result['effort_live'] = True
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.
     display = row.get('model_display') or row.get('model')

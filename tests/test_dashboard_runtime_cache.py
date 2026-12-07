@@ -140,6 +140,14 @@ def test_pane_model_comes_only_from_a_statusline():
     assert server._pane_model_for("gpt-5.6", None) == "gpt-5.6"
 
 
+def test_codex_right_guillemet_prompt_still_reads_the_effort():
+    parsed = server._parse_runtime(
+        "» Ask Codex to do anything\n\n"
+        "  GPT-6.2-Sol xhigh · Context 66% left · ~/work\n"
+    )
+    assert (parsed["codex_card_model"], parsed["codex_card_effort"]) == ("GPT-6.2-Sol", "xhigh")
+
+
 @pytest.mark.parametrize("variant", ["Sol", "Terra", "Luna", "Astra", None])
 @pytest.mark.parametrize("footer_style", ["workdir", "context"])
 def test_codex_statusline_preserves_model_variant_without_effort(variant, footer_style):
