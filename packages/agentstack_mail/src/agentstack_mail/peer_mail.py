@@ -5,15 +5,19 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import re
 import sqlite3
 import threading
+import time
+import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Set as AbstractSet
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .peer_mail_https import (
     PeerEndpoint,
@@ -27,6 +31,107 @@ from .peer_mail_https import (
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:secret|password|passwd|credential|credentials|api_?key|private_?key|"
+    r"bearer|authorization|auth_header|cookie|token|env|environ)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def _parse_ts_epoch(raw: Any) -> int:
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return 0
+        try:
+            return int(float(s))
+        except ValueError:
+            pass
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            return 0
+    return 0
+
+
+def collect_inbound_peer_edges(
+    db_path: str | Path,
+    known_labels: AbstractSet[str],
+    *,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Return recent inbound cross-machine Mail edge metadata (no bodies) from SQLite."""
+    path = Path(db_path)
+    if not path.is_file() or not known_labels or limit <= 0:
+        return []
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not {"messages", "message_recipients", "agents"}.issubset(tables):
+                return []
+            agent_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+            retired_clause = "r.retired_at IS NULL AND " if "retired_at" in agent_cols else ""
+            sender_prog = "COALESCE(s.program, '')" if "program" in agent_cols else "''"
+            recip_prog = "COALESCE(r.program, '')" if "program" in agent_cols else "''"
+            rows = conn.execute(
+                f"""
+                SELECT m.id, s.name AS sender_name, r.name AS recipient_name,
+                       COALESCE(m.subject, '') AS subject, m.created_ts
+                FROM messages m
+                JOIN agents s ON m.sender_id = s.id
+                JOIN message_recipients mr ON mr.message_id = m.id
+                JOIN agents r ON mr.agent_id = r.id
+                WHERE ({sender_prog} = 'peer-mail' OR instr(s.name, '@') > 0)
+                  AND {retired_clause}{recip_prog} != 'peer-mail'
+                  AND instr(r.name, '@') = 0
+                ORDER BY m.created_ts DESC, m.id DESC
+                LIMIT ?
+                """,
+                (max(limit * 2, limit),),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        parsed = parse_peer_address(str(row["sender_name"] or ""), known_labels)
+        if parsed is None:
+            continue
+        from_name, from_machine = parsed
+        to_name = str(row["recipient_name"] or "").strip()
+        if not to_name or "@" in to_name:
+            continue
+        edges.append(
+            {
+                "id": int(row["id"]),
+                "from_name": from_name,
+                "from_machine": from_machine,
+                "to_name": to_name,
+                "subject": str(row["subject"] or ""),
+                "created_ts": _parse_ts_epoch(row["created_ts"]),
+            }
+        )
+        if len(edges) >= limit:
+            break
+    return edges
+
+
+def _strip_secret_keys(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(k): _strip_secret_keys(v)
+            for k, v in value.items()
+            if isinstance(k, str) and not _SECRET_KEY_RE.search(k)
+        }
+    if isinstance(value, list):
+        return [_strip_secret_keys(item) for item in value]
+    return value
 
 InboundHandler = Callable[[str, dict[str, Any]], Awaitable[tuple[int, dict[str, Any]]]]
 
@@ -285,6 +390,7 @@ class PeerMailRuntime:
             key_path=config.tls_key_path,
             peers=config.peers,
             on_deliver=self._dispatch_inbound,
+            on_agents=self._handle_agents,
             handshake_timeout=config.handshake_timeout_seconds,
             request_timeout=config.request_timeout_seconds,
         )
@@ -322,6 +428,155 @@ class PeerMailRuntime:
         except TimeoutError:
             fut.cancel()
             return 504, {"error": "TIMEOUT", "message": "Inbound delivery timed out."}
+
+    @staticmethod
+    def _infer_provider(program: str, model: str) -> str:
+        prog = program.lower()
+        mod = model.lower()
+        if "claude" in prog or "claude" in mod or any(k in mod for k in ("opus", "sonnet", "haiku")):
+            return "anthropic"
+        if "codex" in prog or mod.startswith(("gpt", "o1", "o3", "o4")):
+            return "openai"
+        if "gemini" in prog or "antigravity" in prog or "gemini" in mod:
+            return "google"
+        return ""
+
+    @staticmethod
+    def _dashboard_agents_url() -> str:
+        raw = (os.environ.get("AGENTSTACK_DASHBOARD_URL") or "").strip()
+        if raw:
+            parsed = urlparse(raw)
+            if parsed.path in {"", "/"} and not parsed.query:
+                return f"{raw.rstrip('/')}/api/agents?scope=live"
+            return raw
+        port_raw = (os.environ.get("AGENTSTACK_PORT") or "").strip()
+        try:
+            port = int(port_raw) if port_raw else 8770
+        except ValueError:
+            port = 8770
+        return f"http://127.0.0.1:{port}/api/agents?scope=live"
+
+    def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
+        url = self._dashboard_agents_url()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(url, timeout=1.5) as resp:
+                if int(getattr(resp, "status", 0)) != 200:
+                    return None
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
+            return None
+
+        agents: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in data["agents"]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name or "@" in name or name.lower() in seen:
+                continue
+            if item.get("retired"):
+                continue
+            category = str(item.get("category") or "").strip().lower()
+            if category == "retired":
+                continue
+            program = str(item.get("program") or "").strip()
+            if program == "peer-mail":
+                continue
+            cleaned = _strip_secret_keys(item)
+            running = bool(item.get("running"))
+            raw_id = item.get("mail_agent_id")
+            if raw_id is None or raw_id == "":
+                raw_id = item.get("id")
+            agent_id = str(raw_id) if raw_id not in (None, "") else name
+            model = str(item.get("model") or "").strip()
+            provider = str(item.get("provider") or "").strip()
+            act_state = str(item.get("act_state") or "").strip() or ("wait" if running else "unknown")
+            annot = cleaned.get("annot")
+            role = str(annot.get("role") or "").strip() if isinstance(annot, dict) else str(cleaned.get("role") or "").strip()
+            seen.add(name.lower())
+            cleaned.update(
+                {
+                    "id": agent_id,
+                    "name": name,
+                    "program": program,
+                    "provider": provider,
+                    "model": model,
+                    "running": running,
+                    "act_state": act_state,
+                    "presence_observed": True,
+                    "role": role,
+                }
+            )
+            agents.append(cleaned)
+        return agents
+
+    def _collect_sqlite_agents(self) -> list[dict[str, Any]]:
+        if not self.db_path.is_file():
+            return []
+        try:
+            with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=2.0)) as conn:
+                conn.row_factory = sqlite3.Row
+                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+                if not cols or "name" not in cols or "id" not in cols:
+                    return []
+                retired_clause = "retired_at IS NULL AND " if "retired_at" in cols else ""
+                program_expr = "COALESCE(program, '')" if "program" in cols else "''"
+                model_expr = "COALESCE(model, '')" if "model" in cols else "''"
+                order_clause = "ORDER BY last_active_ts DESC, id DESC" if "last_active_ts" in cols else "ORDER BY id DESC"
+                rows = conn.execute(
+                    f"""
+                    SELECT id, name, {program_expr} AS program, {model_expr} AS model
+                    FROM agents
+                    WHERE {retired_clause}{program_expr} != 'peer-mail'
+                      AND instr(name, '@') = 0
+                    {order_clause}
+                    """
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+
+        agents: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in rows:
+            name = str(row["name"] or "").strip()
+            if not name or "@" in name or name.lower() in seen:
+                continue
+            program = str(row["program"] or "").strip()
+            if program == "peer-mail":
+                continue
+            model = str(row["model"] or "").strip()
+            seen.add(name.lower())
+            agents.append(
+                {
+                    "id": str(row["id"]),
+                    "name": name,
+                    "program": program,
+                    "provider": self._infer_provider(program, model),
+                    "model": model,
+                    "running": False,
+                    "act_state": "unknown",
+                    "presence_observed": False,
+                    "role": "",
+                }
+            )
+        return agents
+
+    def collect_local_roster(self) -> dict[str, Any]:
+        agents = self._collect_dashboard_agents()
+        if agents is None:
+            agents = self._collect_sqlite_agents()
+        return {
+            "machine_label": self.config.self_label,
+            "observed_at": int(time.time()),
+            "agents": agents,
+            "peer_edges": collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50),
+        }
+
+    def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
+        return 200, self.collect_local_roster()
 
     def start(self) -> None:
         if self._started:
@@ -387,6 +642,7 @@ __all__ = [
     "PeerMailConfig",
     "PeerMailDeliveryError",
     "PeerMailRuntime",
+    "collect_inbound_peer_edges",
     "discover_default_peer_config",
     "load_peer_mail_config",
     "parse_peer_address",
