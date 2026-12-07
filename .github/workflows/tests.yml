@@ -280,7 +280,7 @@ jobs:
         run: |
           brew install fswatch
           env -u TMUX -u TMUX_PANE PYTHONPATH=. python3 -m pytest -q -n 1 \
-            tests/test_mail_watcher_recovery_scan.py::test_real_fswatch_watches_atomic_renames_after_delivery
+            tests/test_mail_watcher_recovery_scan.py::test_real_event_backend_watches_atomic_renames_after_delivery
 
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
