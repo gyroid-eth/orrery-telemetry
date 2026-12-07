@@ -3,7 +3,7 @@
 'use strict';
 const SVGNS='http://www.w3.org/2000/svg',NR=13;
 const defaults=Object.freeze({
- NSIZE:13,L:110,LWMUL:1,KR:2600,GR:.012,KS:.012,
+ NSIZE:13,L:110,LWMUL:1,KR:2600,GR:.012,KS:.012,FRAME:.25,
  MGAP:72,MREPEL:.008,MCOHESION:.14,XLEN:1.6,XSPRING:.25
 });
 const parameters=Object.freeze({
@@ -13,6 +13,7 @@ const parameters=Object.freeze({
  KR:{label:'Repel force',min:500,max:10000,step:100,apply:'force'},
  GR:{label:'Center gravity',min:0,max:.05,step:.001,apply:'force'},
  KS:{label:'Link spring',min:0,max:.15,step:.005,apply:'force'},
+ FRAME:{label:'Frame repel',min:0,max:1.5,step:.05,apply:'force',mobileDefault:.35},
  MGAP:{label:'Machine gap',min:0,max:240,step:4,apply:'force',multiMachine:true},
  MREPEL:{label:'Machine repel',min:0,max:.03,step:.001,apply:'force',multiMachine:true},
  MCOHESION:{label:'Cloud cohesion',min:0,max:.5,step:.01,apply:'force',multiMachine:true},
@@ -20,7 +21,7 @@ const parameters=Object.freeze({
  XSPRING:{label:'Cross link spring',min:0,max:1,step:.05,apply:'force',multiMachine:true}
 });
 const FMT_DECIMALS=Object.freeze({
- NSIZE:0,L:0,KR:0,MGAP:0,MCOHESION:2,XSPRING:2,GR:3,KS:3,MREPEL:3
+ NSIZE:0,L:0,KR:0,MGAP:0,MCOHESION:2,XSPRING:2,FRAME:2,GR:3,KS:3,MREPEL:3
 });
 function tuning(bindings){
  const out={};
@@ -586,14 +587,38 @@ function repulsionNeighborhoods(arr){
   return {membership,indices};
 }
 
+function framePush(pos,lo,hi,band,frame){
+  if(!Number.isFinite(pos))return 0;
+  let f=0;
+  if(pos<lo){
+    f+=Math.min(6,frame*(4.2+5.0*Math.min(1,(lo-pos)/band)));
+  }else if(pos<lo+band){
+    const u=(lo+band-pos)/band;
+    f+=Math.min(4.5,frame*4.2*u*(0.3+0.7*u));
+  }
+  if(pos>hi){
+    f-=Math.min(6,frame*(4.2+5.0*Math.min(1,(pos-hi)/band)));
+  }else if(pos>hi-band){
+    const u=(pos-(hi-band))/band;
+    f-=Math.min(4.5,frame*4.2*u*(0.3+0.7*u));
+  }
+  return f;
+}
+
 function step(gmap,gedges,gspawn,dims,params,simCool=1){
   const {w,h}=dims;
   const {L,KR,GR,KS}=params;
+  const FRAME=Number.isFinite(params?.FRAME)?params.FRAME:0;
   const MGAP=Number.isFinite(params.MGAP)?params.MGAP:defaults.MGAP;
   const MREPEL=Number.isFinite(params.MREPEL)?params.MREPEL:defaults.MREPEL;
   const MCOHESION=Number.isFinite(params.MCOHESION)?params.MCOHESION:defaults.MCOHESION;
   const XLEN=Number.isFinite(params.XLEN)?params.XLEN:defaults.XLEN;
   const XSPRING=Number.isFinite(params.XSPRING)?params.XSPRING:defaults.XSPRING;
+  const useFrame=FRAME>0&&w>0&&h>0;
+  const minX=useFrame?Math.min(76,w*0.20):76, maxX=w-minX;
+  const minY=useFrame?Math.min(36,h*0.15):36, maxY=h-Math.min(66,h*0.20);
+  const bandX=useFrame?Math.max(1,Math.min(120,w*0.22,(maxX-minX)*0.45)):1;
+  const bandY=useFrame?Math.max(1,Math.min(110,h*0.22,(maxY-minY)*0.45)):1;
   const arr=[...gmap.values()];
   const SP=.026;   // spawn spring（調整対象外）。KR/KS/L/GR は可変グローバル
   const neighborhoods=repulsionNeighborhoods(arr);
@@ -716,12 +741,26 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
       g.vx+=(w/2-g.x)*GR*0.04;
       g.vy+=(h/2-g.y)*GR*0.04;
     }
+    if(useFrame){
+      g.vx+=framePush(g.x,minX,maxX,bandX,FRAME);
+      g.vy+=framePush(g.y,minY,maxY,bandY,FRAME);
+    }
     g.vx*=.86*simCool;g.vy*=.86*simCool;
     g.x+=Math.max(-18,Math.min(18,g.vx));
     g.y+=Math.max(-18,Math.min(18,g.vy));
-    // 名前＋role pill まで含めて viewport 内に残すための安全余白。
-    g.x=Math.max(76,Math.min(w-76,g.x));
-    g.y=Math.max(36,Math.min(h-66,g.y));
+    if(useFrame){
+      // Relax hard clamp while an out-of-frame node smoothly returns inward.
+      const loX=ox<minX?Math.min(ox,minX):minX;
+      const hiX=ox>maxX?Math.max(ox,maxX):maxX;
+      const loY=oy<minY?Math.min(oy,minY):minY;
+      const hiY=oy>maxY?Math.max(oy,maxY):maxY;
+      g.x=Math.max(loX,Math.min(hiX,g.x));
+      g.y=Math.max(loY,Math.min(hiY,g.y));
+    }else{
+      // 名前＋role pill まで含めて viewport 内に残すための安全余白。
+      g.x=Math.max(76,Math.min(w-76,g.x));
+      g.y=Math.max(36,Math.min(h-66,g.y));
+    }
     maxMove=Math.max(maxMove,Math.hypot(g.x-ox,g.y-oy));
   }
   return maxMove;
