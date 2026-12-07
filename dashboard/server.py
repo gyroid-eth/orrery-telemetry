@@ -247,7 +247,7 @@ BIND_HOST = _env_text("AGENTSTACK_BIND_HOST", "127.0.0.1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
-    **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("global_ui.js","global_ui.css","mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","runtime_node.js","operator_session.js","mail_controller.js","operation_controller.js")},
+    **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("global_ui.js","global_ui.css","mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css","runtime_node.js","operator_session.js","mail_controller.js","operation_controller.js")},
     **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
     "/theme_controller.js": (
@@ -16917,7 +16917,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def do_HEAD(self):
-        if GLOBAL_MODE and is_public_static(urlparse(self.path).path):
+        path = urlparse(self.path).path
+        if GLOBAL_MODE and is_public_static(path):
+            self.do_GET()
+        elif not GLOBAL_MODE and path in THEME_ASSETS:
             self.do_GET()
         elif not GLOBAL_MODE and self.path.startswith(_PEER_RELAY_PREFIX):
             self._handle_peer_relay("HEAD")
@@ -16977,6 +16980,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path in THEME_ASSETS:
             asset_path, content_type = THEME_ASSETS[path]
             try:
+                if os.path.islink(asset_path):
+                    raise FileNotFoundError
                 with open(asset_path, "rb") as file:
                     self._send(200, file.read(), content_type)
             except FileNotFoundError:

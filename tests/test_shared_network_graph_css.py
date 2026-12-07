@@ -1,0 +1,232 @@
+"""Tests for the shared dashboard/network_graph.css stylesheet and HTTP wiring."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import http.client
+from pathlib import Path
+import re
+import threading
+
+import pytest
+
+from _dashboard_http_fixture import dashboard_http_fixture, install_offline_quotas
+from dashboard import mobile_relay as relay
+from dashboard import server as dashboard
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CSS_PATH = ROOT / "dashboard" / "network_graph.css"
+PC_HTML = ROOT / "dashboard" / "index.html"
+MOBILE_HTML = ROOT / "dashboard" / "mobile" / "index.html"
+MOBILE_ORIGIN = "https://viewer.example.ts.net:9443"
+MOBILE_HEADERS = {
+    "Host": "viewer.example.ts.net:9443",
+    "Tailscale-User-Login": "owner@example.test",
+    "Origin": MOBILE_ORIGIN,
+}
+
+
+@contextmanager
+def _serve(httpd):
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd.server_address[1]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def _http_request(port: int, path: str, *, method: str = "GET", headers: dict[str, str] | None = None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request(method, path, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, dict(resp.getheaders()), body
+    finally:
+        conn.close()
+
+
+class _NullStore:
+    def snapshot(self, _window: str):
+        return {"schema": 1, "sources": {"agents": {"status": "available"}}, "agents": []}
+
+
+def test_dashboard_and_mobile_link_shared_network_graph_css():
+    pc_html = PC_HTML.read_text(encoding="utf-8")
+    mobile_html = MOBILE_HTML.read_text(encoding="utf-8")
+
+    assert '<link rel="stylesheet" href="/network_graph.css">' in pc_html
+    assert '<link rel="stylesheet" href="/network_graph.css">' in mobile_html
+
+    net_pos = mobile_html.index('<link rel="stylesheet" href="/network.css">')
+    graph_pos = mobile_html.index('<link rel="stylesheet" href="/network_graph.css">')
+    mobile_pos = mobile_html.index('<link rel="stylesheet" href="/mobile.css">')
+    assert net_pos < graph_pos < mobile_pos
+
+    style_match = re.search(
+        r'<style id="agentstack-dashboard-styles">(.*?)</style>',
+        pc_html,
+        re.DOTALL,
+    )
+    assert style_match is not None
+    inline_css = style_match.group(1)
+    for extracted_marker in (
+        ".peer-clouds-layer",
+        ".node .ctx-arc",
+        ".node .motion-ring",
+        ".node .annot-pill",
+        ".node.remote-node",
+    ):
+        assert extracted_marker not in inline_css
+
+
+def test_network_graph_css_scopes_selectors_and_contains_shared_visual_rules():
+    css = CSS_PATH.read_text(encoding="utf-8")
+    scope = ":is(#net, .miniorrery.telemetry-physics)"
+    assert scope in css
+
+    stripped = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    # Strip @keyframes bodies so only rule selectors are checked for scoping.
+    no_keyframes = re.sub(r"@keyframes\s+[\w-]+\s*\{(?:[^{}]*\{[^{}]*\})*[^}]*\}", "", stripped)
+    no_media_wrap = re.sub(r"@media\s*\([^)]*\)\s*\{", "", no_keyframes)
+    selectors = re.findall(r"(?:^|\})([^{}]+)\{", no_media_wrap)
+    assert selectors
+
+    def _split_top_level_commas(text: str) -> list[str]:
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        for idx, ch in enumerate(text):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                parts.append(text[start:idx])
+                start = idx + 1
+        parts.append(text[start:])
+        return parts
+
+    for group in selectors:
+        for sel in _split_top_level_commas(group):
+            s = sel.strip()
+            if s:
+                assert scope in s, f"Unscoped selector in network_graph.css: {s}"
+
+    # Node typography and role pills
+    assert "var(--serif, 'Fraunces', Georgia, serif)" in css
+    assert "var(--mono, 'IBM Plex Mono', monospace)" in css
+    assert "var(--bg, #0d0f12)" in css
+    assert "var(--ink, #ece5d6)" in css
+    assert "var(--amber, #f2b65a)" in css
+    assert "paint-order: stroke" in css
+    for token in (".name", ".nlab", ".nlab-subst", ".annot-pill", ".annot-lab"):
+        assert token in css
+
+    # Edges and translucent arrowheads
+    for token in (".edge", ".edge.spawn", ".edge-hit", ".edge-count", "#mk-c", "#mk-s", ".arrow"):
+        assert token in css
+
+    # Soft Nebula clouds (tone tokens, custom color, light theme)
+    for token in (
+        ".peer-cloud",
+        ".peer-cloud-veil",
+        ".peer-cloud-core",
+        ".peer-cloud-pill",
+        ".peer-cloud-shape",
+        ".peer-cloud-emoji",
+        ".peer-cloud-label",
+        ".tone-local",
+        ".tone-peer-a",
+        ".tone-peer-b",
+        ".tone-peer-c",
+        ".tone-peer-d",
+        '[data-custom-color="1"]',
+        'html[data-color-theme="light"]',
+    ):
+        assert token in css
+
+    # Remote node rings (0.55 static / 1.0 working + glow, selected .selnode amber)
+    assert ".remote-node" in css
+    assert '[data-peer-remote="1"]' in css
+    assert "stroke-opacity: .55" in css
+    assert "drop-shadow(" in css
+    assert ".selnode" in css
+
+
+def test_dashboard_server_serves_network_graph_css_and_refuses_symlinks(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard, "GLOBAL_MODE", False)
+    install_offline_quotas(dashboard, monkeypatch=monkeypatch)
+    httpd = dashboard_http_fixture(dashboard)
+    expected = CSS_PATH.read_bytes()
+
+    with _serve(httpd) as port:
+        status, headers, body = _http_request(port, "/network_graph.css")
+        assert status == 200
+        assert headers.get("Content-Type") == "text/css; charset=utf-8"
+        assert body == expected
+
+        h_status, h_headers, h_body = _http_request(port, "/network_graph.css", method="HEAD")
+        assert h_status == 200
+        assert h_headers.get("Content-Type") == "text/css; charset=utf-8"
+        assert h_body == b""
+
+        target = tmp_path / "real.css"
+        target.write_text("/* symlink target */", encoding="utf-8")
+        link = tmp_path / "network_graph.css"
+        link.symlink_to(target)
+        monkeypatch.setitem(
+            dashboard.THEME_ASSETS,
+            "/network_graph.css",
+            (str(link), "text/css; charset=utf-8"),
+        )
+        s_status, _, _ = _http_request(port, "/network_graph.css")
+        assert s_status == 404
+        sh_status, _, _ = _http_request(port, "/network_graph.css", method="HEAD")
+        assert sh_status == 404
+
+
+def test_mobile_relay_serves_network_graph_css_and_refuses_symlinks(tmp_path):
+    cfg = relay.Config("owner@example.test", MOBILE_ORIGIN)
+    expected = CSS_PATH.read_bytes()
+
+    server = relay.make_server(cfg, store=_NullStore(), test_port=0)
+    with _serve(server) as port:
+        status, headers, body = _http_request(port, "/network_graph.css", headers=MOBILE_HEADERS)
+        assert status == 200
+        assert headers.get("Content-Type") == "text/css; charset=utf-8"
+        assert body == expected
+
+        h_status, h_headers, h_body = _http_request(
+            port, "/network_graph.css", method="HEAD", headers=MOBILE_HEADERS
+        )
+        assert h_status == 200
+        assert h_headers.get("Content-Type") == "text/css; charset=utf-8"
+        assert h_body == b""
+
+        net_status, net_headers, net_body = _http_request(port, "/network.css", headers=MOBILE_HEADERS)
+        assert net_status == 200
+        assert net_headers.get("Content-Type") == "text/css; charset=utf-8"
+        assert b"--serif:" in net_body and b"--ln-local:" in net_body
+
+    # Symlink refusal check
+    (tmp_path / "mobile").mkdir()
+    (tmp_path / "mobile/index.html").write_text("<!doctype html><title>ORRERY</title>", encoding="utf-8")
+    (tmp_path / "portraits_64").mkdir()
+    real_css = tmp_path / "outside.css"
+    real_css.write_text("body{}", encoding="utf-8")
+    (tmp_path / "network_graph.css").symlink_to(real_css)
+
+    sym_server = relay.make_server(cfg, store=_NullStore(), root=tmp_path, test_port=0)
+    with _serve(sym_server) as port:
+        s_status, _, s_body = _http_request(port, "/network_graph.css", headers=MOBILE_HEADERS)
+        assert s_status == 503
+        assert b"asset_unavailable" in s_body
+        sh_status, _, _ = _http_request(
+            port, "/network_graph.css", method="HEAD", headers=MOBILE_HEADERS
+        )
+        assert sh_status == 503
