@@ -2569,7 +2569,7 @@
   </div>
 </aside>
 
-<main id="wrap"><div class="state">ACQUIRING TELEMETRY<span class="caret"></span></div></main>
+<main id="wrap"><div class="state" id="deck-loading">ACQUIRING TELEMETRY<span class="caret"></span><span class="hint" id="deck-loading-stage">connecting… 0s</span></div></main>
 
 <section id="net">
   <div class="nettool">
@@ -2579,7 +2579,7 @@
       <button id="winall" class="win-all">ALL</button>
     </div>
     <button id="selToggle" class="sel-toggle" title="rectangle multi-select (drag to select / Esc to clear)"><span class="gl">◫</span>Select</button>
-    <span class="netinfo" id="netinfo">…</span>
+    <span class="netinfo" id="netinfo">ACQUIRING TELEMETRY — connecting… 0s</span>
     <button class="legend-toggle" type="button" popovertarget="net-legend"
             aria-label="show graph legend" title="graph legend">?</button>
     <div class="legend-pop" id="net-legend" popover>
@@ -2688,6 +2688,7 @@ OFF = legacy snapshot+comet mode">
     </div>
   </div>
   <svg id="gsvg" xmlns="http://www.w3.org/2000/svg"></svg>
+  <div class="state" id="net-loading" hidden style="display:none;position:absolute;inset:0;flex-direction:column;align-items:center;justify-content:center;padding:20px;pointer-events:none;z-index:2">ACQUIRING TELEMETRY<span class="caret"></span><span class="hint" id="net-loading-stage">connecting… 0s</span></div>
 </section>
 
 <div id="toast"></div>
@@ -34866,6 +34867,48 @@ const HISTORY_WIDER={live:'30d','7d':'30d','30d':'all',all:null};
 const HISTORY_WIDER_LABEL={'30d':'SEARCH THE LAST 30 DAYS',all:'SEARCH ALL HISTORY'};
 let historyRange=INITIAL_ROUTE.history;
 let tickSeq=0;
+function createTelemetryLoadingTicker(onTick){
+  let startedAt=0,timer=0,stage='connecting…',settled=false;
+  const paint=()=>{
+    if(settled||!startedAt)return;
+    const secs=Math.max(0,Math.floor((Date.now()-startedAt)/1000));
+    onTick(stage,secs);
+  };
+  return {
+    start(nextStage){
+      if(settled)return;
+      if(!startedAt)startedAt=Date.now();
+      if(nextStage)stage=nextStage;
+      paint();
+      if(!timer)timer=setInterval(paint,1000);
+    },
+    setStage(nextStage){
+      if(settled)return;
+      stage=nextStage;
+      if(startedAt)paint();
+    },
+    stop(){
+      if(timer){clearInterval(timer);timer=0;}
+      startedAt=0;
+    },
+    settle(){
+      settled=true;
+      this.stop();
+    },
+    get running(){return timer!==0;},
+    get settled(){return settled;}
+  };
+}
+let deckSignalLost=false;
+const deckTicker=createTelemetryLoadingTicker((stage,secs)=>{
+  const stageEl=document.getElementById('deck-loading-stage');
+  if(stageEl){stageEl.textContent=`${stage} ${secs}s`;return;}
+  const wrap=document.getElementById('wrap');
+  if(wrap&&!deckTicker.settled&&!deckSignalLost){
+    wrap.innerHTML='<div class="state" id="deck-loading">ACQUIRING TELEMETRY<span class="caret"></span>'+
+      `<span class="hint" id="deck-loading-stage">${esc(stage)} ${secs}s</span></div>`;
+  }
+});
 function setHistoryRange(range){
   if(!(range in HISTORY_DAYS))return;
   historyRange=range;
@@ -34876,15 +34919,27 @@ function setHistoryRange(range){
 }
 async function tick(){
   const seq=++tickSeq;
+  if(!deckSignalLost&&!deckTicker.settled&&!deckTicker.running)
+    deckTicker.start('loading agents…');
   try{
     const [r,peerSnap]=await Promise.all([
       fetch('/api/agents?days='+HISTORY_DAYS[historyRange]),
       fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
     ]);
     // 503 busy: the server is still computing; keep this view and poll again.
-    if(r.status===503||!r.ok)return;
+    if(r.status===503){
+      if(!deckSignalLost&&!deckTicker.settled)
+        deckTicker.setStage('retrying after 503 busy…');
+      return;
+    }
+    if(!r.ok){
+      if(deckTicker.settled)return;
+      throw Error('HTTP '+r.status);
+    }
     const j=await r.json();
     if(seq!==tickSeq)return;   // a newer range was requested while this was in flight
+    deckSignalLost=false;
+    deckTicker.settle();
     j.agents.forEach(a=>{a.registered_task=a.task||'';a.task=a.annot?.task||a.registered_task;});
     lastData=j.agents;hasDeckAgents=true;deckStateAt=Date.now();
     if(peerSnap!==null){
@@ -34898,7 +34953,9 @@ async function tick(){
     window.scrollTo(0,y);
     renderCrew(j.agents,lastPeerSnap);
   }catch(e){
-    if(typeof view==='undefined'||view==='deck'){
+    deckTicker.stop();
+    if(!deckTicker.settled)deckSignalLost=true;
+    if(typeof view==='undefined'||view==='deck'||!deckTicker.settled){
       document.getElementById('wrap').innerHTML=
         '<div class="state"><b>◢ SIGNAL LOST ◣</b><br><br>'+
         '<span style="font-size:11px;letter-spacing:3px">RETRYING UPLINK…</span></div>';
@@ -34977,7 +35034,23 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
   }catch(e){}
 })();
 
+let netSignalLost=false;
+const netTicker=createTelemetryLoadingTicker((stage,secs)=>{
+  const box=document.getElementById('net-loading');
+  const stageEl=document.getElementById('net-loading-stage');
+  if(box&&stageEl){
+    box.hidden=false;
+    box.style.display='flex';
+    stageEl.textContent=`${stage} ${secs}s`;
+  }
+  const info=document.getElementById('netinfo');
+  if(info)info.textContent=`ACQUIRING TELEMETRY — ${stage} ${secs}s`;
+});
+addEventListener('pagehide',()=>{deckTicker.stop();netTicker.stop();});
+
 async function netTick(){
+  if(!netSignalLost&&!netTicker.settled&&!netTicker.running)
+    netTicker.start('loading network graph…');
   try{
     // 定時の netTick と新着の netTick は重なりうる。先に出した要求の応答が後から
     // 着いたら捨てる（線の上の数が一瞬1つ戻って見えないように）。番号は関数に持つ。
@@ -34987,7 +35060,12 @@ async function netTick(){
       fetch('/api/graph?'+qs),
       fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
     ]);
-    if(r.status===503)return;   // busy: keep the current graph, poll again
+    if(r.status===503){
+      if(!netSignalLost&&!netTicker.settled)
+        netTicker.setStage('retrying after 503 busy…');
+      return;   // busy: keep the current graph, poll again
+    }
+    if(!r.ok)throw Error('HTTP '+r.status);
     const j=await r.json();
     if(seq<(netTick.shown||0))return;
     netTick.shown=seq;
@@ -35077,6 +35155,10 @@ async function netTick(){
     gspawn=peerMerged.spawn.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
     for(const e of gedges){const a=gmap.get(e.source),b=gmap.get(e.target);
       if(a)a.deg++;if(b)b.deg++;}
+    netSignalLost=false;
+    netTicker.settle();
+    const netLoadEl=document.getElementById('net-loading');
+    if(netLoadEl){netLoadEl.hidden=true;netLoadEl.style.display='none';}
     document.getElementById('netinfo').innerHTML=
       j.error?`<b>DEGRADED</b> · ${esc(j.error)}`:
       `<b>${peerActive?gmap.size:(j.shown??gmap.size)}</b> nodes · ${gedges.length} links · `+
@@ -35111,6 +35193,16 @@ async function netTick(){
       }
     }
   }catch(e){
+    netTicker.stop();
+    if(!netTicker.settled){
+      netSignalLost=true;
+      const box=document.getElementById('net-loading');
+      if(box){
+        box.hidden=false;
+        box.style.display='flex';
+        box.innerHTML='<b>◢ SIGNAL LOST ◣</b><span class="hint">RETRYING UPLINK…</span>';
+      }
+    }
     document.getElementById('netinfo').textContent='SIGNAL LOST — retry…';
   }
 }
