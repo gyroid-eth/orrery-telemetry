@@ -531,9 +531,10 @@ def test_codex_spawn_passes_model_effort_and_readback_name(monkeypatch, tmp_path
     else:
         assert "model_note" not in result
     assert environments[0]["AGENTSTACK_PYTHON"] == server.sys.executable
-    assert result["requested_name"] == "Sunny-Curie"
+    # Separator-only normalization is the same identity, not a substitution.
+    assert result["requested_name"] == "SunnyCurie"
     assert result["child_name"] == "SunnyCurie"
-    assert result["name_substituted"] is True
+    assert result["name_substituted"] is False
     # The request stays in stock-safe hyphen spelling; only the registration
     # response's actual name is used by the launcher/token path below.
     assert calls[0][1]["name"] == "Sunny-Curie"

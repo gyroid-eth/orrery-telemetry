@@ -31,6 +31,55 @@ function tuning(bindings){
  return out;
 }
 function svgEl(t,attrs){const e=document.createElementNS(SVGNS,t);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
+const LABEL_CHAR_WIDTH=6.4;
+function nodeLabelWidth(name,g){
+  // Deliberately a text estimate: labels are measured before the webfont has
+  // settled and again after, so a one-shot DOM measurement would seed the
+  // layout with the fallback font. A little over is safer than a little under.
+  const text=String((g&&g.displayName)||name||'');
+  // The role pill is drawn below the name from the same anchor, so a long
+  // role can overlap a neighbour's name even when the names themselves fit.
+  const annot=g&&g.annot?((g.annot.emoji?g.annot.emoji+' ':'')+(g.annot.role||'')).trim():'';
+  const chars=Math.max(text.length,Math.ceil(annot.length*0.92));
+  return Math.max(24,chars*LABEL_CHAR_WIDTH+14);
+}
+function detachNodeLabels(grp,layer,name){
+  if(!grp||!grp.children||!layer)return null;
+  // network_node.js marks the text it owns; the medallion and the role pill
+  // stay in the group (and keep the selectors other views rely on).
+  const els=[];
+  for(const child of grp.children)
+    if(child.__orreryName||child.__orreryNote)els.push(child);
+  if(!els.length)return null;
+  const box=svgEl('g',{class:(grp.getAttribute&&grp.getAttribute('class'))||'node'});
+  if(name)box.setAttribute('data-label-for',name);
+  for(const el of els)box.appendChild(el);
+  layer.appendChild(box);
+  grp.__orreryLabelsDetached=true;
+  return box;
+}
+function syncNodeLabel(o,layer,name){
+  if(!o||!o.grp||!layer)return;
+  if(o.lbl&&o.grp.__orreryLabelsDetached===true)return;
+  if(o.lbl&&o.lbl.parentNode)o.lbl.parentNode.removeChild(o.lbl);
+  o.lbl=detachNodeLabels(o.grp,layer,name);
+}
+function raiseLabelLayer(layer){
+  // Labels are readable only above every medallion. The attention glyphs
+  // (?/!) were already given the topmost slot, so labels go immediately below
+  // them rather than covering the one signal a person must not miss.
+  const parent=layer&&layer.parentNode;
+  if(!parent)return;
+  let attn=null;
+  for(const child of parent.children||[]){
+    if(child.__orreryAttention){attn=child;break;}
+  }
+  if(attn){
+    if(layer.nextSibling!==attn)parent.insertBefore(layer,attn);
+  }else if(parent.lastElementChild!==layer){
+    parent.appendChild(layer);
+  }
+}
 function createDefs(gsvg){
   const d=svgEl('defs');
   for(const[id,c]of[['mk-c','var(--amber)'],['mk-s','var(--amber)']]){
@@ -416,7 +465,7 @@ function collectMachines(gmap){
 }
 function buildElements(gsvg,gmap,gedges,gspawn,options){
   const LWMUL=options.widthMultiplier;
-  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
+  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.node-labels-layer,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
   const gEls={node:new Map(),edge:[],badge:[],clouds:[]};
   const machines=collectMachines(gmap);
   if(machines.length>0){
@@ -531,6 +580,7 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
     g.role=PAR.has(name)&&CHI.has(name)?'both':
       PAR.has(name)?'parent':CHI.has(name)?'child':'none';
     const st=g.retired?'retired':(g.state||(g.running?'run':g.present?'finished':'gone'));
+    g._labelWidth=nodeLabelWidth(name,g);
     const grp=options.render(name,g);
     if(st==='run'){
       runGrps.push(grp);
@@ -543,8 +593,27 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   }
   // 稼働中ノードを最後に再append＝最前面（密グラフで埋もれない CK P2）
   runGrps.forEach(el=>gsvg.appendChild(el));
+  // Names used to live inside each node group, so a later group's medallion
+  // covered them; in a dense mini map that clipped the label in half. Lift the
+  // text-bearing children into one layer above every medallion instead.
+  let labelLayer=null;
+  const pendingLabels=svgEl('g',{class:'node-labels-layer'});
+  for(const [name,o] of gEls.node){
+    const box=detachNodeLabels(o.grp,pendingLabels,name);
+    if(!box)continue;
+    if(!labelLayer){
+      // Appended only when there is text to lift: no empty layer otherwise.
+      labelLayer=pendingLabels;
+      gsvg.appendChild(labelLayer);
+    }
+    o.lbl=box;
+  }
+  gEls.labelLayer=labelLayer;
   // 人間を呼ぶ合図は常に最前面。どんな配置でも ?/! が隠れないことを保証する。
-  attnGrps.forEach(el=>gsvg.appendChild(el));
+  attnGrps.forEach(el=>{
+    el.__orreryAttention=true;
+    gsvg.appendChild(el);
+  });
   return gEls;
 }
 
@@ -711,10 +780,13 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
         for(let j=i+1;j<sn.length;j++){
           const b=sn[j];
           const dx=a.x-b.x,dy=a.y-b.y;
-          const ex=dx/minSepX,ey=dy/minSepY,e2=ex*ex+ey*ey;
+          // A long pair of names needs more horizontal room than the default.
+          const pairSepX=(a._labelWidth&&b._labelWidth)
+            ?Math.max(minSepX,(a._labelWidth+b._labelWidth)/2+8):minSepX;
+          const ex=dx/pairSepX,ey=dy/minSepY,e2=ex*ex+ey*ey;
           if(e2>=1)continue;
           const ed=Math.sqrt(e2);
-          let gx=ex/minSepX,gy=ey/minSepY,gm=Math.hypot(gx,gy);
+          let gx=ex/pairSepX,gy=ey/minSepY,gm=Math.hypot(gx,gy);
           if(gm<1e-6){gx=1;gy=0;gm=1;}
           const push=Math.min(0.75,(1-ed)*1.5);
           const ux=(gx/gm)*push,uy=(gy/gm)*push;
@@ -790,10 +862,24 @@ function paint(gmap,gEls,NSIZE=13){
   }
   const nsc=NSIZE/NR;   // ノード一括拡縮（リング/バッジ/ラベルごと <g> 全体に適用）
   for(const[nm,o]of gEls.node){
-    const g=gmap.get(nm);if(g)o.grp.setAttribute('transform',
-      `translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
-      +(nsc!==1?` scale(${nsc.toFixed(3)})`:''));
+    const g=gmap.get(nm);if(!g)continue;
+    g._labelWidth=nodeLabelWidth(nm,g)*nsc;
+    const transform=`translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
+      +(nsc!==1?` scale(${nsc.toFixed(3)})`:'');
+    o.grp.setAttribute('transform',transform);
+    if(gEls.labelLayer){
+      // Mobile replaces a node group in place when metadata changes; that new
+      // group brings its label children back inside the medallion. Re-lift
+      // them (and drop the previous wrapper) before positioning the label.
+      syncNodeLabel(o,gEls.labelLayer,nm);
+      if(o.lbl){
+        const cls=o.grp.getAttribute('class')||'node';
+        if(o.lbl.getAttribute('class')!==cls)o.lbl.setAttribute('class',cls);
+        o.lbl.setAttribute('transform',transform);
+      }
+    }
   }
+  if(gEls.labelLayer)raiseLabelLayer(gEls.labelLayer);
   if(gEls.clouds&&gEls.clouds.length){
     const byMachine=new Map();
     for(const g of gmap.values()){
@@ -859,32 +945,57 @@ function paint(gmap,gEls,NSIZE=13){
 
 // Resolve portrait collisions after the spring step. A local grid limits
 // comparisons to the adjacent cells, and each pass uses the new positions.
+//
+// A node is a medallion plus a name (and sometimes a role pill) below it, so
+// separating by the portrait radius alone still overlaps the labels. When the
+// caller has labeled the nodes, require a box wide enough for both names (and
+// role pills) and tall enough that one medallion cannot cover the other's label.
 function separateNodes(gmap,spacing){
-  const nodes=[...gmap.values()],limit=spacing*spacing;
+  const nodes=[...gmap.values()];
+  const labeled=nodes.some(node=>Number.isFinite(node._labelWidth));
+  const cellSize=labeled?Math.max(spacing,...nodes.map(node=>node._labelWidth||0))+8:spacing;
+  const limit=spacing*spacing;
   let maxMove=0;
   for(let pass=0;pass<6;pass++){
     const cells=new Map();
     let moved=false;
     for(const node of nodes){
-      const column=Math.floor(node.x/spacing),row=Math.floor(node.y/spacing);
+      const column=Math.floor(node.x/cellSize),row=Math.floor(node.y/cellSize);
       for(let y=row-1;y<=row+1;y++)for(let x=column-1;x<=column+1;x++){
         for(const other of cells.get(x+','+y)||[]){
           if(node.fixed&&other.fixed)continue;
           let dx=node.x-other.x,dy=node.y-other.y;
-          const squared=dx*dx+dy*dy;
-          if(squared>=limit-.01)continue;
-          const distance=Math.sqrt(squared);
-          if(!distance)dx=1;
+          if(!dx&&!dy)dx=1;
           const free=(!node.fixed?1:0)+(!other.fixed?1:0);
-          const shift=(spacing-distance)/free;
-          const sx=shift*dx/(distance||1),sy=shift*dy/(distance||1);
+          let sx=0,sy=0,shift=0;
+          if(labeled){
+            const rx=Math.max(spacing,((node._labelWidth||0)+(other._labelWidth||0))/2+8);
+            // Tall enough that a medallion cannot sit on the neighbour's label,
+            // which starts at NR+16 and can carry a role pill below that.
+            const ry=Math.max(spacing,54);
+            const needX=rx-Math.abs(dx),needY=ry-Math.abs(dy);
+            if(needX<=0||needY<=0)continue;
+            if(needX<needY){
+              shift=Math.min(6,needX/free);
+              sx=shift*(dx?Math.sign(dx):1);
+            }else{
+              shift=Math.min(6,needY/free);
+              sy=shift*(dy?Math.sign(dy):1);
+            }
+          }else{
+            const squared=dx*dx+dy*dy;
+            if(squared>=limit-.01)continue;
+            const distance=Math.sqrt(squared);
+            shift=(spacing-distance)/free;
+            sx=shift*dx/(distance||1);sy=shift*dy/(distance||1);
+          }
           if(!node.fixed){node.x+=sx;node.y+=sy;}
           if(!other.fixed){other.x-=sx;other.y-=sy;}
           maxMove=Math.max(maxMove,shift);
           moved=true;
         }
       }
-      const key=Math.floor(node.x/spacing)+','+Math.floor(node.y/spacing);
+      const key=Math.floor(node.x/cellSize)+','+Math.floor(node.y/cellSize);
       if(!cells.has(key))cells.set(key,[]);
       cells.get(key).push(node);
     }

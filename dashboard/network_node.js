@@ -20,6 +20,11 @@ function scientistOf(name){
     if(base.endsWith(s.toLowerCase()))return s;
   return null;
 }
+function sameAgentName(left,right){
+  // ORRERY Mail may drop separators or change case while granting a name.
+  const norm=value=>String(value==null?'':value).replace(/[\s-]+/g,'').toLowerCase();
+  return norm(left)===norm(right);
+}
 function peerSlugFor(name,g){
   if(!g||!g.isRemote)return '';
   const raw=String(g.machineSlug||g.machine_slug||g.peer_id||g.machineName||'').trim();
@@ -306,12 +311,19 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       }
     }
     renderLiveStateBubble(grp,g.actState);
+    // The shared core lifts this text into the label layer, above every
+    // medallion. Keep the normal label class-free so existing typography
+    // selectors stay valid; the amber mark is reserved for a real identity
+    // change. A requested `Aaa-Bbb` granted as `AaaBbb` is the same agent.
+    const requestedName=String(g.requested_name||'').trim();
+    const substituted=Boolean(requestedName)&&!sameAgentName(requestedName,labelName);
     const tx=svgEl('text',{x:0,y:NR+16,'text-anchor':'middle'});
+    tx.__orreryName=true;
     tx.textContent=labelName;
-    if(g.requested_name){
-            tx.setAttribute('class','nlab-subst');
+    if(substituted){
+      tx.setAttribute('class','nlab-subst');
       const st=svgEl('title');
-      st.textContent='requested '+g.requested_name+', registered as '+labelName;
+      st.textContent='requested '+requestedName+', registered as '+labelName;
       grp.appendChild(st);
     }
     grp.appendChild(tx);
@@ -333,6 +345,7 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
     if(g.mail_status==='unavailable'){
       const mailLabel=svgEl('text',{x:0,y:NR+(hasAnnot?43:30),'text-anchor':'middle',
         style:'font-family:var(--mono);font-size:8.5px;fill:var(--ink-dim)'});
+      mailLabel.__orreryNote=true;
       mailLabel.textContent='MAIL UNAVAILABLE';
       const mailTitle=svgEl('title');
       mailTitle.textContent=(g.mail_message||'This agent cannot send or receive ORRERY Mail')+' · '+(g.mail_reason||'');
@@ -341,6 +354,7 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
     if(g.provider_stall){
       const label=svgEl('text',{x:0,y:-NR-16,
         'text-anchor':'middle',style:'font-family:var(--mono);font-size:8.5px;fill:var(--alert)'});
+      label.__orreryNote=true;
       label.textContent='CAPACITY';
       const title=svgEl('title');
       title.textContent=g.provider_stall.error+' · '+g.provider_stall.notification_status;
@@ -348,5 +362,5 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
     }
     return grp;
 }
-window.OrreryNetworkNode={render,scientistOf,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
+window.OrreryNetworkNode={render,scientistOf,sameAgentName,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
 })();
