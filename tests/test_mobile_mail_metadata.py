@@ -451,11 +451,12 @@ def test_peer_mail_shadow_rows_are_excluded_from_graph_and_mobile_mail(monkeypat
         page = graph_data.mobile_mail_page(con, 1, 'day', now=now)
         assert {(e['source'], e['target']) for e in page['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
 
-        # A mixed local/peer pair is not a mobile Mail pair: the shadow name
-        # fails the reader's name form and its rows stay outside the local read.
-        with pytest.raises(ValueError):
-            graph_data.mobile_mail_page(
-                con, 1, 'day', now=now, pair=('Alpha', 'RemoteOne@host-b'), direction='both')
+        # A mixed local/peer pair reads the inbound shadow row on demand; the
+        # plain page above still keeps that row outside ordinary local reads.
+        mixed = graph_data.mobile_mail_page(
+            con, 1, 'day', now=now, pair=('Alpha', 'RemoteOne@host-b'), direction='both')
+        assert [(e['source'], e['target']) for e in mixed['events']] == [
+            ('RemoteOne@host-b', 'Alpha')]
     finally:
         con.close()
 
@@ -519,5 +520,40 @@ def test_metadata_edges_start_from_messages_without_analyze_stats():
         plan = [row[3] for row in con.execute('EXPLAIN QUERY PLAN ' + edge_sql)]
         assert plan[0].startswith('SEARCH m '), plan
         assert not any('SEARCH ra USING INDEX ix_agents_project_id' in step for step in plan), plan
+    finally:
+        con.close()
+
+
+def test_peer_shadow_pair_reads_inbound_rows_and_opens_only_with_its_name():
+    """A paired peer shadow is readable; ordinary reads still exclude it."""
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript('''
+            CREATE TABLE agents(id INTEGER PRIMARY KEY,project_id INTEGER,name TEXT,program TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,project_id INTEGER,sender_id INTEGER,created_ts,
+                                  subject TEXT,body_md TEXT);
+            CREATE TABLE message_recipients(message_id INTEGER,agent_id INTEGER,kind TEXT,read_ts,ack_ts,
+                                           PRIMARY KEY(message_id,agent_id));
+            INSERT INTO agents VALUES(1,1,'Alpha','claude'),(2,1,'Beta@other','peer-mail'),(3,1,'Gamma','claude');
+        ''')
+        now = 1792915200
+        con.execute('INSERT INTO messages VALUES(1,1,2,?,?,?)',
+                    ((now - 60) * 1_000_000, 'remote subject', 'remote body'))
+        con.execute("INSERT INTO message_recipients VALUES(1,1,'to',NULL,NULL)")
+        con.execute('INSERT INTO messages VALUES(2,1,1,?,?,?)',
+                    ((now - 120) * 1_000_000, 'local subject', 'local body'))
+        con.execute("INSERT INTO message_recipients VALUES(2,3,'to',NULL,NULL)")
+        plain = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert all('@' not in e['source'] and '@' not in e['target'] for e in plain['events'])
+        pair = graph_data.mobile_mail_page(con, 1, 'day', now=now,
+                                           pair=('Alpha', 'Beta@other'), direction='both')
+        assert [(e['source'], e['target']) for e in pair['events']] == [('Beta@other', 'Alpha')]
+        event = pair['events'][0]
+        with pytest.raises(LookupError):
+            graph_data.mobile_mail_detail(con, 1, 'day', event['key'], now=now)
+        value = graph_data.mobile_mail_detail(con, 1, 'day', event['key'], now=now,
+                                              shadow='Beta@other')
+        assert value['subject'] == 'remote subject' and value['body'] == 'remote body'
     finally:
         con.close()

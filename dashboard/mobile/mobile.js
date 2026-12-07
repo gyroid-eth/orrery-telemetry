@@ -765,11 +765,12 @@ window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();a
 
 function mailButton(event,period,stamp=null,relay=''){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;
- const from=person(event.source),to=person(event.target),recipient=event.kind==='cc'?'Cc':'To';
+ const fromName=event._from||event.source,toName=event._to||event.target;
+ const from=person(fromName),to=person(toName),recipient=event.kind==='cc'?'Cc':'To';
  to.classList.add('route-to');
  if(stamp){
-  route.title=event.source+' → '+event.target+' · '+recipient;
-  route.setAttribute('aria-label','Read Mail from '+event.source+' · '+recipient+' '+event.target+' · '+stamp.textContent);
+  route.title=fromName+' → '+toName+' · '+recipient;
+  route.setAttribute('aria-label','Read Mail from '+fromName+' · '+recipient+' '+toName+' · '+stamp.textContent);
   const forward=icon('forward');forward.classList.add('mail-forward');
   from.append(forward);to.prepend(icon('recipient'));
   route.append(from,stamp,to,icon('mail'));
@@ -788,7 +789,7 @@ function clearDetail(close=true){
 async function openMessage(event,period,relay=''){
  clearDetail(false);const generation=detailGeneration,controller=new AbortController();detailController=controller;
  const sheet=$('#message-sheet');if(!sheet.open)sheet.showModal();
- $('#message-route').textContent=event.source+' → '+event.target+' · '+time(event.event_at)+' · '+event.kind;
+ $('#message-route').textContent=(event._from||event.source)+' → '+(event._to||event.target)+' · '+time(event.event_at)+' · '+event.kind;
  globalThis.OrreryMobileTerminal?.mail(event);
  $('#message-status').textContent='Loading one message…';
  const timeout=setTimeout(()=>controller.abort(),8000);
@@ -840,15 +841,78 @@ function openPair(a,b){
  // names its own Mail reader knows. The sheet keeps the qualified labels.
  const left=findRemotePeerAgent(a),right=findRemotePeerAgent(b);
  const remote=left&&right&&left.machineSlug===right.machineSlug?left:null;
- pair={a:remote?left.baseName:a,b:remote?right.baseName:b,relayPrefix:remote?remote.relayPrefix:'',direction:'both',window:snapshot.window,positions:[null],position:0,data:null};
+ // One local and one remote end: each machine only stores the mail it
+ // received, so ask both readers and merge their pages as one timeline.
+ const one=!remote&&(left&&!right?left:right&&!left?right:null);
+ const localMachine=one?(network?.peerSnap?.machines||[]).find(m=>m&&m.isLocal===true):null;
+ const localName=left?b:a;
+ const mixed=one&&localMachine?{
+   localName,remoteBase:one.baseName,
+   localShadow:localName+'@'+String(localMachine.name||localMachine.slug||''),
+   remoteQualified:one.machineSlug?one.baseName+'@'+one.machineSlug:one.name,
+   remotePrefix:one.relayPrefix,
+ }:null;
+ pair={a:remote?left.baseName:a,b:remote?right.baseName:b,relayPrefix:remote?remote.relayPrefix:'',direction:'both',window:snapshot.window,positions:[null],position:0,data:null,mixed,events:[],history:[],cursors:{local:null,remote:null}};
  $('#pair-title').textContent=a+' ↔ '+b;$('#pair-period').textContent=duration(snapshot.period.seconds)+' · To/Cc recipient events';
  const buttons=[...$('#pair-directions').querySelectorAll('button')];
  buttons[1].textContent=a+' → '+b;buttons[2].textContent=b+' → '+a;buttons[1].hidden=buttons[2].hidden=a===b;
  if(!$('#pair-sheet').open)$('#pair-sheet').showModal();
  pairLoad();
 }
-async function pairLoad(move=0){
+function pairLabels(context,name){
+ const m=context.mixed;if(!m)return name;
+ const lower=String(name).toLowerCase();
+ if(lower===m.localShadow.toLowerCase())return m.localName;
+ if(lower===m.remoteBase.toLowerCase())return m.remoteQualified;
+ return name;
+}
+function mixedSources(context){
+ const m=context.mixed,all=[
+  {key:'local',prefix:'',a:m.remoteQualified,b:m.localName},
+  {key:'remote',prefix:m.remotePrefix,a:m.localShadow,b:m.remoteBase},
+ ];
+ return context.direction==='forward'?[all[1]]:context.direction==='reverse'?[all[0]]:all;
+}
+function renderMixedPair(context){
+ const container=$('#pair-events');container.replaceChildren();
+ for(const event of context.events){const article=node('article','event');article.append(node('time','',time(event.event_at)),mailButton(event,context.window,null,event._relay));container.appendChild(article);}
+ const more=context.activeSources.some(source=>context.cursors[source.key]);
+ $('#pair-status').textContent=context.events.length?(more?'Up to 200 events per machine. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
+}
+async function pairLoadMixed(move=0){
  if(!pair)return;clearDetail();pairGeneration++;pairController?.abort();
+ const generation=pairGeneration,context=pair;
+ if(move>0&&!mixedSources(context).some(source=>context.cursors[source.key]))return;
+ if(move<0&&!context.history.length)return;
+ if(move<0){
+  const prior=context.history.pop();context.events=prior.events;context.cursors=prior.cursors;
+  pairController=null;renderMixedPair(context);$('#pair-newer').disabled=!context.history.length;$('#pair-older').disabled=!context.activeSources.some(source=>context.cursors[source.key]);return;
+ }
+ if(move>0)context.history.push({events:context.events,cursors:{...context.cursors}});
+ const controller=new AbortController();pairController=controller;context.activeSources=mixedSources(context);
+ $('#pair-status').textContent='Loading metadata…';$('#pair-newer').disabled=$('#pair-older').disabled=true;
+ for(const button of $('#pair-directions').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.direction===context.direction));
+ const cursors={...context.cursors},fetched=[],timeout=setTimeout(()=>controller.abort(),8000);
+ try{
+  await Promise.all(context.activeSources.map(async source=>{
+   if(move>0&&!cursors[source.key])return;
+   const query=new URLSearchParams({window:context.window,a:source.a,b:source.b,direction:'forward'});
+   if(cursors[source.key])query.set('cursor',cursors[source.key]);
+   const response=await fetch(source.prefix+'/view/mail?'+query,{signal:controller.signal,cache:'no-store',credentials:'same-origin'});const data=await response.json();
+   if(!response.ok||data.window!==context.window||data.direction!=='forward'||!Array.isArray(data.events))throw Error('unavailable');
+   cursors[source.key]=data.next_cursor||null;
+   for(const event of data.events)fetched.push({...event,_relay:source.prefix,_from:pairLabels(context,event.source),_to:pairLabels(context,event.target)});
+  }));
+  if(generation!==pairGeneration||pair!==context||document.hidden)return;
+  context.cursors=cursors;context.events=[...context.events,...fetched].sort((x,y)=>y.event_at-x.event_at);
+  $('#pair-sheet').scrollTop=0;renderMixedPair(context);
+ }catch(_){if(generation===pairGeneration)$('#pair-status').textContent='Pair metadata unavailable or expired. Previous matching page is retained if present.';}
+ finally{clearTimeout(timeout);if(generation===pairGeneration){pairController=null;$('#pair-newer').disabled=!context.history.length;$('#pair-older').disabled=!context.activeSources.some(source=>context.cursors[source.key]);$('#pair-page-label').textContent=context.history.length?'Older Mail':'Latest matching Mail';}}
+}
+async function pairLoad(move=0){
+ if(!pair)return;
+ if(pair.mixed)return pairLoadMixed(move);
+ clearDetail();pairGeneration++;pairController?.abort();
  const generation=pairGeneration,context=pair,positions=context.positions.slice();let position=context.position;
  if(move>0){if(!context.data?.next_cursor)return;positions.splice(position+1);positions.push(context.data.next_cursor);position++;if(positions.length>20){positions.shift();position--;}}
  else if(move<0){if(!position)return;position--;}
@@ -872,7 +936,7 @@ async function pairLoad(move=0){
 $('#pair-close').onclick=()=>{clearDetail();clearPair();};
 $('#pair-sheet').addEventListener('close',()=>{if(!$('#pair-sheet').open){clearDetail();clearPair(false);}});
 $('#pair-directions').querySelectorAll('button').forEach(button=>button.onclick=()=>{
- if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;$('#pair-events').replaceChildren();pairLoad();
+ if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;pair.events=[];pair.history=[];pair.cursors={local:null,remote:null};$('#pair-events').replaceChildren();pairLoad();
 });
 $('#pair-newer').onclick=()=>pairLoad(-1);$('#pair-older').onclick=()=>pairLoad(1);
 // Browser clocks can differ from the host; age advances from the reported

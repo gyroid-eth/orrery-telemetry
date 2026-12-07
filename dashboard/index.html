@@ -35302,9 +35302,23 @@ function edgeClick(ev){
   if(!a||!b) return;
   openDrawer(a,b);
 }
+function edgeThreadTarget(a,b){
+  // Both ends on one other machine: ask that machine, with the unqualified
+  // names its own Mail API knows, through the same limited peer relay.
+  const snap=typeof lastPeerSnap==='object'&&lastPeerSnap?lastPeerSnap:null;
+  const machines=snap&&Array.isArray(snap.machines)?snap.machines:[];
+  const label=n=>{const i=String(n).lastIndexOf('@');return i>0?String(n).slice(i+1).toLowerCase():'';};
+  const machine=n=>{const slug=label(n);return slug?machines.find(m=>m&&!m.isLocal&&m.shareable!==false&&
+    [m.slug,m.name,m.peer_id].some(x=>String(x||'').toLowerCase()===slug))||null:null;};
+  const left=machine(a),right=machine(b);
+  if(!left||left!==right)return {prefix:'',a,b};
+  const base=n=>String(n).slice(0,String(n).lastIndexOf('@'));
+  return {prefix:'/api/peer-relay/'+encodeURIComponent(left.slug||left.peer_id||left.name),a:base(a),b:base(b)};
+}
 async function openDrawer(a,b){
   _edCur={a,b};
   const seq=++_edSeq;
+  const target=edgeThreadTarget(a,b);
   // focus the edge visually
   for(const o of gEls.edge){
     o.ln.classList.toggle('hot',(o.s===a&&o.t===b)||(o.s===b&&o.t===a));
@@ -35317,8 +35331,8 @@ async function openDrawer(a,b){
   edrawer.classList.add('on');
   edrawer.setAttribute('aria-hidden','false');
   try{
-    const r=await fetch(`/api/edge-messages?a=${encodeURIComponent(a)}`+
-      `&b=${encodeURIComponent(b)}&limit=80`);
+    const r=await fetch(`${target.prefix}/api/edge-messages?a=${encodeURIComponent(target.a)}`+
+      `&b=${encodeURIComponent(target.b)}&limit=80`);
     const j=await r.json();
     if(seq!==_edSeq) return;       // 別 edge をクリック済み: 古い結果を捨てる
     if(!j.ok){ renderDrawerError(j.error||'unknown'); return; }

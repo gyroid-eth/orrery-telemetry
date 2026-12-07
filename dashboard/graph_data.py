@@ -285,6 +285,22 @@ def _local_agent_filter(con: sqlite3.Connection, alias: str = "") -> str:
     return clause
 
 
+def _mobile_party_filter(con: sqlite3.Connection, alias: str, allowed) -> tuple[str, list]:
+    """Local-party predicate; an explicitly paired peer name is let through."""
+    prefix = f"{alias}."
+    clause = _local_agent_filter(con, alias)
+    values = list(allowed)
+    if values:
+        clause = (f"({clause} OR lower({prefix}name) IN "
+                  f"({','.join('lower(?)' for _ in values)}))")
+    return clause, values
+
+
+def _mobile_match(column: str, value: str) -> str:
+    """Shadow names match case-insensitively; local names keep exact matching."""
+    return f"lower({column})=lower(?)" if "@" in value else f"{column}=?"
+
+
 def _resolve_project_id(con) -> int:
     """明示keyを解決し、未指定の場合だけ既定projectを使う。"""
     verified_id = getattr(con, "mail_project_id", None)
@@ -422,24 +438,28 @@ def _mobile_scope(con,pid):
     return hashlib.sha256(repr((_MOBILE_NONCE,pid,identity)).encode()).hexdigest()[:32]
 
 
-def _mobile_delivery(con,pid,window,now,pair=None,direction='both'):
-    try:from dashboard.mobile_projection import WINDOWS, name
-    except ModuleNotFoundError:from mobile_projection import WINDOWS, name
+def _mobile_delivery(con,pid,window,now,pair=None,direction='both',shadow=None):
+    try:from dashboard.mobile_projection import WINDOWS, endpoint
+    except ModuleNotFoundError:from mobile_projection import WINDOWS, endpoint
     if window not in WINDOWS:raise ValueError('invalid_window')
     if direction not in {'both','forward','reverse'}:raise ValueError('invalid_direction')
-    args=[pid,int(now)]
+    allowed=[n for n in (pair or ()) if '@' in n]
+    if shadow is not None:allowed.append(endpoint(shadow,shadow=True))
+    sa,sargs=_mobile_party_filter(con,'sa',allowed);ra,rargs=_mobile_party_filter(con,'ra',allowed)
+    args=[pid,*sargs,*rargs,int(now)]
     bounds='event_at IS NOT NULL AND event_at<=?'
     if WINDOWS[window] is not None:
         bounds+=' AND event_at>=?';args.append(int(now)-WINDOWS[window])
     if pair is not None:
         if len(pair)!=2:raise ValueError('invalid_pair')
-        a,b=map(name,pair)
+        a,b=(endpoint(n,shadow=True) for n in pair)
         if a==b and direction!='both':raise ValueError('invalid_direction')
-        if direction=='both':bounds+=' AND ((source=? AND target=?) OR (source=? AND target=?))';args.extend((a,b,b,a))
+        if direction=='both':bounds+=f' AND (({_mobile_match("source",a)} AND {_mobile_match("target",b)}) OR ({_mobile_match("source",b)} AND {_mobile_match("target",a)}))';args.extend((a,b,b,a))
         else:
-            bounds+=' AND source=? AND target=?';args.extend((a,b) if direction=='forward' else (b,a))
+            s,t=(a,b) if direction=='forward' else (b,a)
+            bounds+=f' AND {_mobile_match("source",s)} AND {_mobile_match("target",t)}';args.extend((s,t))
     elif direction!='both':raise ValueError('invalid_pair')
-    local_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
+    local_filter=f'{sa} AND {ra}'
     cte=f'''WITH delivery AS (
         SELECT m.id AS message_id,mr.agent_id AS recipient_id,sa.name AS source,ra.name AS target,
                mr.kind AS kind,{_sql_epoch('m.created_ts')} AS event_at
@@ -493,12 +513,12 @@ def _mobile_content(con,pid,mid):
     return value,revision
 
 
-def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None):
+def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None,shadow=None):
     try:from dashboard.mobile_projection import EVENT_KEY
     except ModuleNotFoundError:from mobile_projection import EVENT_KEY
     if not isinstance(key,str) or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('invalid_event')
     now=time.time() if now is None else now
-    cte,bounds,args=_mobile_delivery(con,pid,window,now)
+    cte,bounds,args=_mobile_delivery(con,pid,window,now,shadow=shadow)
     scope=_mobile_scope(con,pid)
     con.create_function('mobile_event_key',2,lambda mid,rid:hashlib.sha256(f'{pid}:{mid}:{rid}'.encode()).hexdigest()[:32],deterministic=True)
     with mobile_mail_read(con):

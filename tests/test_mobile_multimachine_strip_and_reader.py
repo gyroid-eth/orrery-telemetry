@@ -277,6 +277,22 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
             st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/reader-pane")
             assert st == 200 and "text/html" in hdrs["content-type"] and "frame-ancestors 'self'" in hdrs["content-security-policy"]
 
+            # A paired peer name is percent-encoded in the query; the mail
+            # handler, not the transport guard, now validates those two names.
+            st, _hdrs, _raw = _mobile_req(port, "/view/mail?window=day&a=RemoteBeta%40host-b&b=LocalAlpha&direction=forward")
+            assert st != 403
+
+            # The PC drawer's edge thread is relayed to one other machine's
+            # dashboard; only two short names and a bounded limit are accepted.
+            st, hdrs, raw = _mobile_req(port, "/api/edge-messages?a=RemoteBeta&b=RemoteGamma&limit=80")
+            assert st == 200 and json.loads(raw.decode("utf-8"))["ok"] is True
+            assert any(path == "/api/edge-messages?a=RemoteBeta&b=RemoteGamma&limit=80"
+                       for _method, path, _h, _b in recorded)
+            for bad in ("/api/edge-messages?a=RemoteBeta&b=RemoteGamma&limit=999",
+                        "/api/edge-messages?a=Remote-Beta!&b=RemoteGamma&limit=80"):
+                st, _hdrs, raw = _mobile_req(port, bad)
+                assert st == 400 and json.loads(raw.decode("utf-8"))["error"] == "invalid_edge_query"
+
             # GET history, Mail pair reads & conversation routes + terminal capability with steer header
             for tail in (
                 "/view/history",
@@ -448,14 +464,14 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
         assert st == 503 and json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
 
 
-def test_peer_relay_read_allowlists_include_mail_pair_routes_only() -> None:
+def test_peer_relay_read_allowlists_include_mail_and_edge_routes_only() -> None:
     from dashboard import mobile_relay, server
     package_src = ROOT / "packages" / "agentstack_mail" / "src"
     if str(package_src) not in sys.path:
         sys.path.insert(0, str(package_src))
     from agentstack_mail import peer_mail
 
-    routes = {"/view/mail", "/view/message"}
+    routes = {"/api/edge-messages", "/view/mail", "/view/message"}
     get_sets = (
         mobile_relay.PEER_RELAY_ALLOWED_GET_PATHS,
         server._PEER_RELAY_ALLOWED_GET_PATHS,
@@ -726,6 +742,8 @@ let localSnapPayload = {
 let peerOffline = false;
 let nowMs = 100000;
 const remoteMailEvent = {key: 'a'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000000};
+const localMailEvent = {key: 'b'.repeat(32), source: 'RemoteBeta@host-b', target: 'LocalAlpha', kind: 'to', event_at: 1700000200};
+const mixedRemoteEvent = {key: 'c'.repeat(32), source: 'LocalAlpha@host-a', target: 'RemoteBeta', kind: 'to', event_at: 1700000100};
 const fetchedUrls = [];
 const sandbox = {
   window: null,
@@ -777,6 +795,13 @@ const sandbox = {
     fetchedUrls.push({url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : null});
     const okJson = (obj, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => obj, text: async () => JSON.stringify(obj)});
     if (url.startsWith('/view/snapshot')) return okJson(localSnapPayload);
+    if (url.startsWith('/view/mail?') && url.includes('a=RemoteBeta%40host-b')) {
+      return okJson({window: 'day', direction: 'forward', events: [localMailEvent], next_cursor: null});
+    }
+    if (url.startsWith('/view/message?')) {
+      return okJson({event: localMailEvent, subject: 'Local subject', body: 'Local body',
+                     subject_truncated: false, body_truncated: false});
+    }
     if (url === '/view/peer-snapshot') return okJson(peerSnapPayload);
     if (url === '/view/history') return okJson({enabled: true, page_events: 40});
     if (url === '/view/terminal') return okJson({contract: 'orrery-mobile-pane-v1', api: 34, supported: 'fresh-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'b'.repeat(32), steer: true});
@@ -795,10 +820,13 @@ const sandbox = {
         return okJson({ok: true, agent: 'RemoteBeta', provider: 'claude', events: [], older: null, omitted: false, limited: false, tail_only: false});
       }
       if (url.startsWith('/view/peer-relay/host-b/view/mail?')) {
-        return okJson({window: 'day', direction: 'both', events: [remoteMailEvent], next_cursor: null});
+        const mixed = new URL(url, 'https://x').searchParams.get('a') === 'LocalAlpha@host-a';
+        return okJson({window: 'day', direction: mixed ? 'forward' : 'both',
+                       events: [mixed ? mixedRemoteEvent : remoteMailEvent], next_cursor: null});
       }
       if (url.startsWith('/view/peer-relay/host-b/view/message?')) {
-        return okJson({event: remoteMailEvent, subject: 'Remote subject', body: 'Remote body',
+        const mixed = new URL(url, 'https://x').searchParams.get('event') === 'c'.repeat(32);
+        return okJson({event: mixed ? mixedRemoteEvent : remoteMailEvent, subject: 'Remote subject', body: 'Remote body',
                        subject_truncated: false, body_truncated: false});
       }
       return okJson({ok: true});
@@ -906,16 +934,30 @@ for (const file of [
   root.querySelector('#pair-close').click();
   for (let i = 0; i < 10; i++) await Promise.resolve();
 
-  // One local and one remote agent has no single reader to ask; the local
-  // qualified request keeps the unchanged unavailable message.
+  // One local and one remote agent: each machine stores only what it
+  // received, so the sheet asks both readers and merges their rows in time
+  // order. Each row keeps the reader it came from for the body request.
   clickEdge('LocalAlpha', 'RemoteBeta@host-b');
   for (let i = 0; i < 30; i++) await Promise.resolve();
   const mixedPair = {
     open: root.querySelector('#pair-sheet').open,
     title: root.querySelector('#pair-title').textContent,
+    rows: root.querySelectorAll('#pair-events .mail-route').length,
     status: root.querySelector('#pair-status').textContent,
-    url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/mail?')).at(-1),
+    localUrl: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/mail?')).at(-1),
+    remoteUrl: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/mail?')).at(-1),
+    labels: root.querySelectorAll('#pair-events .mail-route').map(r => r.textContent),
   };
+  root.querySelectorAll('#pair-events .mail-route')[1].click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const mixedPairMessage = {
+    open: root.querySelector('#message-sheet').open,
+    route: root.querySelector('#message-route').textContent,
+    subject: root.querySelector('#message-subject').textContent,
+    body: root.querySelector('#message-body').textContent,
+    url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/message?') || u.startsWith('/view/message?')).at(-1),
+  };
+  root.querySelector('#message-close').click();
   root.querySelector('#pair-close').click();
   for (let i = 0; i < 10; i++) await Promise.resolve();
 
@@ -953,7 +995,7 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
-  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
+  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
 })();
 """
     )
@@ -1002,9 +1044,24 @@ for (const file of [
         "/view/peer-relay/host-b/view/message?window=day&event=" + "a" * 32
     )
     mp = got["mixedPair"]
+    assert mp["open"] is True and mp["rows"] == 2
     assert mp["title"] == "LocalAlpha ↔ RemoteBeta@host-b"
-    assert mp["status"].startswith("Pair metadata unavailable or expired.")
-    assert mp["url"] == "/view/mail?window=day&a=LocalAlpha&b=RemoteBeta%40host-b&direction=both"
+    assert mp["status"] == "End of matching Mail metadata."
+    assert mp["localUrl"] == (
+        "/view/mail?window=day&a=RemoteBeta%40host-b&b=LocalAlpha&direction=forward"
+    )
+    assert mp["remoteUrl"] == (
+        "/view/peer-relay/host-b/view/mail?window=day&a=LocalAlpha%40host-a&b=RemoteBeta&direction=forward"
+    )
+    assert "RemoteBeta@host-b" in mp["labels"][0] and "LocalAlpha" in mp["labels"][0]
+    assert mp["labels"][1].startswith("LocalAlphaRemoteBeta@host-b")
+    mpm = got["mixedPairMessage"]
+    assert mpm["open"] is True
+    assert mpm["route"].startswith("LocalAlpha → RemoteBeta@host-b")
+    assert mpm["subject"] == "Remote subject" and mpm["body"] == "Remote body"
+    assert mpm["url"] == (
+        "/view/peer-relay/host-b/view/message?window=day&event=" + "c" * 32
+    )
 
     assert "offline or unreachable" in got["offlineMsg"].lower()
     assert "offline or unreachable" in got["offlineConvStatus"].lower()

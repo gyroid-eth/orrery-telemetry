@@ -23,7 +23,7 @@ try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
     from dashboard.mobile_diagnostics import log_cockpit_read
-    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
+    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     from dashboard import mobile_input
     from dashboard import mobile_history
     from dashboard import mobile_push
@@ -33,7 +33,7 @@ except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
     from mobile_diagnostics import log_cockpit_read
-    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
+    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     import mobile_input
     import mobile_history
     import mobile_push
@@ -56,6 +56,7 @@ PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    '/api/edge-messages',
     '/view/history',
     '/view/mail',
     '/view/message',
@@ -218,9 +219,15 @@ class Upstream:
         if not png_image(data):raise ValueError('portrait_format')
         return data
 
-    def message(self,window,key,mode):
+    def message(self,window,key,mode,shadow=None):
         if window not in WINDOWS or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('message_query')
-        return json.loads(self._read('/api/mobile-message?'+urlencode({'window':window,'event':key,'mode':mode}),'application/json',MAX_UPSTREAM_BYTES,expired=True))
+        query={'window':window,'event':key,'mode':mode}
+        if shadow is not None:query['peer']=shadow
+        return json.loads(self._read('/api/mobile-message?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
+
+    def edge_messages(self,a,b,limit):
+        query={'a':a,'b':b,'limit':str(limit)}
+        return json.loads(self._read('/api/edge-messages?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
 
     def graph_effects_asset(self,path):
         return self._read(path,GRAPH_EFFECTS_ASSETS[path],128*1024,missing=True)
@@ -637,7 +644,8 @@ class Handler(BaseHTTPRequestHandler):
             return (target == self.path and target.startswith('/') and not target.startswith('//')
                     and '#' not in target)
         # The peer snapshot handler rejects all queries, including encoded ones.
-        encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path == PEER_SNAPSHOT_ROUTE)
+        # /view/mail decodes and re-validates its two bounded pair names.
+        encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path in {PEER_SNAPSHOT_ROUTE, '/view/mail'})
         return (target == self.path and target.startswith('/') and not target.startswith('//')
                 and '#' not in target and '\\' not in target and '%' not in path
                 and (encoded_query or '%' not in query))
@@ -652,6 +660,19 @@ class Handler(BaseHTTPRequestHandler):
             self._spawn_get(parts);return
         if self.path=='/view/push':
             self._send(200,self.server.mobile_push.capability());return
+        if parts.path=='/api/edge-messages':
+            # Peer-relayed PC drawer request: the mail server forwards the
+            # owner-authenticated GET here, exactly like /view/mail.
+            query=parse_qs(parts.query,keep_blank_values=True)
+            a=query.get('a',[''])[0];b=query.get('b',[''])[0];limit=query.get('limit',['60'])[0]
+            if (set(query)-{'a','b','limit'} or any(len(v)!=1 for v in query.values())
+                    or not NAME.fullmatch(a) or not NAME.fullmatch(b)
+                    or not limit.isdigit() or not 1<=int(limit)<=80):
+                self._send(400,{'ok':False,'error':'invalid_edge_query'});return
+            if self.command=='HEAD':self._send(200,b'');return
+            try:self._send(200,self.server.mobile_upstream.edge_messages(a,b,int(limit)))
+            except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'edge_unavailable'})
+            return
         if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -790,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
                 if pair_fields:
                     pair=(query.get('a',[''])[0],query.get('b',[''])[0])
                 valid=(cursor is None or bool(EVENT_KEY.fullmatch(cursor))) and (
-                    pair is not None and pair_fields=={'a','b','direction'} and all(NAME.fullmatch(n) for n in pair) and
+                    pair is not None and pair_fields=={'a','b','direction'} and all(endpoint(n,shadow=True) for n in pair) and
                     direction in {'both','forward','reverse'} and (pair[0]!=pair[1] or direction=='both') or
                     pair is None and cursor is not None)
             if not valid:self._send(400,{'error':'invalid_mail_query'});return
@@ -799,12 +820,13 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
                 record=self.server.mobile_store.published_record(window)
                 if pair:
-                    if record is None or not all(any(a['name']==n for a in record[0]['agents']) for n in pair):
+                    known=lambda n:'@' in n or any(a['name']==n for a in record[0]['agents'])
+                    if record is None or not all(known(n) for n in pair):
                         self._send(404,{'error':'pair_unavailable'});return
                 if record is not None:
                     instance_check['expected_instance']=record[1]
                     page_meta['generation']=record[2]
-            elif pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
+            elif pair and not all('@' in n or self.server.mobile_store.known_agent(window,n) for n in pair):
                 self._send(404,{'error':'pair_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:

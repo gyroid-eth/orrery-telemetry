@@ -4558,23 +4558,26 @@ def mobile_mail_payload(window: str) -> tuple[int, dict]:
 def mobile_mail_content_payload(route,query):
     """Finite loopback reader API. No generic SQL, body export or ACK actions."""
     if GLOBAL_MODE:return 501,{'error':'mobile_global_unsupported'}
-    from mobile_projection import WINDOWS,EVENT_KEY,NAME
+    if HERE not in sys.path:sys.path.insert(0,HERE)
+    from mobile_projection import WINDOWS,EVENT_KEY,endpoint
     window=query.get('window',['day'])[0]
-    allowed={'window','event','mode'} if route=='message' else {'cursor'} if route=='cache' else {'window','cursor','a','b','direction'}
+    allowed={'window','event','mode','peer'} if route=='message' else {'cursor'} if route=='cache' else {'window','cursor','a','b','direction'}
     if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:return 400,{'error':'invalid_mail_query'}
     cursor=query.get('cursor',[None])[0];pair=None;direction=query.get('direction',['both'])[0]
+    shadow=query.get('peer',[None])[0] if route=='message' else None
     if cursor is not None and not EVENT_KEY.fullmatch(cursor):return 400,{'error':'invalid_cursor'}
     if route=='message':
         if not EVENT_KEY.fullmatch(query.get('event',[''])[0]) or query.get('mode',['content'])[0] not in {'content','revision','subject'}:return 400,{'error':'invalid_event'}
+        if shadow is not None and (endpoint(shadow,shadow=True)!=shadow or '@' not in shadow):return 400,{'error':'invalid_event'}
     if route=='page' and set(query)&{'a','b','direction'}:
         pair=(query.get('a',[''])[0],query.get('b',[''])[0])
-        if not {'a','b','direction'}<=set(query) or not all(NAME.fullmatch(n) for n in pair) or direction not in {'both','forward','reverse'}:return 400,{'error':'invalid_pair'}
+        if not {'a','b','direction'}<=set(query) or not all(endpoint(n,shadow=True) for n in pair) or direction not in {'both','forward','reverse'}:return 400,{'error':'invalid_pair'}
     if not DB_PATH or not os.path.isfile(DB_PATH):return 503,{'error':'mail_unavailable'}
     try:
         import graph_data
         with _db() as con:
             pid=graph_data._resolve_project_id(con)
-            if route=='message':value=graph_data.mobile_mail_detail(con,pid,window,query['event'][0],mode=query.get('mode',['content'])[0])
+            if route=='message':value=graph_data.mobile_mail_detail(con,pid,window,query['event'][0],mode=query.get('mode',['content'])[0],shadow=shadow)
             elif route=='cache':value=graph_data.mobile_mail_cache_page(con,pid,cursor)
             else:value=graph_data.mobile_mail_page(con,pid,window,cursor,pair=pair,direction=direction)
             if _INSTANCE_SCOPE is not None:
@@ -15812,6 +15815,7 @@ _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    "/api/edge-messages",
     "/view/history",
     "/view/mail",
     "/view/message",

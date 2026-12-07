@@ -54,6 +54,7 @@ MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
 _RELAY_UPSTREAM_TIMEOUT = 14.0
 RELAY_ALLOWED_GET_PATHS = frozenset(
     {
+        "/api/edge-messages",
         "/view/history",
         "/view/mail",
         "/view/message",

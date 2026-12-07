@@ -163,6 +163,13 @@ def _has_shadow_endpoint(row):
     return _is_peer_shadow_name(row.get('source')) or _is_peer_shadow_name(row.get('target'))
 
 
+def endpoint(value, *, shadow=False):
+    """A public local name, or one well-formed peer-mail name for a shadow read."""
+    if shadow and _is_peer_shadow_name(value):
+        return value
+    return name(value)
+
+
 def rows(raw, field, limit):
     if not isinstance(raw, dict) or raw.get('error') or not isinstance(raw.get(field), list):
         raise ValueError('upstream_schema')
@@ -405,7 +412,7 @@ def project_mail(raw, window, *, skip_shadow=True):
             raise ValueError('mail_schema')
         if skip_shadow and _has_shadow_endpoint(row):
             continue
-        edges.append({'source': name(row.get('source')), 'target': name(row.get('target')),
+        edges.append({'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                       'count': int(count), 'last_ts': ts, 'kind': row['kind'],
                       **delivery_identity(row, instance, optional=instance_scoped)})
     events = {}
@@ -416,7 +423,7 @@ def project_mail(raw, window, *, skip_shadow=True):
             raise ValueError('mail_event_schema')
         if skip_shadow and _has_shadow_endpoint(row):
             continue
-        event = {'key': key, 'source': name(row.get('source')), 'target': name(row.get('target')),
+        event = {'key': key, 'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                  'kind': row['kind'], 'count': 1, 'event_at': ts,
                  **delivery_identity(row, instance, optional=instance_scoped)}
         if key in events and events[key] != event:
@@ -1019,8 +1026,13 @@ class MobileMailStore:
     def message(self,window,key,*,expected_instance=_UNSET):
         expected,scope,generation,stored_instance=self._issued_event(window,key)
         expected_inst=stored_instance if expected_instance is _UNSET else expected_instance
+        shadow=next((n for n in (expected.get('source'),expected.get('target'))
+                     if isinstance(n,str) and _is_peer_shadow_name(n)),None)
+        def read_mode(mode):
+            return (self.upstream.message(window,key,mode,shadow=shadow)
+                    if shadow is not None else self.upstream.message(window,key,mode))
         try:
-            rev_raw=self.upstream.message(window,key,'revision')
+            rev_raw=read_mode('revision')
             _check_mail_instance(rev_raw,expected_inst)
             revision=checked_content(rev_raw,content=False)
             if revision['scope']!=scope:
@@ -1033,7 +1045,7 @@ class MobileMailStore:
                 item=deepcopy(cached[2]) if cached and cached[2]['revision']==revision['revision'] else None
                 if item is not None:self._cache.move_to_end(revision['fingerprint'])
             if item is None:
-                content_raw=self.upstream.message(window,key,'content')
+                content_raw=read_mode('content')
                 _check_mail_instance(content_raw,expected_inst)
                 item=checked_content(content_raw)
                 if any(item[k]!=revision[k] for k in ('scope','event','fingerprint','revision')):raise LookupError('message_changed_during_read')

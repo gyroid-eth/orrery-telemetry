@@ -502,3 +502,25 @@ console.log(JSON.stringify({{
     }
     assert set(map(tuple, got["visibleSpawn"])) == {("RemoteOne@host-b", "RemoteTwo@host-b")}
     assert {(c["id"], c["isLocal"]) for c in got["clouds"]} == {("peer-a", True), ("peer-b", False)}
+
+
+def test_pc_edge_drawer_relays_only_a_same_other_machine_pair() -> None:
+    got = _node("""
+const fs = require('fs');
+const html = fs.readFileSync('dashboard/index.html', 'utf8');
+const src = html.match(/function edgeThreadTarget\\(a,b\\)\\{[\\s\\S]*?\\n\\}/)[0];
+const lastPeerSnap = {configured: true, machines: [
+  {id: 'm-a', name: 'node-a', slug: 'node-a', isLocal: true, shareable: true},
+  {id: 'm-b', name: 'node-b', slug: 'node-b', isLocal: false, shareable: true},
+]};
+eval(src);
+console.log(JSON.stringify({
+  remotePair: edgeThreadTarget('Alpha@node-b', 'Beta@node-b'),
+  mixed: edgeThreadTarget('LocalA', 'Beta@node-b'),
+  local: edgeThreadTarget('LocalA', 'LocalB'),
+  unknown: edgeThreadTarget('Alpha@node-z', 'Beta@node-z'),
+}));""")
+    assert got["remotePair"] == {"prefix": "/api/peer-relay/node-b", "a": "Alpha", "b": "Beta"}
+    assert got["mixed"] == {"prefix": "", "a": "LocalA", "b": "Beta@node-b"}
+    assert got["local"] == {"prefix": "", "a": "LocalA", "b": "LocalB"}
+    assert got["unknown"] == {"prefix": "", "a": "Alpha@node-z", "b": "Beta@node-z"}
