@@ -256,7 +256,8 @@ def test_conversation_mode_watcher_skips_delivery_without_consuming_signal(tmp_p
     script = ('set -euo pipefail\nTMUX_TIMEOUT=5\nPERSISTENT_DELIVER=/nonexistent/fixture-helper\n'
         f'STATE_DIR={shlex.quote(str(tmp_path))}\n' + function +
         '\nrun_to() { shift; "$@"; }\n'
-        'tmux() { [[ "$1" == show-environment ]] || exit 98; echo AGENTSTACK_MAIL_DISABLED=1; }\n'
+        'tmux() { [[ "$1" == display-message && "${!#}" == *AGENTSTACK_MAIL_DISABLED* ]] || exit 98; '
+        f"printf '300|$1|%s|1700000000|%%1|400|1|0\\n' {shlex.quote(NAME)}; }}\n"
         f'release_delivery_lease() {{ echo "$*" > {shlex.quote(str(released))}; }}\n'
         f'deliver_worker {shlex.quote(str(signal))} {NAME} 777 Sender subject high 1 body 0 owner\n')
     result = subprocess.run(['/bin/bash', '-c', script], capture_output=True, text=True, timeout=10)

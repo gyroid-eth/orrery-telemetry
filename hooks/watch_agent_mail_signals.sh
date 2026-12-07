@@ -91,13 +91,12 @@ STATE_FILE="${STATE_DIR}/notify-state.json"
 NOTIFY_STATE_RETENTION="${AGENTSTACK_NOTIFY_STATE_RETENTION_SECONDS:-604800}"
 NOTIFY_STATE_MAX_ENTRIES="${AGENTSTACK_NOTIFY_STATE_MAX_ENTRIES:-20000}"
 LEASE_DIR="${STATE_DIR}/notify-locks"
-# periodic scan で取りこぼし救済。Linux の fswatch（inotify）は再帰 watch を自前で
-# 足すので、新しくできた受信者フォルダの watch が付く前に書かれた signal は通知
-# されない（inotify(7) の既知の制約）。フォルダは配送のたびに消えて次の1通で作り
-# 直されるため、WSL ではほぼ毎回この scan 待ち（30秒）になっていた（2026-09-29）。
-# Linux では scan を2秒にして救済を早める。macOS（FSEvents）は従来どおり30秒。
+# Linux の fswatch（inotify）は新規フォルダに再帰 watch が付く前の作成・rename
+# を見落とす。受信者フォルダを残して以降の配送はイベントで拾い、最初の配送の
+# 取りこぼしは 2 秒 scan で救済する。macOS（FSEvents）は 30 秒。
 # 上書きは AGENTSTACK_MAIL_WATCHER_SCAN_INTERVAL（1 以上の整数秒）。
-case "$(uname -s 2>/dev/null || true)" in
+WATCH_PLATFORM="$(uname -s 2>/dev/null || true)"
+case "$WATCH_PLATFORM" in
     Linux) SCAN_INTERVAL_DEFAULT=2 ;;
     *) SCAN_INTERVAL_DEFAULT=30 ;;
 esac
@@ -774,9 +773,11 @@ handle_signal_file() {
 
     # Per-message layout: agents/{agent_name}/{msg_id}.signal
     # Legacy layout:      agents/{agent_name}.signal
-    parent_dir=$(basename "$(dirname "$signal_file")")
+    parent_dir="${signal_file%/*}"
+    parent_dir="${parent_dir##*/}"
     if [[ "$parent_dir" == "agents" ]]; then
-        agent_name=$(basename "$signal_file" .signal)
+        agent_name="${signal_file##*/}"
+        agent_name="${agent_name%.signal}"
     else
         agent_name="$parent_dir"
         per_msg_file=1
@@ -840,12 +841,15 @@ handle_signal_file() {
     # server stall 時の worker 暴走を防ぐため同時数を MAX_WORKERS で制限する。
     # headless worker は返信 deadline まで生きるため、この待ちは
     # HEADLESS_REPLY_TIMEOUT 近くになり得る。待ち時間で lease の有効期間を消費
-    # しないよう、空き枠を得て state を再確認してから lease を取得する。
+    # しないよう、空き枠を得てから lease を取得する。
+    local waited_for_worker=0
     while [ "$(jobs -p 2>/dev/null | wc -l | tr -d ' ')" -ge "$MAX_WORKERS" ]; do
+        waited_for_worker=1
         sleep 0.1
     done
-    # 枠待ちの間に別配送経路が成功していれば二重配送しない。
-    state_should_attempt "$agent_name" "$msg_key" "$signal_file" || return 0
+    if (( waited_for_worker )); then
+        state_should_attempt "$agent_name" "$msg_key" "$signal_file" || return 0
+    fi
     local lease_owner
     lease_owner=$(acquire_delivery_lease "$agent_name" "$msg_key") || return 0
     # 直前の確認から lease 取得までの間に、前の worker が success を書いて lease を
@@ -896,7 +900,6 @@ deliver_worker() {
             log "  Headless bridge replied for '$agent_name'"
             if (( per_msg_file == 1 )); then
                 rm -f "$signal_file" 2>/dev/null || true
-                rmdir "$(dirname "$signal_file")" 2>/dev/null || true
             fi
             return 0
         else
@@ -914,53 +917,46 @@ deliver_worker() {
         return 0
     fi
 
-    # Leave the server-owned signal unread; conversation-only sessions cannot
-    # authenticate Mail and must never be prompted to claim/register an identity.
-    local mail_disabled
-    mail_disabled=$(run_to "$TMUX_TIMEOUT" tmux show-environment -t "=$session_name" AGENTSTACK_MAIL_DISABLED 2>/dev/null) || mail_disabled=""
-    if [[ "$mail_disabled" == "AGENTSTACK_MAIL_DISABLED=1" ]]; then
+    # Read the Mail and Gemini flags with the exact pane's session and process.
+    # The submission protocol uses that identity even if the pane later moves.
+    local pane_observation pane_identity server_pid session_id observed_session session_created pane_id pane_pid
+    local mail_disabled gemini_interactive gemini_identity=""
+    pane_observation=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name:" \
+        '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}|#{==:#{AGENTSTACK_MAIL_DISABLED},1}|#{==:#{AGENTSTACK_GEMINI_INTERACTIVE},1}' \
+        2>/dev/null) || pane_observation=""
+    IFS='|' read -r server_pid session_id observed_session session_created pane_id pane_pid \
+        mail_disabled gemini_interactive <<< "$pane_observation"
+    if [[ "$observed_session" != "$session_name" || ! "$pane_id" =~ ^%[0-9]+$ ]]; then
+        # An exact pane lookup proves presence. Only inventory when that
+        # lookup could not distinguish absence from a temporary failure.
+        local sessions
+        if ! sessions=$(run_to "$TMUX_TIMEOUT" tmux list-sessions -F '#{session_name}' 2>/dev/null); then
+            state_mark_result "$agent_name" "$msg_key" "session_lookup_failed" "watcher" "session_lookup_failed"
+        elif ! grep -Fxq -- "$session_name" <<< "$sessions"; then
+            discard_absent_signal "$signal_file" "$signal_identity"
+            state_mark_result "$agent_name" "$msg_key" "session_not_found" "watcher"
+        else
+            state_mark_result "$agent_name" "$msg_key" "inject_failed" "watcher" "pane_not_found"
+        fi
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
 
-    # Inventory uses the existing legacy transport/admission adapter. An empty
-    # successful inventory proves absence; timeout or denied lookup does not.
-    local sessions
-    if ! sessions=$(run_to "$TMUX_TIMEOUT" tmux list-sessions -F '#{session_name}' 2>/dev/null); then
-        state_mark_result "$agent_name" "$msg_key" "session_lookup_failed" "watcher" "session_lookup_failed"
-        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-        return 0
-    fi
-    if ! printf '%s\n' "$sessions" | grep -Fxq -- "$session_name"; then
-        discard_absent_signal "$signal_file" "$signal_identity"
-        state_mark_result "$agent_name" "$msg_key" "session_not_found" "watcher"
+    # Conversation-only sessions leave their Mail signals unread.
+    if [[ "$mail_disabled" == 1 ]]; then
         release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
         return 0
     fi
 
-    local gemini_interactive gemini_identity=""
-    gemini_interactive=$(run_to "$TMUX_TIMEOUT" tmux show-environment -t "=$session_name" AGENTSTACK_GEMINI_INTERACTIVE 2>/dev/null) || gemini_interactive=""
-    if [[ "$gemini_interactive" == "AGENTSTACK_GEMINI_INTERACTIVE=1" ]]; then
-        gemini_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -t "=$session_name:" -p \
-            '#{session_name}|#{session_id}|#{session_created}|#{pid}' 2>/dev/null) || gemini_identity=""
-        if [[ -z "$gemini_identity" ]] || ! AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$TMUX_TIMEOUT" \
+    pane_identity="$server_pid|$session_id|$observed_session|$session_created|$pane_id|$pane_pid"
+    if [[ "$gemini_interactive" == 1 ]]; then
+        gemini_identity="$observed_session|$session_id|$session_created|$server_pid"
+        if ! AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$TMUX_TIMEOUT" \
             "${AGENTSTACK_PYTHON:-python3}" "$GEMINI_INTERACTIVE_HELPER" wake-ready "$agent_name" "$gemini_identity"; then
             state_mark_result "$agent_name" "$msg_key" "gemini_not_ready" "watcher"
             release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
             return 0
         fi
-    fi
-
-    # Keep the observed session and process with the pane ID. tmux keeps the
-    # ID when a pane joins another session.
-    local pane_identity observed_session pane_id
-    pane_identity=$(run_to "$TMUX_TIMEOUT" tmux display-message -p -t "=$session_name:" \
-        '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}' 2>/dev/null) || pane_identity=""
-    IFS='|' read -r _ _ observed_session _ pane_id _ <<< "$pane_identity"
-    if [[ "$observed_session" != "$session_name" || ! "$pane_id" =~ ^%[0-9]+$ ]]; then
-        state_mark_result "$agent_name" "$msg_key" "inject_failed" "watcher" "pane_not_found"
-        release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
-        return 0
     fi
 
     # Leave editor readiness and busy handling to the submission protocol.
@@ -1144,12 +1140,10 @@ deliver_worker() {
     release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
     log "  Injected notification into '$agent_name' (session: $session_name)"
     # Per-message files are watcher-owned (each represents one delivery); unlink
-    # them on success so identical msg_ids never re-fire. Legacy single-file
-    # signals remain server-owned and are cleared by fetch_inbox.
+    # them on success, keeping the recipient directory's inotify watch. Legacy
+    # single-file signals are cleared by fetch_inbox.
     if (( per_msg_file == 1 )); then
         rm -f "$signal_file" 2>/dev/null || true
-        # Try to remove the per-agent dir if it's now empty (best-effort).
-        rmdir "$(dirname "$signal_file")" 2>/dev/null || true
     fi
     return 0
 }
@@ -1170,7 +1164,16 @@ if command -v fswatch &>/dev/null; then
     process_existing_signals
     WATCH_FIFO="$(mktemp -u "/tmp/orrery-mail-fswatch.XXXXXX")"
     mkfifo "$WATCH_FIFO"
-    fswatch -r --event Created --event Updated "$SIGNALS_DIR" > "$WATCH_FIFO" &
+    fswatch_args=(-r --event Created --event Updated --event Renamed --event MovedTo)
+    case "$WATCH_PLATFORM" in
+        Darwin) fswatch_args+=(--latency 0.1) ;;  # FSEvents callback batching
+        Linux)
+            # Older inotify monitors sleep for whole seconds after each event
+            # batch. Drop that sleep while keeping the idle wait near one second.
+            fswatch_args+=(--latency 0.99)
+            ;;
+    esac
+    fswatch "${fswatch_args[@]}" "$SIGNALS_DIR" > "$WATCH_FIFO" &
     WATCH_BACKEND_PID=$!
     # fswatch + periodic scan（SCAN_INTERVAL 秒、Linux 2 / macOS 30）の二段構え。
     # fswatch イベント取りこぼし時の救済 + state cooldown 経過後の再試行を担う。
@@ -1180,7 +1183,6 @@ if command -v fswatch &>/dev/null; then
         write_heartbeat
         if read -r -t 1 filepath <&3; then
             if [[ "$filepath" == *.signal ]]; then
-                sleep 0.1
                 handle_signal_file "$filepath"
             fi
         fi
