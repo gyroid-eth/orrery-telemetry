@@ -16,8 +16,32 @@ SENTINEL_REL = Path("runtime/cutover-maintenance.json")
 BACKUPS_REL = Path("scope-migration-backups")
 SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
 DEFAULT_MCP_URL = "http://127.0.0.1:18765/mcp"
-SESSION_RESTART_NOTE = "Agent sessions are not restarted by this command: restart sessions that were running before the switch."
+SESSION_RESTART_NOTE = ("Agent sessions are not stopped by this command: stop them before running and "
+                        "start them again after the cutover completes.")
+SESSION_ACTIVE_NOTE = ("Stop these before running again. If something restarts them automatically, "
+                       "stop that too.")
 ROLE_MAP = {"ORRERY Mail": ("mail-server", True), "agent-mail-autostart": ("mail-autostart", False), "mail-watcher": ("mail-watcher", False)}
+# Writers the wrapper never stops itself. A running one makes the offline
+# apply refuse after the services are already down, so cmd_run must block on
+# them before it stops anything.
+UNMANAGED_WRITER_KINDS = frozenset({"harness-session", "tmux"})
+# Codes that scripts/lib/scope_migrate_apply.py raises only before it writes
+# the publishing manifest. Everything else (including CUTOVER_ROLLED_BACK and
+# CUTOVER_RECOVERY_REQUIRED) keeps the recovery-required handling.
+PRE_PUBLISH_APPLY_CODES = frozenset({
+    "PLAN_BLOCKED", "PREFLIGHT_BLOCKED", "SCOPE_STATE_INVALID", "PLAN_SCHEMA_UNKNOWN",
+    "PLAN_UNKNOWN", "MAIL_AUTO_REQUIRED", "MANAGED_PROJECT_SCOPE_REQUIRED",
+    "EXISTING_MAIL_WITHOUT_INSTALL_RECORD", "CANONICAL_PROJECT_REQUIRED",
+    "CUTOVER_ENDPOINT_UNVERIFIED", "CUTOVER_SQLITE_BUSY_OR_UNVERIFIED",
+    "CUTOVER_SQLITE_JOURNAL_PRESENT", "CUTOVER_BACKUP_HASH_MISMATCH", "CUTOVER_SOURCE_CHANGED",
+    "CUTOVER_DELIVERY_LEASES_PENDING", "CUTOVER_PROJECT_KEY_MISMATCH",
+    "CUTOVER_DESCRIPTOR_MISMATCH", "CUTOVER_PROTECTED_PATH_INVALID",
+    "CUTOVER_VERIFICATION_FAILED", "CUTOVER_PLAN_CHANGED", "CUTOVER_REQUIRED_FILE_MISSING",
+    "CUTOVER_MANIFEST_INVALID", "CUTOVER_PATH_NOT_PHYSICAL", "CUTOVER_DIRECTORY_UNSAFE",
+    "CUTOVER_FILE_UNSAFE", "CUTOVER_RECORD_INVALID", "CUTOVER_SETTINGS_READER_MISSING",
+    "CUTOVER_LOCAL_ENDPOINT_REQUIRED", "CUTOVER_DEPLOYMENT_MISMATCH", "CUTOVER_BRIDGE_MISMATCH",
+    "CUTOVER_PATHS_OVERLAP", "CUTOVER_SIGNALS_PENDING",
+})
 
 
 class ServiceControlError(RuntimeError):
@@ -322,6 +346,41 @@ def _find_publishing_backup(home: Path) -> str:
                 return str(cand)
     return ""
 
+def _unmanaged_running_writers(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Running writers that this wrapper does not stop during the cutover."""
+    active = []
+    for writer in plan.get("writers") or []:
+        if not isinstance(writer, dict) or writer.get("state") != "running":
+            continue
+        kind = str(writer.get("kind") or "")
+        if kind in UNMANAGED_WRITER_KINDS or kind.endswith("-persistent"):
+            active.append(writer)
+    return active
+
+def _writer_display(writer: dict[str, Any]) -> str:
+    if str(writer.get("kind") or "") == "harness-session":
+        harness = str(writer.get("role") or "")
+        return f"harness {harness}" if harness else "harness session"
+    return str(writer.get("path") or writer.get("detail") or writer.get("kind") or "writer")
+
+def _emit_active_writers(home: Path, writers: list[dict[str, Any]], *, json_output: bool) -> None:
+    payload = {
+        "status": "BLOCKED", "reason": "CUTOVER_ACTIVE_WRITER", "home": str(home),
+        "active_writers": [{"id": str(writer.get("id") or ""), "kind": str(writer.get("kind") or ""),
+                            "path": str(writer.get("path") or ""),
+                            "harness": str(writer.get("role") or "")} for writer in writers],
+    }
+    lines = ["cutover: blocked (CUTOVER_ACTIVE_WRITER)",
+             "  running writers this command does not stop:"]
+    lines += [f"  - {writer.get('id')}: {_writer_display(writer)}" for writer in writers]
+    lines.append(f"  {SESSION_ACTIVE_NOTE}")
+    _emit(payload, lines, json_output=json_output, err=True)
+
+def _pre_publish_refusal(text: str) -> str:
+    first = text.strip().splitlines()[0].strip() if text.strip() else ""
+    code = first.split(":", 1)[0].split(" (", 1)[0].strip()
+    return code if code in PRE_PUBLISH_APPLY_CODES else ""
+
 def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple[str, str, str]:
     out, err = stdout.strip(), stderr.strip()
     if out.startswith("{"):
@@ -343,7 +402,10 @@ def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple
         return "CUTOVER_ROLLED_BACK", backup, text
     if text.startswith("CUTOVER_RECOVERY_REQUIRED"):
         return "CUTOVER_RECOVERY_REQUIRED", backup or _find_publishing_backup(home), text
-    return "AMBIGUOUS", backup or _find_publishing_backup(home), text
+    publishing = _find_publishing_backup(home)
+    if rc != 0 and not publishing and _pre_publish_refusal(text):
+        return "APPLY_BLOCKED", "", text
+    return "AMBIGUOUS", backup or publishing, text
 
 def _rollback_cmd(home: Path, backup: str) -> str:
     return f"bin/agentstack-cutover rollback --home {shlex.quote(str(home))} --backup {shlex.quote(backup) if backup else '<backup>'}"
@@ -420,6 +482,10 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         _emit({"status": "BLOCKED", "reason": "CUTOVER_SERVICE_UNSUPPORTED", "home": str(home), "error": blocker},
               ["cutover: blocked (CUTOVER_SERVICE_UNSUPPORTED)", f"  {blocker}"], json_output=json_output, err=True)
         return EXIT_BLOCKED
+    active_writers = _unmanaged_running_writers(plan)
+    if active_writers:
+        _emit_active_writers(home, active_writers, json_output=json_output)
+        return EXIT_BLOCKED
     apply_args = ["apply", "--home", str(home), "--writers-stopped"] + (
         ["--canonical-project-id", str(canonical_project_id)] if canonical_project_id is not None else [])
     if dry_run:
@@ -452,6 +518,21 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
     except KeyboardInterrupt:
         return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", _find_publishing_backup(home), "interrupted",
                               json_output=json_output, exit_code=130)
+    if status == "APPLY_BLOCKED":
+        reason = _pre_publish_refusal(detail) or "CUTOVER_APPLY_BLOCKED"
+        try:
+            restarted = _start_services(home, stopped, mcp_url, ctrl)
+        except Exception as exc:
+            return _fail_recovery(home, "RESTART_FAILED", "", f"{detail}; restart failed: {exc}",
+                                  json_output=json_output, exit_code=EXIT_UNKNOWN)
+        clear_sentinel(home)
+        _emit({"status": "BLOCKED", "reason": reason, "home": str(home), "detail": detail, "backup": "",
+               "restarted": restarted},
+              [f"cutover: blocked ({reason})", f"  apply refused before writing: {detail}",
+               f"  restarted: {', '.join(restarted) or '(none)'}",
+               "  no backup was created; nothing was published."],
+              json_output=json_output, err=True)
+        return EXIT_BLOCKED
     if status in {"CUTOVER_COMPLETE", "ALREADY_INSTANCE", "CUTOVER_ROLLED_BACK"}:
         try:
             restarted = _start_services(home, stopped, mcp_url, ctrl)

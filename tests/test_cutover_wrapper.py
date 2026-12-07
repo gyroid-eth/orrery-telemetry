@@ -31,14 +31,14 @@ def _proc(rc: int = 0, stdout: str = "", stderr: str = "") -> subprocess.Complet
 
 
 def _plan(result: str, reason: str, exit_code: int, *, reasons: list[dict] | None = None,
-          mcp_url: str = "http://127.0.0.1:18765/mcp") -> dict:
+          mcp_url: str = "http://127.0.0.1:18765/mcp", writers: list[dict] | None = None) -> dict:
     return {
         "schema_version": 1,
         "result": "ready" if exit_code == 0 else result,
         "exit_code": exit_code,
         "database": {"scope_mode": "instance" if reason == "ALREADY_INSTANCE" else "project", "state": "readable"},
         "mail": {"managed": True, "mcp_url": mcp_url, "pidfile": "/tmp/fake/mail.pid"},
-        "writers": [],
+        "writers": writers or [],
         "reasons": reasons or [],
         "cutover": {"result": result, "reason": reason, "exit_code": exit_code},
     }
@@ -88,6 +88,24 @@ def _sample_services() -> list[cw.ManagedService]:
         cw.ManagedService("mail-autostart", "systemd-user", "org.example.mail.timer"),
         cw.ManagedService("mail-server", "nohup", "/tmp/fake/mail.pid", is_mail=True),
     ]
+
+
+def _harness_writer(identifier: str = "session-fixture", harness: str = "claude") -> dict:
+    # Shape produced by scope_migrate.inspect_writers for a tmux harness pane.
+    return {"id": identifier, "kind": "harness-session", "state": "running",
+            "path": "/tmp/fixture-work", "role": harness, "detail": "tmux pane"}
+
+
+def _persistent_writer() -> dict:
+    # Shape produced by inspect_writers for a persistent agent profile.
+    return {"id": "persistent-codex-bot", "kind": "codex-persistent", "state": "running",
+            "path": "/tmp/fixture-persistent/codex-bot", "role": "persistent agent", "detail": "codex"}
+
+
+def _tmux_writer() -> dict:
+    # Shape produced by inspect_writers for the tmux Mail watcher.
+    return {"id": "mail-watcher", "kind": "tmux", "state": "running",
+            "path": "/tmp/fixture-work", "role": "watcher", "detail": "tmux session"}
 
 
 @pytest.mark.parametrize("result,reason,expected_rc,reasons", [
@@ -186,10 +204,112 @@ def test_run_dry_run_makes_zero_writes_and_no_stops(tmp_path, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert len(calls) == 2 and calls[1][0] == "plan"
-    assert ("Agent sessions are not restarted by this command: "
-            "restart sessions that were running before the switch.") in out
+    assert ("Agent sessions are not stopped by this command: "
+            "stop them before running and start them again after the cutover completes.") in out
     assert ctrl.events == []
     assert list(home.rglob("*")) == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_run_blocks_on_running_harness_session_before_stopping(tmp_path, capsys, dry_run):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0, writers=[_harness_writer()])
+    calls: list[list[str]] = []
+
+    def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return _proc(0, stdout=json.dumps(plan))
+
+    args = ["run", "--home", str(home), "--json"] + (["--dry-run"] if dry_run else [])
+    rc = cw.main(args, controller=ctrl, cli_runner=runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["status"] == "BLOCKED"
+    assert payload["reason"] == "CUTOVER_ACTIVE_WRITER"
+    assert payload["active_writers"] == [{
+        "id": "session-fixture", "kind": "harness-session", "path": "/tmp/fixture-work",
+        "harness": "claude",
+    }]
+    assert len(calls) == 1 and calls[0][0] == "plan"  # apply was NEVER invoked
+    assert ctrl.events == []  # no service was stopped or started
+    assert not (home / cw.SENTINEL_REL).exists()
+    assert list(home.rglob("*")) == []
+
+
+def test_run_blocks_unmanaged_writers_with_human_output(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0,
+                 writers=[_harness_writer(), _persistent_writer(), _tmux_writer()])
+
+    rc = cw.main(["run", "--home", str(home), "--dry-run"], controller=ctrl,
+                 cli_runner=lambda _cli, _args: _proc(0, stdout=json.dumps(plan)))
+    err = capsys.readouterr().err
+    assert rc == cw.EXIT_BLOCKED
+    assert "cutover: blocked (CUTOVER_ACTIVE_WRITER)" in err
+    assert "- session-fixture: harness claude" in err
+    assert "- persistent-codex-bot: /tmp/fixture-persistent/codex-bot" in err
+    assert "- mail-watcher: /tmp/fixture-work" in err
+    assert ("Stop these before running again. If something restarts them automatically, "
+            "stop that too.") in err
+    assert ctrl.events == []
+    assert not (home / cw.SENTINEL_REL).exists()
+
+
+def test_run_apply_plan_blocked_without_writes_restarts_and_clears_sentinel(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+    apply_calls: list[list[str]] = []
+
+    def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        apply_calls.append(args)
+        return _proc(cw.EXIT_BLOCKED, stderr="PLAN_BLOCKED (ACTIVE_WRITER)\n")
+
+    rc = cw.main(["run", "--home", str(home), "--json"], controller=ctrl, cli_runner=runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert len(apply_calls) == 1  # the apply really ran
+    assert payload["status"] == "BLOCKED"
+    assert payload["reason"] == "PLAN_BLOCKED"
+    assert payload["detail"] == "PLAN_BLOCKED (ACTIVE_WRITER)"
+    assert payload["backup"] == ""
+    assert not (home / cw.SENTINEL_REL).exists()
+    stops = [name for op, name in ctrl.events if op == "stop"]
+    starts = [name for op, name in ctrl.events if op == "start"]
+    assert len(stops) == len(_sample_services())
+    assert starts[0] == "mail-server"
+    assert set(starts) == {svc.id for svc in _sample_services()}
+
+
+def test_run_apply_plan_blocked_with_publishing_backup_keeps_recovery_required(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    backup_dir = home / cw.BACKUPS_REL / "run-blocked1"
+    backup_dir.mkdir(parents=True, mode=0o700)
+    (backup_dir / "manifest.json").write_text(json.dumps({"phase": "publishing"}), encoding="utf-8")
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+
+    def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        return _proc(cw.EXIT_BLOCKED, stderr="PLAN_BLOCKED (ACTIVE_WRITER)\n")
+
+    rc = cw.main(["run", "--home", str(home), "--json"], controller=ctrl, cli_runner=runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_UNKNOWN
+    assert payload["status"] == "CUTOVER_RECOVERY_REQUIRED"
+    assert payload["backup"] == str(backup_dir)
+    assert all(op == "stop" for op, _ in ctrl.events)  # NO services started
+    sentinel = json.loads((home / cw.SENTINEL_REL).read_text(encoding="utf-8"))
+    assert sentinel["phase"] == "recovery_required"
 
 
 def test_run_happy_path_sentinel_mode_service_order_and_cleanup(tmp_path, capsys):
@@ -226,8 +346,8 @@ def test_run_happy_path_sentinel_mode_service_order_and_cleanup(tmp_path, capsys
     assert post_stop[2][0] == "start" and post_stop[2][1] != "mail-server"
     assert str(backup_dir) in out
     assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in out
-    assert ("Agent sessions are not restarted by this command: "
-            "restart sessions that were running before the switch.") in out
+    assert ("Agent sessions are not stopped by this command: "
+            "stop them before running and start them again after the cutover completes.") in out
 
 
 def test_run_stop_failure_fails_closed_restores_and_clears_sentinel(tmp_path, capsys):
@@ -273,7 +393,7 @@ def test_run_rolled_back_restarts_services_clears_sentinel_and_exits_nonzero(tmp
     assert len([s for op, s in starts if op == "start"]) == len(_sample_services())
     assert str(backup_dir) in err
     assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in err
-    assert "Agent sessions are not restarted" not in err
+    assert cw.SESSION_RESTART_NOTE not in err
 
 
 @pytest.mark.parametrize("failure_mode", ["recovery_required", "ambiguous"])
