@@ -1,8 +1,11 @@
 #!/bin/bash
 # Private existing-consumer adapter; mode selection remains in the common loader.
 _ags_legacy_tmux_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ags_legacy_tmux_available() {
+  [[ -f "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" && -f "$_ags_legacy_tmux_lib/runtime_tmux.py" ]]
+}
 ags_legacy_tmux() {
-  if [[ -f "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" && -f "$_ags_legacy_tmux_lib/runtime_tmux.py" ]]; then
+  if ags_legacy_tmux_available; then
     "${AGENTSTACK_PYTHON:-python3}" "$_ags_legacy_tmux_lib/runtime_tmux_consumer.py" "$@"
     return $?
   fi
