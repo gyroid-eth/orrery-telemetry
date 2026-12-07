@@ -76,12 +76,152 @@ function paintMailCounts(elements,previous,edges,multiplier){
     if(tx.textContent!==count)tx.textContent=count;
   }
 }
+const PEER_TONE_COLOR=Object.freeze({
+  local:'#f2b65a',
+  'peer-a':'#68b6d6',
+  'peer-b':'#b48ef0',
+  'peer-c':'#63c98a',
+  'peer-d':'#e87f9a',
+});
 const PEER_TONE_RGB=Object.freeze({
   local:'242, 182, 90',
   'peer-a':'104, 182, 214',
-  'peer-b':'174, 146, 224',
-  'peer-c':'218, 134, 168',
+  'peer-b':'180, 142, 240',
+  'peer-c':'99, 201, 138',
+  'peer-d':'232, 127, 154',
 });
+const GLYPH_ID_BY_CHAR=Object.freeze({
+  '◆':'diamond',
+  '▲':'triangle',
+  '●':'circle',
+  '■':'square',
+  '⬢':'hexagon',
+});
+const CHAR_BY_GLYPH_ID=Object.freeze({
+  diamond:'◆',
+  triangle:'▲',
+  circle:'●',
+  square:'■',
+  hexagon:'⬢',
+});
+const EMOJI_FONT_STACK='"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+const escHtml=s=>String(s==null?'':s)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+  .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+function normalizeHexColor(raw){
+  if(typeof raw!=='string')return null;
+  const s=raw.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s)?s.toLowerCase():null;
+}
+function hexToRgbString(hex){
+  const norm=normalizeHexColor(hex);
+  if(!norm)return null;
+  return `${parseInt(norm.slice(1,3),16)}, ${parseInt(norm.slice(3,5),16)}, ${parseInt(norm.slice(5,7),16)}`;
+}
+function resolveToneToken(tone,isLocal){
+  return Object.hasOwn(PEER_TONE_COLOR,tone)?tone:(isLocal?'local':'peer-a');
+}
+function resolveMachineColor(rawColor,tone,isLocal){
+  return normalizeHexColor(rawColor)||PEER_TONE_COLOR[resolveToneToken(tone,isLocal)];
+}
+function resolveMachineStyle(raw,isLocal){
+  const src=raw&&typeof raw==='object'?raw:{};
+  const tone=resolveToneToken(src.tone_token??src.machineTone??src.tone,isLocal);
+  const color=resolveMachineColor(src.color??src.machineColor,tone,isLocal);
+  const rawEmojiVal=src.emoji??src.machineEmoji;
+  const rawEmoji=typeof rawEmojiVal==='string'&&rawEmojiVal.length>0?rawEmojiVal:null;
+  const rawGlyphId=src.glyph_id??src.machineGlyphId;
+  const rawGlyph=src.glyph??src.machineGlyph;
+  const isEmoji=Boolean(rawEmoji||rawGlyphId==='emoji');
+  let emoji=null,glyph,glyphId;
+  if(isEmoji){
+    emoji=rawEmoji||(rawGlyph?String(rawGlyph):(isLocal?'◆':'▲'));
+    glyph=emoji;
+    glyphId='emoji';
+  }else{
+    const validShape=typeof rawGlyphId==='string'&&Object.hasOwn(CHAR_BY_GLYPH_ID,rawGlyphId)?rawGlyphId:null;
+    const inferredShape=rawGlyph&&Object.hasOwn(GLYPH_ID_BY_CHAR,String(rawGlyph))?GLYPH_ID_BY_CHAR[String(rawGlyph)]:null;
+    glyphId=validShape||inferredShape||(isLocal?'diamond':'triangle');
+    glyph=rawGlyph?String(rawGlyph):CHAR_BY_GLYPH_ID[glyphId];
+  }
+  return {
+    glyph,
+    glyph_id:glyphId,
+    emoji,
+    color,
+    tone,
+    tone_token:tone,
+    isEmoji,
+    customColor:color!==PEER_TONE_COLOR[tone],
+  };
+}
+function machineShapeSpec(glyphId,r=4.1){
+  switch(glyphId){
+    case 'diamond':
+      return {tag:'polygon',attrs:{points:`0,${-r} ${r},0 0,${r} ${-r},0`}};
+    case 'circle':
+      return {tag:'circle',attrs:{cx:'0',cy:'0',r:(r*0.82).toFixed(2)}};
+    case 'square':{
+      const s=(r*1.58).toFixed(2),h=(-s/2).toFixed(2);
+      return {tag:'rect',attrs:{x:h,y:h,width:s,height:s,rx:'0.8'}};
+    }
+    case 'hexagon':{
+      const pts=Array.from({length:6},(_,i)=>{
+        const a=Math.PI/3*i-Math.PI/2;
+        return `${(r*Math.cos(a)).toFixed(2)},${(r*Math.sin(a)).toFixed(2)}`;
+      }).join(' ');
+      return {tag:'polygon',attrs:{points:pts}};
+    }
+    case 'triangle':
+    default:
+      return {tag:'polygon',attrs:{points:`0,${-r} ${(r*0.95).toFixed(2)},${(r*0.78).toFixed(2)} ${(-r*0.95).toFixed(2)},${(r*0.78).toFixed(2)}`}};
+  }
+}
+function machineShapeEl(glyphId,color,r=4.1,cls='peer-cloud-shape'){
+  const spec=machineShapeSpec(glyphId,r);
+  return svgEl(spec.tag,{class:cls,'data-glyph-id':glyphId,fill:color,...spec.attrs});
+}
+function machineBadgeHtml(raw,isLocal=false){
+  const src=raw&&typeof raw==='object'?raw:{};
+  const name=String(src.name||src.machineName||src.id||src.machineId||'');
+  const style=resolveMachineStyle(src,isLocal);
+  const glyphPart=style.isEmoji
+    ?`<span class="machine-badge-emoji" style="font-family:${escHtml(EMOJI_FONT_STACK)}">${escHtml(style.emoji||style.glyph)}</span>`
+    :(()=>{
+      const spec=machineShapeSpec(style.glyph_id,4.1);
+      const attrStr=Object.entries(spec.attrs).map(([k,v])=>`${k}="${escHtml(v)}"`).join(' ');
+      return `<svg class="machine-badge-shape" viewBox="-5 -5 10 10" width="10" height="10" aria-hidden="true"><${spec.tag} ${attrStr} fill="currentColor"></${spec.tag}></svg>`;
+    })();
+  return `<span class="machine-badge" style="--machine-color:${style.color};color:${style.color}" data-glyph-id="${style.glyph_id}">${glyphPart}<span class="machine-badge-name">${escHtml(name)}</span></span>`;
+}
+function machineBadgeNode(raw,isLocal=false){
+  const src=raw&&typeof raw==='object'?raw:{};
+  const name=String(src.name||src.machineName||src.id||src.machineId||'');
+  const style=resolveMachineStyle(src,isLocal);
+  const badge=document.createElement('span');
+  badge.className='machine-badge';
+  badge.dataset.glyphId=style.glyph_id;
+  if(badge.style){
+    badge.style.setProperty('--machine-color',style.color);
+    badge.style.color=style.color;
+  }
+  if(style.isEmoji){
+    const em=document.createElement('span');
+    em.className='machine-badge-emoji';
+    if(em.style)em.style.fontFamily=EMOJI_FONT_STACK;
+    em.textContent=style.emoji||style.glyph;
+    badge.appendChild(em);
+  }else{
+    const svg=svgEl('svg',{class:'machine-badge-shape',viewBox:'-5 -5 10 10',width:'10',height:'10','aria-hidden':'true'});
+    svg.appendChild(machineShapeEl(style.glyph_id,'currentColor',4.1,'machine-badge-poly'));
+    badge.appendChild(svg);
+  }
+  const label=document.createElement('span');
+  label.className='machine-badge-name';
+  label.textContent=name;
+  badge.appendChild(label);
+  return badge;
+}
 function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
   const srcNodes=Array.isArray(nodes)?nodes:[];
   const srcEdges=Array.isArray(edges)?edges:[];
@@ -111,14 +251,18 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
     const sh=parseShadow(n.name);
     let entry;
     if(sh){
+      const ms=resolveMachineStyle(sh.machine,false);
       shadowKeyMap.set((sh.base+'@'+sh.slug).toLowerCase(),n.name);
       entry={...n,machineId:sh.machine.id,machineName:sh.machine.name,
-        machineGlyph:sh.machine.glyph||'▲',machineTone:sh.machine.tone_token||'peer-a',
+        machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
+        machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:true,displayName:sh.base};
     }else if(localMachine){
+      const ms=resolveMachineStyle(localMachine,true);
       localKeyByLower.set(n.name.toLowerCase(),n.name);
       entry={...n,machineId:localMachine.id,machineName:localMachine.name,
-        machineGlyph:localMachine.glyph||'◆',machineTone:'local',
+        machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
+        machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:false,displayName:n.name};
     }else{
       entry={...n};
@@ -133,6 +277,7 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
       const machine=remoteById.get(agent.machine_id)||
         remoteBySlug.get(String(agent.machine_slug||agent.peer_id||'').toLowerCase());
       if(!machine)continue;
+      const ms=resolveMachineStyle(machine,false);
       const qual=agent.qualified_name||`${agent.name}@${machine.slug}`;
       const key=shadowKeyMap.get(qual.toLowerCase())||qual;
       const role=String(agent.role||(agent.annot&&agent.annot.role)||'');
@@ -152,7 +297,8 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
         task:(agent.annot&&agent.annot.task)||agent.task||'',
         rel:(existing&&existing.rel&&existing.rel!=='—')?existing.rel:(agent.running?'live':'—'),
         machineId:machine.id,machineName:machine.name,
-        machineGlyph:machine.glyph||'▲',machineTone:machine.tone_token||'peer-a',
+        machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
+        machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:true,
       };
       if(existing){
@@ -226,12 +372,19 @@ function collectMachines(gmap){
     if(!g||!g.machineId)continue;
     const id=String(g.machineId);
     if(!byId.has(id)){
-      const isLocal=g.machineTone==='local'||g.isRemote===false;
+      const isLocal=g.isRemote===false||(g.isRemote!==true&&g.machineTone==='local');
+      const ms=resolveMachineStyle(g,isLocal);
       byId.set(id,{
         id,
         name:String(g.machineName||id),
-        glyph:String(g.machineGlyph||(isLocal?'◆':'▲')),
-        tone:String(g.machineTone||(isLocal?'local':'peer-a')),
+        glyph:ms.glyph,
+        glyph_id:ms.glyph_id,
+        emoji:ms.emoji,
+        color:ms.color,
+        tone:ms.tone_token,
+        tone_token:ms.tone_token,
+        customColor:ms.customColor,
+        isEmoji:ms.isEmoji,
         isLocal,
       });
     }
@@ -261,8 +414,9 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
     if(defsEl.nextSibling&&gsvg.insertBefore)gsvg.insertBefore(layer,defsEl.nextSibling);
     else gsvg.appendChild(layer);
     machines.forEach((m,idx)=>{
-      const tone=Object.hasOwn(PEER_TONE_RGB,m.tone)?m.tone:(m.isLocal?'local':'peer-a');
-      const rgb=PEER_TONE_RGB[tone];
+      const tone=resolveToneToken(m.tone_token||m.tone,m.isLocal);
+      const color=resolveMachineColor(m.color,tone,m.isLocal);
+      const rgb=hexToRgbString(color)||PEER_TONE_RGB[tone];
       const veilGradId=`peer-cloud-veil-${idx}`;
       const coreGradId=`peer-cloud-core-${idx}`;
       const vg=svgEl('radialGradient',{id:veilGradId,cx:'50%',cy:'50%',r:'50%','data-peer-cloud-def':'1'});
@@ -273,21 +427,41 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
       for(const[offset,opacity]of[['0%',.28],['62%',.10],['100%',0]])
         cg.appendChild(svgEl('stop',{offset,'stop-color':`rgb(${rgb})`,'stop-opacity':opacity}));
       defsEl.appendChild(cg);
-      const grp=svgEl('g',{class:`peer-cloud tone-${tone}`,'data-machine-id':m.id,'data-tone':tone});
+      const grpAttrs={class:`peer-cloud tone-${tone}`,'data-machine-id':m.id,'data-tone':tone,'data-color':color,'data-glyph-id':m.glyph_id};
+      if(m.customColor)grpAttrs['data-custom-color']='1';
+      const grp=svgEl('g',grpAttrs);
+      if(grp.style){
+        grp.style.setProperty('--cloud-rgb',rgb);
+        grp.style.setProperty('--cloud-ink',color);
+        grp.style.setProperty('--cloud-color',color);
+      }
       const veil=svgEl('ellipse',{class:'peer-cloud-veil',fill:`url(#${veilGradId})`,filter:'url(#peer-cloud-blur)'});
       const core=svgEl('rect',{class:'peer-cloud-core',fill:`url(#${coreGradId})`,filter:'url(#peer-cloud-blur)'});
       const labelGrp=svgEl('g',{class:'peer-cloud-label'});
-      const pill=svgEl('rect',{class:'peer-cloud-pill',height:'18',rx:'9',ry:'9'});
+      const pill=svgEl('rect',{class:'peer-cloud-pill',height:'18',rx:'9',ry:'9',stroke:color});
       const labelText=`${m.glyph} ${m.name}`;
-      const text=svgEl('text',{class:'peer-cloud-text','text-anchor':'middle','dominant-baseline':'central'});
-      text.textContent=labelText;
+      let shape=null,emojiEl=null;
       labelGrp.appendChild(pill);
+      if(m.isEmoji){
+        emojiEl=svgEl('text',{class:'peer-cloud-emoji','text-anchor':'middle','dominant-baseline':'central',style:`font-family:${EMOJI_FONT_STACK};font-size:11px`});
+        emojiEl.textContent=m.emoji||m.glyph;
+        labelGrp.appendChild(emojiEl);
+      }else{
+        shape=machineShapeEl(m.glyph_id,color,4.1,'peer-cloud-shape');
+        labelGrp.appendChild(shape);
+      }
+      const text=svgEl('text',{class:'peer-cloud-text','text-anchor':'start','dominant-baseline':'central',fill:color});
+      text.textContent=m.name;
       labelGrp.appendChild(text);
       grp.appendChild(veil);
       grp.appendChild(core);
       grp.appendChild(labelGrp);
       layer.appendChild(grp);
-      gEls.clouds.push({machineId:m.id,grp,veil,core,labelGrp,pill,text,labelText,isLocal:m.isLocal});
+      gEls.clouds.push({
+        machineId:m.id,name:m.name,glyph:m.glyph,glyph_id:m.glyph_id,emoji:m.emoji,
+        color,tone,tone_token:tone,isEmoji:m.isEmoji,
+        grp,veil,core,labelGrp,pill,shape,emojiEl,text,labelText,isLocal:m.isLocal,
+      });
     });
   }
   // kind 別 (to/cc/bcc) かつ方向別 (A→B / B→A) に分かれて来る gedges を
@@ -573,12 +747,24 @@ function paint(gmap,gEls,NSIZE=13){
       cl.core.setAttribute('ry',coreR.toFixed(1));
       let tw=0;
       try{if(cl.text.getBBox)tw=cl.text.getBBox().width;}catch(_){tw=0;}
-      if(!(tw>0))tw=cl.labelText.length*6.2;
-      const pw=Math.max(46,tw+16), ph=18;
+      if(!(tw>0))tw=String(cl.name||cl.text.textContent||'').length*6.2;
+      const glyphW=cl.isEmoji?12:10,gap=4,padX=8;
+      const contentW=glyphW+gap+tw;
+      const pw=Math.max(46,contentW+padX*2), ph=18;
+      const leftX=-contentW/2,glyphX=leftX+glyphW/2,textX=leftX+glyphW+gap;
       cl.pill.setAttribute('x',(-pw/2).toFixed(1));
       cl.pill.setAttribute('y',(-ph/2).toFixed(1));
       cl.pill.setAttribute('width',pw.toFixed(1));
       cl.pill.setAttribute('height',ph);
+      if(cl.emojiEl){
+        cl.emojiEl.setAttribute('x',glyphX.toFixed(1));
+        cl.emojiEl.setAttribute('y','0');
+      }
+      if(cl.shape){
+        cl.shape.setAttribute('transform',`translate(${glyphX.toFixed(1)} 0)`);
+      }
+      cl.text.setAttribute('x',textX.toFixed(1));
+      cl.text.setAttribute('y','0');
       cl.labelGrp.setAttribute('transform',`translate(${cx.toFixed(1)} ${(minY-labelGap).toFixed(1)})`);
     }
   }
@@ -640,7 +826,7 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
   return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,mergePeerSnapshot,buildElements,paintMailCounts,step,paint,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,buildElements,paintMailCounts,step,paint,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
