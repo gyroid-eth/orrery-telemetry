@@ -34824,12 +34824,22 @@ function renderDeck(){
    work, ask / question = waiting on a human. Agents whose process has
    stopped fall in none of these; the card says ○ SHELL. */
 let needOnly=false;
+let lastLocalGraphNodes=[], hasDeckAgents=false;
 function agentNeedsYou(a){ return a.act_state==='ask'||a.act_state==='question'; }
-function renderCrew(agents){
-  const ag=agents.filter(a=>a.category==='agent');
-  const need=ag.filter(agentNeedsYou).length;
-  const work=ag.filter(a=>a.act_state==='work').length;
-  const wait=ag.filter(a=>a.act_state==='wait').length;
+function renderCrew(agents, peerSnap=lastPeerSnap){
+  const core=window.OrreryNetworkCore;
+  const list=Array.isArray(agents)?agents:[];
+  const summary=core&&core.summarizeAgentCounts
+    ?core.summarizeAgentCounts(list,peerSnap)
+    :null;
+  const work=summary?summary.totalWorking:0;
+  const wait=summary?summary.totalWaiting:0;
+  let need=0;
+  if(summary&&Array.isArray(summary.groups)){
+    for(const grp of summary.groups){
+      for(const a of (grp.agents||[]))if(agentNeedsYou(a))need++;
+    }
+  }
   const set=(id,v)=>{ const el=document.getElementById(id); if(el) el.textContent=v; };
   set('g-work',work); set('g-wait',wait); set('g-need',need);
   const chip=document.getElementById('need-chip');
@@ -34867,23 +34877,32 @@ function setHistoryRange(range){
 async function tick(){
   const seq=++tickSeq;
   try{
-    const r=await fetch('/api/agents?days='+HISTORY_DAYS[historyRange]);
+    const [r,peerSnap]=await Promise.all([
+      fetch('/api/agents?days='+HISTORY_DAYS[historyRange]),
+      fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
+    ]);
     // 503 busy: the server is still computing; keep this view and poll again.
-    if(r.status===503)return;
+    if(r.status===503||!r.ok)return;
     const j=await r.json();
     if(seq!==tickSeq)return;   // a newer range was requested while this was in flight
     j.agents.forEach(a=>{a.registered_task=a.task||'';a.task=a.annot?.task||a.registered_task;});
-    lastData=j.agents;deckStateAt=Date.now();
+    lastData=j.agents;hasDeckAgents=true;deckStateAt=Date.now();
+    if(peerSnap!==null){
+      lastPeerSnap=peerSnap;
+      if(typeof syncMultiMachineControls==='function')syncMultiMachineControls(peerSnap);
+    }
     settleExitSent(j.agents);
     refreshPanelButtons();
     const y=window.scrollY;
     render();
     window.scrollTo(0,y);
-    renderCrew(j.agents);
+    renderCrew(j.agents,lastPeerSnap);
   }catch(e){
-    document.getElementById('wrap').innerHTML=
-      '<div class="state"><b>◢ SIGNAL LOST ◣</b><br><br>'+
-      '<span style="font-size:11px;letter-spacing:3px">RETRYING UPLINK…</span></div>';
+    if(typeof view==='undefined'||view==='deck'){
+      document.getElementById('wrap').innerHTML=
+        '<div class="state"><b>◢ SIGNAL LOST ◣</b><br><br>'+
+        '<span style="font-size:11px;letter-spacing:3px">RETRYING UPLINK…</span></div>';
+    }
   }
 }
 
@@ -34974,6 +34993,8 @@ async function netTick(){
     netTick.shown=seq;
     const {w,h}=netDims();
     const previousNodeCount=gmap.size;
+    const netCore=window.OrreryNetworkCore;
+    const previousMachineCount=netCore&&netCore.collectMachines?netCore.collectMachines(gmap).length:0;
     const mapWasCleared=gmap.size===0&&gEls.node&&gEls.node.size>0;
     const peerMerged=(window.OrreryNetworkCore&&window.OrreryNetworkCore.mergePeerSnapshot)
       ?window.OrreryNetworkCore.mergePeerSnapshot(j.nodes,j.edges,j.spawn,peerSnap)
@@ -35030,6 +35051,7 @@ async function netTick(){
       if(peerActive&&n.machineId){
         Object.assign(g,{
           machineId:n.machineId,machineName:n.machineName||n.machineId,
+          machineSlug:n.machineSlug||'',
           machineGlyph:n.machineGlyph||(n.isRemote?'▲':'◆'),
           machineGlyphId:n.machineGlyphId||'',
           machineEmoji:n.machineEmoji||null,
@@ -35038,13 +35060,15 @@ async function netTick(){
           isRemote:!!n.isRemote,displayName:n.displayName||n.name
         });
       }else{
-        delete g.machineId; delete g.machineName; delete g.machineGlyph;
+        delete g.machineId; delete g.machineName; delete g.machineSlug; delete g.machineGlyph;
         delete g.machineGlyphId; delete g.machineEmoji; delete g.machineColor;
         delete g.machineTone; delete g.isRemote; delete g.displayName;
       }
     }
     for(const k of[...gmap.keys()])if(!seen.has(k))gmap.delete(k);
+    lastLocalGraphNodes=peerMerged.nodes.filter(n=>n&&!n.isRemote);
     lastPeerSnap=peerSnap;
+    renderCrew(lastLocalGraphNodes,lastPeerSnap);
     syncPeerLegend();
     syncMultiMachineControls(peerSnap);
     graphStateAt=Date.now();
@@ -35067,7 +35091,7 @@ async function netTick(){
       typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):null,
       g.model||'',g.provider||'',providerKeyFor(g),g.deg,
       g.annot&&g.annot.emoji||'',g.annot&&g.annot.role||'',
-      g.machineId||'',g.machineName||'',g.machineGlyph||'',g.machineGlyphId||'',
+      g.machineId||'',g.machineName||'',g.machineSlug||'',g.machineGlyph||'',g.machineGlyphId||'',
       g.machineEmoji||'',g.machineColor||'',g.machineTone||'',g.displayName||'',g.isRemote?1:0
     ]).sort((a,b)=>a[0].localeCompare(b[0]));
     const edgeKey=gedges.map(e=>[e.source,e.target,+e.count||0])
@@ -35075,10 +35099,11 @@ async function netTick(){
     const spawnKey=gspawn.map(e=>[e.source,e.target,+e.count||0])
       .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     const nextRenderKey=JSON.stringify([nodeKey,edgeKey,spawnKey]);
+    const currentMachineCount=netCore&&netCore.collectMachines?netCore.collectMachines(gmap).length:0;
     if(mapWasCleared||nextRenderKey!==netRenderKey){
       // 増殖・retire・window 切替のどれでも画角を追従させる。ユーザーが
       // zoom/pan 済みなら既存の viewUserAdjusted 契約で自動 fit は抑制される。
-      if(mapWasCleared||gmap.size!==previousNodeCount)fitPending=true;
+      if(mapWasCleared||gmap.size!==previousNodeCount||currentMachineCount!==previousMachineCount)fitPending=true;
       buildEls(); netRenderKey=nextRenderKey; simHot=120; runSim();
       if(fitPending){
         if(!viewUserAdjusted)fitView();
@@ -35106,7 +35131,7 @@ function buildEls(){
   document.getElementById('net').classList.toggle('dense',gmap.size>300);
   gEls=window.OrreryNetworkCore.buildElements(gsvg,gmap,gedges,gspawn,{
     widthMultiplier:LWMUL,
-    render:(name,g)=>window.OrreryNetworkNode.render(name,g,{selected:selectedSet.has(name),avatar:avatarKeyOf}),
+    render:(name,g)=>window.OrreryNetworkNode.render(name,g,{selected:selectedSet.has(name),avatar:n=>avatarKeyOf(n)||String(n||'').split('@')[0]||null}),
     onEdgeClick:edgeClick,
     events:{
       mouseenter:(ev,name)=>{if(!drag){focusNode(name);tipShow(name,ev);}},
@@ -35115,6 +35140,7 @@ function buildEls(){
       pointerdown:(ev,name)=>onDown(ev,name)
     }
   });
+  window.OrreryNetworkCore.paint(gmap,gEls,NSIZE);
   fitAnnotPills();
   reattachMurmurs();
 }
@@ -35394,8 +35420,30 @@ let pan=null;
 let fitPending=true, viewUserAdjusted=false, fitTimer=0, fitFollowTick=0;
 const FIT_PAD=64;        // world px。ノード半径＋ラベル＋role チップの余白
 const FIT_K_MAX=2.0;     // 少数ノードで過剰に拡大しないための上限
+function netTopInset(h){
+  const svgR=gsvg.getBoundingClientRect();
+  if(!svgR||!(svgR.height>0))return 16;
+  let bottom=0;
+  const replayBar=document.getElementById('replayBar');
+  if(document.body.classList.contains('replay-on')&&replayBar){
+    const rb=replayBar.getBoundingClientRect();
+    if(rb.height>0)bottom=Math.max(bottom,rb.bottom-svgR.top);
+  }else{
+    const tool=document.querySelector('#net .nettool');
+    if(tool){
+      const tb=tool.getBoundingClientRect();
+      if(tb.height>0)bottom=Math.max(bottom,tb.bottom-svgR.top);
+    }
+  }
+  return Math.max(16,Math.min(Math.floor(h*0.4),Math.ceil(bottom+12)));
+}
 function fitView(){
-  const next=window.OrreryNetworkCore.fit(gmap,netDims(),{minK:K_MIN,maxK:FIT_K_MAX,pad:FIT_PAD});
+  const dims=netDims();
+  const next=window.OrreryNetworkCore.fit(gmap,dims,{
+    minK:K_MIN,maxK:FIT_K_MAX,pad:FIT_PAD,
+    insetX:16,insetTop:netTopInset(dims.h),insetBottom:16,
+    nsize:NSIZE,clouds:gEls&&gEls.clouds
+  });
   if(next){Object.assign(gView,next);applyView();}
 }
 /* 収束イベントだけに頼ると、rAF が止まる状況（非表示タブ・合成停止）で
@@ -35677,7 +35725,13 @@ function runSim(){
       simHot=0;simRAF=0;return;
     }
     if(simHot>0||drag){simRAF=requestAnimationFrame(loop);}
-    else{simRAF=0;}
+    else{
+      if(fitPending&&!viewUserAdjusted&&gmap.size){
+        fitView();fitPending=false;
+        if(fitTimer){clearTimeout(fitTimer);fitTimer=0;}
+      }
+      simRAF=0;
+    }
   };
   simRAF=requestAnimationFrame(loop);
 }
@@ -35734,7 +35788,7 @@ function ncSyncRow(row){
 function ncApply(mode){
   saveNetParams();
   if(!netBooted)return;            // net view 未起動なら次回 netTick で反映される
-  if(mode==='repaint'){paint();return;}          // node scale: 再描画のみ（再構築不要）
+  if(mode==='repaint'){paint();if(!viewUserAdjusted&&gmap.size)fitView();return;}          // node scale: 再描画のみ（再構築不要）
   if(mode==='rebuild'){buildEls();simHot=Math.max(simHot,80);}
   else simHot=Math.max(simHot,60);               // force 系: 再収束させる
   runSim();

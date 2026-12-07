@@ -816,7 +816,12 @@ class Handler(BaseHTTPRequestHandler):
             window=query.get('window',['day'])[0];nm=query.get('name',[''])[0]
             if set(query)-{'name','window'} or any(len(v)!=1 for v in query.values()) or window not in WINDOWS or not NAME.fullmatch(nm):
                 self._send(400,{'ok':False,'error':'invalid_portrait'});return
-            if not (self.server.mobile_store.known_agent(window,nm) or self.server.known_peer_agent(nm)):
+            known=self.server.mobile_store.known_agent(window,nm) or self.server.known_peer_agent(nm)
+            if not known and 'window' not in query:
+                known_name_fn=getattr(self.server.mobile_store,'known_name',None)
+                if callable(known_name_fn):
+                    known=bool(known_name_fn(nm))
+            if not known:
                 self._send(404,{'ok':False,'error':'portrait_unavailable'});return
             if self.command=='HEAD':self._send(200,b'','image/png');return
             try:self._send(200,Upstream(self.server.mobile_config.upstream_port).portrait(nm),'image/png')

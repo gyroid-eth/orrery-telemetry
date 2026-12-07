@@ -242,7 +242,12 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
   if(!peerSnap||peerSnap.configured!==true||!Array.isArray(peerSnap.machines)||!peerSnap.machines.length){
     return {active:false,nodes:srcNodes,edges:srcEdges,spawn:srcSpawn};
   }
-  const localMachine=peerSnap.machines.find(m=>m&&m.isLocal===true)||null;
+  const localMachine=peerSnap.machines.find(m=>m&&m.isLocal===true)
+    ||peerSnap.machines.find(m=>m&&m.isLocal!==false&&(m.tone_token==='local'||m.tone==='local'))
+    ||null;
+  const localId=localMachine?String(localMachine.id||localMachine.machineId||localMachine.slug||localMachine.name||'local'):'';
+  const localName=localMachine?String(localMachine.name||localMachine.machineName||localMachine.slug||localId):'';
+  const localSlug=localMachine?String(localMachine.slug||localMachine.peer_id||localName):'';
   const remoteBySlug=new Map(), remoteById=new Map();
   for(const m of peerSnap.machines){
     if(!m||m.isLocal||m.shareable===false)continue;
@@ -267,13 +272,14 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
       const ms=resolveMachineStyle(sh.machine,false);
       shadowKeyMap.set((sh.base+'@'+sh.slug).toLowerCase(),n.name);
       entry={...n,machineId:sh.machine.id,machineName:sh.machine.name,
+        machineSlug:String(sh.machine.slug||sh.slug||sh.machine.peer_id||sh.machine.name||''),
         machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
         machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:true,displayName:sh.base};
     }else if(localMachine){
       const ms=resolveMachineStyle(localMachine,true);
       localKeyByLower.set(n.name.toLowerCase(),n.name);
-      entry={...n,machineId:localMachine.id,machineName:localMachine.name,
+      entry={...n,machineId:localId,machineName:localName,machineSlug:localSlug,
         machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
         machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:false,displayName:n.name};
@@ -310,6 +316,7 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
         task:(agent.annot&&agent.annot.task)||agent.task||'',
         rel:(existing&&existing.rel&&existing.rel!=='—')?existing.rel:(agent.running?'live':'—'),
         machineId:machine.id,machineName:machine.name,
+        machineSlug:String(machine.slug||agent.machine_slug||agent.peer_id||machine.name||''),
         machineGlyph:ms.glyph,machineGlyphId:ms.glyph_id,machineEmoji:ms.emoji,
         machineColor:ms.color,machineTone:ms.tone_token,
         isRemote:true,
@@ -886,31 +893,66 @@ function separateNodes(gmap,spacing){
   return maxMove;
 }
 
-function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
+function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0,insetTop,insetBottom,nsize,clouds}={}){
   const K_MIN=minK,FIT_K_MAX=maxK,FIT_PAD=pad;
   const arr=[...gmap.values()];
   if(!arr.length)return;
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity,hasClouds=false;
+  const byMachine=new Map();
   for(const g of arr){
     if(g.x<x0)x0=g.x; if(g.x>x1)x1=g.x;
     if(g.y<y0)y0=g.y; if(g.y>y1)y1=g.y;
-    if(g.machineId)hasClouds=true;
+    if(g.machineId){
+      hasClouds=true;
+      const id=String(g.machineId);
+      let box=byMachine.get(id);
+      if(!box){box={minX:g.x,maxX:g.x,minY:g.y,maxY:g.y,name:String(g.machineName||id)};byMachine.set(id,box);}
+      else{
+        if(g.x<box.minX)box.minX=g.x; if(g.x>box.maxX)box.maxX=g.x;
+        if(g.y<box.minY)box.minY=g.y; if(g.y>box.maxY)box.maxY=g.y;
+      }
+    }
   }
   const padX=hasClouds?Math.max(FIT_PAD,110):FIT_PAD;
   const padY=hasClouds?Math.max(FIT_PAD,98):FIT_PAD;
   x0-=padX;y0-=padY;x1+=padX;y1+=padY;
+  if(hasClouds){
+    const nsc=(Number.isFinite(nsize)&&nsize>0?nsize:defaults.NSIZE)/NR;
+    const labelGap=Math.max(46,38*nsc)+14;
+    const cloudById=new Map();
+    if(Array.isArray(clouds)){
+      for(const cl of clouds)if(cl&&cl.machineId)cloudById.set(String(cl.machineId),cl);
+    }
+    for(const[id,box]of byMachine){
+      const cl=cloudById.get(id);
+      const pillTop=box.minY-labelGap-12;
+      if(pillTop<y0)y0=pillTop;
+      const cx=(box.minX+box.maxX)/2;
+      let pw=0;
+      if(cl&&cl.pill&&cl.pill.getAttribute){
+        const rawW=parseFloat(cl.pill.getAttribute('width'));
+        if(Number.isFinite(rawW)&&rawW>0)pw=rawW;
+      }
+      if(!(pw>0))pw=Math.max(46,16+String(cl?.name||box.name||'').length*6.2+16);
+      const halfPill=pw/2+12;
+      if(cx-halfPill<x0)x0=cx-halfPill;
+      if(cx+halfPill>x1)x1=cx+halfPill;
+    }
+  }
+  const topPad=Number.isFinite(insetTop)?insetTop:insetY;
+  const botPad=Number.isFinite(insetBottom)?insetBottom:insetY;
   const {w,h}=dims;
   const bw=Math.max(1,x1-x0), bh=Math.max(1,y1-y0);
-  const k=Math.max(K_MIN,Math.min(FIT_K_MAX,Math.min(Math.max(1,w-2*insetX)/bw,Math.max(1,h-2*insetY)/bh)));
+  const k=Math.max(K_MIN,Math.min(FIT_K_MAX,Math.min(Math.max(1,w-2*insetX)/bw,Math.max(1,h-topPad-botPad)/bh)));
   // bbox 中心を画面中心に置く
-  return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
+  return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-(h+topPad-botPad)/(2*k)};
 }
 
 function isAgentLive(agent){
   if(!agent||typeof agent!=='object'||agent.retired===true)return false;
   if(agent.running===true)return true;
   if(agent.running===false)return false;
-  return agent.working===true||agent.state==='run';
+  return agent.working===true||agent.state==='run'||agent.category==='agent';
 }
 
 function isAgentWorking(agent){

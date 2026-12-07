@@ -20,6 +20,25 @@ function scientistOf(name){
     if(base.endsWith(s.toLowerCase()))return s;
   return null;
 }
+function peerSlugFor(name,g){
+  if(!g||!g.isRemote)return '';
+  const raw=String(g.machineSlug||g.machine_slug||g.peer_id||g.machineName||'').trim();
+  if(raw)return raw;
+  const nm=String(name||'');
+  const at=nm.lastIndexOf('@');
+  if(at>0&&at<nm.length-1)return nm.slice(at+1).trim();
+  const mid=String(g.machineId||'').trim();
+  return mid.startsWith('peer-')?mid.slice(5):mid;
+}
+function baseNameFor(name,g){
+  const raw=String((g&&g.displayName)||name||'').trim();
+  if(!g||!g.isRemote)return raw;
+  const at=raw.lastIndexOf('@');
+  return at>0?raw.slice(0,at):raw;
+}
+function peerPortraitURL(slug,baseName,prefix='/api/peer-relay/'){
+  return `${prefix}${encodeURIComponent(slug)}/view/portrait?name=${encodeURIComponent(baseName)}`;
+}
 function portURL(sci,hi){
   /* Portraits come from the server, which resolves a name to a file. A
      static build has no server, and <img src> never reaches the demo's
@@ -29,16 +48,49 @@ function portURL(sci,hi){
     return window.AGENTSTACK_DEMO.portraitURL(sci,hi);
   return `/portrait?name=${encodeURIComponent(sci)}${hi?'&hi=1':''}`;
 }
-function portraitFallback(el){
-  if(!el||el.dataset.portraitFallback==='1'){
-    if(el){el.hidden=true;el.style.display='none';}
-    return;
+function hidePortraitToDisc(el){
+  if(!el)return;
+  el.hidden=true;
+  if(el.style)el.style.display='none';
+  const grp=el.parentNode;
+  if(!grp||!grp.querySelector)return;
+  const dot=grp.querySelector('.dot');
+  if(dot){
+    if(dot.style)dot.style.display='';
+    if(dot.removeAttribute)dot.removeAttribute('style');
   }
-  el.dataset.portraitFallback='1';
+  for(const cls of ['.portrait-shade','.prole']){
+    const ring=grp.querySelector(cls);
+    if(ring&&ring.style)ring.style.display='none';
+  }
+}
+function portraitFallback(el){
+  const done=(el&&el.dataset&&el.dataset.portraitFallback==='1')
+    ||(el&&el.getAttribute&&el.getAttribute('data-portrait-fallback')==='1');
+  if(!el||done){
+    hidePortraitToDisc(el);
+    return true;
+  }
+  if(el.dataset)el.dataset.portraitFallback='1';
+  else if(el.setAttribute)el.setAttribute('data-portrait-fallback','1');
+  const fallbackUrl=(el.dataset&&el.dataset.portraitFallbackUrl)
+    ||(el.getAttribute&&el.getAttribute('data-portrait-fallback-url'))||'';
+  if(fallbackUrl){
+    if(el.dataset)delete el.dataset.portraitFallbackUrl;
+    if(el.removeAttribute)el.removeAttribute('data-portrait-fallback-url');
+    if(el.tagName&&el.tagName.toLowerCase()==='image')el.setAttribute('href',fallbackUrl);
+    else el.src=fallbackUrl;
+    return false;
+  }
   const u=new URL(el.getAttribute('src')||el.getAttribute('href')||'',location.href);
+  if(!u.searchParams.has('hi')){
+    hidePortraitToDisc(el);
+    return true;
+  }
   u.searchParams.delete('hi');
   if(el.tagName&&el.tagName.toLowerCase()==='image')el.setAttribute('href',u.pathname+u.search);
   else el.src=u.pathname+u.search;
+  return false;
 }
 // provider (AI 提供元) をメダリオン右下の丸座金に載せる。
 // 公式ロゴ SVG（bone カラーで再着色済み）は /assets/ から配信。
@@ -165,7 +217,7 @@ function hexToRgb(hex){
   return `${parseInt(hex.slice(1,3),16)}, ${parseInt(hex.slice(3,5),16)}, ${parseInt(hex.slice(5,7),16)}`;
 }
 
-function render(name,g,{selected=false,avatar=scientistOf}={}){
+function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/api/peer-relay/',localPortraitURL=portURL,onPortraitExhausted=null}={}){
     const st=g.retired?'retired'
       :(g.state||(g.running?'run':g.present?'finished':'gone'));
     const selCls=selected?' selnode':'';
@@ -216,13 +268,27 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     if(remoteColor)motionAttrs.stroke=remoteColor;
     grp.appendChild(svgEl('circle',motionAttrs));
     const labelName=(g&&g.displayName)||name;
+    const baseName=baseNameFor(name,g);
     const pkey=avatar(labelName);
     if(pkey){
-      const img=svgEl('image',{class:'pimg',href:portURL(pkey,true),
+      const slug=peerSlugFor(name,g);
+      const localUrl=localPortraitURL(isRemote?baseName:pkey,true);
+      const primaryUrl=slug?peerPortraitURL(slug,baseName,peerPortraitPrefix):localUrl;
+      const rad=g.running?8:g.deg>3?7:6;
+      const dot=svgEl('circle',{class:'dot',r:rad,style:'display:none'});
+      const img=svgEl('image',{class:'pimg',href:primaryUrl,
         x:-NR,y:-NR,width:2*NR,height:2*NR,
         'clip-path':'url(#pclip)',
         preserveAspectRatio:'xMidYMid slice'});
-      img.addEventListener('error',()=>portraitFallback(img));
+      if(slug&&localUrl&&localUrl!==primaryUrl){
+        img.setAttribute('data-portrait-fallback-url',localUrl);
+      }
+      img.addEventListener('error',()=>{
+        if(portraitFallback(img)&&typeof onPortraitExhausted==='function'){
+          onPortraitExhausted(img,grp,dot);
+        }
+      });
+      grp.appendChild(dot);
       grp.appendChild(img);
       grp.appendChild(svgEl('circle',{class:'portrait-shade',r:NR}));
       grp.appendChild(svgEl('circle',{class:'prole',r:NR,fill:'none'}));
@@ -282,5 +348,5 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     }
     return grp;
 }
-window.OrreryNetworkNode={render,scientistOf,portURL,portraitFallback,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
+window.OrreryNetworkNode={render,scientistOf,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
 })();
