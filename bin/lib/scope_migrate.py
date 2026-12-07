@@ -723,6 +723,57 @@ def _writer_issue(message: str) -> dict:
         "unknown")
 
 
+_CHILD_MCP_PROXY_DIRS = frozenset({"plugin", "src", "schemas"})
+
+
+def _is_child_mcp_proxy_only_dir(bridge_dir: Path, *,
+                                 bridge_units_present: bool = False) -> bool:
+    """True when ``integrations/codex_app`` holds only the core child MCP proxy.
+
+    ``install.sh`` copies ``plugin``, ``src``, and ``schemas`` (including
+    ``plugin/scripts/run-mcp.sh``) into ``integrations/codex_app`` for core
+    child authentication without installing the optional Codex App bridge
+    daemon or writing ``integrations/codex_app/install-state.json``. Fail
+    closed on symlinks, world-writable or foreign-owned paths, empty
+    directories, unexpected entries, or any bridge service unit.
+    """
+    if bridge_units_present:
+        return False
+    uid = os.getuid()
+    try:
+        info = bridge_dir.lstat()
+    except OSError:
+        return False
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or info.st_mode & 0o002):
+        return False
+    try:
+        entries = list(bridge_dir.iterdir())
+    except OSError:
+        return False
+    if not entries:
+        return False
+    for entry in entries:
+        if entry.name not in _CHILD_MCP_PROXY_DIRS:
+            return False
+        try:
+            child_info = entry.lstat()
+        except OSError:
+            return False
+        if (not stat.S_ISDIR(child_info.st_mode) or child_info.st_uid != uid
+                or child_info.st_mode & 0o002):
+            return False
+    proxy_script = bridge_dir / "plugin" / "scripts" / "run-mcp.sh"
+    try:
+        script_info = proxy_script.lstat()
+    except OSError:
+        return False
+    if (not stat.S_ISREG(script_info.st_mode) or script_info.st_uid != uid
+            or script_info.st_mode & 0o002):
+        return False
+    return True
+
+
 def inspect_sessions(settings: dict, *, offline: bool = False,
                      state: dict | None = None,
                      tmux_base: str | None = None) -> tuple[list[dict], list[str], list[dict]]:
@@ -1345,9 +1396,20 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                 writers["codex-app-bridge"]["state"] = "stopped"
             elif offline:
                 issues.append(_writer_issue("The configured Codex App supervisor is unverified."))
-    elif (home / "integrations/codex_app").is_dir():
-        issues.append(_writer_issue(
-            "The Codex App bridge directory exists without an install record."))
+    elif (home / "integrations/codex_app").is_dir() or (home / "integrations/codex_app").is_symlink():
+        bridge_units_present = any(
+            name.endswith(".codex-app-bridge") or name.endswith(".codex-app-bridge.service")
+            for name in (
+                *loaded.keys(),
+                *(path.stem for path in launchd_units),
+                *(path.name for path in systemd_units),
+            )
+        )
+        if not _is_child_mcp_proxy_only_dir(
+                home / "integrations/codex_app",
+                bridge_units_present=bridge_units_present):
+            issues.append(_writer_issue(
+                "The Codex App bridge directory exists without an install record."))
 
     identifiers: dict[str, int] = {}
 
@@ -1737,6 +1799,11 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
                 notes.append(f"{issue['code']}: {issue['message']}")
             else:
                 issues.append(issue)
+        for check in (preflight_checks.get("capabilities") or {}).get("checks") or []:
+            if check.get("ok") and check.get("source") == "not-installed":
+                notes.append(
+                    f"CAPABILITY_MISSING_{check['capability'].upper()}: {check['message']}"
+                )
         if migration_not_needed:
             # Keep the nested report consistent with the plan: only findings
             # that still apply to an already-instance database can block it,

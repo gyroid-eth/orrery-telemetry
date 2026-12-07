@@ -536,3 +536,333 @@ def test_e2e_real_scope_migrate_preflight_apply_and_rollback(tmp_path, monkeypat
         ]
     finally:
         ctrl.stop_mail_listener()
+
+
+def _run_installer_helpers(
+    install_dir: Path,
+    user_home: Path,
+    path_env: str,
+    *,
+    project_key: str,
+    mail_db: Path,
+    mail_env: Path,
+    mail_deployment: Path,
+    mcp_url: str,
+    port: int,
+) -> None:
+    """Run real install_payload + install_child_mcp_proxy + write_manifest into isolated home."""
+    installer = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+
+    def extract(name: str, end_marker: str = "\n}\n") -> str:
+        marker = f"{name}() {{"
+        body = installer.split(marker, 1)[1].split(end_marker, 1)[0]
+        return f"{marker}{body}{end_marker}"
+
+    repo_head = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True, timeout=5
+    ).strip()
+    candidate_venv = install_dir / "mail-service/candidates/test/venv"
+    candidate_venv.mkdir(parents=True, mode=0o700, exist_ok=True)
+    (candidate_venv / ".orrery-venv-origin.json").write_text('{"managed_checkout_build":true}\n', encoding="utf-8")
+    (candidate_venv / ".orrery-venv-origin.json").chmod(0o600)
+    (mail_deployment.with_name("mail-origin.json")).write_text('{"managed_checkout_build":true}\n', encoding="utf-8")
+    (mail_deployment.with_name("mail-origin.json")).chmod(0o600)
+
+    variables = {
+        "TIER": "tier0",
+        "DRY_RUN": "false",
+        "REPO_ROOT": str(ROOT),
+        "SCRIPT_DIR": str(ROOT / "scripts"),
+        "INSTALL_DIR": str(install_dir),
+        "HOOKS_DIR": str(install_dir / "hooks"),
+        "SKILLS_DIR": str(install_dir / "skills"),
+        "DASHBOARD_DIR": str(install_dir / "dashboard"),
+        "BIN_DIR": str(install_dir / "bin"),
+        "RUNTIME_DIR": str(install_dir / "runtime"),
+        "PERSISTENT_PROFILES_DIR": str(install_dir / "runtime/persistent"),
+        "CONNECTIONS_DIR": str(install_dir / "connections"),
+        "ENV_FILE": str(install_dir / "env.sh"),
+        "MANIFEST": str(install_dir / "install-state.json"),
+        "SAFE_MERGE_RESULT_FILE": str(install_dir / "runtime/settings-merge-result.json"),
+        "MCP_MERGE_RESULT_FILE": str(install_dir / "runtime/claude-mcp-merge-result.json"),
+        "PYTHON_BIN": sys.executable,
+        "MERGE_SETTINGS_SCRIPT": str(ROOT / "scripts/lib/merge_settings.py"),
+        "MERGE_CLAUDE_MCP_SCRIPT": str(ROOT / "scripts/lib/merge_claude_mcp.py"),
+        "RUNTIME_SCHEMA_SOURCE": str(ROOT / "packages/agentstack_mail/src/agentstack_mail/schema_contract.py"),
+        "RUNTIME_FIXTURE_SOURCE": str(ROOT / "packages/agentstack_mail/fixtures/global-server-s2a.json"),
+        "NATIVE_MAIL_PACKAGE_SOURCE": str(ROOT / "packages/agentstack_mail"),
+        "NATIVE_MAIL_SERVICE_ROOT": str(install_dir / "mail-service"),
+        "NATIVE_MAIL_STATE_ROOT": str(mail_db.parent),
+        "NATIVE_MAIL_VENV": str(candidate_venv),
+        "NATIVE_MAIL_ENV": str(mail_env),
+        "NATIVE_MAIL_RUNNER": str(mail_env.parent / "run-agentstack-mail.sh"),
+        "NATIVE_MAIL_DEPLOYMENT": str(mail_deployment),
+        "NATIVE_MAIL_ENROLL_BIN": "",
+        "NATIVE_MAIL_SOURCE_ID": repo_head,
+        "NATIVE_MAIL_DEPLOYMENT_IDENTIFIED": "true",
+        "NATIVE_MAIL_ENROLL_AVAILABLE": "false",
+        "NATIVE_MAIL_AUTOSTART_MANAGED_BY_INSTALL": "false",
+        "AGENT_MAIL_NAME_CAPABILITY_JSON": '{"status":"honored"}',
+        "MAIL_UPDATE_RESULT": "",
+        "MAIL_HTTP_BEARER_MODE": "auto",
+        "MAIL_AUTOSTART_LABEL": "",
+        "MAIL_WATCHER_LABEL": "",
+        "CLAUDE_SKILLS_DIR": str(user_home / ".claude/skills"),
+        "CODEX_SKILLS_DIR": str(user_home / ".codex/skills"),
+        "GEMINI_SKILLS_DIR": str(user_home / ".gemini/skills"),
+        "PORT": str(port),
+        "LABEL_PREFIX": "org.example.isolated",
+        "LABEL": "org.example.isolated.agentdashboard",
+        "PROJECT_KEY": project_key,
+        "EXTRA_PROTECTED_ROOTS": "",
+        "DELIVERABLE_ROOTS": "",
+        "LANG_SETTING": "en",
+        "MURMUR_SETTING": "0",
+        "SPAWN_DIRS_SETTING": "",
+        "SPAWN_ROOTS_SETTING": "",
+        "WORKTREE_ROOT_SETTING": "",
+        "CODEX_SANDBOX_SETTING": "",
+        "CHILD_SANDBOX_SETTING": "",
+        "CODEX_CHILD_APPROVAL_SETTING": "",
+        "CODEX_CHILD_CONFIG_OVERLAY_SETTING": "",
+        "CODEX_NETWORK_SETTING": "",
+        "CHILD_DEFAULT_TOOLS_SETTING": "",
+        "CODEX_ADD_DIRS_SETTING": "",
+        "CHILD_RESUME_RETENTION_DAYS_SETTING": "",
+        "CODEX_BIN_SETTING": "",
+        "PORTRAITS_DIR_SETTING": "",
+        "CUSTOM_PORTRAITS_SETTING": "",
+        "CODEX_MODELS_SETTING": "",
+        "DSH_NODE": "",
+        "MANAGED_SPAWN_CONFIG_SETTING": "",
+        "MAIL_LAUNCHD_LABEL_SETTING": "",
+        "DASHBOARD_LOG": str(install_dir / "runtime/dashboard.log"),
+        "DASHBOARD_LOG_MAX_BYTES": "1048576",
+        "DASHBOARD_LOG_BACKUPS": "3",
+        "DASHBOARD_RESTART_DELAY": "2",
+        "MAIL_DIR": str(install_dir / "mail-service"),
+        "MAIL_DB": str(mail_db),
+        "MAIL_ENV": str(mail_env),
+        "MAIL_HOME": str(install_dir / "mail"),
+        "SIGNALS_DIR": str(mail_db.parent / "offline-signals"),
+        "MCP_URL": mcp_url,
+        "CLAUDE_JSON": str(user_home / ".claude.json"),
+        "TERMINAL": "",
+        "AUTO_OPEN_CHILD_SETTING": "0",
+    }
+    shell_script = "\n".join([
+        "set -euo pipefail",
+        *[f"{k}={shlex.quote(v)}" for k, v in variables.items()],
+        "RUNTIME_CLIENT_CONTRACT_SOURCES=()",
+        "RUNTIME_PUBLIC_ENTRY_SOURCES=()",
+        "plan() { :; }",
+        "warn() { :; }",
+        'copy_core_tree() { mkdir -p "$HOOKS_DIR"; cp "$REPO_ROOT/hooks/installed-env.py" "$HOOKS_DIR/installed-env.py"; }',
+        extract("install_payload"),
+        extract("install_child_mcp_proxy"),
+        extract("write_manifest", "\nPY\n}\n"),
+        "install_payload",
+        "install_child_mcp_proxy",
+        f'write_manifest none "" nohup {shlex.quote(str(install_dir / "mail-service/runtime/agentstack-mail.pid"))}',
+    ])
+    env = {
+        "HOME": str(user_home),
+        "PATH": path_env,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    done = subprocess.run(
+        ["/bin/bash", "-c", shell_script],
+        cwd=str(ROOT),
+        stdin=subprocess.DEVNULL,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, monkeypatch):
+    """Isolated legacy upgrade with Homebrew 0775 tmux, proxy-only codex_app, and no Cockpit."""
+    tmp_path = tmp_path.resolve()
+    source, projects = legacy_fixture(SimpleNamespace(root=tmp_path))
+    with closing(sqlite3.connect(source.mail)) as db, db:
+        db.execute("UPDATE file_reservations SET released_ts='2025-01-01T00:00:00Z'")
+
+    home = tmp_path / "isolated-home"
+    user = tmp_path / "user-home"
+    for folder in (home / "connections", home / "mail-service/runtime", home / "runtime",
+                   home / "bin", home / "hooks", home / "skills", user):
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    # Simulate standard Homebrew macOS layout: 0775 bin & Cellar dirs, symlink -> 0555 binary.
+    brew_prefix = tmp_path / "opt/homebrew"
+    brew_bin = brew_prefix / "bin"
+    cellar_bin = brew_prefix / "Cellar/tmux/3.5a/bin"
+    for folder in (brew_prefix, brew_bin, brew_prefix / "Cellar",
+                   brew_prefix / "Cellar/tmux", brew_prefix / "Cellar/tmux/3.5a", cellar_bin):
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0o775)
+    real_tmux = cellar_bin / "tmux"
+    real_tmux.write_text('#!/bin/sh\necho "no server running on fixture-socket" >&2\nexit 1\n', encoding="utf-8")
+    real_tmux.chmod(0o555)
+    brew_tmux = brew_bin / "tmux"
+    brew_tmux.symlink_to(Path("../Cellar/tmux/3.5a/bin/tmux"))
+
+    # Stub platform service manager in a safe dir.
+    sys_stubs = tmp_path / "sys-stubs"
+    sys_stubs.mkdir(mode=0o700)
+    for name in ("systemctl", "launchctl", "lsof"):
+        stub = sys_stubs / name
+        stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    tool_dirs = f"{brew_bin}{os.pathsep}{sys_stubs}"
+    path_env = f"{brew_bin}{os.pathsep}{sys_stubs}{os.pathsep}/usr/bin:/bin"
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/mcp"
+    signals = source.mail.parent / "offline-signals"
+    service_env = source.mail.parent / "service.env"
+    service_env.write_text(
+        f"AGENTSTACK_MAIL_DATABASE_URL=sqlite+aiosqlite:///{source.mail}\n"
+        f"AGENTSTACK_MAIL_STORAGE_ROOT={source.archive}\n"
+        f"AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR={signals}\n"
+        f"AGENTSTACK_MAIL_HTTP_HOST=127.0.0.1\nAGENTSTACK_MAIL_HTTP_PORT={port}\n",
+        encoding="utf-8",
+    )
+    service_env.chmod(0o600)
+    deployment = source.mail.parent / "deployment.json"
+    _json_file(deployment, {
+        "kind": "orrery-mail-deployment-v1",
+        "source_id": "fixture-build",
+        "state_root": str(source.mail.parent),
+        "service_env": str(service_env),
+        "mcp_url": url,
+        "installed_capabilities": {"instance_origin_key_v1": True},
+    })
+    _exports_file(
+        home / "env.sh",
+        AGENTSTACK_PROJECT_KEY=projects[1],
+        AGENTSTACK_EXTRA_PROTECTED_ROOTS="",
+        AGENTSTACK_MAIL_DB=source.mail,
+        AGENTSTACK_MCP_URL=url,
+        AGENTSTACK_PYTHON=sys.executable,
+    )
+    _json_file(home / "connections/local.json", {
+        "kind": "orrery-mail-connection-v1",
+        "mcp_url": url,
+        "mail_env": str(service_env),
+    })
+    # Legacy install-state.json: NO resolved_tools / tmux entry, NO codex_app bridge record.
+    _json_file(home / "install-state.json", {
+        "schema_version": 1,
+        "repo_root": str(ROOT),
+        "agent_mail": {
+            "deployment_identified": True,
+            "service_env": str(service_env),
+            "deployment_metadata": str(deployment),
+        },
+        "env": {"AGENTSTACK_PROJECT_KEY": projects[1]},
+    })
+    # Pre-existing codex_app directory without its own install-state.json.
+    legacy_codex = home / "integrations/codex_app"
+    legacy_codex.mkdir(parents=True, mode=0o700)
+
+    # Run the real install.sh payload + child MCP proxy + manifest writer into isolated home.
+    _run_installer_helpers(
+        home, user, path_env,
+        project_key=projects[1],
+        mail_db=source.mail,
+        mail_env=service_env,
+        mail_deployment=deployment,
+        mcp_url=url,
+        port=port,
+    )
+
+    installed_cli = home / "bin/agentstack-cutover"
+    installed_lib = home / "bin/lib/cutover_wrapper.py"
+    assert installed_cli.is_file() and os.access(installed_cli, os.X_OK)
+    assert installed_lib.is_file()
+
+    manifest = json.loads((home / "install-state.json").read_text(encoding="utf-8"))
+    assert manifest["resolved_tools"]["tmux"] == str(real_tmux.resolve())
+    assert str(installed_cli) in manifest["owned_files"]
+    assert str(installed_lib) in manifest["owned_files"]
+    assert manifest["integrations"]["codex_app"]["mode"] == "child-mcp-proxy"
+    assert not (home / "integrations/codex_app/install-state.json").exists()
+
+    pidfile = home / "mail-service/runtime/agentstack-mail.pid"
+    ctrl = EphemeralMailController("127.0.0.1", port, pidfile, [])
+    ctrl.start_mail_listener()
+    try:
+        sub_env = {
+            "HOME": str(user),
+            "TMPDIR": str(user),
+            "TMUX_TMPDIR": str(user),
+            "AGENTSTACK_HOME": str(home),
+            "AGENTSTACK_PYTHON": sys.executable,
+            "AGENTSTACK_SCOPE_TOOL_DIRS": tool_dirs,
+            "AGENTSTACK_SCOPE_SERVICE_MANAGER": "launchd" if sys.platform == "darwin" else "systemd",
+            "PATH": path_env,
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        # 1. Installed agentstack-cutover preflight succeeds with exit 0 (ready).
+        pre = subprocess.run(
+            [str(installed_cli), "preflight", "--home", str(home), "--json"],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert pre.returncode == 0, f"stdout={pre.stdout}\nstderr={pre.stderr}"
+        plan = json.loads(pre.stdout)
+        reason_codes = {r["code"] for r in plan.get("reasons", [])}
+        assert plan["cutover"]["result"] == "ready"
+        assert "WRITER_STATE_UNVERIFIED" not in reason_codes
+        assert "PREFLIGHT_TOOL" not in reason_codes
+        assert "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" not in reason_codes
+
+        # 2. Security fail-closed: world-writable 0777 tmux directory must block preflight.
+        world_bin = tmp_path / "world-bin"
+        world_bin.mkdir()
+        world_bin.chmod(0o777)
+        world_tmux = world_bin / "tmux"
+        world_tmux.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        world_tmux.chmod(0o755)
+        bad_manifest = dict(manifest)
+        bad_manifest["resolved_tools"] = dict(manifest["resolved_tools"], tmux=str(world_tmux))
+        _json_file(home / "install-state.json", bad_manifest)
+
+        blocked_world = subprocess.run(
+            [str(installed_cli), "preflight", "--home", str(home), "--json"],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert blocked_world.returncode != 0
+        world_codes = {r["code"] for r in json.loads(blocked_world.stdout).get("reasons", [])}
+        assert "PREFLIGHT_TOOL" in world_codes
+
+        # 3. Security fail-closed: symlink inside world-writable dir pointing to safe target blocks.
+        world_link = world_bin / "tmux-link"
+        world_link.symlink_to(real_tmux)
+        bad_link_manifest = dict(manifest)
+        bad_link_manifest["resolved_tools"] = dict(manifest["resolved_tools"], tmux=str(world_link))
+        _json_file(home / "install-state.json", bad_link_manifest)
+
+        blocked_link = subprocess.run(
+            [str(installed_cli), "preflight", "--home", str(home), "--json"],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert blocked_link.returncode != 0
+        link_codes = {r["code"] for r in json.loads(blocked_link.stdout).get("reasons", [])}
+        assert "PREFLIGHT_TOOL" in link_codes
+    finally:
+        ctrl.stop_mail_listener()
