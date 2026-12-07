@@ -49,9 +49,14 @@ AGENTS_TIMEOUT = 6
 PUSH_AGENTS_TIMEOUT = 20
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
+SPAWN_ROUTES = frozenset({'/view/spawn', '/view/spawn/dirs', '/view/spawn/dir-search', '/view/spawn/status'})
 PEER_SNAPSHOT_ROUTE = '/view/peer-snapshot'
 PEER_RELAY_PREFIX = '/view/peer-relay/'
 PEER_RELAY_TIMEOUT = 20.0
+# A launch runs the same readiness checks as the desktop form. Keep the
+# receipt path alive long enough for the answer; a dropped answer can still be
+# recovered by asking /view/spawn/status with the same receipt.
+PEER_RELAY_SPAWN_TIMEOUT = 100.0
 PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
@@ -68,6 +73,10 @@ PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     '/view/terminal',
     '/view/portrait',
     '/reader-pane',
+    '/view/spawn',
+    '/view/spawn/dirs',
+    '/view/spawn/dir-search',
+    '/view/spawn/status',
 })
 PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     '/view/conversation/document',
@@ -85,6 +94,7 @@ PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     '/view/terminal/approve',
     '/view/terminal/answer',
     '/view/terminal/escape',
+    '/view/spawn',
 })
 PEER_RELAY_HISTORY_GET_PATHS = frozenset({
     '/view/conversation',
@@ -253,8 +263,8 @@ class Upstream:
         data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
         return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
 
-    def peer_relay(self, method, machine, target, *, req_headers=None, body=None):
-        timeout = PEER_RELAY_TIMEOUT
+    def peer_relay(self, method, machine, target, *, req_headers=None, body=None, timeout=None):
+        timeout = PEER_RELAY_TIMEOUT if timeout is None else timeout
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         timer = None
         started = time.monotonic()
@@ -1163,7 +1173,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
-                method, machine, target, req_headers=req_headers, body=body_bytes
+                method, machine, target, req_headers=req_headers, body=body_bytes,
+                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None,
             )
         except (OSError, ValueError, TypeError, TimeoutError):
             self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
@@ -1221,6 +1232,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._no_method()
                 return
         elif relay_path.startswith('/view/terminal/'):
+            if not self.server.mobile_can_send():
+                self._no_method()
+                return
+        elif relay_path == '/view/spawn':
             if not self.server.mobile_can_send():
                 self._no_method()
                 return

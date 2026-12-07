@@ -134,6 +134,29 @@ def serve_reader(session=None, root=None):
                 return self.send(payload or {}, status=200 if payload else 503)
             if path == '/view/spawn' and state.get('spawn_catalog'):
                 return self.send(state['spawn_catalog'])
+            if path == '/view/peer-snapshot':
+                return self.send(state.get('peer_snapshot') or dict(
+                    configured=False, version=1, machines=[], agents=[], messages=[]))
+            if path.startswith('/view/peer-relay/'):
+                slug, _, tail = path[len('/view/peer-relay/'):].partition('/')
+                entry = state.get('peer_relay', {}).get(slug, {})
+                tail = '/' + tail
+                if tail == '/view/spawn':
+                    catalog = entry.get('catalog')
+                    return self.send(catalog or {'error': 'launch_unavailable'},
+                                     status=200 if catalog else 503)
+                if tail in {'/view/spawn/dirs', '/view/spawn/dir-search'}:
+                    query = parse_qs(urlsplit(self.path).query)
+                    directory = int(query.get('directory', ['0'])[0])
+                    listing = (entry.get('dirs', {}).get(directory) if tail.endswith('/dirs')
+                               else entry.get('search', {}).get((directory, query['q'][0])))
+                    return self.send(listing or {'error': 'folder_unavailable'},
+                                     status=200 if listing else 404)
+                if tail == '/view/spawn/status':
+                    status = entry.get('status')
+                    return self.send(status or {'error': 'launch_unavailable'},
+                                     status=200 if status else 404)
+                return self.send({'ok': False, 'error': 'not_found'}, status=404)
             if path in {'/view/spawn/dirs', '/view/spawn/dir-search'}:
                 query = parse_qs(urlsplit(self.path).query)
                 directory = int(query.get('directory', ['0'])[0])
@@ -233,6 +256,11 @@ def serve_reader(session=None, root=None):
                     return self.send(dict(response, result='resumed', warning=''))
                 return self.send(dict(response, result='restarted', warning=''))
             state['calls'].append((operation, payload))
+            if self.path.startswith('/view/peer-relay/') and self.path.endswith('/view/spawn'):
+                state.setdefault('peer_posts', []).append((self.path, payload))
+                slug = self.path.split('/')[3]
+                receipt = state.get('peer_relay', {}).get(slug, {}).get('receipt')
+                return self.send(receipt or {'state': 'unknown'})
             if self.path == '/view/spawn' and state.get('spawn_receipt'):
                 return self.send(state['spawn_receipt'])
             contract = terminal_contract()

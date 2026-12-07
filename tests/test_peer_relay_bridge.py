@@ -404,8 +404,6 @@ def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, mon
         ca, cb = stack["ca"], stack["cb"]
 
         disallowed = [
-            ("GET", "/view/spawn", None),
-            ("POST", "/view/spawn", b"{}"),
             ("GET", "/view/push", None),
             ("POST", "/view/push/save", b"{}"),
             ("GET", "/view/terminal/session", None),
@@ -548,5 +546,64 @@ def test_peer_relay_unconfigured_unknown_peer_down_relay_and_untrusted_cert(
         assert st == 503
         assert "application/json" in hdrs["content-type"]
         assert json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_relay_spawn_family_is_allowed_and_uses_the_longer_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    seen: list[tuple[str, float]] = []
+    real = server._mtls_peer_relay
+
+    def record_timeout(cfg, peer, method, target, relay_path, req_headers, body_bytes, timeout):
+        seen.append((relay_path, timeout))
+        return real(cfg, peer, method, target, relay_path, req_headers, body_bytes, timeout)
+
+    monkeypatch.setattr(server, "_mtls_peer_relay", record_timeout)
+    try:
+        dash_port = stack["dash_httpd"].server_port
+        token = "a" * 32
+        for tail in (
+            "/view/spawn",
+            f"/view/spawn/dirs?catalog={token}&directory=0",
+            f"/view/spawn/dir-search?catalog={token}&directory=0&q=proj",
+            f"/view/spawn/status?receipt={token}",
+        ):
+            st, _, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b" + tail)
+            assert st == 200, (tail, st, raw)
+            assert json.loads(raw.decode("utf-8"))["path"] == tail
+
+        st, _, raw = _http_req(
+            dash_port,
+            "POST",
+            "/api/peer-relay/node-b/view/spawn",
+            body=json.dumps({"task": "Check the build."}).encode("utf-8"),
+        )
+        assert st == 200
+        assert json.loads(raw.decode("utf-8"))["path"] == "/view/spawn"
+        assert [timeout for path, timeout in seen if path in server._PEER_RELAY_SPAWN_PATHS] == [
+            server._PEER_RELAY_SPAWN_TIMEOUT
+        ] * 5
+
+        st, _, _ = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/portrait?name=LiveWorker")
+        assert st == 200
+        assert seen[-1] == ("/view/portrait", server._PEER_RELAY_TIMEOUT)
+        assert server._PEER_RELAY_SPAWN_TIMEOUT > server._PEER_RELAY_TIMEOUT
+
+        # The peer Mail relay accepts the same family over mTLS.
+        cb = stack["cb"]
+        st, _, raw = _mtls_req(
+            stack["rt_b"].bound_port,
+            "POST",
+            "/v1/relay/view/spawn",
+            ca_cert=cb["cert_path"],
+            client_cert=stack["ca"]["cert_path"],
+            client_key=stack["ca"]["key_path"],
+            body=b'{"task":"Check the build."}',
+        )
+        assert st == 200, (st, raw)
+        assert json.loads(raw.decode("utf-8"))["path"] == "/view/spawn"
     finally:
         _teardown_bridge_stack(stack)

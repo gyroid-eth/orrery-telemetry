@@ -611,3 +611,39 @@ def test_mobile_receipt_classifies_preflight_without_launcher_details(result, re
     assert (public['failure_reason'], public['failure_stage']) == (reason, 'settings')
     assert 'spawn.log' not in public['failure_text']
     assert 'private fixture detail' not in json.dumps(public)
+
+
+def test_peer_relay_allows_only_the_spawn_family_and_keeps_its_timeout(monkeypatch):
+    seen = []
+
+    def fake_peer_relay(self, method, machine, target, *, req_headers=None, body=None, timeout=None):
+        seen.append((method, machine, target, timeout))
+        return (200, 'application/json', b'{"ok":true}', [], None)
+
+    monkeypatch.setattr(relay.Upstream, 'peer_relay', fake_peer_relay)
+    config = relay.Config(OWNER, ORIGIN, input_enabled=True, phone_policy_reviewed=True)
+    token = 'a'*32
+    with serving(relay.make_server(config, store=Store(), test_port=0)) as port:
+        for path in ('/view/peer-relay/beta/view/spawn',
+                     f'/view/peer-relay/beta/view/spawn/dirs?catalog={token}&directory=0',
+                     f'/view/peer-relay/beta/view/spawn/dir-search?catalog={token}&directory=0&q=proj',
+                     f'/view/peer-relay/beta/view/spawn/status?receipt={token}'):
+            assert request(port, 'GET', path)[0] == 200
+        assert request(port, 'POST', '/view/peer-relay/beta/view/spawn', {'task':'Check.'})[0] == 200
+        assert [item[2] for item in seen] == [
+            '/view/spawn',
+            f'/view/spawn/dirs?catalog={token}&directory=0',
+            f'/view/spawn/dir-search?catalog={token}&directory=0&q=proj',
+            f'/view/spawn/status?receipt={token}',
+            '/view/spawn',
+        ]
+        assert all(item[3] == relay.PEER_RELAY_SPAWN_TIMEOUT for item in seen)
+        assert relay.PEER_RELAY_SPAWN_TIMEOUT > relay.PEER_RELAY_TIMEOUT
+
+        assert request(port, 'GET', '/view/peer-relay/beta/view/portrait?name=Fixture')[0] == 200
+        assert seen[-1] == ('GET', 'beta', '/view/portrait?name=Fixture', None)
+
+        # A path outside the allowlist never reaches the forwarder.
+        assert request(port, 'GET', '/view/peer-relay/beta/view/push')[0] == 404
+        assert request(port, 'POST', '/view/peer-relay/beta/view/terminal/session', {'action':'view'})[0] == 404
+        assert len(seen) == 6

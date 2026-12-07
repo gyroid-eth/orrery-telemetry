@@ -491,6 +491,23 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
   color:var(--ink);background:var(--bg);border:1px solid var(--hair);border-radius:9px;font:16px/1.55 system-ui,sans-serif
 }
 .mobile #spawn-task:focus{outline:2px solid var(--amber);outline-offset:-2px}
+.spawn-machines{
+  display:flex;gap:2px;padding:3px;overflow-x:auto;scrollbar-width:thin;
+  background:color-mix(in srgb,var(--ink) 6%,var(--panel));border-radius:11px
+}
+.mobile .spawn-machine{
+  display:inline-flex;align-items:center;gap:6px;flex:1 0 auto;min-width:44px;max-width:46%;
+  min-height:44px;padding:0 9px;overflow:hidden;border:0;border-radius:8px;
+  background:transparent;color:var(--ink);font:inherit;text-align:start;cursor:pointer
+}
+.mobile .spawn-machine[aria-checked=true]{
+  background:var(--control-active);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 55%,var(--hair))
+}
+.mobile .spawn-machine[aria-disabled=true]{color:var(--ink-dim);opacity:.55;cursor:not-allowed}
+.spawn-machine .machine-badge{min-width:0;max-width:100%}
+.spawn-machine .machine-badge-emoji{font-size:14px}
+.spawn-machine .machine-badge-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spawn-machine[aria-disabled=true] .machine-badge-name{color:var(--ink-dim)}
 .spawn-context{gap:6px}
 .mobile .spawn-context .spawn-folder{
   flex:1;min-width:0;min-height:46px;padding-right:9px;border-radius:22px;color:var(--ink);text-align:start

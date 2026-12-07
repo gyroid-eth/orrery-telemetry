@@ -691,6 +691,10 @@ def test_mobile_peer_relay_reader_allowlist_and_strict_rejection() -> None:
                 f"/view/peer-relay/beta/view/conversation/detail?name=CalmGauss&ref={ref}",
                 f"/view/peer-relay/beta/view/conversation/document-media?name=CalmGauss&ref={ref}",
                 "/view/peer-relay/beta/view/portrait?window=day&name=CalmGauss",
+                "/view/peer-relay/beta/view/spawn",
+                f"/view/peer-relay/beta/view/spawn/dirs?catalog={ref}&directory=0",
+                f"/view/peer-relay/beta/view/spawn/dir-search?catalog={ref}&directory=0&q=proj",
+                f"/view/peer-relay/beta/view/spawn/status?receipt={ref}",
             ):
                 headers = {"Range": "bytes=0-4"} if "document-media" in get_path else None
                 st, _, _ = _mobile_req(port, get_path, headers=headers)
@@ -699,11 +703,12 @@ def test_mobile_peer_relay_reader_allowlist_and_strict_rejection() -> None:
             doc_body = json.dumps({"name": "CalmGauss", "document": ref, "target": "notes.md"}).encode()
             st, _, _ = _mobile_req(port, "/view/peer-relay/beta/view/conversation/document", method="POST", body=doc_body)
             assert st == 200
+            spawn_body = json.dumps({"task": "Check the build."}).encode()
+            st, _, _ = _mobile_req(port, "/view/peer-relay/beta/view/spawn", method="POST", body=spawn_body)
+            assert st == 200
 
             for bad_method, bad_path in (
                 ("GET", "/view/peer-relay/beta/api/agents"),
-                ("GET", "/view/peer-relay/beta/view/spawn"),
-                ("POST", "/view/peer-relay/beta/view/spawn"),
                 ("GET", "/view/peer-relay/beta/view/conversation/../secrets"),
                 ("GET", "/view/peer-relay/beta/view/conversation%2fpreview"),
                 ("POST", "/view/peer-relay/beta/view/conversation?name=CalmGauss"),
@@ -713,3 +718,4 @@ def test_mobile_peer_relay_reader_allowlist_and_strict_rejection() -> None:
 
     assert ("GET", f"/api/peer-relay/beta/view/conversation/document-media?name=CalmGauss&ref={ref}", "bytes=0-4") in seen
     assert ("POST", "/api/peer-relay/beta/view/conversation/document", doc_body.decode("utf-8")) in seen
+    assert ("POST", "/api/peer-relay/beta/view/spawn", spawn_body.decode("utf-8")) in seen

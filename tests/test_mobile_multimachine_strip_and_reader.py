@@ -400,8 +400,6 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
                 ("GET", "/view/peer-relay/host-b/view\\history", None),
                 ("GET", "/view/peer-relay/bad..host/view/history", None),
                 ("GET", "/view/peer-relay/-bad/view/history", None),
-                ("GET", "/view/peer-relay/host-b/view/spawn", None),
-                ("POST", "/view/peer-relay/host-b/view/spawn", b"{}"),
                 ("GET", "/view/peer-relay/host-b/view/push", None),
                 ("POST", "/view/peer-relay/host-b/view/push/save", b"{}"),
                 ("GET", "/view/peer-relay/host-b/view/terminal/session", None),
@@ -440,6 +438,8 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
             st, _, raw = _mobile_req(port, "/view/peer-relay/host-b/view/terminal")
             assert st == 200 and json.loads(raw.decode("utf-8")) == {"contract": CONTRACT, "enabled": False}
             st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/terminal/commit", method="POST", body=b"{}")
+            assert st == 405
+            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/spawn", method="POST", body=b"{}")
             assert st == 405
             st, _, raw = _mobile_req(port, "/view/peer-relay/host-b/view/history")
             assert st == 200 and json.loads(raw.decode("utf-8"))["enabled"] is False

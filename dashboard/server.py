@@ -15810,6 +15810,15 @@ def _screen_http():
 _PEER_SNAPSHOT_TTL = 3.0
 _PEER_SNAPSHOT_TIMEOUT = 8.0
 _PEER_RELAY_TIMEOUT = 15.0
+# The launch itself runs the desktop readiness checks; only the spawn family
+# gets the longer wait. A dropped answer is recovered with the receipt.
+_PEER_RELAY_SPAWN_TIMEOUT = 100.0
+_PEER_RELAY_SPAWN_PATHS = frozenset({
+    "/view/spawn",
+    "/view/spawn/dirs",
+    "/view/spawn/dir-search",
+    "/view/spawn/status",
+})
 _PEER_RELAY_PREFIX = "/api/peer-relay/"
 _PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
 _PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -15827,6 +15836,10 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     "/view/terminal",
     "/view/portrait",
     "/reader-pane",
+    "/view/spawn",
+    "/view/spawn/dirs",
+    "/view/spawn/dir-search",
+    "/view/spawn/status",
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/conversation/document",
@@ -15845,6 +15858,7 @@ _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/terminal/approve",
     "/view/terminal/answer",
     "/view/terminal/escape",
+    "/view/spawn",
 })
 _PEER_STYLE_PALETTE = (
     ("◆", "diamond", "solid", "local", "#f2b65a"),
@@ -17064,7 +17078,8 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             status, ctype, raw_resp, extra_headers, head_len = _mtls_peer_relay(
-                cfg, peer, method, target, relay_path, req_headers, body_bytes, _PEER_RELAY_TIMEOUT
+                cfg, peer, method, target, relay_path, req_headers, body_bytes,
+                _PEER_RELAY_SPAWN_TIMEOUT if relay_path in _PEER_RELAY_SPAWN_PATHS else _PEER_RELAY_TIMEOUT,
             )
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")

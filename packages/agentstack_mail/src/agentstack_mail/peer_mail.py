@@ -52,6 +52,16 @@ RELAY_PATH_PREFIX = "/v1/relay/"
 MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
 MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
 _RELAY_UPSTREAM_TIMEOUT = 14.0
+# Preparing a launch is slower than a panel read; only /view/spawn waits longer.
+_RELAY_SPAWN_TIMEOUT = 100.0
+RELAY_SPAWN_PATHS = frozenset(
+    {
+        "/view/spawn",
+        "/view/spawn/dirs",
+        "/view/spawn/dir-search",
+        "/view/spawn/status",
+    }
+)
 RELAY_ALLOWED_GET_PATHS = frozenset(
     {
         "/api/edge-messages",
@@ -66,6 +76,10 @@ RELAY_ALLOWED_GET_PATHS = frozenset(
         "/view/terminal",
         "/view/portrait",
         "/reader-pane",
+        "/view/spawn",
+        "/view/spawn/dirs",
+        "/view/spawn/dir-search",
+        "/view/spawn/status",
     }
 )
 RELAY_ALLOWED_POST_PATHS = frozenset(
@@ -86,6 +100,7 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/terminal/approve",
         "/view/terminal/answer",
         "/view/terminal/escape",
+        "/view/spawn",
     }
 )
 _SECRET_KEY_RE = re.compile(
@@ -1333,7 +1348,11 @@ class PeerMailRuntime:
             if rng is not None:
                 headers["Range"] = rng
 
-        conn = http.client.HTTPConnection("127.0.0.1", listen_port, timeout=_RELAY_UPSTREAM_TIMEOUT)
+        conn = http.client.HTTPConnection(
+            "127.0.0.1",
+            listen_port,
+            timeout=_RELAY_SPAWN_TIMEOUT if relay_path in RELAY_SPAWN_PATHS else _RELAY_UPSTREAM_TIMEOUT,
+        )
         try:
             conn.request(method, target, body=payload, headers=headers)
             resp = conn.getresponse()
