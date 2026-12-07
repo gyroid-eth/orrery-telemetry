@@ -150,7 +150,7 @@ def startup_monitor(monkeypatch, isolated_provider_stall_runtime):
         server._stop_turn_stall_monitor()
 
 
-@pytest.mark.parametrize("path", ["/api/agents", "/api/agents?scope=live&days=7"])
+@pytest.mark.parametrize("path", ["/api/agents?scope=live", "/api/agents?scope=live&days=30"])
 def test_startup_scan_uses_the_first_http_roster(monkeypatch, startup_monitor, path):
     calls, observed = [], []
     scanned = threading.Event()
@@ -179,6 +179,40 @@ def test_startup_scan_uses_the_first_http_roster(monkeypatch, startup_monitor, p
             assert [row["stall_at"] for row in observed] == [startup_monitor["stall_at"]]
         finally:
             listener.join(5)
+
+
+def test_startup_scan_does_not_wait_for_all_history(monkeypatch, startup_monitor):
+    startup = server._TurnStallStartup()
+    history_started, release_history = threading.Event(), threading.Event()
+    monkeypatch.setattr(server, "_turn_stall_startup", startup)
+    monkeypatch.setattr(server, "_TURN_STALL_STARTUP_GRACE", 0)
+
+    def build(history_days, **options):
+        if history_days is None:
+            history_started.set()
+            assert release_history.wait(10)
+        return [startup_monitor]
+
+    monkeypatch.setattr(server, "build_agents", build)
+    with dashboard_http_fixture(server) as httpd, ThreadPoolExecutor(max_workers=3) as threads:
+        httpd.timeout = 5
+
+        def read_history():
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{httpd.server_port}/api/agents?days=all", timeout=10
+            ) as response:
+                return json.load(response)
+
+        threads.submit(httpd.handle_request)
+        history = threads.submit(read_history)
+        try:
+            assert history_started.wait(5)
+            scan = threads.submit(startup.first_rows, threading.Event())
+            assert scan.result(timeout=5)[0] == [startup_monitor]
+            assert not history.done()
+        finally:
+            release_history.set()
+        assert history.result(timeout=5)["agents"] == [startup_monitor]
 
 
 def test_startup_without_http_confirms_the_stop_on_the_second_scan(monkeypatch, startup_monitor):
@@ -237,7 +271,7 @@ def test_first_request_joins_a_monitor_capture_that_already_started(monkeypatch,
         try:
             assert building.wait(5)
             request = threads.submit(server._roster_response_body,
-                                     server._AGENTS_REUSE, server.HISTORY_DAYS_DEFAULT, "",
+                                     server._AGENTS_REUSE, server.HISTORY_DAYS_DEFAULT, "live",
                                      startup=startup)
             assert joined.wait(5)
         finally:

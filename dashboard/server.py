@@ -1687,6 +1687,9 @@ def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup
     An answer can be invalidated after capture returns but before its lazy
     history is ready. Never return a projection of that invalidated answer.
     """
+    if scope != "live" or history_days != HISTORY_DAYS_DEFAULT or rotation:
+        startup = None
+
     deadline = time.monotonic() + reuse.WAIT_LIMIT
     key = ("agents", history_days)
 
@@ -1826,7 +1829,7 @@ _TURN_STALL_INTERVAL = 20
 
 
 class _TurnStallStartup:
-    """Share the first HTTP capture with the first stalled-turn scan."""
+    """Share the first ordinary live poll with the first stalled-turn scan."""
 
     def __init__(self):
         self._lock = threading.Lock()
