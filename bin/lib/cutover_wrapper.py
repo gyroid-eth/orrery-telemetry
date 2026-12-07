@@ -161,6 +161,16 @@ class SystemServiceController:
                 raise ServiceControlError("agentstack-mailctl is missing")
             self._run_checked([str(cli), action], f"Failed to {action} Mail", env=dict(os.environ, AGENTSTACK_HOME=str(home)), timeout=self._timeout)
             return
+        if svc.kind in {"nohup", "pidfile"} and not svc.is_mail:
+            # A supervised-background Dashboard is recorded by pidfile, not by
+            # a launchd label or systemd unit. Its own controller owns the
+            # start/stop semantics, including the pidfile and env.sh settings.
+            cli = home / "dashboard/agentctl.sh"
+            if not cli.is_file():
+                raise ServiceControlError("dashboard/agentctl.sh is missing")
+            self._run_checked([str(cli), action], f"Failed to {action} dashboard",
+                              env=dict(os.environ, AGENTSTACK_HOME=str(home)), timeout=self._timeout)
+            return
         if not svc.target or not SAFE_UNIT_RE.fullmatch(svc.target):
             raise ServiceControlError(f"Unsafe service identifier: {svc.target!r}")
         if svc.kind == "launchd" or self._platform == "darwin":
@@ -204,12 +214,93 @@ class SystemServiceController:
         raise ServiceControlError(f"Mail did not become ready at {mcp_url} within {timeout:.1f}s")
 
 
-def _default_cli_runner(cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=120)
+def _default_cli_runner(cli: Path, args: list[str], *,
+                        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=120, env=env)
 
 def _scope_cli(home: Path) -> Path:
     checkout = Path(__file__).resolve().parents[2] / "bin/agentstack-scope-migrate"
     return checkout if checkout.is_file() else home / "bin/agentstack-scope-migrate"
+
+def _scope_root(home: Path) -> Path:
+    # scope_migrate.py derives its checkout root from bin/lib/scope_migrate.py.
+    return _scope_cli(home).parent.parent
+
+def _mail_venv_python(home: Path) -> Path | None:
+    agent_mail = (_read_json_safe(home / "install-state.json") or {}).get("agent_mail")
+    venv = agent_mail.get("candidate_venv") if isinstance(agent_mail, dict) else None
+    if not isinstance(venv, str) or not venv:
+        return None
+    python = Path(venv) / "bin/python"
+    return python if python.is_file() and os.access(python, os.X_OK) else None
+
+def _scope_python(home: Path) -> Path:
+    configured = os.environ.get("AGENTSTACK_PYTHON", "")
+    if configured:
+        candidate = Path(configured)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return _mail_venv_python(home) or Path(sys.executable)
+
+def _scope_env(home: Path, python: Path | None = None) -> dict[str, str]:
+    env = dict(os.environ, AGENTSTACK_HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
+    env["AGENTSTACK_PYTHON"] = str(python or _scope_python(home))
+    return env
+
+def _payload_blocker(home: Path) -> str:
+    """Why the installed apply/rollback payload cannot run, or an empty string."""
+    root = _scope_root(home)
+    for rel in ("scripts/lib/scope_migrate_apply.py", "bin/lib/scope_migrate.py",
+                "bin/lib/scope_migrate_data.py", "bin/lib/scope_migrate_signals.py"):
+        if not (root / rel).is_file():
+            return (f"the installed cutover payload is incomplete ({rel}); re-run "
+                    "scripts/install.sh for this checkout before stopping any service.")
+    python = _scope_python(home)
+    probe = ("import sys\nroot = sys.argv[1]\nsys.path[:0] = [root, root + '/packages/agentstack_mail/src']\n"
+             "import scripts.lib.scope_migrate_apply\n")
+    try:
+        proc = subprocess.run([str(python), "-B", "-c", probe, str(root)], capture_output=True, text=True,
+                              timeout=30, env=_scope_env(home, python))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (f"apply/rollback cannot start {python} ({type(exc).__name__}); set "
+                "AGENTSTACK_PYTHON to the Mail virtualenv or re-run scripts/install.sh before stopping any service.")
+    if proc.returncode != 0:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        reason = lines[-1] if lines else f"exit {proc.returncode}"
+        return (f"apply/rollback cannot import from {root} with {python} ({reason}); set "
+                "AGENTSTACK_PYTHON to the Mail virtualenv or re-run scripts/install.sh before stopping any service.")
+    return ""
+
+def _service_blocker(home: Path, services: list[ManagedService]) -> str:
+    """Why a planned service cannot be stopped and restarted, or an empty string."""
+    root = Path(__file__).resolve().parents[2]
+    for svc in services:
+        if svc.is_mail:
+            if svc.kind not in {"nohup", "pidfile", "mailctl", ""}:
+                return f"Mail service kind {svc.kind!r} is not supported."
+            if not any(p.is_file() and os.access(p, os.X_OK)
+                       for p in (home / "bin/agentstack-mailctl", root / "bin/agentstack-mailctl")):
+                return "agentstack-mailctl is missing; re-run scripts/install.sh before stopping any service."
+            continue
+        if svc.kind in {"nohup", "pidfile"}:
+            cli = home / "dashboard/agentctl.sh"
+            if not cli.is_file() or not os.access(cli, os.X_OK):
+                return "dashboard/agentctl.sh is missing; re-run scripts/install.sh before stopping any service."
+            continue
+        if svc.kind not in {"launchd", "systemd-user"}:
+            return f"Unsupported service kind {svc.kind!r} for {svc.id}."
+        if not svc.target or not SAFE_UNIT_RE.fullmatch(svc.target):
+            return f"Unsafe service identifier: {svc.target!r}."
+        if svc.kind == "launchd" and not svc.path:
+            return f"Missing plist path for launchd job {svc.target}."
+    return ""
+
+def _run_scope(home: Path, args: list[str], cli_runner) -> subprocess.CompletedProcess[str]:
+    cli = _scope_cli(home)
+    if cli_runner is _default_cli_runner:
+        env = _scope_env(home) if args and args[0] in {"apply", "rollback"} else None
+        return cli_runner(cli, args, env=env)
+    return cli_runner(cli, args)
 
 def _mcp_url_for(home: Path, plan: dict[str, Any] | None) -> str:
     for src in ((plan.get("mail") if isinstance(plan, dict) else None), _read_json_safe(home / "connections/local.json")):
@@ -264,7 +355,7 @@ def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_out
     return exit_code
 
 def _run_preflight(home: Path, cli_runner) -> tuple[int, dict[str, Any]]:
-    proc = cli_runner(_scope_cli(home), ["plan", "--home", str(home), "--json", "--for-cutover", "--mail-mode", "auto"])
+    proc = _run_scope(home, ["plan", "--home", str(home), "--json", "--for-cutover", "--mail-mode", "auto"], cli_runner)
     try:
         plan = json.loads(proc.stdout)
     except ValueError:
@@ -312,6 +403,17 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
               [f"cutover: {admission} ({reason})"] + _format_reasons(plan), json_output=json_output, err=True)
         return code if code != EXIT_READY else EXIT_UNKNOWN
     stop_plan = ordered_for_stop(ctrl.list_services(home, plan))
+    if cli_runner is _default_cli_runner:
+        blocker = _payload_blocker(home)
+        if blocker:
+            _emit({"status": "BLOCKED", "reason": "CUTOVER_SOURCE_REQUIRED", "home": str(home), "error": blocker},
+                  ["cutover: blocked (CUTOVER_SOURCE_REQUIRED)", f"  {blocker}"], json_output=json_output, err=True)
+            return EXIT_BLOCKED
+    blocker = _service_blocker(home, stop_plan)
+    if blocker:
+        _emit({"status": "BLOCKED", "reason": "CUTOVER_SERVICE_UNSUPPORTED", "home": str(home), "error": blocker},
+              ["cutover: blocked (CUTOVER_SERVICE_UNSUPPORTED)", f"  {blocker}"], json_output=json_output, err=True)
+        return EXIT_BLOCKED
     apply_args = ["apply", "--home", str(home), "--writers-stopped"] + (
         ["--canonical-project-id", str(canonical_project_id)] if canonical_project_id is not None else [])
     if dry_run:
@@ -338,7 +440,7 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
               [f"cutover: aborted before apply; failed to stop writers: {exc}"], json_output=json_output, err=True)
         return EXIT_BLOCKED
     try:
-        proc = cli_runner(_scope_cli(home), apply_args)
+        proc = _run_scope(home, apply_args, cli_runner)
         status, backup, detail = _parse_apply_outcome(home, proc.returncode, proc.stdout, proc.stderr)
     except KeyboardInterrupt:
         return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", _find_publishing_backup(home), "interrupted",
@@ -363,14 +465,25 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
 
 def cmd_rollback(home: Path, backup: Path, *, json_output: bool = False, controller: Any = None, cli_runner=_default_cli_runner) -> int:
     ctrl, resolved, mcp_url = controller or SystemServiceController(), backup.expanduser().resolve(), _mcp_url_for(home, None)
-    write_sentinel(home, "rollback", backup=str(resolved))
     services = ordered_for_stop(ctrl.list_services(home, None))
+    if cli_runner is _default_cli_runner:
+        blocker = _payload_blocker(home)
+        if blocker:
+            _emit({"status": "BLOCKED", "reason": "CUTOVER_SOURCE_REQUIRED", "home": str(home), "error": blocker},
+                  ["rollback: blocked (CUTOVER_SOURCE_REQUIRED)", f"  {blocker}"], json_output=json_output, err=True)
+            return EXIT_BLOCKED
+    blocker = _service_blocker(home, services)
+    if blocker:
+        _emit({"status": "BLOCKED", "reason": "CUTOVER_SERVICE_UNSUPPORTED", "home": str(home), "error": blocker},
+              ["rollback: blocked (CUTOVER_SERVICE_UNSUPPORTED)", f"  {blocker}"], json_output=json_output, err=True)
+        return EXIT_BLOCKED
+    write_sentinel(home, "rollback", backup=str(resolved))
     try:
         for svc in services:
             ctrl.stop_service(home, svc)
     except Exception as exc:
         return _fail_recovery(home, "ROLLBACK_STOP_FAILED", str(resolved), str(exc), json_output=json_output, exit_code=EXIT_BLOCKED)
-    proc = cli_runner(_scope_cli(home), ["rollback", "--home", str(home), "--writers-stopped", "--backup", str(resolved)])
+    proc = _run_scope(home, ["rollback", "--home", str(home), "--writers-stopped", "--backup", str(resolved)], cli_runner)
     out, err = proc.stdout.strip(), proc.stderr.strip()
     if proc.returncode != 0 or out not in {"CUTOVER_ROLLED_BACK", "ALREADY_ROLLED_BACK"}:
         return _fail_recovery(home, "ROLLBACK_FAILED", str(resolved), err or out or f"exit {proc.returncode}",

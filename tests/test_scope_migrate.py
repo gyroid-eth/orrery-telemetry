@@ -152,12 +152,22 @@ def test_capability_gate_cockpit_absent_vs_running_vs_explicit_false(tmp_path, m
     # 3. Upgraded Cockpit running with runtime/cockpit-service.json proving capability: PASSES.
     cockpit_state = home / "runtime/cockpit-service.json"
     cockpit_state.write_text(json.dumps({
-        "pid": os.getpid(),
+        "pid": os.getpid() + 11,
         "installed_capabilities": {"cockpit_clean_env_v1": True},
     }), encoding="utf-8")
     cockpit_state.chmod(0o600)
     gate_running_new = checks.capability_gate(state, deployment, home=home)
     assert gate_running_new["complete"] is True, gate_running_new["missing"]
+
+    # 3b. A record that names a different backend pid cannot approve it.
+    cockpit_state.write_text(json.dumps({
+        "pid": os.getpid() + 12,
+        "installed_capabilities": {"cockpit_clean_env_v1": True},
+    }), encoding="utf-8")
+    cockpit_state.chmod(0o600)
+    gate_mismatch = checks.capability_gate(state, deployment, home=home)
+    assert gate_mismatch["complete"] is False
+    assert [c["capability"] for c in gate_mismatch["missing"]] == ["cockpit_clean_env_v1"]
 
     # 4. Explicit false ALWAYS blocks even when Cockpit is stopped.
     cockpit_state.unlink()

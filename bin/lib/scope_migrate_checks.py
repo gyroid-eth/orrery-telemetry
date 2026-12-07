@@ -1041,11 +1041,20 @@ def _is_cockpit_process(arguments):
     return False
 
 
+def _is_cockpit_backend(arguments):
+    """True when argv executes the Cockpit Python backend, not just its app."""
+    if not _is_cockpit_process(arguments):
+        return False
+    return any(isinstance(arg, str) and Path(arg).name == "orrery_backend.py"
+               for arg in arguments[1:])
+
+
 def inspect_cockpit_runtime(home, state=None):
     """Read-only evidence that an ORRERY Cockpit generation is running."""
     home = Path(home)
     report = {"running": False, "state": None, "state_error": False,
-              "process_unverified": False}
+              "process_unverified": False, "backend_running": False,
+              "unmatched_backend": False}
     state_path = home / "runtime/cockpit-service.json"
     cockpit_state = None
     if os.path.lexists(state_path):
@@ -1054,13 +1063,16 @@ def inspect_cockpit_runtime(home, state=None):
         except (OSError, ValueError, CutoverError):
             report["state_error"] = True
             report["running"] = True
+    recorded_pid = None
     if cockpit_state is not None:
         report["state"] = cockpit_state
-        for key in ("supervisor_pid", "pid"):
+        for key in ("pid", "supervisor_pid"):
             candidate = cockpit_state.get(key)
-            if type(candidate) is int and _pid_alive(candidate):
-                report["running"] = True
-                break
+            if type(candidate) is int:
+                if recorded_pid is None:
+                    recorded_pid = candidate
+                if _pid_alive(candidate):
+                    report["running"] = True
 
     pid_path = home / "runtime/cockpit.pid"
     if os.path.lexists(pid_path):
@@ -1084,12 +1096,21 @@ def inspect_cockpit_runtime(home, state=None):
         return report
 
     uid = os.getuid()
+    backend_pids = set()
     for pid, process_uid, arguments in rows:
         if pid == os.getpid() or process_uid != uid:
             continue
         if _is_cockpit_process(arguments):
             report["running"] = True
-            break
+        if _is_cockpit_backend(arguments):
+            backend_pids.add(pid)
+    if backend_pids:
+        # A live backend is a generation, not merely a running process. Every
+        # observed backend must be the exact pid the Cockpit record names.
+        report["running"] = True
+        report["backend_running"] = True
+        if recorded_pid is None or any(pid != recorded_pid for pid in backend_pids):
+            report["unmatched_backend"] = True
     return report
 
 
@@ -1207,13 +1228,19 @@ def capability_gate(state, deployment=None, *, home=None):
                     source = ""
                     branch_reason = "running-generation-unverified"
                 elif runtime["running"] or runtime["state_error"]:
-                    if runtime["state_error"]:
+                    if runtime["state_error"] or runtime["unmatched_backend"]:
                         ok = False
                         source = ""
                         branch_reason = "running-generation-unverified"
                     elif rt_value is True:
                         ok = bool(declared)
                         source = "runtime/cockpit-service.json"
+                    elif runtime["backend_running"]:
+                        # A running backend is only trusted when its own record
+                        # proves the capability for that exact process.
+                        ok = False
+                        source = ""
+                        branch_reason = "running-generation-missing"
                     elif component_ok and install_value is True:
                         ok = bool(declared)
                         source = "install-state.json"

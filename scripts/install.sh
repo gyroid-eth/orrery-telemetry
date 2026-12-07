@@ -3067,6 +3067,13 @@ install_payload() {
     if [[ -f "$REPO_ROOT/bin/lib/scope_migrate_checks.py" ]]; then
       cp "$REPO_ROOT/bin/lib/scope_migrate_checks.py" "$BIN_DIR/lib/scope_migrate_checks.py"
     fi
+    # apply/rollback publish the converted pair from the installed payload, so
+    # the matching checkout-only modules ship beside the CLI. The recorded Mail
+    # virtualenv supplies agentstack_mail and its dependencies.
+    cp "$REPO_ROOT/bin/lib/scope_migrate_data.py" "$BIN_DIR/lib/scope_migrate_data.py"
+    cp "$REPO_ROOT/bin/lib/scope_migrate_signals.py" "$BIN_DIR/lib/scope_migrate_signals.py"
+    mkdir -p "$INSTALL_DIR/scripts/lib"
+    cp "$REPO_ROOT/scripts/lib/scope_migrate_apply.py" "$INSTALL_DIR/scripts/lib/scope_migrate_apply.py"
     cp "$REPO_ROOT/bin/agentstack-cutover" "$BIN_DIR/agentstack-cutover"
     cp "$REPO_ROOT/bin/lib/cutover_wrapper.py" "$BIN_DIR/lib/cutover_wrapper.py"
     cp "$REPO_ROOT/scripts/lib/launchd_helpers.sh" "$BIN_DIR/lib/launchd_helpers.sh"
@@ -6067,7 +6074,8 @@ for rel in ("hooks", "skills", "dashboard", "bin", "codex", "claude", "integrati
 # Only these fresh preparation files are core-owned; other templates/scripts
 # under the install root may belong to the operator or optional installers.
 for rel in ("templates/fresh/claude/CLAUDE.md", "templates/fresh/codex/AGENTS.md",
-            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py"):
+            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py",
+            "scripts/lib/scope_migrate_apply.py"):
     path = install_dir / rel
     if path.is_file() or path.is_symlink():
         owned_files.append(str(path))

@@ -135,6 +135,28 @@ def test_run_stops_at_preflight_without_side_effects(tmp_path, capsys, result, r
     assert list(home.rglob("*")) == []
 
 
+def test_run_refuses_before_stopping_when_installed_payload_is_incomplete(tmp_path, capsys, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    cli = home / "bin/agentstack-scope-migrate"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cli.chmod(0o700)
+    monkeypatch.setattr(cw, "_scope_cli", lambda _home: cli)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+    monkeypatch.setattr(cw, "_default_cli_runner",
+                        lambda _cli, _args, **_kw: _proc(0, stdout=json.dumps(plan)))
+
+    rc = cw.cmd_run(home.resolve(), json_output=True, controller=ctrl, cli_runner=cw._default_cli_runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["reason"] == "CUTOVER_SOURCE_REQUIRED"
+    assert "scope_migrate_apply" in payload["error"]
+    assert ctrl.events == []
+    assert not (home / cw.SENTINEL_REL).exists()
+
+
 def test_run_dry_run_makes_zero_writes_and_no_stops(tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
@@ -352,6 +374,26 @@ def test_system_controller_launchd_and_systemd_verification(tmp_path):
         ctrl_lin.stop_service(tmp_path, cw.ManagedService("bad", "systemd-user", "../bad unit"))
 
 
+def test_supervised_background_dashboard_uses_agentctl(tmp_path):
+    home = tmp_path / "home"
+    (home / "dashboard").mkdir(parents=True, mode=0o700)
+    cli = home / "dashboard/agentctl.sh"
+    cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cli.chmod(0o700)
+    calls: list[list[str]] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(list(command))
+        return _proc(0)
+
+    ctrl = cw.SystemServiceController(platform="linux", run_cmd=fake_run, sleep=lambda _s: None)
+    service = cw.ManagedService("dashboard", "nohup", str(home / "runtime/dashboard.pid"))
+    assert cw._service_blocker(home, [service]) == ""
+    ctrl.stop_service(home, service)
+    ctrl.start_service(home, service)
+    assert calls == [[str(cli), "stop"], [str(cli), "start"]]
+
+
 def test_sentinel_refuses_symlink(tmp_path):
     home = tmp_path / "home"
     real_dir = tmp_path / "elsewhere"
@@ -370,6 +412,23 @@ def _json_file(path: Path, data: dict) -> None:
 def _exports_file(path: Path, **settings: object) -> None:
     path.write_text("".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in settings.items()), encoding="utf-8")
     path.chmod(0o600)
+
+
+def _process_table_shim(directory: Path) -> Path:
+    """A sitecustomize.py that gives child processes an empty process table."""
+    directory.mkdir(parents=True, mode=0o700)
+    shim = directory / "sitecustomize.py"
+    shim.write_text(
+        "try:\n"
+        "    import scope_migrate_checks\n"
+        "except Exception:\n"
+        "    pass\n"
+        "else:\n"
+        "    scope_migrate_checks._process_table = lambda **kwargs: []\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o600)
+    return directory
 
 
 class EphemeralMailController:
@@ -420,6 +479,7 @@ class EphemeralMailController:
 def test_e2e_real_scope_migrate_preflight_apply_and_rollback(tmp_path, monkeypatch, capsys):
     tmp_path = tmp_path.resolve()
     source, projects = legacy_fixture(SimpleNamespace(root=tmp_path))
+    source.mail.parent.chmod(0o700)
     with closing(sqlite3.connect(source.mail)) as db, db:
         db.execute("UPDATE file_reservations SET released_ts='2025-01-01T00:00:00Z'")
 
@@ -428,6 +488,7 @@ def test_e2e_real_scope_migrate_preflight_apply_and_rollback(tmp_path, monkeypat
     stubs = tmp_path / "commands"
     for folder in (home / "connections", home / "mail-service/runtime", user, stubs):
         folder.mkdir(parents=True, mode=0o700)
+    home.chmod(0o700)
     for name, body in {"tmux": 'echo "no server running on fixture-socket" >&2; exit 1',
                        "systemctl": "exit 0", "launchctl": "exit 0"}.items():
         stub = stubs / name
@@ -444,6 +505,9 @@ def test_e2e_real_scope_migrate_preflight_apply_and_rollback(tmp_path, monkeypat
     monkeypatch.setenv("AGENTSTACK_SCOPE_SERVICE_MANAGER", "launchd" if sys.platform == "darwin" else "systemd")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setenv("AGENTSTACK_PYTHON", sys.executable)
+    shim_dir = _process_table_shim(tmp_path / "process-shim")
+    inherited_path = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", str(shim_dir) + (os.pathsep + inherited_path if inherited_path else ""))
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -491,6 +555,9 @@ def test_e2e_real_scope_migrate_preflight_apply_and_rollback(tmp_path, monkeypat
         cw.ManagedService("dashboard", "systemd-user", "org.example.dashboard.service"),
         cw.ManagedService("mail-server", "nohup", str(pidfile), is_mail=True),
     ]
+    for path in tmp_path.rglob("*"):
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o700)
     ctrl = EphemeralMailController("127.0.0.1", port, pidfile, services)
     ctrl.start_mail_listener()
     try:
@@ -549,6 +616,7 @@ def _run_installer_helpers(
     mail_deployment: Path,
     mcp_url: str,
     port: int,
+    python_path: str = "",
 ) -> None:
     """Run real install_payload + install_child_mcp_proxy + write_manifest into isolated home."""
     installer = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
@@ -670,6 +738,8 @@ def _run_installer_helpers(
         "PATH": path_env,
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    if python_path:
+        env["PYTHONPATH"] = python_path
     done = subprocess.run(
         ["/bin/bash", "-c", shell_script],
         cwd=str(ROOT),
@@ -686,6 +756,7 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
     """Isolated legacy upgrade with Homebrew 0775 tmux, proxy-only codex_app, and no Cockpit."""
     tmp_path = tmp_path.resolve()
     source, projects = legacy_fixture(SimpleNamespace(root=tmp_path))
+    source.mail.parent.chmod(0o700)
     with closing(sqlite3.connect(source.mail)) as db, db:
         db.execute("UPDATE file_reservations SET released_ts='2025-01-01T00:00:00Z'")
 
@@ -694,6 +765,8 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
     for folder in (home / "connections", home / "mail-service/runtime", home / "runtime",
                    home / "bin", home / "hooks", home / "skills", user):
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    home.chmod(0o700)
+    shim_dir = _process_table_shim(tmp_path / "process-shim")
 
     # Simulate standard Homebrew macOS layout: 0775 bin & Cellar dirs, symlink -> 0555 binary.
     brew_prefix = tmp_path / "opt/homebrew"
@@ -712,7 +785,7 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
     # Stub platform service manager in a safe dir.
     sys_stubs = tmp_path / "sys-stubs"
     sys_stubs.mkdir(mode=0o700)
-    for name in ("systemctl", "launchctl", "lsof"):
+    for name in ("systemctl", "launchctl", "lsof", "systemd-run"):
         stub = sys_stubs / name
         stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         stub.chmod(0o755)
@@ -780,12 +853,19 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
         mail_deployment=deployment,
         mcp_url=url,
         port=port,
+        python_path=str(shim_dir),
     )
 
     installed_cli = home / "bin/agentstack-cutover"
     installed_lib = home / "bin/lib/cutover_wrapper.py"
     assert installed_cli.is_file() and os.access(installed_cli, os.X_OK)
     assert installed_lib.is_file()
+    # The apply/rollback payload ships with the install: no checkout needed.
+    assert (home / "scripts/lib/scope_migrate_apply.py").is_file()
+    assert (home / "bin/lib/scope_migrate_data.py").is_file()
+    assert (home / "bin/lib/scope_migrate_signals.py").is_file()
+    monkeypatch.setattr(cw, "_scope_cli", lambda _home: home / "bin/agentstack-scope-migrate")
+    assert cw._payload_blocker(home) == ""
 
     manifest = json.loads((home / "install-state.json").read_text(encoding="utf-8"))
     assert manifest["resolved_tools"]["tmux"] == str(real_tmux.resolve())
@@ -807,6 +887,7 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
             "AGENTSTACK_SCOPE_TOOL_DIRS": tool_dirs,
             "AGENTSTACK_SCOPE_SERVICE_MANAGER": "launchd" if sys.platform == "darwin" else "systemd",
             "PATH": path_env,
+            "PYTHONPATH": str(shim_dir),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         # 1. Installed agentstack-cutover preflight succeeds with exit 0 (ready).
