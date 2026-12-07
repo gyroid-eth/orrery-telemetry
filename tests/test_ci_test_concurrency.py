@@ -48,6 +48,7 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
     assert compare_if and "!matrix.shard" in compare_if[1]
     assert "          SHARD_INDEX: ${{ matrix.shard || '' }}\n" in steps["Run full tests"]
     assert "          SHARD_TOTAL: ${{ matrix.shard && 4 || '' }}\n" in steps["Run full tests"]
+    assert "--dist loadfile --no-loadscope-reorder" in steps["Run full tests"]
 
     for job_id, version in (("tests-py311", "3.11"), ("tests-py314", "3.14")):
         job = jobs[job_id]

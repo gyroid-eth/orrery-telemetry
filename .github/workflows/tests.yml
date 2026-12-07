@@ -251,7 +251,9 @@ jobs:
               [[ -n "$line" ]] && files+=("$line")
             done < <(python3 scripts/ci_shard_files.py "$SHARD_INDEX" "$SHARD_TOTAL")
             [[ ${#files[@]} -gt 0 ]] || exit 1
-            PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile \
+            # ci_shard_files.py emits LPT (heaviest-duration first); disable xdist's
+            # test-count reorder so slow-per-test files start first instead of last.
+            PYTHONPATH=.:packages/agentstack_mail/src python3 -m pytest -q -n auto --dist loadfile --no-loadscope-reorder \
               --junitxml="$RUNNER_TEMP/ci-full.xml" -o junit_family=xunit1 \
               "${files[@]}"
           else
