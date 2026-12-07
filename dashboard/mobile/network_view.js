@@ -5,6 +5,11 @@ const core=window.OrreryNetworkCore;
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
+// Spawn rows carry no drawing weight. Compare only their topology so a new
+// count, a reordered result row, or a refreshed connection timestamp keeps the
+// existing SVG elements.
+const spawnKey=({source,target,kind,source_agent_id,target_agent_id})=>
+ JSON.stringify([source,target,kind||'',source_agent_id??null,target_agent_id??null]);
 const ringAgentKey=agent=>agent.mail_agent_id?`${agent.mail_instance_id}:${agent.mail_agent_id}`:agent.name;
 const NAME_WIDTH=154,NAME_HEIGHT=22;
 const mobileDefaults=()=>{
@@ -65,7 +70,10 @@ class NetworkView{
  update(snapshot){
   this.snapshot=snapshot;this.pollPeerSnapshot();
   const merged=core.mergePeerSnapshot(snapshot.agents,snapshot.graph.edges,snapshot.graph.spawn,this.peerSnap);
-  this.agents=merged.nodes;this.graphSpawn=merged.spawn;
+  // Peer snapshots arrive in whatever order the remote roster was built.
+  // Sort once here so both the layout key and the physics see a stable list.
+  const spawn=[...merged.spawn].sort((a,b)=>compare(spawnKey(a),spawnKey(b)));
+  this.agents=merged.nodes;this.graphSpawn=spawn;
   if(!this.agents.some(a=>a.name===this.selected)){
    this.selected=this.agents.find(a=>a.running)?.name||this.agents[0]?.name||'';this.userView=false;
   }
@@ -77,7 +85,7 @@ class NetworkView{
   const mail=merged.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
   this.mail=mail.map(([,edge])=>edge);
   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
-   roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn]);
+   roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn.map(spawnKey)]);
   const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineSlug||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
    a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_state,
    typeof a.ctx_used==='number'?Math.round(a.ctx_used):null,
@@ -141,25 +149,84 @@ class NetworkView{
    animation.currentTime=time*newDuration/oldDuration;
   }
  }
+ paintContext(node,g){
+  const present=typeof g.ctxUsed==='number';
+  let track=node.querySelector('.ctx-track'),glow=node.querySelector('.ctx-arc-glow'),arc=node.querySelector('.ctx-arc');
+  if(!present){
+   track?.remove();glow?.remove();arc?.remove();return;
+  }
+  const CTXR=18,C=2*Math.PI*CTXR,maxArc=C*.75,rem=Math.max(0,Math.min(1,(100-g.ctxUsed)/100)),gap=C-maxArc;
+  const trackDash=`${maxArc.toFixed(2)} ${gap.toFixed(2)}`;
+  const arcDash=`${(maxArc*rem).toFixed(2)} ${(C-maxArc*rem).toFixed(2)}`;
+  if(!track||!glow||!arc){
+   const ring=node.querySelector('.motion-ring');
+   if(!track){track=core.svgEl('circle',{class:'ctx-track',r:CTXR});node.insertBefore(track,ring);}
+   if(!glow){glow=core.svgEl('circle',{class:'ctx-arc-glow',r:CTXR});node.insertBefore(glow,ring);}
+   if(!arc){arc=core.svgEl('circle',{class:'ctx-arc',r:CTXR});node.insertBefore(arc,ring);}
+  }
+  const low=rem<.2;
+  track.setAttribute('stroke-dasharray',trackDash);
+  for(const el of [glow,arc]){
+   el.setAttribute('stroke-dasharray',arcDash);
+   el.setAttribute('class',(el===arc?'ctx-arc':'ctx-arc-glow')+(low?' ctx-low':''));
+   el.dataset.remaining=String(Math.round(rem*100));
+  }
+ }
+ // Rebuild one node's contents inside the existing <g>. Used for metadata
+ // changes (role, state, provider, size) so unchanged names never lose their
+ // element identity; the portrait children are moved as-is, never recreated.
+ updateNode(name,g,prev){
+  const entry=this.elements.node.get(name);if(!entry)return;
+  const old=entry.grp,fresh=this.renderNode(name,g);
+  const portraitSelector='.dot,.pimg,.portrait-shade,.prole';
+  const keepPortrait=(prev.displayName||'')===(g.displayName||'')&&
+   (prev.isRemote===true)===(g.isRemote===true)&&
+   (prev.machineSlug||'')===(g.machineSlug||'');
+  const portraits=keepPortrait?Array.from(old.children).filter(el=>el.matches?.(portraitSelector)):[];
+  if(portraits.length)for(const el of Array.from(fresh.children))if(el.matches?.(portraitSelector))el.remove();
+  for(const attr of Array.from(old.attributes))old.removeAttribute(attr.name);
+  for(const attr of Array.from(fresh.attributes))old.setAttribute(attr.name,attr.value);
+  delete old.__orreryLabelsDetached;
+  old.__orreryAttention=g.actState==='ask'||g.actState==='question';
+  if(portraits.length){
+   const first=portraits[0],last=portraits[portraits.length-1];
+   const children=Array.from(fresh.children);
+   const afterStart=children.findIndex(el=>{
+    const cls=el.getAttribute?.('class')||'',tag=el.tagName.toLowerCase();
+    return tag==='text'||tag==='title'||/(^|\s)(provider-badge|askbub|qbub)(\s|$)/.test(cls);
+   });
+   const before=afterStart<0?children:children.slice(0,afterStart);
+   const after=afterStart<0?[]:children.slice(afterStart);
+   for(const el of Array.from(old.children))if(!portraits.includes(el))el.remove();
+   for(const el of before)old.insertBefore(el,first);
+   for(const el of after)old.insertBefore(el,last.nextSibling);
+  }else{
+   old.replaceChildren(...fresh.children);
+  }
+  const dot=old.querySelector('.dot');
+  if(dot)dot.setAttribute('r',g.running?8:g.deg>3?7:6);
+  entry.grp=old;
+ }
  refreshMetadata(){
-  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false,cloudChanged=false;
+  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false,cloudChanged=false,labels=false,painted=false;
   const priorPhases=this.captureWorkingRingPhases();
   for(const[name,g]of this.map){
    const meta=this.metadata(agents.get(name));
    if(!Object.keys(meta).some(key=>g[key]!==meta[key]))continue;
+   const prev={...g};
    const decodeOnly=Object.keys(meta).every(key=>g[key]===meta[key]||key==='decodeTps');
+   const contextOnly=Object.keys(meta).every(key=>g[key]===meta[key]||key==='ctxUsed');
    restack=restack||['running','retired','state','actState'].some(key=>g[key]!==meta[key]);
    cloudChanged=cloudChanged||['machineName','machineGlyph','machineGlyphId','machineEmoji','machineColor','machineTone'].some(key=>g[key]!==meta[key]);
+   labels=labels||prev.displayName!==meta.displayName;
    Object.assign(g,meta);
+   if(decodeOnly){this.paintDecodeRing(this.elements.node.get(name).grp,g);continue;}
+   // Context remaining changes on almost every poll. Two dash lengths are
+   // cheaper than a fresh medallion and keep the portrait untouched.
+   if(contextOnly){this.paintContext(this.elements.node.get(name).grp,g);continue;}
    if(cloudChanged)continue;
-   const entry=this.elements.node.get(name);
-   // A decode-speed tick must not replace the <g>: replacing it would reset
-   // the layout phase and restart the ring animation from zero.
-   if(decodeOnly){this.paintDecodeRing(entry.grp,g);continue;}
-   const node=this.renderNode(name,g);
-   workingRedrawn=workingRedrawn||node.classList.contains('act-work');
-   const focused=entry.grp===document.activeElement;
-   entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
+   this.updateNode(name,g,prev);painted=true;
+   workingRedrawn=workingRedrawn||this.elements.node.get(name).grp.classList.contains('act-work');
   }
   if(cloudChanged){this.drawElements();return;}
   if(restack){
@@ -171,8 +238,9 @@ class NetworkView{
    }
    this.svg.append(...running,...attention);
   }
-  core.paint(this.map,this.elements,this.params.NSIZE);
+  if(painted||restack||labels)core.paint(this.map,this.elements,this.params.NSIZE);
   if(restack||workingRedrawn)this.syncWorkingRings(priorPhases);
+  if(labels){this.nameKey='';this.syncFocusNames();}
   if(this.highlighted)this.highlightLinks(this.highlighted);
   this.comets.raise();
   this.svg.appendChild(this.nameLayer);

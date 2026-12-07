@@ -280,11 +280,21 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       const localUrl=localPortraitURL(isRemote?baseName:pkey,true);
       const primaryUrl=slug?peerPortraitURL(slug,baseName,peerPortraitPrefix):localUrl;
       const rad=g.running?8:g.deg>3?7:6;
+      // The dot is the fallback. An <image> with a broken href paints for the
+      // length of the failed request and then disappears, which reads as a
+      // flash on every redraw. Keep the image invisible and reveal it only
+      // after it loads; the existing error path restores the dot/initials.
       const dot=svgEl('circle',{class:'dot',r:rad,style:'display:none'});
-      const img=svgEl('image',{class:'pimg',href:primaryUrl,
+      const img=svgEl('image',{class:'pimg',
         x:-NR,y:-NR,width:2*NR,height:2*NR,
         'clip-path':'url(#pclip)',
         preserveAspectRatio:'xMidYMid slice'});
+      if(img.style)img.style.visibility='hidden';
+      const showPortrait=()=>{
+        if(img.style)img.style.removeProperty('visibility');
+        if(dot.style)dot.style.display='none';
+      };
+      img.addEventListener('load',showPortrait);
       if(slug&&localUrl&&localUrl!==primaryUrl){
         img.setAttribute('data-portrait-fallback-url',localUrl);
       }
@@ -297,6 +307,7 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       grp.appendChild(img);
       grp.appendChild(svgEl('circle',{class:'portrait-shade',r:NR}));
       grp.appendChild(svgEl('circle',{class:'prole',r:NR,fill:'none'}));
+      img.setAttribute('href',primaryUrl);
     }else{
       const rad=g.running?8:g.deg>3?7:6;
       grp.appendChild(svgEl('circle',{class:'dot',r:rad}));
