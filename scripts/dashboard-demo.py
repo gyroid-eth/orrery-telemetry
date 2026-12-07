@@ -271,19 +271,19 @@ MESSAGES = (
 )
 
 ANNOTATIONS = {
-    "Bright-Curie": {"role": "Exhibit director", "emoji": "🧭", "group": "Aurora Command"},
-    "Swift-Noether": {"role": "Visual systems", "emoji": "🎛️", "group": "Aurora Command"},
-    "Calm-Turing": {"role": "Journey architect", "emoji": "🪴", "group": "Aurora Command"},
-    "Quiet-Franklin": {"role": "Archive curator", "emoji": "🗂️", "group": "Visitor Orbit"},
-    "Bold-Hopper": {"role": "Climate designer", "emoji": "🌡️", "group": "Canopy Systems"},
-    "Warm-Lovelace": {"role": "Irrigation tuner", "emoji": "💧", "group": "Canopy Systems"},
-    "Keen-Faraday": {"role": "Lumen composer", "emoji": "✨", "group": "Lumen Studio"},
-    "Gentle-Lamarr": {"role": "Soundscape editor", "emoji": "🎧", "group": "Lumen Studio"},
-    "Vivid-Feynman": {"role": "Flow cartographer", "emoji": "🗺️", "group": "Visitor Orbit"},
-    "Lively-Hubble": {"role": "Mist labeler", "emoji": "☁️", "group": "Canopy Systems"},
-    "Steady-Bose": {"role": "Glow balancer", "emoji": "🪲", "group": "Lumen Studio"},
-    "Soft-Galileo": {"role": "Legend archivist", "emoji": "📜", "group": "Visitor Orbit"},
-    "Clear-Somerville": {"role": "Dusk reviewer", "emoji": "🌙", "group": "Visitor Orbit"},
+    "Bright-Curie": {"role": "Exhibit director", "group": "Aurora Command"},
+    "Swift-Noether": {"role": "Visual systems", "group": "Aurora Command"},
+    "Calm-Turing": {"role": "Journey architect", "group": "Aurora Command"},
+    "Quiet-Franklin": {"role": "Archive curator", "group": "Visitor Orbit"},
+    "Bold-Hopper": {"role": "Climate designer", "group": "Canopy Systems"},
+    "Warm-Lovelace": {"role": "Irrigation tuner", "group": "Canopy Systems"},
+    "Keen-Faraday": {"role": "Lumen composer", "group": "Lumen Studio"},
+    "Gentle-Lamarr": {"role": "Soundscape editor", "group": "Lumen Studio"},
+    "Vivid-Feynman": {"role": "Flow cartographer", "group": "Visitor Orbit"},
+    "Lively-Hubble": {"role": "Mist labeler", "group": "Canopy Systems"},
+    "Steady-Bose": {"role": "Glow balancer", "group": "Lumen Studio"},
+    "Soft-Galileo": {"role": "Legend archivist", "group": "Visitor Orbit"},
+    "Clear-Somerville": {"role": "Dusk reviewer", "group": "Visitor Orbit"},
 }
 
 TMUX_SESSIONS = {

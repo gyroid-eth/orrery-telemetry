@@ -59,62 +59,62 @@ AGENTS: dict[str, dict[str, Any]] = {
     "Bright-Curie": {
         "id": 1, "model": "claude-opus-4-7[1m]", "program": "claude-code",
         "task": "Coordinate the fictional orbital observatory launch",
-        "role": "Mission lead", "emoji": "🧭", "group": "Signal Lab", "real": True,
+        "role": "Mission lead", "group": "Signal Lab", "real": True,
     },
     "Swift-Noether": {
         "id": 2, "model": "gpt-5.6-sol", "program": "codex-cli",
         "task": "Coordinate fictional telemetry systems",
-        "role": "Systems lead", "emoji": "🎛️", "group": "Orbit Studio", "real": True,
+        "role": "Systems lead", "group": "Orbit Studio", "real": True,
     },
     "Calm-Turing": {
         "id": 3, "model": "claude-sonnet-5", "program": "claude-code",
         "task": "Coordinate the fictional visitor signal map",
-        "role": "Journey lead", "emoji": "🪐", "group": "Lumen Studio", "real": True,
+        "role": "Journey lead", "group": "Lumen Studio", "real": True,
     },
     "Warm-Lovelace": {
         "id": 4, "model": "gpt-5.6-terra", "program": "codex-cli",
         "task": "Compose fictional navigation cards",
-        "role": "Navigation designer", "emoji": "🗺️", "group": "Signal Lab", "real": False,
+        "role": "Navigation designer", "group": "Signal Lab", "real": False,
     },
     "Bold-Hopper": {
         "id": 5, "model": "claude-sonnet-5", "program": "claude-code",
         "task": "Build fictional telemetry transforms",
-        "role": "Telemetry engineer", "emoji": "📡", "group": "Orbit Studio", "real": False,
+        "role": "Telemetry engineer", "group": "Orbit Studio", "real": False,
     },
     "Quiet-Franklin": {
         "id": 6, "model": "gpt-5.6-sol", "program": "codex-cli",
         "task": "Draft fictional constellation labels",
-        "role": "Constellation editor", "emoji": "✨", "group": "Lumen Studio", "real": False,
+        "role": "Constellation editor", "group": "Lumen Studio", "real": False,
     },
     "Keen-Faraday": {
         "id": 7, "model": "claude-haiku-4-5-20251001", "program": "claude-code",
         "task": "Tune fictional signal relays",
-        "role": "Relay tuner", "emoji": "⚡", "group": "Signal Lab", "real": False,
+        "role": "Relay tuner", "group": "Signal Lab", "real": False,
     },
     "Gentle-Lamarr": {
         "id": 8, "model": "gpt-5.6-terra", "program": "codex-cli",
         "task": "Map fictional spectrum channels",
-        "role": "Spectrum mapper", "emoji": "🌈", "group": "Orbit Studio", "real": False,
+        "role": "Spectrum mapper", "group": "Orbit Studio", "real": False,
     },
     "Steady-Bose": {
         "id": 9, "model": "claude-opus-4-7[1m]", "program": "claude-code",
         "task": "Balance fictional ambient signals",
-        "role": "Signal composer", "emoji": "🎧", "group": "Lumen Studio", "real": False,
+        "role": "Signal composer", "group": "Lumen Studio", "real": False,
     },
     "Soft-Galileo": {
         "id": 10, "model": "gpt-5.6-sol", "program": "codex-cli",
         "task": "Review fictional orbital scale cues",
-        "role": "Scale reviewer", "emoji": "🔭", "group": "Signal Lab", "real": False,
+        "role": "Scale reviewer", "group": "Signal Lab", "real": False,
     },
     "Clear-Somerville": {
         "id": 11, "model": "claude-sonnet-5", "program": "claude-code",
         "task": "Validate fictional observation notes",
-        "role": "Observation editor", "emoji": "📝", "group": "Orbit Studio", "real": False,
+        "role": "Observation editor", "group": "Orbit Studio", "real": False,
     },
     "Vivid-Feynman": {
         "id": 12, "model": "gpt-5.6-terra", "program": "codex-cli",
         "task": "Connect fictional exhibit handoffs",
-        "role": "Handoff designer", "emoji": "🔗", "group": "Lumen Studio", "real": False,
+        "role": "Handoff designer", "group": "Lumen Studio", "real": False,
     },
 }
 
@@ -835,7 +835,7 @@ def _apply_agent_add_batch(
     for name in names:
         data = AGENTS[name]
         annot["agents"][name] = {
-            "role": data["role"], "emoji": data["emoji"], "group": data["group"],
+            "role": data["role"], "group": data["group"],
         }
     _atomic_json(root / "runtime" / "annotations.json", annot)
     for name in names:
