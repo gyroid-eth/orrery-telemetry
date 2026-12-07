@@ -15695,6 +15695,39 @@ def _screen_http():
 
 _PEER_SNAPSHOT_TTL = 3.0
 _PEER_SNAPSHOT_TIMEOUT = 8.0
+_PEER_RELAY_TIMEOUT = 15.0
+_PEER_RELAY_PREFIX = "/api/peer-relay/"
+_PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
+_PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    "/view/history",
+    "/view/conversation",
+    "/view/conversation/preview",
+    "/view/conversation/diff",
+    "/view/conversation/detail",
+    "/view/conversation/document-media",
+    "/view/terminal",
+    "/view/portrait",
+    "/reader-pane",
+})
+_PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    "/view/conversation/document",
+    "/view/terminal/targets",
+    "/view/terminal/preview",
+    "/view/terminal/prepare",
+    "/view/terminal/commit",
+    "/view/terminal/cancel",
+    "/view/terminal/status",
+    "/view/terminal/image",
+    "/view/terminal/file",
+    "/view/terminal/keys",
+    "/view/terminal/interrupt",
+    "/view/terminal/steer",
+    "/view/terminal/approve",
+    "/view/terminal/answer",
+    "/view/terminal/escape",
+})
 _PEER_REMOTE_STYLES = (
     ("▲", "triangle", "dashed", "peer-a"),
     ("●", "circle", "dotted", "peer-b"),
@@ -15702,6 +15735,59 @@ _PEER_REMOTE_STYLES = (
 )
 _PEER_SNAPSHOT_LOCK = threading.Lock()
 _PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
+_PEER_LAST_LIVE_ROSTER: dict[str, dict] = {}
+
+
+def _sanitize_peer_relay_header(raw: str | None, *, max_len: int = 256) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > max_len:
+        return None
+    if not all(0x20 <= ord(c) < 0x7F for c in val):
+        return None
+    return val
+
+
+def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str] | None:
+    method_upper = method.upper() if isinstance(method, str) else ""
+    if method_upper not in {"GET", "HEAD", "POST"}:
+        return None
+    if not isinstance(raw_target, str) or not raw_target.startswith("/"):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_target) or "#" in raw_target or "\\" in raw_target:
+        return None
+    lowered = raw_target.lower()
+    if "//" in raw_target or ".." in raw_target or any(
+        tok in lowered for tok in ("%2e", "%2f", "%5c", "%00", "%0d", "%0a")
+    ):
+        return None
+    path, sep, query = raw_target.partition("?")
+    if "%" in path:
+        return None
+    if method_upper in {"GET", "HEAD"}:
+        if path not in _PEER_RELAY_ALLOWED_GET_PATHS:
+            return None
+        return path, (f"{path}?{query}" if sep else path)
+    if sep or path not in _PEER_RELAY_ALLOWED_POST_PATHS:
+        return None
+    return path, path
+
+
+def _parse_peer_relay_request(method: str, raw_request_target: str) -> tuple[str, str, str] | None:
+    if not isinstance(raw_request_target, str) or not raw_request_target.startswith(_PEER_RELAY_PREFIX):
+        return None
+    rest = raw_request_target[len(_PEER_RELAY_PREFIX):]
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in rest) or "#" in rest or "\\" in rest:
+        return None
+    peer_label, sep, tail_rest = rest.partition("/")
+    if not sep or not _PEER_LABEL_RE.fullmatch(peer_label) or ".." in peer_label:
+        return None
+    validated = _validate_peer_relay_target(method, "/" + tail_rest)
+    if validated is None:
+        return None
+    relay_path, target = validated
+    return peer_label, relay_path, target
 
 
 class _PeerSnapshotError(Exception):
@@ -15795,6 +15881,65 @@ def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
     if not isinstance(data, dict):
         raise ValueError("invalid JSON object")
     return data
+
+
+def _mtls_peer_relay(
+    cfg: dict,
+    peer: dict,
+    method: str,
+    target: str,
+    relay_path: str,
+    req_headers: dict[str, str],
+    body_bytes: bytes | None,
+    timeout: float,
+) -> tuple[int, str, bytes, list[tuple[str, str]], str | None]:
+    parsed = urlparse(peer["base_url"])
+    ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cfg["tls_cert_path"], keyfile=cfg["tls_key_path"])
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=timeout)
+    try:
+        conn.connect()
+        peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
+            raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
+        headers: dict[str, str] = {"Connection": "close"}
+        if method == "POST":
+            payload = body_bytes if body_bytes is not None else b""
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(payload))
+        else:
+            payload = None
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+            val = _sanitize_peer_relay_header(req_headers.get(hdr))
+            if val is not None:
+                headers[hdr] = val
+        if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            rng = _sanitize_peer_relay_header(req_headers.get("Range"))
+            if rng is not None:
+                headers["Range"] = rng
+        conn.request(method, "/v1/relay" + target, body=payload, headers=headers)
+        resp = conn.getresponse()
+        status = int(resp.status)
+        content_type = _sanitize_peer_relay_header(resp.getheader("Content-Type")) or "application/octet-stream"
+        extra_headers: list[tuple[str, str]] = []
+        for passthrough in ("Accept-Ranges", "Content-Range"):
+            pval = _sanitize_peer_relay_header(resp.getheader(passthrough))
+            if pval is not None:
+                extra_headers.append((passthrough, pval))
+        head_len: str | None = None
+        if method == "HEAD":
+            upstream_len = resp.getheader("Content-Length")
+            if upstream_len is not None and upstream_len.isascii() and upstream_len.isdigit():
+                head_len = upstream_len
+            raw = b""
+        else:
+            raw = resp.read(_PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+            if len(raw) > _PEER_RELAY_MAX_RESPONSE_BYTES:
+                raise _PeerSnapshotError(502, "peer relay response too large")
+        return status, content_type, raw, extra_headers, head_len
+    finally:
+        conn.close()
 
 
 def _parse_peer_edge_ts(raw) -> int:
@@ -15920,31 +16065,74 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
     return entry
 
 
+def _get_last_live_roster(peer: dict) -> dict | None:
+    entry = _PEER_LAST_LIVE_ROSTER.get(peer["label"])
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("base_url") not in (None, peer["base_url"]):
+        return None
+    if entry.get("cert_sha256") not in (None, peer["cert_sha256"]):
+        return None
+    if not isinstance(entry.get("agents"), list):
+        return None
+    return entry
+
+
 def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
     cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
     with _PEER_SNAPSHOT_LOCK:
         cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+        last_live = _get_last_live_roster(peer)
     if cached is not None and (time.monotonic() - cached["fetched_at"]) < _PEER_SNAPSHOT_TTL:
-        return ("connected", "Connected", False, cached["synced_at"], "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []))
+        return (
+            "connected", "Connected", bool(cached.get("directory_stale", False)), cached["synced_at"],
+            "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []),
+        )
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
         raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
+        roster_observed = resp.get("roster_observed")
+        roster_stale = bool(resp.get("roster_stale", False))
+        unobserved_or_stale_empty = (roster_observed is False) or (roster_stale and not raw_agents)
+        if unobserved_or_stale_empty:
+            with _PEER_SNAPSHOT_LOCK:
+                last_live = _get_last_live_roster(peer)
+            if last_live is not None:
+                retained_agents = list(last_live["agents"])
+                synced_at = last_live.get("synced_at")
+            else:
+                retained_agents = []
+                synced_at = None
+            with _PEER_SNAPSHOT_LOCK:
+                _PEER_SNAPSHOT_CACHE[cache_key] = {
+                    "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": True,
+                    "agents": list(retained_agents), "peer_edges": list(raw_edges),
+                }
+            return ("connected", "Connected", True, synced_at, "verified", None, list(retained_agents), list(raw_edges))
         synced_at = int(time.time())
+        directory_stale = roster_stale
         with _PEER_SNAPSHOT_LOCK:
+            _PEER_LAST_LIVE_ROSTER[peer["label"]] = {
+                "base_url": peer["base_url"], "cert_sha256": peer["cert_sha256"],
+                "synced_at": synced_at, "agents": list(raw_agents),
+            }
             _PEER_SNAPSHOT_CACHE[cache_key] = {
-                "fetched_at": time.monotonic(), "synced_at": synced_at,
+                "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": directory_stale,
                 "agents": list(raw_agents), "peer_edges": list(raw_edges),
             }
-        return ("connected", "Connected", False, synced_at, "verified", None, list(raw_agents), list(raw_edges))
+        return ("connected", "Connected", directory_stale, synced_at, "verified", None, list(raw_agents), list(raw_edges))
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
         retry = now_epoch + int(_PEER_SNAPSHOT_TTL)
         if cached is not None:
             return ("degraded", "Degraded", True, cached["synced_at"], "failed" if auth == "failed" else "verified", retry,
                     list(cached["agents"]), list(cached.get("peer_edges") or []))
+        if last_live is not None:
+            return ("degraded", "Degraded", True, last_live.get("synced_at"), "failed" if auth == "failed" else "verified", retry,
+                    list(last_live["agents"]), [])
         return ("offline", "Offline", False, None, auth, retry, [], [])
 
 
@@ -16060,6 +16248,90 @@ def _peer_snapshot_payload() -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _handle_peer_relay(self, method: str):
+        parsed = _parse_peer_relay_request(method, self.path)
+        if parsed is None:
+            self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
+            return
+        peer_label, relay_path, target = parsed
+        cfg = _load_peer_snapshot_config()
+        if cfg is None:
+            self._send(404, b'{"ok":false,"error":"peer_mail_unconfigured"}', "application/json; charset=utf-8")
+            return
+        peer = next((p for lbl, p in cfg["peers"].items() if lbl.lower() == peer_label.lower()), None)
+        if peer is None:
+            self._send(404, b'{"ok":false,"error":"unknown_peer"}', "application/json; charset=utf-8")
+            return
+
+        body_bytes: bytes | None = None
+        if method == "POST":
+            content_type = self.headers.get_content_type().lower()
+            if content_type != "application/json":
+                self._send(
+                    415,
+                    json.dumps({"ok": False, "error": "Content-Type must be application/json"}).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+                return
+            origin = (self.headers.get("Origin") or "").strip()
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if origin or fetch_site:
+                if ((origin and not legacy_http_admission.origin_matches(origin, self._legacy_origins))
+                        or (fetch_site and fetch_site != "same-origin")):
+                    self.close_connection = True
+                    self._send(
+                        403,
+                        json.dumps({"ok": False, "error": "cross-origin POST rejected"}).encode("utf-8"),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+            if self.headers.get("Transfer-Encoding"):
+                self._send(400, b'{"ok":false,"error":"invalid_request"}', "application/json; charset=utf-8")
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                self._send(400, b'{"ok":false,"error":"invalid_content_length"}', "application/json; charset=utf-8")
+                return
+            content_length = int(lengths[0])
+            if content_length > _PEER_RELAY_MAX_POST_BYTES:
+                self._send(413, b'{"ok":false,"error":"payload_too_large"}', "application/json; charset=utf-8")
+                return
+            body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+            if len(body_bytes) != content_length:
+                self._send(400, b'{"ok":false,"error":"truncated_request_body"}', "application/json; charset=utf-8")
+                return
+
+        req_headers: dict[str, str] = {}
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+            val = _sanitize_peer_relay_header(self.headers.get(hdr))
+            if val is not None:
+                req_headers[hdr] = val
+        if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            rng = _sanitize_peer_relay_header(self.headers.get("Range"))
+            if rng is not None:
+                req_headers["Range"] = rng
+
+        try:
+            status, ctype, raw_resp, extra_headers, head_len = _mtls_peer_relay(
+                cfg, peer, method, target, relay_path, req_headers, body_bytes, _PEER_RELAY_TIMEOUT
+            )
+        except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
+            self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
+            return
+
+        if method == "POST":
+            invalidate_display_reuse()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        length_val = head_len if (method == "HEAD" and head_len is not None) else str(len(raw_resp))
+        self.send_header("Content-Length", length_val)
+        self.send_header("Cache-Control", "no-store")
+        for key, value in extra_headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if method != "HEAD":
+            self.wfile.write(raw_resp)
+
     def _phone_serve(self):
         def reply(code, payload):
             self._send(code, json.dumps(payload).encode(), 'application/json; charset=utf-8')
@@ -16342,6 +16614,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         if GLOBAL_MODE and is_public_static(urlparse(self.path).path):
             self.do_GET()
+        elif not GLOBAL_MODE and self.path.startswith(_PEER_RELAY_PREFIX):
+            self._handle_peer_relay("HEAD")
         else:self.send_error(501,'Unsupported method')
 
     def do_GET(self):
@@ -16538,6 +16812,8 @@ class Handler(BaseHTTPRequestHandler):
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
                 "application/json; charset=utf-8",
             )
+        elif self.path.startswith(_PEER_RELAY_PREFIX):
+            self._handle_peer_relay("GET")
         elif _HISTORY_BINDING_PATH.fullmatch(path):
             # One agent's conversation binding for the cockpit's History
             # reader: the live roster's verdict without the roster (API 36).
@@ -16799,6 +17075,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200 if result.get('ok') else 409,json.dumps(result,ensure_ascii=False).encode(),'application/json; charset=utf-8')
             except Exception as exc:
                 self._global_failure(exc)
+            return
+        if self.path.startswith(_PEER_RELAY_PREFIX):
+            self._handle_peer_relay("POST")
             return
         if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
