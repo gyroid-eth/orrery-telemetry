@@ -108,7 +108,7 @@ def test_desktop_and_mobile_wire_peer_snapshot_with_valid_js(tmp_path: Path) -> 
     m = re.search(r"async function netTick\(\)\{.*?\n\}", html, re.S)
     assert m is not None and "/api/peer-snapshot" in m.group(0) and "mergePeerSnapshot(" in m.group(0)
     mob = (ROOT / "dashboard/mobile/network_view.js").read_text(encoding="utf-8")
-    assert "/api/peer-snapshot" in mob and "mergePeerSnapshot(" in mob
+    assert "/view/peer-snapshot" in mob and "mergePeerSnapshot(" in mob
     subprocess.run([node, "--check", str(ROOT / "dashboard/mobile/network_view.js")], check=True, capture_output=True, text=True, timeout=15)
     for idx, src in enumerate(b for a, b in re.findall(r"<script([^>]*)>(.*?)</script>", html, re.S) if "src=" not in a and "application/json" not in a and b.strip()):
         p = tmp_path / f"inline_{idx}.js"; p.write_text(src, encoding="utf-8")

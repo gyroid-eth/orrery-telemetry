@@ -48,6 +48,7 @@ AGENTS_TIMEOUT = 6
 PUSH_AGENTS_TIMEOUT = 20
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
+PEER_SNAPSHOT_ROUTE = '/view/peer-snapshot'
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -145,6 +146,10 @@ class Upstream:
         data = self._read('/api/quotas', 'application/json', MAX_UPSTREAM_BYTES, timeout=USAGE_TIMEOUT)
         raw = mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
         return mobile_usage.project(raw, now=int(time.time()))
+
+    def peer_snapshot(self):
+        data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
+        return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
 
     def spawn_catalog(self):
         return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
@@ -428,7 +433,8 @@ class Handler(BaseHTTPRequestHandler):
                     or any(self.headers.get_all(h,[]) for h in ('Content-Encoding','Expect'))):return False
         elif len(lengths)>1 or (lengths and lengths[0]!='0'):return False
         path, _, query = target.partition('?')
-        encoded_query = self.command in {'GET', 'HEAD'} and path in SPAWN_FOLDER_ROUTES
+        # The peer snapshot handler rejects all queries, including encoded ones.
+        encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path == PEER_SNAPSHOT_ROUTE)
         return (target == self.path and target.startswith('/') and not target.startswith('//')
                 and '#' not in target and '\\' not in target and '%' not in path
                 and (encoded_query or '%' not in query))
@@ -477,6 +483,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.server.mobile_upstream.usage())
             except (OSError, ValueError):
                 self._send(503, {'error': 'usage_unavailable'})
+            return
+        if parts.path == PEER_SNAPSHOT_ROUTE:
+            if '?' in self.path:
+                self._send(400, {'error': 'invalid_peer_snapshot_query'});return
+            if self.command == 'HEAD':
+                self._send(200, b'');return
+            try:
+                payload = self.server.mobile_upstream.peer_snapshot()
+                body = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
+                self.server.record_peer_names(payload)
+            except (OSError, ValueError):
+                self._send(503, {'error': 'peer_snapshot_unavailable'})
+            else:
+                self._send(200, body)
             return
         if parts.path=='/view/conversation' and self.server.mobile_config.history_enabled:
             # The phone selects an agent from the published roster and may
@@ -600,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
             window=query.get('window',['day'])[0];nm=query.get('name',[''])[0]
             if set(query)-{'name','window'} or any(len(v)!=1 for v in query.values()) or window not in WINDOWS or not NAME.fullmatch(nm):
                 self._send(400,{'ok':False,'error':'invalid_portrait'});return
-            if not self.server.mobile_store.known_agent(window,nm):
+            if not (self.server.mobile_store.known_agent(window,nm) or self.server.known_peer_agent(nm)):
                 self._send(404,{'ok':False,'error':'portrait_unavailable'});return
             if self.command=='HEAD':self._send(200,b'','image/png');return
             try:self._send(200,Upstream(self.server.mobile_config.upstream_port).portrait(nm),'image/png')
@@ -856,6 +876,31 @@ class Handler(BaseHTTPRequestHandler):
 class ReaderServer(ThreadingHTTPServer):
     # Tailscale Serve opens one backend connection per parallel desktop asset request.
     request_queue_size = 128
+
+    def __init__(self, server_address, handler_class, bind_and_activate=True):
+        super().__init__(server_address, handler_class, bind_and_activate)
+        self._peer_names_lock = threading.Lock()
+        self._peer_names = set()
+
+    def record_peer_names(self, payload):
+        agents = payload.get('agents')
+        if not isinstance(agents, list):
+            raise ValueError('invalid_peer_snapshot')
+        names = set()
+        for agent in agents:
+            if not isinstance(agent, dict) or agent.get('isLocal') is not False or agent.get('shareable') is False:
+                continue
+            name = agent.get('name')
+            if isinstance(name, str) and NAME.fullmatch(name):
+                names.add(name)
+                if len(names) == 200:
+                    break
+        with self._peer_names_lock:
+            self._peer_names = names
+
+    def known_peer_agent(self, name):
+        with self._peer_names_lock:
+            return name in self._peer_names
 
     def server_close(self):
         if hasattr(self,'mobile_push'):self.mobile_push.close()
