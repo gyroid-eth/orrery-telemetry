@@ -1139,9 +1139,11 @@ html[data-demo="on"] .reader-bar::after{
 /* SmoothUI's scrubber shape (MIT, smoothui.dev), in cockpit colours: a 30px
    track, a soft fill, a hairline tick between stops, a capsule thumb. The
    recorded level sits under the thumb; there are no numbers by design. */
-.reader-effort{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.reader-effort{display:flex;align-items:center;gap:10px;flex:1;min-width:0;flex-wrap:wrap}
+.reader-effort-note{flex-basis:100%;font:10px/1.25 var(--sans);color:var(--ink-faint);margin-top:-3px}
 .reader-scrubber{position:relative;flex:1;min-width:72px;height:30px;border-radius:8px;
   background:color-mix(in srgb,var(--ink) 7%,transparent);overflow:hidden;pointer-events:none}
+.reader-scrubber[tabindex]{pointer-events:auto;touch-action:none}
 .reader-scrubber-fill{position:absolute;inset:0 auto 0 0;border-radius:8px;
   background:color-mix(in srgb,var(--amber) 26%,transparent);
   transition:width 150ms cubic-bezier(.23,1,.32,1)}

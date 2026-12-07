@@ -1645,7 +1645,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None,message_read=None,before_submit_key=None):
+           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1719,6 +1719,10 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'input_not_found')
         if before.waiting:
             return defer('refused', 'editor_waiting')
+        if require_idle and (before.running or before.codex_queue_hint):
+            return defer('refused', 'agent_working')
+        if require_idle and not before.empty:
+            return defer('refused', 'editor_not_empty')
         resuming=not before.empty
         if (not resuming and text in {'/mcp', '/exit'} and not before.has_output_generation
                 and (before.key_state is None or before.editor not in {'agy', 'dsh'})):

@@ -1575,6 +1575,12 @@
   .tm-summary .ts-row{display:flex;gap:8px;align-items:baseline}
   .tm-summary .ts-row b{flex:none;width:42px;color:var(--amber);font-weight:600;
     font-size:10px;letter-spacing:1.5px;text-transform:uppercase}
+  .tm-summary .ts-effort{display:block}
+  .tm-summary .ts-effort b{display:block;margin-bottom:2px}
+  .tm-summary .ts-effort .effort-orbit{max-width:360px}
+  .tm-summary .ts-effort .effort-range{position:absolute;top:16px;left:0;width:100%;
+    height:44px;opacity:0;margin:0;padding:0;border:0;cursor:ew-resize}
+  .tm-summary .ts-effort .effort-caption{font-size:11px;color:var(--bone-dim)}
   .tm-summary .ts-live{color:var(--cyan)}
   .tm-summary .ts-empty{color:var(--bone-dim);font-style:italic}
   .tm-summary .ts-gauge{display:inline-block;width:74px;height:3px;
@@ -37786,12 +37792,29 @@ function renderPanelSummary(name, a, g){
           ? ` <span class="ts-empty">· last ${esc(lastDisp)}</span>`:''));
     if(actState) rows.push(`<div class="ts-row"><b>state</b><span>${STL[actState]||'—'}${tm}</span></div>`);
   }
+  const efforts=Array.isArray(a.efforts)?a.efforts:[];
+  const effortLive=(a.running===true||g.running===true)&&a.effort_live===true&&efforts.length>1;
+  if(effortLive) rows.push('<div class="ts-row ts-effort"><b>effort</b><span id="tm-effort"></span></div>');
   const taskHtml=task?esc(task):'<span class="ts-empty">(no task recorded)</span>';
   rows.push(`<div class="ts-row"><b>task</b><span>${taskHtml}</span></div>`);
   if(live) rows.push(`<div class="ts-row"><b>live</b><span class="ts-live">${esc(live)}</span></div>`);
   if(deliv>0) rows.push(`<div class="ts-row"><b>out</b><span>¶ ${deliv} logs</span></div>`);
   box.innerHTML=rows.join('');
+  if(effortLive){
+    const host=TM('tm-effort');
+    if(host)EffortSlider.mount(host,{levels:efforts,value:a.effort,live:true,
+      onCommit:value=>changeLiveEffort(name,value,a.session_action_revision)});
+  }
   box.setAttribute('aria-hidden', rows.length?'false':'true');
+}
+async function changeLiveEffort(name,value,expected){
+  try{
+    const r=await fetch('/api/jump',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({session:name,effort:value,...(expected?{expected_start:expected}:{})})});
+    const j=await r.json();
+    if(!j.ok)throw Error(j.error||'Effort was not changed');
+    toast('▸ EFFORT','> '+name+'  ::  '+value+' sent; the next request applies it');
+  }catch(e){toast('✕ FAIL','> '+(e.message||e),true);}
 }
 // ── HISTORY (Task E + Task G+) ─────────────────────────────────
 //   detail panel の常時可視タイムライン。/api/agent-history を 1 回叩いて
@@ -38682,7 +38705,7 @@ const SPM_ADVANCED_KEY='agentdash.spawn.advanced';
 
 /* Optional effort stays separate from the slider's neutral display position. */
 window.EffortSlider={
-  mount(host,{levels,value,onChange}){
+  mount(host,{levels,value,onChange,onCommit,live=false}){
     host.replaceChildren();
     const choices=[...new Set((levels||[]).filter(v=>typeof v==='string'&&v))];
     const element=(tag,className,text)=>{const e=document.createElement(tag);e.className=className;if(text)e.textContent=text;return e;};
@@ -38715,13 +38738,14 @@ window.EffortSlider={
       output.style.left=`clamp(36px, ${x/3}%, calc(100% - 36px))`;
       [halo,ring,dot].forEach(e=>{e.setAttribute('cx',x);e.setAttribute('cy',y(x));});
       progress.setAttribute('stroke-dasharray',(neutral||choices.length===1?0:index/(choices.length-1)*100)+' 100');
-      caption.textContent=neutral?'Uses your settings':'Custom setting';reset.hidden=neutral;
+      caption.textContent=live?(neutral?'Read from the harness':'Recorded effort'):(neutral?'Uses your settings':'Custom setting');reset.hidden=live||neutral;
     }
-    function choose(){selected=choices[Number(input.value)];paint();onChange(selected);}
+    function choose(){selected=choices[Number(input.value)];paint();if(!live)onChange(selected);}
     input.addEventListener('input',choose);
+    input.addEventListener('change',()=>{if(live&&onCommit&&selected!==null)onCommit(selected);});
     // A click on the neutral stop also explicitly chooses that effort.
     input.addEventListener('pointerup',()=>{if(selected===null)choose();});
-    reset.addEventListener('click',()=>{selected=null;paint();onChange(null);input.focus({preventScroll:true});});
+    reset.addEventListener('click',()=>{selected=null;paint();if(!live)onChange(null);input.focus({preventScroll:true});});
     paint();
   },
 };

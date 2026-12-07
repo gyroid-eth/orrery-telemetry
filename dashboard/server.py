@@ -3141,9 +3141,13 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             size = size if type(size) is int and size > 0 else None
             used = status.get("ctx_used")
             used = used if size is not None and type(used) is int and 0 <= used <= 100 else None
+            levels = _live_effort_levels("antigravity", plan.get("model") or status.get("model_id"))
             return {"cwd": agent_card.absolute_cwd(plan.get("cwd")),
                     "model_id": agent_card.native_model_id(status.get("model_id")) or plan.get("model"),
                     "effort": status.get("effort") or plan.get("effort"),
+                    "efforts": levels,
+                    "effort_live": bool(levels and row.get("running") is True
+                                        and not (FRESH_MODE or GLOBAL_MODE)),
                     "act_state": status.get("activity"),
                     "parent_state": "top" if plan.get("standalone") is True else "child",
                     "parent_agent": state.get("parent_agent"),
@@ -3304,6 +3308,11 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             computer = _card_claude_screen_mode(
                 screen_launch, servers.get("orrery-screen"), registration["project_key"])
 
+    if kind in {"claude", "codex", "antigravity"} and row.get("running") is True:
+        levels = _live_effort_levels(kind, model or row.get("model"))
+        if levels:
+            effort_extra.update({"efforts": list(levels), "effort_live":
+                                 not (FRESH_MODE or GLOBAL_MODE)})
     if (row.get("running") and kind in (None, "claude") and session.get("mail_disabled") == "1"
             and session.get("mail_disabled_reason") in _CLAUDE_MAIL_UNAVAILABLE):
         marker = session.get("claude_conversation_tools", "")
@@ -11846,8 +11855,76 @@ def _write_effort_state(directory: str, value, revision: int) -> dict:
     return payload
 
 
+_LIVE_EFFORT_HARNESSES = {
+    "claude": "claude", "claude-code": "claude",
+    "codex": "codex", "codex-cli": "codex",
+    "antigravity": "antigravity",
+}
+
+
+def _live_effort_kind(program):
+    if program == "dsh":
+        return "dsh"
+    return _LIVE_EFFORT_HARNESSES.get(program)
+
+
+def _live_effort_levels(kind, model=None):
+    """The levels the harness catalog already advertises for this harness."""
+    if kind == "claude":
+        levels, _default = claude_models_mod.effort_policy(model or "")
+        return tuple(levels or claude_models_mod.EFFORT_LEVELS)
+    if kind == "codex":
+        policy = codex_models.BUNDLED_EFFORTS.get(model or "")
+        return tuple(policy.supported if policy else
+                     ("low", "medium", "high", "xhigh", "max", "ultra"))
+    if kind == "antigravity":
+        # gemini_provider_runtime._EFFORTS, kept here as the public catalog order.
+        return ("low", "medium", "high", "xhigh")
+    return ()
+
+
+def _live_effort_command(kind, value):
+    return f"/model --reasoning={value}" if kind == "codex" else f"/effort {value}"
+
+
+def _apply_live_effort_text(session, kind, program, value, expected):
+    """Type the harness's own effort command into the launch the user saw."""
+    if not _expected_action_launch(session, expected, program):
+        return {"ok": False, "error": "The agent changed. Refresh to continue"}
+    sessions = tmux_state()
+    live = sessions.get(session)
+    if not live or not re.fullmatch(r"\$\d+", live.get("session_id", "")):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "Only a running agent can change effort"}
+    target_format = "#{session_name}|#{session_created}|#{pid}|#{pane_id}"
+    selector = live["session_id"]
+
+    def observed_target():
+        return _tmux(["display-message", "-t", selector, "-p", target_format]).strip()
+
+    observed = observed_target()
+    fields = observed.split("|")
+    if (len(fields) != 4 or fields[0] != session or not fields[1].isdigit()
+            or not fields[2].isdigit() or not re.fullmatch(r"%\d+", fields[3])
+            or fields[1:3] != [str(live["created"]), str(live["server_pid"])]):
+        return {"ok": False, "error": "The agent's tmux session changed before the change"}
+    pane = fields[3]
+
+    def admit():
+        return observed_target() == observed and _expected_action_launch(session, expected, program)
+
+    error = _MODE_API['runtime_tmux_api']()['submit_terminal_text'](
+        lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
+        admit, pane, _live_effort_command(kind, value),
+        activity=lambda screen: harness_activity.parse_activity(screen, program))
+    if error:
+        return {"ok": False, "error": error, "error_code": "effort_not_live"}
+    return {"ok": True, "session": session, "action": "effort",
+            "pending": True, "reset": False, "value": value}
+
+
 def apply_effort_change(session: str, value, expected=None) -> dict:
-    """Change a running dsh child's next-request effort; never restarts it."""
+    """Change a running agent's next-request effort; never restarts it."""
     if not _valid(session):
         return {"ok": False, "error": "invalid session name"}
     if value is not None and (not isinstance(value, str) or not _EFFORT_TOKEN.fullmatch(value)):
@@ -11858,9 +11935,23 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     row = lookup_agent(session)
     if not row:
         return {"ok": False, "error": "agent not found", "error_code": "effort_not_live"}
-    if row.get("running") is not True or row.get("program") != "dsh":
+    program = row.get("program") or ""
+    kind = _live_effort_kind(program)
+    if row.get("running") is not True or kind is None:
         return {"ok": False, "error_code": "effort_not_live",
-                "error": "Only a running dsh agent can change effort"}
+                "error": "This harness applies effort at launch"}
+    if kind != "dsh":
+        declared = row.get("efforts")
+        levels = (tuple(level for level in declared if isinstance(level, str))
+                  if isinstance(declared, list) and declared
+                  else _live_effort_levels(kind, row.get("model")))
+        if value is None:
+            return {"ok": False, "error_code": "effort_not_declared",
+                    "error": "Choose a specific effort level"}
+        if value not in levels:
+            return {"ok": False, "error_code": "effort_not_declared",
+                    "error": "effort not supported for model"}
+        return _apply_live_effort_text(session, kind, program, value, expected)
     state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
     if (state.get("agent_name") != session or state.get("program") != "dsh"
             or state.get("launch_origin") != "child"):
