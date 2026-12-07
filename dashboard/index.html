@@ -2497,6 +2497,10 @@
           <span class="lab">Link force</span><span class="val"></span>
           <input type="range" min="0" max="0.15" step="0.005" aria-label="Link spring">
         </div>
+        <div class="st-row" data-p="FRAME">
+          <span class="lab">Frame repel</span><span class="val"></span>
+          <input type="range" min="0" max="1.5" step="0.05" aria-label="Frame repel">
+        </div>
         <div class="st-row" data-p="MGAP" data-multimachine-param="1" hidden>
           <span class="lab">Machine gap</span><span class="val"></span>
           <input type="range" min="0" max="240" step="4" aria-label="Machine gap">
@@ -34911,7 +34915,7 @@ const NR=13;  // 肖像ノード半径（基準値。表示サイズは NSIZE/NR
    状態バッジ(!/?/z)・名前・役割チップが全て一体で拡縮し協調する（座標固定要素も追従）。 */
 const NETP_DEF=window.OrreryNetworkCore.defaults;
 let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
-    KR=NETP_DEF.KR, GR=NETP_DEF.GR, KS=NETP_DEF.KS,
+    KR=NETP_DEF.KR, GR=NETP_DEF.GR, KS=NETP_DEF.KS, FRAME=NETP_DEF.FRAME,
     MGAP=NETP_DEF.MGAP, MREPEL=NETP_DEF.MREPEL, MCOHESION=NETP_DEF.MCOHESION,
     XLEN=NETP_DEF.XLEN, XSPRING=NETP_DEF.XSPRING;
 (function loadNetParams(){
@@ -34923,6 +34927,7 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
     if(typeof s.KR==='number'&&isFinite(s.KR))KR=s.KR;
     if(typeof s.GR==='number'&&isFinite(s.GR))GR=s.GR;
     if(typeof s.KS==='number'&&isFinite(s.KS))KS=s.KS;
+    if(typeof s.FRAME==='number'&&isFinite(s.FRAME))FRAME=s.FRAME;
     if(typeof s.MGAP==='number'&&isFinite(s.MGAP))MGAP=s.MGAP;
     if(typeof s.MREPEL==='number'&&isFinite(s.MREPEL))MREPEL=s.MREPEL;
     if(typeof s.MCOHESION==='number'&&isFinite(s.MCOHESION))MCOHESION=s.MCOHESION;
@@ -34936,11 +34941,11 @@ let NSIZE=NETP_DEF.NSIZE, L=NETP_DEF.L, LWMUL=NETP_DEF.LWMUL,
     const raw=new URLSearchParams(location.search).get('tune');
     if(raw){
       const lim={NSIZE:[6,40],L:[40,400],LWMUL:[.2,4],
-                 KR:[200,20000],GR:[0,.2],KS:[0,.2],
+                 KR:[200,20000],GR:[0,.2],KS:[0,.2],FRAME:[0,1.5],
                  MGAP:[0,240],MREPEL:[0,.03],MCOHESION:[0,.5],
                  XLEN:[.8,3.5],XSPRING:[0,1]};
       const set={NSIZE:v=>NSIZE=v,L:v=>L=v,LWMUL:v=>LWMUL=v,
-                 KR:v=>KR=v,GR:v=>GR=v,KS:v=>KS=v,
+                 KR:v=>KR=v,GR:v=>GR=v,KS:v=>KS=v,FRAME:v=>FRAME=v,
                  MGAP:v=>MGAP=v,MREPEL:v=>MREPEL=v,MCOHESION:v=>MCOHESION=v,
                  XLEN:v=>XLEN=v,XSPRING:v=>XSPRING=v};
       for(const pair of raw.split(',')){
@@ -35635,7 +35640,7 @@ window.addEventListener('pointerdown',ev=>{
 });
 
 function step(){
-  return window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS,MGAP,MREPEL,MCOHESION,XLEN,XSPRING},simCool);
+  return window.OrreryNetworkCore.step(gmap,gedges,gspawn,netDims(),{L,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING},simCool);
 }
 
 function paint(){
@@ -35688,6 +35693,7 @@ const NC_CFG=window.OrreryNetworkCore.tuning({
   KR:{get:()=>KR,set:v=>KR=v},
   GR:{get:()=>GR,set:v=>GR=v},
   KS:{get:()=>KS,set:v=>KS=v},
+  FRAME:{get:()=>FRAME,set:v=>FRAME=v},
   MGAP:{get:()=>MGAP,set:v=>MGAP=v},
   MREPEL:{get:()=>MREPEL,set:v=>MREPEL=v},
   MCOHESION:{get:()=>MCOHESION,set:v=>MCOHESION=v},
@@ -35714,7 +35720,7 @@ function syncMultiMachineControls(peerSnap=lastPeerSnap){
 }
 function saveNetParams(){
   try{localStorage.setItem('agentdash.netparams',
-    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS,MGAP,MREPEL,MCOHESION,XLEN,XSPRING}));}catch(e){}
+    JSON.stringify({NSIZE,L,LWMUL,KR,GR,KS,FRAME,MGAP,MREPEL,MCOHESION,XLEN,XSPRING}));}catch(e){}
 }
 function ncSyncRow(row){
   const cfg=NC_CFG[row.dataset.p];
