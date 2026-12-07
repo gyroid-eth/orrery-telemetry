@@ -144,11 +144,17 @@ function renderLiveStateBubble(grp,actState){
 }
 
 const REMOTE_TONE_COLOR={local:'#f2b65a','peer-a':'#68b6d6','peer-b':'#b48ef0','peer-c':'#63c98a','peer-d':'#e87f9a'};
+function explicitMachineColor(g){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.normalizeHexColor)return core.normalizeHexColor(g&&g.machineColor);
+  const raw=g&&typeof g.machineColor==='string'?g.machineColor.trim():'';
+  return /^#[0-9a-fA-F]{6}$/.test(raw)?raw.toLowerCase():null;
+}
 function remoteMachineColor(g){
   const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
   if(core&&core.resolveMachineColor)return core.resolveMachineColor(g&&g.machineColor,g&&g.machineTone,false);
-  const raw=g&&typeof g.machineColor==='string'?g.machineColor.trim():'';
-  if(/^#[0-9a-fA-F]{6}$/.test(raw))return raw.toLowerCase();
+  const explicit=explicitMachineColor(g);
+  if(explicit)return explicit;
   const tone=g&&g.machineTone;
   return (tone&&Object.hasOwn(REMOTE_TONE_COLOR,tone))?REMOTE_TONE_COLOR[tone]:'#68b6d6';
 }
@@ -166,7 +172,8 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     const isRemote=Boolean(g&&g.isRemote);
     const remoteCls=isRemote?' remote-node':'';
     const cls=`node ${st} sp-${g.role}${selCls}${remoteCls}`;
-    const machineColor=isRemote?remoteMachineColor(g):null;
+    const remoteColor=isRemote?remoteMachineColor(g):null;
+    const machineColor=remoteColor||explicitMachineColor(g);
     const machineRgb=machineColor?hexToRgb(machineColor):null;
     const grpAttrs={class:cls};
     if(machineColor)grpAttrs['data-machine-color']=machineColor;
@@ -177,7 +184,7 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     }
     grp.appendChild(svgEl('circle',{class:'node-halo',r:NR+11}));
     const ringAttrs={class:'ring',r:NR+1};
-    if(machineColor){ringAttrs.stroke=machineColor;ringAttrs['stroke-opacity']='0.55';}
+    if(remoteColor){ringAttrs.stroke=remoteColor;ringAttrs['stroke-opacity']='0.55';}
     grp.appendChild(svgEl('circle',ringAttrs));
     if(st==='run'){
       const aw=g.actState||'wait';
@@ -206,7 +213,7 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
       grp.appendChild(arc);
     }
     const motionAttrs={class:'motion-ring',r:NR+9,pathLength:100};
-    if(machineColor)motionAttrs.stroke=machineColor;
+    if(remoteColor)motionAttrs.stroke=remoteColor;
     grp.appendChild(svgEl('circle',motionAttrs));
     const labelName=(g&&g.displayName)||name;
     const pkey=avatar(labelName);

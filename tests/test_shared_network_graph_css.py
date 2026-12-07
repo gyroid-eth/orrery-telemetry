@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import http.client
+import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import threading
 
 import pytest
@@ -156,6 +159,126 @@ def test_network_graph_css_scopes_selectors_and_contains_shared_visual_rules():
     assert "stroke-opacity: .55" in css
     assert "drop-shadow(" in css
     assert ".selnode" in css
+
+
+def _css_rules(css_text: str) -> list[tuple[str, str]]:
+    stripped = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    no_keyframes = re.sub(r"@keyframes\s+[\w-]+\s*\{(?:[^{}]*\{[^{}]*\})*[^}]*\}", "", stripped)
+    no_media_wrap = re.sub(r"@media\s*\([^)]*\)\s*\{", "", no_keyframes)
+    return [
+        (sel.strip(), body.strip())
+        for sel, body in re.findall(r"([^{}]+)\{([^{}]+)\}", no_media_wrap)
+    ]
+
+
+def test_remote_and_multi_machine_ctx_arc_and_no_purple_child_disc():
+    css = CSS_PATH.read_text(encoding="utf-8")
+    rules = _css_rules(css)
+
+    ctx_arc_bodies = [body for sel, body in rules if sel.endswith(".node .ctx-arc") or ".ctx-arc:not(.ctx-low)" in sel]
+    ctx_glow_bodies = [body for sel, body in rules if sel.endswith(".node .ctx-arc-glow") or ".ctx-arc-glow:not(.ctx-low)" in sel]
+    assert ctx_arc_bodies and any("var(--machine-color, var(--amber, #f2b65a))" in b for b in ctx_arc_bodies)
+    assert ctx_glow_bodies and any("var(--machine-color, var(--amber, #f2b65a))" in b for b in ctx_glow_bodies)
+
+    remote_ctx_rules = [
+        (sel, body) for sel, body in rules
+        if (".remote-node" in sel or '[data-peer-remote="1"]' in sel)
+        and (".ctx-arc" in sel or ".ctx-arc-glow" in sel)
+        and ":not(.ctx-low)" in sel
+    ]
+    assert remote_ctx_rules and all("var(--machine-color," in body for _, body in remote_ctx_rules)
+
+    low_rules = [(sel, body) for sel, body in rules if ".ctx-low" in sel and ":not(.ctx-low)" not in sel]
+    assert low_rules and any("#ff6a5d" in body for _, body in low_rules)
+    remote_low_rules = [
+        (sel, body) for sel, body in low_rules
+        if ".remote-node" in sel or '[data-peer-remote="1"]' in sel
+    ]
+    assert remote_low_rules and all("#ff6a5d" in body and "--machine-color" not in body for _, body in remote_low_rules)
+
+    remote_prole_rules = [
+        (sel, body) for sel, body in rules
+        if (".remote-node" in sel or '[data-peer-remote="1"]' in sel) and ".prole" in sel and "stroke:" in body
+    ]
+    assert remote_prole_rules
+    for _, body in remote_prole_rules:
+        assert "var(--machine-color," in body
+        assert "#9d7bff" not in body.lower()
+        assert "#b48ef0" not in body.lower()
+        assert "#b58be0" not in body.lower()
+        assert "--ln-remote" not in body
+
+    remote_dot_rules = [
+        (sel, body) for sel, body in rules
+        if (".remote-node" in sel or '[data-peer-remote="1"]' in sel) and ".dot" in sel and "fill:" in body
+    ]
+    assert remote_dot_rules
+    for _, body in remote_dot_rules:
+        assert "var(--machine-color," in body
+        assert "#9d7bff" not in body.lower()
+        assert "#b48ef0" not in body.lower()
+        assert "--ln-remote" not in body
+
+
+def test_network_node_sets_machine_color_var_for_multi_machine_and_preserves_single_machine():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is unavailable")
+    src = (
+        (ROOT / "dashboard" / "network_core.js").read_text(encoding="utf-8")
+        + "\n"
+        + (ROOT / "dashboard" / "local_model_makers.js").read_text(encoding="utf-8")
+        + "\n"
+        + (ROOT / "dashboard" / "network_node.js").read_text(encoding="utf-8")
+    )
+    script = f"""
+class StyleMap {{
+  constructor() {{ this.map = {{}}; }}
+  setProperty(k, v) {{ this.map[k] = String(v); }}
+  getPropertyValue(k) {{ return this.map[k] || ''; }}
+}}
+class El {{
+  constructor(tag) {{
+    this.tag = tag; this.attrs = {{}}; this.children = []; this.textContent = '';
+    this.dataset = {{}}; this.style = new StyleMap();
+    this.classList = {{ add: x => this.attrs.class += ' ' + x }};
+  }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  appendChild(x) {{ this.children.push(x); return x; }}
+  insertBefore(x, b) {{ this.children.splice(this.children.indexOf(b), 0, x); }}
+  querySelectorAll() {{ return []; }}
+  addEventListener() {{}}
+}}
+global.document = {{ createElementNS: (_, t) => new El(t) }};
+global.window = {{}};
+Date.now = () => 0;
+{src}
+const api = window.OrreryNetworkNode;
+const find = (el, pred) => pred(el) ? el : el.children.map(ch => find(ch, pred)).find(Boolean) || null;
+const single = api.render('Alpha', {{state: 'run', running: true, role: 'none', ctxUsed: 40}}, {{avatar: () => 'Curie'}});
+const multiLocal = api.render('Beta', {{state: 'run', running: true, role: 'parent', ctxUsed: 40, isRemote: false, machineColor: '#63c98a'}}, {{avatar: () => 'Curie'}});
+const remoteChild = api.render('Gamma@peer-two', {{displayName: 'Gamma', state: 'run', running: true, role: 'child', ctxUsed: 40, isRemote: true, machineTone: 'peer-b', machineColor: '#68b6d6'}}, {{avatar: () => 'Gauss'}});
+console.log(JSON.stringify({{
+  singleAttr: single.attrs['data-machine-color'] || null,
+  singleVar: single.style.getPropertyValue('--machine-color') || null,
+  multiLocalAttr: multiLocal.attrs['data-machine-color'] || null,
+  multiLocalVar: multiLocal.style.getPropertyValue('--machine-color') || null,
+  multiLocalRingStroke: find(multiLocal, e => e.attrs.class === 'ring').attrs.stroke || null,
+  remoteClass: remoteChild.attrs.class,
+  remoteAttr: remoteChild.attrs['data-machine-color'] || null,
+  remoteVar: remoteChild.style.getPropertyValue('--machine-color') || null,
+  remoteRingStroke: find(remoteChild, e => e.attrs.class === 'ring').attrs.stroke || null,
+  remoteProleStroke: find(remoteChild, e => e.attrs.class === 'prole').attrs.stroke || null,
+}}));
+"""
+    got = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=10).stdout)
+    assert got["singleAttr"] is None and got["singleVar"] is None
+    assert got["multiLocalAttr"] == "#63c98a" and got["multiLocalVar"] == "#63c98a"
+    assert got["multiLocalRingStroke"] is None
+    assert "remote-node" in got["remoteClass"] and "sp-child" in got["remoteClass"]
+    assert got["remoteAttr"] == "#68b6d6" and got["remoteVar"] == "#68b6d6"
+    assert got["remoteRingStroke"] == "#68b6d6"
+    assert got["remoteProleStroke"] is None
 
 
 def test_dashboard_server_serves_network_graph_css_and_refuses_symlinks(monkeypatch, tmp_path):

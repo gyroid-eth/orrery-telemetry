@@ -28,6 +28,46 @@
     return node;
   }
 
+  function svgElement(tag, attrs) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      node.setAttribute(key, String(value));
+    }
+    return node;
+  }
+
+  function clampPercent(value) {
+    return Math.max(0, Math.min(100, value));
+  }
+
+  function windowSpanSeconds(window, provider) {
+    if (Number.isFinite(window?.window_seconds) && window.window_seconds > 0) {
+      return window.window_seconds;
+    }
+    const hint = String(window?.label || window?.id || window?.limit || '').toLowerCase();
+    if (/\b5h\b|five_hour/.test(hint)) return 18000;
+    if (/\b7d\b|seven_day|weekly|fable/.test(hint)) return 604800;
+    if (/monthly/.test(hint) || provider === 'opencode-go') return 2592000;
+    return null;
+  }
+
+  function windowPacePct(window, now, provider) {
+    if (!window || window.state === 'unavailable') return null;
+    if (!Number.isFinite(window.remaining_percent) || !Number.isFinite(window.resets_at) || window.resets_at <= now) {
+      return null;
+    }
+    const span = windowSpanSeconds(window, provider);
+    if (!Number.isFinite(span) || span <= 0) return null;
+    return clampPercent(((window.resets_at - now) / span) * 100);
+  }
+
+  function paceTier(remainingPct, pacePct) {
+    const delta = clampPercent(remainingPct) - pacePct;
+    if (delta > -5) return 'good';
+    if (delta > -15) return 'warn';
+    return 'low';
+  }
+
   function logo(asset) {
     const image = element('img', 'usage-logo');
     image.src = '/assets/' + asset + '.svg';
@@ -71,24 +111,104 @@
     return (state === 'stale' ? 'Stale ' : 'Read ') + observationTime(stamp, now);
   }
 
-  function applyState(node, reading, percent) {
+  function applyState(node, reading, percent, pacePct = null) {
     node.dataset.state = reading.state;
-    if (percent !== null) node.dataset.usageTier = percent <= 20 ? 'low' : percent <= 50 ? 'warn' : 'good';
+    if (percent !== null) {
+      if (pacePct !== null) {
+        node.dataset.usageTier = paceTier(percent, pacePct);
+        node.dataset.paceKnown = '1';
+      } else {
+        node.dataset.usageTier = percent <= 20 ? 'low' : percent <= 50 ? 'warn' : 'good';
+        delete node.dataset.paceKnown;
+      }
+    }
   }
 
-  function renderWindow(window, now, providerReading, provider) {
+  function renderDial(binding, now, provider) {
+    const dial = element('div', 'usage-dial');
+    const pct = clampPercent(binding.remaining_percent);
+    const pacePct = windowPacePct(binding, now, provider);
+    applyState(dial, binding, pct, pacePct);
+    const r = 24;
+    const c = 2 * Math.PI * r;
+    const svg = svgElement('svg', {
+      class: 'usage-dial-svg',
+      width: '56',
+      height: '56',
+      viewBox: '0 0 56 56',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgElement('circle', {class: 'usage-dial-track', cx: '28', cy: '28', r: String(r)}));
+    if (pct > 0) {
+      svg.appendChild(svgElement('circle', {
+        class: 'usage-dial-arc',
+        cx: '28',
+        cy: '28',
+        r: String(r),
+        'stroke-dasharray': ((c * pct) / 100).toFixed(2) + ' ' + c.toFixed(2),
+      }));
+    }
+    if (pacePct !== null) {
+      const a = (pacePct / 100) * 2 * Math.PI;
+      const ro = r + 6.2;
+      const x = 28 + ro * Math.cos(a);
+      const y = 28 + ro * Math.sin(a);
+      const deg = (a * 180) / Math.PI + 90;
+      const caret = svgElement('g', {
+        class: 'usage-dial-pace',
+        transform: `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${deg.toFixed(2)})`,
+      });
+      caret.appendChild(svgElement('path', {
+        d: 'M-2.4 -1.6 H2.4 L0 1.6 Z',
+        fill: 'currentColor',
+        stroke: 'currentColor',
+        'stroke-width': '.9',
+        'stroke-linejoin': 'round',
+      }));
+      svg.appendChild(caret);
+    }
+    const num = element('span', 'usage-dial-num');
+    num.append(String(Math.round(pct)), element('i', '', '%'));
+    dial.append(svg, num);
+    return dial;
+  }
+
+  function renderWindow(window, now, providerReading, provider, isBinding = false) {
     const row = element('div', 'usage-window');
     const {remaining_percent: percent, window_seconds: seconds, observed_at: observed} = window;
-    applyState(row, window, percent);
-    const label = seconds ? duration(seconds) + ' window' : provider === 'opencode-go' ? 'Monthly' : 'Limit';
-    row.append(element('span', '', label),
-      element('b', '', window.state === 'unavailable' ? 'Unavailable' : Math.round(percent) + '%'));
-    if (window.state === 'unavailable') return row;
+    const label = seconds ? duration(seconds) + ' window' : (window.label || (provider === 'opencode-go' ? 'Monthly' : 'Limit'));
+    if (window.state === 'unavailable') {
+      applyState(row, window, null);
+      row.append(element('span', 'usage-window-label', label), element('b', 'usage-window-pct', 'Unavailable'));
+      return row;
+    }
 
-    const meter = element('progress');
-    meter.max = 100;
-    meter.value = percent;
+    const pct = clampPercent(percent);
+    const pacePct = windowPacePct(window, now, provider);
+    applyState(row, window, pct, pacePct);
+    if (isBinding) row.classList.add('is-binding');
+    row.append(element('span', 'usage-window-label', label),
+      element('b', 'usage-window-pct', Math.round(pct) + '%'));
+
+    const meter = element('div', 'usage-bar-meter');
     meter.setAttribute('aria-hidden', 'true');
+    const fill = element('b', 'usage-bar-fill');
+    fill.style.width = Number(pct.toFixed(2)) + '%';
+    meter.append(fill);
+    if (pacePct !== null) {
+      const mark = element('i', 'usage-pace-mark');
+      mark.style.left = 'calc(' + Number(pacePct.toFixed(2)) + '% - 3px)';
+      const caretSvg = svgElement('svg', {width: '6', height: '4', viewBox: '0 0 6 4', 'aria-hidden': 'true'});
+      caretSvg.appendChild(svgElement('path', {
+        d: 'M.9 .9 H5.1 L3 3.4 Z',
+        fill: 'currentColor',
+        stroke: 'currentColor',
+        'stroke-width': '1.1',
+        'stroke-linejoin': 'round',
+      }));
+      mark.appendChild(caretSvg);
+      meter.append(mark);
+    }
     row.append(meter);
     const reset = resetLabel(window.resets_at, now);
     if (reset) row.append(element('small', '', reset));
@@ -98,7 +218,7 @@
     return row;
   }
 
-  function renderProvider(entry, now, name, asset, mainReading, windows) {
+  function renderProvider(entry, now, name, asset, mainReading, windows, binding) {
     const section = element('section', 'usage-provider');
     const header = element('div', 'usage-provider-head');
     const heading = element('h3');
@@ -112,9 +232,11 @@
       if (!entry.balance_available) balance.append(element('small', '', 'Account unavailable'));
       section.append(balance);
     } else if (windows.some(window => window.state !== 'unavailable')) {
+      const body = element('div', 'usage-provider-body');
       const grid = element('div', 'usage-windows');
-      grid.append(...windows.map(window => renderWindow(window, now, mainReading, entry.provider)));
-      section.append(grid);
+      grid.append(...windows.map(window => renderWindow(window, now, mainReading, entry.provider, window === binding)));
+      body.append(renderDial(binding, now, entry.provider), grid);
+      section.append(body);
     }
     return section;
   }
@@ -162,7 +284,7 @@
         observed_at: Math.min(...available.map(window => window.observed_at)),
         state: available.some(window => window.state === 'stale') ? 'stale' : 'available',
       } : main;
-      sections.push(renderProvider(entry, now, name, asset, providerReading, windows));
+      sections.push(renderProvider(entry, now, name, asset, providerReading, windows, binding));
     }
     readTime.hidden = oldest === Infinity;
     if (!readTime.hidden) {
@@ -244,5 +366,13 @@
     render();
     if (performance.now() >= nextRead) refresh();
   }, 15_000);
+  window.OrreryMobileUsage = Object.freeze({
+    windowSpanSeconds,
+    windowPacePct,
+    paceTier,
+    renderDial,
+    renderWindow,
+    renderProvider,
+  });
   refresh();
 })();
