@@ -469,6 +469,10 @@ class NetworkView{
   if(this.mode==='focus'){this.userView=false;this.renderKey='';this.update(this.snapshot);}
   else{
    for(const[nm,o]of this.elements.node)o.grp.classList.toggle('selnode',nm===n);
+   // Labels live in the shared layer and mirror the node group's classes.
+   // Selection can happen with the simulation paused, so do not wait for the
+   // next tick to move `.selnode` onto the label wrapper.
+   core.paint(this.map,this.elements,this.params.NSIZE);
    if(center){const g=this.map.get(n),d=this.dimensions();this.view={k:1.25,vx:g.x-d.w/2.5,vy:g.y-d.h/2.5};this.userView=true;this.applyView();}
   }
   this.selection();if(this.onSelect)this.onSelect(n);
