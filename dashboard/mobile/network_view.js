@@ -8,7 +8,7 @@ const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
 const ringAgentKey=agent=>agent.mail_agent_id?`${agent.mail_instance_id}:${agent.mail_agent_id}`:agent.name;
 const NAME_WIDTH=154,NAME_HEIGHT=22;
 class NetworkView{
- constructor(onSelect,onMailPair,onOpen){
+ constructor(onSelect,onMailPair,onOpen,onPeerUpdate){
   this.svg=document.getElementById('gsvg');this.net=document.getElementById('net');
   this.map=new Map();this.elements={node:new Map(),edge:[],badge:[]};this.edges=[];this.spawn=[];
   this.params={...core.defaults};this.mode='focus';this.selected='';this.agents=[];
@@ -16,7 +16,7 @@ class NetworkView{
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';
   this.peerSnap=null;this.peerFetchedAt=0;this.peerPending=false;this.graphSpawn=[];
-  this.onOpen=onOpen;
+  this.onOpen=onOpen;this.onPeerUpdate=onPeerUpdate;
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
   this.focusNames=new Map();
   try{
@@ -39,7 +39,10 @@ class NetworkView{
    this.peerPending=false;
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
    this.peerSnap=next;
-   if(this.snapshot&&(next||prev))this.update(this.snapshot);
+   if(this.snapshot&&(next||prev)){
+    this.update(this.snapshot);
+    this.onPeerUpdate?.(next);
+   }
   });
  }
  update(snapshot){

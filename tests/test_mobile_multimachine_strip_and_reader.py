@@ -1,0 +1,911 @@
+"""Tests for multi-machine working/waiting counts, mobile peer-relay proxy, and remote Reader wiring."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+
+import pytest
+
+from dashboard import mobile_relay as relay
+from dashboard.mobile_input import CONTRACT
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x02\x00"
+    b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _node(code: str) -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is unavailable")
+    res = subprocess.run(
+        [node, "-e", code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    return json.loads(res.stdout)
+
+
+@contextmanager
+def _serving(server):
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(3)
+        assert not worker.is_alive()
+
+
+class _Store:
+    def snapshot(self, _window):
+        return {"schema": 1, "sources": {"agents": {"status": "available"}}, "agents": []}
+
+    def known_name(self, _name):
+        return False
+
+    def known_agent(self, _window, _name):
+        return False
+
+
+def _mobile_req(port: int, path: str, *, method: str = "GET", body: bytes | None = None, headers: dict | None = None):
+    req_headers = {
+        "Host": "viewer.example.ts.net:9443",
+        "Tailscale-User-Login": "owner@example.test",
+    }
+    if method == "POST":
+        req_headers["Origin"] = "https://viewer.example.ts.net:9443"
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
+    con = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        con.request(method, path, body=body, headers=req_headers)
+        resp = con.getresponse()
+        raw = resp.read()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, hdrs, raw
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
+# 1. Shared summarizeAgentCounts unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_summarize_agent_counts_single_and_multi_machine_dedup_and_order() -> None:
+    got = _node(
+        """
+const c = require('./dashboard/network_core.js');
+const local = [
+  {name: 'LocalAlpha', running: true, act_state: 'work'},
+  {name: 'localalpha', running: false, act_state: 'wait'},
+  {name: 'LocalBeta', running: true, act_state: 'wait'},
+  {name: 'LocalAsk', running: true, act_state: 'ask'},
+  {name: 'LocalQuestion', state: 'run', act_state: 'question'},
+  {name: 'LocalStopped', running: false, act_state: 'work'},
+  {name: 'LocalWorkingFlag', running: true, working: true, act_state: 'wait'},
+  {name: 'LocalRunWork', state: 'run', act_state: 'work'},
+  {name: 'LocalRetired', running: true, retired: true, act_state: 'work'},
+  {name: 'ShadowRemote@host-b', running: true, act_state: 'work'},
+];
+const singleUnconf = c.summarizeAgentCounts(local, null);
+const singleOneMachine = c.summarizeAgentCounts(local, {
+  configured: true,
+  machines: [{id: 'm-a', name: 'host-a', slug: 'host-a', glyph: '◆', tone_token: 'local', isLocal: true}],
+  agents: [],
+});
+const multiSnap = {
+  configured: true,
+  machines: [
+    {id: 'm-b', name: 'host-b', slug: 'host-b', glyph: '🚀', glyph_id: 'emoji', emoji: '🚀', color: '#68b6d6', tone_token: 'peer-a', isLocal: false, shareable: true},
+    {id: 'm-a', name: 'host-a', slug: 'host-a', glyph: '◆', glyph_id: 'diamond', color: '#f2b65a', tone_token: 'local', isLocal: true, shareable: true},
+    {id: 'm-c', name: 'host-c', slug: 'host-c', glyph: '●', glyph_id: 'circle', color: '#b48ef0', tone_token: 'peer-b', isLocal: false, shareable: true},
+  ],
+  agents: [
+    {name: 'LocalDuplicateFromSnap', machine_id: 'm-a', isLocal: true, shareable: true, running: true, act_state: 'work'},
+    {name: 'RemoteOne', qualified_name: 'RemoteOne@host-b', machine_id: 'm-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true, act_state: 'work'},
+    {name: 'RemoteTwo', qualified_name: 'RemoteTwo@host-b', machine_id: 'm-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true, act_state: 'question'},
+    {name: 'RemoteHidden', qualified_name: 'RemoteHidden@host-b', machine_id: 'm-b', machine_slug: 'host-b', isLocal: false, shareable: false, running: true, act_state: 'work'},
+    {name: 'RemoteDead', qualified_name: 'RemoteDead@host-c', machine_id: 'm-c', machine_slug: 'host-c', isLocal: false, shareable: true, running: false, act_state: 'work'},
+    {name: 'RemoteThree', qualified_name: 'RemoteThree@host-c', machine_id: 'm-c', machine_slug: 'host-c', isLocal: false, shareable: true, running: true, act_state: 'idle'},
+  ],
+};
+const multi = c.summarizeAgentCounts(local, multiSnap);
+console.log(JSON.stringify({singleUnconf, singleOneMachine, multi}));
+"""
+    )
+
+    s0 = got["singleUnconf"]
+    # LocalAlpha, LocalWorkingFlag, LocalRunWork, plus ShadowRemote@host-b when no remote machine configured -> 4 work, 3 wait
+    assert s0["multiMachine"] is False
+    assert s0["totalWorking"] == 4
+    assert s0["totalWaiting"] == 3
+    assert len(s0["groups"]) == 1
+
+    s1 = got["singleOneMachine"]
+    assert s1["multiMachine"] is False
+    assert s1["groups"][0]["machineId"] == "m-a"
+    assert s1["groups"][0]["machineName"] == "host-a"
+
+    m = got["multi"]
+    assert m["multiMachine"] is True
+    # Local: 3 work (LocalAlpha, LocalWorkingFlag, LocalRunWork; ShadowRemote@host-b excluded as shadow), 3 wait (LocalBeta, LocalAsk, LocalQuestion)
+    # host-b: 1 work (RemoteOne), 1 wait (RemoteTwo)
+    # host-c: 0 work, 1 wait (RemoteThree)
+    assert m["totalWorking"] == 4
+    assert m["totalWaiting"] == 5
+    # Order: local first, then remotes in snapshot order (host-b, host-c)
+    assert [g["machineName"] for g in m["groups"]] == ["host-a", "host-b", "host-c"]
+    assert [(g["isLocal"], g["working"], g["waiting"]) for g in m["groups"]] == [
+        (True, 3, 3),
+        (False, 1, 1),
+        (False, 0, 1),
+    ]
+    assert m["groups"][1]["emoji"] == "🚀" and m["groups"][1]["color"] == "#68b6d6"
+    assert [a["name"] for a in m["groups"][1]["agents"]] == ["RemoteOne@host-b", "RemoteTwo@host-b"]
+    assert [a["displayName"] for a in m["groups"][1]["agents"]] == ["RemoteOne", "RemoteTwo"]
+
+
+def test_summarize_agent_counts_dedup_prefers_live_entry() -> None:
+    got = _node(
+        """
+const c = require('./dashboard/network_core.js');
+const res = c.summarizeAgentCounts([
+  {name: 'WorkerA', running: false, act_state: 'wait'},
+  {name: 'workera', running: true, act_state: 'work'},
+], null);
+console.log(JSON.stringify(res));
+"""
+    )
+    assert got["totalWorking"] == 1
+    assert got["totalWaiting"] == 0
+    assert [a["name"] for a in got["groups"][0]["agents"]] == ["workera"]
+
+
+# ---------------------------------------------------------------------------
+# 2. mobile_relay.py /view/peer-relay/<machine>/<tail> proxy tests
+# ---------------------------------------------------------------------------
+
+
+def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_range_and_headers() -> None:
+    recorded = []
+
+    class UpstreamMock(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _handle(self, method: str):
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length else b""
+            recorded.append((method, self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+            if self.path == "/api/peer-relay/host-b/view/portrait?name=RemoteWorker&window=day":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(SAMPLE_PNG)))
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(SAMPLE_PNG)
+                return
+            if self.path == "/api/peer-relay/host-b/view/conversation/document-media?name=RemoteWorker&ref=" + "a" * 32:
+                self.send_response(206)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", "bytes 0-3/10")
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(b"%PDF")
+                return
+            if self.path == "/api/peer-relay/host-b/reader-pane":
+                html = b"<!doctype html><title>Pane</title>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(html)
+                return
+            resp = json.dumps({
+                "ok": True,
+                "contract": CONTRACT,
+                "path": self.path,
+                "steer": self.headers.get("X-Orrery-Steer"),
+                "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+                "echo": json.loads(body.decode("utf-8")) if body else None,
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(resp)
+
+        def do_GET(self):
+            self._handle("GET")
+
+        def do_HEAD(self):
+            self._handle("HEAD")
+
+        def do_POST(self):
+            self._handle("POST")
+
+    with _serving(ThreadingHTTPServer(("127.0.0.1", 0), UpstreamMock)) as upstream_port:
+        cfg = relay.Config(
+            "owner@example.test",
+            "https://viewer.example.ts.net:9443",
+            upstream_port=upstream_port,
+            input_enabled=True,
+            phone_policy_reviewed=True,
+            history_enabled=True,
+        )
+        with _serving(relay.make_server(cfg, store=_Store(), test_port=0)) as port:
+            # Binary GET & HEAD portrait
+            st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/view/portrait?name=RemoteWorker&window=day")
+            assert st == 200 and hdrs["content-type"] == "image/png" and raw == SAMPLE_PNG
+            st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/view/portrait?name=RemoteWorker&window=day", method="HEAD")
+            assert st == 200 and hdrs["content-type"] == "image/png" and int(hdrs["content-length"]) == len(SAMPLE_PNG) and raw == b""
+
+            # Binary Range forwarding on document-media
+            st, hdrs, raw = _mobile_req(
+                port,
+                f"/view/peer-relay/host-b/view/conversation/document-media?name=RemoteWorker&ref={'a' * 32}",
+                headers={"Range": "bytes=0-3"},
+            )
+            assert st == 206 and hdrs["content-type"] == "application/pdf"
+            assert hdrs["accept-ranges"] == "bytes" and hdrs["content-range"] == "bytes 0-3/10"
+            assert raw == b"%PDF" and "frame-ancestors 'self'" in hdrs["content-security-policy"]
+
+            # reader-pane preserves pane CSP framing
+            st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/reader-pane")
+            assert st == 200 and "text/html" in hdrs["content-type"] and "frame-ancestors 'self'" in hdrs["content-security-policy"]
+
+            # GET history & conversation routes + terminal capability with steer header
+            for tail in (
+                "/view/history",
+                "/view/conversation?name=RemoteWorker",
+                f"/view/conversation/preview?name=RemoteWorker&ref={'b' * 32}",
+                f"/view/conversation/diff?name=RemoteWorker&ref={'b' * 32}",
+                f"/view/conversation/detail?name=RemoteWorker&ref={'b' * 32}",
+                "/view/terminal",
+            ):
+                hdr_in = {"X-ORRERY-Mobile-Steer": "1"} if tail == "/view/terminal" else None
+                st, _, raw = _mobile_req(port, f"/view/peer-relay/host-b{tail}", headers=hdr_in)
+                assert st == 200
+                data = json.loads(raw.decode("utf-8"))
+                assert data["path"] == f"/api/peer-relay/host-b{tail}"
+                if tail == "/view/terminal":
+                    assert data["mobile_steer"] == "1"
+
+            # POST allowlisted terminal & document routes including steer/attachments
+            for tail, extra in (
+                ("/view/conversation/document", {}),
+                ("/view/terminal/targets", {}),
+                ("/view/terminal/preview", {}),
+                ("/view/terminal/prepare", {"X-ORRERY-Mobile-Steer": "1"}),
+                ("/view/terminal/commit", {"X-ORRERY-Mobile-Steer": "1"}),
+                ("/view/terminal/cancel", {}),
+                ("/view/terminal/status", {}),
+                ("/view/terminal/image", {}),
+                ("/view/terminal/file", {}),
+                ("/view/terminal/keys", {}),
+                ("/view/terminal/interrupt", {}),
+                ("/view/terminal/steer", {"X-Orrery-Steer": "1", "X-ORRERY-Mobile-Steer": "1"}),
+                ("/view/terminal/approve", {}),
+                ("/view/terminal/answer", {}),
+                ("/view/terminal/escape", {}),
+            ):
+                st, _, raw = _mobile_req(
+                    port,
+                    f"/view/peer-relay/host-b{tail}",
+                    method="POST",
+                    body=json.dumps({"ok": True}).encode("utf-8"),
+                    headers=extra,
+                )
+                assert st == 200, f"{tail} failed with {st}"
+                data = json.loads(raw.decode("utf-8"))
+                assert data["path"] == f"/api/peer-relay/host-b{tail}"
+                if "X-Orrery-Steer" in extra:
+                    assert data["steer"] == "1"
+                    assert data["mobile_steer"] == "1"
+
+            # Origin / owner headers were stripped before hitting loopback server.py
+            for _, _, hdrs_sent, _ in recorded:
+                assert "origin" not in hdrs_sent
+                assert "tailscale-user-login" not in hdrs_sent
+
+
+def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates() -> None:
+    upstream_calls = []
+
+    class UpstreamMock(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _record(self, method):
+            upstream_calls.append((method, self.path))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+
+        def do_GET(self):
+            self._record("GET")
+
+        def do_POST(self):
+            self._record("POST")
+
+    with _serving(ThreadingHTTPServer(("127.0.0.1", 0), UpstreamMock)) as upstream_port:
+        # 1. Full features enabled: verify traversal, disallowed routes, and origin checks
+        cfg = relay.Config(
+            "owner@example.test",
+            "https://viewer.example.ts.net:9443",
+            upstream_port=upstream_port,
+            input_enabled=True,
+            phone_policy_reviewed=True,
+            history_enabled=True,
+        )
+        with _serving(relay.make_server(cfg, store=_Store(), test_port=0)) as port:
+            # Origin / owner admission checks (403)
+            assert _mobile_req(port, "/view/peer-relay/host-b/view/history", headers={"Host": "evil.example.ts.net"})[0] == 403
+            assert _mobile_req(port, "/view/peer-relay/host-b/view/history", headers={"Tailscale-User-Login": "attacker@example.test"})[0] == 403
+            assert _mobile_req(
+                port,
+                "/view/peer-relay/host-b/view/terminal/targets",
+                method="POST",
+                body=b"{}",
+                headers={"Origin": "https://evil.example.ts.net:9443"},
+            )[0] == 403
+
+            # Disallowed / traversal routes fail closed with 404
+            bad_routes = [
+                ("GET", "/view/peer-relay/host-b/../secret", None),
+                ("GET", "/view/peer-relay/host-b/%2e%2e/secret", None),
+                ("GET", "/view/peer-relay/host-b/view//history", None),
+                ("GET", "/view/peer-relay/host-b/view\\history", None),
+                ("GET", "/view/peer-relay/bad..host/view/history", None),
+                ("GET", "/view/peer-relay/-bad/view/history", None),
+                ("GET", "/view/peer-relay/host-b/view/spawn", None),
+                ("POST", "/view/peer-relay/host-b/view/spawn", b"{}"),
+                ("GET", "/view/peer-relay/host-b/view/push", None),
+                ("POST", "/view/peer-relay/host-b/view/push/save", b"{}"),
+                ("GET", "/view/peer-relay/host-b/view/terminal/session", None),
+                ("POST", "/view/peer-relay/host-b/view/terminal/session", b"{}"),
+                ("GET", "/view/peer-relay/host-b/api/agents", None),
+                ("POST", "/view/peer-relay/host-b/api/spawn", b"{}"),
+                ("GET", "/view/peer-relay/host-b/view/terminal/commit", None),
+                ("POST", "/view/peer-relay/host-b/view/history", b"{}"),
+                ("POST", "/view/peer-relay/host-b/view/terminal/preview?extra=1", b"{}"),
+            ]
+            for method, path, body in bad_routes:
+                st, _, _ = _mobile_req(port, path, method=method, body=body)
+                assert st == 404, f"expected 404 for {method} {path}, got {st}"
+
+            # Oversized POST (> 12 MiB) returns 413 without hitting upstream
+            st, _, _ = _mobile_req(
+                port,
+                "/view/peer-relay/host-b/view/terminal/file",
+                method="POST",
+                body=b"",
+                headers={"Content-Length": str(relay.PEER_RELAY_MAX_POST_BYTES + 1)},
+            )
+            assert st == 413
+            assert upstream_calls == []
+
+        # 2. Gate checks: can_send() False + history_enabled False
+        gated_cfg = relay.Config(
+            "owner@example.test",
+            "https://viewer.example.ts.net:9443",
+            upstream_port=upstream_port,
+            input_enabled=False,
+            phone_policy_reviewed=False,
+            history_enabled=False,
+        )
+        with _serving(relay.make_server(gated_cfg, store=_Store(), can_send=lambda: False, test_port=0)) as port:
+            st, _, raw = _mobile_req(port, "/view/peer-relay/host-b/view/terminal")
+            assert st == 200 and json.loads(raw.decode("utf-8")) == {"contract": CONTRACT, "enabled": False}
+            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/terminal/commit", method="POST", body=b"{}")
+            assert st == 405
+            st, _, raw = _mobile_req(port, "/view/peer-relay/host-b/view/history")
+            assert st == 200 and json.loads(raw.decode("utf-8"))["enabled"] is False
+            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/conversation?name=RemoteWorker")
+            assert st == 404
+            st, _, _ = _mobile_req(port, "/view/peer-relay/host-b/view/conversation/document", method="POST", body=b"{}")
+            assert st == 405
+            assert upstream_calls == []
+
+        # 3. Upstream down -> 503 peer_relay_unavailable
+        down_cfg = relay.Config(
+            "owner@example.test",
+            "https://viewer.example.ts.net:9443",
+            upstream_port=upstream_port,
+            input_enabled=True,
+            phone_policy_reviewed=True,
+            history_enabled=True,
+        )
+    # UpstreamMock is now shut down
+    with _serving(relay.make_server(down_cfg, store=_Store(), test_port=0)) as port:
+        st, _, raw = _mobile_req(port, "/view/peer-relay/host-b/view/conversation?name=RemoteWorker")
+        assert st == 503 and json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
+
+
+# ---------------------------------------------------------------------------
+# 3. Mobile UI wiring tests (count strip, grouped headers, remote Reader)
+# ---------------------------------------------------------------------------
+
+
+def test_mobile_ui_count_strip_grouped_headers_and_remote_reader_wiring() -> None:
+    got = _node(
+        """
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+class ClassList {
+  constructor(el) { this.el = el; this.set = new Set(); }
+  _sync() { this.el.className = [...this.set].join(' '); }
+  add(...xs) { xs.forEach(x => x && this.set.add(x)); this._sync(); }
+  remove(...xs) { xs.forEach(x => this.set.delete(x)); this._sync(); }
+  toggle(x, f) { const on = f === undefined ? !this.set.has(x) : Boolean(f); if (on) this.set.add(x); else this.set.delete(x); this._sync(); return on; }
+  contains(x) { return this.set.has(x); }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.tag = this.tagName.toLowerCase();
+    this.attrs = {};
+    this.children = [];
+    this.parent = null;
+    this.dataset = {};
+    this.listeners = {};
+    this._text = '';
+    this._id = '';
+    this._hidden = false;
+    this.open = false;
+    this.disabled = false;
+    this.value = '';
+    this.title = '';
+    this.tabIndex = 0;
+    this.clientWidth = 360;
+    this.clientHeight = 400;
+    this.scrollHeight = 400;
+    this.scrollTop = 0;
+    this._className = '';
+    this.classList = new ClassList(this);
+    this.style = {
+      map: {},
+      setProperty: (k, v) => { this.style.map[k] = String(v); },
+      getPropertyValue: k => this.style.map[k] || '',
+      removeProperty: k => { delete this.style.map[k]; },
+    };
+  }
+  set className(v) {
+    this._className = String(v || '');
+    this.classList.set = new Set(this._className.split(/\\s+/).filter(Boolean));
+  }
+  get className() { return this._className; }
+  set id(v) { this._id = String(v); this.attrs.id = this._id; }
+  get id() { return this._id; }
+  set hidden(v) { this._hidden = Boolean(v); if (this._hidden) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  get hidden() { return this._hidden; }
+  set textContent(v) { this._text = String(v == null ? '' : v); if (this.children.length) this.children = []; }
+  get textContent() { return this.children.length ? this.children.map(c => c.textContent).join('') : this._text; }
+  set innerHTML(_) {}
+  get isConnected() { return true; }
+  get firstChild() { return this.children[0] || null; }
+  get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  get nextSibling() { return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null; }
+  get parentElement() { return this.parent; }
+  get parentNode() { return this.parent; }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === 'id') this._id = String(v);
+    if (k === 'class') this.className = v;
+  }
+  getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  toggleAttribute(k, force) { const on = force === undefined ? !this.hasAttribute(k) : Boolean(force); if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on; }
+  appendChild(e) {
+    if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e);
+    this.children.push(e); e.parent = this; return e;
+  }
+  append(...xs) { xs.forEach(x => { if (typeof x === 'string') { const t = new El('span'); t.textContent = x; this.appendChild(t); } else if (x) this.appendChild(x); }); }
+  prepend(...xs) { xs.slice().reverse().forEach(x => { if (x) this.insertBefore(x, this.children[0] || null); }); }
+  insertBefore(e, ref) {
+    if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e);
+    const i = this.children.indexOf(ref);
+    if (i < 0) return this.appendChild(e);
+    this.children.splice(i, 0, e); e.parent = this; return e;
+  }
+  replaceChildren(...xs) { this.children.forEach(c => { c.parent = null; }); this.children = []; this.append(...xs); }
+  replaceWith(e) { if (this.parent) { const i = this.parent.children.indexOf(this); if (i >= 0) { this.parent.children[i] = e; e.parent = this.parent; this.parent = null; } } }
+  remove() { if (this.parent) { this.parent.children = this.parent.children.filter(x => x !== this); this.parent = null; } }
+  cloneNode(deep = false) {
+    const copy = new El(this.tag);
+    copy.attrs = {...this.attrs}; copy.dataset = {...this.dataset};
+    copy._className = this._className; copy.classList.set = new Set(this.classList.set);
+    copy._text = this._text; copy._id = this._id; copy._hidden = this._hidden;
+    if (deep) this.children.forEach(c => copy.appendChild(c.cloneNode(true)));
+    return copy;
+  }
+  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
+  removeEventListener() {}
+  dispatchEvent(ev) { (this.listeners[ev.type] || []).forEach(fn => fn(ev)); }
+  focus() {}
+  blur() {}
+  click() { if (this.onclick) this.onclick({ stopPropagation() {}, preventDefault() {}, currentTarget: this, target: this }); }
+  setSelectionRange() {}
+  showModal() { this.open = true; this.setAttribute('open', ''); }
+  close() { this.open = false; this.removeAttribute('open'); }
+  getBoundingClientRect() { return {left: 0, top: 0, right: 360, bottom: 500, width: 360, height: 500}; }
+  contains(el) { if (el === this) return true; return this.children.some(c => c.contains(el)); }
+  scrollIntoView() {}
+  setPointerCapture() {}
+  hasPointerCapture() { return false; }
+  _matchSimple(sel) {
+    sel = sel.trim();
+    if (!sel) return false;
+    if (sel.startsWith('#')) return this._id === sel.slice(1);
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1).split('[')[0]);
+    const eq = /^\\[([a-z0-9-]+)=["']?([^"'\\]]+)["']?\\]$/i.exec(sel);
+    if (eq) {
+      const attr = eq[1];
+      if (attr.startsWith('data-')) {
+        const camel = attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        return this.dataset[camel] === eq[2] || this.attrs[attr] === eq[2];
+      }
+      return this.attrs[attr] === eq[2];
+    }
+    if (sel === '[data-agent-status]') return this.dataset.agentStatus !== undefined;
+    if (sel === '[data-mode]') return this.dataset.mode !== undefined;
+    if (sel === '[data-view]') return this.dataset.view !== undefined;
+    if (sel === '[data-kind]') return this.dataset.kind !== undefined;
+    if (sel === '[data-period]') return this.dataset.period !== undefined;
+    if (sel === '[data-name]') return this.dataset.name !== undefined;
+    return this.tag === sel;
+  }
+  _match(sel) {
+    const chain = sel.trim().split(/\\s+/);
+    if (!this._matchSimple(chain[chain.length - 1])) return false;
+    let cur = this.parent;
+    for (let i = chain.length - 2; i >= 0; i--) {
+      while (cur && !cur._matchSimple(chain[i])) cur = cur.parent;
+      if (!cur) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+  querySelectorAll(sel) {
+    const parts = sel.split(',').map(s => s.trim()), out = [];
+    const walk = el => { for (const c of el.children) { if (parts.some(p => c._match(p))) out.push(c); walk(c); } };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) { let cur = this; while (cur) { if (cur._match(sel)) return cur; cur = cur.parent; } return null; }
+}
+
+const root = new El('body');
+const makeId = (tag, id, cls = '') => { const e = new El(tag); if (id) e.id = id; if (cls) e.className = cls; root.append(e); return e; };
+const header = makeId('header', '');
+header.append(makeId('span', ''));
+makeId('main', 'mobile-main');
+const graphPanel = makeId('section', 'graph-panel');
+const net = makeId('div', 'net');
+const gsvg = makeId('svg', 'gsvg');
+const graphStatus = makeId('div', '', 'graph-status');
+const summary = makeId('div', 'summary');
+const countLabel = makeId('span', 'graph-count-label');
+const mkStatusGroup = (status, countId, listId) => {
+  const det = new El('details'); det.className = 'graph-agent-count'; det.dataset.agentStatus = status;
+  const sum = new El('summary'); sum.className = 'graph-count ' + status;
+  const b = new El('b'); b.id = countId; sum.append(b);
+  const menu = new El('div'); menu.id = listId; menu.className = 'graph-status-agents';
+  det.append(sum, menu);
+  return det;
+};
+const workGroup = mkStatusGroup('work', 'working-count', 'graph-working-agents');
+const waitGroup = mkStatusGroup('wait', 'waiting-count', 'graph-waiting-agents');
+summary.append(countLabel, workGroup, waitGroup);
+const obsNotice = makeId('details', 'observation-notice');
+const obsSum = new El('summary'); obsNotice.append(obsSum);
+['health', 'snapshot-period-note', 'netinfo', 'peer-machines-legend', 'zoom-label', 'observed'].forEach(id => obsNotice.append(makeId('p', '', '').id ? null : (() => { const x = new El('div'); x.id = id; return x; })()));
+graphStatus.append(summary, obsNotice);
+net.append(gsvg, graphStatus);
+graphPanel.append(net);
+['graph-search-toggle', 'graph-search', 'agent-search', 'search-clear', 'agent-results', 'graph-reader-status',
+ 'graph-fullscreen', 'settings-btn', 'settings', 'settings-close', 'nctl-rows', 'nc-reset',
+ 'time-window', 'period-sheet', 'period-close', 'period-label', 'all-history',
+ 'attention', 'attention-count', 'activity', 'events', 'mail-older', 'mail-newer', 'mail-page-label', 'mail-cache-note', 'agent-filter',
+ 'timeline-note', 'snapshot-note', 'activity-notes', 'health-label', 'activity-health',
+ 'pair-sheet', 'pair-close', 'pair-directions', 'pair-events', 'pair-status', 'pair-newer', 'pair-older', 'pair-page-label', 'pair-title', 'pair-period',
+ 'message-sheet', 'message-close', 'message-route', 'message-status', 'message-subject', 'message-body', 'message-title',
+ 'terminal-sheet'].forEach(id => {
+   const el = makeId(id.endsWith('-sheet') ? 'dialog' : 'div', id);
+   if (id === 'attention-count') el.append(new El('b'), (() => { const s = new El('span'); s.className = 'sr-only'; return s; })());
+   if (id === 'observation-notice' || id === 'activity-notes') el.append(new El('summary'));
+   if (id === 'graph-fullscreen') { const u = new El('use'); el.append(u); }
+ });
+const sidebarHead = makeId('div', '', 'sidebar-head');
+const activityHead = makeId('div', '', 'activity-head');
+root.querySelector('#activity').append(activityHead);
+['focus', 'all'].forEach(m => { const b = new El('button'); b.dataset.mode = m; root.append(b); });
+['activity', 'graph'].forEach(v => { const b = new El('button'); b.dataset.view = v; root.append(b); });
+['all', 'mail', 'state'].forEach(k => { const b = new El('button'); b.dataset.kind = k; root.append(b); });
+const pb = new El('button'); pb.dataset.period = ''; pb.append(new El('span')); root.append(pb);
+
+let peerSnapPayload = {
+  configured: true,
+  machines: [
+    {id: 'm-a', name: 'host-a', slug: 'host-a', glyph: '◆', glyph_id: 'diamond', color: '#f2b65a', tone_token: 'local', isLocal: true, shareable: true},
+    {id: 'm-b', name: 'host-b', slug: 'host-b', glyph: '🚀', glyph_id: 'emoji', emoji: '🚀', color: '#68b6d6', tone_token: 'peer-a', isLocal: false, shareable: true},
+  ],
+  agents: [
+    {name: 'RemoteBeta', qualified_name: 'RemoteBeta@host-b', machine_id: 'm-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true, act_state: 'work', provider: 'anthropic', model: 'claude-4'},
+    {name: 'RemoteGamma', qualified_name: 'RemoteGamma@host-b', machine_id: 'm-b', machine_slug: 'host-b', isLocal: false, shareable: true, running: true, act_state: 'wait', provider: 'openai'},
+  ],
+  messages: [],
+};
+let localSnapPayload = {
+  schema: 1,
+  window: 'day',
+  observed_at: 1700000000,
+  period: {seconds: 86400, activity_unknown: 0},
+  sources: {
+    agents: {status: 'available', observed_at: 1700000000, age_seconds: 1},
+    graph: {status: 'available', observed_at: 1700000000, age_seconds: 1},
+    mail: {status: 'available', observed_at: 1700000000, age_seconds: 1},
+  },
+  agents: [
+    {name: 'LocalAlpha', running: true, act_state: 'work', state: 'run', provider: 'anthropic', mail_instance_id: 'a'.repeat(32), mail_agent_id: 1},
+    {name: 'LocalWaiter', running: true, act_state: 'ask', state: 'run', provider: 'google', mail_instance_id: 'a'.repeat(32), mail_agent_id: 2},
+  ],
+  graph: {edges: [], spawn: [], degraded: false, unrepresented_edges: 0},
+  timeline: {scope: 'day', mail: [], states: [], edges_truncated: false, events_truncated: false, states_truncated: false, next_cursor: null},
+};
+
+let peerOffline = false;
+let nowMs = 100000;
+const fetchedUrls = [];
+const sandbox = {
+  window: null,
+  globalThis: null,
+  Date: class extends Date { static now() { return nowMs; } },
+  document: {
+    hidden: false,
+    body: root,
+    documentElement: new El('html'),
+    activeElement: null,
+    querySelector: s => root.querySelector(s),
+    querySelectorAll: s => root.querySelectorAll(s),
+    getElementById: id => root.querySelector('#' + id),
+    createElement: t => new El(t),
+    createElementNS: (_, t) => new El(t),
+    addEventListener: () => {},
+    dispatchEvent: () => {},
+  },
+  location: {pathname: '/', search: '', hash: '', href: 'https://viewer.example.ts.net/'},
+  history: {state: null, scrollRestoration: 'auto', pushState: () => {}, replaceState: () => {}, back: () => {}},
+  navigator: {},
+  innerWidth: 390,
+  innerHeight: 844,
+  scrollX: 0,
+  scrollY: 0,
+  scrollTo: () => {},
+  matchMedia: () => ({matches: false, addEventListener: () => {}}),
+  ResizeObserver: class { observe() {} disconnect() {} },
+  MutationObserver: class { observe() {} disconnect() {} },
+  AbortController: AbortController,
+  TextEncoder: TextEncoder,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  localStorage: {getItem: () => null, setItem: () => {}},
+  sessionStorage: {getItem: () => null, setItem: () => {}, removeItem: () => {}},
+  getComputedStyle: () => ({overflowX: 'visible', lineHeight: '20', paddingTop: '0', paddingBottom: '0', scrollPaddingTop: '0'}),
+  structuredClone: v => JSON.parse(JSON.stringify(v)),
+  Event: class { constructor(t) { this.type = t; } },
+  queueMicrotask,
+  URLSearchParams: URLSearchParams,
+  performance: {now: () => 1000},
+  requestAnimationFrame: () => 0,
+  cancelAnimationFrame: () => {},
+  setTimeout: (fn, ms) => { return 0; },
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+  fetch: async (url, opts) => {
+    fetchedUrls.push({url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : null});
+    const okJson = (obj, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => obj, text: async () => JSON.stringify(obj)});
+    if (url.startsWith('/view/snapshot')) return okJson(localSnapPayload);
+    if (url === '/view/peer-snapshot') return okJson(peerSnapPayload);
+    if (url === '/view/history') return okJson({enabled: true, page_events: 40});
+    if (url === '/view/terminal') return okJson({contract: 'orrery-mobile-pane-v1', api: 34, supported: 'fresh-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'b'.repeat(32), steer: true});
+    if (url.startsWith('/view/peer-relay/host-b/')) {
+      if (peerOffline) return okJson({ok: false, error: 'peer_relay_unavailable'}, 503);
+      if (url === '/view/peer-relay/host-b/view/terminal') {
+        return okJson({contract: 'orrery-mobile-pane-v1', api: 34, supported: 'fresh-managed-pane', enabled: true, ack: 'tmux-command-accepted', epoch: 'c'.repeat(32), steer: true});
+      }
+      if (url === '/view/peer-relay/host-b/view/terminal/targets') {
+        return okJson({contract: 'orrery-mobile-pane-v1', epoch: 'c'.repeat(32), targets: [{name: 'RemoteBeta', pane_label: 'Main', choice: 'd'.repeat(64), mail_instance_id: 'e'.repeat(32), mail_agent_id: 9}], truncated: false});
+      }
+      if (url === '/view/peer-relay/host-b/view/terminal/preview') {
+        return okJson({contract: 'orrery-mobile-pane-v1', epoch: 'c'.repeat(32), target: {name: 'RemoteBeta', pane_label: 'Main', choice: 'd'.repeat(64), revision: 'f'.repeat(64), mail_instance_id: 'e'.repeat(32), mail_agent_id: 9}, text: 'remote pane ok', truncated: false, controls_removed: false, observed_at: 1700000000, max_lines: 200, max_bytes: 16384});
+      }
+      if (url.startsWith('/view/peer-relay/host-b/view/conversation?')) {
+        return okJson({ok: true, agent: 'RemoteBeta', provider: 'claude', events: [], older: null, omitted: false, limited: false, tail_only: false});
+      }
+      return okJson({ok: true});
+    }
+    return okJson({ok: false}, 404);
+  },
+  console,
+  Object, Array, Map, Set, String, Number, Boolean, Math, JSON, Error, RegExp, Promise, WeakMap,
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.window.OrreryMobileComets = { MailComets: class { update() {} raise() {} placeCaptions() {} pause() {} } };
+sandbox.window.OrreryMobileSteps = { mount: () => ({ sync: () => new Set(), activity: () => false, needsSync: () => false, closeDetails: () => {}, reset: () => {} }) };
+
+vm.createContext(sandbox);
+for (const file of [
+  'dashboard/network_core.js',
+  'dashboard/local_model_makers.js',
+  'dashboard/network_node.js',
+  'dashboard/mobile/network_view.js',
+  'dashboard/mobile/conversation.js',
+  'dashboard/mobile/mobile.js',
+]) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, {filename: file});
+}
+
+(async () => {
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+  const multiCounts = {
+    working: root.querySelector('#working-count').textContent,
+    waiting: root.querySelector('#waiting-count').textContent,
+    workHeaders: root.querySelectorAll('#graph-working-agents .graph-status-machine').map(h => ({
+      text: h.textContent,
+      name: h.querySelector('.machine-badge-name')?.textContent,
+      color: h.querySelector('.machine-badge')?.style.getPropertyValue('--machine-color'),
+      emoji: h.querySelector('.machine-badge-emoji')?.textContent || null,
+      glyphId: h.querySelector('.machine-badge')?.dataset.glyphId || null,
+      count: h.querySelector('.graph-status-machine-count')?.textContent,
+    })),
+    waitHeaders: root.querySelectorAll('#graph-waiting-agents .graph-status-machine').map(h => ({
+      name: h.querySelector('.machine-badge-name')?.textContent,
+      color: h.querySelector('.machine-badge')?.style.getPropertyValue('--machine-color'),
+      count: h.querySelector('.graph-status-machine-count')?.textContent,
+    })),
+    workButtons: root.querySelectorAll('#graph-working-agents .graph-status-agent').map(b => b.dataset.name),
+    waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
+  };
+
+  // Click RemoteBeta in the working popover
+  const remoteBtn = root.querySelectorAll('#graph-working-agents .graph-status-agent').find(b => b.dataset.name === 'RemoteBeta@host-b');
+  remoteBtn.click();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const sheet = root.querySelector('#terminal-sheet');
+  const readerHeader = {
+    open: sheet.open,
+    title: sheet.querySelector('#terminal-title')?.textContent,
+    badge: sheet.querySelector('.reader-machine-badge')?.textContent,
+    badgeColor: sheet.querySelector('.reader-machine-badge')?.style.getPropertyValue('--machine-color'),
+    portraitSrc: sheet.querySelector('.reader-person img')?.src,
+  };
+  sandbox.window.OrreryMobileTerminal.close();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  // Also test clicking a remote node in Network map ('all' mode -> activateNode -> onOpen)
+  const allModeBtn = root.querySelectorAll('[data-mode]').find(b => b.dataset.mode === 'all');
+  allModeBtn.click();
+  const remoteNodeEl = root.querySelectorAll('#gsvg .node').find(n => n.dataset.name === 'RemoteGamma@host-b');
+  if (remoteNodeEl) {
+    // Trigger NetworkView node activation via search result or keyboard Enter on the SVG node
+    remoteNodeEl.dispatchEvent({type: 'keydown', key: 'Enter', preventDefault: () => {}});
+  }
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const mapClickReader = {
+    open: sheet.open,
+    title: sheet.querySelector('#terminal-title')?.textContent,
+    badge: sheet.querySelector('.reader-machine-badge')?.textContent,
+  };
+  sandbox.window.OrreryMobileTerminal.close();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  // Offline peer (503) shows unobtrusive notice without crashing or corrupting local views
+  peerOffline = true;
+  remoteBtn.click();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const offlineMsg = sheet.querySelector('.terminal-message')?.textContent || '';
+  const offlineConvStatus = sheet.querySelector('.conversation-status')?.textContent || '';
+  sandbox.window.OrreryMobileTerminal.close();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  // Single-machine mode keeps flat list without machine headers
+  nowMs += 10000;
+  peerSnapPayload = {configured: false, machines: [], agents: [], messages: []};
+  sandbox.window.OrreryMobileAgents.refresh();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // Confirm local agent Reader still opens cleanly after offline peer
+  const localBtn = root.querySelectorAll('#graph-working-agents .graph-status-agent').find(b => b.dataset.name === 'LocalAlpha');
+  localBtn.click();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const localAfterOffline = {
+    open: sheet.open,
+    title: sheet.querySelector('#terminal-title')?.textContent,
+    hasBadge: Boolean(sheet.querySelector('.reader-machine-badge')),
+  };
+  sandbox.window.OrreryMobileTerminal.close();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  const singleCounts = {
+    working: root.querySelector('#working-count').textContent,
+    waiting: root.querySelector('#waiting-count').textContent,
+    workHeaders: root.querySelectorAll('#graph-working-agents .graph-status-machine').length,
+    waitHeaders: root.querySelectorAll('#graph-waiting-agents .graph-status-machine').length,
+    workButtons: root.querySelectorAll('#graph-working-agents .graph-status-agent').map(b => b.dataset.name),
+    waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
+  };
+
+  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
+})();
+"""
+    )
+
+    mc = got["multiCounts"]
+    assert mc["working"] == "2" and mc["waiting"] == "2"
+    assert mc["workHeaders"] == [
+        {"text": "host-a1", "name": "host-a", "color": "#f2b65a", "emoji": None, "glyphId": "diamond", "count": "1"},
+        {"text": "🚀host-b1", "name": "host-b", "color": "#68b6d6", "emoji": "🚀", "glyphId": "emoji", "count": "1"},
+    ]
+    assert mc["waitHeaders"] == [
+        {"name": "host-a", "color": "#f2b65a", "count": "1"},
+        {"name": "host-b", "color": "#68b6d6", "count": "1"},
+    ]
+    assert mc["workButtons"] == ["LocalAlpha", "RemoteBeta@host-b"]
+    assert mc["waitButtons"] == ["LocalWaiter", "RemoteGamma@host-b"]
+
+    rh = got["readerHeader"]
+    assert rh["open"] is True
+    assert rh["title"] == "RemoteBeta"
+    assert "host-b" in rh["badge"] and rh["badgeColor"] == "#68b6d6"
+    assert rh["portraitSrc"] == "/view/peer-relay/host-b/view/portrait?window=day&name=RemoteBeta"
+
+    mc_reader = got["mapClickReader"]
+    assert mc_reader["open"] is True
+    assert mc_reader["title"] == "RemoteGamma"
+    assert "host-b" in mc_reader["badge"]
+
+    urls = [u["url"] for u in got["fetchedUrls"]]
+    assert "/view/peer-relay/host-b/view/conversation?name=RemoteBeta" in urls
+    assert "/view/peer-relay/host-b/view/conversation?name=RemoteGamma" in urls
+    assert "/view/peer-relay/host-b/view/terminal" in urls
+    assert "/view/peer-relay/host-b/view/terminal/targets" in urls
+    assert "/view/peer-relay/host-b/view/terminal/preview" in urls
+
+    assert "offline or unreachable" in got["offlineMsg"].lower()
+    assert "offline or unreachable" in got["offlineConvStatus"].lower()
+
+    assert got["localAfterOffline"] == {"open": True, "title": "LocalAlpha", "hasBadge": False}
+
+    sc = got["singleCounts"]
+    assert sc["working"] == "1" and sc["waiting"] == "1"
+    assert sc["workHeaders"] == 0 and sc["waitHeaders"] == 0
+    assert sc["workButtons"] == ["LocalAlpha"]
+    assert sc["waitButtons"] == ["LocalWaiter"]

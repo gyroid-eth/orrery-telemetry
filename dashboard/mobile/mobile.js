@@ -9,7 +9,6 @@ if(location.pathname==='/reader-pane'){
  return;
 }
 window.AGENTSTACK_DSH_ENABLED=true;
-window.AGENTSTACK_DEMO={assetURL:n=>'/assets/'+n+'.svg',portraitURL:n=>'/view/portrait?window='+desiredWindow+'&name='+n};
 const $=s=>document.querySelector(s),node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function icon(name){
  const namespace='http://www.w3.org/2000/svg';
@@ -20,18 +19,76 @@ function icon(name){
 const tabletView=matchMedia('(min-width: 740px) and (min-height: 540px)');
 let readingView='graph',tabletLayout=tabletView.matches;
 let snapshot=null,kind='all',agentFilter='',desiredWindow='day',timer=0,active=null,pending=false,receivedAt=0,lastNotices=[];
+let lastRosterObserved=false,lastRosterFresh=false;
 const mailRef=a=>a&&/^[a-f0-9]{32}$/.test(a.mail_instance_id)&&Number.isSafeInteger(a.mail_agent_id)&&a.mail_agent_id>0?{mail_instance_id:a.mail_instance_id,mail_agent_id:a.mail_agent_id}:null;
 function markRef(element,value){if(typeof value?.name==='string')element.dataset.agentName=value.name;const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
+let network=null;
+function findRemotePeerAgent(name){
+ if(!name)return null;
+ const fromNet=(network?.agents||[]).find(a=>a&&a.isRemote===true&&a.name===name)||null;
+ const snap=network?.peerSnap;
+ const machines=Array.isArray(snap?.machines)?snap.machines:[];
+ const agents=Array.isArray(snap?.agents)?snap.agents:[];
+ const lower=String(name).toLowerCase();
+ const snapAgent=agents.find(a=>a&&a.isLocal===false&&a.shareable!==false&&
+  (String(a.qualified_name||'').toLowerCase()===lower||
+   `${String(a.name||'')}@${String(a.machine_slug||a.peer_id||'')}`.toLowerCase()===lower))||null;
+ const target=fromNet||snapAgent;
+ if(!target)return null;
+ const machine=machines.find(m=>m&&!m.isLocal&&(m.id===(target.machineId||target.machine_id)||
+  String(m.slug||m.name||'').toLowerCase()===String(target.machine_slug||target.peer_id||'').toLowerCase()))||null;
+ const at=String(name).lastIndexOf('@');
+ const baseName=snapAgent?.name||target.baseName||target.displayName||(at>0?String(name).slice(0,at):String(name));
+ const machineSlug=machine?.slug||target.machineSlug||target.machine_slug||target.peer_id||(at>0?String(name).slice(at+1):'');
+ if(!baseName||!machineSlug)return null;
+ const machineObj=machine||{
+  id:target.machineId||target.machine_id||('peer-'+machineSlug),
+  name:target.machineName||target.machine_name||machineSlug,
+  slug:machineSlug,
+  glyph:target.machineGlyph||target.machine_glyph,
+  glyph_id:target.machineGlyphId||target.machine_glyph_id,
+  emoji:target.machineEmoji??target.machine_emoji??null,
+  color:target.machineColor||target.machine_color,
+  tone_token:target.machineTone||target.machine_tone_token||'peer-a',
+ };
+ const merged=snapAgent?(fromNet?{...snapAgent,...fromNet}:{...snapAgent}):{...target};
+ return {
+  isRemote:true,
+  name:String(name),
+  baseName:String(baseName),
+  machineSlug:String(machineSlug),
+  machine:machineObj,
+  relayPrefix:'/view/peer-relay/'+encodeURIComponent(machineSlug),
+  agent:merged,
+ };
+}
+function findAgentEntry(name){
+ if(!name)return null;
+ const localRows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true);
+ if(localRows.length===1){
+  return {isRemote:false,name,baseName:name,machineSlug:'',machine:null,relayPrefix:'',agent:localRows[0]};
+ }
+ return findRemotePeerAgent(name);
+}
+window.AGENTSTACK_DEMO={
+ assetURL:n=>'/assets/'+n+'.svg',
+ portraitURL:n=>{
+  const remote=findRemotePeerAgent(n);
+  if(remote)return remote.relayPrefix+'/view/portrait?window='+desiredWindow+'&name='+encodeURIComponent(remote.baseName);
+  return '/view/portrait?window='+desiredWindow+'&name='+encodeURIComponent(n);
+ }
+};
 window.OrreryMobileAgent={forName(name){
- const rows=(snapshot?.agents||[]).filter(a=>a.name===name);
- if(rows.length!==1)return null;
- const [a]=rows;
+ const entry=findAgentEntry(name);
+ if(!entry)return null;
+ const a=entry.agent;
+ const localStale=!snapshot||snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
+  snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30;
  return {state:a.act_state,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
   readerPhase:a.reader_phase,readerPhaseElapsed:a.reader_phase_elapsed,
-  stale:snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
-   snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30};
+  stale:localStale||(entry.isRemote&&a.directory_stale===true)};
 }};
-window.OrreryMobileIdentity={forName(name){const rows=(snapshot?.agents||[]).filter(a=>a.name===name);return rows.length===1?mailRef(rows[0]):null;},roster(){const source=snapshot?.sources.agents;return source?.status==='available'&&source.age_seconds!==null&&source.age_seconds+(performance.now()-receivedAt)/1000<=30?snapshot.agents:null;}};
+window.OrreryMobileIdentity={forName(name){const rows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true);return rows.length===1?mailRef(rows[0]):null;},roster(){const source=snapshot?.sources.agents;return source?.status==='available'&&source.age_seconds!==null&&source.age_seconds+(performance.now()-receivedAt)/1000<=30?snapshot.agents:null;}};
 let mailPage=null,mailPositions=[null],mailPosition=0,mailController=null,mailGeneration=0;
 let pair=null,pairController=null,pairGeneration=0,detailController=null,detailGeneration=0;
 const minutesAt=position=>Math.max(15,Math.min(43200,Math.round(Math.exp(Math.log(15)+position/1000*Math.log(43200/15))/15)*15));
@@ -40,7 +97,9 @@ window.OrreryMobileWindow={duration};
 /* One explicit roster re-read after a stop, so the send/stop button follows the
    turn instead of waiting up to a full snapshot interval. */
 window.OrreryMobileAgents={refresh:()=>{clearTimeout(timer);return poll();}};
-const network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent);
+network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,()=>{
+ if(snapshot)renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+});
 window.OrreryMobileGraph={
  agents:()=>snapshot?.agents||[],
  show(){graphFullscreen?.exit();setGraphSearch(false);if(!$('#settings').hidden)settings(false);showView('graph');},
@@ -60,8 +119,9 @@ function openGraphAgent(name,returnFocus){
 let graphFullscreen=null;
 const time=ts=>typeof ts==='number'?new Date(ts*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'Unknown';
 function face(a,initialLength=2){
+ const label=a.displayName||a.baseName||a.name;
  const wrap=node('span','face'),img=node('img');img.src=window.AGENTSTACK_DEMO.portraitURL(a.name);img.alt='';
- img.onerror=()=>{img.remove();wrap.prepend(node('span','initials',a.name.slice(0,initialLength)));};wrap.appendChild(img);
+ img.onerror=()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));};wrap.appendChild(img);
  const badge=providerMark(a);if(badge)wrap.appendChild(badge);
  return wrap;
 }
@@ -71,8 +131,8 @@ function providerMark(a,size=18){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','badge node');svg.setAttribute('viewBox','-10 -10 20 20');svg.setAttribute('aria-hidden','true');svg.append(badge);return svg;
 }
 function readerProfile(name,recordedModel=''){
- const rows=(snapshot?.agents||[]).filter(a=>a.name===name);if(rows.length!==1)return null;
- const a=rows[0],profile={name:a.name,model:a.model||'',provider:a.provider||'',locality:a.locality};
+ const entry=findAgentEntry(name);if(!entry)return null;
+ const a=entry.agent,profile={name:entry.name,model:a.model||'',provider:a.provider||'',locality:a.locality};
  if(recordedModel){
   profile.model=recordedModel;
   if(profile.locality!=='local'&&profile.provider!=='local'&&profile.provider!=='opencode-go')
@@ -84,7 +144,7 @@ const PERMISSION_MODES={off:'Off',view:'View',control:'Control'};
 const PERMISSION_SOURCES={launch:'ORRERY launch selection',relay:'Current screen relay'};
 const PERMISSION_UNVERIFIED='Current permission could not be verified.';
 function paintPermissions(box){
- const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
+ const a=findAgentEntry(box.dataset.agent)?.agent||{};
  const marks=[];
  if(a.running===true){
   const computer=Object.hasOwn(PERMISSION_MODES,a.computer_use)?a.computer_use:null;
@@ -140,7 +200,7 @@ const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigr
 // The bar's summary is one pressable line: model name, harness, effort steps.
 // Everything else (raw id, context, permissions) lives behind the press.
 function paintRuntime(box){
- const rows=(snapshot?.agents||[]).filter(a=>a.name===box.dataset.agent),a=rows.length===1?rows[0]:{};
+ const a=findAgentEntry(box.dataset.agent)?.agent||{};
  box.refreshDecode?.(a);
  const display=typeof a.model_display==='string'&&a.model_display?a.model_display:(typeof a.model==='string'?a.model:'');
  const harness=HARNESS_LABELS[a.harness]||'';
@@ -188,8 +248,9 @@ function contextMeter(agent){
 }
 window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,contextMeter,contextRemaining,
  harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
- agent:name=>{const rows=(snapshot?.agents||[]).filter(a=>a.name===name);return rows.length===1?rows[0]:null;},
- refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||{name},1);e.setAttribute('aria-hidden','true');return e;}};
+ agent:name=>findAgentEntry(name)?.agent||null,
+ target:name=>findAgentEntry(name),
+ refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||findAgentEntry(name)?.agent||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
@@ -334,29 +395,62 @@ new ResizeObserver(()=>{
 }).observe($('#net'));
 
 function renderGraphCounts(data,observed,fresh){
+ lastRosterObserved=observed;lastRosterFresh=fresh;
  const summary=$('#summary'), labels=[];
- const running=observed?data.agents.filter(a=>a.running):[];
+ const core=window.OrreryNetworkCore;
+ const counts=core?.summarizeAgentCounts
+  ?core.summarizeAgentCounts(observed?data.agents:[],network?.peerSnap||null)
+  :(()=>{
+   const running=observed?data.agents.filter(a=>a.running):[];
+   const working=running.filter(a=>a.act_state==='work');
+   const waiting=running.filter(a=>a.act_state!=='work');
+   return {
+    multiMachine:false,
+    totalWorking:working.length,
+    totalWaiting:waiting.length,
+    groups:[{machineId:'local',machineName:'local',slug:'local',glyph:'◆',emoji:null,color:'#f2b65a',tone_token:'local',isLocal:true,
+     working:working.length,waiting:waiting.length,
+     agents:running.map(a=>({...a,displayName:a.name,isRemote:false,working:a.act_state==='work',waiting:a.act_state!=='work'}))}],
+   };
+  })();
+ const allLive=counts.groups.flatMap(mg=>mg.agents);
+ const attention=allLive.filter(needsReview);
+ const matchList=(list,state)=>{
+  const matched=list.filter(a=>state==='work'?a.working:a.waiting);
+  if(state==='wait'){
+   const attn=matched.filter(needsReview),rest=matched.filter(a=>!needsReview(a));
+   return [...attn,...rest];
+  }
+  return matched;
+ };
  for(const group of statusAgentMenus){
   const {state,label}=group;
-  const active=running.filter(a=>a.act_state===state);
-  const attention=state==='work'?running.filter(needsReview):[];
-  const agents=[...attention,...active];
-  const labelWithCount=label+': '+active.length;
-  const note=attention.length?', need attention: '+attention.length:'';
+  const totalCount=state==='work'?counts.totalWorking:counts.totalWaiting;
+  const labelWithCount=label+': '+totalCount;
+  const note=state==='work'&&attention.length?', need attention: '+attention.length:'';
   labels.push(labelWithCount+note);
-  group.count.textContent=observed?String(active.length):'–';
-  group.details.classList.toggle('has-attention',attention.length>0);
-  group.trigger.title=label+': '+(observed?(fresh?'':'last known ')+active.length+note:'unavailable');
+  group.count.textContent=observed?String(totalCount):'–';
+  group.details.classList.toggle('has-attention',state==='work'&&attention.length>0);
+  group.trigger.title=label+': '+(observed?(fresh?'':'last known ')+totalCount+note:'unavailable');
   group.trigger.setAttribute('aria-label',group.trigger.title);
-  const signature=JSON.stringify([observed,agents.map(a=>[a.name,a.provider,a.model,a.locality,a.act_state,contextRemaining(a)])]);
+  const groupedItems=counts.groups.map(mg=>({mg,agents:matchList(mg.agents,state)})).filter(entry=>entry.agents.length>0);
+  const signature=JSON.stringify([
+   observed,
+   counts.multiMachine,
+   groupedItems.map(({mg,agents})=>[
+    mg.machineId,mg.machineName,mg.glyph,mg.emoji||'',mg.color,mg.tone_token,mg.isLocal?1:0,
+    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,contextRemaining(a)]),
+   ]),
+  ]);
   if(group.signature===signature)continue;
   group.signature=signature;
   const focus=group.menu.contains(document.activeElement)?document.activeElement.dataset.name:'';
   group.menu.replaceChildren();
-  for(const a of agents){
+  const buildRow=a=>{
+   const displayLabel=a.displayName||a.name;
    const button=node('button','graph-status-agent');button.type='button';button.dataset.name=a.name;
    const portrait=face(a);portrait.setAttribute('aria-hidden','true');
-   button.append(portrait,node('span','graph-status-name',a.name));
+   button.append(portrait,node('span','graph-status-name',displayLabel));
    const meter=contextMeter(a);
    if(meter){
     button.setAttribute('aria-description',meter.title);
@@ -364,16 +458,33 @@ function renderGraphCounts(data,observed,fresh){
    }
    if(needsReview(a)){
     button.title=attentionReasons[a.act_state];
-    button.setAttribute('aria-label',a.name+' · '+button.title);
+    button.setAttribute('aria-label',displayLabel+' · '+button.title);
     const flag=node('span','graph-status-flag '+a.act_state,a.act_state==='ask'?'!':'?');
     flag.setAttribute('aria-hidden','true');
     button.append(flag);
    }
    button.onclick=()=>{closeGraphMenus();group.trigger.focus({preventScroll:true});openGraphAgent(a.name,group.trigger);};
-   group.menu.append(button);
+   return button;
+  };
+  if(counts.multiMachine){
+   for(const {mg,agents} of groupedItems){
+    const header=node('div','graph-status-machine');
+    if(core?.machineBadgeNode){
+     header.append(core.machineBadgeNode(mg,mg.isLocal));
+    }else{
+     const badge=node('span','machine-badge',(mg.emoji||mg.glyph||'')+' '+mg.machineName);
+     if(mg.color)badge.style.color=mg.color;
+     header.append(badge);
+    }
+    header.append(node('span','graph-status-machine-count',String(agents.length)));
+    group.menu.append(header);
+    for(const a of agents)group.menu.append(buildRow(a));
+   }
+  }else{
+   for(const {agents} of groupedItems)for(const a of agents)group.menu.append(buildRow(a));
   }
-  if(!agents.length)group.menu.append(node('p','',observed?'No '+label.toLowerCase()+' agents':'Agent observations unavailable'));
-  if(focus)(Array.from(group.menu.children).find(item=>item.dataset.name===focus)||group.trigger).focus({preventScroll:true});
+  if(!groupedItems.length)group.menu.append(node('p','',observed?'No '+label.toLowerCase()+' agents':'Agent observations unavailable'));
+  if(focus)(Array.from(group.menu.querySelectorAll('.graph-status-agent')).find(item=>item.dataset.name===focus)||group.trigger).focus({preventScroll:true});
  }
  const label=observed?(fresh?'':'Last known: ')+labels.join(', '):'Agent counts unavailable';
  const status=$('#graph-count-label');
@@ -784,7 +895,7 @@ const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createEle
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
 const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX_TERMINAL_RESPONSE=65536;
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
-let capability=null,enabled=false,phase='loading',name='',choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
+let capability=null,localCapability=null,enabled=false,phase='loading',name='',baseName='',relayPrefix='',remoteMachine=null,choices=[],choice=null,target=null,text='',output='',preview=null,previewOK=false,message='';
 let selector=null,history=false,tab='terminal',composer=false,backEntry=false,backClosing=false,inputObserver=null;
 let readerWidth=0,readerRestHeight=0;
 let readerViewportFrame=0,readerViewportFramesLeft=0,readerBounds=null;
@@ -798,7 +909,7 @@ const fresh=()=>capability?.api===34;
 const hasPanePicker=()=>!fresh()&&choices.length>1;
 const ref=value=>value&&/^[a-f0-9]{32}$/.test(value.mail_instance_id)&&Number.isSafeInteger(value.mail_agent_id)&&value.mail_agent_id>0?{mail_instance_id:value.mail_instance_id,mail_agent_id:value.mail_agent_id}:null;
 const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
-const sameTarget=value=>!fresh()||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
+const sameTarget=value=>!fresh()||(!!remoteMachine&&!selector)||!!ref(value)&&!!selector&&value.mail_instance_id===selector.mail_instance_id&&value.mail_agent_id===selector.mail_agent_id;
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let historyView=false,historyPossible=false,olderController=null;
 let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null,forceTail=false;
@@ -841,7 +952,7 @@ let paused=false,checkingView=false,reviewUntil=0,startupReady=false;
 const viewKey='orrery-mobile-view-v1';
 function savedView(){try{const v=JSON.parse(window.sessionStorage.getItem(viewKey));return v&&(Object.keys(v).length===2||Object.keys(v).length===4&&ref(v))&&Object.keys(v).every(k=>['agent','tab','mail_instance_id','mail_agent_id'].includes(k))&&/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(v.agent)&&['conversation','terminal'].includes(v.tab)?v:null;}catch(_){return null;}}
 let restoreView=pane?null:savedView();
-function rememberView(){if(pane||!sheet.open||!name)return;const identity=ref(selector);try{window.sessionStorage.setItem(viewKey,JSON.stringify({agent:name,tab,...identity}));}catch(_){}}
+function rememberView(){if(pane||!sheet.open||!name||relayPrefix)return;const identity=ref(selector);try{window.sessionStorage.setItem(viewKey,JSON.stringify({agent:name,tab,...identity}));}catch(_){}}
 function forgetView(){if(pane)return;try{window.sessionStorage.removeItem(viewKey);}catch(_){}}
 function restoreSavedView(){
  if(pane||!startupReady||document.hidden||!(enabled||history))return;
@@ -867,26 +978,38 @@ const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label
 async function request(operation,payload,controller,timeout=8000,steer=false){
  const timer=setTimeout(()=>controller.abort(),timeout);
  try{
-  const response=await fetch('/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
+  const response=await fetch(relayPrefix+'/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
    headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body:operation?JSON.stringify(payload):undefined,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
-  const value=JSON.parse(raw);
-  if(!response.ok||value.contract!==contract||operation&&value.epoch!==payload.epoch)throw Error((operation==='image'&&/^image_[a-z_]+$/.test(value.error)||operation==='file'&&/^file_[a-z_]+$/.test(value.error))?value.error:'unavailable');
+  let value=null;
+  try{value=JSON.parse(raw);}catch(_){value=null;}
+  if((response.status===502||response.status===503)&&relayPrefix){
+   throw Object.assign(Error(value?.error==='peer_relay_unavailable'?'peer_relay_unavailable':'peer_relay_unavailable'),{status:response.status});
+  }
+  if(!response.ok||!value||value.contract!==contract||operation&&value.epoch!==payload.epoch){
+   throw Error((operation==='image'&&/^image_[a-z_]+$/.test(value?.error)||operation==='file'&&/^file_[a-z_]+$/.test(value?.error))?value.error:'unavailable');
+  }
   return value;
  }finally{clearTimeout(timer);}
 }
 async function readCapability(controller){
  const value=await request('',null,controller,8000,true);
+ if(relayPrefix&&value.enabled===false)throw Object.assign(Error('peer_input_disabled'),{peerDisabled:true});
  if(!((value.api===31&&value.supported==='legacy-managed-pane')||(value.api===34&&value.supported==='fresh-managed-pane'))||
     value.enabled!==true||value.ack!=='tmux-command-accepted'||typeof value.epoch!=='string'||!value.epoch)throw Error('unavailable');
  return Object.freeze({...value});
 }
 async function readTargets(controller){
- if(fresh()&&!selector)throw Error('unavailable');
- const data=await request('targets',{epoch:capability.epoch,name,...(fresh()?selector:{})},controller);
- if(!Array.isArray(data.targets)||data.targets.length>128||
-    data.targets.some(t=>t.name!==name||!sameTarget(t)||typeof t.choice!=='string'||typeof t.pane_label!=='string'))throw Error('unavailable');
+ if(!remoteMachine&&fresh()&&!selector)throw Error('unavailable');
+ const targetName=baseName||name;
+ const data=await request('targets',{epoch:capability.epoch,name:targetName,...(fresh()&&selector?selector:{})},controller);
+ if(!Array.isArray(data.targets)||data.targets.length>128)throw Error('unavailable');
+ if(remoteMachine&&fresh()&&!selector&&data.targets.length===1){
+  const discovered=ref(data.targets[0]);
+  if(discovered)selector=discovered;
+ }
+ if(data.targets.some(t=>t.name!==targetName||!sameTarget(t)||typeof t.choice!=='string'||typeof t.pane_label!=='string'))throw Error('unavailable');
  return data;
 }
 function cancelIntent(){
@@ -899,7 +1022,7 @@ function cancelIntent(){
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
 function stop(){sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection=null;clearAttachments();paused=false;checkingView=false;generation++;}
-function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
+function clear(){keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;text='';output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -942,18 +1065,24 @@ function mail(event){
 async function open(n,identity=null,initialTab=null,onClose=null){
  if(busy()||sheet.open&&phase==='unknown'||!(enabled||history)||document.hidden)return;
  if(pane&&n!==pane.name){pane.openPeer(n,identity);return;}
+ const resolved=window.OrreryMobileProfile?.target?.(n)||null;
  const opening=!sheet.open;
  // Keep the entry route while navigating to another agent within this sheet.
  if(opening){previousFocus=document.activeElement;afterClose=onClose;}
- clear();name=n;selector=ref(identity);window.scrollTo({top:0,behavior:'instant'});
+ clear();name=n;
+ baseName=resolved?.isRemote?resolved.baseName:n;
+ relayPrefix=resolved?.isRemote?resolved.relayPrefix:'';
+ remoteMachine=resolved?.isRemote?resolved.machine:null;
+ selector=remoteMachine?null:ref(identity);
+ window.scrollTo({top:0,behavior:'instant'});
  if(opening){readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;sheet.showModal();}
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(window.location?.hash==='#notify='+n)window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
  if(opening&&history&&!pane){window.history.pushState({orreryConversation:true},'');backEntry=true;}
- if(history){tab=initialTab==='terminal'&&enabled?'terminal':'conversation';conversation().mount(n);}
+ if(history){tab=initialTab==='terminal'&&enabled?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
  if(!enabled){phase='history-only';render();return;}
- if(fresh()&&!selector){phase='unavailable';message='A unique Mail identity is required. Refresh the agent list or open a Mail participant.';render();return;}
+ if(!remoteMachine&&fresh()&&!selector){phase='unavailable';message='A unique Mail identity is required. Refresh the agent list or open a Mail participant.';render();return;}
  render();await list();
 }
 async function list(){
@@ -970,7 +1099,19 @@ async function list(){
   choices=data.targets;message=data.truncated?'Some panes are omitted. Refresh to see available choices.':'';
   if(choices.length===1){choose(choices[0]);return;}
   phase=choices.length?'choose':'unavailable';render();
- }catch(_){if(g===generation&&sheet.open){phase='unavailable';message='No selectable cockpit pane could be verified. Refresh panes to try again.';render();}}
+ }catch(error){
+  if(g===generation&&sheet.open){
+   phase='unavailable';
+   if(error?.message==='peer_relay_unavailable'||error?.status===502||error?.status===503){
+    message=(remoteMachine?.name||'Remote machine')+' is offline or unreachable.';
+   }else if(error?.message==='peer_input_disabled'){
+    message='Terminal input is disabled on '+(remoteMachine?.name||'remote machine')+'.';
+   }else{
+    message='No selectable cockpit pane could be verified. Refresh panes to try again.';
+   }
+   render();
+  }
+ }
  finally{if(g===generation)operationController=null;}
 }
 function switchTab(value){if(busy()||value===tab||!history||!enabled&&value==='terminal')return;tab=value;render();}
@@ -1161,7 +1302,7 @@ async function poll(reconnect=false){
    :{epoch:capability.epoch,choice:c.choice};
   const data=await request('preview',requestBody,controller);
   if(!current())return;
-  if(data.target?.choice!==c.choice||data.target?.name!==name||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
+  if(data.target?.choice!==c.choice||data.target?.name!==(baseName||name)||!sameTarget(data.target)||typeof data.target?.revision!=='string'||typeof data.text!=='string'||new TextEncoder().encode(data.text).length>(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES))throw Error('unavailable');
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
   if(target&&data.target.revision!==target.revision){invalidate('Pane changed. Refresh panes and review again.');return;}
@@ -1223,7 +1364,7 @@ async function loadEarlier(){
  const beforeSnapshot=historySnapshot,beforeOffset=historyOffset;
  olderController=controller;
  const lines=Math.max(1,Math.min(MAX_TERMINAL_LINES,previewLineCount()));
- const valid=data=>data.target?.choice===c.choice&&data.target?.name===name&&sameTarget(data.target)&&
+ const valid=data=>data.target?.choice===c.choice&&data.target?.name===(baseName||name)&&sameTarget(data.target)&&
   typeof data.target?.revision==='string'&&typeof data.text==='string'&&
   new TextEncoder().encode(data.text).length<=(Number.isInteger(data.max_bytes)?data.max_bytes:MAX_TERMINAL_BYTES);
  const unchanged=()=>g===generation&&olderController===controller&&sheet.open&&
@@ -1625,7 +1766,7 @@ async function reviewInput(option,fromApproval=false,mode=null){
   const data=await request('prepare',{epoch:capability.epoch,choice:t.choice,revision:t.revision,text:draft,
    ...(answer?{question:answer}:{}),...(steer?{mode}:{})},controller,8000,steer);
   if(g!==generation||!sheet.open||document.hidden)return;
-  if(data.state!=='prepared'||data.text!==draft||data.mode!==(steer?mode:undefined)||data.expires_in!==30||data.target?.revision!==t.revision||data.target?.choice!==t.choice||data.target?.name!==name||!sameTarget(data.target))throw Error('unavailable');
+  if(data.state!=='prepared'||data.text!==draft||data.mode!==(steer?mode:undefined)||data.expires_in!==30||data.target?.revision!==t.revision||data.target?.choice!==t.choice||data.target?.name!==(baseName||name)||!sameTarget(data.target))throw Error('unavailable');
   if(!referenceCurrent(reference))throw Error('reference_changed');
   preparedReference=reference;prepared=Object.freeze({...data,question:Boolean(answer),target:Object.freeze({...data.target})});reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';render();
   const identity=prepared;expiryTimer=setTimeout(()=>{if(prepared!==identity||document.hidden)return;cancelIntent();phase='editing';message='Confirmation expired. Review again.';render();},data.expires_in*1000);
@@ -1904,7 +2045,7 @@ function wireRuntime(runtime,detail,toast){
    const thumb=make('span','reader-scrubber-thumb');
    track.append(fill,ticks,thumb);
    box.append(track,make('span','reader-detail-word',effort));
-   const live=agentRow.effort_live===true;
+   const live=!remoteMachine&&agentRow.effort_live===true;
    if(live){
     scrubberInput(track,{levels,index,onCommit:value=>applyEffort(value,track)});
    }else{
@@ -1957,7 +2098,7 @@ function wireRuntime(runtime,detail,toast){
  };
  const permissionRow=(label,iconId,current,reason)=>{
   const waiting=busy()||phase==='review'||phase==='unknown';
-  const changeable=enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
+  const changeable=!remoteMachine&&enabled&&capability?.session_controls===true&&typeof sessionControls?.open==='function'&&!waiting;
   const body=make('span','reader-detail-permission');
   if(changeable){
    const button=make('button','reader-detail-change');button.type='button';
@@ -2074,9 +2215,23 @@ function wireRuntime(runtime,detail,toast){
 }
 function readerBar(){
  const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>{portrait.remove();};
- const initials=make('span','reader-initials',name.slice(0,2)),title=make('h2','',name);title.id='terminal-title';title.title=name;
+ const shortName=baseName||name;
+ const initials=make('span','reader-initials',shortName.slice(0,2)),title=make('h2','',shortName);title.id='terminal-title';title.title=name;
  // Permission marks sit under the name so they never take its width.
- const label=make('div','reader-name'),permissions=make('div','reader-permissions');permissions.dataset.agent=name;permissions.hidden=true;label.append(title,permissions);
+ const label=make('div','reader-name'),permissions=make('div','reader-permissions');permissions.dataset.agent=name;permissions.hidden=true;
+ if(remoteMachine&&window.OrreryNetworkCore?.machineBadgeNode){
+  const badge=window.OrreryNetworkCore.machineBadgeNode(remoteMachine,false);
+  badge.classList.add('reader-machine-badge');
+  const titleRow=make('div','reader-title-row');titleRow.append(title,badge);
+  label.append(titleRow,permissions);
+ }else if(remoteMachine){
+  const badge=make('span','machine-badge reader-machine-badge',(remoteMachine.emoji||remoteMachine.glyph||'')+' '+(remoteMachine.name||remoteMachine.slug));
+  if(remoteMachine.color)badge.style.color=remoteMachine.color;
+  const titleRow=make('div','reader-title-row');titleRow.append(title,badge);
+  label.append(titleRow,permissions);
+ }else{
+  label.append(title,permissions);
+ }
  who.append(initials,portrait,label,make('span','reader-state'));bar.append(who);
  // A row, not a button: the bar's icon targets keep their own 44px contract,
  // while this full-width line is a 44px-tall press target of its own.
@@ -2090,7 +2245,7 @@ function readerBar(){
  const toast=make('div','reader-toast');toast.setAttribute('role','status');
  const profile=window.OrreryMobileProfile;
  profile?.paintPermissions?.(permissions);
- if(enabled&&capability?.session_controls===true&&profile){
+ if(!remoteMachine&&enabled&&capability?.session_controls===true&&profile){
   sessionControls?.enhance(permissions,profile.paintPermissions,{
    name, identity:selector, epoch:capability?.epoch,
    resume:capability.session_resume===true,
@@ -2106,8 +2261,10 @@ function readerBar(){
   if(['conversation','terminal'].includes(value)){b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
   bar.append(b);
  }
- const bell=window.OrreryMobilePush?.button(name);if(bell){bell.disabled=busy();bar.insertBefore(bell,bar.lastElementChild);}
- if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)bar.insertBefore(add,bar.lastElementChild);}
+ if(!remoteMachine){
+  const bell=window.OrreryMobilePush?.button(name);if(bell){bell.disabled=busy();bar.insertBefore(bell,bar.lastElementChild);}
+  if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)bar.insertBefore(add,bar.lastElementChild);}
+ }
  // The summary is a pressable line under the name; its detail hangs from it.
  bar.append(runtime);sheet.append(bar,detail,toast);wireRuntime(runtime,detail,toast);
  // Paint after the bar is in the dialog so the sheet learns it has a second line.
@@ -2353,7 +2510,9 @@ function render({restoreFocus=true}={}){
  sheet.classList.toggle('reader-fullscreen',history);
  if(history)readerBar();else{
  const header=make('div','terminal-header'),title=make('h2','',phase==='review'?'Review input':reading?'Conversation':'Terminal');title.id='terminal-title';header.append(title,action('Close','terminal-close',close));sheet.append(header);
- const who=make('div','terminal-identity'),copy=make('div'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>portrait.remove();copy.append(make('strong','',name),make('small','',reading?'Conversation record · read-only':'Cockpit session'));who.append(portrait,copy);
+ const who=make('div','terminal-identity'),copy=make('div'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>portrait.remove();copy.append(make('strong','',baseName||name),make('small','',reading?'Conversation record · read-only':'Cockpit session'));
+ if(remoteMachine&&window.OrreryNetworkCore?.machineBadgeNode){const badge=window.OrreryNetworkCore.machineBadgeNode(remoteMachine,false);badge.classList.add('reader-machine-badge');copy.append(badge);}
+ who.append(portrait,copy);
  if(choice&&hasPanePicker())who.append(paneButton(choice.pane_label+' ⌄'));
  sheet.append(who);
  if(history&&enabled){
@@ -2364,7 +2523,7 @@ function render({restoreFocus=true}={}){
  }
  let scroll=make('div','terminal-scroll'+(reading?' conversation-mode':history?' reader-terminal':''));sheet.append(scroll);
  if(reading){
-  const view=conversation()?.element()||conversation()?.mount(name);if(view){scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
+  const view=conversation()?.element()||conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});if(view){scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
   const warning=make('p','terminal-message',message);warning.setAttribute('role','status');sheet.append(warning);
   if(phase==='history-only')return;
  }
@@ -2474,7 +2633,7 @@ window.OrreryMobileTerminal={open,close,mail,restore:restoreSavedView,available:
  canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
-const terminalChecked=readCapability(new AbortController()).then(value=>{capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});
+const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});
 Promise.all([historyChecked,terminalChecked]).then(()=>{
  startupReady=true;document.dispatchEvent?.(new Event('orrery-mobile-input-ready'));
  if(pane){if(enabled||history)startPane();else pane.unavailable();}

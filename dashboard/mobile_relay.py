@@ -49,6 +49,98 @@ PUSH_AGENTS_TIMEOUT = 20
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
 PEER_SNAPSHOT_ROUTE = '/view/peer-snapshot'
+PEER_RELAY_PREFIX = '/view/peer-relay/'
+PEER_RELAY_TIMEOUT = 20.0
+PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
+PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    '/view/history',
+    '/view/conversation',
+    '/view/conversation/preview',
+    '/view/conversation/diff',
+    '/view/conversation/detail',
+    '/view/conversation/document-media',
+    '/view/terminal',
+    '/view/portrait',
+    '/reader-pane',
+})
+PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    '/view/conversation/document',
+    '/view/terminal/targets',
+    '/view/terminal/preview',
+    '/view/terminal/prepare',
+    '/view/terminal/commit',
+    '/view/terminal/cancel',
+    '/view/terminal/status',
+    '/view/terminal/image',
+    '/view/terminal/file',
+    '/view/terminal/keys',
+    '/view/terminal/interrupt',
+    '/view/terminal/steer',
+    '/view/terminal/approve',
+    '/view/terminal/answer',
+    '/view/terminal/escape',
+})
+PEER_RELAY_HISTORY_GET_PATHS = frozenset({
+    '/view/conversation',
+    '/view/conversation/preview',
+    '/view/conversation/diff',
+    '/view/conversation/detail',
+    '/view/conversation/document-media',
+})
+
+
+def _sanitize_peer_relay_header(raw, *, max_len=256):
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > max_len:
+        return None
+    if not all(0x20 <= ord(c) < 0x7F for c in val):
+        return None
+    return val
+
+
+def _validate_peer_relay_target(method, raw_target):
+    method_upper = method.upper() if isinstance(method, str) else ''
+    if method_upper not in {'GET', 'HEAD', 'POST'}:
+        return None
+    if not isinstance(raw_target, str) or not raw_target.startswith('/'):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_target) or '#' in raw_target or '\\' in raw_target:
+        return None
+    lowered = raw_target.lower()
+    if '//' in raw_target or '..' in raw_target or any(
+        tok in lowered for tok in ('%2e', '%2f', '%5c', '%00', '%0d', '%0a')
+    ):
+        return None
+    path, sep, query = raw_target.partition('?')
+    if '%' in path:
+        return None
+    if method_upper in {'GET', 'HEAD'}:
+        if path not in PEER_RELAY_ALLOWED_GET_PATHS:
+            return None
+        return path, (f'{path}?{query}' if sep else path)
+    if sep or path not in PEER_RELAY_ALLOWED_POST_PATHS:
+        return None
+    return path, path
+
+
+def _parse_peer_relay_request(method, raw_request_target):
+    if not isinstance(raw_request_target, str) or not raw_request_target.startswith(PEER_RELAY_PREFIX):
+        return None
+    rest = raw_request_target[len(PEER_RELAY_PREFIX):]
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in rest) or '#' in rest or '\\' in rest:
+        return None
+    peer_label, sep, tail_rest = rest.partition('/')
+    if not sep or not PEER_LABEL_RE.fullmatch(peer_label) or '..' in peer_label:
+        return None
+    validated = _validate_peer_relay_target(method, '/' + tail_rest)
+    if validated is None:
+        return None
+    relay_path, target = validated
+    return peer_label, relay_path, target
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -150,6 +242,96 @@ class Upstream:
     def peer_snapshot(self):
         data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
         return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
+
+    def peer_relay(self, method, machine, target, *, req_headers=None, body=None):
+        timeout = PEER_RELAY_TIMEOUT
+        con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
+        timer = None
+        started = time.monotonic()
+        deadline = started + timeout
+        reason = 'unavailable'
+        expired_flag = threading.Event()
+        upstream_path = f'/api/peer-relay/{machine}{target}'
+        try:
+            con.connect()
+            sock = con.sock
+            def expire():
+                expired_flag.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            timer = threading.Timer(max(0.001, deadline - time.monotonic()), expire)
+            timer.daemon = True
+            timer.start()
+            headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
+            payload = None
+            if method == 'POST':
+                payload = body if body is not None else b''
+                headers['Content-Type'] = 'application/json'
+                headers['Content-Length'] = str(len(payload))
+            if isinstance(req_headers, dict):
+                for key, value in req_headers.items():
+                    clean = _sanitize_peer_relay_header(value)
+                    if clean is not None:
+                        headers[key] = clean
+            con.request(method, upstream_path, body=payload, headers=headers)
+            response = con.getresponse()
+            status = int(response.status)
+            if 300 <= status < 400:
+                reason = 'redirect'
+                raise ValueError('upstream_redirect')
+            if response.getheader('Content-Encoding', 'identity').lower() != 'identity':
+                reason = 'encoding'
+                raise ValueError('upstream_encoding')
+            ctype = _sanitize_peer_relay_header(response.getheader('Content-Type')) or 'application/octet-stream'
+            extra_headers = []
+            for passthrough in ('Accept-Ranges', 'Content-Range'):
+                pval = _sanitize_peer_relay_header(response.getheader(passthrough))
+                if pval is not None:
+                    extra_headers.append((passthrough, pval))
+            length = response.getheader('Content-Length')
+            head_len = None
+            if method == 'HEAD':
+                if length is not None:
+                    if not length.isdigit() or int(length) > PEER_RELAY_MAX_RESPONSE_BYTES:
+                        reason = 'size'
+                        raise ValueError('upstream_size')
+                    head_len = length
+                raw = b''
+            else:
+                if length is not None and (not length.isdigit() or int(length) > PEER_RELAY_MAX_RESPONSE_BYTES):
+                    reason = 'size'
+                    raise ValueError('upstream_size')
+                raw = response.read(PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > PEER_RELAY_MAX_RESPONSE_BYTES:
+                    reason = 'size'
+                    raise ValueError('upstream_size')
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout')
+            reason = None
+            return status, ctype, raw, extra_headers, head_len
+        except http.client.HTTPException as exc:
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout') from exc
+            reason = 'protocol'
+            raise ValueError('upstream_protocol') from exc
+        except OSError as exc:
+            if expired_flag.is_set() or isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+                reason = 'timeout'
+                if not isinstance(exc, TimeoutError):
+                    raise TimeoutError('upstream_timeout') from exc
+            else:
+                reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+            con.close()
+            if self.cockpit_reads and payload is None:
+                log_cockpit_read(upstream_path, started, reason)
 
     def spawn_catalog(self):
         return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
@@ -427,13 +609,24 @@ class Handler(BaseHTTPRequestHandler):
         if any(self.headers.get_all(h,[]) for h in ('Upgrade','Transfer-Encoding','X-HTTP-Method-Override','X-Method-Override','X-HTTP-Method')):return False
         lengths=self.headers.get_all('Content-Length',[])
         if write:
-            operation=self.path.removeprefix('/view/terminal/')
-            limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
+            if self.path.startswith(PEER_RELAY_PREFIX):
+                parsed_post= _parse_peer_relay_request('POST', self.path)
+                if parsed_post is not None and parsed_post[1].startswith('/view/terminal/'):
+                    operation=parsed_post[1].removeprefix('/view/terminal/')
+                    limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
+                else:
+                    limit=mobile_input.MAX_JSON_BYTES
+            else:
+                operation=self.path.removeprefix('/view/terminal/')
+                limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
                     or self.headers.get_all('Content-Type',[])!=['application/json']
                     or any(self.headers.get_all(h,[]) for h in ('Content-Encoding','Expect'))):return False
         elif len(lengths)>1 or (lengths and lengths[0]!='0'):return False
         path, _, query = target.partition('?')
+        if path.startswith(PEER_RELAY_PREFIX):
+            return (target == self.path and target.startswith('/') and not target.startswith('//')
+                    and '#' not in target)
         # The peer snapshot handler rejects all queries, including encoded ones.
         encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path == PEER_SNAPSHOT_ROUTE)
         return (target == self.path and target.startswith('/') and not target.startswith('//')
@@ -443,6 +636,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
+        if self.path.startswith(PEER_RELAY_PREFIX):
+            self._peer_relay_get();return
         parts=urlsplit(self.path)
         if parts.path in SPAWN_FOLDER_ROUTES or parts.path in {'/view/spawn','/view/spawn/status'}:
             self._spawn_get(parts);return
@@ -662,6 +857,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):self.do_GET()
 
     def do_POST(self):
+        if self.path.startswith(PEER_RELAY_PREFIX):
+            self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
         if self.path=='/view/spawn':
@@ -866,6 +1063,127 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError):
             self._send(400,{'error':'request_invalid'});return
         self._send(200,result)
+
+    def _peer_relay_headers(self, method, relay_path):
+        req_headers = {}
+        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER):
+            vals = self.headers.get_all(hdr, [])
+            if len(vals) > 1:
+                self._send(400, {'ok': False, 'error': 'invalid_request'})
+                return None
+            if vals:
+                clean = _sanitize_peer_relay_header(vals[0])
+                if clean is None or (hdr == mobile_input.STEER_HEADER and clean != '1'):
+                    self._send(400, {'ok': False, 'error': 'invalid_request'})
+                    return None
+                req_headers[hdr] = clean
+        if method in {'GET', 'HEAD'} and relay_path == '/view/conversation/document-media':
+            ranges = self.headers.get_all('Range', [])
+            if len(ranges) > 1 or (ranges and not mobile_history.DOCUMENT_RANGE.fullmatch(ranges[0])):
+                self._send(400, {'ok': False, 'error': 'invalid_document'})
+                return None
+            if ranges:
+                req_headers['Range'] = ranges[0]
+        return req_headers
+
+    def _peer_relay_forward(self, method, machine, relay_path, target, body_bytes=None):
+        req_headers = self._peer_relay_headers(method, relay_path)
+        if req_headers is None:
+            return
+        try:
+            status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
+                method, machine, target, req_headers=req_headers, body=body_bytes
+            )
+        except (OSError, ValueError, TypeError, TimeoutError):
+            self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
+            return
+        page = 'pane' if relay_path == '/reader-pane' else ('media' if relay_path == '/view/conversation/document-media' else None)
+        length = int(head_len) if (method == 'HEAD' and head_len is not None) else len(raw_resp)
+        self._send_headers(status, length, ctype, page=page, extra=extra_headers)
+        if method != 'HEAD' and raw_resp:
+            self.wfile.write(raw_resp)
+
+    def _peer_relay_get(self):
+        parsed = _parse_peer_relay_request(self.command, self.path)
+        if parsed is None:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        machine, relay_path, target = parsed
+        cfg = self.server.mobile_config
+        if relay_path == '/view/history':
+            if not cfg.history_enabled:
+                if self.command == 'HEAD':
+                    self._send(200, b'')
+                    return
+                body = {'enabled': False, 'page_events': mobile_history.PAGE_EVENTS,
+                        'reason': 'disabled' if cfg.phone_policy_reviewed else 'policy_not_reviewed'}
+                self._send(200, body)
+                return
+        elif relay_path in PEER_RELAY_HISTORY_GET_PATHS:
+            if not cfg.history_enabled:
+                self._send(404, {'ok': False, 'error': 'not_found'})
+                return
+            if relay_path in {'/view/conversation/diff', '/view/conversation/detail'} and not cfg.input_enabled:
+                kind = relay_path.rsplit('/', 1)[1]
+                self._send(403, {'ok': False, 'error': kind + '_unavailable'})
+                return
+        elif relay_path == '/view/terminal' and not self.server.mobile_can_send():
+            if self.command == 'HEAD':
+                self._send(200, b'')
+                return
+            self._send(200, {'contract': mobile_input.CONTRACT, 'enabled': False})
+            return
+        self._peer_relay_forward(self.command, machine, relay_path, target)
+
+    def _peer_relay_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        parsed = _parse_peer_relay_request('POST', self.path)
+        if parsed is None:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        machine, relay_path, target = parsed
+        if relay_path == '/view/conversation/document':
+            if not self.server.mobile_config.history_enabled:
+                self._no_method()
+                return
+        elif relay_path.startswith('/view/terminal/'):
+            if not self.server.mobile_can_send():
+                self._no_method()
+                return
+        else:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        try:
+            size = int(self.headers['Content-Length'])
+        except (KeyError, ValueError, TypeError):
+            self._send(400, {'ok': False, 'error': 'invalid_content_length'})
+            return
+        if size > PEER_RELAY_MAX_POST_BYTES:
+            self._send(413, {'ok': False, 'error': 'payload_too_large'})
+            return
+        timeout = {'/view/terminal/file': 60, '/view/terminal/image': 20}.get(relay_path, 5)
+        def expire():
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            body_bytes = self.rfile.read(size)
+            if len(body_bytes) != size:
+                self._send(400, {'ok': False, 'error': 'truncated_request_body'})
+                return
+        except OSError:
+            self._send(400, {'ok': False, 'error': 'invalid_request'})
+            return
+        finally:
+            timer.cancel()
+        self._peer_relay_forward('POST', machine, relay_path, target, body_bytes=body_bytes)
 
     def _no_method(self):
         self.close_connection=True
