@@ -422,7 +422,8 @@ class Handler(BaseHTTPRequestHandler):
         lengths=self.headers.get_all('Content-Length',[])
         if write:
             operation=self.path.removeprefix('/view/terminal/')
-            limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
+            limit=(64*1024 if self.path=='/view/conversation/path'
+                   else mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES))
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
                     or self.headers.get_all('Content-Type',[])!=['application/json']
                     or any(self.headers.get_all(h,[]) for h in ('Content-Encoding','Expect'))):return False
@@ -643,6 +644,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
+        if self.path=='/view/conversation/path' and self.server.mobile_config.history_enabled:
+            self._path_post();return
         if self.path=='/view/spawn':
             self._spawn_post();return
         if self.path in {'/view/push/key','/view/push/status','/view/push/save','/view/push/remove'}:
@@ -712,6 +715,40 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 error = exc.code if isinstance(exc, mobile_history.HistoryUnavailable) else 'preview_unavailable'
                 self._send(400, {'ok': False, 'error': error})
+
+    def _path_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        texts = value = None
+        try:
+            payload = self._request_json(64 * 1024, 5)
+            name = payload.pop('name')
+            if not isinstance(name, str) or not NAME.fullmatch(name) or len(payload) != 1:
+                raise ValueError('invalid_path')
+            if 'texts' in payload:
+                texts = payload['texts']
+            elif 'path' in payload:
+                value = payload['path']
+            else:
+                raise ValueError('invalid_path')
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            self._send(400, {'ok': False, 'error': 'invalid_path'})
+            return
+        if not self.server.mobile_store.known_name(name):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        try:
+            client = self.server.mobile_history
+            result = client.probe_paths(name, texts) if texts is not None else client.path(name, value)
+            self._send(200, mobile_history.encode(result))
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'preview_expired'})
+        except mobile_history.HistoryUnavailable as exc:
+            self._send(400, {'ok': False, 'error': exc.code})
+        except Exception:
+            self._send(503, {'ok': False, 'error': 'preview_unavailable'})
 
     def _document_post(self):
         self.close_connection = True
