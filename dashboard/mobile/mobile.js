@@ -1771,7 +1771,6 @@ function scrubberInput(track, {levels, index, onChange, onCommit}) {
  let current = Number.isInteger(index) && index >= 0 && index < count ? index : null;
  const fill = track.querySelector('.reader-scrubber-fill');
  const thumb = track.querySelector('.reader-scrubber-thumb');
- const word = track.parentElement?.querySelector('.reader-detail-word') || null;
  const paint = () => {
   const position = current === null ? 0 : current / (count - 1) * 100;
   track.style.setProperty('--scrubber-pos', position + '%');
@@ -1782,7 +1781,6 @@ function scrubberInput(track, {levels, index, onChange, onCommit}) {
   track.setAttribute('aria-valuetext', current === null ? 'Not set' : levels[current]);
   if (current === null) track.removeAttribute('aria-valuenow');
   else track.setAttribute('aria-valuenow', String(current + 1));
-  if (word) word.textContent = current === null ? '' : levels[current];
   if (onChange) onChange(current === null ? null : levels[current]);
  };
  const choose = clientX => {
@@ -1866,10 +1864,10 @@ function wireRuntime(runtime,detail,toast){
    const result=await request('session',{epoch:capability.epoch,action:'effort',
      ticket:view.ticket,value},new AbortController(),8000);
    if(result?.ok!==true)throw new Error(result?.error||'unavailable');
-   const word=track.parentElement?.querySelector('.reader-detail-word');
-   if(word)word.textContent=value??'default';
+   // The roster's recorded effort is the only proof the change took effect.
+   // Keep the old word until a later poll reads the harness's own footer.
   }catch(error){
-   toast.classList.add('on');toast.textContent='Effort was not changed. Try again.';
+   toast.classList.add('on');toast.textContent=error?.message||'Effort was not changed. Try again.';
    const agentRow=agent()||{};
    const values=Array.isArray(agentRow.efforts)?agentRow.efforts:[];
    const at=values.indexOf(typeof agentRow.effort==='string'?agentRow.effort:'');
@@ -1905,6 +1903,8 @@ function wireRuntime(runtime,detail,toast){
    track.append(fill,ticks,thumb);
    box.append(track,make('span','reader-detail-word',effort));
    const live=agentRow.effort_live===true;
+   if(live&&(agentRow.harness==='claude'||agentRow.harness==='antigravity'))
+    box.append(make('span','reader-effort-note','Also changes your default effort.'));
    if(live){
     scrubberInput(track,{levels,index,onCommit:value=>applyEffort(value,track)});
    }else{
