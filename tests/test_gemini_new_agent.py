@@ -2197,4 +2197,4 @@ def test_cockpit_payload_launch_uses_headless_policy(monkeypatch, gemini_env, he
     [(args, kwargs)] = gemini_env.launches.launched
     assert args[0] == str(gemini_env.claude_launcher)
     assert kwargs["env"]["AGENTSTACK_AUTO_OPEN_CHILD"] == ("0" if headless else "1")
-    assert annotations == [("Sunny-Curie", "review", "", "release")]
+    assert annotations == [("Sunny-Curie", "review", "release")]

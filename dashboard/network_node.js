@@ -327,7 +327,7 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       grp.appendChild(st);
     }
     grp.appendChild(tx);
-    const annotLab=g.annot?((g.annot.emoji?g.annot.emoji+' ':'')+(g.annot.role||'')).trim():'';
+    const annotLab=g.annot?String(g.annot.role||'').trim():'';
     const hasAnnot=!!annotLab;
     if(hasAnnot){
       const lab=annotLab;

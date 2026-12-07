@@ -39,7 +39,7 @@ function nodeLabelWidth(name,g){
   const text=String((g&&g.displayName)||name||'');
   // The role pill is drawn below the name from the same anchor, so a long
   // role can overlap a neighbour's name even when the names themselves fit.
-  const annot=g&&g.annot?((g.annot.emoji?g.annot.emoji+' ':'')+(g.annot.role||'')).trim():'';
+  const annot=g&&g.annot?String(g.annot.role||'').trim():'';
   const chars=Math.max(text.length,Math.ceil(annot.length*0.92));
   return Math.max(24,chars*LABEL_CHAR_WIDTH+14);
 }
