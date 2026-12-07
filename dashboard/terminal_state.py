@@ -568,7 +568,7 @@ def codex_model_effort(text):
     fenced = pane_fenced_rows(rows)
     first = max(0, len(rows) - CODEX_PROMPT_ROWS)
     for index in range(len(rows) - 1, first - 1, -1):
-        prompt = re.fullmatch(r"›(?:\s+(.*))?", rows[index].rstrip())
+        prompt = re.fullmatch(r"[›»](?:\s+(.*))?", rows[index].rstrip())
         if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             footer = codex_composer_footer(rows[index + 1:], prompt[1])
             if footer:

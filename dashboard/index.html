@@ -37861,7 +37861,10 @@ function renderPanelSummary(name, a, g){
   box.innerHTML=rows.join('');
   if(effortLive){
     const host=TM('tm-effort');
-    if(host)EffortSlider.mount(host,{levels:efforts,value:a.effort,live:true,
+    const harness=a.harness_kind||a.harness||g.harnessKind||g.harness;
+    const hint=(harness==='claude'||harness==='antigravity')
+      ?'Also changes the default effort for new sessions.':'';
+    if(host)EffortSlider.mount(host,{levels:efforts,value:a.effort,live:true,hint,
       onCommit:value=>changeLiveEffort(name,value,a.session_action_revision)});
   }
   box.setAttribute('aria-hidden', rows.length?'false':'true');
@@ -38764,7 +38767,7 @@ const SPM_ADVANCED_KEY='agentdash.spawn.advanced';
 
 /* Optional effort stays separate from the slider's neutral display position. */
 window.EffortSlider={
-  mount(host,{levels,value,onChange,onCommit,live=false}){
+  mount(host,{levels,value,onChange,onCommit,live=false,hint=''}){
     host.replaceChildren();
     const choices=[...new Set((levels||[]).filter(v=>typeof v==='string'&&v))];
     const element=(tag,className,text)=>{const e=document.createElement(tag);e.className=className;if(text)e.textContent=text;return e;};
@@ -38774,6 +38777,7 @@ window.EffortSlider={
     const control=element('div','effort-orbit'),output=element('output','effort-value');
     const input=element('input','effort-range');input.type='range';input.name='spawnEffort';
     input.min=0;input.max=choices.length-1;input.step=1;input.setAttribute('aria-label','Effort');
+    if(hint)input.title=hint;
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
     svg.setAttribute('viewBox','0 0 300 36');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
     const shape=(tag,attrs)=>{const e=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));svg.append(e);return e;};
