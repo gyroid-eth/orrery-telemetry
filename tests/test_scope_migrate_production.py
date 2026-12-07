@@ -401,10 +401,10 @@ def test_failure_restores_exact_originals_and_can_be_retried(installation, monke
             raise OSError("injected publish failure")
         return write(path, **kwargs)
 
-    def fail_verify(home, *args):
+    def fail_verify(home, *args, **kwargs):
         if home == target.home and boundary == "verification":
             raise cutover.CutoverError("INJECTED_VERIFICATION_FAILURE")
-        return verify(home, *args)
+        return verify(home, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(cutover, "_write", fail_write)
@@ -478,10 +478,10 @@ def test_sqlite_writers_are_blocked_across_apply_verification_and_rollback(insta
             at_boundaries.append(path)
             _check_sqlite_writers_blocked(paths)
 
-    def check_during_verification(home, *args):
+    def check_during_verification(home, *args, **kwargs):
         if home == target.home:
             _check_sqlite_writers_blocked(paths)
-        verify(home, *args)
+        verify(home, *args, **kwargs)
         if home == target.home:
             at_boundaries.append("verified")
             _check_sqlite_writers_blocked(paths)
@@ -582,3 +582,22 @@ def test_apply_without_bridge_preserves_unselected_delivery_files(installation):
     assert result.returncode == 0, result.stderr
     assert target.source.delivery.read_bytes() == delivery
     assert read_scope(target.home).canonical_project_key == target.projects[1]
+
+
+def test_rehearse_stages_copies_and_applies_running_safe_checks(installation):
+    target = installation
+    before = _files(target.root, skip_backup=True)
+    assert cutover.rehearse(target.home, canonical_id=1) == "CUTOVER_REHEARSED"
+    assert _files(target.root, skip_backup=True) == before
+    assert not (target.home / cutover.BACKUPS).exists()
+
+    target.signals.mkdir(mode=0o700, exist_ok=True)
+    (target.signals / "pending").write_text("x", encoding="utf-8")
+    with pytest.raises(cutover.CutoverError, match="CUTOVER_SIGNALS_PENDING"):
+        cutover.rehearse(target.home, canonical_id=1)
+    (target.signals / "pending").unlink()
+
+    with closing(sqlite3.connect(target.source.mail)) as db, db:
+        db.execute("UPDATE file_reservations SET released_ts=NULL, expires_ts='2099-01-01T00:00:00Z' WHERE id=1")
+    with pytest.raises(cutover.CutoverError, match="ACTIVE_RESERVATIONS"):
+        cutover.rehearse(target.home, canonical_id=1)

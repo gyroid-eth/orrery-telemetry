@@ -14,7 +14,8 @@ The active specifications and contracts to consult first when developing, integr
 | --- | --- |
 | [API reference](api.en.md) | Dashboard HTTP API (`8770`) endpoints, response contracts, and API generation bump rules |
 | [Hooks and operational helpers](hooks.en.md) | Harness hooks, launchers, and operational helper scripts |
-| [ORRERY Mail extraction](agentstack-mail.en.md) | Bundled ORRERY Mail service (`18765`) architecture, operation, and extraction contract |
+| [ORRERY Mail extraction](agentstack-mail.en.md) | Bundled ORRERY Mail service (`18765`) architecture, `instance scope` (new) vs. `project scope` (legacy), and operation contract |
+| [Switch from project scope to instance scope](instance-scope-cutover.en.md) | User and resumable agent runbook for switching legacy `project scope` installs to `instance scope` with `agentstack-cutover` |
 | [Peer Mail (opt-in isolated cross-machine ORRERY Mail)](peer-mail.en.md) | Opt-in authenticated HTTPS direct push, receive/auto-wake approvals, operator CLI, and isolated 1-pair verification runbook |
 | [ローカル HTTP の信頼境界 (Japanese)](local-http-security.md) | Local HTTP loopback binding, authentication, and trust boundaries |
 | [Shared boundary for tmux consumers](runtime-tmux.en.md) | Shared boundary between `tmux` sessions and telemetry consumers |
@@ -52,10 +53,10 @@ Background architecture notes, provider/platform design decisions, and third-par
 <details>
 <summary>Migration and acceptance plans (14 internal history docs)</summary>
 
-Internal rollout plans and acceptance contracts for the `project` → `instance` scope migration and isolated global testing.
+Internal rollout plans, low-level preflight reference, and acceptance contracts from the `project scope` (legacy) → `instance scope` (new) transition and isolated global testing. For the standard cutover procedure, see [Switch from project scope to instance scope](instance-scope-cutover.en.md) above.
 
 - [Project removal contract and migration plan (PR1)](project-removal-plan.en.md)
-- [Preflight for the project → instance migration (PR5a)](scope-migration-preflight.en.md)
+- [Preflight and low-level scope migration reference](scope-migration-preflight.en.md)
 - [Switch to an empty Mail instance (in preparation)](fresh-global-update.en.md)
 - [Candidate migration of Mail and delivery state](namespace-state-migration.en.md)
 - [Absolute reservation candidate (PR2)](absolute-reservations.en.md)

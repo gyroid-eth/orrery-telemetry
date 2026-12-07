@@ -296,7 +296,7 @@ def _mail(tmp_path, mode, *, port=None, settings=None, overrides=None, executabl
 
 
 def test_healthy_mail_keeps_its_original_child(tmp_path):
-    with _mail(tmp_path, "healthy") as (mail, _):
+    with _mail(tmp_path, "healthy", settings={f"{PREFIX}_START_GRACE": "2.0"}) as (mail, _):
         mail.wait_for(lambda: len(mail.events("probe")) >= 6)
         assert len(mail.pids()) == 1
         assert "mail_health_watchdog" not in mail.log.read_text()

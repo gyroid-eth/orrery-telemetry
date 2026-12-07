@@ -3036,11 +3036,13 @@ install_payload() {
     # Dashboard catalog imports both native generators when configured.
     plan "copy internal credential reader -> $HOOKS_DIR/llm_secret_reader.py"
     plan "copy native catalog helpers -> $HOOKS_DIR"
+    plan "copy cutover settings reader -> $HOOKS_DIR/installed-env.py"
     if [[ "$DRY_RUN" != true ]]; then
       mkdir -p "$HOOKS_DIR"
       cp "$REPO_ROOT/hooks/llm_secret_reader.py" "$HOOKS_DIR/llm_secret_reader.py"
       cp "$REPO_ROOT/hooks/native_connections.py" "$HOOKS_DIR/native_connections.py"
       cp "$REPO_ROOT/hooks/native_server_models.py" "$HOOKS_DIR/native_server_models.py"
+      cp "$REPO_ROOT/hooks/installed-env.py" "$HOOKS_DIR/installed-env.py"
     fi
   fi
   copy_core_tree "$REPO_ROOT/dashboard" "$DASHBOARD_DIR" "dashboard"
@@ -3090,12 +3092,21 @@ install_payload() {
     if [[ -f "$REPO_ROOT/bin/lib/scope_migrate_checks.py" ]]; then
       cp "$REPO_ROOT/bin/lib/scope_migrate_checks.py" "$BIN_DIR/lib/scope_migrate_checks.py"
     fi
+    # apply/rollback publish the converted pair from the installed payload, so
+    # the matching checkout-only modules ship beside the CLI. The recorded Mail
+    # virtualenv supplies agentstack_mail and its dependencies.
+    cp "$REPO_ROOT/bin/lib/scope_migrate_data.py" "$BIN_DIR/lib/scope_migrate_data.py"
+    cp "$REPO_ROOT/bin/lib/scope_migrate_signals.py" "$BIN_DIR/lib/scope_migrate_signals.py"
+    mkdir -p "$INSTALL_DIR/scripts/lib"
+    cp "$REPO_ROOT/scripts/lib/scope_migrate_apply.py" "$INSTALL_DIR/scripts/lib/scope_migrate_apply.py"
+    cp "$REPO_ROOT/bin/agentstack-cutover" "$BIN_DIR/agentstack-cutover"
+    cp "$REPO_ROOT/bin/lib/cutover_wrapper.py" "$BIN_DIR/lib/cutover_wrapper.py"
     cp "$REPO_ROOT/scripts/lib/launchd_helpers.sh" "$BIN_DIR/lib/launchd_helpers.sh"
     mkdir -p "$BIN_DIR/lib/scope_namespace"
     cp "$REPO_ROOT/bin/lib/scope_namespace/__init__.py" "$BIN_DIR/lib/scope_namespace/__init__.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/namespace_plan.py" "$BIN_DIR/lib/scope_namespace/namespace_plan.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/utils.py" "$BIN_DIR/lib/scope_namespace/utils.py"
-    chmod +x "$BIN_DIR/agentstack-scope-migrate"
+    chmod +x "$BIN_DIR/agentstack-scope-migrate" "$BIN_DIR/agentstack-cutover"
     cp "$REPO_ROOT/bin/lib/agentstack-scientists.sh" "$BIN_DIR/lib/agentstack-scientists.sh"
     rm -f "$BIN_DIR/lib/agentstack-managed-block.sh"
     cp "$REPO_ROOT/bin/agent-start" "$BIN_DIR/agent-start"
@@ -6088,7 +6099,8 @@ for rel in ("hooks", "skills", "dashboard", "bin", "codex", "claude", "integrati
 # Only these fresh preparation files are core-owned; other templates/scripts
 # under the install root may belong to the operator or optional installers.
 for rel in ("templates/fresh/claude/CLAUDE.md", "templates/fresh/codex/AGENTS.md",
-            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py"):
+            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py",
+            "scripts/lib/scope_migrate_apply.py"):
     path = install_dir / rel
     if path.is_file() or path.is_symlink():
         owned_files.append(str(path))
@@ -6340,7 +6352,8 @@ def _resolved_tool(name):
     if not found:
         return None
     try:
-        real = pathlib.Path(found).resolve(strict=True)
+        candidate = pathlib.Path(found)
+        real = candidate.resolve(strict=True)
         info = real.stat()
     except OSError:
         return None
@@ -6348,23 +6361,24 @@ def _resolved_tool(name):
         return None
     if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
         return None
-    # A writable ancestor lets another account replace the whole directory,
-    # so a safe 0755 file under a 0777 parent is still not a trusted tool.
-    # Sticky system directories such as /tmp are allowed: another user cannot
-    # replace a root- or user-owned entry there.
-    ancestor = real.parent
-    while True:
-        try:
-            parent_info = ancestor.stat()
-        except OSError:
-            return None
-        if ancestor != ancestor.parent and parent_info.st_uid not in (0, os.getuid()):
-            return None
-        if parent_info.st_mode & 0o022 and not parent_info.st_mode & 0o1000:
-            return None
-        if ancestor == ancestor.parent:
-            break
-        ancestor = ancestor.parent
+    # A world-writable ancestor lets another account replace the whole
+    # directory, so a safe 0755 file under a 0777 parent is still not a
+    # trusted tool. Standard Homebrew directories (0775, owned by the user or
+    # root) and sticky system directories such as /tmp are allowed.
+    for start in (candidate.parent, real.parent):
+        ancestor = start
+        while True:
+            try:
+                parent_info = ancestor.stat()
+            except OSError:
+                return None
+            if ancestor != ancestor.parent and parent_info.st_uid not in (0, os.getuid()):
+                return None
+            if parent_info.st_mode & 0o002 and not parent_info.st_mode & 0o1000:
+                return None
+            if ancestor == ancestor.parent:
+                break
+            ancestor = ancestor.parent
     return str(real)
 
 
@@ -6376,6 +6390,14 @@ manifest["resolved_tools"] = {
                  else ("tmux", "lsof", "systemd-run", "systemctl"))
     if shutil.which(name)
 }
+codex_app_dir = install_dir / "integrations" / "codex_app"
+if codex_app_dir.is_dir() and not codex_app_dir.is_symlink():
+    bridge_manifest = codex_app_dir / "install-state.json"
+    manifest.setdefault("integrations", {})["codex_app"] = {
+        "install_dir": str(codex_app_dir),
+        "mode": "bridge" if bridge_manifest.is_file() else "child-mcp-proxy",
+        "bridge_manifest": str(bridge_manifest) if bridge_manifest.is_file() else "",
+    }
 manifest["env"].update({
     "AGENTSTACK_MAIL_DIR": "$NATIVE_MAIL_SERVICE_ROOT",
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",

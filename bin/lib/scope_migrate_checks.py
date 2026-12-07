@@ -974,6 +974,146 @@ def inspect_dashboard_runtime(home, state=None):
     return report
 
 
+_COCKPIT_EXACT_BINARIES = frozenset({
+    "orrery-cockpit",
+    "orrery-cockpit-sidecar",
+    "cockpit-sidecar",
+})
+_COCKPIT_SCRIPT_INTERPRETERS = frozenset({"node", "nodejs", "bun", "deno", "electron"})
+_COCKPIT_APP_MARKERS = (
+    ("ORRERY.app", "Contents", "MacOS"),
+    ("ORRERY Cockpit.app", "Contents", "MacOS"),
+)
+
+
+def _is_cockpit_process(arguments):
+    """True when argv executes an ORRERY Cockpit app/server/sidecar process."""
+    if not arguments:
+        return False
+    first = arguments[0]
+    if not isinstance(first, str) or not first:
+        return False
+    first_path = Path(first)
+    first_name = first_path.name.lower()
+    if first_name in _COCKPIT_EXACT_BINARIES:
+        return True
+    parts = first_path.parts
+    for marker in _COCKPIT_APP_MARKERS:
+        for idx in range(len(parts) - len(marker)):
+            if parts[idx:idx + len(marker)] == marker:
+                return True
+    is_python = _is_python_basename(first) or _is_macos_framework_python(first)
+    is_js = first_name in _COCKPIT_SCRIPT_INTERPRETERS
+    if not (is_python or is_js):
+        return False
+    for arg in arguments[1:]:
+        if not isinstance(arg, str) or not arg:
+            continue
+        if arg == "--":
+            continue
+        if arg.startswith("-"):
+            if is_python and len(arg) > 1 and any(ch in arg[1:] for ch in ("c", "m")):
+                return False
+            if is_js and arg in {"-e", "--eval", "-p", "--print"}:
+                return False
+            continue
+        norm = _normalise_path(arg)
+        if not norm:
+            return False
+        arg_parts = Path(norm).parts
+        if any(p in {"orrery-telemetry", ".agentstack"} for p in arg_parts):
+            return False
+        if arg_parts[-1] == "orrery_backend.py":
+            return True
+        lower_parts = tuple(p.lower() for p in arg_parts)
+        if ("orrery" in lower_parts or "orrery-cockpit" in lower_parts) and (
+            arg_parts[-1] in {"server.js", "server.mjs", "server.cjs", "cockpit.py"}
+            or lower_parts[-2:] in {
+                ("bridge", "server.py"),
+                ("bridge", "runtime_target.py"),
+                ("dist", "server.js"),
+                ("dist", "server.mjs"),
+                ("cockpit", "server.py"),
+            }
+        ):
+            return True
+        return False
+    return False
+
+
+def _is_cockpit_backend(arguments):
+    """True when argv executes the Cockpit Python backend, not just its app."""
+    if not _is_cockpit_process(arguments):
+        return False
+    return any(isinstance(arg, str) and Path(arg).name == "orrery_backend.py"
+               for arg in arguments[1:])
+
+
+def inspect_cockpit_runtime(home, state=None):
+    """Read-only evidence that an ORRERY Cockpit generation is running."""
+    home = Path(home)
+    report = {"running": False, "state": None, "state_error": False,
+              "process_unverified": False, "backend_running": False,
+              "unmatched_backend": False}
+    state_path = home / "runtime/cockpit-service.json"
+    cockpit_state = None
+    if os.path.lexists(state_path):
+        try:
+            cockpit_state = read_record(state_path)
+        except (OSError, ValueError, CutoverError):
+            report["state_error"] = True
+            report["running"] = True
+    recorded_pid = None
+    if cockpit_state is not None:
+        report["state"] = cockpit_state
+        for key in ("pid", "supervisor_pid"):
+            candidate = cockpit_state.get(key)
+            if type(candidate) is int:
+                if recorded_pid is None:
+                    recorded_pid = candidate
+                if _pid_alive(candidate):
+                    report["running"] = True
+
+    pid_path = home / "runtime/cockpit.pid"
+    if os.path.lexists(pid_path):
+        raw = _read_private_text(pid_path)
+        if raw is None:
+            report["state_error"] = True
+            report["running"] = True
+        else:
+            try:
+                pid = int(raw.decode("utf-8", "strict").split()[0])
+            except (IndexError, ValueError, UnicodeError):
+                pid = None
+                report["state_error"] = True
+                report["running"] = True
+            if _pid_alive(pid):
+                report["running"] = True
+
+    rows = _process_table()
+    if rows is None:
+        report["process_unverified"] = True
+        return report
+
+    uid = os.getuid()
+    backend_pids = set()
+    for pid, process_uid, arguments in rows:
+        if pid == os.getpid() or process_uid != uid:
+            continue
+        if _is_cockpit_process(arguments):
+            report["running"] = True
+        if _is_cockpit_backend(arguments):
+            backend_pids.add(pid)
+    if backend_pids:
+        # A live backend is a generation, not merely a running process. Every
+        # observed backend must be the exact pid the Cockpit record names.
+        report["running"] = True
+        report["backend_running"] = True
+        if recorded_pid is None or any(pid != recorded_pid for pid in backend_pids):
+            report["unmatched_backend"] = True
+    return report
+
+
 def capability_gate(state, deployment=None, *, home=None):
     """Check each component against its own recorded generation.
 
@@ -982,8 +1122,10 @@ def capability_gate(state, deployment=None, *, home=None):
     a Mail deployment map that happens to list those names is not evidence.
 
     When ``home`` is provided, a Dashboard that is currently running must also
-    prove the capability in its own runtime payload. Without ``home`` the
-    historical unit-test contract is preserved exactly.
+    prove the capability in its own runtime payload, and Cockpit is only
+    required when Cockpit is declared in the install/deployment records or
+    detected as running. Without ``home`` the historical unit-test contract is
+    preserved exactly.
     """
     install_present, install_values = _capability_source(state)
     deployment_present, deployment_values = _capability_source(deployment)
@@ -1000,6 +1142,7 @@ def capability_gate(state, deployment=None, *, home=None):
         deployment_value = deployment_values.get(name) if deployment_present else None
         explicit_false = install_value is False or deployment_value is False
         branch_reason = ""
+        not_applicable = False
         if name == "instance_origin_key_v1":
             ok = (bool(declared) and install_value is True
                   and deployment_value is True and not explicit_false and not empty_map)
@@ -1016,6 +1159,8 @@ def capability_gate(state, deployment=None, *, home=None):
                 deployment, component_key)
             dep_false = (dep_present and name in dep_component
                          and dep_component[name] is False)
+            state_false = (state_present and name in state_component
+                           and state_component[name] is False)
             next_start = (state_present and state_component.get(name) is True
                           and install_value is True)
             if name == "dashboard_instance_resume_v1" and home is not None:
@@ -1055,6 +1200,65 @@ def capability_gate(state, deployment=None, *, home=None):
                     source = "install-state.json"
                     if not ok and (dash_false or dep_false):
                         branch_reason = "explicit-false"
+            elif name == "cockpit_clean_env_v1" and home is not None:
+                cockpit_declared = (
+                    state_present or dep_present
+                    or install_value is not None or deployment_value is not None
+                )
+                runtime = inspect_cockpit_runtime(home, state)
+                rt_present, rt_values = _capability_source(runtime["state"])
+                rt_value = rt_values.get(name) if rt_present else None
+                rt_false = (rt_present and name in rt_values
+                            and rt_values[name] is False)
+                component_ok = (
+                    state_present and dep_present
+                    and state_component.get(name) is True
+                    and dep_component.get(name) is True
+                )
+                if empty_map:
+                    ok = False
+                    source = ""
+                    branch_reason = "empty-map"
+                elif explicit_false or state_false or dep_false or rt_false:
+                    ok = False
+                    source = ""
+                    branch_reason = "explicit-false"
+                elif runtime["process_unverified"]:
+                    ok = False
+                    source = ""
+                    branch_reason = "running-generation-unverified"
+                elif runtime["running"] or runtime["state_error"]:
+                    if runtime["state_error"] or runtime["unmatched_backend"]:
+                        ok = False
+                        source = ""
+                        branch_reason = "running-generation-unverified"
+                    elif rt_value is True:
+                        ok = bool(declared)
+                        source = "runtime/cockpit-service.json"
+                    elif runtime["backend_running"]:
+                        # A running backend is only trusted when its own record
+                        # proves the capability for that exact process.
+                        ok = False
+                        source = ""
+                        branch_reason = "running-generation-missing"
+                    elif component_ok and install_value is True:
+                        ok = bool(declared)
+                        source = "install-state.json"
+                    else:
+                        ok = False
+                        source = ""
+                        branch_reason = "running-generation-missing"
+                elif cockpit_declared:
+                    ok = (bool(declared) and install_value is True and component_ok
+                          and deployment_value is not False)
+                    source = "install-state.json"
+                    if not ok and not component_ok:
+                        branch_reason = "component-record-missing"
+                else:
+                    # Cockpit is neither configured/recorded nor running.
+                    ok = bool(declared)
+                    source = "not-installed"
+                    not_applicable = ok
             else:
                 component_ok = (
                     state_present and dep_present
@@ -1095,7 +1299,9 @@ def capability_gate(state, deployment=None, *, home=None):
                 "deployment.json": deployment_value,
             },
             "reason": reason,
-            "message": (f"{component} does not record the {name} capability for the "
+            "message": (f"{component} is not installed or running; {name} is not required."
+                        if not_applicable else
+                        f"{component} does not record the {name} capability for the "
                         "required running and next-start generations."
                         if not ok else f"{component} records {name}."),
             "fix": "" if ok else fix,
@@ -1263,7 +1469,10 @@ def _ancestors_safe(start, uid):
             return False
         if not is_root and info.st_uid not in (0, uid):
             return False
-        if info.st_mode & 0o022 and not _allowed_temp_root(parent, info):
+        # Standard Homebrew directories (/opt/homebrew/bin, Cellar) use mode
+        # 0775 owned by the current user or root. Reject world-writable
+        # directories (0o002) except for fixed sticky system temp roots.
+        if info.st_mode & 0o002 and not _allowed_temp_root(parent, info):
             return False
         if parent.parent == parent:
             return True
@@ -1351,7 +1560,7 @@ def _tool_directory_ok(path, uid):
     return (
         stat.S_ISDIR(info.st_mode)
         and info.st_uid in (0, uid)
-        and info.st_mode & 0o022 == 0
+        and info.st_mode & 0o002 == 0
     )
 
 
