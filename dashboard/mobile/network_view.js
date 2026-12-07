@@ -298,7 +298,7 @@ class NetworkView{
       selected:name===this.selected,
       avatar:n=>n,
       peerPortraitPrefix:'/view/peer-relay/',
-      localPortraitURL:key=>'/view/portrait?name='+encodeURIComponent(key),
+      localPortraitURL:key=>window.AGENTSTACK_DEMO?.localPortraitURL?.(key)||'/view/portrait?name='+encodeURIComponent(key),
       onPortraitExhausted:(img,_grp,dot)=>{
         img.remove();
         if(dot)dot.remove();
