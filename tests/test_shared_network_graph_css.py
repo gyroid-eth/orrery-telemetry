@@ -9,10 +9,12 @@ import re
 import shutil
 import subprocess
 import threading
+import urllib.parse
 
 import pytest
 
 from _dashboard_http_fixture import dashboard_http_fixture, install_offline_quotas
+from dashboard import global_page
 from dashboard import mobile_relay as relay
 from dashboard import server as dashboard
 
@@ -60,9 +62,13 @@ class _NullStore:
 
 def test_dashboard_and_mobile_link_shared_network_graph_css():
     pc_html = PC_HTML.read_text(encoding="utf-8")
+    global_html = global_page.render(PC_HTML.read_bytes()).decode("utf-8")
     mobile_html = MOBILE_HTML.read_text(encoding="utf-8")
 
-    assert '<link rel="stylesheet" href="/network_graph.css">' in pc_html
+    assert '<link rel="stylesheet" href="network_graph.css">' in pc_html
+    assert 'href="/network_graph.css"' not in pc_html
+    assert '<link rel="stylesheet" href="network_graph.css">' in global_html
+    assert 'href="/network_graph.css"' not in global_html
     assert '<link rel="stylesheet" href="/network_graph.css">' in mobile_html
 
     net_pos = mobile_html.index('<link rel="stylesheet" href="/network.css">')
@@ -353,3 +359,25 @@ def test_mobile_relay_serves_network_graph_css_and_refuses_symlinks(tmp_path):
             port, "/network_graph.css", method="HEAD", headers=MOBILE_HEADERS
         )
         assert sh_status == 503
+
+
+def test_telemetry_embedding_resolves_relative_network_graph_css(monkeypatch):
+    pc_html = PC_HTML.read_text(encoding="utf-8")
+    global_html = global_page.render(PC_HTML.read_bytes()).decode("utf-8")
+    for html in (pc_html, global_html):
+        assert '<link rel="stylesheet" href="network_graph.css">' in html
+        assert 'href="/network_graph.css"' not in html
+
+    for prefix in ("/telemetry/", "/network/"):
+        resolved = urllib.parse.urljoin(f"http://127.0.0.1:8781{prefix}", "network_graph.css")
+        assert resolved == f"http://127.0.0.1:8781{prefix}network_graph.css"
+        assert urllib.parse.urlsplit(resolved).path == f"{prefix}network_graph.css"
+
+    monkeypatch.setattr(dashboard, "GLOBAL_MODE", False)
+    install_offline_quotas(dashboard, monkeypatch=monkeypatch)
+    httpd = dashboard_http_fixture(dashboard)
+    with _serve(httpd) as port:
+        status, headers, body = _http_request(port, "/network_graph.css")
+        assert status == 200
+        assert (headers.get("Content-Type") or "").startswith("text/css")
+        assert body == CSS_PATH.read_bytes()
