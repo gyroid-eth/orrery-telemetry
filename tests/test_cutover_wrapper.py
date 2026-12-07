@@ -20,6 +20,7 @@ import pytest
 
 from bin.lib import cutover_wrapper as cw
 from bin.lib.instance_scope import read_scope
+from service_teardown import TEST_LABEL_PREFIX
 from test_scope_migrate_data import legacy_fixture
 from test_scope_migrate_runner import query
 
@@ -1534,6 +1535,7 @@ def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, mo
             "TMPDIR": str(user),
             "TMUX_TMPDIR": str(user),
             "AGENTSTACK_HOME": str(home),
+            "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX,
             "AGENTSTACK_PYTHON": sys.executable,
             "AGENTSTACK_SCOPE_TOOL_DIRS": tool_dirs,
             "AGENTSTACK_SCOPE_SERVICE_MANAGER": "launchd" if sys.platform == "darwin" else "systemd",
