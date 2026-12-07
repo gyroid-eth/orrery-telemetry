@@ -78,7 +78,7 @@ class NetworkView{
   this.mail=mail.map(([,edge])=>edge);
   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
    roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn]);
-  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
+  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineSlug||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
    a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_state,
    typeof a.ctx_used==='number'?Math.round(a.ctx_used):null,
    Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey(a)]));
@@ -105,12 +105,12 @@ class NetworkView{
   document.getElementById('netinfo').textContent=!rosterObserved?'Agent roster unavailable':prefix+this.map.size+' / '+this.agents.length+' agents · '+this.edges.length+' Mail links'+(this.snapshot.timeline.edges_truncated?' · truncated':'');
  }
  visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}
- metadata(a){
-  return {provider:a.provider,model:a.model,model_raw:a.model_raw||'',program:a.program||'',locality:a.locality,running:a.running===true,retired:a.retired,
-   state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||'',
-   displayName:a.displayName||'',machineId:a.machineId||'',machineName:a.machineName||'',machineGlyph:a.machineGlyph||'',machineGlyphId:a.machineGlyphId||'',machineEmoji:a.machineEmoji||null,machineColor:a.machineColor||'',machineTone:a.machineTone||'',isRemote:a.isRemote===true,
-   decodeTps:Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey:ringAgentKey(a)};
- }
+  metadata(a){
+   return {provider:a.provider,model:a.model,model_raw:a.model_raw||'',program:a.program||'',locality:a.locality,running:a.running===true,retired:a.retired,
+    state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||'',
+    displayName:a.displayName||'',machineId:a.machineId||'',machineName:a.machineName||'',machineSlug:a.machineSlug||'',machineGlyph:a.machineGlyph||'',machineGlyphId:a.machineGlyphId||'',machineEmoji:a.machineEmoji||null,machineColor:a.machineColor||'',machineTone:a.machineTone||'',isRemote:a.isRemote===true,
+    decodeTps:Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey:ringAgentKey(a)};
+  }
  // Match the desktop 4–256 tok/s log curve for spin and glow.
  paintDecodeRing(node,g){
   const measured=g.actState==='work'&&Number.isFinite(g.decodeTps)&&g.decodeTps>0;
@@ -291,18 +291,27 @@ class NetworkView{
   if(!this.map.size)this.fit();
  }
  renderNode(name,g){
-    const node=window.OrreryNetworkNode.render(name,{...g,annot:g.roleLabel?{role:g.roleLabel}:null},{selected:name===this.selected,avatar:n=>n});
-    const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('class','mobile-node-hit');hit.setAttribute('r','24');node.prepend(hit);
     const label=g.displayName||name;
+    const node=window.OrreryNetworkNode.render(name,{...g,annot:g.roleLabel?{role:g.roleLabel}:null},{
+      selected:name===this.selected,
+      avatar:n=>n,
+      peerPortraitPrefix:'/view/peer-relay/',
+      localPortraitURL:key=>'/view/portrait?name='+encodeURIComponent(key),
+      onPortraitExhausted:(img,_grp,dot)=>{
+        img.remove();
+        if(dot)dot.remove();
+        const text=document.createElementNS('http://www.w3.org/2000/svg','text');
+        text.setAttribute('text-anchor','middle');
+        text.setAttribute('dominant-baseline','central');
+        text.setAttribute('class','portrait-initials');
+        text.textContent=label.slice(0,2);
+        node.appendChild(text);
+      },
+    });
+    const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('class','mobile-node-hit');hit.setAttribute('r','24');node.prepend(hit);
     node.setAttribute('tabindex','0');node.setAttribute('role','button');
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
     node.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.activateNode(name,{keyboard:true});}});
-    // The mobile PNG endpoint already resolves custom/science fallback. Use
-    // initials on decode failure instead of retrying the PC hi-resolution URL.
-    const original=node.querySelector('.pimg');
-    if(original){const img=original.cloneNode(true);original.replaceWith(img);img.addEventListener('error',()=>{
-     img.remove();const text=document.createElementNS('http://www.w3.org/2000/svg','text');text.setAttribute('text-anchor','middle');text.setAttribute('dominant-baseline','central');text.setAttribute('class','portrait-initials');text.textContent=label.slice(0,2);node.appendChild(text);
-    });}
     node.dataset.name=name;node.dataset.ringAgentKey=g.ringAgentKey;
     this.paintDecodeRing(node,g);return node;
  }
@@ -424,7 +433,8 @@ class NetworkView{
  pause(){this.cancelPointers();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.comets.pause();}
  fit(){
   const options=this.mode==='focus'
-   ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64}:undefined;
+   ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64,nsize:this.params.NSIZE,clouds:this.elements?.clouds}
+   :{nsize:this.params.NSIZE,clouds:this.elements?.clouds};
   const view=core.fit(this.map,this.dimensions(),options);
   if(view)this.view=view;
   this.applyView();
