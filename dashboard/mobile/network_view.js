@@ -35,7 +35,7 @@ class NetworkView{
  pollPeerSnapshot(){
   if(this.peerPending||Date.now()-this.peerFetchedAt<5000||typeof fetch!=='function')return;
   this.peerPending=true;this.peerFetchedAt=Date.now();
-  fetch('/api/peer-snapshot').then(r=>r.ok?r.json():null).catch(()=>null).then(snap=>{
+  fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'}).then(r=>r.ok?r.json():null).catch(()=>null).then(snap=>{
    this.peerPending=false;
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
    this.peerSnap=next;
