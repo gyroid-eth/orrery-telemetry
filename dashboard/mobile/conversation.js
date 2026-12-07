@@ -540,6 +540,7 @@ function stepsVisible(){return !!root?.isConnected&&!document.hidden;}
 const thumbnails=new Map();let thumbnailObserver=null;
 const messages={
  peer_relay_unavailable:'Remote machine is offline or unreachable.',
+ remote_history_disabled:'History is disabled on the remote machine.',
  history_unconfirmed:'This agent’s record is not verified as its own, so history stays hidden.',
  history_stale:'The verified record predates this launch, so history stays hidden.',
  agent_unavailable:'This agent is not in the current record list.',
@@ -576,13 +577,14 @@ const commandMessages={
  detail_changed:diffMessages.diff_changed,
  history_slow:diffMessages.history_slow,
 };
-async function enabled(){
- if(capability!==null)return capability;
+async function enabled(prefix=''){
+ if(!prefix&&capability!==null)return capability;
  try{
-  const r=await fetch('/view/history',{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'});
-  const v=r.ok?await r.json():null;capability=!!(v&&v.enabled===true);
- }catch(_){capability=false;}
- return capability;
+  const r=await fetch((prefix||'')+'/view/history',{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'});
+  const v=r.ok?await r.json():null;const ok=!!(v&&v.enabled===true);
+  if(!prefix)capability=ok;
+  return ok;
+ }catch(_){if(!prefix)capability=false;return false;}
 }
 async function request(token,slot){
  controllers[slot]?.abort();const c=new AbortController();controllers[slot]=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},WAIT);
@@ -591,6 +593,13 @@ async function request(token,slot){
    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
   const raw=await r.text();if(new TextEncoder().encode(raw).length>MAX_BYTES)throw Error('unavailable');
   const v=JSON.parse(raw);if(r.status===410)return {ok:false,error:'page_expired'};
+  if(relayPrefix&&r.status===404&&v?.error==='not_found'){
+   try{
+    const hr=await fetch(relayPrefix+'/view/history',{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+    const hv=hr.ok?await hr.json():null;
+    if(hv&&hv.enabled===false)return {ok:false,error:'remote_history_disabled'};
+   }catch(_){}
+  }
   if(!v||typeof v!=='object')throw Error('unavailable');
   if(v.ok===true&&(v.agent!==baseName||!Array.isArray(v.events)||v.events.length>40))throw Error('unavailable');
   return v;
@@ -772,12 +781,23 @@ async function jumpReference(card,ref){
   card.removeAttribute('aria-busy');if(current())updateReferenceCards();
  }
 }
+function resolvePeerName(raw){
+ const value=typeof raw==='string'?raw.trim():'';
+ if(!value||value==='unknown')return '';
+ if(window.OrreryMobileProfile?.forName(value))return value;
+ if(machineSlug&&!value.includes('@')){
+  const qualified=value+'@'+machineSlug;
+  if(window.OrreryMobileProfile?.forName(qualified))return qualified;
+ }
+ return '';
+}
 function referenceCard(ref){
  const card=make('button','conversation-reply-reference');
  card.type='button';
  const at=ref.ts?referenceClock.format(Date.parse(ref.ts)):'';
- const portrait=(ref.agent===name||ref.agent===baseName)
-  ?window.OrreryMobileProfile?.face(name)
+ const resolvedRefAgent=(ref.agent===name||ref.agent===baseName)?name:resolvePeerName(ref.agent);
+ const portrait=resolvedRefAgent
+  ?window.OrreryMobileProfile?.face(resolvedRefAgent)
   :(/^[A-Za-z0-9_-]{1,64}$/.test(ref.agent)&&window.OrreryMobileProfile?.face(ref.agent));
  const avatar=portrait||make('span','face');
  if(!portrait)avatar.append(make('span','initials',Array.from(ref.agent)[0]));
@@ -793,15 +813,6 @@ function referenceCard(ref){
 function mailCard(m,ts,images){
  const card=make('div','conversation-mail '+m.direction);
  const head=make('div','conversation-mail-head'),route=make('div','conversation-mail-route');
- const resolvePeerName=value=>{
-  if(!value)return '';
-  if(window.OrreryMobileProfile?.forName(value))return value;
-  if(machineSlug&&!value.includes('@')){
-   const qualified=value+'@'+machineSlug;
-   if(window.OrreryMobileProfile?.forName(qualified))return qualified;
-  }
-  return '';
- };
  const peer=(value,strong)=>{const resolved=resolvePeerName(value);const p=make('button','conversation-mail-peer'+(strong?' is-counterpart':'')),mark=make('span','conversation-mail-mark');p.type='button';mark.dataset.peerName=resolved||value||'';mark.hidden=true;p.title=value||'unknown';p.setAttribute('aria-label','Open '+(value||'unknown')+' conversation');p.disabled=!resolved;p.onclick=e=>{e.stopPropagation();if(resolved&&resolved!==name)window.OrreryMobileTerminal?.open(resolved,window.OrreryMobileIdentity?.forName(resolved),'conversation');};p.append(mark,make('span','conversation-mail-peer-name',value||'unknown'));return p;};
  const sender=peer(m.sender||(m.direction==='sent'?name:'recorded sender unavailable'),m.direction==='received');sender.classList.add('conversation-mail-sender');
  const targets=m.recipients.length?m.recipients:[m.direction==='received'?name:'recorded recipient unavailable'];
@@ -1582,9 +1593,11 @@ function loadOlder(){
 }
 function mount(n,options={}){
  unmount();name=n;
- baseName=(typeof options?.baseName==='string'&&options.baseName)?options.baseName:n;
- relayPrefix=typeof options?.relayPrefix==='string'?options.relayPrefix:'';
- machineSlug=typeof options?.machine?.slug==='string'?options.machine.slug:(typeof options?.machineSlug==='string'?options.machineSlug:'');
+ const target=window.OrreryMobileProfile?.target?.(n)||null;
+ const useRemote=target?.isRemote===true;
+ baseName=(typeof options?.baseName==='string'&&options.baseName)?options.baseName:(useRemote?target.baseName:n);
+ relayPrefix=(typeof options?.relayPrefix==='string'&&options.relayPrefix)?options.relayPrefix:(useRemote?target.relayPrefix:'');
+ machineSlug=(typeof options?.machine?.slug==='string'&&options.machine.slug)?options.machine.slug:(typeof options?.machineSlug==='string'&&options.machineSlug)?options.machineSlug:(useRemote?target.machineSlug:'');
  root=make('div','conversation');root.id='conversation';
  status=make('p','conversation-status','Loading the record…');status.setAttribute('role','status');
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;

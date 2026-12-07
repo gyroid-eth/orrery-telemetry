@@ -33,11 +33,14 @@ function findRemotePeerAgent(name){
  const snapAgent=agents.find(a=>a&&a.isLocal===false&&a.shareable!==false&&
   (String(a.qualified_name||'').toLowerCase()===lower||
    `${String(a.name||'')}@${String(a.machine_slug||a.peer_id||'')}`.toLowerCase()===lower))||null;
- const target=fromNet||snapAgent;
+ const at=String(name).lastIndexOf('@');
+ const suffixMachine=at>0?machines.find(m=>m&&!m.isLocal&&m.shareable!==false&&
+  (String(m.slug||'').toLowerCase()===String(name).slice(at+1).toLowerCase()||
+   String(m.name||'').toLowerCase()===String(name).slice(at+1).toLowerCase()))||null:null;
+ const target=fromNet||snapAgent||(suffixMachine?((snapshot?.agents||[]).find(a=>a&&a.name===name)||{name:String(name).slice(0,at),qualified_name:String(name),running:false,act_state:'unknown',directory_stale:true}):null);
  if(!target)return null;
  const machine=machines.find(m=>m&&!m.isLocal&&(m.id===(target.machineId||target.machine_id)||
-  String(m.slug||m.name||'').toLowerCase()===String(target.machine_slug||target.peer_id||'').toLowerCase()))||null;
- const at=String(name).lastIndexOf('@');
+  String(m.slug||m.name||'').toLowerCase()===String(target.machine_slug||target.peer_id||'').toLowerCase()))||suffixMachine||null;
  const baseName=snapAgent?.name||target.baseName||target.displayName||(at>0?String(name).slice(0,at):String(name));
  const machineSlug=machine?.slug||target.machineSlug||target.machine_slug||target.peer_id||(at>0?String(name).slice(at+1):'');
  if(!baseName||!machineSlug)return null;
@@ -64,31 +67,58 @@ function findRemotePeerAgent(name){
 }
 function findAgentEntry(name){
  if(!name)return null;
- const localRows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true);
+ const remote=findRemotePeerAgent(name);
+ if(remote)return remote;
+ const localRows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true&&!String(a.name||'').includes('@'));
  if(localRows.length===1){
   return {isRemote:false,name,baseName:name,machineSlug:'',machine:null,relayPrefix:'',agent:localRows[0]};
  }
- return findRemotePeerAgent(name);
+ return null;
+}
+function localPortraitURL(n){
+ const at=String(n||'').lastIndexOf('@');
+ const base=at>0?String(n).slice(0,at):String(n||'');
+ return '/view/portrait?window='+desiredWindow+'&name='+encodeURIComponent(base);
 }
 window.AGENTSTACK_DEMO={
  assetURL:n=>'/assets/'+n+'.svg',
  portraitURL:n=>{
   const remote=findRemotePeerAgent(n);
   if(remote)return remote.relayPrefix+'/view/portrait?window='+desiredWindow+'&name='+encodeURIComponent(remote.baseName);
-  return '/view/portrait?window='+desiredWindow+'&name='+encodeURIComponent(n);
- }
+  return localPortraitURL(n);
+ },
+ portraitFallbackURL:n=>{
+  const remote=findRemotePeerAgent(n);
+  return remote?localPortraitURL(remote.baseName):null;
+ },
+ localPortraitURL
 };
+function attachPortraitFallback(img,agentName,onFinalError){
+ img.onerror=()=>{
+  const fallback=img.dataset.portraitFallback!=='1'?window.AGENTSTACK_DEMO?.portraitFallbackURL?.(agentName):null;
+  const current=img.getAttribute?.('src')||img.src||'';
+  if(fallback&&current!==fallback){
+   img.dataset.portraitFallback='1';
+   img.src=fallback;
+   return;
+  }
+  img.onerror=null;
+  onFinalError?.();
+ };
+}
+window.AGENTSTACK_DEMO.attachPortraitFallback=attachPortraitFallback;
 window.OrreryMobileAgent={forName(name){
  const entry=findAgentEntry(name);
  if(!entry)return null;
  const a=entry.agent;
  const localStale=!snapshot||snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
   snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30;
+ const remoteStale=!network?.peerSnap||entry.machine?.state==='offline'||a.directory_stale===true||a.presence_observed===false;
  return {state:a.act_state,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
   readerPhase:a.reader_phase,readerPhaseElapsed:a.reader_phase_elapsed,
-  stale:localStale||(entry.isRemote&&a.directory_stale===true)};
+  stale:entry.isRemote?remoteStale:localStale};
 }};
-window.OrreryMobileIdentity={forName(name){const rows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true);return rows.length===1?mailRef(rows[0]):null;},roster(){const source=snapshot?.sources.agents;return source?.status==='available'&&source.age_seconds!==null&&source.age_seconds+(performance.now()-receivedAt)/1000<=30?snapshot.agents:null;}};
+window.OrreryMobileIdentity={forName(name){const rows=(snapshot?.agents||[]).filter(a=>a.name===name&&a.isRemote!==true&&!String(a.name||'').includes('@'));return rows.length===1?mailRef(rows[0]):null;},roster(){const source=snapshot?.sources.agents;return source?.status==='available'&&source.age_seconds!==null&&source.age_seconds+(performance.now()-receivedAt)/1000<=30?snapshot.agents:null;}};
 let mailPage=null,mailPositions=[null],mailPosition=0,mailController=null,mailGeneration=0;
 let pair=null,pairController=null,pairGeneration=0,detailController=null,detailGeneration=0;
 const minutesAt=position=>Math.max(15,Math.min(43200,Math.round(Math.exp(Math.log(15)+position/1000*Math.log(43200/15))/15)*15));
@@ -99,6 +129,11 @@ window.OrreryMobileWindow={duration};
 window.OrreryMobileAgents={refresh:()=>{clearTimeout(timer);return poll();}};
 network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,()=>{
  if(snapshot)renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+ window.OrreryMobileTerminal?.refreshAgent?.();
+ window.OrreryMobileConversation?.refreshProfiles?.();
+ window.OrreryMobileConversation?.refreshActivity?.();
+ for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
+ for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
 });
 window.OrreryMobileGraph={
  agents:()=>snapshot?.agents||[],
@@ -120,8 +155,9 @@ let graphFullscreen=null;
 const time=ts=>typeof ts==='number'?new Date(ts*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'Unknown';
 function face(a,initialLength=2){
  const label=a.displayName||a.baseName||a.name;
- const wrap=node('span','face'),img=node('img');img.src=window.AGENTSTACK_DEMO.portraitURL(a.name);img.alt='';
- img.onerror=()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));};wrap.appendChild(img);
+ const targetName=a.qualified_name||a.name;
+ const wrap=node('span','face'),img=node('img');img.src=window.AGENTSTACK_DEMO.portraitURL(targetName);img.alt='';
+ attachPortraitFallback(img,targetName,()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));});wrap.appendChild(img);
  const badge=providerMark(a);if(badge)wrap.appendChild(badge);
  return wrap;
 }
@@ -132,7 +168,7 @@ function providerMark(a,size=18){
 }
 function readerProfile(name,recordedModel=''){
  const entry=findAgentEntry(name);if(!entry)return null;
- const a=entry.agent,profile={name:entry.name,model:a.model||'',provider:a.provider||'',locality:a.locality};
+ const a=entry.agent,profile={name:entry.name,displayName:entry.baseName,model:a.model||'',provider:a.provider||'',locality:a.locality};
  if(recordedModel){
   profile.model=recordedModel;
   if(profile.locality!=='local'&&profile.provider!=='local'&&profile.provider!=='opencode-go')
@@ -251,7 +287,7 @@ window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,
  agent:name=>findAgentEntry(name)?.agent||null,
  target:name=>findAgentEntry(name),
  refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||findAgentEntry(name)?.agent||{name},1);e.setAttribute('aria-hidden','true');return e;}};
-function person(name){const a=snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
+function person(name){const a=findAgentEntry(name)?.agent||snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
  const split=tabletView.matches,showGraph=split||readingView==='graph';
@@ -312,7 +348,7 @@ function renderActivity(){
    article.appendChild(stamp);
    const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
    markRef(row,e);
-   const status=messages[e.to]||'Status changed',who=snapshot.agents.find(a=>a.name===e.name)||{name:e.name};
+   const status=messages[e.to]||'Status changed',who=findAgentEntry(e.name)?.agent||snapshot.agents.find(a=>a.name===e.name)||{name:e.name};
    const state=node('span','event-state');state.title=status;
    state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
    row.append(face(who),node('span','name',e.name),state);article.appendChild(row);
@@ -2266,7 +2302,7 @@ function wireRuntime(runtime,detail,toast){
  toast.addEventListener('click',()=>toast.classList.remove('on'));
 }
 function readerBar(){
- const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>{portrait.remove();};
+ const bar=make('div','reader-bar'),who=make('div','reader-person'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';window.AGENTSTACK_DEMO.attachPortraitFallback?.(portrait,name,()=>{portrait.remove();});
  const shortName=baseName||name;
  const initials=make('span','reader-initials',shortName.slice(0,2)),title=make('h2','',shortName);title.id='terminal-title';title.title=name;
  // Permission marks sit under the name so they never take its width.
@@ -2562,7 +2598,7 @@ function render({restoreFocus=true}={}){
  sheet.classList.toggle('reader-fullscreen',history);
  if(history)readerBar();else{
  const header=make('div','terminal-header'),title=make('h2','',phase==='review'?'Review input':reading?'Conversation':'Terminal');title.id='terminal-title';header.append(title,action('Close','terminal-close',close));sheet.append(header);
- const who=make('div','terminal-identity'),copy=make('div'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';portrait.onerror=()=>portrait.remove();copy.append(make('strong','',baseName||name),make('small','',reading?'Conversation record · read-only':'Cockpit session'));
+ const who=make('div','terminal-identity'),copy=make('div'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';window.AGENTSTACK_DEMO.attachPortraitFallback?.(portrait,name,()=>portrait.remove());copy.append(make('strong','',baseName||name),make('small','',reading?'Conversation record · read-only':'Cockpit session'));
  if(remoteMachine&&window.OrreryNetworkCore?.machineBadgeNode){const badge=window.OrreryNetworkCore.machineBadgeNode(remoteMachine,false);badge.classList.add('reader-machine-badge');copy.append(badge);}
  who.append(portrait,copy);
  if(choice&&hasPanePicker())who.append(paneButton(choice.pane_label+' ⌄'));

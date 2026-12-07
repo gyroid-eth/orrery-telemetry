@@ -702,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
             if (set(query)-{'name','page'} or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or token is not None and not mobile_history.TOKEN.fullmatch(token)):
                 self._send(400,{'ok':False,'error':'invalid_history_query'});return
-            if not self.server.mobile_store.known_name(nm):
+            if not self.server.ensure_known_name(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             # UTF-8 on the wire: \u escapes would double a Japanese page.
@@ -731,7 +731,7 @@ class Handler(BaseHTTPRequestHandler):
                     or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or not mobile_history.TOKEN.fullmatch(ref)):
                 self._send(400,{'ok':False,'error':'invalid_'+kind+'_query'});return
-            if not self.server.mobile_store.known_name(nm):
+            if not self.server.ensure_known_name(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -816,13 +816,9 @@ class Handler(BaseHTTPRequestHandler):
             window=query.get('window',['day'])[0];nm=query.get('name',[''])[0]
             if set(query)-{'name','window'} or any(len(v)!=1 for v in query.values()) or window not in WINDOWS or not NAME.fullmatch(nm):
                 self._send(400,{'ok':False,'error':'invalid_portrait'});return
-            known=self.server.mobile_store.known_agent(window,nm) or self.server.known_peer_agent(nm)
-            if not known and 'window' not in query:
-                known_name_fn=getattr(self.server.mobile_store,'known_name',None)
-                if callable(known_name_fn):
-                    known=bool(known_name_fn(nm))
-            if not known:
-                self._send(404,{'ok':False,'error':'portrait_unavailable'});return
+            if not self.server.ensure_known_portrait(window,nm):
+                if 'window' in query or not self.server.ensure_known_name(nm):
+                    self._send(404,{'ok':False,'error':'portrait_unavailable'});return
             if self.command=='HEAD':self._send(200,b'','image/png');return
             try:self._send(200,Upstream(self.server.mobile_config.upstream_port).portrait(nm),'image/png')
             except (OSError,ValueError):self._send(503,{'ok':False,'error':'portrait_unavailable'})
@@ -907,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
         name, reference = query['name'][0], query['ref'][0]
-        if not self.server.mobile_store.known_name(name):
+        if not self.server.ensure_known_name(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         started = False
@@ -967,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
             self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
-        if not self.server.mobile_store.known_name(name):
+        if not self.server.ensure_known_name(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         try:
@@ -1205,6 +1201,67 @@ class ReaderServer(ThreadingHTTPServer):
         super().__init__(server_address, handler_class, bind_and_activate)
         self._peer_names_lock = threading.Lock()
         self._peer_names = set()
+        self._warm_lock = threading.Lock()
+        self._warmed_at = {}
+        self._peer_warmed_at = 0.0
+
+    def _maybe_warm_snapshot(self, window='day'):
+        """Fill an empty or stale window before rejecting a known live name.
+
+        A peer relay whose browser has not polled /view/snapshot yet publishes
+        no roster, so every Reader route answered 404 for real agents. Warm
+        once, serialized, and let the store's own single-flight join callers.
+        """
+        if not isinstance(getattr(self, 'mobile_store', None), SnapshotStore):
+            return
+        with self._warm_lock:
+            now = time.monotonic()
+            has_record = self.mobile_store.published_record(window) is not None
+            last = self._warmed_at.get(window, 0.0)
+            if has_record and now - last < 5.0:
+                return
+            if not has_record and now - last < 1.0:
+                return
+            self._warmed_at[window] = now
+            try:
+                self.mobile_store.snapshot(window)
+            except Exception:
+                pass
+
+    def _maybe_warm_peer_names(self):
+        upstream = getattr(self, 'mobile_upstream', None)
+        if upstream is None:
+            return False
+        with self._warm_lock:
+            now = time.monotonic()
+            if now - self._peer_warmed_at < 5.0:
+                return False
+            self._peer_warmed_at = now
+            try:
+                self.record_peer_names(upstream.peer_snapshot())
+                return True
+            except Exception:
+                return False
+
+    def ensure_known_name(self, name):
+        known_name = getattr(self.mobile_store, 'known_name', None)
+        if callable(known_name) and known_name(name):
+            return True
+        if isinstance(self.mobile_store, SnapshotStore):
+            self._maybe_warm_snapshot('day')
+            return self.mobile_store.known_name(name)
+        return False
+
+    def ensure_known_portrait(self, window, name):
+        if self.mobile_store.known_agent(window, name) or self.known_peer_agent(name):
+            return True
+        if isinstance(self.mobile_store, SnapshotStore):
+            self._maybe_warm_snapshot(window)
+            if self.mobile_store.known_agent(window, name) or self.known_peer_agent(name):
+                return True
+            if self._maybe_warm_peer_names():
+                return self.mobile_store.known_agent(window, name) or self.known_peer_agent(name)
+        return False
 
     def record_peer_names(self, payload):
         agents = payload.get('agents')
