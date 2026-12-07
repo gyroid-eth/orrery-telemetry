@@ -1219,7 +1219,7 @@ esac
         assert state.get("BreezyMaxwell:42", {}).get("last_result") == "success"
         assert not signal_file.exists()
         calls = tmux_log.read_text(encoding="utf-8")
-        assert "list-sessions -F #{session_name}" in calls
+        assert "list-sessions" not in calls  # an exact pane lookup already proves presence
         assert "capture-pane -t %1" in calls  # admitted pane ID from the fixture
         assert "message #42 from ProOpus [high]: per-message verification" in calls
         assert [line.split()[0] for line in calls.splitlines()
