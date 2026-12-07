@@ -9622,10 +9622,20 @@ def history_payload(session: str, limit: int) -> dict:
 #   recipient 側は message_recipients 経由なので 1 message に複数 recipient
 #   ある場合は DISTINCT で重複排除しつつ「a と b が含まれる」 message を返す。
 # --------------------------------------------------------------------------- #
+_EDGE_QUALIFIED_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+")
+
+
+def _edge_agent_name_valid(name: str) -> bool:
+    # Local Mail keeps a remote counterpart as "Name@peer-label". The edge
+    # drawer needs those names to read both directions from the local DB, but
+    # this relaxation stays local to /api/edge-messages.
+    return _valid(name) or (len(name) <= 128 and _EDGE_QUALIFIED_NAME_RE.fullmatch(name) is not None)
+
+
 def edge_messages_payload(a: str, b: str, limit: int = 60) -> dict:
     if not a or not b:
         return {"ok": False, "error": "a and b required"}
-    if not (_valid(a) and _valid(b)):
+    if not (_edge_agent_name_valid(a) and _edge_agent_name_valid(b)):
         return {"ok": False, "error": "invalid agent name"}
     project_key = _project_key()
     if not project_key:
@@ -16122,11 +16132,21 @@ def _load_peer_snapshot_config() -> dict | None:
         if ca_path is None or not ca_path.is_file():
             continue
         raw_sha = entry.get("cert_sha256")
-        try:
-            fp = (raw_sha.strip().lower() if isinstance(raw_sha, str) and len(raw_sha.strip()) == 64
-                  else _pem_sha256_stdlib(ca_path))
-        except Exception:
-            continue
+        if raw_sha is None or (isinstance(raw_sha, str) and not raw_sha.strip()):
+            # Omitted pin: derive it from the CA certificate, as before.
+            try:
+                fp = _pem_sha256_stdlib(ca_path)
+            except Exception:
+                continue
+        else:
+            # A written pin is authoritative. Match the Mail-side check: an
+            # invalid value makes this peer unusable instead of being silently
+            # replaced by a fingerprint of the certificate file.
+            if not isinstance(raw_sha, str):
+                continue
+            fp = raw_sha.strip().lower()
+            if len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
+                continue
         peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp}
     created_at = _parse_peer_created_at(data.get("created_at"))
     if created_at is None:

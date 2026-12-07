@@ -905,6 +905,16 @@ for (const file of [
     remoteUrl: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/mail?') && u.includes('shadow=1')).at(-1),
   };
 
+  // A row merged from the other machine keeps its relay for the body request.
+  root.querySelectorAll('#events .mail-route')[1].click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const activityMessage = {
+    open: root.querySelector('#message-sheet').open,
+    url: fetchedUrls.map(x => x.url).filter(u => u.includes('/view/message?')).at(-1),
+  };
+  root.querySelector('#message-close').click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
   // Click RemoteBeta in the working popover
   const remoteBtn = root.querySelectorAll('#graph-working-agents .graph-status-agent').find(b => b.dataset.name === 'RemoteBeta@host-b');
   remoteBtn.click();
@@ -1057,7 +1067,7 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
-  console.log(JSON.stringify({multiCounts, activity, activityOffline, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, mailPaging, fetchedUrls}));
+  console.log(JSON.stringify({multiCounts, activity, activityMessage, activityOffline, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, mailPaging, fetchedUrls}));
 })();
 """
     )
@@ -1092,6 +1102,9 @@ for (const file of [
     assert act["titles"][4] == ["RemoteBeta · host-b", "RemoteBeta (host-b)"]
     assert act["titles"][5] == ["RemoteGamma · host-b", "RemoteGamma (host-b)"]
     assert all("host-b" in t for t in act["routeTitles"][:1])
+    am = got["activityMessage"]
+    assert am["open"] is True
+    assert am["url"] == "/view/peer-relay/host-b/view/message?window=day&event=" + "e" * 32
     off = got["activityOffline"]
     assert off["rows"] == 1
     assert "Other machine unavailable" in off["note"] and "host-b" in off["note"]
@@ -1179,3 +1192,24 @@ def test_mobile_css_resets_machine_badge_svg_inside_net_popover() -> None:
     h_match = re.search(r"height\s*:\s*(\d+(?:\.\d+)?)px\b", body)
     assert w_match and float(w_match.group(1)) <= 14
     assert h_match and float(h_match.group(1)) <= 14
+
+
+def test_mixed_pair_forward_follows_which_end_is_local() -> None:
+    got = _node(r"""
+const fs = require('fs');
+const src = fs.readFileSync('dashboard/mobile/mobile.js', 'utf8');
+const fn = src.match(/function mixedSources\(context\)\{[\s\S]*?\n\}/)[0];
+eval(fn);
+const mixed = {localName: 'LocalAlpha', remoteBase: 'RemoteBeta', localShadow: 'LocalAlpha@host-a',
+  remoteQualified: 'RemoteBeta@host-b', remotePrefix: '/view/peer-relay/host-b', remoteFirst: true};
+console.log(JSON.stringify({
+  forward: mixedSources({mixed, direction: 'forward'}),
+  reverse: mixedSources({mixed, direction: 'reverse'}),
+}));
+""")
+    assert got["forward"] == [
+        {"key": "local", "prefix": "", "a": "RemoteBeta@host-b", "b": "LocalAlpha"}
+    ]
+    assert got["reverse"] == [
+        {"key": "remote", "prefix": "/view/peer-relay/host-b", "a": "LocalAlpha@host-a", "b": "RemoteBeta"}
+    ]

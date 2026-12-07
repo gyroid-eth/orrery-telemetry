@@ -191,19 +191,24 @@ def test_network_projection_keeps_locality_and_raw_model():
 def test_network_badge_rebuilds_when_only_resolved_local_maker_changes():
     tick = HTML[HTML.index('async function netTick(){'):]
     tick = tick[:tick.index('\n}\n') + 2]
-    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
+    script = HARNESS + ('let netSignalLost=false;\n'
+                        'const netTicker={settled:false,running:false,start(){this.running=true},'
+                        'setStage(){},settle(){this.settled=true;this.running=false},stop(){this.running=false}};\n'
+                        ) + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
 const {providerKeyFor}=window.OrreryNetworkNode;
-const info={innerHTML:'',textContent:''};
+const info={innerHTML:'',textContent:'',hidden:false,style:{display:''}};
 document.getElementById=()=>info;
 const gmap=new Map(),gEls={node:new Map()};
 let gWin='all',gWinLabel='',graphStateAt,gedges=[],gspawn=[],netRenderKey='';
 let drag=null,pan=null,fitPending=false,viewUserAdjusted=true,simHot=0;
 const netDims=()=>({w:800,h:600}),refreshPanelButtons=()=>{},esc=String;
 const runSim=()=>{},fitView=()=>{},scheduleFit=()=>{};
+const spawnMurmur=()=>{},pickMurmur=()=>'',renderCrew=()=>{},syncPeerLegend=()=>{},syncMultiMachineControls=()=>{};
+let lastPeerSnap=null;
 const builds=[];
 function buildEls(){builds.push(snapshot(window.OrreryNetworkNode.render('Fixture',gmap.get('Fixture'),{avatar:()=>null})));}
 const row={name:'Fixture',provider:'fixture',model:'same display',model_raw:'qwen3',locality:'cloud'};
-const fetch=async()=>({status:200,json:async()=>({nodes:[{...row}],edges:[],spawn:[]})});
+const fetch=async url=>({ok:true,status:200,json:async()=>String(url).includes('/api/peer-snapshot')?null:{nodes:[{...row}],edges:[],spawn:[]}});
 """ + tick + """
 (async()=>{
  const counts=[];

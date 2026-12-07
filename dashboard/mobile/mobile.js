@@ -291,6 +291,7 @@ window.OrreryMobileProfile={forName:readerProfile,paintPermissions,paintRuntime,
  harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
  agent:name=>findAgentEntry(name)?.agent||null,
  target:name=>findAgentEntry(name),
+ localMachine:()=>localPeerMachine(),
  refreshPermissions:poll,face(name,model){const e=face(readerProfile(name,model)||findAgentEntry(name)?.agent||{name},1);e.setAttribute('aria-hidden','true');return e;}};
 function person(name){const a=findAgentEntry(name)?.agent||snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
 function syncView(){
@@ -423,7 +424,7 @@ function activityRow(e,merged,repeat,messages){
  stamp.title=e.type==='state'?'Observed at '+stamp.textContent:stamp.textContent;
  if(e.type==='mail'){
   stamp.classList.toggle('repeat-minute',repeat===true);
-  article.appendChild(mailButton(e,merged?snapshot.window:mailPage?.window||snapshot.window,stamp));
+  article.appendChild(mailButton(e,merged?snapshot.window:mailPage?.window||snapshot.window,stamp,e._relay));
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
@@ -1040,7 +1041,7 @@ function openPair(a,b){
    localName,remoteBase:one.baseName,
    localShadow:localName+'@'+String(localMachine.name||localMachine.slug||''),
    remoteQualified:one.machineSlug?one.baseName+'@'+one.machineSlug:one.name,
-   remotePrefix:one.relayPrefix,
+   remotePrefix:one.relayPrefix,remoteFirst:Boolean(left),
  }:null;
  pair={a:remote?left.baseName:a,b:remote?right.baseName:b,relayPrefix:remote?remote.relayPrefix:'',direction:'both',window:snapshot.window,positions:[null],position:0,data:null,mixed,events:[],history:[],cursors:{local:null,remote:null}};
  $('#pair-title').textContent=a+' ↔ '+b;$('#pair-period').textContent=duration(snapshot.period.seconds)+' · To/Cc recipient events';
@@ -1061,7 +1062,8 @@ function mixedSources(context){
   {key:'local',prefix:'',a:m.remoteQualified,b:m.localName},
   {key:'remote',prefix:m.remotePrefix,a:m.localShadow,b:m.remoteBase},
  ];
- return context.direction==='forward'?[all[1]]:context.direction==='reverse'?[all[0]]:all;
+ const forward=m.remoteFirst?all[0]:all[1],reverse=m.remoteFirst?all[1]:all[0];
+ return context.direction==='forward'?[forward]:context.direction==='reverse'?[reverse]:all;
 }
 function renderMixedPair(context){
  const container=$('#pair-events');container.replaceChildren();

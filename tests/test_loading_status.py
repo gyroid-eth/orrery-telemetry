@@ -524,7 +524,7 @@ def test_direct_8770_deck_and_network_loading_stage_and_live_elapsed_seconds() -
             assert _extract_seconds(mid["stage"]) >= 2
             assert _extract_seconds(mid["info"]) >= 2
 
-            wait("document.querySelectorAll('#gsvg .node').length === 1", timeout=8.0)
+            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
             after = js("({hidden: document.querySelector('#net-loading').hidden, display: getComputedStyle(document.querySelector('#net-loading')).display, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
             assert after["hidden"] is True
             assert after["display"] == "none"
@@ -573,7 +573,7 @@ def test_cockpit_embedded_network_and_global_network_loading_status() -> None:
         with _chromium_page(origin + "/network/?view=net&embed=1") as (js, wait):
             wait("Boolean(document.body) && document.body.classList.contains('embed') && document.body.dataset.view === 'net'", timeout=5.0)
             wait("(() => { const t = document.querySelector('#netinfo')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return t.includes('loading network graph') && m && Number(m[1]) >= 2; })()", timeout=6.0)
-            wait("document.querySelectorAll('#gsvg .node').length === 1", timeout=8.0)
+            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
             after = js("({hidden: document.querySelector('#net-loading').hidden, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
             assert after["hidden"] is True
             assert "1 nodes" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
@@ -588,7 +588,7 @@ def test_cockpit_embedded_network_and_global_network_loading_status() -> None:
             assert "ACQUIRING TELEMETRY" in initial
             wait("(document.querySelector('#netinfo')?.textContent || '').includes('loading network graph')", timeout=5.0)
             wait("(() => { const t = document.querySelector('#netinfo')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return t.includes('loading network graph') && m && Number(m[1]) >= 2; })()", timeout=6.0)
-            wait("document.querySelectorAll('#gsvg .node').length === 1", timeout=8.0)
+            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
             after = js("({hidden: document.querySelector('#net-loading').hidden, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
             assert after["hidden"] is True
             assert "1 nodes · 0 visible links" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
@@ -610,7 +610,7 @@ def test_mobile_telemetry_loading_stage_and_live_elapsed_seconds() -> None:
             assert _extract_seconds(mid["net"]) >= 2
             assert _extract_seconds(mid["events"]) >= 2
 
-            wait("document.querySelectorAll('#gsvg .node').length === 1", timeout=8.0)
+            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
             after = js("({netHidden: document.querySelector('#net-loading').hidden, eventsLoading: Boolean(document.querySelector('#events-loading')), info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
             assert after["netHidden"] is True
             assert after["eventsLoading"] is False

@@ -276,6 +276,7 @@ class El {{
     if ('hidden' in attrs) this.hidden = true;
   }}
   addEventListener(ev, fn) {{ (this.listeners[ev] ||= []).push(fn); }}
+  getAttribute(k) {{ return this.attrs[k] ?? null; }}
   querySelector(sel) {{ return this.children.find(c => sel === 'input' ? c.tag === 'input' : c.attrs.class === sel.slice(1)) || null; }}
   querySelectorAll(sel) {{
     if (sel === '.st-row') return this.children;
@@ -369,6 +370,7 @@ class El {
   set className(v) { this.attrs.class = String(v); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
   prepend(x) { this.children.unshift(x); x.parent = this; }
   appendChild(e) { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }
