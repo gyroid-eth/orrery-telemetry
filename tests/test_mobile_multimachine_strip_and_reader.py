@@ -746,6 +746,7 @@ let localSnapPayload = {
 };
 
 let peerOffline = false;
+let shadowNext = null;
 let nowMs = 100000;
 const remoteMailEvent = {key: 'a'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000000};
 const localMailEvent = {key: 'b'.repeat(32), source: 'RemoteBeta@host-b', target: 'LocalAlpha', kind: 'to', event_at: 1700000200};
@@ -807,9 +808,9 @@ const sandbox = {
     if (url.includes('shadow=1')) {
       if (url.startsWith('/view/peer-relay/') && peerOffline) return okJson({ok: false, error: 'peer_relay_unavailable'}, 503);
       if (url.startsWith('/view/mail?')) {
-        return okJson({window: 'day', events: [activityLocalEvent], next_cursor: null});
+        return okJson({window: 'day', events: [activityLocalEvent], next_cursor: shadowNext});
       }
-      return okJson({window: 'day', events: [activityRemoteEvent, activityRemoteInternal], next_cursor: null});
+      return okJson({window: 'day', events: [activityRemoteEvent, activityRemoteInternal], next_cursor: shadowNext});
     }
     if (url.startsWith('/view/mail?') && url.includes('a=RemoteBeta%40host-b')) {
       return okJson({window: 'day', direction: 'forward', events: [localMailEvent], next_cursor: null});
@@ -990,6 +991,31 @@ for (const file of [
   root.querySelector('#pair-close').click();
   for (let i = 0; i < 10; i++) await Promise.resolve();
 
+  // Older stays open while the period is unchanged: a periodic latest refresh
+  // must not rebuild the list, and Newer restores the previous page.
+  nowMs += 10000;
+  shadowNext = 'page-1';
+  const activityTab = root.querySelectorAll('[data-view]').find(b => b.dataset.view === 'activity');
+  activityTab.click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  root.querySelector('#mail-older').click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const olderLabel = root.querySelector('#mail-page-label').textContent;
+  const olderNewerEnabled = !root.querySelector('#mail-newer').disabled;
+  nowMs += 10000;
+  activityTab.click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const latestWhileOlder = root.querySelector('#mail-page-label').textContent;
+  root.querySelector('#mail-newer').click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const backToLatest = root.querySelector('#mail-page-label').textContent;
+  const shadowReads = fetchedUrls.filter(x => x.url.includes('shadow=1')).length;
+  nowMs += 10000;
+  activityTab.click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const mailPaging = {olderLabel, olderNewerEnabled, latestWhileOlder, backToLatest,
+    refreshedAfterNewer: fetchedUrls.filter(x => x.url.includes('shadow=1')).length > shadowReads};
+
   // Offline peer (503) shows unobtrusive notice without crashing or corrupting local views
   nowMs += 10000;
   peerOffline = true;
@@ -1031,7 +1057,7 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
-  console.log(JSON.stringify({multiCounts, activity, activityOffline, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
+  console.log(JSON.stringify({multiCounts, activity, activityOffline, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, mailPaging, fetchedUrls}));
 })();
 """
     )
@@ -1130,6 +1156,13 @@ for (const file of [
     assert sc["workHeaders"] == 0 and sc["waitHeaders"] == 0
     assert sc["workButtons"] == ["LocalAlpha"]
     assert sc["waitButtons"] == ["LocalWaiter"]
+
+    pg = got["mailPaging"]
+    assert pg["olderLabel"] == "Older Mail · all machines"
+    assert pg["olderNewerEnabled"] is True
+    assert pg["latestWhileOlder"] == "Older Mail · all machines"
+    assert pg["backToLatest"] == "Latest Mail · all machines"
+    assert pg["refreshedAfterNewer"] is True
 
 
 def test_mobile_css_resets_machine_badge_svg_inside_net_popover() -> None:

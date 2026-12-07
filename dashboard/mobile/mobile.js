@@ -367,7 +367,7 @@ async function remoteMailLoad(mode='latest'){
  const sources=[{key:'local',prefix:'',machine:null},...machines.map(m=>({key:'m:'+remoteMailKey(m),prefix:'/view/peer-relay/'+encodeURIComponent(remoteMailKey(m)),machine:m}))];
  const machinesKey=sources.map(s=>s.key).join('|'),sameWindow=remoteMail.window===snapshot.window;
  if(remoteMail.loading&&mode!=='latest')return;
- if(mode==='latest'&&(remoteMail.loading||sameWindow&&remoteMail.active&&remoteMail.machinesKey===machinesKey&&Date.now()-remoteMail.at<9000))return;
+ if(mode==='latest'&&(remoteMail.loading||sameWindow&&remoteMail.active&&remoteMail.machinesKey===machinesKey&&(remoteMail.history.length||Date.now()-remoteMail.at<9000)))return;
  if(mode==='older'&&!Object.values(remoteMail.cursors).some(Boolean))return;
  if(mode==='newer'){
   if(!remoteMail.history.length)return;
