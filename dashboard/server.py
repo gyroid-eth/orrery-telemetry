@@ -4561,10 +4561,12 @@ def mobile_mail_content_payload(route,query):
     if HERE not in sys.path:sys.path.insert(0,HERE)
     from mobile_projection import WINDOWS,EVENT_KEY,endpoint
     window=query.get('window',['day'])[0]
-    allowed={'window','event','mode','peer'} if route=='message' else {'cursor'} if route=='cache' else {'window','cursor','a','b','direction'}
+    allowed={'window','event','mode','peer'} if route=='message' else {'cursor'} if route=='cache' else {'window','cursor','a','b','direction','shadow'}
     if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:return 400,{'error':'invalid_mail_query'}
     cursor=query.get('cursor',[None])[0];pair=None;direction=query.get('direction',['both'])[0]
     shadow=query.get('peer',[None])[0] if route=='message' else None
+    include_shadow=route=='page' and query.get('shadow',[None])[0]=='1'
+    if route=='page' and 'shadow' in query and not include_shadow:return 400,{'error':'invalid_mail_query'}
     if cursor is not None and not EVENT_KEY.fullmatch(cursor):return 400,{'error':'invalid_cursor'}
     if route=='message':
         if not EVENT_KEY.fullmatch(query.get('event',[''])[0]) or query.get('mode',['content'])[0] not in {'content','revision','subject'}:return 400,{'error':'invalid_event'}
@@ -4579,7 +4581,7 @@ def mobile_mail_content_payload(route,query):
             pid=graph_data._resolve_project_id(con)
             if route=='message':value=graph_data.mobile_mail_detail(con,pid,window,query['event'][0],mode=query.get('mode',['content'])[0],shadow=shadow)
             elif route=='cache':value=graph_data.mobile_mail_cache_page(con,pid,cursor)
-            else:value=graph_data.mobile_mail_page(con,pid,window,cursor,pair=pair,direction=direction)
+            else:value=graph_data.mobile_mail_page(con,pid,window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
             if _INSTANCE_SCOPE is not None:
                 value={
                     **value,

@@ -438,15 +438,21 @@ def _mobile_scope(con,pid):
     return hashlib.sha256(repr((_MOBILE_NONCE,pid,identity)).encode()).hexdigest()[:32]
 
 
-def _mobile_delivery(con,pid,window,now,pair=None,direction='both',shadow=None):
+def _mobile_delivery(con,pid,window,now,pair=None,direction='both',shadow=None,include_shadow=False):
     try:from dashboard.mobile_projection import WINDOWS, endpoint
     except ModuleNotFoundError:from mobile_projection import WINDOWS, endpoint
     if window not in WINDOWS:raise ValueError('invalid_window')
     if direction not in {'both','forward','reverse'}:raise ValueError('invalid_direction')
     allowed=[n for n in (pair or ()) if '@' in n]
     if shadow is not None:allowed.append(endpoint(shadow,shadow=True))
-    sa,sargs=_mobile_party_filter(con,'sa',allowed);ra,rargs=_mobile_party_filter(con,'ra',allowed)
-    args=[pid,*sargs,*rargs,int(now)]
+    if include_shadow:
+        # The activity list asks for the other machine's rows as well; this is
+        # not an ordinary local read and never feeds the graph aggregates.
+        local_filter='1=1';filter_args=[]
+    else:
+        sa,sargs=_mobile_party_filter(con,'sa',allowed);ra,rargs=_mobile_party_filter(con,'ra',allowed)
+        local_filter=f'{sa} AND {ra}';filter_args=[*sargs,*rargs]
+    args=[pid,*filter_args,int(now)]
     bounds='event_at IS NOT NULL AND event_at<=?'
     if WINDOWS[window] is not None:
         bounds+=' AND event_at>=?';args.append(int(now)-WINDOWS[window])
@@ -459,7 +465,6 @@ def _mobile_delivery(con,pid,window,now,pair=None,direction='both',shadow=None):
             s,t=(a,b) if direction=='forward' else (b,a)
             bounds+=f' AND {_mobile_match("source",s)} AND {_mobile_match("target",t)}';args.extend((s,t))
     elif direction!='both':raise ValueError('invalid_pair')
-    local_filter=f'{sa} AND {ra}'
     cte=f'''WITH delivery AS (
         SELECT m.id AS message_id,mr.agent_id AS recipient_id,sa.name AS source,ra.name AS target,
                mr.kind AS kind,{_sql_epoch('m.created_ts')} AS event_at
@@ -476,11 +481,11 @@ def _mobile_event(pid,row):
             'source':source,'target':target,'kind':kind,'event_at':stamp,'count':1}
 
 
-def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both'):
+def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both',include_shadow=False):
     now=time.time() if now is None else now
     registry=MOBILE_MAIL_CURSORS if cursors is None else cursors
     scope=_mobile_scope(con,pid)
-    cte,bounds,args=_mobile_delivery(con,pid,window,now,pair,direction)
+    cte,bounds,args=_mobile_delivery(con,pid,window,now,pair,direction,include_shadow=include_shadow)
     size=200
     if cursor is not None:
         (mid,rid,stamp),size,_=registry.resolve(cursor,scope,window,pair=pair,direction=direction)

@@ -34,9 +34,11 @@ def _node(code: str) -> dict:
         cwd=ROOT,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=20,
     )
+    if res.returncode:
+        raise AssertionError(res.stderr[-3000:])
     return json.loads(res.stdout)
 
 
@@ -281,6 +283,10 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
             # handler, not the transport guard, now validates those two names.
             st, _hdrs, _raw = _mobile_req(port, "/view/mail?window=day&a=RemoteBeta%40host-b&b=LocalAlpha&direction=forward")
             assert st != 403
+            st, _hdrs, _raw = _mobile_req(port, "/view/mail?window=day&shadow=1")
+            assert st != 403
+            assert any(path == "/api/mobile-mail-page?window=day&shadow=1"
+                       for _m, path, _h, _b in recorded)
 
             # The PC drawer's edge thread is relayed to one other machine's
             # dashboard; only two short names and a bounded limit are accepted.
@@ -682,7 +688,7 @@ graphPanel.append(net);
 ['graph-search-toggle', 'graph-search', 'agent-search', 'search-clear', 'agent-results', 'graph-reader-status',
  'graph-fullscreen', 'settings-btn', 'settings', 'settings-close', 'nctl-rows', 'nc-reset',
  'time-window', 'period-sheet', 'period-close', 'period-label', 'all-history',
- 'attention', 'attention-count', 'activity', 'events', 'mail-older', 'mail-newer', 'mail-page-label', 'mail-cache-note', 'agent-filter',
+ 'attention', 'attention-count', 'activity', 'events', 'mail-older', 'mail-newer', 'mail-page-label', 'mail-page-error', 'mail-cache-note', 'agent-filter',
  'timeline-note', 'snapshot-note', 'activity-notes', 'health-label', 'activity-health',
  'pair-sheet', 'pair-close', 'pair-directions', 'pair-events', 'pair-status', 'pair-newer', 'pair-older', 'pair-page-label', 'pair-title', 'pair-period',
  'message-sheet', 'message-close', 'message-route', 'message-status', 'message-subject', 'message-body', 'message-title',
@@ -744,6 +750,9 @@ let nowMs = 100000;
 const remoteMailEvent = {key: 'a'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000000};
 const localMailEvent = {key: 'b'.repeat(32), source: 'RemoteBeta@host-b', target: 'LocalAlpha', kind: 'to', event_at: 1700000200};
 const mixedRemoteEvent = {key: 'c'.repeat(32), source: 'LocalAlpha@host-a', target: 'RemoteBeta', kind: 'to', event_at: 1700000100};
+const activityLocalEvent = {key: 'd'.repeat(32), source: 'RemoteBeta@host-b', target: 'LocalAlpha', kind: 'to', event_at: 1700000300};
+const activityRemoteEvent = {key: 'e'.repeat(32), source: 'LocalAlpha@host-a', target: 'RemoteBeta', kind: 'to', event_at: 1700000200};
+const activityRemoteInternal = {key: 'f'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000100};
 const fetchedUrls = [];
 const sandbox = {
   window: null,
@@ -795,6 +804,13 @@ const sandbox = {
     fetchedUrls.push({url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : null});
     const okJson = (obj, status = 200) => ({ok: status >= 200 && status < 300, status, json: async () => obj, text: async () => JSON.stringify(obj)});
     if (url.startsWith('/view/snapshot')) return okJson(localSnapPayload);
+    if (url.includes('shadow=1')) {
+      if (url.startsWith('/view/peer-relay/') && peerOffline) return okJson({ok: false, error: 'peer_relay_unavailable'}, 503);
+      if (url.startsWith('/view/mail?')) {
+        return okJson({window: 'day', events: [activityLocalEvent], next_cursor: null});
+      }
+      return okJson({window: 'day', events: [activityRemoteEvent, activityRemoteInternal], next_cursor: null});
+    }
     if (url.startsWith('/view/mail?') && url.includes('a=RemoteBeta%40host-b')) {
       return okJson({window: 'day', direction: 'forward', events: [localMailEvent], next_cursor: null});
     }
@@ -873,6 +889,19 @@ for (const file of [
     })),
     workButtons: root.querySelectorAll('#graph-working-agents .graph-status-agent').map(b => b.dataset.name),
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
+  };
+
+  root.querySelectorAll('[data-view]').find(b => b.dataset.view === 'activity').click();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  const activity = {
+    rows: root.querySelectorAll('#events .mail-route').length,
+    labels: root.querySelectorAll('#events .mail-route').map(r => r.textContent),
+    colors: root.querySelectorAll('#events .mail-route .person .name').map(n => n.style.getPropertyValue('color')),
+    titles: root.querySelectorAll('#events .mail-route .person').map(p => [p.title, p.getAttribute('aria-label')]),
+    routeTitles: root.querySelectorAll('#events .mail-route').map(r => r.title),
+    pageLabel: root.querySelector('#mail-page-label').textContent,
+    localUrl: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/mail?') && u.includes('shadow=1')).at(-1),
+    remoteUrl: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/mail?') && u.includes('shadow=1')).at(-1),
   };
 
   // Click RemoteBeta in the working popover
@@ -962,7 +991,14 @@ for (const file of [
   for (let i = 0; i < 10; i++) await Promise.resolve();
 
   // Offline peer (503) shows unobtrusive notice without crashing or corrupting local views
+  nowMs += 10000;
   peerOffline = true;
+  await sandbox.window.OrreryMobileAgents.refresh();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const activityOffline = {
+    note: root.querySelector('#events .empty')?.textContent || '',
+    rows: root.querySelectorAll('#events .mail-route').length,
+  };
   remoteBtn.click();
   for (let i = 0; i < 20; i++) await Promise.resolve();
   const offlineMsg = sheet.querySelector('.terminal-message')?.textContent || '';
@@ -995,7 +1031,7 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
-  console.log(JSON.stringify({multiCounts, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
+  console.log(JSON.stringify({multiCounts, activity, activityOffline, readerHeader, mapClickReader, remotePair, remotePairMessage, mixedPair, mixedPairMessage, offlineMsg, offlineConvStatus, localAfterOffline, singleCounts, fetchedUrls}));
 })();
 """
     )
@@ -1012,6 +1048,27 @@ for (const file of [
     ]
     assert mc["workButtons"] == ["LocalAlpha", "RemoteBeta@host-b"]
     assert mc["waitButtons"] == ["LocalWaiter", "RemoteGamma@host-b"]
+
+    act = got["activity"]
+    assert act["rows"] == 3 and act["pageLabel"] == "Latest Mail · all machines"
+    assert act["localUrl"] == "/view/mail?window=day&shadow=1"
+    assert act["remoteUrl"] == "/view/peer-relay/host-b/view/mail?window=day&shadow=1"
+    assert "RemoteBeta" in act["labels"][0] and "LocalAlpha" in act["labels"][0]
+    assert "@" not in act["labels"][0]
+    assert "LocalAlpha" in act["labels"][1] and "RemoteBeta" in act["labels"][1]
+    assert "@" not in act["labels"][1]
+    assert "RemoteBeta" in act["labels"][2] and "RemoteGamma" in act["labels"][2]
+    assert act["colors"] == ["#68b6d6", "#f2b65a", "#f2b65a", "#68b6d6", "#68b6d6", "#68b6d6"]
+    assert act["titles"][0] == ["RemoteBeta · host-b", "RemoteBeta (host-b)"]
+    assert act["titles"][1] == ["LocalAlpha · host-a", "LocalAlpha (host-a)"]
+    assert act["titles"][2] == ["LocalAlpha · host-a", "LocalAlpha (host-a)"]
+    assert act["titles"][3] == ["RemoteBeta · host-b", "RemoteBeta (host-b)"]
+    assert act["titles"][4] == ["RemoteBeta · host-b", "RemoteBeta (host-b)"]
+    assert act["titles"][5] == ["RemoteGamma · host-b", "RemoteGamma (host-b)"]
+    assert all("host-b" in t for t in act["routeTitles"][:1])
+    off = got["activityOffline"]
+    assert off["rows"] == 1
+    assert "Other machine unavailable" in off["note"] and "host-b" in off["note"]
 
     rh = got["readerHeader"]
     assert rh["open"] is True

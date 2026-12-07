@@ -452,7 +452,7 @@ def test_single_message_and_page_dispatch_only_after_owner_admission():
         def message(self,window,event):
             calls.append((window,event))
             return {'status':'available','subject':'SYNTHETIC-SUBJECT','body':'<img src="https://example.invalid/no">'}
-        def page(self,window,cursor):
+        def page(self,window,cursor,*,include_shadow=False):
             calls.append(('page',window,cursor));return {'status':'available','events':[],'next_cursor':None}
         def close(self):pass
     server=relay.make_server(relay.Config('owner@example.test','https://viewer.example.ts.net:9443'),store=Store(),test_port=0)

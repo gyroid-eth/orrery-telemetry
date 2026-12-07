@@ -975,10 +975,10 @@ class MobileMailStore:
         return self._register(value['scope'],snapshot['window'],value['events'],
                               instance=expected_instance,generation=generation)
 
-    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None):
+    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None,include_shadow=False):
         with self._lock:
             expected=self._instance if expected_instance is _UNSET else expected_instance
-        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction)
+        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
         _check_mail_instance(raw,expected)
         value=mail_events(raw)
         if raw.get('pair')!=(list(pair) if pair else None) or raw.get('direction')!=direction:raise ValueError('page_context')

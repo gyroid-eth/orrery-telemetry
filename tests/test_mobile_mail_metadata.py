@@ -292,6 +292,9 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
         assert status==200 and detail['body']=='NEVER-BODY' and headers['Cache-Control']=='no-store'
         assert get('/api/mobile-message?event='+event['key']+'&mode=invalid')[0]==400
         assert get('/api/mobile-message?event='+'f'*32)[0]==410
+        assert get('/api/mobile-mail-page?window=all&shadow=0')[0]==400
+        status,_,mixed=get('/api/mobile-mail-page?window=all&shadow=1')
+        assert status==200 and 'shadow' not in json.dumps(mixed)
         status,_,page=get('/api/mobile-mail-page?window=all&a=Alpha&b=Beta&direction=both')
         assert status==200 and all(e['target']=='Beta' for e in page['events']) and 'NEVER' not in json.dumps(page)
         status,_,batch=get('/api/mobile-cache-page');assert status==200 and len(batch['items'])<=32
@@ -555,5 +558,36 @@ def test_peer_shadow_pair_reads_inbound_rows_and_opens_only_with_its_name():
         value = graph_data.mobile_mail_detail(con, 1, 'day', event['key'], now=now,
                                               shadow='Beta@other')
         assert value['subject'] == 'remote subject' and value['body'] == 'remote body'
+    finally:
+        con.close()
+
+
+def test_activity_page_includes_peer_shadow_rows_only_when_asked():
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript('''
+            CREATE TABLE agents(id INTEGER PRIMARY KEY,project_id INTEGER,name TEXT,program TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,project_id INTEGER,sender_id INTEGER,created_ts,
+                                  subject TEXT,body_md TEXT);
+            CREATE TABLE message_recipients(message_id INTEGER,agent_id INTEGER,kind TEXT,read_ts,ack_ts,
+                                           PRIMARY KEY(message_id,agent_id));
+            INSERT INTO agents VALUES(1,1,'Alpha','claude'),(2,1,'Beta@other','peer-mail'),(3,1,'Gamma','claude');
+        ''')
+        now = 1792915200
+        con.execute('INSERT INTO messages VALUES(1,1,2,?,?,?)',
+                    ((now - 60) * 1_000_000, 'remote subject', 'remote body'))
+        con.execute("INSERT INTO message_recipients VALUES(1,1,'to',NULL,NULL)")
+        con.execute('INSERT INTO messages VALUES(2,1,1,?,?,?)',
+                    ((now - 120) * 1_000_000, 'local subject', 'local body'))
+        con.execute("INSERT INTO message_recipients VALUES(2,3,'to',NULL,NULL)")
+        plain = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert [(e['source'], e['target']) for e in plain['events']] == [('Alpha', 'Gamma')]
+        mixed = graph_data.mobile_mail_page(con, 1, 'day', now=now, include_shadow=True)
+        assert [(e['source'], e['target']) for e in mixed['events']] == [
+            ('Beta@other', 'Alpha'), ('Alpha', 'Gamma')]
+        event = next(e for e in mixed['events'] if e['source'] == 'Beta@other')
+        assert graph_data.mobile_mail_detail(
+            con, 1, 'day', event['key'], now=now, shadow='Beta@other')['body'] == 'remote body'
     finally:
         con.close()
