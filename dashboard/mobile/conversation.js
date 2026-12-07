@@ -701,7 +701,7 @@ function body(text,assistant=false,images){
  if(m&&assistant){
   m.renderDocument(text,box,{codeControls:true});
   renderMarkdownImages(box,images,m,{barePaths:true});
-  if(m.observePaths&&!window.OrreryDemo?.on){
+  if(m.observePaths){
    m.observePaths(box,{probePaths:async texts=>(await pathRequest({texts})).paths});
    box.addEventListener('click',event=>{
     const link=event.target.closest?.('a[data-local-path]');

@@ -247,3 +247,42 @@ def test_bare_backtick_and_markdown_paths_open_the_existing_preview(phone, tmp_p
        ".find(a=>a.dataset.localPath.endsWith('.PNG')).click()")
     wait("document.querySelector('.conversation-preview-image')?.naturalWidth===640")
     assert js("document.querySelector('.conversation-preview').getAttribute('aria-label')") == 'Preview of 図 1.PNG'
+
+
+def test_demo_masks_code_paths_but_opens_the_original(phone, tmp_path):
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired Demo scripts required')
+    _, js, wait, state = phone
+    note = tmp_path / '資料 (draft).md'
+    note.write_text('# Notes\n\nBody\n')
+    masked = '/home/fixture/21_Coding Projects/shot.md'
+    state['path_files'] = [str(note), masked]
+    state['path_previews'] = {
+        str(note): dict(ok=True, kind='text', mime='text/plain', text='# Notes\n\nBody\n',
+                        label=note.name, truncated=False),
+        masked: dict(ok=True, kind='text', mime='text/plain', text='# Home note\n',
+                     label='shot.md', truncated=False),
+    }
+    state['events'] = [dict(id='paths', kind='text', role='assistant', ts='',
+                            text=f'本文 `{note}` と `{masked}`、`/compact`。')]
+    state['demo'] = dict(version=1, supported=True, on=True, words=[],
+                         identity=dict(users=['fixture'], hosts=['fixture-host']))
+    js('OrreryMobileDemo.refresh()')
+    wait("Boolean(OrreryDemo?.on)")
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelectorAll('[data-id=paths] a[data-local-path]').length===2", 8)
+    assert js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+              ".map(a=>a.dataset.localPath)") == [str(note), masked]
+    assert js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+              ".every(a=>a.closest('code')!==null)") is True
+    shown = js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+               ".find(a=>a.dataset.localPath===" + json.dumps(masked) + ").textContent")
+    assert 'fixture' not in shown and '*' in shown, shown
+    assert js("Array.from(document.querySelectorAll('[data-id=paths] code'))"
+              ".some(c=>c.textContent==='/compact')") is True
+    texts = state['path_calls'][-1]['texts']
+    assert masked in texts and not any('*' in text for text in texts), texts
+    js("Array.from(document.querySelectorAll('[data-id=paths] a[data-local-path]'))"
+       ".find(a=>a.dataset.localPath===" + json.dumps(masked) + ").click()")
+    wait("document.querySelector('.conversation-preview-markdown h1')?.textContent==='Home note'")
+    assert [call['path'] for call in state['path_calls'] if 'path' in call] == [masked]
