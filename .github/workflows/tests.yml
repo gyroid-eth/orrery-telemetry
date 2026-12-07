@@ -254,6 +254,12 @@ jobs:
           python3 packages/agentstack_mail/tests/verify_artifact.py /tmp/agentstack-mail-dist/agentstack_mail-0.0.0.tar.gz
           python3 -m pip install --force-reinstall --no-deps /tmp/agentstack-mail-dist/agentstack_mail-0.0.0-py3-none-any.whl
           python3 packages/agentstack_mail/tests/verify_installed_contract.py
+      - name: Test atomic Mail signal renames with FSEvents
+        if: ${{ matrix.shard == 1 && needs.docs.outputs.scope != 'quota' }}
+        run: |
+          brew install fswatch
+          env -u TMUX -u TMUX_PANE PYTHONPATH=. python3 -m pytest -q -n 1 \
+            tests/test_mail_watcher_recovery_scan.py::test_real_fswatch_watches_atomic_renames_after_delivery
 
   # Separate job IDs let the required check verify every Python version.
   tests-py311:
