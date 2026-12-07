@@ -281,23 +281,23 @@
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .ctx-arc-glow {
-  stroke: var(--amber, #f2b65a);
+  stroke: var(--machine-color, var(--amber, #f2b65a));
   stroke-width: 4.2;
   opacity: .16;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .ctx-arc {
-  stroke: var(--amber, #f2b65a);
+  stroke: var(--machine-color, var(--amber, #f2b65a));
   stroke-width: 1.55;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .ctx-arc-glow.ctx-low {
-  stroke: var(--alert, #d87863);
+  stroke: var(--alert, #ff6a5d);
   opacity: .22;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .ctx-arc.ctx-low {
-  stroke: var(--alert, #d87863);
+  stroke: var(--alert, #ff6a5d);
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .motion-ring {
@@ -669,6 +669,31 @@
   stroke: var(--machine-color, #68b6d6);
   opacity: 1;
   filter: drop-shadow(0 0 4px rgb(var(--machine-rgb, 104, 182, 214) / .72));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]):is(.sp-none, .sp-parent, .sp-child, .sp-both) .prole,
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .prole {
+  stroke: var(--machine-color, #68b6d6);
+  stroke-opacity: .42;
+  stroke-width: 1.35;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).run :is(.dot, .prole) {
+  stroke-width: 1.55;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]):is(.sp-none, .sp-parent, .sp-child, .sp-both) .dot,
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .dot {
+  fill: var(--machine-color, #68b6d6);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .ctx-arc-glow:not(.ctx-low),
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .ctx-arc:not(.ctx-low) {
+  stroke: var(--machine-color, var(--amber, #f2b65a));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) :is(.ctx-arc-glow, .ctx-arc).ctx-low {
+  stroke: var(--alert, #ff6a5d);
 }
 
 .mobile :is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).act-work[data-decode-active] .motion-ring {
