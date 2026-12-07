@@ -17,7 +17,7 @@ def test_session_controls_restart_and_exit_keep_the_reader_open(phone):
     wait("document.querySelector('.reader-session-options') !== null")
     assert js("""document.querySelector('.reader-session-sheet').innerText.includes('Screen relay mode could not be verified')
        && [...document.querySelectorAll('.reader-session-options button')]
-           .find(b=>b.textContent==='My Chrome').disabled""")
+           .find(b=>b.textContent==='My Browser').disabled""")
     assert js("document.querySelector('#terminal-sheet').open && !!document.querySelector('[data-id=question]')")
 
     def press(text):

@@ -242,7 +242,7 @@ API 72 は、macOS と WSL2 の通常運用で、project と Mail instance の�
 
 `GET /api/browser-prefs` は `personal_browser`、`public_profile`、`login_profiles` と、読み取り専用の対応フラグ `managed_personal_browser` を返します。既存セッションの権限変更で新たに My Browser を選ぶ場合、このフラグが `true` のときだけブラウザー ID を送ります。ブラウザーの既定は `chrome` です。同一オリジンの `POST /api/browser-prefs` は JSON の部分更新を受け付け、保存した値を `ok: true`、`version: 3` とともに返します。ID は `chrome`、`brave`、`edge` です。ego lite が停止中でもブラウザーの設定は保存できます。ego lite のプロフィールを更新するときは、起動中の ego lite に照会します。
 
-`POST /api/spawn` の `tools: {"browser_mode":"personal","personal_browser":"brave"}` で、画面で確認したブラウザーを指定します。保存済みの設定と異なる場合や接続できない場合は起動を拒否します。Claude Code、Codex、dsh、Hermes、Antigravity は共通の DevTools MCP を使います。権限変更では、`permission` の `browser_mode: "personal"` と併せて `personal_browser` を指定します。会話の再開では、その後設定が変わっても起動記録の ID を使います。
+`POST /api/spawn` の `tools: {"browser_mode":"personal","personal_browser":"brave"}` で、画面で確認したブラウザーを指定します。保存済みの設定と異なる場合や接続できない場合は起動を拒否します。Claude Code、Codex、dsh、Hermes、Antigravity は共通の DevTools MCP を使います。権限変更では、`permission` の `browser_mode: "personal"` と併せて `personal_browser` を指定します。会話の再開では、その後設定が変わっても起動記録の ID を使います。 スマホの New agent は同じハーネス別の状態とブラウザーを表示し、発行済みのカタログに対応する ID で起動します。ブラウザーは PC の Settings で選びます。
 
 API 53 の macOS カタログは `computer_modes` に `off`、`view`、`control` を返します。View は `tools.screen.access: "read"`、Control は `tools.screen.access: "operate"` を使います。Off は明示した `tools` から画面の指定を外します。スマホの `/view/spawn` は選択を `computer` に渡し、旧クライアントの真偽値も受け付けます。Antigravity で利用できるブラウザのモードは `browser_modes.antigravity` を参照します。
 
@@ -834,7 +834,7 @@ API 43 から、停止した Claude の `resume_mode: conversation_only` でも�
 
 API 54 の legacy roster は、権限を表示する行に `permission_controls` を返します。`computer_use` と `browser_use` のそれぞれに、現在の `value`（不明時は null）、根拠の `source` と `observation_reason`、操作可否の `can_change` と `change_reason`、反映方法の `action`（`restart`・`resume`・null）があります。サーバーは操作時に対象と起動設定を改めて検証します。
 
-`browser_use.mode` は `off`、`temporary`（Temporary Chrome）、`personal`（My Chrome）、または方式が不明な場合の null です。`browser_use.options` は起動時に選べる方式を返し、操作できない行では空になります。
+`browser_use.mode` は `off`、`temporary`（Temporary Chrome）、`personal`（My Browser）、または方式が不明な場合の null です。`browser_use.options` は起動時に選べる方式を返し、操作できない行では空になります。
 
 API 45 の旧運用の `/api/jump` では、道具の選択を保存済みで、停止を確認できる Claude／Codex CLI の子に `permission` を指定できます。API 46 は、同じ条件を満たす親なしで生成されたエージェントにも対応します。常駐、Codex App、会話のみの再開、fresh／global は対象外です。旧運用の一覧は `permission_resume_supported` と短い英語の `permission_resume_reason` を返します。
 

@@ -151,6 +151,20 @@ def _effort_policy(provider, model, harness):
             'effort_required':required}
 
 
+def _personal_browser_choice(catalog, harness):
+    browser = catalog.get('id')
+    statuses = catalog.get('status_by_harness')
+    status = statuses.get(harness) if isinstance(statuses, dict) else None
+    if browser not in ('chrome', 'brave', 'edge') or not isinstance(status, dict):
+        return None
+    state, reason, unavailable = (status.get(key) for key in ('state', 'reason', 'unavailable'))
+    if (state not in ('absent', 'stopped', 'debugging', 'approval', 'ready',
+                      'permission', 'interop', 'timeout', 'unknown')
+            or not (reason == '' or _text(reason, 240)) or type(unavailable) is not bool):
+        return None
+    return {'id': browser, 'state': state, 'reason': reason, 'unavailable': unavailable}
+
+
 def _catalog_choices(value):
     if not isinstance(value.get('providers'), list) or not isinstance(value.get('dirs'), list):
         raise SpawnError('catalog_unavailable', 503)
@@ -158,6 +172,9 @@ def _catalog_choices(value):
     browser_modes = value.get('browser_modes')
     ego = ((value.get('browser') or {}).get('ego') or {})
     ego_reasons = ego.get('harness_reasons') or {}
+    personal_catalog = (value.get('browser') or {}).get('personal')
+    if not isinstance(personal_catalog, dict):
+        personal_catalog = None
     personal_browser_status = value.get('personal_browser_status')
     computer_modes = value.get('computer_modes')
     managed_screen = value.get('computer_use_transport') == 'orrery-screen'
@@ -204,8 +221,13 @@ def _catalog_choices(value):
                                'default': harness.get('default') is True, **effort})
                 if isinstance(browser_modes, dict):
                     modes = browser_modes.get(key)
-                    routes[-1]['browser_modes'] = [mode for mode in _BROWSER_MODES
-                                                    if isinstance(modes, list) and mode in modes]
+                    modes = list(modes) if isinstance(modes, list) else []
+                    if personal_catalog is not None:
+                        modes = [mode for mode in modes if mode != 'personal']
+                        if personal := _personal_browser_choice(personal_catalog, key):
+                            routes[-1]['personal_browser'] = personal
+                            modes.append('personal')
+                    routes[-1]['browser_modes'] = [mode for mode in _BROWSER_MODES if mode in modes]
                     reason = ego_reasons.get(key)
                     if reason and key == 'dsh' and ego.get('dsh_full_access_reason') == '':
                         reason = 'ego lite for dsh requires Full access in Desktop New agent.'
@@ -213,7 +235,7 @@ def _catalog_choices(value):
                         reason = 'ego lite for Hermes requires a parent agent in Desktop New agent.'
                     if _text(reason, 240):
                         routes[-1]['browser_ego_reason'] = reason
-                if isinstance(personal_browser_status, dict):
+                if personal_catalog is None and isinstance(personal_browser_status, dict):
                     status = personal_browser_status.get(key)
                     if isinstance(status, dict) and _text(status.get('reason'), 240):
                         routes[-1]['personal_browser_status'] = {
@@ -304,6 +326,8 @@ def _options(model, route, directory, task, role, effort, computer, browser, con
         tools['screen_off'] = True
     if browser_mode is not None:
         tools['browser_mode'] = browser_mode
+        if browser_mode == 'personal' and (personal := route.get('personal_browser')):
+            tools['personal_browser'] = personal['id']
         if browser_mode == 'ego' and browser_auth in _BROWSER_AUTHS:
             tools['browser_auth'] = browser_auth
     elif browser:
@@ -668,6 +692,7 @@ class MobileSpawn:
                     or (route.get('computer_use_reason') and (computer is True or computer in ('view', 'control')))
                     or (type(computer) is not bool and computer not in route.get('computer_modes', ()))
                     or (mode is not None and mode not in route.get('browser_modes', ()))
+                    or (mode == 'personal' and route.get('personal_browser', {}).get('unavailable'))
                     or (not configurable and (role or computer or browser or mode is not None))):
                 raise SpawnError('invalid_launch', 400)
             if len(self._receipts) >= RECEIPT_LIMIT:

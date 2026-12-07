@@ -384,6 +384,43 @@ def test_mobile_receipt_forwards_only_modes_offered_for_that_harness(mode):
     assert 'base' not in submitted[0]
 
 
+@pytest.mark.parametrize('browser,state,reason,unavailable', [
+    ('brave', 'ready', '', False),
+    ('edge', 'approval', 'Allow remote debugging in Microsoft Edge.', False),
+    ('chrome', 'stopped', 'Start Google Chrome.', True),
+])
+def test_mobile_catalog_uses_managed_browser_status_and_binds_the_reviewed_choice(browser, state, reason, unavailable):
+    personal = {'id': browser, 'status_by_harness': {'hermes': {
+        'state': state, 'reason': reason, 'unavailable': unavailable,
+    }}}
+    source = {**local_catalog(), 'browser_modes': {'hermes': ['off', 'temporary'], 'dsh': ['off', 'personal']},
+              'personal_browser_status': {'hermes': {'reason': 'Legacy Chrome status', 'unavailable': True}},
+              'browser': {'personal': personal}}
+    launched = []
+    def launch(values):
+        launched.append(values)
+        return {'ok': True, 'child_name': 'FixtureCurie'}
+    store = MobileSpawn(lambda: source, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=True)
+    hermes, dsh = catalog['models'][0]['harnesses']
+    assert hermes['browser_modes'] == ['off', 'temporary', 'personal']
+    assert hermes['personal_browser'] == dict(id=browser, state=state, reason=reason, unavailable=unavailable)
+    assert 'personal_browser_status' not in hermes
+    assert dsh['browser_modes'] == ['off'] and 'personal_browser' not in dsh
+
+    value = payload(catalog)
+    value.pop('browser')
+    value.update(harness='hermes', effort=None, browser_mode='personal')
+    personal['id'] = 'edge' if browser != 'edge' else 'brave'
+    if unavailable:
+        with pytest.raises(relay.mobile_spawn.SpawnError, match='invalid_launch'):
+            store.launch('a'*32, value)
+        assert not launched
+    else:
+        assert store.launch('a'*32, value)['state'] == 'ready'
+        assert launched[0]['tools']['personal_browser'] == browser
+
+
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
 @pytest.mark.parametrize('directory,desired,expected', [
     (0, None, ['cua-driver']),

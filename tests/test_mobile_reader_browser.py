@@ -225,7 +225,7 @@ def test_reader_browser_row_uses_the_desktop_words(phone):
     _, js, wait, state = phone
     js("document.querySelector('.reader-summary').click()")
     wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
-    for mode, shown in (('off', 'Off'), ('temporary', 'Temporary Chrome'), ('personal', 'My Chrome')):
+    for mode, shown in (('off', 'Off'), ('temporary', 'Temporary Chrome'), ('personal', 'My Browser')):
         state['snapshot']['agents'][0].update(browser_use=True, browser_mode=mode)
         js("document.dispatchEvent(new Event('visibilitychange'))")
         wait("OrreryMobileProfile.agent('SampleAgent')?.browser_mode===" + repr(mode))
