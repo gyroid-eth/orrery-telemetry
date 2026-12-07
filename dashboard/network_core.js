@@ -867,7 +867,132 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
   return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,buildElements,paintMailCounts,step,paint,separateNodes,fit};
+function isAgentLive(agent){
+  if(!agent||typeof agent!=='object'||agent.retired===true)return false;
+  if(agent.running===true)return true;
+  if(agent.running===false)return false;
+  return agent.working===true||agent.state==='run';
+}
+
+function isAgentWorking(agent){
+  if(!isAgentLive(agent))return false;
+  const act=agent.act_state??agent.actState??'';
+  return act==='work'||agent.working===true||(agent.state==='run'&&act==='work');
+}
+
+function summarizeAgentCounts(localAgents,peerSnapshot){
+  const localList=Array.isArray(localAgents)?localAgents:[];
+  const snap=peerSnapshot&&typeof peerSnapshot==='object'?peerSnapshot:null;
+  const rawMachines=snap&&snap.configured===true&&Array.isArray(snap.machines)?snap.machines:[];
+  const canMulti=rawMachines.length>1;
+  const localMachines=rawMachines.filter(m=>m&&m.isLocal===true);
+  const remoteMachines=canMulti?rawMachines.filter(m=>m&&m.isLocal!==true&&m.shareable!==false):[];
+  const remoteSlugs=new Set();
+  for(const m of remoteMachines){
+    const slug=String(m.slug||m.name||m.id||'').toLowerCase();
+    if(slug)remoteSlugs.add(slug);
+  }
+  const localByLower=new Map();
+  for(const a of localList){
+    if(!a||typeof a!=='object'||!a.name)continue;
+    if(a.isRemote===true||a.isLocal===false)continue;
+    const rawName=String(a.name);
+    if(canMulti){
+      const at=rawName.lastIndexOf('@');
+      if(at>0&&at<rawName.length-1&&remoteSlugs.has(rawName.slice(at+1).toLowerCase()))continue;
+    }
+    const key=rawName.toLowerCase();
+    const prev=localByLower.get(key);
+    if(!prev||(!isAgentLive(prev)&&isAgentLive(a)))localByLower.set(key,a);
+  }
+  const makeGroup=(rawMachine,isLocal)=>{
+    const ms=resolveMachineStyle(rawMachine,isLocal);
+    const slug=String(rawMachine?.slug||rawMachine?.name||rawMachine?.id||(isLocal?'local':'')).toLowerCase();
+    return {
+      machineId:String(rawMachine?.id||rawMachine?.machineId||(isLocal?'local':slug)),
+      machineName:String(rawMachine?.name||rawMachine?.machineName||rawMachine?.id||(isLocal?'local':slug)),
+      slug,
+      glyph:ms.glyph,
+      emoji:ms.emoji,
+      color:ms.color,
+      tone_token:ms.tone_token,
+      isLocal:Boolean(isLocal),
+      working:0,
+      waiting:0,
+      agents:[],
+    };
+  };
+  const localGroup=makeGroup(localMachines[0]||null,true);
+  for(const a of localByLower.values()){
+    if(!isAgentLive(a))continue;
+    const working=isAgentWorking(a);
+    const waiting=!working;
+    if(working)localGroup.working++;
+    else localGroup.waiting++;
+    localGroup.agents.push({
+      ...a,
+      displayName:a.displayName||a.name,
+      isRemote:false,
+      machineId:localGroup.machineId,
+      machineName:localGroup.machineName,
+      machineSlug:localGroup.slug,
+      working,
+      waiting,
+    });
+  }
+  const groups=[localGroup];
+  if(remoteMachines.length>0){
+    const remoteById=new Map(),remoteBySlug=new Map(),remoteSeenByMachine=new Map();
+    for(const m of remoteMachines){
+      const grp=makeGroup(m,false);
+      groups.push(grp);
+      if(m.id)remoteById.set(m.id,grp);
+      if(grp.slug)remoteBySlug.set(grp.slug,grp);
+      remoteSeenByMachine.set(grp,new Set());
+    }
+    const peerAgents=Array.isArray(snap.agents)?snap.agents:[];
+    for(const a of peerAgents){
+      if(!a||typeof a!=='object'||!a.name||a.isLocal!==false||a.shareable===false||!isAgentLive(a))continue;
+      const grp=remoteById.get(a.machine_id)||
+        remoteBySlug.get(String(a.machine_slug||a.peer_id||'').toLowerCase());
+      if(!grp)continue;
+      const seen=remoteSeenByMachine.get(grp);
+      const lowerName=String(a.name).toLowerCase();
+      if(seen.has(lowerName))continue;
+      seen.add(lowerName);
+      const working=isAgentWorking(a);
+      const waiting=!working;
+      if(working)grp.working++;
+      else grp.waiting++;
+      const qual=a.qualified_name||`${a.name}@${grp.slug}`;
+      grp.agents.push({
+        ...a,
+        name:qual,
+        baseName:a.name,
+        displayName:a.displayName||a.name,
+        qualified_name:qual,
+        isRemote:true,
+        machineId:grp.machineId,
+        machineName:grp.machineName,
+        machineSlug:grp.slug,
+        machineGlyph:grp.glyph,
+        machineEmoji:grp.emoji,
+        machineColor:grp.color,
+        machineTone:grp.tone_token,
+        working,
+        waiting,
+      });
+    }
+  }
+  let totalWorking=0,totalWaiting=0;
+  for(const g of groups){
+    totalWorking+=g.working;
+    totalWaiting+=g.waiting;
+  }
+  return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
+}
+
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,step,paint,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -240,6 +240,21 @@ html[data-color-theme=light] .graph-status-flag.ask{color:#a1382e}
 html[data-color-theme=light] .graph-status-flag.question{color:#076c80}
 .mobile #net .graph-status-agent .badge{inset:auto -3px -3px auto;width:15px;height:15px;cursor:inherit}
 .mobile .graph-status-agents p{padding:10px 8px;color:var(--ink-dim)}
+.machine-badge{display:inline-flex;align-items:center;gap:4px;min-width:0;vertical-align:middle}
+.machine-badge-shape{width:9px;height:9px;flex:none;display:inline-block}
+.machine-badge-emoji{font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;font-size:11px;line-height:1;font-style:normal;flex:none}
+.machine-badge-name{color:var(--machine-color,inherit);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html[data-color-theme=light] .machine-badge-name,
+html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--machine-color,currentColor) 68%,#14120e)}
+.peer-machines-legend{display:flex;flex-wrap:wrap;gap:6px 10px;margin:4px 0}
+.graph-status-machine{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:5px 8px 3px;margin-top:4px;
+  font:600 10.5px/1.2 var(--mono);color:var(--ink-dim);letter-spacing:.02em;
+  border-top:1px solid color-mix(in srgb,var(--hair) 65%,transparent)
+}
+.graph-status-machine:first-child{margin-top:0;border-top:0;padding-top:3px}
+.graph-status-machine-count{flex:none;font:500 10px/1 var(--mono);color:var(--ink-dim)}
 
 #net .graph-count .mobile-icon,#net .graph-period .mobile-icon{width:15px;height:15px}
 .graph-working-icon{position:relative;display:flex}
@@ -1064,6 +1079,15 @@ html[data-demo="on"] .reader-bar::after{
 .reader-person img,.reader-initials{flex:none;width:25px;height:25px;border:1px solid var(--hair);border-radius:50%;filter:grayscale(1);object-fit:cover}
 .reader-person img{position:absolute;left:0}.reader-initials{display:grid;place-items:center;font:12px var(--serif);color:var(--ink-dim)}
 .reader-name{display:flex;flex-direction:column;justify-content:center;min-width:0}
+.reader-title-row{display:flex;align-items:center;gap:6px;min-width:0}
+.reader-machine-badge{
+  flex:0 1 auto;max-width:46%;padding:1px 6px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--machine-color,var(--hair)) 45%,transparent);
+  background:color-mix(in srgb,var(--machine-color,transparent) 10%,transparent);
+  font:500 10.5px/1.3 var(--mono)
+}
+.reader-machine-badge .machine-badge-shape{width:8px;height:8px}
+.reader-machine-badge .machine-badge-emoji{font-size:10px}
 /* One pressable summary line: model name (serif), harness (body face, pale)
    and the five effort steps. Everything else opens below it. */
 .reader-summary{display:flex;align-items:center;gap:8px;flex:0 0 100%;min-height:44px;margin-top:2px;
