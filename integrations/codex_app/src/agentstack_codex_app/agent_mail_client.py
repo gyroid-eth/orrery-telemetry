@@ -255,6 +255,7 @@ class AgentMailClient:
         ack_required: bool = False,
         thread_id: str | None = None,
         topic: str | None = None,
+        wake: str | None = None,
     ) -> dict[str, Any]:
         arguments: dict[str, Any] = {
             "project_key": project_key,
@@ -270,6 +271,7 @@ class AgentMailClient:
         _put_optional(arguments, "bcc", bcc)
         _put_optional(arguments, "thread_id", thread_id)
         _put_optional(arguments, "topic", topic)
+        _put_optional(arguments, "wake", wake)
         return self._call_tool_object("send_message", arguments)
 
     def acknowledge_message(

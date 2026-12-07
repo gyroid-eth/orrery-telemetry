@@ -14743,9 +14743,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             "project_key": project_key,
             "sender_name": parent,
             "to": [child_name],
-            # The parent's audit copy. Mail signals to/cc recipients only, so
-            # bcc keeps the parent from being notified of its own task mail.
+            # The parent's audit copy. wake="to" wakes the child only so the
+            # parent's bcc copy does not trigger a notification for its own task mail.
             "bcc": [parent],
+            "wake": "to",
             "subject": subject,
             "body_md": "\n".join(body_lines),
             "importance": "high",

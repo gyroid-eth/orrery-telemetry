@@ -91,6 +91,8 @@ def arguments(tool, supplied):
             raise GlobalError("BROADCAST_NOT_SUPPORTED")
         if args.get("auto_contact_if_blocked"):
             raise GlobalError("AUTO_CONTACT_NOT_SUPPORTED")
+        if args.get("wake") is None:
+            args["wake"] = "all"
         check_subject(args.get("subject", ""))
         if len(args["body_md"].encode("utf-8")) > 65536:
             raise GlobalError("PAYLOAD_TOO_LARGE")

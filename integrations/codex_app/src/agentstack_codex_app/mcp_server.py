@@ -54,6 +54,7 @@ DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 _AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
 _PEER_ADDRESS = re.compile(r"@?[A-Za-z][A-Za-z0-9_-]{0,127}@[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+_WAKE = frozenset({"all", "to", "none"})
 
 
 class ProxyError(RuntimeError):
@@ -259,6 +260,7 @@ class AgentStackProxy:
         ack_required: bool = False,
         thread_id: str | None = None,
         topic: str | None = None,
+        wake: str | None = None,
     ) -> dict[str, Any]:
         binding, owner_token = self._resolve(session_id, agent_id)
         recipients = _agent_names(to, "to", required=True)
@@ -270,6 +272,8 @@ class AgentStackProxy:
         _optional_text(topic, "topic", 64)
         if importance not in _IMPORTANCE:
             raise ProxyError("importance must be low, normal, high, or urgent")
+        if wake is not None and (not isinstance(wake, str) or wake not in _WAKE):
+            raise ProxyError("wake must be all, to, or none")
         return self.agent_mail.send_message(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
@@ -283,6 +287,7 @@ class AgentStackProxy:
             ack_required=_boolean(ack_required, "ack_required"),
             thread_id=thread_id,
             topic=topic,
+            wake=wake,
         )
 
     def acknowledge_message(
@@ -988,6 +993,7 @@ TOOL_DEFINITIONS = [
                 "ack_required": {"type": "boolean"},
                 "thread_id": {"type": ["string", "null"]},
                 "topic": {"type": ["string", "null"]},
+                "wake": {"type": ["string", "null"], "enum": ["all", "to", "none", None]},
             },
             ["to", "subject", "body_md"],
         ),

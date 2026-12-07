@@ -1084,6 +1084,22 @@ class _OutputFormatDecision:
     requested: Optional[str]
 
 
+_WAKE_MODES = frozenset({"all", "to", "none"})
+
+
+def _normalize_wake_mode(wake: Optional[str]) -> Optional[str]:
+    if wake is None:
+        return None
+    if wake not in _WAKE_MODES:
+        raise ToolExecutionError(
+            "INVALID_ARGUMENT",
+            "wake must be one of 'all', 'to', or 'none'",
+            recoverable=True,
+            data={"argument": "wake"},
+        )
+    return wake
+
+
 def _normalize_output_format(value: Any) -> tuple[Optional[str], bool]:
     if value is None:
         return None, True
@@ -5485,7 +5501,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         topic: Optional[str] = None,
         recipient_map: dict[str, Agent] | None = None,
         peer_delivery: tuple[str, str] | None = None,
+        wake: Optional[str] = None,
     ) -> dict[str, Any]:
+        wake_mode = _normalize_wake_mode(wake)
         # Re-fetch settings at call time so tests that mutate env + clear cache take effect
         settings = get_settings()
         call_start = time.perf_counter()
@@ -5707,8 +5725,16 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     snippet_limit = 2000
                     message_meta["body_snippet"] = (body_md or "")[:snippet_limit]
                     message_meta["body_truncated"] = len(body_md or "") > snippet_limit
-                # Signal to/cc recipients (not bcc - blind copies shouldn't trigger visible signals)
-                for agent in to_agents + cc_agents:
+                if wake_mode is None:
+                    # Preserve legacy default: signal to/cc recipients (not bcc).
+                    signal_agents = to_agents + cc_agents
+                elif wake_mode == "all":
+                    signal_agents = to_agents + cc_agents + bcc_agents
+                elif wake_mode == "to":
+                    signal_agents = to_agents
+                else:
+                    signal_agents = []
+                for agent in signal_agents:
                     with suppress(Exception):
                         await emit_notification_signal(
                             settings,
@@ -5741,6 +5767,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         ack_required_val: bool,
         thread_id_val: str | None,
         topic_val: str | None,
+        wake_val: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], PeerMailDeliveryError | None]:
         delivered: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
@@ -5759,6 +5786,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     ack_required=ack_required_val,
                     thread_id=thread_id_val,
                     topic=topic_val,
+                    wake=wake_val,
                 )
             except PeerMailDeliveryError as exc:
                 if first_exc is None:
@@ -5852,6 +5880,13 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 topic = raw_topic.strip()
                 if not topic or len(topic) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", topic):
                     return 400, {"error": "INVALID_ARGUMENT", "message": "topic must be 1-64 alphanumeric/hyphen/underscore chars."}
+
+            raw_wake = payload.get("wake")
+            wake: str | None = None
+            if raw_wake is not None:
+                if not isinstance(raw_wake, str) or raw_wake not in _WAKE_MODES:
+                    return 400, {"error": "INVALID_ARGUMENT", "message": "wake must be one of 'all', 'to', or 'none'."}
+                wake = raw_wake
 
             existing_id = await asyncio.to_thread(
                 peer_mail_runtime.delivery_store.get,
@@ -5953,6 +5988,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     topic=topic,
                     recipient_map={target_agent.name: target_agent},
                     peer_delivery=(peer_label, delivery_id),
+                    wake=wake,
                 )
             except _PeerDuplicateDeliveryError:
                 existing_id = await asyncio.to_thread(
@@ -7262,6 +7298,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         topic: Optional[str] = None,
         auto_contact_if_blocked: bool = False,
         sender_token: Optional[str] = None,
+        wake: Optional[str] = None,
         format: Optional[str] = None,
     ) -> dict[str, Any]:
         """
@@ -7367,6 +7404,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         }}}
         ```
         """
+        wake_mode = _normalize_wake_mode(wake)
         project = await _get_project_by_identifier(project_key)
 
         # Caller-supplied destinations are checked before broadcast expansion
@@ -7574,6 +7612,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     ack_required_val=ack_required,
                     thread_id_val=thread_id,
                     topic_val=topic,
+                    wake_val=wake_mode,
                 )
                 if peer_errors and not peer_deliveries and first_peer_exc is not None:
                     raise ToolExecutionError(
@@ -8131,6 +8170,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 thread_id,
                 topic=topic,
                 recipient_map=resolved_groups.get(project.id),
+                wake=wake_mode,
             )
             deliveries.append({"project": project.human_key, "payload": payload_local})
         # External per-target project deliver (requires aliasing sender in target project)
@@ -8155,6 +8195,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     thread_id,
                     topic=topic,
                     recipient_map=resolved_groups.get(p.id),
+                    wake=wake_mode,
                 )
                 deliveries.append({"project": p.human_key, "payload": payload_ext})
             except Exception:
@@ -8173,6 +8214,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 ack_required_val=ack_required,
                 thread_id_val=thread_id,
                 topic_val=topic,
+                wake_val=wake_mode,
             )
             deliveries.extend(peer_deliveries)
             if peer_errors and not deliveries and first_peer_exc is not None:
@@ -8270,6 +8312,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         cc: Optional[list[str]] = None,
         bcc: Optional[list[str]] = None,
         subject_prefix: str = "Re:",
+        wake: Optional[str] = None,
         format: Optional[str] = None,
     ) -> dict[str, Any]:
         """
@@ -8333,6 +8376,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         }}}
         ```
         """
+        wake_mode = _normalize_wake_mode(wake)
         project = await _get_project_by_identifier(project_key)
         sender = await _get_agent(project, sender_name)
         settings_local = get_settings()
@@ -8375,6 +8419,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     ack_required_val=original.ack_required,
                     thread_id_val=thread_key,
                     topic_val=original.topic,
+                    wake_val=wake_mode,
                 )
                 if peer_errors and not peer_deliveries and first_peer_exc is not None:
                     raise ToolExecutionError(
@@ -8522,6 +8567,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 ack_required=original.ack_required,
                 thread_id=thread_key,
                 topic=original.topic,
+                wake=wake_mode,
             )
             deliveries.append({"project": project.human_key, "payload": payload_local})
 
@@ -8552,6 +8598,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     ack_required=original.ack_required,
                     thread_id=thread_key,
                     topic=original.topic,
+                    wake=wake_mode,
                 )
                 deliveries.append({"project": target_project.human_key, "payload": payload_ext})
             except Exception:
@@ -8569,6 +8616,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 ack_required_val=original.ack_required,
                 thread_id_val=thread_key,
                 topic_val=original.topic,
+                wake_val=wake_mode,
             )
             deliveries.extend(peer_deliveries)
             if peer_reply_errors and not deliveries and first_peer_exc is not None:

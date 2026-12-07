@@ -399,12 +399,14 @@ class S2bRuntime(S2aRuntime):
                 parent_id,
             ),
         )
+        wake = args.get("wake") or "all"
         for aid, kind in recipients.items():
             db.execute(
                 "INSERT INTO message_recipients(message_id,agent_id,kind) VALUES(?,?,?)",
                 (mid, aid, kind),
             )
-            dirty(db, mid, aid)
+            if wake == "all" or (wake == "to" and kind == "to"):
+                dirty(db, mid, aid)
         for ordinal, f in enumerate(files):
             db.execute(
                 "INSERT OR IGNORE INTO global_attachment_blobs VALUES(?,?,?)",

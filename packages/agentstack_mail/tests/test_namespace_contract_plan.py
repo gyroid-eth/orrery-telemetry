@@ -570,6 +570,12 @@ def test_default_mcp_still_routes_by_project_with_optional_scope_schema(
                             "default": None,
                         }
                         assert "since_id" not in tool.inputSchema.get("required", [])
+                    if tool.name in {"send_message", "reply_message"}:
+                        properties["wake"] = {
+                            "anyOf": [{"type": "string"}, {"type": "null"}],
+                            "default": None,
+                        }
+                        assert "wake" not in tool.inputSchema.get("required", [])
                     if tool.name == "summarize_thread":
                         properties.pop("message_id")
                         properties["thread_id"] = tool.inputSchema["properties"][

@@ -349,9 +349,12 @@ class PeerMailRuntime:
         thread_id: str | None = None,
         topic: str | None = None,
         delivery_id: str | None = None,
+        wake: str | None = None,
     ) -> dict[str, Any]:
         if recipient_kind not in {"to", "cc"}:
             raise ValueError(f"recipient_kind must be 'to' or 'cc', got {recipient_kind!r}")
+        if wake is not None and wake not in {"all", "to", "none"}:
+            raise ValueError(f"wake must be 'all', 'to', or 'none', got {wake!r}")
         req_id = delivery_id or str(uuid.uuid4())
         payload: dict[str, Any] = {
             "delivery_id": req_id,
@@ -367,6 +370,8 @@ class PeerMailRuntime:
             payload["thread_id"] = thread_id
         if topic is not None:
             payload["topic"] = topic
+        if wake is not None:
+            payload["wake"] = wake
         response = self.client.deliver(peer_label, payload)
         return {"delivery_id": req_id, **response}
 
