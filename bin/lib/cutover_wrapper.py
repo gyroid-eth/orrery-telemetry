@@ -16,6 +16,7 @@ SENTINEL_REL = Path("runtime/cutover-maintenance.json")
 BACKUPS_REL = Path("scope-migration-backups")
 SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
 DEFAULT_MCP_URL = "http://127.0.0.1:18765/mcp"
+SESSION_RESTART_NOTE = "Agent sessions are not restarted by this command: restart sessions that were running before the switch."
 ROLE_MAP = {"ORRERY Mail": ("mail-server", True), "agent-mail-autostart": ("mail-autostart", False), "mail-watcher": ("mail-watcher", False)}
 
 
@@ -426,7 +427,8 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
                    "apply_args": apply_args, "restart_order": [s.id for s in ordered_for_start(stop_plan)]}
         _emit(payload, [f"cutover: dry-run ({home})", f"  stop: {', '.join(payload['stop_order']) or '(none)'}",
                         f"  apply: agentstack-scope-migrate {' '.join(apply_args)}",
-                        f"  restart: {', '.join(payload['restart_order']) or '(none)'}"], json_output=json_output)
+                        f"  restart: {', '.join(payload['restart_order']) or '(none)'}",
+                        SESSION_RESTART_NOTE], json_output=json_output)
         return EXIT_READY
     mcp_url, stopped = _mcp_url_for(home, plan), []
     write_sentinel(home, "cutover")
@@ -462,6 +464,8 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         lines = [f"cutover: {status}" if ok else f"cutover: rolled back ({detail})", f"  restarted: {', '.join(restarted) or '(none)'}"]
         if backup:
             lines += [f"  backup: {backup}", f"  rollback: {cmd}"]
+        if ok:
+            lines.append(SESSION_RESTART_NOTE)
         _emit(payload, lines, json_output=json_output, err=not ok)
         return EXIT_READY if ok else EXIT_BLOCKED
     return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", backup, detail or status,

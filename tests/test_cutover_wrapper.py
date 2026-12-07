@@ -181,6 +181,16 @@ def test_run_dry_run_makes_zero_writes_and_no_stops(tmp_path, capsys):
     assert ctrl.events == []
     assert list(home.rglob("*")) == []
 
+    rc = cw.main(["run", "--home", str(home), "--canonical-project-id", "1", "--dry-run"],
+                 controller=ctrl, cli_runner=runner)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert len(calls) == 2 and calls[1][0] == "plan"
+    assert ("Agent sessions are not restarted by this command: "
+            "restart sessions that were running before the switch.") in out
+    assert ctrl.events == []
+    assert list(home.rglob("*")) == []
+
 
 def test_run_happy_path_sentinel_mode_service_order_and_cleanup(tmp_path, capsys):
     home = tmp_path / "home"
@@ -216,6 +226,8 @@ def test_run_happy_path_sentinel_mode_service_order_and_cleanup(tmp_path, capsys
     assert post_stop[2][0] == "start" and post_stop[2][1] != "mail-server"
     assert str(backup_dir) in out
     assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in out
+    assert ("Agent sessions are not restarted by this command: "
+            "restart sessions that were running before the switch.") in out
 
 
 def test_run_stop_failure_fails_closed_restores_and_clears_sentinel(tmp_path, capsys):
@@ -261,6 +273,7 @@ def test_run_rolled_back_restarts_services_clears_sentinel_and_exits_nonzero(tmp
     assert len([s for op, s in starts if op == "start"]) == len(_sample_services())
     assert str(backup_dir) in err
     assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in err
+    assert "Agent sessions are not restarted" not in err
 
 
 @pytest.mark.parametrize("failure_mode", ["recovery_required", "ambiguous"])
