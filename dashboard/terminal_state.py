@@ -362,7 +362,7 @@ def current_modal_activity(current):
             # Claude's edit approval places this control hint after the menu.
             # Keep the question and numbered choices mandatory; arbitrary later
             # output must still invalidate an old approval screen.
-            if options[-1] in {"Esc to cancel", "Esc to cancel · Tab to amend"}:
+            if _is_claude_approval_footer(options[-1]):
                 options = options[:-1]
                 if options and _CLAUDE_APPROVAL_SCROLL_RE.fullmatch(options[-1]):
                     options = options[:-1]
@@ -370,6 +370,19 @@ def current_modal_activity(current):
                     and all(re.fullmatch(r"[❯>›]?\s*\d+\.\s+.+", option) for option in options)):
                 return "ask"
     return None
+
+
+_CLAUDE_APPROVAL_FOOTER_EXTRAS = {"Tab to amend", "ctrl+x r to report unwanted prompt"}
+
+
+def _is_claude_approval_footer(line: str) -> bool:
+    parts = line.strip().split(" · ")
+    extras = parts[1:]
+    return (
+        parts[0] == "Esc to cancel"
+        and len(extras) == len(set(extras))
+        and set(extras) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS
+    )
 
 
 def activity(text):
