@@ -74,8 +74,8 @@ const elsT = c.buildElements(svgT, tagged, [], [], {widthMultiplier: 1, render})
 const plain = new Map([['A', {x: 200, y: 300, state: 'run'}]]);
 const elsP = c.buildElements(svgP, plain, [], [], {widthMultiplier: 1, render}); c.paint(plain, elsP, 13);
 console.log(JSON.stringify({layers: svgT.querySelectorAll('.peer-clouds-layer').length, afterDefs: svgT.children[0].tag === 'defs' && svgT.children[1].attrs.class === 'peer-clouds-layer', clouds: svgT.querySelectorAll('.peer-cloud').length, labels: elsT.clouds.map(cl => cl.labelText), names: elsT.clouds.map(cl => cl.text.textContent), shapes: elsT.clouds.map(cl => cl.shape && cl.shape.attrs['data-glyph-id']), veilCx: elsT.clouds.map(cl => cl.veil.attrs.cx), plainLayers: svgP.querySelectorAll('.peer-clouds-layer').length, plainClouds: elsP.clouds.length, fitK: c.fit(tagged, {w: 1000, h: 600}).k}));""")
-    assert got["layers"] == 1 and got["afterDefs"] is True and got["clouds"] == 2 and got["labels"] == ["◆ node-a", "▲ node-b"]
-    assert got["names"] == ["node-a", "node-b"] and got["shapes"] == ["diamond", "triangle"]
+    assert got["layers"] == 1 and got["afterDefs"] is True and got["clouds"] == 2 and got["labels"] == ["node-a", "node-b"]
+    assert got["names"] == ["node-a", "node-b"] and got["shapes"] == [None, None]
     assert got["veilCx"] == ["200.0", "700.0"] and got["plainLayers"] == 0 and got["plainClouds"] == 0 and 0.3 <= got["fitK"] <= 2.0
 
 
@@ -232,15 +232,15 @@ console.log(JSON.stringify({
     assert cb["glyph_id"] == "emoji" and cb["hasEmojiEl"] is True and cb["emojiText"] == "🍎" and cb["shapeTag"] is None
     assert cb["cloudRgb"] == "17, 34, 51" and cb["pillStroke"] == "#112233" and cb["textFill"] == "#112233"
 
-    # Automatic hexagon renders 6-point polygon with peer-d #e87f9a
+    # Automatic shape styles keep their color but draw no shape glyph.
     cc = by_cloud["m-c"]
-    assert cc["glyph_id"] == "hexagon" and cc["hasEmojiEl"] is False and cc["shapeTag"] == "polygon"
-    assert cc["shapeGlyphId"] == "hexagon" and cc["shapeFill"] == "#e87f9a" and len(cc["shapePoints"].split()) == 6
+    assert cc["glyph_id"] == "hexagon" and cc["hasEmojiEl"] is False and cc["shapeTag"] is None
+    assert cc["shapeGlyphId"] is None and cc["shapeFill"] is None
     assert cc["cloudRgb"] == "232, 127, 154" and cc["pillStroke"] == "#e87f9a"
 
-    # Older snapshot fallback uses tone_token palette (#63c98a) and square rect
+    # Older snapshot fallback uses tone_token palette (#63c98a) and no shape.
     cd = by_cloud["m-d"]
-    assert cd["glyph_id"] == "square" and cd["shapeTag"] == "rect" and cd["shapeGlyphId"] == "square"
+    assert cd["glyph_id"] == "square" and cd["shapeTag"] is None and cd["shapeGlyphId"] is None
     assert cd["color"] == "#63c98a" and cd["pillStroke"] == "#63c98a"
 
     # Zero-shadow Soft Nebula clouds and gradient stop colors match machine.color
@@ -307,7 +307,8 @@ console.log(JSON.stringify({{
     assert got["remMotion"]["stroke"] == "#f2b65a"
     assert got["peerDRing"]["stroke"] == "#e87f9a" and got["peerDRing"]["stroke-opacity"] == "0.55"
     assert "machine-badge-emoji" in got["badgeEmoji"] and "<svg" not in got["badgeEmoji"] and "#f2b65a" in got["badgeEmoji"]
-    assert "machine-badge-shape" in got["badgeHex"] and "<polygon" in got["badgeHex"] and "#e87f9a" in got["badgeHex"]
+    assert "machine-badge-shape" not in got["badgeHex"] and "<svg" not in got["badgeHex"] and "<polygon" not in got["badgeHex"]
+    assert "node-c" in got["badgeHex"] and "#e87f9a" in got["badgeHex"]
 
 
 def test_mobile_focus_24h_preserves_local_and_remote_clouds_and_intra_edges(tmp_path: Path) -> None:

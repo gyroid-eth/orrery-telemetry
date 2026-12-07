@@ -194,10 +194,10 @@ function resolveMachineStyle(raw,isLocal){
   const rawEmoji=typeof rawEmojiVal==='string'&&rawEmojiVal.length>0?rawEmojiVal:null;
   const rawGlyphId=src.glyph_id??src.machineGlyphId;
   const rawGlyph=src.glyph??src.machineGlyph;
-  const isEmoji=Boolean(rawEmoji||rawGlyphId==='emoji');
+  const isEmoji=Boolean(rawEmoji||(rawGlyphId==='emoji'&&rawGlyph));
   let emoji=null,glyph,glyphId;
   if(isEmoji){
-    emoji=rawEmoji||(rawGlyph?String(rawGlyph):(isLocal?'◆':'▲'));
+    emoji=rawEmoji||(rawGlyph?String(rawGlyph):'');
     glyph=emoji;
     glyphId='emoji';
   }else{
@@ -247,14 +247,11 @@ function machineBadgeHtml(raw,isLocal=false){
   const src=raw&&typeof raw==='object'?raw:{};
   const name=String(src.name||src.machineName||src.id||src.machineId||'');
   const style=resolveMachineStyle(src,isLocal);
+  // Default shapes are no longer drawn; only a machine's own emoji is shown.
   const glyphPart=style.isEmoji
     ?`<span class="machine-badge-emoji" style="font-family:${escHtml(EMOJI_FONT_STACK)}">${escHtml(style.emoji||style.glyph)}</span>`
-    :(()=>{
-      const spec=machineShapeSpec(style.glyph_id,4.1);
-      const attrStr=Object.entries(spec.attrs).map(([k,v])=>`${k}="${escHtml(v)}"`).join(' ');
-      return `<svg class="machine-badge-shape" viewBox="-5 -5 10 10" width="10" height="10" aria-hidden="true"><${spec.tag} ${attrStr} fill="currentColor"></${spec.tag}></svg>`;
-    })();
-  return `<span class="machine-badge" style="--machine-color:${style.color};color:${style.color}" data-glyph-id="${style.glyph_id}">${glyphPart}<span class="machine-badge-name">${escHtml(name)}</span></span>`;
+    :'';
+  return `<span class="machine-badge" title="${escHtml(name)}" style="--machine-color:${style.color};color:${style.color}" data-glyph-id="${style.glyph_id}">${glyphPart}<span class="machine-badge-name">${escHtml(name)}</span></span>`;
 }
 function machineBadgeNode(raw,isLocal=false){
   const src=raw&&typeof raw==='object'?raw:{};
@@ -263,6 +260,7 @@ function machineBadgeNode(raw,isLocal=false){
   const badge=document.createElement('span');
   badge.className='machine-badge';
   badge.dataset.glyphId=style.glyph_id;
+  badge.title=name;
   if(badge.style){
     badge.style.setProperty('--machine-color',style.color);
     badge.style.color=style.color;
@@ -273,10 +271,6 @@ function machineBadgeNode(raw,isLocal=false){
     if(em.style)em.style.fontFamily=EMOJI_FONT_STACK;
     em.textContent=style.emoji||style.glyph;
     badge.appendChild(em);
-  }else{
-    const svg=svgEl('svg',{class:'machine-badge-shape',viewBox:'-5 -5 10 10',width:'10',height:'10','aria-hidden':'true'});
-    svg.appendChild(machineShapeEl(style.glyph_id,'currentColor',4.1,'machine-badge-poly'));
-    badge.appendChild(svg);
   }
   const label=document.createElement('span');
   label.className='machine-badge-name';
@@ -508,16 +502,13 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
       const core=svgEl('rect',{class:'peer-cloud-core',fill:`url(#${coreGradId})`,filter:'url(#peer-cloud-blur)'});
       const labelGrp=svgEl('g',{class:'peer-cloud-label'});
       const pill=svgEl('rect',{class:'peer-cloud-pill',height:'18',rx:'9',ry:'9',stroke:color});
-      const labelText=`${m.glyph} ${m.name}`;
+      const labelText=m.name;
       let shape=null,emojiEl=null;
       labelGrp.appendChild(pill);
       if(m.isEmoji){
         emojiEl=svgEl('text',{class:'peer-cloud-emoji','text-anchor':'middle','dominant-baseline':'central',style:`font-family:${EMOJI_FONT_STACK};font-size:11px`});
         emojiEl.textContent=m.emoji||m.glyph;
         labelGrp.appendChild(emojiEl);
-      }else{
-        shape=machineShapeEl(m.glyph_id,color,4.1,'peer-cloud-shape');
-        labelGrp.appendChild(shape);
       }
       const text=svgEl('text',{class:'peer-cloud-text','text-anchor':'start','dominant-baseline':'central',fill:color});
       text.textContent=m.name;
@@ -921,7 +912,7 @@ function paint(gmap,gEls,NSIZE=13){
       let tw=0;
       try{if(cl.text.getBBox)tw=cl.text.getBBox().width;}catch(_){tw=0;}
       if(!(tw>0))tw=String(cl.name||cl.text.textContent||'').length*6.2;
-      const glyphW=cl.isEmoji?12:10,gap=4,padX=8;
+      const glyphW=cl.isEmoji?12:0,gap=cl.isEmoji?4:0,padX=8;
       const contentW=glyphW+gap+tw;
       const pw=Math.max(46,contentW+padX*2), ph=18;
       const leftX=-contentW/2,glyphX=leftX+glyphW/2,textX=leftX+glyphW+gap;

@@ -445,7 +445,7 @@ function renderGraphCounts(data,observed,fresh){
     multiMachine:false,
     totalWorking:working.length,
     totalWaiting:waiting.length,
-    groups:[{machineId:'local',machineName:'local',slug:'local',glyph:'◆',emoji:null,color:'#f2b65a',tone_token:'local',isLocal:true,
+    groups:[{machineId:'local',machineName:'local',slug:'local',glyph:'',emoji:null,color:'#f2b65a',tone_token:'local',isLocal:true,
      working:working.length,waiting:waiting.length,
      agents:running.map(a=>({...a,displayName:a.name,isRemote:false,working:a.act_state==='work',waiting:a.act_state!=='work'}))}],
    };
@@ -509,7 +509,8 @@ function renderGraphCounts(data,observed,fresh){
     if(core?.machineBadgeNode){
      header.append(core.machineBadgeNode(mg,mg.isLocal));
     }else{
-     const badge=node('span','machine-badge',(mg.emoji||mg.glyph||'')+' '+mg.machineName);
+     const badge=node('span','machine-badge',(mg.emoji?mg.emoji+' ':'')+mg.machineName);
+     badge.title=mg.machineName;
      if(mg.color)badge.style.color=mg.color;
      header.append(badge);
     }
@@ -2385,7 +2386,8 @@ function readerBar(){
   const titleRow=make('div','reader-title-row');titleRow.append(title,badge);
   label.append(titleRow,permissions);
  }else if(remoteMachine){
-  const badge=make('span','machine-badge reader-machine-badge',(remoteMachine.emoji||remoteMachine.glyph||'')+' '+(remoteMachine.name||remoteMachine.slug));
+  const badge=node('span','machine-badge reader-machine-badge',(remoteMachine.emoji?remoteMachine.emoji+' ':'')+(remoteMachine.name||remoteMachine.slug));
+  badge.title=remoteMachine.name||remoteMachine.slug;
   if(remoteMachine.color)badge.style.color=remoteMachine.color;
   const titleRow=make('div','reader-title-row');titleRow.append(title,badge);
   label.append(titleRow,permissions);

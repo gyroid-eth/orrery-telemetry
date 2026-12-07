@@ -35136,7 +35136,7 @@ async function netTick(){
         Object.assign(g,{
           machineId:n.machineId,machineName:n.machineName||n.machineId,
           machineSlug:n.machineSlug||'',
-          machineGlyph:n.machineGlyph||(n.isRemote?'▲':'◆'),
+          machineGlyph:n.machineGlyph||'',
           machineGlyphId:n.machineGlyphId||'',
           machineEmoji:n.machineEmoji||null,
           machineColor:n.machineColor||'',
@@ -35496,7 +35496,7 @@ function tipShow(name,ev){
   const _mach=g.isRemote&&g.machineName
     ?(' · '+(_machCore&&_machCore.machineBadgeHtml
       ?_machCore.machineBadgeHtml({name:g.machineName,glyph:g.machineGlyph,glyph_id:g.machineGlyphId,emoji:g.machineEmoji,color:g.machineColor,tone_token:g.machineTone},false)
-      :`${esc(g.machineGlyph||'▲')} ${esc(g.machineName)}`))
+      :esc(g.machineName)))
     :'';
   gtip.innerHTML=
     `<div class="gt-hd">${_pt}<div class="gt-nm">`+
