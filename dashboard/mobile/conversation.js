@@ -779,12 +779,12 @@ function referenceCard(ref){
  const avatar=portrait||make('span','face');
  if(!portrait)avatar.append(make('span','initials',Array.from(ref.agent)[0]));
  avatar.classList.add('conversation-avatar');avatar.setAttribute('aria-hidden','true');
- const name=make('span','conversation-reply-reference-agent',ref.agent);
+ const agentLabel=make('span','conversation-reply-reference-agent',ref.agent);
  const quote=make('span','conversation-reply-reference-quote',ref.quote.trimStart().split('\n',1)[0].trimEnd());
  quote.id='reader-reply-quote-'+(++referenceSerial);card.setAttribute('aria-describedby',quote.id);
  const arrow=make('span','conversation-reply-reference-icon','↗');arrow.setAttribute('aria-hidden','true');
  ref.label='quoted message from '+ref.agent+(at?' at '+at+' JST':'');
- referenceCards.set(card,ref);card.append(avatar,name,quote,arrow);card.onclick=()=>jumpReference(card,ref);
+ referenceCards.set(card,ref);card.append(avatar,agentLabel,quote,arrow);card.onclick=()=>jumpReference(card,ref);
  return card;
 }
 function mailCard(m,ts,images){
