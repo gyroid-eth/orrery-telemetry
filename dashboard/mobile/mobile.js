@@ -492,6 +492,7 @@ function renderGraphCounts(data,observed,fresh){
  summary.classList.toggle('is-stale',observed&&!fresh);
 }
 function render(data){
+ settleLoading();
  if(snapshot?.timeline.scope&&snapshot.timeline.scope!==data.timeline.scope){clearDetail();clearPair();resetMail();}
  snapshot=data;receivedAt=performance.now();
  window.OrreryMobileTerminal?.restore?.();
@@ -573,19 +574,70 @@ function markStale(message){
  }
  showNotices([message,...(snapshot?lastNotices:[])],snapshot,message.includes('unavailable')?'Unavailable':'Stale');
 }
+let loadingStartedAt=0,loadingTimer=0,loadingStage='connecting…',loadingSettled=false,loadingFailed=false;
+function paintLoading(){
+ if(loadingSettled||!loadingStartedAt)return;
+ const secs=Math.max(0,Math.floor((Date.now()-loadingStartedAt)/1000));
+ const text='ACQUIRING TELEMETRY — '+loadingStage+' '+secs+'s';
+ const netLoading=$('#net-loading');
+ if(netLoading&&!netLoading.hidden)netLoading.textContent=text;
+ const eventsLoading=$('#events-loading');
+ if(eventsLoading)eventsLoading.textContent=text;
+ if(!snapshot){const info=$('#netinfo');if(info)info.textContent=text;}
+}
+function startLoading(stage){
+ if(loadingSettled)return;
+ if(!loadingStartedAt)loadingStartedAt=Date.now();
+ if(stage)loadingStage=stage;
+ const netLoading=$('#net-loading');
+ if(netLoading)netLoading.hidden=false;
+ paintLoading();
+ if(!loadingTimer)loadingTimer=setInterval(paintLoading,1000);
+}
+function setLoadingStage(stage){
+ if(loadingSettled)return;
+ loadingStage=stage;
+ if(loadingStartedAt)paintLoading();
+}
+function stopLoading(){
+ if(loadingTimer){clearInterval(loadingTimer);loadingTimer=0;}
+ loadingStartedAt=0;
+}
+function settleLoading(){
+ loadingSettled=true;
+ loadingFailed=false;
+ stopLoading();
+ const netLoading=$('#net-loading');
+ if(netLoading)netLoading.hidden=true;
+}
 async function poll(){
  if(document.hidden)return;
  if(active){pending=true;return;}
+ if(!loadingSettled&&!loadingFailed&&!loadingTimer)startLoading('loading snapshot…');
  const controller=new AbortController(),windowAtStart=desiredWindow;active=controller;
  const timeout=setTimeout(()=>controller.abort(),8000);
  try{
   const response=await fetch('/view/snapshot?window='+windowAtStart,{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
+  if(response.status===503){
+   if(!loadingSettled&&!loadingFailed)setLoadingStage('retrying after 503 busy…');
+   return;
+  }
+  if(!response.ok)throw Error('unavailable');
   const data=await response.json();
   if(windowAtStart!==desiredWindow){pending=true;return;}
   if(data.schema!==1)throw Error('unavailable');
   render(data);
  }catch(_){
-  if(windowAtStart===desiredWindow)markStale('Observations unavailable. The last snapshot is retained.');
+  if(windowAtStart===desiredWindow){
+   if(!loadingSettled){
+    loadingFailed=true;stopLoading();
+    const msg='SIGNAL LOST — observations unavailable · retrying…';
+    const netLoading=$('#net-loading');if(netLoading){netLoading.hidden=false;netLoading.textContent=msg;}
+    const eventsLoading=$('#events-loading');if(eventsLoading)eventsLoading.textContent=msg;
+    const info=$('#netinfo');if(info)info.textContent='SIGNAL LOST — observations unavailable';
+   }
+   markStale('Observations unavailable. The last snapshot is retained.');
+  }
  }finally{
   clearTimeout(timeout);active=null;clearTimeout(timer);
   if(!document.hidden){const soon=pending;pending=false;timer=setTimeout(poll,soon?0:10000);}
@@ -670,9 +722,9 @@ function choosePeriod(all){
 range.oninput=()=>choosePeriod(false);
 $('#all-history').onclick=()=>choosePeriod(desiredWindow!=='all');
 document.addEventListener('visibilitychange',()=>{
- clearTimeout(timer);if(document.hidden){clearDetail();clearPair();cancelMail();active?.abort();network.pause();}else{poll();network.run();}
+ clearTimeout(timer);if(document.hidden){clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();}else{poll();network.run();}
 });
-window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();});
+window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();});
 
 function mailButton(event,period,stamp=null){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;

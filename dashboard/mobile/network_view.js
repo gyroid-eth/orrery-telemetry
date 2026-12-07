@@ -102,6 +102,8 @@ class NetworkView{
   const rosterObserved=rosterSources.some(s=>s.observed_at!==null&&s.status!=='unavailable');
   const rosterFresh=rosterSources.every(s=>s.status==='available');
   const prefix=mailStatus==='unavailable'?'Mail unavailable · ':!rosterFresh||mailStatus==='stale'?'Last known · ':'';
+  const loadingEl=document.getElementById('net-loading');
+  if(loadingEl)loadingEl.hidden=true;
   document.getElementById('netinfo').textContent=!rosterObserved?'Agent roster unavailable':prefix+this.map.size+' / '+this.agents.length+' agents · '+this.edges.length+' Mail links'+(this.snapshot.timeline.edges_truncated?' · truncated':'');
  }
  visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}

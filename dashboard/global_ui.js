@@ -3,10 +3,41 @@
 'use strict';
 const F=window.OrreryMailFlow,E=F.element,B=F.button,$=s=>document.querySelector(s);
 let viewer=null,roster=[],runtime=new Map(),view='deck',dialog=null,focusReturn=null;
+function createLoadingTicker(onTick){
+ let startedAt=0,timer=0,stage='connecting…',settled=false;
+ const paint=()=>{if(settled||!startedAt)return;onTick(stage,Math.max(0,Math.floor((Date.now()-startedAt)/1000)));};
+ return {
+  start(nextStage){if(settled)return;if(!startedAt)startedAt=Date.now();if(nextStage)stage=nextStage;paint();if(!timer)timer=setInterval(paint,1000);},
+  setStage(nextStage){if(settled)return;stage=nextStage;if(startedAt)paint();},
+  stop(){if(timer){clearInterval(timer);timer=0;}startedAt=0;},
+  settle(){settled=true;this.stop();},
+  reset(){settled=false;this.stop();},
+  get running(){return timer!==0;},
+  get settled(){return settled;}
+ };
+}
+const deckTicker=createLoadingTicker((stage,secs)=>{
+ const stageEl=$('#global-loading-stage');
+ if(stageEl){stageEl.textContent=stage+' '+secs+'s';return;}
+ const wrap=$('#wrap');
+ if(!wrap||deckTicker.settled)return;
+ const box=E('div','state');box.id='global-loading';
+ const caret=E('span','caret');
+ const hint=E('span','hint',stage+' '+secs+'s');hint.id='global-loading-stage';
+ box.append('ACQUIRING TELEMETRY',caret,hint);
+ wrap.replaceChildren(box);
+});
+const netTicker=createLoadingTicker((stage,secs)=>{
+ const box=$('#net-loading'),stageEl=$('#net-loading-stage');
+ if(box&&stageEl){box.hidden=false;box.style.display='flex';stageEl.textContent=stage+' '+secs+'s';}
+ const info=$('#netinfo');if(info)info.textContent='ACQUIRING TELEMETRY — '+stage+' '+secs+'s';
+});
+function hideNetLoading(){const box=$('#net-loading');if(box){box.hidden=true;box.style.display='none';}}
+window.addEventListener('pagehide',()=>{deckTicker.stop();netTicker.stop();});
 const session=window.OrreryOperatorSession.create({onLock:()=>clearLocked(),onRequired:error=>unlock(error),onAccept:()=>start(),onAccepted:()=>{closeDialog();if(session.memoryOnly)say('BROWSER_SESSION_STORAGE_UNAVAILABLE · Memory only; reload requires Unlock.');}});
 const api=session.api,stored=session.stored;
 function clearMail(){mail.clear();}
-function clearLocked(){const input=dialog?.querySelector('[name=capability]');if(input)input.value='';clearMail();operations.clear();roster=[];runtime.clear();$('#wrap').replaceChildren();$('#gsvg').replaceChildren();selector.replaceChildren();viewer=null;$('#netinfo').textContent='Locked';$('#mail-health').title='Locked';$('#mail-health').removeAttribute('data-status');$('#mail-health .mh-label').textContent='MAIL · LOCKED';$('#global-instruction-settings')?.replaceChildren();say('');}
+function clearLocked(){const input=dialog?.querySelector('[name=capability]');if(input)input.value='';deckTicker.reset();netTicker.reset();hideNetLoading();clearMail();operations.clear();roster=[];runtime.clear();$('#wrap').replaceChildren();$('#gsvg').replaceChildren();selector.replaceChildren();viewer=null;$('#netinfo').textContent='Locked';$('#mail-health').title='Locked';$('#mail-health').removeAttribute('data-status');$('#mail-health .mh-label').textContent='MAIL · LOCKED';$('#global-instruction-settings')?.replaceChildren();say('');}
 function lock(){session.lock();}
 function showDialog(title){
  if(dialog)dialog.remove();focusReturn=document.activeElement;
@@ -45,6 +76,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Tab'&&dialog){const nodes=[.
 selector.onchange=()=>{viewer=selector.value?Number(selector.value):null;clearMail();const u=new URL(location.href);if(viewer)u.searchParams.set('view_as_agent_id',viewer);else u.searchParams.delete('view_as_agent_id');u.searchParams.delete('message_id');u.searchParams.delete('thread_id');history.replaceState(null,'',u);refreshGraph().catch(error=>say(error.message));};
 async function loadRoster(){
  const generation=session.epoch;let before=null,all=[];
+ if(!deckTicker.settled){if(deckTicker.running)deckTicker.setStage('loading agents…');else deckTicker.start('loading agents…');}
+ if(view==='net'&&!netTicker.settled){if(netTicker.running)netTicker.setStage('loading agents…');else netTicker.start('loading agents…');}
  do{const j=await api('/api/agents?limit=200'+(before?'&before_agent_id='+before:''));all.push(...j.data.items);before=j.data.next_before_agent_id;}while(before&&all.length<10000);
  let observations=[];
  try{for(let at=0;at<all.length;at+=200){const ids=all.slice(at,at+200).map(a=>a.agent_id);if(ids.length)observations.push(...(await api('/api/runtime-observations?agent_ids='+ids.join(','))).items);}}
@@ -54,6 +87,7 @@ async function loadRoster(){
   observations=[];
  }
  if(generation!==session.epoch)return;
+ deckTicker.settle();
  roster=all;runtime=window.OrreryRuntimeNode.adapt(roster,observations);selector.replaceChildren(E('option','','Choose a viewpoint'));selector.firstChild.value='';
  for(const row of roster){const o=E('option','',row.name+' · #'+row.agent_id);o.value=row.agent_id;selector.append(o);}
  if(viewer&&roster.some(a=>a.agent_id===viewer))selector.value=viewer;else viewer=null;
@@ -69,13 +103,28 @@ const svgNS='http://www.w3.org/2000/svg';function svg(tag,attrs,text){const e=do
 async function refreshGraph(){
  const root=$('#gsvg');
  const mine=viewer,generation=session.epoch;
- const j=mine?await api('/api/graph?view_as_agent_id='+mine+'&limit=100'):{data:{items:[],next_cursor:null}};if(mine!==viewer||generation!==session.epoch)return;
- const counts=new Map();for(const m of j.data.items)for(const r of [...m.to,...m.cc,...m.bcc]){if(m.sender.agent_id===r.agent_id)continue;const pair=[m.sender.agent_id,r.agent_id].sort((a,b)=>a-b),key=pair.join(':');const row=counts.get(key)||{pair,count:0};row.count++;counts.set(key,row);}
- root.replaceChildren();const width=root.clientWidth||1200,height=root.clientHeight||700,cx=width/2,cy=height/2,radius=Math.max(100,Math.min(width,height)*.29),positions=new Map();
- roster.forEach((a,i)=>positions.set(a.agent_id,{x:cx+Math.cos(i*2*Math.PI/Math.max(1,roster.length))*radius,y:cy+Math.sin(i*2*Math.PI/Math.max(1,roster.length))*radius}));
- for(const {pair,count} of counts.values()){const [a,b]=pair.map(id=>positions.get(id));if(!a||!b)continue;const group=svg('g',{tabindex:0,role:'button','aria-label':'Open visible Mail edge'});const attrs={x1:a.x,y1:a.y,x2:b.x,y2:b.y};group.append(svg('line',{...attrs,class:'global-edge'}),svg('line',{...attrs,class:'global-edge-hit'}),svg('text',{x:(a.x+b.x)/2,y:(a.y+b.y)/2,class:'global-node-label'},count));const open=()=>{focusReturn=group;openEdge(...pair).catch(error=>say(error.message));};group.onclick=open;group.onkeydown=e=>{if(e.key==='Enter')open();};root.append(group);}
- for(const a of roster){const p=positions.get(a.agent_id),g=window.OrreryNetworkNode.render(a.name,runtime.get(a.agent_id),{avatar:()=>null});g.setAttribute('transform',`translate(${p.x} ${p.y})`);g.setAttribute('tabindex','0');g.setAttribute('role','button');g.setAttribute('aria-label',a.name+' · '+(runtime.get(a.agent_id).annot.role));const title=svg('title',{},runtime.get(a.agent_id).annot.role);g.append(title);const open=()=>{if(!viewer){say('Choose a Mail viewpoint to open Mail.');selector.focus();return;}focusReturn=g;openEdge(viewer,a.agent_id).catch(error=>say(error.message));};g.onclick=open;g.onkeydown=e=>{if(e.key==='Enter')open();};root.append(g);}
- $('#netinfo').textContent=roster.length+' nodes · '+(mine?counts.size+' visible links'+(j.data.next_cursor?' · recent page only':''):'choose a Mail viewpoint for edges');
+ if(!netTicker.settled){if(netTicker.running)netTicker.setStage('loading network graph…');else netTicker.start('loading network graph…');}
+ try{
+  const j=mine?await api('/api/graph?view_as_agent_id='+mine+'&limit=100'):{data:{items:[],next_cursor:null}};if(mine!==viewer||generation!==session.epoch)return;
+  netTicker.settle();
+  hideNetLoading();
+  const counts=new Map();for(const m of j.data.items)for(const r of [...m.to,...m.cc,...m.bcc]){if(m.sender.agent_id===r.agent_id)continue;const pair=[m.sender.agent_id,r.agent_id].sort((a,b)=>a-b),key=pair.join(':');const row=counts.get(key)||{pair,count:0};row.count++;counts.set(key,row);}
+  root.replaceChildren();const width=root.clientWidth||1200,height=root.clientHeight||700,cx=width/2,cy=height/2,radius=Math.max(100,Math.min(width,height)*.29),positions=new Map();
+  roster.forEach((a,i)=>positions.set(a.agent_id,{x:cx+Math.cos(i*2*Math.PI/Math.max(1,roster.length))*radius,y:cy+Math.sin(i*2*Math.PI/Math.max(1,roster.length))*radius}));
+  for(const {pair,count} of counts.values()){const [a,b]=pair.map(id=>positions.get(id));if(!a||!b)continue;const group=svg('g',{tabindex:0,role:'button','aria-label':'Open visible Mail edge'});const attrs={x1:a.x,y1:a.y,x2:b.x,y2:b.y};group.append(svg('line',{...attrs,class:'global-edge'}),svg('line',{...attrs,class:'global-edge-hit'}),svg('text',{x:(a.x+b.x)/2,y:(a.y+b.y)/2,class:'global-node-label'},count));const open=()=>{focusReturn=group;openEdge(...pair).catch(error=>say(error.message));};group.onclick=open;group.onkeydown=e=>{if(e.key==='Enter')open();};root.append(group);}
+  for(const a of roster){const p=positions.get(a.agent_id),g=window.OrreryNetworkNode.render(a.name,runtime.get(a.agent_id),{avatar:()=>null});g.setAttribute('transform',`translate(${p.x} ${p.y})`);g.setAttribute('tabindex','0');g.setAttribute('role','button');g.setAttribute('aria-label',a.name+' · '+(runtime.get(a.agent_id).annot.role));const title=svg('title',{},runtime.get(a.agent_id).annot.role);g.append(title);const open=()=>{if(!viewer){say('Choose a Mail viewpoint to open Mail.');selector.focus();return;}focusReturn=g;openEdge(viewer,a.agent_id).catch(error=>say(error.message));};g.onclick=open;g.onkeydown=e=>{if(e.key==='Enter')open();};root.append(g);}
+  $('#netinfo').textContent=roster.length+' nodes · '+(mine?counts.size+' visible links'+(j.data.next_cursor?' · recent page only':''):'choose a Mail viewpoint for edges');
+ }catch(error){
+  netTicker.stop();
+  if(generation===session.epoch&&session.unlocked){
+   if(!netTicker.settled){
+    const box=$('#net-loading');
+    if(box){box.hidden=false;box.style.display='flex';box.replaceChildren(E('b','','◢ SIGNAL LOST ◣'),E('span','hint','RETRYING UPLINK…'));}
+   }
+   $('#netinfo').textContent='SIGNAL LOST — retry…';
+  }
+  throw error;
+ }
 }
 const operations=window.OrreryOperationController.create({session,showDialog,closeDialog,errorAt,getDialog:()=>dialog,refresh:loadRoster});
 $('#newbtn').onclick=operations.open;
@@ -95,15 +144,28 @@ async function health(){
  $('#mail-health .mh-label').textContent='MAIL · '+h.signal.status;
 }
 async function start(){
- const version=await api('/api/version');if(version.runtime_mode!=='global'||version.capabilities.global_dashboard_ui!==1)throw Error('GLOBAL_UI_CAPABILITY_REQUIRED');
- const route=new URLSearchParams(location.search),value=route.get('view_as_agent_id');viewer=value&&/^[1-9]\d*$/.test(value)?Number(value):null;
- await loadRoster();
- await health();
- setView(route.get('view')==='net'?'net':'deck');
- const mid=route.get('message_id'),old=route.get('thread_id');
- if(mid&&(!/^[1-9]\d*$/.test(mid)||old&&old!==mid))throw Error('REPLY_INPUT_CONFLICT');
- if((mid||old)&&!viewer){say('Choose a Mail viewpoint, then reopen this saved link.');return;}
- if(mid||old){if(old)say('This is an old Mail link. Copy the current URL after opening it.');if(mid||/^[1-9]\d*$/.test(old)){const id=Number(mid||old);await conversation(id);const u=new URL(location.href);u.searchParams.delete('thread_id');u.searchParams.set('message_id',id);history.replaceState(null,'',u);}else await conversation(null,null,old);}
+ const route=new URLSearchParams(location.search),value=route.get('view_as_agent_id'),wantNet=route.get('view')==='net';
+ viewer=value&&/^[1-9]\d*$/.test(value)?Number(value):null;
+ view=wantNet?'net':'deck';
+ document.body.dataset.view=view;
+ $('#v-deck').classList.toggle('on',view==='deck');
+ $('#v-net').classList.toggle('on',view==='net');
+ if(!deckTicker.settled)deckTicker.start('connecting…');
+ if(wantNet&&!netTicker.settled)netTicker.start('connecting…');
+ try{
+  const version=await api('/api/version');if(version.runtime_mode!=='global'||version.capabilities.global_dashboard_ui!==1)throw Error('GLOBAL_UI_CAPABILITY_REQUIRED');
+  await loadRoster();
+  await health();
+  setView(view);
+  const mid=route.get('message_id'),old=route.get('thread_id');
+  if(mid&&(!/^[1-9]\d*$/.test(mid)||old&&old!==mid))throw Error('REPLY_INPUT_CONFLICT');
+  if((mid||old)&&!viewer){say('Choose a Mail viewpoint, then reopen this saved link.');return;}
+  if(mid||old){if(old)say('This is an old Mail link. Copy the current URL after opening it.');if(mid||/^[1-9]\d*$/.test(old)){const id=Number(mid||old);await conversation(id);const u=new URL(location.href);u.searchParams.delete('thread_id');u.searchParams.set('message_id',id);history.replaceState(null,'',u);}else await conversation(null,null,old);}
+ }catch(error){
+  deckTicker.stop();
+  netTicker.stop();
+  throw error;
+ }
 }
 await session.restore();
 setInterval(()=>{if(session.unlocked&&!dialog){loadRoster().then(()=>health()).then(()=>view==='net'?refreshGraph():null).catch(error=>say(error.message));}},15000);

@@ -206,6 +206,12 @@ html[data-color-theme=light] .mobile .node .provider-seat{fill:var(--panel);stro
 html[data-color-theme=light] .mobile .node .provider-badge:has(.provider-logo) .provider-seat{fill:var(--ink)}
 html[data-color-theme=light] .mobile #net:not(.focus) .edge.spawn{stroke:var(--theme-border-control);opacity:1}
 html[data-color-theme=light] .mobile #net .edge.spawn.hl{stroke:var(--theme-accent-edge);opacity:1}
+.mobile .net-loading {
+  position:absolute;inset:0;margin:0;display:flex;align-items:center;justify-content:center;
+  padding:20px;text-align:center;pointer-events:none;z-index:2;
+  color:var(--ink-dim);font:500 12px/1.5 var(--mono);letter-spacing:.04em;
+}
+.mobile .net-loading[hidden]{display:none}
 .graph-toolbar{position:absolute;top:11px;right:11px;z-index:4}
 .graph-status{position:absolute;top:10px;left:10px;z-index:3}
 #summary{display:flex;align-items:center}
