@@ -414,6 +414,29 @@ def _exports_file(path: Path, **settings: object) -> None:
     path.chmod(0o600)
 
 
+def test_scope_python_prefers_recorded_mail_venv_over_configured_python(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    venv = home / "mail-service/candidates/test/venv"
+    venv_bin = venv / "bin"
+    venv_bin.mkdir(parents=True, mode=0o700)
+    venv_python = venv_bin / "python"
+    venv_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    venv_python.chmod(0o700)
+    _json_file(home / "install-state.json", {"agent_mail": {"candidate_venv": str(venv)}})
+
+    configured = tmp_path / "system-python"
+    configured.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    configured.chmod(0o700)
+    monkeypatch.setenv("AGENTSTACK_PYTHON", str(configured))
+
+    # env.sh points AGENTSTACK_PYTHON at the system interpreter; the recorded
+    # Mail virtualenv still wins so apply/rollback can import agentstack_mail.
+    assert cw._scope_python(home) == venv_python
+
+    _json_file(home / "install-state.json", {"agent_mail": {}})
+    assert cw._scope_python(home) == configured
+
+
 def _process_table_shim(directory: Path) -> Path:
     """A sitecustomize.py that gives child processes an empty process table."""
     directory.mkdir(parents=True, mode=0o700)

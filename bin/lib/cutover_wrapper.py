@@ -235,12 +235,17 @@ def _mail_venv_python(home: Path) -> Path | None:
     return python if python.is_file() and os.access(python, os.X_OK) else None
 
 def _scope_python(home: Path) -> Path:
+    # env.sh records AGENTSTACK_PYTHON as the system interpreter, so prefer
+    # the Mail virtualenv recorded by install.sh before that default.
+    venv_python = _mail_venv_python(home)
+    if venv_python is not None:
+        return venv_python
     configured = os.environ.get("AGENTSTACK_PYTHON", "")
     if configured:
         candidate = Path(configured)
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    return _mail_venv_python(home) or Path(sys.executable)
+    return Path(sys.executable)
 
 def _scope_env(home: Path, python: Path | None = None) -> dict[str, str]:
     env = dict(os.environ, AGENTSTACK_HOME=str(home), PYTHONDONTWRITEBYTECODE="1")
@@ -262,13 +267,13 @@ def _payload_blocker(home: Path) -> str:
         proc = subprocess.run([str(python), "-B", "-c", probe, str(root)], capture_output=True, text=True,
                               timeout=30, env=_scope_env(home, python))
     except (OSError, subprocess.SubprocessError) as exc:
-        return (f"apply/rollback cannot start {python} ({type(exc).__name__}); set "
-                "AGENTSTACK_PYTHON to the Mail virtualenv or re-run scripts/install.sh before stopping any service.")
+        return (f"apply/rollback cannot start {python} ({type(exc).__name__}); re-run "
+                "scripts/install.sh to record a usable Mail virtualenv before stopping any service.")
     if proc.returncode != 0:
         lines = (proc.stderr or proc.stdout).strip().splitlines()
         reason = lines[-1] if lines else f"exit {proc.returncode}"
-        return (f"apply/rollback cannot import from {root} with {python} ({reason}); set "
-                "AGENTSTACK_PYTHON to the Mail virtualenv or re-run scripts/install.sh before stopping any service.")
+        return (f"apply/rollback cannot import from {root} with {python} ({reason}); re-run "
+                "scripts/install.sh to record a usable Mail virtualenv before stopping any service.")
     return ""
 
 def _service_blocker(home: Path, services: list[ManagedService]) -> str:
