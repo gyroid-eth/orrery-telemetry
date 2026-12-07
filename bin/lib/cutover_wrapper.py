@@ -1,0 +1,412 @@
+"""Thin production cutover wrapper integrating agentstack-scope-migrate."""
+
+from __future__ import annotations
+
+import argparse, json, os, re, shlex, socket, stat, subprocess, sys, tempfile, time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+
+EXIT_READY, EXIT_BLOCKED, EXIT_UNKNOWN = 0, 2, 3
+SENTINEL_REL = Path("runtime/cutover-maintenance.json")
+BACKUPS_REL = Path("scope-migration-backups")
+SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
+DEFAULT_MCP_URL = "http://127.0.0.1:18765/mcp"
+ROLE_MAP = {"ORRERY Mail": ("mail-server", True), "agent-mail-autostart": ("mail-autostart", False), "mail-watcher": ("mail-watcher", False)}
+
+
+class ServiceControlError(RuntimeError):
+    """Raised when a managed service cannot be stopped, started, or verified."""
+
+
+@dataclass(frozen=True)
+class ManagedService:
+    id: str
+    kind: str
+    target: str
+    path: str = ""
+    is_mail: bool = False
+
+
+def _read_json_safe(path: Path) -> dict[str, Any] | None:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
+                return None
+            data = json.loads(stream.read(1 << 20))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_sentinel(home: Path, phase: str, **extra: Any) -> Path:
+    path = home / SENTINEL_REL
+    if path.parent.is_symlink() or path.is_symlink():
+        raise OSError(f"Refusing to write sentinel through symlink: {path}")
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    payload = {"active": True, "phase": phase, "pid": os.getpid(),
+               "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               **{k: v for k, v in extra.items() if v not in (None, "")}}
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write((json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o600)
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+def clear_sentinel(home: Path) -> None:
+    (home / SENTINEL_REL).unlink(missing_ok=True)
+
+
+def ordered_for_stop(services: list[ManagedService]) -> list[ManagedService]:
+    return sorted(services, key=lambda s: (2 if s.is_mail else 0 if (s.id == "mail-autostart" or s.target.endswith(".timer")) else 1, s.id))
+
+def ordered_for_start(services: list[ManagedService]) -> list[ManagedService]:
+    return sorted(services, key=lambda s: (0 if s.is_mail else 2 if (s.id == "mail-autostart" or s.target.endswith(".timer")) else 1, s.id))
+
+
+def discover_services(home: Path, plan: dict[str, Any] | None = None) -> list[ManagedService]:
+    found: dict[str, ManagedService] = {}
+    for entry in (_read_json_safe(home / "install-state.json") or {}).get("services") or []:
+        if not isinstance(entry, dict):
+            continue
+        kind, role, path = str(entry.get("kind") or ""), str(entry.get("role") or ""), str(entry.get("path") or "")
+        target = str(entry.get("label") or entry.get("unit") or entry.get("pidfile") or "")
+        if role in ROLE_MAP:
+            sid, is_mail = ROLE_MAP[role]
+            found[sid] = ManagedService(sid, kind or "nohup", target, path, is_mail)
+        elif kind in {"launchd", "systemd-user", "nohup"} and target:
+            found["dashboard"] = ManagedService("dashboard", kind, target, path)
+    bridge = (_read_json_safe(home / "integrations/codex_app/install-state.json") or {}).get("service")
+    if isinstance(bridge, dict) and bridge.get("kind") in {"launchd", "systemd-user"}:
+        target = str(bridge.get("label") or bridge.get("unit") or "")
+        if target:
+            found["codex-app-bridge"] = ManagedService("codex-app-bridge", str(bridge["kind"]), target, str(bridge.get("path") or ""))
+    if isinstance(plan, dict):
+        mail = plan.get("mail") or {}
+        if mail.get("managed") and "mail-server" not in found:
+            found["mail-server"] = ManagedService("mail-server", "nohup", str(mail.get("pidfile") or ""), "", True)
+        for w in plan.get("writers") or []:
+            if isinstance(w, dict) and w.get("kind") in {"launchd", "systemd-user"} and w.get("state") != "stopped":
+                wid = str(w.get("id") or "")
+                if wid and wid not in found:
+                    found[wid] = ManagedService(wid, str(w["kind"]), wid, str(w.get("path") or ""))
+    return ordered_for_stop(list(found.values()))
+
+
+class SystemServiceController:
+    """Platform-native launchd (Darwin) and systemd-user (Linux) controller."""
+
+    def __init__(self, *, platform: str | None = None, run_cmd=subprocess.run,
+                 sleep=time.sleep, timeout: float = 30.0, poll_interval: float = 0.1) -> None:
+        self._platform, self._run, self._sleep = platform or sys.platform, run_cmd, sleep
+        self._timeout, self._poll = timeout, poll_interval
+
+    def list_services(self, home: Path, plan: dict[str, Any] | None = None) -> list[ManagedService]:
+        return discover_services(home, plan)
+
+    def _run_checked(self, cmd: list[str], err: str, *, env: dict[str, str] | None = None, timeout: float = 15) -> None:
+        proc = self._run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            raise ServiceControlError(f"{err}: {detail}" if detail else err)
+
+    def _wait_launchd_unloaded(self, domain: str, label: str) -> None:
+        expected = f'Could not find service "{label}" in domain for user gui: {domain.split("/", 1)[1]}'
+        deadline, absent, env = time.monotonic() + self._timeout, 0, dict(os.environ, LC_ALL="C")
+        while True:
+            proc = self._run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True, timeout=10, env=env)
+            if proc.returncode == 0:
+                absent = 0
+            elif proc.returncode == 113 and expected in proc.stderr.splitlines():
+                absent += 1
+                if absent >= 2:
+                    return
+                continue
+            else:
+                raise ServiceControlError(f"launchd unobservable for {label} (exit {proc.returncode})")
+            if time.monotonic() >= deadline:
+                raise ServiceControlError(f"Timed out waiting for launchd job {label} to unload")
+            self._sleep(self._poll)
+
+    def _wait_systemd_inactive(self, unit: str) -> None:
+        deadline = time.monotonic() + self._timeout
+        while True:
+            proc = self._run(["systemctl", "--user", "show", "--property=ActiveState", "--value", "--", unit],
+                             capture_output=True, text=True, timeout=10)
+            if proc.returncode != 0:
+                raise ServiceControlError(f"systemctl could not observe {unit}")
+            if proc.stdout.strip() in {"inactive", "failed", ""}:
+                return
+            if time.monotonic() >= deadline:
+                raise ServiceControlError(f"Timed out waiting for systemd unit {unit} to stop ({proc.stdout.strip()})")
+            self._sleep(self._poll)
+
+    def _dispatch(self, home: Path, svc: ManagedService, action: str) -> None:
+        if svc.is_mail and svc.kind in {"nohup", "pidfile", "mailctl", ""}:
+            root = Path(__file__).resolve().parents[2]
+            cli = next((p for p in (home / "bin/agentstack-mailctl", root / "bin/agentstack-mailctl") if p.is_file()), None)
+            if cli is None:
+                raise ServiceControlError("agentstack-mailctl is missing")
+            self._run_checked([str(cli), action], f"Failed to {action} Mail", env=dict(os.environ, AGENTSTACK_HOME=str(home)), timeout=self._timeout)
+            return
+        if not svc.target or not SAFE_UNIT_RE.fullmatch(svc.target):
+            raise ServiceControlError(f"Unsafe service identifier: {svc.target!r}")
+        if svc.kind == "launchd" or self._platform == "darwin":
+            domain = f"gui/{os.getuid()}"
+            if action == "stop":
+                self._run(["launchctl", "bootout", f"{domain}/{svc.target}"], capture_output=True, text=True, timeout=15)
+                self._wait_launchd_unloaded(domain, svc.target)
+            elif not svc.path:
+                raise ServiceControlError(f"Missing plist path for launchd job {svc.target}")
+            else:
+                self._run_checked(["launchctl", "bootstrap", domain, svc.path], f"Failed to bootstrap {svc.target}")
+        elif svc.kind == "systemd-user":
+            self._run_checked(["systemctl", "--user", action, "--", svc.target], f"Failed to {action} {svc.target}")
+            if action == "stop":
+                self._wait_systemd_inactive(svc.target)
+                if svc.target.endswith(".timer"):
+                    unit = svc.target.removesuffix(".timer") + ".service"
+                    self._run(["systemctl", "--user", "stop", "--", unit], capture_output=True, text=True, timeout=15)
+                    self._wait_systemd_inactive(unit)
+        else:
+            raise ServiceControlError(f"Unsupported service kind {svc.kind!r} for {svc.id}")
+
+    def stop_service(self, home: Path, service: ManagedService) -> None:
+        self._dispatch(home, service, "stop")
+
+    def start_service(self, home: Path, service: ManagedService) -> None:
+        self._dispatch(home, service, "start")
+
+    def wait_mail_ready(self, home: Path, mcp_url: str, timeout: float = 15.0) -> None:
+        parts = urlsplit(mcp_url)
+        host = parts.hostname or "127.0.0.1"
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ServiceControlError(f"Refusing non-loopback Mail endpoint: {mcp_url}")
+        port, deadline = parts.port or (443 if parts.scheme == "https" else 80), time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((host, port), timeout=0.4):
+                    return
+            except OSError:
+                self._sleep(self._poll)
+        raise ServiceControlError(f"Mail did not become ready at {mcp_url} within {timeout:.1f}s")
+
+
+def _default_cli_runner(cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=120)
+
+def _scope_cli(home: Path) -> Path:
+    checkout = Path(__file__).resolve().parents[2] / "bin/agentstack-scope-migrate"
+    return checkout if checkout.is_file() else home / "bin/agentstack-scope-migrate"
+
+def _mcp_url_for(home: Path, plan: dict[str, Any] | None) -> str:
+    for src in ((plan.get("mail") if isinstance(plan, dict) else None), _read_json_safe(home / "connections/local.json")):
+        if isinstance(src, dict) and isinstance(src.get("mcp_url"), str) and src["mcp_url"]:
+            return src["mcp_url"]
+    return DEFAULT_MCP_URL
+
+def _find_publishing_backup(home: Path) -> str:
+    parent = home / BACKUPS_REL
+    if parent.is_dir() and not parent.is_symlink():
+        for cand in sorted(parent.glob("run-*"), reverse=True):
+            if (_read_json_safe(cand / "manifest.json") or {}).get("phase") == "publishing":
+                return str(cand)
+    return ""
+
+def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple[str, str, str]:
+    out, err = stdout.strip(), stderr.strip()
+    if out.startswith("{"):
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict) and isinstance(data.get("status"), str):
+                return data["status"], str(data.get("backup") or ""), str(data.get("detail") or err or out)
+        except ValueError:
+            pass
+    text = out if rc == 0 else (err or out)
+    m = re.search(r"\(([^()\r\n]+)\)\s*$", text)
+    raw_backup = m.group(1).strip() if m else ""
+    backup = raw_backup if (raw_backup and os.path.isabs(raw_backup)) else ""
+    if rc == 0:
+        if out == "ALREADY_INSTANCE":
+            return "ALREADY_INSTANCE", "", out
+        return ("CUTOVER_COMPLETE", backup, out) if out.startswith("CUTOVER_COMPLETE") else ("AMBIGUOUS", _find_publishing_backup(home), text)
+    if text.startswith("CUTOVER_ROLLED_BACK"):
+        return "CUTOVER_ROLLED_BACK", backup, text
+    if text.startswith("CUTOVER_RECOVERY_REQUIRED"):
+        return "CUTOVER_RECOVERY_REQUIRED", backup or _find_publishing_backup(home), text
+    return "AMBIGUOUS", backup or _find_publishing_backup(home), text
+
+def _rollback_cmd(home: Path, backup: str) -> str:
+    return f"bin/agentstack-cutover rollback --home {shlex.quote(str(home))} --backup {shlex.quote(backup) if backup else '<backup>'}"
+
+def _emit(payload: dict[str, Any], lines: list[str], *, json_output: bool, err: bool = False) -> None:
+    print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) if json_output else "\n".join(lines),
+          file=sys.stderr if (err and not json_output) else sys.stdout)
+
+def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_output: bool, exit_code: int) -> int:
+    cmd = _rollback_cmd(home, backup)
+    write_sentinel(home, "recovery_required", backup=backup, error=error)
+    _emit({"status": status, "home": str(home), "backup": backup, "error": error, "rollback_command": cmd},
+          [f"cutover: recovery required ({error})", "  services remain stopped and maintenance sentinel is active.", f"  rollback: {cmd}"],
+          json_output=json_output, err=True)
+    return exit_code
+
+def _run_preflight(home: Path, cli_runner) -> tuple[int, dict[str, Any]]:
+    proc = cli_runner(_scope_cli(home), ["plan", "--home", str(home), "--json", "--for-cutover", "--mail-mode", "auto"])
+    try:
+        plan = json.loads(proc.stdout)
+    except ValueError:
+        return EXIT_UNKNOWN, {"result": "unknown", "exit_code": EXIT_UNKNOWN,
+                              "cutover": {"result": "unknown", "reason": "PREFLIGHT_OUTPUT_INVALID", "exit_code": EXIT_UNKNOWN},
+                              "reasons": [{"code": "PREFLIGHT_OUTPUT_INVALID", "message": proc.stderr.strip() or "Invalid preflight output.",
+                                           "fix": "Inspect agentstack-scope-migrate plan output.", "severity": "unknown"}]}
+    cutover = plan.get("cutover") if isinstance(plan.get("cutover"), dict) else {}
+    return int(cutover.get("exit_code", proc.returncode if proc.returncode in (0, 2, 3) else EXIT_UNKNOWN)), plan
+
+def _format_reasons(plan: dict[str, Any]) -> list[str]:
+    return [line for item in (plan.get("reasons") or []) for line in (
+        [f"  - {item.get('code', 'ISSUE')}: {item.get('message', '')}"] + ([f"    fix: {item['fix']}"] if item.get("fix") else []))]
+
+def _start_services(home: Path, services: list[ManagedService], mcp_url: str, controller: Any) -> list[str]:
+    started: list[str] = []
+    for svc in ordered_for_start(services):
+        controller.start_service(home, svc)
+        if svc.is_mail:
+            controller.wait_mail_ready(home, mcp_url)
+        started.append(svc.id)
+    return started
+
+
+def cmd_preflight(home: Path, *, json_output: bool, cli_runner=_default_cli_runner) -> int:
+    code, plan = _run_preflight(home, cli_runner)
+    cutover = plan.get("cutover") or {}
+    lines = [f"cutover-preflight: {cutover.get('result', 'unknown')} ({cutover.get('reason', 'UNKNOWN')})",
+             f"  home: {home}", f"  scope: {(plan.get('database') or {}).get('scope_mode', 'unknown')}"] + _format_reasons(plan)
+    _emit(plan, lines, json_output=json_output, err=code != EXIT_READY)
+    return code
+
+
+def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: bool = False,
+            json_output: bool = False, controller: Any = None, cli_runner=_default_cli_runner) -> int:
+    ctrl = controller or SystemServiceController()
+    code, plan = _run_preflight(home, cli_runner)
+    cutover = plan.get("cutover") or {}
+    admission, reason = cutover.get("result", "unknown"), cutover.get("reason", "")
+    if code == EXIT_READY and admission == "not-needed":
+        _emit({"status": "NOT_NEEDED", "reason": reason, "home": str(home)}, [f"cutover: not-needed ({reason})"], json_output=json_output)
+        return EXIT_READY
+    if code != EXIT_READY or admission != "ready":
+        _emit({"status": admission.upper(), "reason": reason, "home": str(home), "reasons": plan.get("reasons") or []},
+              [f"cutover: {admission} ({reason})"] + _format_reasons(plan), json_output=json_output, err=True)
+        return code if code != EXIT_READY else EXIT_UNKNOWN
+    stop_plan = ordered_for_stop(ctrl.list_services(home, plan))
+    apply_args = ["apply", "--home", str(home), "--writers-stopped"] + (
+        ["--canonical-project-id", str(canonical_project_id)] if canonical_project_id is not None else [])
+    if dry_run:
+        payload = {"status": "DRY_RUN", "home": str(home), "stop_order": [s.id for s in stop_plan],
+                   "apply_args": apply_args, "restart_order": [s.id for s in ordered_for_start(stop_plan)]}
+        _emit(payload, [f"cutover: dry-run ({home})", f"  stop: {', '.join(payload['stop_order']) or '(none)'}",
+                        f"  apply: agentstack-scope-migrate {' '.join(apply_args)}",
+                        f"  restart: {', '.join(payload['restart_order']) or '(none)'}"], json_output=json_output)
+        return EXIT_READY
+    mcp_url, stopped = _mcp_url_for(home, plan), []
+    write_sentinel(home, "cutover")
+    try:
+        for svc in stop_plan:
+            ctrl.stop_service(home, svc)
+            stopped.append(svc)
+    except Exception as exc:
+        try:
+            restored = _start_services(home, stopped, mcp_url, ctrl)
+            clear_sentinel(home)
+        except Exception as restore_exc:
+            return _fail_recovery(home, "STOP_RESTORE_FAILED", "", f"stop failed: {exc}; restore failed: {restore_exc}",
+                                  json_output=json_output, exit_code=EXIT_UNKNOWN)
+        _emit({"status": "STOP_FAILED", "error": str(exc), "restored": restored},
+              [f"cutover: aborted before apply; failed to stop writers: {exc}"], json_output=json_output, err=True)
+        return EXIT_BLOCKED
+    try:
+        proc = cli_runner(_scope_cli(home), apply_args)
+        status, backup, detail = _parse_apply_outcome(home, proc.returncode, proc.stdout, proc.stderr)
+    except KeyboardInterrupt:
+        return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", _find_publishing_backup(home), "interrupted",
+                              json_output=json_output, exit_code=130)
+    if status in {"CUTOVER_COMPLETE", "ALREADY_INSTANCE", "CUTOVER_ROLLED_BACK"}:
+        try:
+            restarted = _start_services(home, stopped, mcp_url, ctrl)
+        except Exception as exc:
+            return _fail_recovery(home, "RESTART_FAILED", backup, str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN)
+        clear_sentinel(home)
+        ok, cmd = status != "CUTOVER_ROLLED_BACK", (_rollback_cmd(home, backup) if backup else "")
+        payload = {"status": status, "home": str(home), "backup": backup, "restarted": restarted, "rollback_command": cmd,
+                   **({} if ok else {"error": detail})}
+        lines = [f"cutover: {status}" if ok else f"cutover: rolled back ({detail})", f"  restarted: {', '.join(restarted) or '(none)'}"]
+        if backup:
+            lines += [f"  backup: {backup}", f"  rollback: {cmd}"]
+        _emit(payload, lines, json_output=json_output, err=not ok)
+        return EXIT_READY if ok else EXIT_BLOCKED
+    return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", backup, detail or status,
+                          json_output=json_output, exit_code=EXIT_BLOCKED if status == "CUTOVER_RECOVERY_REQUIRED" else EXIT_UNKNOWN)
+
+
+def cmd_rollback(home: Path, backup: Path, *, json_output: bool = False, controller: Any = None, cli_runner=_default_cli_runner) -> int:
+    ctrl, resolved, mcp_url = controller or SystemServiceController(), backup.expanduser().resolve(), _mcp_url_for(home, None)
+    write_sentinel(home, "rollback", backup=str(resolved))
+    services = ordered_for_stop(ctrl.list_services(home, None))
+    try:
+        for svc in services:
+            ctrl.stop_service(home, svc)
+    except Exception as exc:
+        return _fail_recovery(home, "ROLLBACK_STOP_FAILED", str(resolved), str(exc), json_output=json_output, exit_code=EXIT_BLOCKED)
+    proc = cli_runner(_scope_cli(home), ["rollback", "--home", str(home), "--writers-stopped", "--backup", str(resolved)])
+    out, err = proc.stdout.strip(), proc.stderr.strip()
+    if proc.returncode != 0 or out not in {"CUTOVER_ROLLED_BACK", "ALREADY_ROLLED_BACK"}:
+        return _fail_recovery(home, "ROLLBACK_FAILED", str(resolved), err or out or f"exit {proc.returncode}",
+                              json_output=json_output, exit_code=proc.returncode or EXIT_BLOCKED)
+    try:
+        restarted = _start_services(home, services, mcp_url, ctrl)
+    except Exception as exc:
+        return _fail_recovery(home, "ROLLBACK_RESTART_FAILED", str(resolved), str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN)
+    clear_sentinel(home)
+    _emit({"status": out, "home": str(home), "backup": str(resolved), "restarted": restarted},
+          [f"rollback: {out}", f"  backup: {resolved}", f"  restarted: {', '.join(restarted) or '(none)'}"], json_output=json_output)
+    return EXIT_READY
+
+
+def main(argv: list[str] | None = None, *, controller: Any = None, cli_runner=_default_cli_runner) -> int:
+    os.umask(0o077)
+    default_home = os.environ.get("AGENTSTACK_HOME") or str(Path.home() / ".agentstack")
+    parser = argparse.ArgumentParser(prog="agentstack-cutover", description="Orchestrate scope cutover and rollback.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("preflight", "run strict cutover preflight"), ("run", "run orchestrated scope cutover"), ("rollback", "roll back from a verified backup")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--home", default=default_home)
+        p.add_argument("--json", action="store_true")
+        if name == "run":
+            p.add_argument("--canonical-project-id", type=int)
+            p.add_argument("--dry-run", action="store_true")
+        elif name == "rollback":
+            p.add_argument("--backup", type=Path, required=True)
+    args = parser.parse_args(argv)
+    home = Path(args.home).expanduser().resolve()
+    if args.command == "preflight":
+        return cmd_preflight(home, json_output=args.json, cli_runner=cli_runner)
+    if args.command == "run":
+        return cmd_run(home, canonical_project_id=args.canonical_project_id, dry_run=args.dry_run, json_output=args.json, controller=controller, cli_runner=cli_runner)
+    return cmd_rollback(home, args.backup, json_output=args.json, controller=controller, cli_runner=cli_runner)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
