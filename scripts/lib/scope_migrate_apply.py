@@ -404,7 +404,7 @@ def _stage(home, backup, stage, plan, files, archive, canonical_id):
     stage.joinpath("connections").mkdir(mode=0o700)
     _write(stage / "connections/local.json", payload=_json_bytes(descriptor))
     _write(stage / "protected-roots.json", payload=_json_bytes(roots))
-    _verify_scope(stage, mail, plan)
+    _verify_scope(stage, mail, plan, planner_home=home)
     candidates = {"mail.sqlite3": mail}
     if has_delivery:
         candidates["delivery.sqlite3"] = delivery
@@ -421,8 +421,8 @@ def _stage(home, backup, stage, plan, files, archive, canonical_id):
     return candidates
 
 
-def _verify_scope(home, mail, plan):
-    database = preflight.inspect_database(mail, home, {})
+def _verify_scope(home, mail, plan, *, planner_home=None):
+    database = preflight.inspect_database(mail, planner_home or home, {})
     descriptor = instance_scope.read_scope(home)
     ledger = protected_roots.read_ledger(home / "protected-roots.json")
     if (database["namespace_plan"] != "already-instance" or descriptor is None
@@ -461,6 +461,37 @@ def _admit(plan):
     if decision["result"] != "ready":
         reasons = ", ".join(sorted({item["code"] for item in plan["reasons"]}))
         raise CutoverError(f"{decision['reason']}" + (f" ({reasons})" if reasons else ""))
+
+
+def rehearse(home, keep_legacy=False, canonical_id=None, tmux_base=None):
+    """Stage disposable copies through the same path as apply; never write live files."""
+    paths, archive, signals = _installation_sources(home)
+    _validate_sources(paths)
+    plan = _offline_plan(home, keep_legacy, tmux_base)
+    if "ACTIVE_RESERVATIONS" in {item["code"] for item in plan["reasons"]}:
+        raise CutoverError("PLAN_BLOCKED (ACTIVE_RESERVATIONS)")
+    parent = home / BACKUPS
+    if os.path.lexists(parent):
+        _directory(parent, private=True)
+    _check_signals(signals)
+    eligible = plan["database"]["canonical_project_ids"]
+    if canonical_id is None and len(plan["database"]["projects"]) == 1:
+        canonical_id = eligible[0]
+    if canonical_id not in eligible:
+        raise CutoverError("CANONICAL_PROJECT_REQUIRED")
+    with tempfile.TemporaryDirectory(prefix="rehearse-") as temporary:
+        backup = Path(temporary)
+        stage = backup / "stage"
+        stage.mkdir(mode=0o700)
+        files = {}
+        for name, path in paths.items():
+            original = _snapshot(path, backup / name)
+            if original is None and not _may_be_absent(name):
+                raise CutoverError("CUTOVER_REQUIRED_FILE_MISSING")
+            files[name] = {"path": str(path), "original": original, "candidate": original}
+        _verify_originals(backup, files)
+        _stage(home, backup, stage, plan, files, archive, canonical_id)
+    return "CUTOVER_REHEARSED"
 
 
 def apply(home, keep_legacy=False, canonical_id=None, tmux_base=None):
@@ -581,6 +612,8 @@ def run(args):
         if args.command == "apply":
             result = apply(home, args.keep_legacy_project_protected,
                            args.canonical_project_id)
+        elif args.command == "rehearse":
+            result = rehearse(home, args.keep_legacy_project_protected, args.canonical_project_id)
         else:
             result = rollback(home, args.backup.expanduser())
     except (CutoverError, StateMigrationError) as error:

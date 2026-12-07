@@ -20,28 +20,14 @@ SESSION_RESTART_NOTE = ("Agent sessions are not stopped by this command: stop th
                         "start them again after the cutover completes.")
 SESSION_ACTIVE_NOTE = ("Stop these before running again. If something restarts them automatically, "
                        "stop that too.")
+ROLLBACK_CAUTION = "Once Mail is running again, this tool cannot roll the cutover back."
 ROLE_MAP = {"ORRERY Mail": ("mail-server", True), "agent-mail-autostart": ("mail-autostart", False), "mail-watcher": ("mail-watcher", False)}
 # Writers the wrapper never stops itself. A running one makes the offline
 # apply refuse after the services are already down, so cmd_run must block on
 # them before it stops anything.
 UNMANAGED_WRITER_KINDS = frozenset({"harness-session", "tmux"})
-# Codes that scripts/lib/scope_migrate_apply.py raises only before it writes
-# the publishing manifest. Everything else (including CUTOVER_ROLLED_BACK and
-# CUTOVER_RECOVERY_REQUIRED) keeps the recovery-required handling.
-PRE_PUBLISH_APPLY_CODES = frozenset({
-    "PLAN_BLOCKED", "PREFLIGHT_BLOCKED", "SCOPE_STATE_INVALID", "PLAN_SCHEMA_UNKNOWN",
-    "PLAN_UNKNOWN", "MAIL_AUTO_REQUIRED", "MANAGED_PROJECT_SCOPE_REQUIRED",
-    "EXISTING_MAIL_WITHOUT_INSTALL_RECORD", "CANONICAL_PROJECT_REQUIRED",
-    "CUTOVER_ENDPOINT_UNVERIFIED", "CUTOVER_SQLITE_BUSY_OR_UNVERIFIED",
-    "CUTOVER_SQLITE_JOURNAL_PRESENT", "CUTOVER_BACKUP_HASH_MISMATCH", "CUTOVER_SOURCE_CHANGED",
-    "CUTOVER_DELIVERY_LEASES_PENDING", "CUTOVER_PROJECT_KEY_MISMATCH",
-    "CUTOVER_DESCRIPTOR_MISMATCH", "CUTOVER_PROTECTED_PATH_INVALID",
-    "CUTOVER_VERIFICATION_FAILED", "CUTOVER_PLAN_CHANGED", "CUTOVER_REQUIRED_FILE_MISSING",
-    "CUTOVER_MANIFEST_INVALID", "CUTOVER_PATH_NOT_PHYSICAL", "CUTOVER_DIRECTORY_UNSAFE",
-    "CUTOVER_FILE_UNSAFE", "CUTOVER_RECORD_INVALID", "CUTOVER_SETTINGS_READER_MISSING",
-    "CUTOVER_LOCAL_ENDPOINT_REQUIRED", "CUTOVER_DEPLOYMENT_MISMATCH", "CUTOVER_BRIDGE_MISMATCH",
-    "CUTOVER_PATHS_OVERLAP", "CUTOVER_SIGNALS_PENDING",
-})
+# apply writes the backup manifest before it publishes any live file, so a run
+# that left no new manifest cannot have changed the live installation.
 
 
 class ServiceControlError(RuntimeError):
@@ -125,7 +111,8 @@ def discover_services(home: Path, plan: dict[str, Any] | None = None) -> list[Ma
         for w in plan.get("writers") or []:
             if isinstance(w, dict) and w.get("kind") in {"launchd", "systemd-user"} and w.get("state") != "stopped":
                 wid = str(w.get("id") or "")
-                if wid and wid not in found:
+                if wid and wid not in found and not any(
+                        svc.kind == str(w["kind"]) and svc.target == wid for svc in found.values()):
                     found[wid] = ManagedService(wid, str(w["kind"]), wid, str(w.get("path") or ""))
     return ordered_for_stop(list(found.values()))
 
@@ -178,13 +165,24 @@ class SystemServiceController:
                 raise ServiceControlError(f"Timed out waiting for systemd unit {unit} to stop ({proc.stdout.strip()})")
             self._sleep(self._poll)
 
+    def _wait_launchd_running(self, domain: str, label: str) -> None:
+        deadline = time.monotonic() + min(self._timeout, 5.0)
+        while True:
+            proc = self._run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, text=True, timeout=10)
+            if proc.returncode == 0 and re.search(
+                    r"^\s*(pid = \d+|last exit code = 0|runs = [1-9]\d*)", proc.stdout, re.M):
+                return
+            if time.monotonic() >= deadline:
+                raise ServiceControlError(f"{label} did not start")
+            self._sleep(self._poll)
+
     def _dispatch(self, home: Path, svc: ManagedService, action: str) -> None:
         if svc.is_mail and svc.kind in {"nohup", "pidfile", "mailctl", ""}:
             root = Path(__file__).resolve().parents[2]
             cli = next((p for p in (home / "bin/agentstack-mailctl", root / "bin/agentstack-mailctl") if p.is_file()), None)
             if cli is None:
                 raise ServiceControlError("agentstack-mailctl is missing")
-            self._run_checked([str(cli), action], f"Failed to {action} Mail", env=dict(os.environ, AGENTSTACK_HOME=str(home)), timeout=self._timeout)
+            self._run_checked([str(cli), action], f"Failed to {action} Mail", env=dict(os.environ, AGENTSTACK_HOME=str(home)), timeout=210 if action == "start" else self._timeout)
             return
         if svc.kind in {"nohup", "pidfile"} and not svc.is_mail:
             # A supervised-background Dashboard is recorded by pidfile, not by
@@ -207,6 +205,8 @@ class SystemServiceController:
                 raise ServiceControlError(f"Missing plist path for launchd job {svc.target}")
             else:
                 self._run_checked(["launchctl", "bootstrap", domain, svc.path], f"Failed to bootstrap {svc.target}")
+                self._run(["launchctl", "kickstart", f"{domain}/{svc.target}"], capture_output=True, text=True, timeout=15)
+                self._wait_launchd_running(domain, svc.target)
         elif svc.kind == "systemd-user":
             self._run_checked(["systemctl", "--user", action, "--", svc.target], f"Failed to {action} {svc.target}")
             if action == "stop":
@@ -241,7 +241,8 @@ class SystemServiceController:
 
 def _default_cli_runner(cli: Path, args: list[str], *,
                         env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=120, env=env)
+    timeout = None if args and args[0] in {"apply", "rollback"} else 120
+    return subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=timeout, env=env)
 
 def _scope_cli(home: Path) -> Path:
     checkout = Path(__file__).resolve().parents[2] / "bin/agentstack-scope-migrate"
@@ -328,15 +329,28 @@ def _service_blocker(home: Path, services: list[ManagedService]) -> str:
 def _run_scope(home: Path, args: list[str], cli_runner) -> subprocess.CompletedProcess[str]:
     cli = _scope_cli(home)
     if cli_runner is _default_cli_runner:
-        env = _scope_env(home) if args and args[0] in {"apply", "rollback"} else None
+        env = _scope_env(home) if args and args[0] in {"apply", "rehearse", "rollback"} else None
         return cli_runner(cli, args, env=env)
     return cli_runner(cli, args)
+
+
+def _rehearse(home: Path, canonical_project_id: int | None, cli_runner) -> subprocess.CompletedProcess[str]:
+    args = ["rehearse", "--home", str(home)] + (
+        ["--canonical-project-id", str(canonical_project_id)] if canonical_project_id is not None else [])
+    return _run_scope(home, args, cli_runner)
 
 def _mcp_url_for(home: Path, plan: dict[str, Any] | None) -> str:
     for src in ((plan.get("mail") if isinstance(plan, dict) else None), _read_json_safe(home / "connections/local.json")):
         if isinstance(src, dict) and isinstance(src.get("mcp_url"), str) and src["mcp_url"]:
             return src["mcp_url"]
     return DEFAULT_MCP_URL
+
+def _manifest_paths(home: Path) -> set[Path]:
+    parent = home / BACKUPS_REL
+    if parent.is_symlink() or not parent.is_dir():
+        return set()
+    return set(parent.glob("run-*/manifest.json"))
+
 
 def _find_publishing_backup(home: Path) -> str:
     parent = home / BACKUPS_REL
@@ -346,14 +360,18 @@ def _find_publishing_backup(home: Path) -> str:
                 return str(cand)
     return ""
 
-def _unmanaged_running_writers(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """Running writers that this wrapper does not stop during the cutover."""
+def _unmanaged_running_writers(plan: dict[str, Any], services: list[ManagedService]) -> list[dict[str, Any]]:
+    """Running writers that this wrapper will not stop during the cutover."""
+    planned_ids = {svc.id for svc in services}
+    planned_pairs = {(svc.kind, svc.target) for svc in services}
     active = []
     for writer in plan.get("writers") or []:
         if not isinstance(writer, dict) or writer.get("state") != "running":
             continue
         kind = str(writer.get("kind") or "")
-        if kind in UNMANAGED_WRITER_KINDS or kind.endswith("-persistent"):
+        identifier = str(writer.get("id") or "")
+        if (kind in UNMANAGED_WRITER_KINDS or kind.endswith("-persistent")
+                or (identifier not in planned_ids and (kind, identifier) not in planned_pairs)):
             active.append(writer)
     return active
 
@@ -376,11 +394,6 @@ def _emit_active_writers(home: Path, writers: list[dict[str, Any]], *, json_outp
     lines.append(f"  {SESSION_ACTIVE_NOTE}")
     _emit(payload, lines, json_output=json_output, err=True)
 
-def _pre_publish_refusal(text: str) -> str:
-    first = text.strip().splitlines()[0].strip() if text.strip() else ""
-    code = first.split(":", 1)[0].split(" (", 1)[0].strip()
-    return code if code in PRE_PUBLISH_APPLY_CODES else ""
-
 def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple[str, str, str]:
     out, err = stdout.strip(), stderr.strip()
     if out.startswith("{"):
@@ -402,10 +415,7 @@ def _parse_apply_outcome(home: Path, rc: int, stdout: str, stderr: str) -> tuple
         return "CUTOVER_ROLLED_BACK", backup, text
     if text.startswith("CUTOVER_RECOVERY_REQUIRED"):
         return "CUTOVER_RECOVERY_REQUIRED", backup or _find_publishing_backup(home), text
-    publishing = _find_publishing_backup(home)
-    if rc != 0 and not publishing and _pre_publish_refusal(text):
-        return "APPLY_BLOCKED", "", text
-    return "AMBIGUOUS", backup or publishing, text
+    return "AMBIGUOUS", backup or _find_publishing_backup(home), text
 
 def _rollback_cmd(home: Path, backup: str) -> str:
     return f"bin/agentstack-cutover rollback --home {shlex.quote(str(home))} --backup {shlex.quote(backup)}"
@@ -421,7 +431,7 @@ def _backup_dir_state(home: Path) -> str:
             return "empty"
         if not parent.is_dir():
             return "unknown"
-        return "present" if any(parent.iterdir()) else "empty"
+        return "present" if _manifest_paths(home) else "empty"
     except OSError:
         return "unknown"
 
@@ -460,8 +470,8 @@ def _emit(payload: dict[str, Any], lines: list[str], *, json_output: bool, err: 
           file=sys.stderr if (err and not json_output) else sys.stdout)
 
 def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_output: bool, exit_code: int,
-                   services: list[ManagedService] | None = None) -> int:
-    cmd = _rollback_cmd(home, backup) if backup else ""
+                   services: list[ManagedService] | None = None, rollback: bool = True) -> int:
+    cmd = _rollback_cmd(home, backup) if backup and rollback else ""
     write_sentinel(home, "recovery_required", backup=backup, error=error)
     payload = {"status": status, "home": str(home), "backup": backup, "error": error,
                "rollback_command": cmd, "recovery_steps": []}
@@ -471,8 +481,12 @@ def _fail_recovery(home: Path, status: str, backup: str, error: str, *, json_out
         lines.append(f"  rollback: {cmd}")
     else:
         backup_dir = shlex.quote(str(home / BACKUPS_REL))
-        if _backup_dir_state(home) == "empty":
-            steps = _recovery_steps(home, services)
+        steps = _recovery_steps(home, services)
+        if not rollback:
+            payload["recovery_steps"] = steps
+            lines.append("  no rollback is advised after this point; start the remaining services:")
+            lines += [f"    {index}. {step}" for index, step in enumerate(steps, 1)]
+        elif _backup_dir_state(home) == "empty":
             payload["recovery_steps"] = steps
             lines += [f"  nothing was written under {backup_dir}; no backup exists.",
                       "  recover in this order:"]
@@ -500,12 +514,19 @@ def _format_reasons(plan: dict[str, Any]) -> list[str]:
         [f"  - {item.get('code', 'ISSUE')}: {item.get('message', '')}"] + ([f"    fix: {item['fix']}"] if item.get("fix") else []))]
 
 def _start_services(home: Path, services: list[ManagedService], mcp_url: str, controller: Any) -> list[str]:
-    started: list[str] = []
+    started, failed = [], []
     for svc in ordered_for_start(services):
-        controller.start_service(home, svc)
-        if svc.is_mail:
-            controller.wait_mail_ready(home, mcp_url)
-        started.append(svc.id)
+        try:
+            controller.start_service(home, svc)
+            if svc.is_mail:
+                controller.wait_mail_ready(home, mcp_url)
+            started.append(svc.id)
+        except Exception:
+            failed.append(svc.id)
+    if failed:
+        error = ServiceControlError("did not start: " + ", ".join(failed))
+        error.started = started
+        raise error
     return started
 
 
@@ -543,26 +564,37 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         _emit({"status": "BLOCKED", "reason": "CUTOVER_SERVICE_UNSUPPORTED", "home": str(home), "error": blocker},
               ["cutover: blocked (CUTOVER_SERVICE_UNSUPPORTED)", f"  {blocker}"], json_output=json_output, err=True)
         return EXIT_BLOCKED
-    active_writers = _unmanaged_running_writers(plan)
+    active_writers = _unmanaged_running_writers(plan, stop_plan)
     if active_writers:
         _emit_active_writers(home, active_writers, json_output=json_output)
         return EXIT_BLOCKED
+    if cli_runner is _default_cli_runner:
+        staged = _rehearse(home, canonical_project_id, cli_runner)
+        if staged.returncode != 0:
+            detail = (staged.stderr or staged.stdout).strip() or f"exit {staged.returncode}"
+            _emit({"status": "BLOCKED", "reason": "CUTOVER_STAGE_FAILED", "home": str(home), "detail": detail},
+                  ["cutover: blocked (CUTOVER_STAGE_FAILED)",
+                   f"  the apply stage failed on a copy before stopping services: {detail}"],
+                  json_output=json_output, err=True)
+            return EXIT_BLOCKED
     apply_args = ["apply", "--home", str(home), "--writers-stopped"] + (
         ["--canonical-project-id", str(canonical_project_id)] if canonical_project_id is not None else [])
     if dry_run:
-        payload = {"status": "DRY_RUN", "home": str(home), "stop_order": [s.id for s in stop_plan],
+        payload = {"status": "DRY_RUN", "home": str(home), "stage": "ok", "caution": ROLLBACK_CAUTION,
+                   "stop_order": [s.id for s in stop_plan],
                    "apply_args": apply_args, "restart_order": [s.id for s in ordered_for_start(stop_plan)]}
-        _emit(payload, [f"cutover: dry-run ({home})", f"  stop: {', '.join(payload['stop_order']) or '(none)'}",
+        _emit(payload, [f"cutover: dry-run ({home})", "  stage: ok",
+                        f"  stop: {', '.join(payload['stop_order']) or '(none)'}",
                         f"  apply: agentstack-scope-migrate {' '.join(apply_args)}",
                         f"  restart: {', '.join(payload['restart_order']) or '(none)'}",
-                        SESSION_RESTART_NOTE], json_output=json_output)
+                        SESSION_RESTART_NOTE, ROLLBACK_CAUTION], json_output=json_output)
         return EXIT_READY
     mcp_url, stopped = _mcp_url_for(home, plan), []
     write_sentinel(home, "cutover")
     try:
         for svc in stop_plan:
-            ctrl.stop_service(home, svc)
             stopped.append(svc)
+            ctrl.stop_service(home, svc)
     except Exception as exc:
         try:
             restored = _start_services(home, stopped, mcp_url, ctrl)
@@ -574,13 +606,17 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
               [f"cutover: aborted before apply; failed to stop writers: {exc}"], json_output=json_output, err=True)
         return EXIT_BLOCKED
     try:
+        known_manifests = _manifest_paths(home)
         proc = _run_scope(home, apply_args, cli_runner)
         status, backup, detail = _parse_apply_outcome(home, proc.returncode, proc.stdout, proc.stderr)
+        if (proc.returncode != 0 and status == "AMBIGUOUS"
+                and not (_manifest_paths(home) - known_manifests) and not _find_publishing_backup(home)):
+            status, backup = "APPLY_BLOCKED", ""
     except KeyboardInterrupt:
         return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", _find_publishing_backup(home), "interrupted",
                               json_output=json_output, exit_code=130, services=stopped)
     if status == "APPLY_BLOCKED":
-        reason = _pre_publish_refusal(detail) or "CUTOVER_APPLY_BLOCKED"
+        reason = "CUTOVER_APPLY_BLOCKED"
         try:
             restarted = _start_services(home, stopped, mcp_url, ctrl)
         except Exception as exc:
@@ -598,17 +634,21 @@ def cmd_run(home: Path, *, canonical_project_id: int | None = None, dry_run: boo
         try:
             restarted = _start_services(home, stopped, mcp_url, ctrl)
         except Exception as exc:
-            return _fail_recovery(home, "RESTART_FAILED", backup, str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN,
-                                  services=stopped)
+            remaining = [svc for svc in stopped if svc.id not in getattr(exc, "started", [])]
+            return _fail_recovery(home, "RESTART_FAILED", backup, str(exc), json_output=json_output,
+                                  exit_code=EXIT_UNKNOWN, services=remaining or stopped, rollback=False)
         clear_sentinel(home)
-        ok, cmd = status != "CUTOVER_ROLLED_BACK", (_rollback_cmd(home, backup) if backup else "")
-        payload = {"status": status, "home": str(home), "backup": backup, "restarted": restarted, "rollback_command": cmd,
-                   **({} if ok else {"error": detail})}
+        ok = status != "CUTOVER_ROLLED_BACK"
+        cmd = _rollback_cmd(home, backup) if backup and not ok else ""
+        payload = {"status": status, "home": str(home), "backup": backup, "restarted": restarted,
+                   "rollback_command": cmd, **({"caution": ROLLBACK_CAUTION} if ok else {"error": detail})}
         lines = [f"cutover: {status}" if ok else f"cutover: rolled back ({detail})", f"  restarted: {', '.join(restarted) or '(none)'}"]
         if backup:
-            lines += [f"  backup: {backup}", f"  rollback: {cmd}"]
+            lines.append(f"  backup: {backup}")
+        if cmd:
+            lines.append(f"  rollback: {cmd}")
         if ok:
-            lines.append(SESSION_RESTART_NOTE)
+            lines += [SESSION_RESTART_NOTE, ROLLBACK_CAUTION]
         _emit(payload, lines, json_output=json_output, err=not ok)
         return EXIT_READY if ok else EXIT_BLOCKED
     return _fail_recovery(home, "CUTOVER_RECOVERY_REQUIRED", backup, detail or status,
@@ -636,15 +676,37 @@ def cmd_rollback(home: Path, backup: Path, *, json_output: bool = False, control
             ctrl.stop_service(home, svc)
     except Exception as exc:
         return _fail_recovery(home, "ROLLBACK_STOP_FAILED", str(resolved), str(exc), json_output=json_output, exit_code=EXIT_BLOCKED)
+    before = _read_json_safe(resolved / "manifest.json") or {}
     proc = _run_scope(home, ["rollback", "--home", str(home), "--writers-stopped", "--backup", str(resolved)], cli_runner)
     out, err = proc.stdout.strip(), proc.stderr.strip()
     if proc.returncode != 0 or out not in {"CUTOVER_ROLLED_BACK", "ALREADY_ROLLED_BACK"}:
-        return _fail_recovery(home, "ROLLBACK_FAILED", str(resolved), err or out or f"exit {proc.returncode}",
+        detail = err or out or f"exit {proc.returncode}"
+        after = _read_json_safe(resolved / "manifest.json") or {}
+        if before.get("phase") == "committed" and after.get("phase") == "committed":
+            try:
+                restarted = _start_services(home, services, mcp_url, ctrl)
+            except Exception as exc:
+                remaining = [svc for svc in services if svc.id not in getattr(exc, "started", [])]
+                return _fail_recovery(home, "ROLLBACK_STOP_RESTART_FAILED", str(resolved), str(exc),
+                                      json_output=json_output, exit_code=EXIT_UNKNOWN,
+                                      services=remaining or services, rollback=False)
+            clear_sentinel(home)
+            _emit({"status": "BLOCKED", "reason": "CUTOVER_ROLLBACK_BLOCKED", "home": str(home),
+                   "backup": str(resolved), "detail": detail, "restarted": restarted},
+                  ["cutover: rollback blocked (CUTOVER_ROLLBACK_BLOCKED)",
+                   f"  rollback refused before writing: {detail}",
+                   f"  restarted: {', '.join(restarted) or '(none)'}",
+                   "  no files were restored; the cutover is still in place."],
+                  json_output=json_output, err=True)
+            return EXIT_BLOCKED
+        return _fail_recovery(home, "ROLLBACK_FAILED", str(resolved), detail,
                               json_output=json_output, exit_code=proc.returncode or EXIT_BLOCKED)
     try:
         restarted = _start_services(home, services, mcp_url, ctrl)
     except Exception as exc:
-        return _fail_recovery(home, "ROLLBACK_RESTART_FAILED", str(resolved), str(exc), json_output=json_output, exit_code=EXIT_UNKNOWN)
+        remaining = [svc for svc in services if svc.id not in getattr(exc, "started", [])]
+        return _fail_recovery(home, "ROLLBACK_RESTART_FAILED", str(resolved), str(exc), json_output=json_output,
+                              exit_code=EXIT_UNKNOWN, services=remaining or services, rollback=False)
     clear_sentinel(home)
     _emit({"status": out, "home": str(home), "backup": str(resolved), "restarted": restarted},
           [f"rollback: {out}", f"  backup: {resolved}", f"  restarted: {', '.join(restarted) or '(none)'}"], json_output=json_output)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -191,6 +192,7 @@ def test_run_dry_run_makes_zero_writes_and_no_stops(tmp_path, capsys):
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "DRY_RUN"
+    assert payload["caution"] == cw.ROLLBACK_CAUTION
     assert payload["stop_order"][0] == "mail-autostart"
     assert payload["stop_order"][-1] == "mail-server"
     assert payload["restart_order"][0] == "mail-server"
@@ -206,8 +208,63 @@ def test_run_dry_run_makes_zero_writes_and_no_stops(tmp_path, capsys):
     assert len(calls) == 2 and calls[1][0] == "plan"
     assert ("Agent sessions are not stopped by this command: "
             "stop them before running and start them again after the cutover completes.") in out
+    assert cw.ROLLBACK_CAUTION in out
     assert ctrl.events == []
     assert list(home.rglob("*")) == []
+
+
+def test_run_apply_failure_without_manifest_restarts_and_clears_sentinel(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    partial = home / cw.BACKUPS_REL / "run-partial"
+    partial.mkdir(parents=True, mode=0o700)
+    (partial / "mail.sqlite3").write_text("copy", encoding="utf-8")  # no manifest.json
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+
+    def runner(_cli: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        return _proc(cw.EXIT_UNKNOWN, stderr="CUTOVER_UNVERIFIED (PlannerUnavailable)\n")
+
+    rc = cw.main(["run", "--home", str(home), "--json"], controller=ctrl, cli_runner=runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["status"] == "BLOCKED"
+    assert payload["reason"] == "CUTOVER_APPLY_BLOCKED"
+    assert payload["backup"] == ""
+    assert not (home / cw.SENTINEL_REL).exists()
+    assert partial.is_dir()
+    starts = {name for op, name in ctrl.events if op == "start"}
+    assert starts == {svc.id for svc in _sample_services()}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_run_rehearses_stage_before_stopping(tmp_path, capsys, monkeypatch, dry_run):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0)
+    calls: list[list[str]] = []
+
+    def runner(_cli: Path, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "plan":
+            return _proc(0, stdout=json.dumps(plan))
+        assert args[0] == "rehearse"
+        return _proc(cw.EXIT_BLOCKED, stderr="CUTOVER_UNVERIFIED (PlannerUnavailable)\n")
+
+    monkeypatch.setattr(cw, "_payload_blocker", lambda _home: "")
+    monkeypatch.setattr(cw, "_default_cli_runner", runner)
+    rc = cw.main(["run", "--home", str(home), "--json"] + (["--dry-run"] if dry_run else []),
+                 controller=ctrl, cli_runner=cw._default_cli_runner)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["status"] == "BLOCKED"
+    assert payload["reason"] == "CUTOVER_STAGE_FAILED"
+    assert [args[0] for args in calls] == ["plan", "rehearse"]
+    assert ctrl.events == []
+    assert not (home / cw.SENTINEL_REL).exists()
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -277,7 +334,7 @@ def test_run_apply_plan_blocked_without_writes_restarts_and_clears_sentinel(tmp_
     assert rc == cw.EXIT_BLOCKED
     assert len(apply_calls) == 1  # the apply really ran
     assert payload["status"] == "BLOCKED"
-    assert payload["reason"] == "PLAN_BLOCKED"
+    assert payload["reason"] == "CUTOVER_APPLY_BLOCKED"
     assert payload["detail"] == "PLAN_BLOCKED (ACTIVE_WRITER)"
     assert payload["backup"] == ""
     assert not (home / cw.SENTINEL_REL).exists()
@@ -345,7 +402,8 @@ def test_run_happy_path_sentinel_mode_service_order_and_cleanup(tmp_path, capsys
     assert post_stop[1] == ("mail_ready", "http://127.0.0.1:18765/mcp")
     assert post_stop[2][0] == "start" and post_stop[2][1] != "mail-server"
     assert str(backup_dir) in out
-    assert f"bin/agentstack-cutover rollback --home {home.resolve()} --backup {backup_dir}" in out
+    assert "rollback:" not in out
+    assert cw.ROLLBACK_CAUTION in out
     assert ("Agent sessions are not stopped by this command: "
             "stop them before running and start them again after the cutover completes.") in out
 
@@ -367,7 +425,7 @@ def test_run_stop_failure_fails_closed_restores_and_clears_sentinel(tmp_path, ca
     assert len(cli_calls) == 1  # apply was NEVER invoked
     assert not (home / cw.SENTINEL_REL).exists()
     restarted = [name for op, name in ctrl.events if op == "start"]
-    assert set(restarted) == {"mail-autostart", "codex-app-bridge"}
+    assert set(restarted) == {"mail-autostart", "codex-app-bridge", "dashboard"}
     assert "aborted before apply" in err
 
 
@@ -542,6 +600,27 @@ def test_run_recovery_without_backup_lists_runnable_restore_commands(tmp_path, c
     assert sentinel["phase"] == "recovery_required"
 
 
+def test_fail_recovery_with_unmanifested_backup_says_nothing_was_written(tmp_path, capsys):
+    home = tmp_path / "home"
+    partial = home / cw.BACKUPS_REL / "run-partial"
+    partial.mkdir(parents=True, mode=0o700)
+    (partial / "mail.sqlite3").write_text("copy", encoding="utf-8")  # no manifest.json
+    services = [cw.ManagedService("mail-server", "nohup", str(home / "runtime/mail.pid"), is_mail=True)]
+
+    rc = cw._fail_recovery(home, "RESTART_FAILED", "", "boom", json_output=True,
+                           exit_code=cw.EXIT_UNKNOWN, services=services)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_UNKNOWN
+    assert payload["recovery_steps"]
+    assert payload["rollback_command"] == ""
+
+    cw._fail_recovery(home, "RESTART_FAILED", "", "boom", json_output=False,
+                      exit_code=cw.EXIT_UNKNOWN, services=services)
+    err = capsys.readouterr().err
+    assert "nothing was written" in err
+    assert str(home / cw.SENTINEL_REL) in err
+
+
 def test_fail_recovery_with_unidentified_backup_does_not_assert_a_procedure(tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
@@ -685,6 +764,101 @@ def _json_file(path: Path, data: dict) -> None:
 def _exports_file(path: Path, **settings: object) -> None:
     path.write_text("".join(f"export {k}={shlex.quote(str(v))}\n" for k, v in settings.items()), encoding="utf-8")
     path.chmod(0o600)
+
+
+def test_discover_services_dedupes_plan_label_seen_in_manifest(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    _json_file(home / "install-state.json", {"services": [
+        {"kind": "launchd", "label": "org.example.dashboard", "path": str(home / "dashboard.plist")},
+    ]})
+    services = cw.discover_services(home, {"writers": [
+        {"id": "org.example.dashboard", "kind": "launchd", "state": "running",
+         "path": str(home / "dashboard.plist")},
+    ]})
+    assert [(svc.id, svc.kind, svc.target) for svc in services] == [
+        ("dashboard", "launchd", "org.example.dashboard"),
+    ]
+
+
+def test_run_blocks_on_running_writer_missing_from_stop_plan(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    ctrl = FakeController(_sample_services())
+    plan = _plan("ready", "MANAGED_PROJECT_SCOPE", 0, writers=[
+        {"id": "org.example.extra", "kind": "systemd-user", "state": "running",
+         "path": "/tmp/fixture-extra.service"},
+    ])
+    rc = cw.main(["run", "--home", str(home), "--dry-run", "--json"], controller=ctrl,
+                 cli_runner=lambda _cli, _args: _proc(0, stdout=json.dumps(plan)))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["reason"] == "CUTOVER_ACTIVE_WRITER"
+    assert [w["id"] for w in payload["active_writers"]] == ["org.example.extra"]
+    assert ctrl.events == []
+
+
+def test_rollback_refusal_without_writing_restarts_services(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    backup_dir = home / cw.BACKUPS_REL / "run-committed"
+    backup_dir.mkdir(parents=True, mode=0o700)
+    _json_file(backup_dir / "manifest.json", {"phase": "committed"})
+    ctrl = FakeController(_sample_services())
+
+    rc = cw.main(["rollback", "--home", str(home), "--backup", str(backup_dir), "--json"],
+                 controller=ctrl, cli_runner=lambda _cli, _args: _proc(2, stderr="CUTOVER_SOURCE_CHANGED\n"))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_BLOCKED
+    assert payload["reason"] == "CUTOVER_ROLLBACK_BLOCKED"
+    assert json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))["phase"] == "committed"
+    assert not (home / cw.SENTINEL_REL).exists()
+    assert {name for op, name in ctrl.events if op == "start"} == {svc.id for svc in _sample_services()}
+
+
+def test_rollback_restart_failure_lists_remaining_commands_not_rollback(tmp_path, capsys):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    backup_dir = home / cw.BACKUPS_REL / "run-committed"
+    backup_dir.mkdir(parents=True, mode=0o700)
+    _json_file(backup_dir / "manifest.json", {"phase": "committed"})
+    ctrl = FakeController(_sample_services(), fail_start_id="mail-server")
+
+    rc = cw.main(["rollback", "--home", str(home), "--backup", str(backup_dir), "--json"],
+                 controller=ctrl, cli_runner=lambda _cli, _args: _proc(0, stdout="CUTOVER_ROLLED_BACK\n"))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == cw.EXIT_UNKNOWN
+    assert payload["status"] == "ROLLBACK_RESTART_FAILED"
+    assert payload["rollback_command"] == ""
+    assert payload["recovery_steps"][0].endswith("bin/agentstack-mailctl start")
+    assert (home / cw.SENTINEL_REL).is_file()
+
+
+def test_launchd_start_waits_for_a_pid_and_names_the_job(tmp_path):
+    ctrl = cw.SystemServiceController(
+        platform="darwin", run_cmd=lambda _cmd, **_kw: _proc(0, stdout="state = running\npid = 123\n"),
+        sleep=lambda _s: None, timeout=0.01, poll_interval=0)
+    ctrl._wait_launchd_running("gui/1", "org.example.dashboard")
+
+    ctrl_missing = cw.SystemServiceController(
+        platform="darwin", run_cmd=lambda _cmd, **_kw: _proc(0, stdout="state = waiting\n"),
+        sleep=lambda _s: None, timeout=0.01, poll_interval=0)
+    with pytest.raises(cw.ServiceControlError, match="org.example.dashboard did not start"):
+        ctrl_missing._wait_launchd_running("gui/1", "org.example.dashboard")
+
+
+def test_cli_runner_does_not_time_out_apply_or_rollback(monkeypatch):
+    seen = []
+
+    def run(_cmd, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return _proc(0)
+
+    monkeypatch.setattr(cw.subprocess, "run", run)
+    cw._default_cli_runner(Path("cli"), ["apply", "--home", "home"])
+    cw._default_cli_runner(Path("cli"), ["rollback", "--backup", "backup"])
+    cw._default_cli_runner(Path("cli"), ["plan"])
+    assert seen == [None, None, 120]
 
 
 def test_scope_python_prefers_recorded_mail_venv_over_configured_python(tmp_path, monkeypatch):
@@ -1046,6 +1220,146 @@ def _run_installer_helpers(
         timeout=30,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_e2e_installed_layout_cutover_run_completes(tmp_path, monkeypatch, capsys):
+    """An install.sh payload must run apply end to end, not only from a checkout."""
+    tmp_path = tmp_path.resolve()
+    source, projects = legacy_fixture(SimpleNamespace(root=tmp_path))
+    source.mail.parent.chmod(0o700)
+    with closing(sqlite3.connect(source.mail)) as db, db:
+        db.execute("UPDATE file_reservations SET released_ts='2025-01-01T00:00:00Z'")
+
+    home, user, stubs = tmp_path / "stack", tmp_path / "user", tmp_path / "commands"
+    for folder in (home / "connections", home / "mail-service/runtime", home / "runtime",
+                   home / "bin", home / "hooks", home / "skills", user, stubs):
+        folder.mkdir(parents=True, mode=0o700)
+    home.chmod(0o700)
+    for name, body in {"tmux": 'echo "no server running on fixture-socket" >&2; exit 1',
+                       "systemctl": "exit 0", "launchctl": "exit 0",
+                       "systemd-run": "exit 0", "lsof": "exit 0"}.items():
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o700)
+    path_env = str(stubs) + os.pathsep + os.environ["PATH"]
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("TMPDIR", str(user))
+    monkeypatch.setenv("TMUX_TMPDIR", str(user))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT", str(user))
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TMUX_ROOT_ONLY", "1")
+    monkeypatch.setenv("AGENTSTACK_SCOPE_TOOL_DIRS", str(stubs))
+    monkeypatch.setenv("PATH", path_env)
+    monkeypatch.setenv("AGENTSTACK_SCOPE_SERVICE_MANAGER", "launchd" if sys.platform == "darwin" else "systemd")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("AGENTSTACK_PYTHON", sys.executable)
+    shim_dir = _process_table_shim(tmp_path / "process-shim")
+    inherited = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", str(shim_dir) + (os.pathsep + inherited if inherited else ""))
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/mcp"
+    signals = source.mail.parent / "offline-signals"
+    service_env = source.mail.parent / "service.env"
+    service_env.write_text(
+        f"AGENTSTACK_MAIL_DATABASE_URL=sqlite+aiosqlite:///{source.mail}\n"
+        f"AGENTSTACK_MAIL_STORAGE_ROOT={source.archive}\n"
+        f"AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR={signals}\n"
+        f"AGENTSTACK_MAIL_HTTP_HOST=127.0.0.1\nAGENTSTACK_MAIL_HTTP_PORT={port}\n",
+        encoding="utf-8",
+    )
+    service_env.chmod(0o600)
+    deployment = source.mail.parent / "deployment.json"
+    _json_file(deployment, {
+        "kind": "orrery-mail-deployment-v1", "source_id": "fixture-build",
+        "state_root": str(source.mail.parent), "service_env": str(service_env), "mcp_url": url,
+        "installed_capabilities": {"instance_origin_key_v1": True},
+    })
+    _exports_file(home / "env.sh", AGENTSTACK_PROJECT_KEY=projects[1],
+                  AGENTSTACK_EXTRA_PROTECTED_ROOTS="", AGENTSTACK_MAIL_DB=source.mail,
+                  AGENTSTACK_MCP_URL=url, AGENTSTACK_PYTHON=sys.executable)
+    _json_file(home / "install-state.json", {
+        "repo_root": str(ROOT),
+        "agent_mail": {"deployment_identified": True, "service_env": str(service_env),
+                       "deployment_metadata": str(deployment)},
+        "env": {"AGENTSTACK_PROJECT_KEY": projects[1]},
+    })
+    _json_file(home / "connections/local.json", {
+        "kind": "orrery-mail-connection-v1", "mcp_url": url, "mail_env": str(service_env),
+    })
+    bridge = home / "integrations/codex_app"
+    bridge.mkdir(parents=True, mode=0o700)
+    _exports_file(bridge / "env.sh", AGENTSTACK_PROJECT_KEY=projects[2], AGENTSTACK_MCP_URL=url,
+                  AGENTSTACK_CODEX_APP_DELIVERY_DB=source.delivery, AGENTSTACK_SIGNALS_DIR=signals)
+    _json_file(bridge / "install-state.json", {
+        "tool": "agentstack-codex-app", "install_dir": str(bridge),
+        "runtime_dir": str(source.delivery.parent), "project_key": projects[2],
+        "agent_mail_url": url, "signals_dir": str(signals),
+        "service": {"kind": "nohup", "pidfile": str(source.delivery.parent / "bridge-supervisor.pid")},
+    })
+
+    _run_installer_helpers(
+        home, user, path_env,
+        project_key=projects[1], mail_db=source.mail, mail_env=service_env,
+        mail_deployment=deployment, mcp_url=url, port=port, python_path=str(shim_dir),
+    )
+    assert (home / "bin/lib/scope_namespace/namespace_plan.py").is_file()
+    with open(home / "bin/lib/scope_migrate_checks.py", "a", encoding="utf-8") as stream:
+        stream.write("\n_process_table = lambda **kwargs: []\n")
+    for path in tmp_path.rglob("*"):
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o700)
+
+    pidfile = home / "mail-service/runtime/agentstack-mail.pid"
+    services = [
+        cw.ManagedService("dashboard", "systemd-user", "org.example.dashboard.service"),
+        cw.ManagedService("mail-server", "nohup", str(pidfile), is_mail=True),
+    ]
+    ctrl = EphemeralMailController("127.0.0.1", port, pidfile, services)
+    ctrl.start_mail_listener()
+    holder = sqlite3.connect(source.mail)
+    assert holder.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    holder.execute("PRAGMA wal_autocheckpoint=0")
+    with holder:
+        holder.execute("UPDATE file_reservations SET released_ts='2025-01-02T00:00:00Z'")
+    wal = Path(str(source.mail) + "-wal")
+    assert wal.stat().st_size > 0
+    original_stop = ctrl.stop_service
+    def stop_and_close(h, svc):
+        if svc.is_mail:
+            holder.close()
+        original_stop(h, svc)
+    ctrl.stop_service = stop_and_close
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "installed_cutover_wrapper", home / "bin/lib/cutover_wrapper.py")
+        installed = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = installed
+        spec.loader.exec_module(installed)
+        dry = installed.main(["run", "--home", str(home), "--canonical-project-id", "1",
+                              "--dry-run", "--json"], controller=ctrl)
+        dry_out = json.loads(capsys.readouterr().out)
+        assert dry == 0, dry_out
+        assert dry_out["status"] == "DRY_RUN" and dry_out["stage"] == "ok"
+        assert dry_out["caution"] == installed.ROLLBACK_CAUTION
+        assert ctrl.events == []
+        rc = installed.main(["run", "--home", str(home), "--canonical-project-id", "1", "--json"],
+                            controller=ctrl)
+        run_out = json.loads(capsys.readouterr().out)
+        assert rc == 0, run_out
+        assert run_out["status"] == "CUTOVER_COMPLETE"
+        assert run_out["caution"] == installed.ROLLBACK_CAUTION
+        assert Path(run_out["backup"]).joinpath("manifest.json").is_file()
+        assert not (home / installed.SENTINEL_REL).exists()
+        assert query(source.mail, "SELECT value FROM namespace_metadata WHERE key='scope_mode'") == [("instance",)]
+        assert read_scope(home).canonical_project_key == projects[1]
+        assert ctrl.events == [
+            ("stop", "dashboard"), ("stop", "mail-server"),
+            ("start", "mail-server"), ("mail_ready", url), ("start", "dashboard"),
+        ]
+    finally:
+        ctrl.stop_mail_listener()
 
 
 def test_e2e_legacy_macos_style_upgrade_install_and_preflight_ready(tmp_path, monkeypatch):

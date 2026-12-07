@@ -1971,6 +1971,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             action.add_argument("--backup", type=Path, required=True,
                                 help="path to the private backup reported by apply")
+    rehearse_parser = commands.add_parser("rehearse", help="stage disposable copies without stopping services")
+    rehearse_parser.add_argument("--home", required=True, help="the installed Telemetry directory")
+    rehearse_parser.add_argument("--canonical-project-id", type=int)
+    rehearse_parser.add_argument(FLAG_KEEP_LEGACY, action="store_true")
     args = parser.parse_args(argv)
     if args.command != "plan":
         root = _source_root()
