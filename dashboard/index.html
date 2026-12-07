@@ -2291,10 +2291,11 @@
     font-family:var(--mono);font-size:9px;font-weight:500}
   .peer-clouds-layer{pointer-events:none}
   .peer-cloud{transition:opacity .18s ease}
-  .peer-cloud.tone-local{--cloud-rgb:242,182,90;--cloud-ink:#f2b65a}
-  .peer-cloud.tone-peer-a{--cloud-rgb:104,182,214;--cloud-ink:#68b6d6}
-  .peer-cloud.tone-peer-b{--cloud-rgb:174,146,224;--cloud-ink:#ae92e0}
-  .peer-cloud.tone-peer-c{--cloud-rgb:218,134,168;--cloud-ink:#da86a8}
+  .peer-cloud.tone-local{--cloud-rgb:242,182,90;--cloud-ink:#f2b65a;--cloud-ink-light:#8a5608}
+  .peer-cloud.tone-peer-a{--cloud-rgb:104,182,214;--cloud-ink:#68b6d6;--cloud-ink-light:#1b6582}
+  .peer-cloud.tone-peer-b{--cloud-rgb:180,142,240;--cloud-ink:#b48ef0;--cloud-ink-light:#5a3c96}
+  .peer-cloud.tone-peer-c{--cloud-rgb:99,201,138;--cloud-ink:#63c98a;--cloud-ink-light:#1f6f42}
+  .peer-cloud.tone-peer-d{--cloud-rgb:232,127,154;--cloud-ink:#e87f9a;--cloud-ink-light:#8f2b48}
   .peer-cloud-veil{opacity:.85}
   .peer-cloud-core{opacity:.92}
   .peer-cloud-pill{
@@ -2302,15 +2303,45 @@
   .peer-cloud-text{
     font-family:var(--mono);font-size:10px;font-weight:600;
     letter-spacing:.08em;fill:var(--cloud-ink)}
+  .peer-cloud-shape{fill:var(--cloud-ink)}
+  .peer-cloud-emoji{
+    font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+    font-size:11px;line-height:1}
   #net.focus .peer-cloud{opacity:.48}
-  html[data-color-theme="light"] .peer-cloud.tone-local{--cloud-ink:#8a5608}
-  html[data-color-theme="light"] .peer-cloud.tone-peer-a{--cloud-ink:#1b6582}
-  html[data-color-theme="light"] .peer-cloud.tone-peer-b{--cloud-ink:#5a3c96}
-  html[data-color-theme="light"] .peer-cloud.tone-peer-c{--cloud-ink:#91325a}
+  html[data-color-theme="light"] #net .peer-cloud .peer-cloud-text,
+  html[data-color-theme="light"] #net .peer-cloud .peer-cloud-shape{
+    fill:var(--cloud-ink-light,color-mix(in srgb,var(--cloud-color,var(--cloud-ink)) 62%,#14120e))}
+  html[data-color-theme="light"] #net .peer-cloud[data-custom-color="1"] .peer-cloud-text,
+  html[data-color-theme="light"] #net .peer-cloud[data-custom-color="1"] .peer-cloud-shape{
+    fill:color-mix(in srgb,var(--cloud-color,var(--cloud-ink)) 62%,#14120e)}
   html[data-color-theme="light"] .peer-cloud-veil{opacity:.95}
   html[data-color-theme="light"] .peer-cloud-core{opacity:1}
   html[data-color-theme="light"] .peer-cloud-pill{
     fill:rgba(252,250,245,.92);stroke:rgba(var(--cloud-rgb),.74);stroke-width:1.1}
+  #net .node.remote-node .ring{
+    stroke:var(--machine-color,#68b6d6);stroke-opacity:.55;opacity:1;stroke-width:1.25}
+  #net .node.remote-node.finished .ring,
+  #net .node.remote-node.gone .ring{opacity:.72}
+  #net .node.remote-node.retired .ring{opacity:.45}
+  #net .node.remote-node.selnode .ring{
+    opacity:1;stroke:var(--machine-color,var(--amber));stroke-opacity:1;stroke-width:1.45}
+  #net .node.remote-node.act-work .motion-ring{
+    stroke:var(--machine-color,#68b6d6);opacity:1;
+    filter:drop-shadow(0 0 4px rgb(var(--machine-rgb,104,182,214)/.72))}
+  .mobile #net .node.remote-node.act-work[data-decode-active] .motion-ring{
+    filter:drop-shadow(0 0 calc(max(.28,var(--decode-ring-glow,0))*14px) rgb(var(--machine-rgb,104,182,214)/max(.65,var(--decode-ring-glow,0))))}
+  .machine-badge{
+    display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
+  .machine-badge-shape{width:9px;height:9px;flex:none;display:inline-block}
+  .machine-badge-emoji{
+    font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+    font-size:11px;line-height:1;font-style:normal}
+  .machine-badge-name{color:var(--machine-color,inherit)}
+  html[data-color-theme="light"] .machine-badge-name,
+  html[data-color-theme="light"] .machine-badge-shape{
+    color:color-mix(in srgb,var(--machine-color,currentColor) 68%,#14120e)}
+  .lp-machines-list{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+  .peer-machines-legend{display:flex;flex-wrap:wrap;gap:6px 10px;margin:4px 0}
   .nettool{top:13px;left:14px;gap:6px}
   .win,.netinfo,.sel-toggle,.legend{
     background:rgba(17,20,25,.9);border:1px solid var(--hair);
@@ -2921,6 +2952,10 @@
           <circle cx="8" cy="8" r="6" pathLength="100"></circle>
         </svg>
         <span>working</span>
+      </div>
+      <div class="lp-row" id="lp-machines" hidden>
+        <span class="lp-key">Machines</span>
+        <span class="lp-machines-list" id="lp-machines-list"></span>
       </div>
     </div>
   </div>
@@ -35329,15 +35364,20 @@ async function netTick(){
         Object.assign(g,{
           machineId:n.machineId,machineName:n.machineName||n.machineId,
           machineGlyph:n.machineGlyph||(n.isRemote?'▲':'◆'),
+          machineGlyphId:n.machineGlyphId||'',
+          machineEmoji:n.machineEmoji||null,
+          machineColor:n.machineColor||'',
           machineTone:n.machineTone||(n.isRemote?'peer-a':'local'),
           isRemote:!!n.isRemote,displayName:n.displayName||n.name
         });
       }else{
         delete g.machineId; delete g.machineName; delete g.machineGlyph;
+        delete g.machineGlyphId; delete g.machineEmoji; delete g.machineColor;
         delete g.machineTone; delete g.isRemote; delete g.displayName;
       }
     }
     for(const k of[...gmap.keys()])if(!seen.has(k))gmap.delete(k);
+    syncPeerLegend();
     graphStateAt=Date.now();
     refreshPanelButtons();
     gedges=peerMerged.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
@@ -35358,7 +35398,8 @@ async function netTick(){
       typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):null,
       g.model||'',g.provider||'',providerKeyFor(g),g.deg,
       g.annot&&g.annot.emoji||'',g.annot&&g.annot.role||'',
-      g.machineId||'',g.displayName||'',g.isRemote?1:0
+      g.machineId||'',g.machineName||'',g.machineGlyph||'',g.machineGlyphId||'',
+      g.machineEmoji||'',g.machineColor||'',g.machineTone||'',g.displayName||'',g.isRemote?1:0
     ]).sort((a,b)=>a[0].localeCompare(b[0]));
     const edgeKey=gedges.map(e=>[e.source,e.target,+e.count||0])
       .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -35381,6 +35422,16 @@ async function netTick(){
 }
 
 const {assetURL,providerKeyFor,providerBadge,renderLiveStateBubble}=window.OrreryNetworkNode;
+
+function syncPeerLegend(){
+  const row=document.getElementById('lp-machines'),list=document.getElementById('lp-machines-list');
+  if(!row||!list)return;
+  const core=window.OrreryNetworkCore;
+  const machines=core&&core.collectMachines?core.collectMachines(gmap):[];
+  if(!machines.length||!core.machineBadgeNode){row.hidden=true;list.replaceChildren();return;}
+  row.hidden=false;
+  list.replaceChildren(...machines.map(m=>core.machineBadgeNode(m,m.isLocal)));
+}
 
 function buildEls(){
   document.getElementById('net').classList.toggle('dense',gmap.size>300);
@@ -35634,7 +35685,12 @@ function tipShow(name,ev){
   const _pt=_sci
     ? `<img class="gt-port" src="${portURL(_sci,true)}" alt="" `+
       `onerror="portraitFallback(this)">` : '';
-  const _mach=g.isRemote&&g.machineName?` · ${esc(g.machineGlyph||'▲')} ${esc(g.machineName)}`:'';
+  const _machCore=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  const _mach=g.isRemote&&g.machineName
+    ?(' · '+(_machCore&&_machCore.machineBadgeHtml
+      ?_machCore.machineBadgeHtml({name:g.machineName,glyph:g.machineGlyph,glyph_id:g.machineGlyphId,emoji:g.machineEmoji,color:g.machineColor,tone_token:g.machineTone},false)
+      :`${esc(g.machineGlyph||'▲')} ${esc(g.machineName)}`))
+    :'';
   gtip.innerHTML=
     `<div class="gt-hd">${_pt}<div class="gt-nm">`+
     `<span class="gt-led"></span>${esc(_label)}</div></div>`+

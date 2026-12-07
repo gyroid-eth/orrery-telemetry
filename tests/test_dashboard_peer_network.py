@@ -73,8 +73,9 @@ const tagged = new Map([['A', {x: 200, y: 300, state: 'run', machineId: 'm-a', m
 const elsT = c.buildElements(svgT, tagged, [], [], {widthMultiplier: 1, render}); c.paint(tagged, elsT, 13);
 const plain = new Map([['A', {x: 200, y: 300, state: 'run'}]]);
 const elsP = c.buildElements(svgP, plain, [], [], {widthMultiplier: 1, render}); c.paint(plain, elsP, 13);
-console.log(JSON.stringify({layers: svgT.querySelectorAll('.peer-clouds-layer').length, afterDefs: svgT.children[0].tag === 'defs' && svgT.children[1].attrs.class === 'peer-clouds-layer', clouds: svgT.querySelectorAll('.peer-cloud').length, labels: elsT.clouds.map(cl => cl.text.textContent), veilCx: elsT.clouds.map(cl => cl.veil.attrs.cx), plainLayers: svgP.querySelectorAll('.peer-clouds-layer').length, plainClouds: elsP.clouds.length, fitK: c.fit(tagged, {w: 1000, h: 600}).k}));""")
+console.log(JSON.stringify({layers: svgT.querySelectorAll('.peer-clouds-layer').length, afterDefs: svgT.children[0].tag === 'defs' && svgT.children[1].attrs.class === 'peer-clouds-layer', clouds: svgT.querySelectorAll('.peer-cloud').length, labels: elsT.clouds.map(cl => cl.labelText), names: elsT.clouds.map(cl => cl.text.textContent), shapes: elsT.clouds.map(cl => cl.shape && cl.shape.attrs['data-glyph-id']), veilCx: elsT.clouds.map(cl => cl.veil.attrs.cx), plainLayers: svgP.querySelectorAll('.peer-clouds-layer').length, plainClouds: elsP.clouds.length, fitK: c.fit(tagged, {w: 1000, h: 600}).k}));""")
     assert got["layers"] == 1 and got["afterDefs"] is True and got["clouds"] == 2 and got["labels"] == ["◆ node-a", "▲ node-b"]
+    assert got["names"] == ["node-a", "node-b"] and got["shapes"] == ["diamond", "triangle"]
     assert got["veilCx"] == ["200.0", "700.0"] and got["plainLayers"] == 0 and got["plainClouds"] == 0 and 0.3 <= got["fitK"] <= 2.0
 
 
@@ -107,9 +108,202 @@ def test_desktop_and_mobile_wire_peer_snapshot_with_valid_js(tmp_path: Path) -> 
     html = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
     m = re.search(r"async function netTick\(\)\{.*?\n\}", html, re.S)
     assert m is not None and "/api/peer-snapshot" in m.group(0) and "mergePeerSnapshot(" in m.group(0)
+    assert "machineColor" in m.group(0) and "machineEmoji" in m.group(0) and "machineGlyphId" in m.group(0)
+    assert "tone-peer-d" in html and "remote-node" in html
     mob = (ROOT / "dashboard/mobile/network_view.js").read_text(encoding="utf-8")
     assert "/view/peer-snapshot" in mob and "mergePeerSnapshot(" in mob
-    subprocess.run([node, "--check", str(ROOT / "dashboard/mobile/network_view.js")], check=True, capture_output=True, text=True, timeout=15)
+    assert "machineColor" in mob and "machineEmoji" in mob and "machineGlyphId" in mob
+    mob_html = (ROOT / "dashboard/mobile/index.html").read_text(encoding="utf-8")
+    assert "peer-machines-legend" in mob_html
+    for js_file in ("dashboard/network_core.js", "dashboard/network_node.js", "dashboard/mobile/network_view.js"):
+        subprocess.run([node, "--check", str(ROOT / js_file)], check=True, capture_output=True, text=True, timeout=15)
     for idx, src in enumerate(b for a, b in re.findall(r"<script([^>]*)>(.*?)</script>", html, re.S) if "src=" not in a and "application/json" not in a and b.strip()):
         p = tmp_path / f"inline_{idx}.js"; p.write_text(src, encoding="utf-8")
         subprocess.run([node, "--check", str(p)], check=True, capture_output=True, text=True, timeout=15)
+
+
+def test_merge_peer_snapshot_propagates_style_and_renders_emoji_vs_shapes() -> None:
+    got = _node("""
+const c = require('./dashboard/network_core.js');
+class StyleMap {
+  constructor() { this.map = {}; }
+  setProperty(k, v) { this.map[k] = String(v); }
+  getPropertyValue(k) { return this.map[k] || ''; }
+}
+class El {
+  constructor(tag, attrs = {}) {
+    this.tag = this.tagName = tag; this.attrs = {...attrs};
+    this.children = []; this.dataset = {}; this.textContent = '';
+    this.style = new StyleMap();
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener() {}
+  appendChild(e) { if (e.parent) e.parent.children = e.parent.children.filter(x => x !== e); this.children.push(e); e.parent = this; return e; }
+  insertBefore(e, ref) { const i = this.children.indexOf(ref); if (i < 0) return this.appendChild(e); this.children.splice(i, 0, e); e.parent = this; return e; }
+  get firstChild() { return this.children[0] || null; }
+  get nextSibling() { return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  querySelectorAll(sel) {
+    const parts = sel.split(',').map(s => s.trim()), out = [];
+    const match = (el, p) => p === 'defs' ? el.tag === 'defs' : p.startsWith('.') ? String(el.attrs.class || '').split(/\\s+/).includes(p.slice(1)) : p === '[data-peer-cloud-def="1"]' ? el.attrs['data-peer-cloud-def'] === '1' : false;
+    (function walk(el) { for (const ch of el.children) { if (parts.some(p => match(ch, p))) out.push(ch); walk(ch); } })(this);
+    return out;
+  }
+}
+global.document = {createElementNS: (_, t) => new El(t)};
+const nodes = [
+  {name: 'LocalLead', state: 'run', running: true},
+  {name: 'RemoteShadow@node-b', state: 'gone', running: false},
+];
+const snap = {
+  configured: true,
+  machines: [
+    {id: 'm-a', name: 'node-a', slug: 'node-a', glyph: '🚀', glyph_id: 'emoji', emoji: '🚀', color: '#f2b65a', tone_token: 'peer-b', isLocal: true, shareable: true},
+    {id: 'm-b', name: 'node-b', slug: 'node-b', glyph: '🍎', glyph_id: 'emoji', emoji: '🍎', color: '#112233', tone_token: 'peer-d', isLocal: false, shareable: true},
+    {id: 'm-c', name: 'node-c', slug: 'node-c', glyph: '⬢', glyph_id: 'hexagon', emoji: null, color: '#e87f9a', tone_token: 'peer-d', isLocal: false, shareable: true},
+    {id: 'm-d', name: 'node-d', slug: 'node-d', glyph: '■', tone_token: 'peer-c', isLocal: false, shareable: true},
+  ],
+  agents: [
+    {name: 'RemoteShadow', qualified_name: 'RemoteShadow@node-b', machine_id: 'm-b', machine_slug: 'node-b', isLocal: false, shareable: true, running: true},
+    {name: 'HexWorker', qualified_name: 'HexWorker@node-c', machine_id: 'm-c', machine_slug: 'node-c', isLocal: false, shareable: true, running: true},
+    {name: 'LegacyWorker', qualified_name: 'LegacyWorker@node-d', machine_id: 'm-d', machine_slug: 'node-d', isLocal: false, shareable: true, running: true},
+  ],
+  messages: [],
+};
+const merged = c.mergePeerSnapshot(nodes, [], [], snap);
+const gmap = new Map(merged.nodes.map((n, idx) => [n.name, {...n, x: 150 + idx * 180, y: 300}]));
+const machines = c.collectMachines(gmap);
+const svg = new El('svg');
+c.createDefs(svg);
+const els = c.buildElements(svg, gmap, [], [], {widthMultiplier: 1, render: n => new El('g', {class: 'node', name: n})});
+c.paint(gmap, els, 13);
+const defs = svg.querySelector('defs');
+const gradColors = {};
+for (const d of defs.children) {
+  if (d.tag === 'radialGradient' && d.attrs.id && d.attrs.id.startsWith('peer-cloud-')) {
+    gradColors[d.attrs.id] = d.children[0].attrs['stop-color'];
+  }
+}
+console.log(JSON.stringify({
+  mergedNodes: Object.fromEntries(merged.nodes.map(n => [n.name, {
+    glyph: n.machineGlyph, glyph_id: n.machineGlyphId, emoji: n.machineEmoji,
+    color: n.machineColor, tone: n.machineTone,
+  }])),
+  machines: machines.map(m => ({id: m.id, glyph: m.glyph, glyph_id: m.glyph_id, emoji: m.emoji, color: m.color, tone_token: m.tone_token})),
+  clouds: els.clouds.map(cl => ({
+    id: cl.machineId,
+    glyph_id: cl.glyph_id,
+    color: cl.color,
+    tone: cl.tone,
+    cloudRgb: cl.grp.style.getPropertyValue('--cloud-rgb'),
+    cloudInk: cl.grp.style.getPropertyValue('--cloud-ink'),
+    pillStroke: cl.pill.attrs.stroke,
+    textFill: cl.text.attrs.fill,
+    textContent: cl.text.textContent,
+    hasEmojiEl: Boolean(cl.emojiEl),
+    emojiText: cl.emojiEl ? cl.emojiEl.textContent : null,
+    emojiFont: cl.emojiEl ? cl.emojiEl.attrs.style : null,
+    shapeTag: cl.shape ? cl.shape.tag : null,
+    shapeGlyphId: cl.shape ? cl.shape.attrs['data-glyph-id'] : null,
+    shapeFill: cl.shape ? cl.shape.attrs.fill : null,
+    shapePoints: cl.shape ? cl.shape.attrs.points || null : null,
+    veilBoxShadow: cl.veil.style.getPropertyValue('box-shadow'),
+    coreBoxShadow: cl.core.style.getPropertyValue('box-shadow'),
+  })),
+  gradColors,
+}));""")
+    assert got["mergedNodes"]["LocalLead"] == {"glyph": "🚀", "glyph_id": "emoji", "emoji": "🚀", "color": "#f2b65a", "tone": "peer-b"}
+    assert got["mergedNodes"]["RemoteShadow@node-b"] == {"glyph": "🍎", "glyph_id": "emoji", "emoji": "🍎", "color": "#112233", "tone": "peer-d"}
+    assert got["mergedNodes"]["HexWorker@node-c"] == {"glyph": "⬢", "glyph_id": "hexagon", "emoji": None, "color": "#e87f9a", "tone": "peer-d"}
+    assert got["mergedNodes"]["LegacyWorker@node-d"] == {"glyph": "■", "glyph_id": "square", "emoji": None, "color": "#63c98a", "tone": "peer-c"}
+
+    by_cloud = {cl["id"]: cl for cl in got["clouds"]}
+    # Custom color #f2b65a overrides tone_token 'peer-b'
+    ca = by_cloud["m-a"]
+    assert ca["glyph_id"] == "emoji" and ca["hasEmojiEl"] is True and ca["emojiText"] == "🚀"
+    assert "Emoji" in (ca["emojiFont"] or "") and ca["shapeTag"] is None
+    assert ca["color"] == "#f2b65a" and ca["cloudRgb"] == "242, 182, 90" and ca["pillStroke"] == "#f2b65a" and ca["textFill"] == "#f2b65a"
+
+    # Remote custom emoji + custom hex color #112233
+    cb = by_cloud["m-b"]
+    assert cb["glyph_id"] == "emoji" and cb["hasEmojiEl"] is True and cb["emojiText"] == "🍎" and cb["shapeTag"] is None
+    assert cb["cloudRgb"] == "17, 34, 51" and cb["pillStroke"] == "#112233" and cb["textFill"] == "#112233"
+
+    # Automatic hexagon renders 6-point polygon with peer-d #e87f9a
+    cc = by_cloud["m-c"]
+    assert cc["glyph_id"] == "hexagon" and cc["hasEmojiEl"] is False and cc["shapeTag"] == "polygon"
+    assert cc["shapeGlyphId"] == "hexagon" and cc["shapeFill"] == "#e87f9a" and len(cc["shapePoints"].split()) == 6
+    assert cc["cloudRgb"] == "232, 127, 154" and cc["pillStroke"] == "#e87f9a"
+
+    # Older snapshot fallback uses tone_token palette (#63c98a) and square rect
+    cd = by_cloud["m-d"]
+    assert cd["glyph_id"] == "square" and cd["shapeTag"] == "rect" and cd["shapeGlyphId"] == "square"
+    assert cd["color"] == "#63c98a" and cd["pillStroke"] == "#63c98a"
+
+    # Zero-shadow Soft Nebula clouds and gradient stop colors match machine.color
+    for cl in got["clouds"]:
+        assert cl["veilBoxShadow"] == "" and cl["coreBoxShadow"] == ""
+    assert got["gradColors"]["peer-cloud-veil-0"] == "rgb(242, 182, 90)"
+    assert got["gradColors"]["peer-cloud-core-0"] == "rgb(242, 182, 90)"
+    assert got["gradColors"]["peer-cloud-veil-1"] == "rgb(17, 34, 51)"
+    assert got["gradColors"]["peer-cloud-veil-2"] == "rgb(232, 127, 154)"
+
+
+def test_network_node_remote_rings_and_badges_prefer_machine_color() -> None:
+    src = (
+        (ROOT / "dashboard/network_core.js").read_text()
+        + "\n"
+        + (ROOT / "dashboard/local_model_makers.js").read_text()
+        + "\n"
+        + (ROOT / "dashboard/network_node.js").read_text()
+    )
+    got = _node(f"""
+class StyleMap {{
+  constructor() {{ this.map = {{}}; }}
+  setProperty(k, v) {{ this.map[k] = String(v); }}
+  getPropertyValue(k) {{ return this.map[k] || ''; }}
+}}
+class El {{
+  constructor(tag) {{ this.tag = tag; this.attrs = {{}}; this.children = []; this.textContent = ''; this.dataset = {{}}; this.style = new StyleMap(); this.classList = {{add: x => this.attrs.class += ' ' + x}}; }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  appendChild(x) {{ this.children.push(x); return x; }}
+  insertBefore(x, b) {{ this.children.splice(this.children.indexOf(b), 0, x); }}
+  querySelectorAll() {{ return []; }}
+  addEventListener() {{}}
+}}
+global.document = {{
+  createElementNS: (_, t) => new El(t),
+  createElement: t => new El(t),
+}};
+global.window = {{}};
+Date.now = () => 0;
+{src}
+const api = window.OrreryNetworkNode, core = window.OrreryNetworkCore;
+const find = (el, pred) => pred(el) ? el : el.children.map(ch => find(ch, pred)).find(Boolean) || null;
+const loc = api.render('LocalLead', {{state: 'run', running: true, actState: 'work', role: 'none', isRemote: false, machineColor: '#112233'}});
+const remCustom = api.render('RemoteA@node-b', {{displayName: 'RemoteA', state: 'run', running: true, actState: 'work', role: 'none', isRemote: true, machineTone: 'peer-b', machineColor: '#f2b65a'}});
+const remPeerD = api.render('RemoteB@node-c', {{displayName: 'RemoteB', state: 'run', running: true, actState: 'work', role: 'none', isRemote: true, machineTone: 'peer-d'}});
+const badgeEmoji = core.machineBadgeHtml({{name: 'node-b', glyph: '🍎', glyph_id: 'emoji', emoji: '🍎', color: '#f2b65a', tone_token: 'peer-b'}}, false);
+const badgeHex = core.machineBadgeHtml({{name: 'node-c', glyph: '⬢', glyph_id: 'hexagon', color: '#e87f9a', tone_token: 'peer-d'}}, false);
+console.log(JSON.stringify({{
+  locClass: loc.attrs.class,
+  locRingStroke: find(loc, e => e.attrs.class === 'ring').attrs.stroke || null,
+  locMotionStroke: find(loc, e => e.attrs.class === 'motion-ring').attrs.stroke || null,
+  remClass: remCustom.attrs.class,
+  remMachineColor: remCustom.attrs['data-machine-color'],
+  remRing: find(remCustom, e => e.attrs.class === 'ring').attrs,
+  remMotion: find(remCustom, e => e.attrs.class === 'motion-ring').attrs,
+  peerDRing: find(remPeerD, e => e.attrs.class === 'ring').attrs,
+  badgeEmoji,
+  badgeHex,
+}}));""")
+    assert "remote-node" not in got["locClass"]
+    assert got["locRingStroke"] is None and got["locMotionStroke"] is None
+    assert "remote-node" in got["remClass"] and got["remMachineColor"] == "#f2b65a"
+    assert got["remRing"]["stroke"] == "#f2b65a" and got["remRing"]["stroke-opacity"] == "0.55"
+    assert got["remMotion"]["stroke"] == "#f2b65a"
+    assert got["peerDRing"]["stroke"] == "#e87f9a" and got["peerDRing"]["stroke-opacity"] == "0.55"
+    assert "machine-badge-emoji" in got["badgeEmoji"] and "<svg" not in got["badgeEmoji"] and "#f2b65a" in got["badgeEmoji"]
+    assert "machine-badge-shape" in got["badgeHex"] and "<polygon" in got["badgeHex"] and "#e87f9a" in got["badgeHex"]

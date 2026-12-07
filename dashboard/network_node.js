@@ -143,14 +143,42 @@ function renderLiveStateBubble(grp,actState){
   return bubble;
 }
 
+const REMOTE_TONE_COLOR={local:'#f2b65a','peer-a':'#68b6d6','peer-b':'#b48ef0','peer-c':'#63c98a','peer-d':'#e87f9a'};
+function remoteMachineColor(g){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.resolveMachineColor)return core.resolveMachineColor(g&&g.machineColor,g&&g.machineTone,false);
+  const raw=g&&typeof g.machineColor==='string'?g.machineColor.trim():'';
+  if(/^#[0-9a-fA-F]{6}$/.test(raw))return raw.toLowerCase();
+  const tone=g&&g.machineTone;
+  return (tone&&Object.hasOwn(REMOTE_TONE_COLOR,tone))?REMOTE_TONE_COLOR[tone]:'#68b6d6';
+}
+function hexToRgb(hex){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.hexToRgbString)return core.hexToRgbString(hex);
+  if(typeof hex!=='string'||!/^#[0-9a-fA-F]{6}$/.test(hex))return null;
+  return `${parseInt(hex.slice(1,3),16)}, ${parseInt(hex.slice(3,5),16)}, ${parseInt(hex.slice(5,7),16)}`;
+}
+
 function render(name,g,{selected=false,avatar=scientistOf}={}){
     const st=g.retired?'retired'
       :(g.state||(g.running?'run':g.present?'finished':'gone'));
     const selCls=selected?' selnode':'';
-    const cls=`node ${st} sp-${g.role}${selCls}`;
-    const grp=svgEl('g',{class:cls});
+    const isRemote=Boolean(g&&g.isRemote);
+    const remoteCls=isRemote?' remote-node':'';
+    const cls=`node ${st} sp-${g.role}${selCls}${remoteCls}`;
+    const machineColor=isRemote?remoteMachineColor(g):null;
+    const machineRgb=machineColor?hexToRgb(machineColor):null;
+    const grpAttrs={class:cls};
+    if(machineColor)grpAttrs['data-machine-color']=machineColor;
+    const grp=svgEl('g',grpAttrs);
+    if(machineColor&&grp.style){
+      grp.style.setProperty('--machine-color',machineColor);
+      if(machineRgb)grp.style.setProperty('--machine-rgb',machineRgb);
+    }
     grp.appendChild(svgEl('circle',{class:'node-halo',r:NR+11}));
-    grp.appendChild(svgEl('circle',{class:'ring',r:NR+1}));
+    const ringAttrs={class:'ring',r:NR+1};
+    if(machineColor){ringAttrs.stroke=machineColor;ringAttrs['stroke-opacity']='0.55';}
+    grp.appendChild(svgEl('circle',ringAttrs));
     if(st==='run'){
       const aw=g.actState||'wait';
       grp.classList.add('act-'+aw);
@@ -177,8 +205,9 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
       arc.setAttribute('stroke-dasharray',arcDash);
       grp.appendChild(arc);
     }
-    grp.appendChild(svgEl('circle',{
-      class:'motion-ring',r:NR+9,pathLength:100}));
+    const motionAttrs={class:'motion-ring',r:NR+9,pathLength:100};
+    if(machineColor)motionAttrs.stroke=machineColor;
+    grp.appendChild(svgEl('circle',motionAttrs));
     const labelName=(g&&g.displayName)||name;
     const pkey=avatar(labelName);
     if(pkey){

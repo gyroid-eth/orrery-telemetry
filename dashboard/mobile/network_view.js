@@ -58,7 +58,7 @@ class NetworkView{
   this.mail=mail.map(([,edge])=>edge);
   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
    roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn]);
-  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineTone||'',a.isRemote?1:0,
+  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
    a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_state,
    typeof a.ctx_used==='number'?Math.round(a.ctx_used):null,
    Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey(a)]));
@@ -87,7 +87,7 @@ class NetworkView{
  metadata(a){
   return {provider:a.provider,model:a.model,model_raw:a.model_raw||'',program:a.program||'',locality:a.locality,running:a.running===true,retired:a.retired,
    state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||'',
-   displayName:a.displayName||'',machineId:a.machineId||'',machineName:a.machineName||'',machineGlyph:a.machineGlyph||'',machineTone:a.machineTone||'',isRemote:a.isRemote===true,
+   displayName:a.displayName||'',machineId:a.machineId||'',machineName:a.machineName||'',machineGlyph:a.machineGlyph||'',machineGlyphId:a.machineGlyphId||'',machineEmoji:a.machineEmoji||null,machineColor:a.machineColor||'',machineTone:a.machineTone||'',isRemote:a.isRemote===true,
    decodeTps:Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey:ringAgentKey(a)};
  }
  // Match the desktop 4–256 tok/s log curve for spin and glow.
@@ -119,14 +119,16 @@ class NetworkView{
   }
  }
  refreshMetadata(){
-  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false;
+  const agents=new Map(this.agents.map(a=>[a.name,a]));let restack=false,workingRedrawn=false,cloudChanged=false;
   const priorPhases=this.captureWorkingRingPhases();
   for(const[name,g]of this.map){
    const meta=this.metadata(agents.get(name));
    if(!Object.keys(meta).some(key=>g[key]!==meta[key]))continue;
    const decodeOnly=Object.keys(meta).every(key=>g[key]===meta[key]||key==='decodeTps');
    restack=restack||['running','retired','state','actState'].some(key=>g[key]!==meta[key]);
+   cloudChanged=cloudChanged||['machineName','machineGlyph','machineGlyphId','machineEmoji','machineColor','machineTone'].some(key=>g[key]!==meta[key]);
    Object.assign(g,meta);
+   if(cloudChanged)continue;
    const entry=this.elements.node.get(name);
    // A decode-speed tick must not replace the <g>: replacing it would reset
    // the layout phase and restart the ring animation from zero.
@@ -136,6 +138,7 @@ class NetworkView{
    const focused=entry.grp===document.activeElement;
    entry.grp.replaceWith(node);entry.grp=node;if(focused)node.focus({preventScroll:true});
   }
+  if(cloudChanged){this.drawElements();return;}
   if(restack){
    const running=[],attention=[];
    for(const [name,g] of this.map){
@@ -292,12 +295,21 @@ class NetworkView{
    },events:{}
   });
   core.paint(this.map,this.elements,this.params.NSIZE);
+  this.syncMachineLegend();
   this.syncWorkingRings(priorPhases);
   if(this.highlighted)this.highlightLinks(this.highlighted);
   this.comets.raise();
   this.svg.appendChild(this.nameLayer);
   this.comets.placeCaptions();
   this.syncFocusNames();
+ }
+ syncMachineLegend(){
+  const el=document.getElementById('peer-machines-legend');
+  if(!el)return;
+  const machines=core.collectMachines?core.collectMachines(this.map):[];
+  if(!machines.length||!core.machineBadgeNode){el.hidden=true;el.replaceChildren();return;}
+  el.hidden=false;
+  el.replaceChildren(...machines.map(m=>core.machineBadgeNode(m,m.isLocal)));
  }
  highlightLinks(name){
   this.highlighted=this.map.has(name)?name:'';
@@ -411,6 +423,9 @@ class NetworkView{
    open.append(name);
    if(a.role){
     const role=document.createElement('span');role.textContent=a.role;open.append(role);
+   }
+   if(a.isRemote&&a.machineName&&core.machineBadgeNode){
+    open.append(core.machineBadgeNode({name:a.machineName,glyph:a.machineGlyph,glyph_id:a.machineGlyphId,emoji:a.machineEmoji,color:a.machineColor,tone_token:a.machineTone},false));
    }
    open.onclick=()=>this.onOpen?.(a.name);
    const focus=document.createElement('button');focus.type='button';focus.className='agent-result-focus icon-button';
