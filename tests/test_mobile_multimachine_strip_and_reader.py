@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -909,3 +910,19 @@ for (const file of [
     assert sc["workHeaders"] == 0 and sc["waitHeaders"] == 0
     assert sc["workButtons"] == ["LocalAlpha"]
     assert sc["waitButtons"] == ["LocalWaiter"]
+
+
+def test_mobile_css_resets_machine_badge_svg_inside_net_popover() -> None:
+    css = (ROOT / "dashboard" / "mobile" / "mobile.css").read_text(encoding="utf-8")
+    match = re.search(
+        r"#net\s+\.machine-badge\s+svg\s*,\s*#net\s+\.graph-status-machine\s+svg\s*\{([^}]*)\}",
+        css,
+    )
+    assert match is not None, "Expected #net .machine-badge svg, #net .graph-status-machine svg reset rule"
+    body = match.group(1)
+    assert re.search(r"position\s*:\s*static\b", body)
+    assert re.search(r"inset\s*:\s*auto\b", body)
+    w_match = re.search(r"width\s*:\s*(\d+(?:\.\d+)?)px\b", body)
+    h_match = re.search(r"height\s*:\s*(\d+(?:\.\d+)?)px\b", body)
+    assert w_match and float(w_match.group(1)) <= 14
+    assert h_match and float(h_match.group(1)) <= 14
