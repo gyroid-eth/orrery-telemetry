@@ -660,6 +660,6 @@ latencyの採取・集計は別の観測なので、この制約から成功や�
 rename・lock・signal/log/sourceのbyteは混ぜません。これは物理ディスクI/Oではありません。
 latencyしか採れなかったrunでJSON処理量の削減や支配要因を確定しないでください。
 
-前後はmode、source、Python/OS、fswatch、consumer、端末、通知設定、本文長、seedを固定し、
+前後はmode、source、Python/OS、signal の監視方式、consumer、端末、通知設定、本文長、seedを固定し、
 同時にtimerやlog/state/guardのcleanupを変えません。最後にoperatorが正規のcleanup/retireを確認します。
 この計測器自身は実identityや実サービスを作成・撤去しません。

@@ -187,7 +187,7 @@ def test_real_legacy_watcher_keeps_global_signal_and_delivers_healthy_legacy(tar
     copy_client_library(home)
     runner=home/'hooks/watch-once.sh';runner.parent.mkdir(mode=0o700,exist_ok=True)
     source=(ROOT/'hooks/watch_agent_mail_signals.sh').read_text()
-    source=source[:source.index('if command -v fswatch &>/dev/null; then')].replace('\nacquire_lock\n','\n# fixture: no daemon lock\n')
+    source=source[:source.index('watch_backend=""')].replace('\nacquire_lock\n','\n# fixture: no daemon lock\n')
     runner.write_text(source+'\nprocess_existing_signals\nwait\n')
     runtime=home/'runtime';signals=home/'mail/signals/projects/fixture/agents'
     for recipient,mid in [('Beta',1),('Gamma',2)]:

@@ -105,6 +105,33 @@ class LegacyConsumer:
                 environment[name] = dict.fromkeys(variables[name], '')
         return screens, environment
 
+    def _session_flag(self, session_id, name):
+        result = self.transport.command('show-environment', '-t', session_id, name)
+        return not result.returncode and result.stdout.rstrip('\n') == f'{name}=1'
+
+    def mail_preflight(self, session):
+        """Inspect the exact legacy target once before the watcher prepares input."""
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', session):
+            raise self.tmux['TargetError']('TMUX_TARGET_INPUT_INVALID')
+        target = self.admission(session, 'capture')['panes'][0]
+        session_id, pane = target['session_id'], target['pane_id']
+
+        if self._session_flag(session_id, 'AGENTSTACK_MAIL_DISABLED'):
+            return 'disabled'
+        result = self.transport.command('display-message', '-p', '-t', pane, MAIL_TARGET)
+        identity = result.stdout.strip()
+        if result.returncode or not MAIL_TARGET_VALUE.fullmatch(identity):
+            raise self.tmux['TargetError']('TMUX_TARGET_CHANGED')
+        _, observed_id, observed_name, _, observed_pane, process = identity.split('|')
+        if (observed_id, observed_name, observed_pane, int(process)) != (session_id, session, pane, target['pid']):
+            raise self.tmux['TargetError']('TMUX_TARGET_CHANGED')
+        gemini = self._session_flag(session_id, 'AGENTSTACK_GEMINI_INTERACTIVE')
+        try:
+            screen = self.transport.command('capture-pane', '-t', pane, '-p', '-S', '-5')
+        except self.tmux['TargetError']:
+            return f'1|{int(gemini)}|{identity}'
+        return f'{int(bool(screen.returncode))}|{int(gemini)}|{identity}\n{screen.stdout or ""}'
+
     def submit_text(self,pane,text,*,on_wait=None,notice=None,prepare_mcp=False,on_owned_draft=None,on_trace=None,
                     on_draft_failure=None,retry_pending=False,message_read=None,mail_target=None):
         if not re.fullmatch(r'%[0-9]+',pane):
@@ -123,6 +150,10 @@ class LegacyConsumer:
             observed = self.transport.command('display-message', '-p', '-t', pane, MAIL_TARGET)
             if observed.returncode or (observed.stdout or '').strip() != mail_target:
                 report_wait('pane_changed')
+                return 'refused'
+            # The watcher may have inspected the editor before Mail was disabled.
+            if self._session_flag(mail_target.split('|')[1], 'AGENTSTACK_MAIL_DISABLED'):
+                report_wait('mail_disabled')
                 return 'refused'
 
         def admitted():

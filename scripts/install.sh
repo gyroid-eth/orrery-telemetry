@@ -2429,8 +2429,10 @@ mail_update_decide() {
 }
 
 check_dependencies() {
-  if ! command -v fswatch >/dev/null 2>&1; then
-    warn "optional dependency 'fswatch' not found; mail watcher will use polling"
+  local mail_event_tool=fswatch
+  if [[ "$PREFLIGHT_OS" == "Linux" ]]; then mail_event_tool=inotifywait; fi
+  if ! command -v "$mail_event_tool" >/dev/null 2>&1; then
+    warn "optional dependency '$mail_event_tool' not found; mail watcher will use polling"
   fi
   if [[ "$PREFLIGHT_OS" == "Darwin" ]] && [[ "$TERMINAL" != "none" ]]; then
     if [[ ! -d /Applications/Ghostty.app && ! -d "$HOME/Applications/Ghostty.app" ]] && ! command -v ghostty >/dev/null 2>&1; then
