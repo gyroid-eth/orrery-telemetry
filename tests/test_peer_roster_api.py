@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agentstack_mail.peer_mail import PeerMailConfig, PeerMailRuntime
+from agentstack_mail.peer_mail import PeerMailConfig, PeerMailRuntime, default_machine_style
 from agentstack_mail.peer_mail_https import (
     AGENTS_PATH, PeerEndpoint, PeerMailDeliveryError, PeerMailHttpsClient, PeerMailHttpsServer, generate_self_signed_ip_cert,
 )
@@ -82,6 +82,7 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
             client_a = PeerMailHttpsClient(cert_path=ca["cert_path"], key_path=ca["key_path"], peers=[ep_b])
             res = client_a.get_agents("node-b", timeout=3.0)
             assert res["machine_label"] == "node-b" and isinstance(res["observed_at"], int)
+            assert res["machine_style"] == default_machine_style("node-b")
             assert res["peer_edges"] == [{"id": 101, "from_name": "Ghost", "from_machine": "node-a", "to_name": "AlphaNode", "subject": "Ping from A", "created_ts": 1796601600}]
             by_name = {a["name"]: a for a in res["agents"]}
             if mode == "dashboard":
@@ -156,7 +157,14 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
         by_m, by_a, by_msg = {m["peer_id"]: m for m in snap["machines"]}, {a["name"]: a for a in snap["agents"]}, {m["subject"]: m for m in snap["messages"]}
         assert snap["configured"] is True and snap["version"] == 1 and snap["synthetic"] is False
         assert by_m["node-local"]["isLocal"] is True and by_m["node-peer"]["connection"]["state"] == "connected" and by_m["node-down"]["connection"]["state"] == "offline"
+        for lbl in ("node-local", "node-peer", "node-down"):
+            exp = server._default_machine_style(lbl)
+            assert by_m[lbl]["glyph"] == exp["glyph"] and by_m[lbl]["glyph_id"] == exp["glyph_id"]
+            assert by_m[lbl]["emoji"] is None and by_m[lbl]["color"] == exp["color"]
+            assert by_m[lbl]["tone_token"] == exp["tone_token"] and by_m[lbl]["pattern_id"] == exp["pattern_id"]
         assert set(by_a) == {"LocalLead", "LocalBot", "RemoteCoder"} and by_a["LocalBot"]["category"] == "bot"
+        assert by_a["LocalLead"]["machine_color"] == server._default_machine_style("node-local")["color"]
+        assert by_a["RemoteCoder"]["machine_color"] == server._default_machine_style("node-peer")["color"]
         assert by_a["LocalLead"]["party_key"] == "v1:peer-node-local:7" and by_a["LocalLead"]["ctx_used"] == 12000 and "registration_token" not in by_a["LocalLead"]
         rc = by_a["RemoteCoder"]
         assert rc["party_key"] == "v1:peer-node-peer:99" and rc["parent_agent"] == "PeerLead" and rc["ctx_used"] == 9000 and "secret_key" not in rc

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import http.client
 import json
 import os
@@ -38,6 +39,15 @@ from .peer_mail_https import (
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
+    ("◆", "diamond", "solid", "local", "#f2b65a"),
+    ("▲", "triangle", "dashed", "peer-a", "#68b6d6"),
+    ("●", "circle", "dotted", "peer-b", "#b48ef0"),
+    ("■", "square", "double", "peer-c", "#63c98a"),
+    ("⬢", "hexagon", "dashed", "peer-d", "#e87f9a"),
+)
+MACHINE_STYLE_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+MACHINE_STYLE_MAX_EMOJI_LEN = 16
 RELAY_PATH_PREFIX = "/v1/relay/"
 MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
 MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -277,6 +287,94 @@ def validate_peer_label(value: Any, *, field: str = "label") -> str:
     return value
 
 
+def default_machine_style(label: str) -> dict[str, Any]:
+    """Return the deterministic cross-machine default style for a canonical machine label."""
+    canonical = str(label or "").strip().lower()
+    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(MACHINE_STYLE_PALETTE)
+    glyph, glyph_id, pattern_id, tone_token, color = MACHINE_STYLE_PALETTE[idx]
+    return {
+        "glyph": glyph,
+        "glyph_id": glyph_id,
+        "emoji": None,
+        "color": color,
+        "tone_token": tone_token,
+        "pattern_id": pattern_id,
+        "custom": False,
+    }
+
+
+def validate_machine_style_emoji(raw: Any) -> tuple[str | None, str | None]:
+    """Strictly validate an optional custom machine emoji; return (value_or_none, error_or_none)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "emoji must be a string or null"
+    if raw == "":
+        return None, None
+    if any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF or c in "\u2028\u2029"
+        for c in raw
+    ):
+        return None, "emoji must not contain control characters or newlines"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if any(c.isspace() for c in val):
+        return None, "emoji must not contain whitespace"
+    if "<" in val or ">" in val:
+        return None, "emoji must not contain HTML angle brackets"
+    if len(val) > MACHINE_STYLE_MAX_EMOJI_LEN:
+        return None, f"emoji must be at most {MACHINE_STYLE_MAX_EMOJI_LEN} characters"
+    return val, None
+
+
+def validate_machine_style_color(raw: Any) -> tuple[str | None, str | None]:
+    """Strictly validate an optional #rrggbb color; return (normalized_or_none, error_or_none)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "color must be a string or null"
+    if raw == "":
+        return None, None
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in raw):
+        return None, "color must not contain control characters"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if not MACHINE_STYLE_HEX_RE.fullmatch(val):
+        return None, "color must be a 6-digit hex color (#rrggbb)"
+    return val.lower(), None
+
+
+def resolve_machine_style(label: str, raw_style: Any = None) -> dict[str, Any]:
+    """Merge optional custom emoji/color with deterministic defaults, failing softly on invalid fields."""
+    auto = default_machine_style(label)
+    emoji: str | None = None
+    color: str | None = None
+    raw_custom: Any = None
+    if isinstance(raw_style, Mapping):
+        parsed_emoji, emoji_err = validate_machine_style_emoji(raw_style.get("emoji"))
+        if emoji_err is None:
+            emoji = parsed_emoji
+        parsed_color, color_err = validate_machine_style_color(raw_style.get("color"))
+        if color_err is None:
+            color = parsed_color
+        raw_custom = raw_style.get("custom")
+    custom = bool(
+        emoji is not None
+        or (color is not None and (color != auto["color"] or raw_custom is not False))
+    )
+    return {
+        "glyph": emoji if emoji is not None else auto["glyph"],
+        "glyph_id": "emoji" if emoji is not None else auto["glyph_id"],
+        "emoji": emoji,
+        "color": color if color is not None else auto["color"],
+        "tone_token": auto["tone_token"],
+        "pattern_id": auto["pattern_id"],
+        "custom": custom,
+    }
+
+
 def parse_peer_address(raw: str, known_labels: AbstractSet[str]) -> tuple[str, str] | None:
     """Parse '@?Name@label' ONLY when label (case-insensitive) is in known_labels."""
     if not isinstance(raw, str) or not known_labels:
@@ -351,6 +449,8 @@ class PeerMailConfig:
     retry_delay_seconds: float = 1.0
     handshake_timeout_seconds: float = 5.0
     request_timeout_seconds: float = 10.0
+    machine_style: dict[str, Any] | None = None
+    config_path: Path | None = None
 
 
 def _resolve_config_path(raw: Any, base_dir: Path, *, field: str) -> Path:
@@ -435,6 +535,8 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         retry_delay_seconds=float(data.get("retry_delay_seconds", 1.0)),
         handshake_timeout_seconds=float(data.get("handshake_timeout_seconds", 5.0)),
         request_timeout_seconds=float(data.get("request_timeout_seconds", 10.0)),
+        machine_style=resolve_machine_style(self_label, data.get("machine_style")),
+        config_path=cfg_path.resolve(),
     )
 
 
@@ -772,8 +874,10 @@ class PeerMailRuntime:
         *,
         db_path: str | Path | None = None,
         database_url: str | None = None,
+        config_path: str | Path | None = None,
     ) -> None:
         self.config = config
+        self._config_path: Path | None = Path(config_path) if config_path is not None else config.config_path
         resolved_db = Path(db_path) if db_path is not None else sqlite_path_from_database_url(database_url)
         if resolved_db is None:
             raise ValueError("PeerMailRuntime requires a file-backed SQLite db_path or database_url")
@@ -790,6 +894,8 @@ class PeerMailRuntime:
         self._handler_lock = threading.Lock()
         self._roster_cache_lock = threading.Lock()
         self._roster_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._style_lock = threading.Lock()
+        self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any]] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
         self._started = False
@@ -921,12 +1027,57 @@ class PeerMailRuntime:
     def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
         return self._collect_dashboard_agents_with_state()[0]
 
+    def _resolve_style_config_path(self) -> tuple[Path | None, bool]:
+        if self._config_path is not None:
+            return self._config_path, False
+        if self.config.machine_style is None:
+            env_cfg = (os.environ.get("AGENTSTACK_MAIL_PEER_CONFIG") or "").strip()
+            if env_cfg:
+                return Path(env_cfg).expanduser(), True
+            candidate = self.db_path.parent / "peer-mail.json"
+            if candidate.is_file():
+                return candidate, True
+        return None, False
+
+    def _current_machine_style(self) -> dict[str, Any]:
+        cfg_path, check_self_label = self._resolve_style_config_path()
+        if cfg_path is not None:
+            try:
+                st = cfg_path.stat()
+                file_key = (st.st_mtime_ns, st.st_size, st.st_ino)
+                path_str = str(cfg_path)
+            except OSError:
+                return resolve_machine_style(self.config.self_label, self.config.machine_style)
+            with self._style_lock:
+                cached = self._style_cache
+            if cached is not None and cached[0] == path_str and cached[1] == file_key:
+                return dict(cached[2])
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("peer-mail config must be a JSON object")
+                if check_self_label:
+                    cfg_self = str(data.get("self_label") or "").strip().lower()
+                    if cfg_self != self.config.self_label.lower():
+                        return resolve_machine_style(self.config.self_label, self.config.machine_style)
+                resolved = resolve_machine_style(self.config.self_label, data.get("machine_style"))
+            except Exception:
+                if cached is not None:
+                    return dict(cached[2])
+                return resolve_machine_style(self.config.self_label, self.config.machine_style)
+            with self._style_lock:
+                self._style_cache = (path_str, file_key, dict(resolved))
+            return resolved
+        return resolve_machine_style(self.config.self_label, self.config.machine_style)
+
     def collect_local_roster(self) -> dict[str, Any]:
         agents, stale = self._collect_dashboard_agents_with_state()
+        machine_style = self._current_machine_style()
         if agents is None:
             return {
                 "machine_label": self.config.self_label,
                 "observed_at": int(time.time()),
+                "machine_style": machine_style,
                 "agents": [],
                 "roster_observed": False,
                 "roster_stale": True,
@@ -935,6 +1086,7 @@ class PeerMailRuntime:
         return {
             "machine_label": self.config.self_label,
             "observed_at": int(time.time()),
+            "machine_style": machine_style,
             "agents": agents,
             "roster_observed": True,
             "roster_stale": stale,
@@ -1089,6 +1241,9 @@ class PeerMailRuntime:
 __all__ = [
     "AGENT_NAME_PATTERN",
     "LABEL_PATTERN",
+    "MACHINE_STYLE_HEX_RE",
+    "MACHINE_STYLE_MAX_EMOJI_LEN",
+    "MACHINE_STYLE_PALETTE",
     "MAX_RELAY_POST_BYTES",
     "RELAY_ALLOWED_GET_PATHS",
     "RELAY_ALLOWED_POST_PATHS",
@@ -1100,10 +1255,14 @@ __all__ = [
     "PeerMailDeliveryError",
     "PeerMailRuntime",
     "collect_inbound_peer_edges",
+    "default_machine_style",
     "discover_default_peer_config",
     "load_peer_mail_config",
     "parse_peer_address",
+    "resolve_machine_style",
     "sqlite_path_from_database_url",
+    "validate_machine_style_color",
+    "validate_machine_style_emoji",
     "validate_peer_label",
     "validate_relay_target",
 ]

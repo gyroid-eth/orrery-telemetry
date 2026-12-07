@@ -22,6 +22,7 @@ import hmac
 import http.client
 import importlib.util
 import inspect
+import ipaddress
 import json
 import logging
 import math
@@ -15728,14 +15729,114 @@ _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     "/view/terminal/answer",
     "/view/terminal/escape",
 })
-_PEER_REMOTE_STYLES = (
-    ("▲", "triangle", "dashed", "peer-a"),
-    ("●", "circle", "dotted", "peer-b"),
-    ("■", "square", "double", "peer-c"),
+_PEER_STYLE_PALETTE = (
+    ("◆", "diamond", "solid", "local", "#f2b65a"),
+    ("▲", "triangle", "dashed", "peer-a", "#68b6d6"),
+    ("●", "circle", "dotted", "peer-b", "#b48ef0"),
+    ("■", "square", "double", "peer-c", "#63c98a"),
+    ("⬢", "hexagon", "dashed", "peer-d", "#e87f9a"),
 )
+_PEER_STYLE_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_PEER_STYLE_MAX_EMOJI_LEN = 16
+_PEER_STYLE_MAX_BODY_BYTES = 4096
+_PEER_STYLE_WRITE_LOCK = threading.Lock()
 _PEER_SNAPSHOT_LOCK = threading.Lock()
 _PEER_SNAPSHOT_CACHE: dict[tuple[str, str, str], dict] = {}
 _PEER_LAST_LIVE_ROSTER: dict[str, dict] = {}
+
+
+def _is_loopback_client(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            return ip.ipv4_mapped.is_loopback
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _default_machine_style(label: str) -> dict:
+    canonical = str(label or "").strip().lower()
+    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(_PEER_STYLE_PALETTE)
+    glyph, glyph_id, pattern_id, tone_token, color = _PEER_STYLE_PALETTE[idx]
+    return {
+        "glyph": glyph,
+        "glyph_id": glyph_id,
+        "emoji": None,
+        "color": color,
+        "tone_token": tone_token,
+        "pattern_id": pattern_id,
+        "custom": False,
+    }
+
+
+def _validate_machine_style_emoji(raw) -> tuple[str | None, str | None]:
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "emoji must be a string or null"
+    if raw == "":
+        return None, None
+    if any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF or c in "\u2028\u2029"
+        for c in raw
+    ):
+        return None, "emoji must not contain control characters or newlines"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if any(c.isspace() for c in val):
+        return None, "emoji must not contain whitespace"
+    if "<" in val or ">" in val:
+        return None, "emoji must not contain HTML angle brackets"
+    if len(val) > _PEER_STYLE_MAX_EMOJI_LEN:
+        return None, f"emoji must be at most {_PEER_STYLE_MAX_EMOJI_LEN} characters"
+    return val, None
+
+
+def _validate_machine_style_color(raw) -> tuple[str | None, str | None]:
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "color must be a string or null"
+    if raw == "":
+        return None, None
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in raw):
+        return None, "color must not contain control characters"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if not _PEER_STYLE_HEX_RE.fullmatch(val):
+        return None, "color must be a 6-digit hex color (#rrggbb)"
+    return val.lower(), None
+
+
+def _resolve_machine_style(label: str, raw_style=None) -> dict:
+    auto = _default_machine_style(label)
+    emoji = None
+    color = None
+    raw_custom = None
+    if isinstance(raw_style, dict):
+        parsed_emoji, emoji_err = _validate_machine_style_emoji(raw_style.get("emoji"))
+        if emoji_err is None:
+            emoji = parsed_emoji
+        parsed_color, color_err = _validate_machine_style_color(raw_style.get("color"))
+        if color_err is None:
+            color = parsed_color
+        raw_custom = raw_style.get("custom")
+    custom = bool(
+        emoji is not None
+        or (color is not None and (color != auto["color"] or raw_custom is not False))
+    )
+    return {
+        "glyph": emoji if emoji is not None else auto["glyph"],
+        "glyph_id": "emoji" if emoji is not None else auto["glyph_id"],
+        "emoji": emoji,
+        "color": color if color is not None else auto["color"],
+        "tone_token": auto["tone_token"],
+        "pattern_id": auto["pattern_id"],
+        "custom": custom,
+    }
 
 
 def _sanitize_peer_relay_header(raw: str | None, *, max_len: int = 256) -> str | None:
@@ -15856,7 +15957,14 @@ def _load_peer_snapshot_config() -> dict | None:
         except Exception:
             continue
         peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp}
-    return {"self_label": self_label, "tls_cert_path": str(cert_path), "tls_key_path": str(key_path), "peers": peers}
+    return {
+        "config_path": str(cfg_path),
+        "self_label": self_label,
+        "tls_cert_path": str(cert_path),
+        "tls_key_path": str(key_path),
+        "machine_style": _resolve_machine_style(self_label, data.get("machine_style")),
+        "peers": peers,
+    }
 
 
 def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
@@ -16049,6 +16157,8 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         "name": name, "qualified_name": f"{name}@{machine['slug']}",
         "machine_id": machine["id"], "machine_name": machine["name"], "machine_slug": machine["slug"],
         "machine_glyph": machine["glyph"], "machine_glyph_id": machine["glyph_id"],
+        "machine_emoji": machine.get("emoji"), "machine_color": machine.get("color"),
+        "machine_tone_token": machine.get("tone_token"),
         "machine_pattern_id": machine["pattern_id"], "isLocal": is_local, "shareable": True,
         "running": running, "act_state": str(raw.get("act_state") or "").strip() or ("wait" if running else "unknown"),
         "presence_observed": True if is_local else bool(raw.get("presence_observed", False)),
@@ -16084,9 +16194,14 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
         cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
         last_live = _get_last_live_roster(peer)
     if cached is not None and (time.monotonic() - cached["fetched_at"]) < _PEER_SNAPSHOT_TTL:
+        cached_style = (
+            dict(cached["machine_style"])
+            if isinstance(cached.get("machine_style"), dict)
+            else _default_machine_style(peer["label"])
+        )
         return (
             "connected", "Connected", bool(cached.get("directory_stale", False)), cached["synced_at"],
-            "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []),
+            "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []), cached_style,
         )
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
@@ -16094,6 +16209,12 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
         raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
+        raw_style = resp.get("machine_style")
+        advertised_style = (
+            _resolve_machine_style(peer["label"], raw_style)
+            if isinstance(raw_style, dict)
+            else None
+        )
         roster_observed = resp.get("roster_observed")
         roster_stale = bool(resp.get("roster_stale", False))
         unobserved_or_stale_empty = (roster_observed is False) or (roster_stale and not raw_agents)
@@ -16106,34 +16227,66 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
             else:
                 retained_agents = []
                 synced_at = None
+            if advertised_style is not None:
+                effective_style = advertised_style
+            elif last_live is not None and isinstance(last_live.get("machine_style"), dict):
+                effective_style = dict(last_live["machine_style"])
+            else:
+                effective_style = _default_machine_style(peer["label"])
             with _PEER_SNAPSHOT_LOCK:
                 _PEER_SNAPSHOT_CACHE[cache_key] = {
                     "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": True,
                     "agents": list(retained_agents), "peer_edges": list(raw_edges),
+                    "machine_style": dict(effective_style),
                 }
-            return ("connected", "Connected", True, synced_at, "verified", None, list(retained_agents), list(raw_edges))
+            return (
+                "connected", "Connected", True, synced_at, "verified", None,
+                list(retained_agents), list(raw_edges), dict(effective_style),
+            )
         synced_at = int(time.time())
         directory_stale = roster_stale
+        effective_style = (
+            advertised_style if advertised_style is not None else _default_machine_style(peer["label"])
+        )
         with _PEER_SNAPSHOT_LOCK:
             _PEER_LAST_LIVE_ROSTER[peer["label"]] = {
                 "base_url": peer["base_url"], "cert_sha256": peer["cert_sha256"],
                 "synced_at": synced_at, "agents": list(raw_agents),
+                "machine_style": dict(effective_style),
             }
             _PEER_SNAPSHOT_CACHE[cache_key] = {
                 "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": directory_stale,
                 "agents": list(raw_agents), "peer_edges": list(raw_edges),
+                "machine_style": dict(effective_style),
             }
-        return ("connected", "Connected", directory_stale, synced_at, "verified", None, list(raw_agents), list(raw_edges))
+        return (
+            "connected", "Connected", directory_stale, synced_at, "verified", None,
+            list(raw_agents), list(raw_edges), dict(effective_style),
+        )
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
         retry = now_epoch + int(_PEER_SNAPSHOT_TTL)
         if cached is not None:
+            fallback_style = (
+                dict(cached["machine_style"])
+                if isinstance(cached.get("machine_style"), dict)
+                else (
+                    dict(last_live["machine_style"])
+                    if last_live is not None and isinstance(last_live.get("machine_style"), dict)
+                    else _default_machine_style(peer["label"])
+                )
+            )
             return ("degraded", "Degraded", True, cached["synced_at"], "failed" if auth == "failed" else "verified", retry,
-                    list(cached["agents"]), list(cached.get("peer_edges") or []))
+                    list(cached["agents"]), list(cached.get("peer_edges") or []), fallback_style)
         if last_live is not None:
+            fallback_style = (
+                dict(last_live["machine_style"])
+                if isinstance(last_live.get("machine_style"), dict)
+                else _default_machine_style(peer["label"])
+            )
             return ("degraded", "Degraded", True, last_live.get("synced_at"), "failed" if auth == "failed" else "verified", retry,
-                    list(last_live["agents"]), [])
-        return ("offline", "Offline", False, None, auth, retry, [], [])
+                    list(last_live["agents"]), [], fallback_style)
+        return ("offline", "Offline", False, None, auth, retry, [], [], _default_machine_style(peer["label"]))
 
 
 def _peer_snapshot_party_ref(agent: dict) -> dict:
@@ -16151,10 +16304,14 @@ def _peer_snapshot_payload() -> dict:
     now = int(time.time())
     self_label = cfg["self_label"]
     local_inst = f"peer-{self_label}"
+    local_style = cfg["machine_style"]
     local_machine = {
         "id": local_inst, "mail_instance_id": local_inst, "peer_id": self_label,
         "name": self_label, "slug": self_label.lower(),
-        "glyph": "◆", "glyph_id": "diamond", "pattern_id": "solid", "tone_token": "local",
+        "glyph": local_style["glyph"], "glyph_id": local_style["glyph_id"],
+        "emoji": local_style["emoji"], "color": local_style["color"],
+        "pattern_id": local_style["pattern_id"], "tone_token": local_style["tone_token"],
+        "custom_style": bool(local_style.get("custom", False)),
         "isLocal": True, "shareable": True,
         "connection": {"state": "connected", "label": "Connected", "last_contact_at": now,
                        "next_retry_at": None, "auth_state": "verified", "directory_synced_at": now, "directory_stale": False},
@@ -16181,7 +16338,6 @@ def _peer_snapshot_payload() -> dict:
 
     peer_labels = sorted(peers.keys())
     if peer_labels:
-        fallback = ("offline", "Offline", False, None, "unknown", now + int(_PEER_SNAPSHOT_TTL), [], [])
         if len(peer_labels) == 1:
             results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
         else:
@@ -16192,14 +16348,19 @@ def _peer_snapshot_payload() -> dict:
                     try:
                         results[lbl] = fut.result()
                     except Exception:
-                        results[lbl] = fallback
-        for idx, lbl in enumerate(peer_labels):
-            glyph, glyph_id, pattern_id, tone_token = _PEER_REMOTE_STYLES[idx % len(_PEER_REMOTE_STYLES)]
-            state, conn_label, stale, synced_at, auth, retry_at, raw_remote, remote_edges = results[lbl]
+                        results[lbl] = (
+                            "offline", "Offline", False, None, "unknown",
+                            now + int(_PEER_SNAPSHOT_TTL), [], [], _default_machine_style(lbl),
+                        )
+        for lbl in peer_labels:
+            state, conn_label, stale, synced_at, auth, retry_at, raw_remote, remote_edges, peer_style = results[lbl]
             peer_inst = f"peer-{lbl}"
             peer_machine = {
                 "id": peer_inst, "mail_instance_id": peer_inst, "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
-                "glyph": glyph, "glyph_id": glyph_id, "pattern_id": pattern_id, "tone_token": tone_token,
+                "glyph": peer_style["glyph"], "glyph_id": peer_style["glyph_id"],
+                "emoji": peer_style["emoji"], "color": peer_style["color"],
+                "pattern_id": peer_style["pattern_id"], "tone_token": peer_style["tone_token"],
+                "custom_style": bool(peer_style.get("custom", False)),
                 "isLocal": False, "shareable": True,
                 "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
                                "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
@@ -16247,7 +16408,151 @@ def _peer_snapshot_payload() -> dict:
     return {"configured": True, "version": 1, "synthetic": False, "machines": machines, "agents": agents, "messages": messages}
 
 
+def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
+    has_emoji = "emoji" in payload
+    has_color = "color" in payload
+    next_emoji = None
+    next_color = None
+    if has_emoji:
+        next_emoji, emoji_err = _validate_machine_style_emoji(payload.get("emoji"))
+        if emoji_err is not None:
+            return 400, {"ok": False, "error": emoji_err}
+    if has_color:
+        next_color, color_err = _validate_machine_style_color(payload.get("color"))
+        if color_err is not None:
+            return 400, {"ok": False, "error": color_err}
+    with _PEER_STYLE_WRITE_LOCK:
+        cfg = _load_peer_snapshot_config()
+        if cfg is None:
+            return 404, {"ok": False, "error": "peer_mail_unconfigured"}
+        cfg_path = Path(cfg["config_path"])
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return 500, {"ok": False, "error": "peer_config_read_failed"}
+        if not isinstance(data, dict):
+            return 500, {"ok": False, "error": "peer_config_invalid"}
+        existing = data.get("machine_style") if isinstance(data.get("machine_style"), dict) else {}
+        if has_emoji:
+            final_emoji = next_emoji
+        else:
+            parsed_existing_emoji, err = _validate_machine_style_emoji(existing.get("emoji"))
+            final_emoji = parsed_existing_emoji if err is None else None
+        if has_color:
+            final_color = next_color
+        else:
+            parsed_existing_color, err = _validate_machine_style_color(existing.get("color"))
+            final_color = parsed_existing_color if err is None else None
+        style_obj: dict[str, str] = {}
+        if final_emoji is not None:
+            style_obj["emoji"] = final_emoji
+        if final_color is not None:
+            style_obj["color"] = final_color
+        if style_obj:
+            data["machine_style"] = style_obj
+        else:
+            data.pop("machine_style", None)
+        raw_out = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        try:
+            fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".peer-mail.", suffix=".tmp")
+            try:
+                try:
+                    os.fchmod(fd, 0o600)
+                except AttributeError:
+                    os.chmod(tmp_name, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(raw_out)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_name, cfg_path)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
+        except OSError:
+            return 500, {"ok": False, "error": "peer_config_write_failed"}
+        with _PEER_SNAPSHOT_LOCK:
+            _PEER_SNAPSHOT_CACHE.clear()
+        self_label = cfg["self_label"]
+        resolved = _resolve_machine_style(self_label, style_obj if style_obj else None)
+        auto = _default_machine_style(self_label)
+        return 200, {"ok": True, "style": resolved, "auto_style": auto}
+
+
 class Handler(BaseHTTPRequestHandler):
+    def _handle_peer_style(self, method: str):
+        if not _is_loopback_client(self.client_address[0]):
+            self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
+            return
+        if method == "GET":
+            cfg = _load_peer_snapshot_config()
+            if cfg is None:
+                payload = {"configured": False, "machine": None, "style": None, "auto_style": None}
+            else:
+                self_label = cfg["self_label"]
+                payload = {
+                    "configured": True,
+                    "machine": self_label,
+                    "style": cfg["machine_style"],
+                    "auto_style": _default_machine_style(self_label),
+                }
+            self._send(
+                200,
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                "application/json; charset=utf-8",
+            )
+            return
+        content_type = self.headers.get_content_type().lower()
+        if content_type != "application/json":
+            self._send(
+                415,
+                json.dumps({"ok": False, "error": "Content-Type must be application/json"}).encode("utf-8"),
+                "application/json; charset=utf-8",
+            )
+            return
+        origin = (self.headers.get("Origin") or "").strip()
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if origin or fetch_site:
+            if ((origin and not legacy_http_admission.origin_matches(origin, self._legacy_origins))
+                    or (fetch_site and fetch_site != "same-origin")):
+                self.close_connection = True
+                self._send(
+                    403,
+                    json.dumps({"ok": False, "error": "cross-origin POST rejected"}).encode("utf-8"),
+                    "application/json; charset=utf-8",
+                )
+                return
+        if self.headers.get("Transfer-Encoding"):
+            self._send(400, b'{"ok":false,"error":"invalid_request"}', "application/json; charset=utf-8")
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            self._send(400, b'{"ok":false,"error":"invalid_content_length"}', "application/json; charset=utf-8")
+            return
+        content_length = int(lengths[0])
+        if content_length > _PEER_STYLE_MAX_BODY_BYTES:
+            self.close_connection = True
+            self._send(413, b'{"ok":false,"error":"payload_too_large"}', "application/json; charset=utf-8")
+            return
+        body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+        if len(body_bytes) != content_length:
+            self._send(400, b'{"ok":false,"error":"truncated_request_body"}', "application/json; charset=utf-8")
+            return
+        try:
+            body = json.loads(body_bytes.decode("utf-8"))
+        except Exception:
+            self._send(400, b'{"ok":false,"error":"invalid_json"}', "application/json; charset=utf-8")
+            return
+        if not isinstance(body, dict):
+            self._send(400, b'{"ok":false,"error":"JSON body must be an object"}', "application/json; charset=utf-8")
+            return
+        status, result = _update_peer_machine_style(body)
+        self._send(
+            status,
+            json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
+
     def _handle_peer_relay(self, method: str):
         parsed = _parse_peer_relay_request(method, self.path)
         if parsed is None:
@@ -16812,6 +17117,8 @@ class Handler(BaseHTTPRequestHandler):
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
                 "application/json; charset=utf-8",
             )
+        elif path == "/api/peer-style":
+            self._handle_peer_style("GET")
         elif self.path.startswith(_PEER_RELAY_PREFIX):
             self._handle_peer_relay("GET")
         elif _HISTORY_BINDING_PATH.fullmatch(path):
@@ -17078,6 +17385,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith(_PEER_RELAY_PREFIX):
             self._handle_peer_relay("POST")
+            return
+        if path == "/api/peer-style":
+            self._handle_peer_style("POST")
             return
         if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
