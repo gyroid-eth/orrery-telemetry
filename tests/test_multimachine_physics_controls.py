@@ -1,13 +1,27 @@
 """Tests for multi-machine physics parameters, intra-cloud spacing, and PC/Mobile settings."""
 from __future__ import annotations
 
+import contextlib
+import glob
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import pwd
 import re
 import shutil
+import socket
 import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
 import pytest
+
+from dashboard import mobile_relay as relay
+from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -470,3 +484,348 @@ console.log(JSON.stringify({initialHidden, loaded, hiddenOnOne, visibleOnTwo, af
     assert mob_got["afterReset"]["MGAP"] == 72 and mob_got["afterReset"]["XLEN"] == 1.6 and mob_got["afterReset"]["XSPRING"] == 0.25
     assert mob_got["afterReset"]["saved"]["MGAP"] == 72
     assert mob_got["hiddenAfterClear"] is True
+
+
+def _find_chrome() -> str | None:
+    configured = os.environ.get("AGENTSTACK_CHROME")
+    if configured:
+        return configured
+    homes = [Path.home()]
+    try:
+        pw_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if pw_home not in homes:
+            homes.append(pw_home)
+    except KeyError:
+        pass
+    candidates: list[str | None] = []
+    for home in homes:
+        for cache_root in (home / "Library/Caches/ms-playwright", home / ".cache/ms-playwright"):
+            candidates.extend(
+                sorted(
+                    glob.glob(str(cache_root / "chromium_headless_shell-*" / "chrome-headless-shell-*" / "chrome-headless-shell")),
+                    reverse=True,
+                )
+            )
+            candidates.extend(
+                sorted(
+                    glob.glob(str(cache_root / "chromium-*" / "chrome-*" / "chrome")),
+                    reverse=True,
+                )
+            )
+    candidates.extend(
+        [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            shutil.which("chromium"),
+            shutil.which("chromium-browser"),
+            shutil.which("google-chrome"),
+        ]
+    )
+    return next((str(c) for c in candidates if c and Path(c).is_file()), None)
+
+
+def _free_port() -> int:
+    with contextlib.closing(socket.socket()) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextlib.contextmanager
+def _isolated_mobile_relay(peer_snap_fn):
+    class UpstreamHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _json(self, data: dict, status: int = 200) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            now = int(time.time())
+            if self.path == "/api/agents":
+                return self._json(
+                    {
+                        "agents": [
+                            {
+                                "name": "Alpha",
+                                "running": True,
+                                "state": "run",
+                                "act_state": "work",
+                                "retired": False,
+                                "provider": "openai",
+                                "model": "gpt-5",
+                                "last_active": now,
+                            }
+                        ],
+                        "observed_at": now,
+                    }
+                )
+            if self.path.startswith("/api/graph"):
+                return self._json(
+                    {
+                        "nodes": [
+                            {
+                                "name": "Alpha",
+                                "running": True,
+                                "state": "run",
+                                "act_state": "work",
+                                "retired": False,
+                            }
+                        ],
+                        "edges": [],
+                        "spawn": [],
+                        "observed_at": now,
+                    }
+                )
+            if self.path.startswith("/api/mobile-mail"):
+                return self._json({"events": [], "edges": [], "observed_at": now})
+            if self.path == "/api/peer-snapshot":
+                status, payload = peer_snap_fn()
+                return self._json(payload, status=status)
+            if self.path == "/api/quotas":
+                return self._json({"providers": {}, "observed_at": now})
+            if self.path == "/telemetry/demo":
+                return self._json({"version": 1, "on": False, "words": [], "identity": None})
+            self.send_response(404)
+            self.end_headers()
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+
+    public_host = "viewer.example.ts.net:9443"
+    owner_login = "owner@example.test"
+    cfg = relay.Config(
+        owner_login,
+        f"https://{public_host}",
+        listen_port=_free_port(),
+        upstream_port=upstream.server_address[1],
+        cockpit_port=upstream.server_address[1],
+    )
+    relay_srv = relay.make_server(cfg, test_port=0)
+    relay_thread = threading.Thread(target=relay_srv.serve_forever, daemon=True)
+    relay_thread.start()
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _forward(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length else None
+            con = http.client.HTTPConnection("127.0.0.1", relay_srv.server_address[1], timeout=10)
+            try:
+                hdrs = {"Host": public_host, "Tailscale-User-Login": owner_login}
+                if self.command == "POST":
+                    hdrs["Origin"] = f"https://{public_host}"
+                for k in ("Content-Type", "Content-Length", "Accept"):
+                    if self.headers.get(k):
+                        hdrs[k] = self.headers.get(k)
+                con.request(self.command, self.path, body=body, headers=hdrs)
+                resp = con.getresponse()
+                data = resp.read()
+                self.send_response(resp.status)
+                for k, v in resp.getheaders():
+                    if k.lower() in ("transfer-encoding", "connection"):
+                        continue
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+            finally:
+                con.close()
+
+        do_GET = _forward
+        do_HEAD = _forward
+        do_POST = _forward
+
+    proxy = ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+    proxy_thread.start()
+    try:
+        yield f"http://127.0.0.1:{proxy.server_address[1]}"
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=2)
+        relay_srv.shutdown()
+        relay_srv.server_close()
+        relay_thread.join(timeout=2)
+        upstream.shutdown()
+        upstream.server_close()
+        upstream_thread.join(timeout=2)
+
+
+@contextlib.contextmanager
+def _mobile_chromium_page(origin: str, width: int = 412, height: int = 860):
+    chrome = _find_chrome()
+    if not chrome:
+        pytest.skip("Chromium is unavailable")
+    cdp_port = _free_port()
+    profile = tempfile.mkdtemp(prefix="orrery-mobile-physics-")
+    proc = subprocess.Popen(
+        [
+            chrome,
+            "--headless=new",
+            "--no-sandbox",
+            "--single-process",
+            "--disable-gpu",
+            "--password-store=basic",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={profile}",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    client = None
+    old_timeout = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(20)
+    try:
+        tabs = None
+        for _ in range(80):
+            try:
+                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json"))
+                break
+            except OSError:
+                time.sleep(0.1)
+        if not tabs:
+            raise RuntimeError("Chromium CDP endpoint did not start")
+        page = next(t for t in tabs if t["type"] == "page")
+        client = _WebSocket(page["webSocketDebuggerUrl"])
+        client.call("Page.enable")
+        client.call("Runtime.enable")
+        client.call("Network.enable")
+        client.call("Network.setCacheDisabled", cacheDisabled=True)
+        client.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        client.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=True)
+        client.call("Page.navigate", url=origin + "/")
+
+        def js(expr: str):
+            res = client.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+            assert not res.get("exceptionDetails"), res
+            return res.get("result", {}).get("value")
+
+        def wait(expr: str, timeout: float = 10.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if js(expr):
+                    return
+                time.sleep(0.05)
+            raise AssertionError(f"Timed out waiting for: {expr}")
+
+        wait("typeof window.OrreryMobileGraph !== 'undefined' && document.querySelectorAll('#gsvg .node').length >= 1", timeout=15.0)
+        yield js, wait
+    finally:
+        if client is not None:
+            client.close()
+        proc.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=3)
+        if proc.poll() is None:
+            proc.kill()
+        socket.setdefaulttimeout(old_timeout)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def test_real_mobile_page_shows_multimachine_physics_rows_on_two_machines_and_hides_on_single() -> None:
+    expected_labels = [
+        ("MGAP", "Machine gap"),
+        ("MREPEL", "Machine repel"),
+        ("MCOHESION", "Cloud cohesion"),
+        ("XLEN", "Cross link length"),
+        ("XSPRING", "Cross link spring"),
+    ]
+    two_machine_snap = {
+        "configured": True,
+        "machines": [
+            {"id": "m-a", "name": "host-a", "slug": "host-a", "glyph": "◆", "glyph_id": "diamond", "color": "#f2b65a", "tone_token": "local", "isLocal": True, "shareable": True},
+            {"id": "m-b", "name": "host-b", "slug": "host-b", "glyph": "▲", "glyph_id": "triangle", "color": "#68b6d6", "tone_token": "peer-a", "isLocal": False, "shareable": True},
+        ],
+        "agents": [
+            {"name": "RemoteA", "qualified_name": "RemoteA@host-b", "machine_id": "m-b", "machine_slug": "host-b", "isLocal": False, "shareable": True, "running": True, "act_state": "work"}
+        ],
+        "messages": [
+            {"delivery_state": "delivered", "shareable": True, "sender_party": {"name": "Alpha", "machine_id": "m-a", "isLocal": True}, "recipients": [{"name": "RemoteA", "machine_id": "m-b", "isLocal": False}]}
+        ],
+    }
+
+    # Case 1: 2-machine peer-snapshot -> all 5 multi-machine rows visible and non-zero height;
+    # also test transient 503 recovery when opening Network settings.
+    peer_calls = {"count": 0}
+
+    def flaky_then_two_machines():
+        peer_calls["count"] += 1
+        if peer_calls["count"] == 1:
+            return 503, {"error": "peer_snapshot_unavailable"}
+        return 200, two_machine_snap
+
+    with _isolated_mobile_relay(flaky_then_two_machines) as origin:
+        with _mobile_chromium_page(origin, width=412, height=860) as (js, wait):
+            # Opening Network settings after initial 503 triggers retry and shows all 5 rows
+            js("document.getElementById('settings-btn').click()")
+            wait(
+                "document.getElementById('settings').hidden === false && "
+                "['MGAP','MREPEL','MCOHESION','XLEN','XSPRING'].every(k => "
+                "document.querySelector(`.st-row[data-p=\"${k}\"]`)?.hidden === false)"
+            )
+            multi_info = js("""(() => {
+                const st = document.getElementById('settings');
+                return {
+                    settingsHidden: st.hidden,
+                    drawerHeight: st.getBoundingClientRect().height,
+                    rows: ['MGAP','MREPEL','MCOHESION','XLEN','XSPRING'].map(k => {
+                        const r = document.querySelector(`.st-row[data-p="${k}"]`);
+                        return {
+                            key: k,
+                            exists: Boolean(r),
+                            label: r?.querySelector('.lab')?.textContent || '',
+                            hidden: r?.hidden,
+                            display: r ? getComputedStyle(r).display : '',
+                            height: r ? r.getBoundingClientRect().height : 0,
+                        };
+                    }),
+                };
+            })()""")
+            assert multi_info["settingsHidden"] is False
+            assert multi_info["drawerHeight"] > 0
+            for row, (exp_key, exp_label) in zip(multi_info["rows"], expected_labels):
+                assert row["key"] == exp_key
+                assert row["exists"] is True
+                assert row["label"] == exp_label
+                assert row["hidden"] is False
+                assert row["display"] != "none"
+                assert row["height"] > 0
+
+    # Case 2: single-machine / unconfigured peer-snapshot -> all 5 multi-machine rows stay hidden
+    single_machine_snap = {
+        "configured": True,
+        "machines": [
+            {"id": "m-a", "name": "host-a", "slug": "host-a", "glyph": "◆", "glyph_id": "diamond", "color": "#f2b65a", "tone_token": "local", "isLocal": True, "shareable": True},
+        ],
+        "agents": [],
+        "messages": [],
+    }
+    for snap in (single_machine_snap, {"configured": False, "machines": [], "agents": [], "messages": []}):
+        with _isolated_mobile_relay(lambda s=snap: (200, s)) as origin:
+            with _mobile_chromium_page(origin, width=412, height=860) as (js, wait):
+                js("document.getElementById('settings-btn').click()")
+                wait("document.getElementById('settings').hidden === false")
+                single_info = js("""(() => ['MGAP','MREPEL','MCOHESION','XLEN','XSPRING'].map(k => {
+                    const r = document.querySelector(`.st-row[data-p="${k}"]`);
+                    return {
+                        key: k,
+                        exists: Boolean(r),
+                        hidden: r?.hidden,
+                        display: r ? getComputedStyle(r).display : '',
+                        height: r ? r.getBoundingClientRect().height : -1,
+                    };
+                }))()""")
+                for row in single_info:
+                    assert row["exists"] is True
+                    assert row["hidden"] is True
+                    assert row["display"] == "none"
+                    assert row["height"] == 0
