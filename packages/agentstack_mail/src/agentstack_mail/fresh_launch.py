@@ -126,6 +126,7 @@ def provider_setup(client, root, provider, *, persistent=None):
                 'hooks/reservation-common.sh',
                 'hooks/codex_shell_targets.py',
                 'hooks/deny-llm-key-read.py',
+                'hooks/tmux_server_guard.py',
                 'bin/lib/global-client-loader.sh',
                 'bin/lib/protected_roots.py',
             ):
@@ -204,12 +205,14 @@ def command(root, home, binary, provider, plan, run, cwd, session_id, *,
             _write_private(config, {'mcpServers': {**extra, 'orrery-mail': {'command': proxy[0], 'args': proxy[1:]}}})
         session_hook = shlex.join(['/bin/bash', str(root / 'bin/agentstack-runtime-client'), 'notifications'])
         guard = shlex.join(['/bin/bash', str(root / 'hooks/check-file-reservation.sh')])
+        shell_guard = shlex.join([sys.executable, str(root / 'hooks/tmux_server_guard.py')])
         settings = run / 'hooks.json'
         hooks = {
             'SessionStart': [{'hooks': [{'type': 'command', 'command': session_hook}]}],
             'PostToolUse': [{'hooks': [{'type': 'command', 'command': session_hook}]}],
             'PreToolUse': [{'matcher': 'Edit|Write|MultiEdit|NotebookEdit|Delete|MoveSource',
-                           'hooks': [{'type': 'command', 'command': guard}]}]}
+                           'hooks': [{'type': 'command', 'command': guard}]},
+                           {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': shell_guard}]}]}
         if persistent is not None:
             from .fresh_persistent import claude_command
             api = runpy.run_path(str(root / 'bin/agentstack-persistent'))

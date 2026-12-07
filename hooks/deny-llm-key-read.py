@@ -308,6 +308,17 @@ def main():
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
+        text = command_text(payload)
+        if text is not None:
+            try:
+                from tmux_server_guard import check as check_tmux_server
+                reason = check_tmux_server(text)
+            except ImportError:
+                # Preserve credential checks during a partial core update.
+                reason = None
+            if reason:
+                print(reason, file=sys.stderr)
+                return 2
         if sys.platform == 'darwin' and os.environ.get('TMUX'):
             try:
                 from macos_consent_guard import check
@@ -318,7 +329,7 @@ def main():
                     if isinstance(inputs, str):
                         inputs = json.loads(inputs)
                     cwd /= inputs.get('workdir') or ''
-                reason = check(command_text(payload), cwd)
+                reason = check(text, cwd)
             except (ImportError, AttributeError, TypeError, ValueError):
                 reason = None
             if reason:

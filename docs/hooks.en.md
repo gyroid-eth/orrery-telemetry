@@ -21,7 +21,7 @@ After the installer merges `settings.template.json` into `~/.claude/settings.jso
 | `SessionStart` | [`session-start-reminder.sh`](../hooks/session-start-reminder.sh) | Same as above, after the title helper | Check ORRERY Mail health and the existing identity, then output route-aware guidance for embedded tasks, bound proxies, and raw/direct connections into session context |
 | `PreToolUse` / `Edit|Write` | [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) | Immediately before Claude Code edits a file | Check an existing exact-path reservation inside a protected root with renew-only semantics. Retry zero results once, then block with exit 2 if the result remains zero |
 | `PreToolUse` / `Edit|Write|Bash` | [`check-agent-registered.sh`](../hooks/check-agent-registered.sh) | Immediately before an edit, write, or shell command | Check a session flag to confirm that the current Claude session has called `register_agent`. Block an unregistered session with exit 2 |
-| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | Before shell execution | Refuse value reads matching model credential references |
+| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | Before shell execution | Refuse reads matching model credential references and `tmux kill-server` without an explicit socket |
 | `PreToolUse` / reservation tools | [`invalidate-release-debounce.sh`](../hooks/invalidate-release-debounce.sh) | Immediately before acquiring or renewing a file reservation | Invalidate the token of an older release worker for the same agent/path, preventing a race that would remove the new reservation immediately |
 | `PostToolUse` / `Edit|Write` | [`release-file-reservation.sh`](../hooks/release-file-reservation.sh) | Immediately after a successful file edit | After the default 90-second grace period, release the reservation using the same project, identity, and relative/absolute path as the guard |
 | `PostToolUse` / `register_agent` | [`mark-agent-registered.sh`](../hooks/mark-agent-registered.sh) | Immediately after a response from `mcp__orrery-mail__register_agent` or a compatible tool | Validate the response and update the session flag, session index, and pane / tmux metadata only after an exact match with an explicitly requested name |
@@ -60,6 +60,18 @@ In instance scope, Antigravity CLI uses user-level hooks for direct launches. Fo
 - **Decision:** An existing reservation exits 0. Definitive zero, HTTP rejection, JSON-RPC error, MCP `isError=true` or a non-boolean value, schema violation, malformed response, or retry failure after zero exits 2. `isError` is accepted as success only when omitted or boolean `false`. After establishing exact identity and protected scope, an operational fail-open exists only when the **first query** finds the transport unreachable. A missing path or a path outside the protected roots is outside enforcement and exits 0.
 - **Acquisition:** A managed `workspace-v1` denial displays the required physical absolute path. Pass that path to the bound proxy's `reserve_files`, and use the same path for renewal/release. Relative reservations are not automatically converted. See [the shared proxy's path contract and update procedure](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md#agent-usage). Native dsh/Hermes adapters and the approved Codex hook use this same guard.
 - **Deployment order:** Do not partially apply the strict-identity version to existing sessions. At cutover C5, restart/rebind every client through `agent-start`, verify exact identity, synchronize the repository version into the live installation, and pass tests in both the reservation-present and reservation-absent directions.
+
+### Preventing accidental tmux server shutdown
+
+Managed shell tools refuse `tmux kill-server` without `-L` or `-S`. Setting `TMUX_TMPDIR` can still select the shared server when the child shell inherits `TMUX`. Use the same `tmux -L <name>` to start and stop an isolated server. The guard checks commands in shell chains and allows text in search patterns and commit messages.
+
+| Harness | Entry point for the shared guard |
+| --- | --- |
+| Claude Code | Installed Bash hook or the Bash hook generated for the isolated launch |
+| Codex | ORRERY plugin's shell credential-read hook. Enable the plugin, review and approve the hook in `/hooks`, then start a new Codex process |
+| Antigravity/Gemini | Interactive `guard` or headless `run_command` hook. Headless child startup stops if the worktree has a tracked `.agents/hooks.json` |
+| dsh | ORRERY adapter's `tools/pre-execute` |
+| Hermes | ORRERY plugin's `pre_tool_call` |
 
 ### `check-agent-registered.sh`
 

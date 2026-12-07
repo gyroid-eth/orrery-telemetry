@@ -68,12 +68,17 @@ if provider == 'claude':
     settings = json.loads(pathlib.Path(args[args.index('--settings')+1]).read_text())
     session_cmd = ['/bin/bash','-c',settings['hooks']['SessionStart'][0]['hooks'][0]['command']]
     guard_cmd = ['/bin/bash','-c',settings['hooks']['PreToolUse'][0]['hooks'][0]['command']]
+    shell_hook, = [group for group in settings['hooks']['PreToolUse'] if group['matcher'] == 'Bash']
+    shell_cmd = ['/bin/bash', '-c', shell_hook['hooks'][0]['command']]
+    shell_tool = 'Bash'
     proxy = config['mcpServers']['orrery-mail']; proxy_cmd = [proxy['command'],*proxy['args']]
 else:
     plan = json.loads((home/'hook-plan.json').read_text())
     plugin = pathlib.Path(plan['plugin_root'])
     session_cmd = ['/bin/bash', str(plugin/'scripts/run-hook.sh')]
     guard_cmd = ['/bin/bash', str(plugin/'scripts/run-reservation-guard.sh')]
+    shell_cmd = ['/bin/bash', str(plugin/'scripts/run-key-read-guard.sh')]
+    shell_tool = 'exec_command'
     settings = None
     values = [args[i+1] for i, value in enumerate(args) if value == '-c']
     command = json.loads(next(value.split('=',1)[1] for value in values if value.startswith('mcp_servers.orrery-mail.command=')))
@@ -85,6 +90,9 @@ if provider == 'codex':
     guard_event = dict(cwd=os.getcwd(), tool_name='apply_patch', tool_input={'command': target})
 else:guard_event = dict(cwd=os.getcwd(), tool_name='Write', tool_input={'file_path':'note.py'})
 guarded = subprocess.run(guard_cmd, input=json.dumps(guard_event), capture_output=True, text=True, timeout=30)
+shell_event = dict(tool_name=shell_tool, cwd=os.getcwd(),
+                   tool_input={'command': 'TMUX_TMPDIR=/tmp/fixture tmux kill-server'})
+shell_guarded = subprocess.run(shell_cmd, input=json.dumps(shell_event), capture_output=True, text=True, timeout=15)
 requests = [{'jsonrpc':'2.0','id':1,'method':'initialize'},
             {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'runtime_status','arguments':{}}}]
 proxied = subprocess.run(proxy_cmd, input=''.join(json.dumps(row)+'\n' for row in requests), capture_output=True, text=True, timeout=30)
@@ -92,6 +100,7 @@ replies = [json.loads(line) for line in proxied.stdout.splitlines()]
 status = json.loads(replies[-1]['result']['content'][0]['text']) if replies else None
 result = dict(provider=provider, args=args, session_id=session, session_hook_rc=recorded.returncode,
     session_stderr=recorded.stderr, guard_rc=guarded.returncode, guard_stderr=guarded.stderr,
+    shell_guard_rc=shell_guarded.returncode, shell_guard_stderr=shell_guarded.stderr,
     proxy_rc=proxied.returncode, status=status, mode=os.environ.get('AGENTSTACK_RUNTIME_MODE'),
     context=os.environ.get('AGENTSTACK_FRESH_CLIENT_CONTEXT'), home=str(home),
     pinned_python=os.environ.get('AGENTSTACK_FRESH_PYTHON'),
@@ -265,6 +274,8 @@ def test_regular_entries_new_and_explicit_resume_use_same_context_proxy_and_real
             assert first.returncode == 0, first.stderr
             record = json.loads((tmp_path / 'native-trace.json').read_text())
             assert record['session_hook_rc'] == record['guard_rc'] == record['proxy_rc'] == 0
+            assert record['shell_guard_rc'] == 2
+            assert record['shell_guard_stderr'].startswith('TMUX_KILL_SERVER_DENIED:')
             assert record['mode'] == 'fresh' and record['context'] == str(client.path)
             if provider == 'codex':assert record['pinned_python'] == sys.executable
             assert record['status']['mail_agent_id'] == people[0]['agent_id']
@@ -280,6 +291,8 @@ def test_regular_entries_new_and_explicit_resume_use_same_context_proxy_and_real
             resumed = json.loads((tmp_path / 'native-trace.json').read_text())
             assert resumed['session_id'] == record['session_id']
             assert resumed['status'] == record['status'] and resumed['guard_rc'] == 0
+            assert resumed['shell_guard_rc'] == 2
+            assert resumed['shell_guard_stderr'].startswith('TMUX_KILL_SERVER_DENIED:')
             assert not (tmp_path / 'note.py').exists()
             for name, expected in before.items():assert hashlib.sha256(Path(name).read_bytes()).hexdigest() == expected
             assert people[0]['auth']['registration_token'] not in first.stdout + first.stderr + second.stdout + second.stderr + canonical(resumed)
