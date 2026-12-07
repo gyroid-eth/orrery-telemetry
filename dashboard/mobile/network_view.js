@@ -15,6 +15,7 @@ class NetworkView{
   this.view={vx:0,vy:0,k:1};this.raf=0;this.hot=0;this.userView=false;this.onSelect=onSelect;this.onMailPair=onMailPair;this.pointerEnded=-Infinity;
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';
+  this.peerSnap=null;this.peerFetchedAt=0;this.peerPending=false;this.graphSpawn=[];
   this.onOpen=onOpen;
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
   this.focusNames=new Map();
@@ -31,8 +32,20 @@ class NetworkView{
   const scale=Math.max(1,Math.sqrt(size/18));
   return {w:600*scale,h:480*scale};
  }
+ pollPeerSnapshot(){
+  if(this.peerPending||Date.now()-this.peerFetchedAt<5000||typeof fetch!=='function')return;
+  this.peerPending=true;this.peerFetchedAt=Date.now();
+  fetch('/api/peer-snapshot').then(r=>r.ok?r.json():null).catch(()=>null).then(snap=>{
+   this.peerPending=false;
+   const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
+   this.peerSnap=next;
+   if(this.snapshot&&(next||prev))this.update(this.snapshot);
+  });
+ }
  update(snapshot){
-  this.snapshot=snapshot;this.agents=snapshot.agents;
+  this.snapshot=snapshot;this.pollPeerSnapshot();
+  const merged=core.mergePeerSnapshot(snapshot.agents,snapshot.graph.edges,snapshot.graph.spawn,this.peerSnap);
+  this.agents=merged.nodes;this.graphSpawn=merged.spawn;
   if(!this.agents.some(a=>a.name===this.selected)){
    this.selected=this.agents.find(a=>a.running)?.name||this.agents[0]?.name||'';this.userView=false;
   }
@@ -41,11 +54,12 @@ class NetworkView{
   if(searchKey!==this.searchKey){this.searchKey=searchKey;this.search();}
   // Upstream sorts Mail edges by count. Use a stable topology order so even
   // a change that moves a row to the top can keep the existing SVG elements.
-  const mail=snapshot.graph.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
+  const mail=merged.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
   this.mail=mail.map(([,edge])=>edge);
   const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
-   mail.map(([key])=>key),snapshot.graph.spawn]);
-  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.role,a.provider,a.model,a.locality,a.running,a.retired,a.state,a.act_state,
+   roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn]);
+  const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineTone||'',a.isRemote?1:0,
+   a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_state,
    typeof a.ctx_used==='number'?Math.round(a.ctx_used):null,
    Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey(a)]));
   const countKey=JSON.stringify(this.mail.map(edge=>edge.count));
@@ -71,8 +85,9 @@ class NetworkView{
  }
  visibleMail(){return this.mail.filter(({source,target})=>this.map.has(source)&&this.map.has(target));}
  metadata(a){
-  return {provider:a.provider,model:a.model,locality:a.locality,running:a.running===true,retired:a.retired,
+  return {provider:a.provider,model:a.model,model_raw:a.model_raw||'',program:a.program||'',locality:a.locality,running:a.running===true,retired:a.retired,
    state:a.state,present:a.retired!==true&&!['gone','unknown','finished','retired'].includes(a.state),actState:a.act_state,ctxUsed:a.ctx_used,roleLabel:a.role||'',
+   displayName:a.displayName||'',machineId:a.machineId||'',machineName:a.machineName||'',machineGlyph:a.machineGlyph||'',machineTone:a.machineTone||'',isRemote:a.isRemote===true,
    decodeTps:Number.isFinite(a.decode_tps)?a.decode_tps:null,ringAgentKey:ringAgentKey(a)};
  }
  // Match the desktop 4–256 tok/s log curve for spin and glow.
@@ -159,7 +174,7 @@ class NetworkView{
    for(const name of names){
     const container=core.svgEl('foreignObject',{width:NAME_WIDTH,height:NAME_HEIGHT,'data-name':name});
     const label=document.createElement('div');
-    const text=document.createElement('span');text.textContent=name;
+    const text=document.createElement('span');text.textContent=this.map.get(name)?.displayName||name;
     label.appendChild(text);container.appendChild(label);this.nameLayer.appendChild(container);
     this.focusNames.set(name,container);
    }
@@ -220,7 +235,7 @@ class NetworkView{
   if(this.mode==='focus'){
    // Desktop Network defaults to two undirected Mail/lineage hops.
    const neighbors=new Map(names.map(name=>[name,new Set()]));
-   for(const {source,target} of [...this.snapshot.graph.edges,...this.snapshot.graph.spawn]){
+   for(const {source,target} of [...this.mail,...this.graphSpawn]){
     if(!agents.has(source)||!agents.has(target))continue;
     neighbors.get(source).add(target);neighbors.get(target).add(source);
    }
@@ -234,12 +249,13 @@ class NetworkView{
   names.forEach((n,i)=>{
    const a=agents.get(n);if(!a)return;
    const prev=old.get(n),theta=i*2.3999632297,rad=35+Math.sqrt(i)*17;
-   this.map.set(n,{x:prev?.x??world.w/2+Math.cos(theta)*rad,y:prev?.y??world.h/2+Math.sin(theta)*rad,vx:0,vy:0,fixed:n===this.dragged,
+   const baseX=a.machineId?(a.isRemote?world.w*0.70:world.w*0.30):world.w/2;
+   this.map.set(n,{x:prev?.x??baseX+Math.cos(theta)*rad,y:prev?.y??world.h/2+Math.sin(theta)*rad,vx:0,vy:0,fixed:n===this.dragged,
     ...this.metadata(a),deg:0});
   });
   if(this.dragged&&!this.map.has(this.dragged))this.releaseNode();
   this.edges=this.visibleMail();
-  this.spawn=this.snapshot.graph.spawn.filter(e=>keep.has(e.source)&&keep.has(e.target));
+  this.spawn=this.graphSpawn.filter(e=>keep.has(e.source)&&keep.has(e.target));
   for(const e of this.edges){this.map.get(e.source).deg++;this.map.get(e.target).deg++;}
   this.net.classList.toggle('all-scope',this.mode==='all');this.net.classList.toggle('dense',this.map.size>300);
   this.drawElements();this.hot=150;this.run();
@@ -248,14 +264,15 @@ class NetworkView{
  renderNode(name,g){
     const node=window.OrreryNetworkNode.render(name,{...g,annot:g.roleLabel?{role:g.roleLabel}:null},{selected:name===this.selected,avatar:n=>n});
     const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('class','mobile-node-hit');hit.setAttribute('r','24');node.prepend(hit);
+    const label=g.displayName||name;
     node.setAttribute('tabindex','0');node.setAttribute('role','button');
-    node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+name+(g.roleLabel?' · '+g.roleLabel:''));
+    node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
     node.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.activateNode(name,{keyboard:true});}});
     // The mobile PNG endpoint already resolves custom/science fallback. Use
     // initials on decode failure instead of retrying the PC hi-resolution URL.
     const original=node.querySelector('.pimg');
     if(original){const img=original.cloneNode(true);original.replaceWith(img);img.addEventListener('error',()=>{
-     img.remove();const text=document.createElementNS('http://www.w3.org/2000/svg','text');text.setAttribute('text-anchor','middle');text.setAttribute('dominant-baseline','central');text.setAttribute('class','portrait-initials');text.textContent=name.slice(0,2);node.appendChild(text);
+     img.remove();const text=document.createElementNS('http://www.w3.org/2000/svg','text');text.setAttribute('text-anchor','middle');text.setAttribute('dominant-baseline','central');text.setAttribute('class','portrait-initials');text.textContent=label.slice(0,2);node.appendChild(text);
     });}
     node.dataset.name=name;node.dataset.ringAgentKey=g.ringAgentKey;
     this.paintDecodeRing(node,g);return node;

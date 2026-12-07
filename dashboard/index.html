@@ -2289,6 +2289,28 @@
   .edge-count{
     fill:var(--ink-dim);stroke:var(--bg);stroke-width:2.4;
     font-family:var(--mono);font-size:9px;font-weight:500}
+  .peer-clouds-layer{pointer-events:none}
+  .peer-cloud{transition:opacity .18s ease}
+  .peer-cloud.tone-local{--cloud-rgb:242,182,90;--cloud-ink:#f2b65a}
+  .peer-cloud.tone-peer-a{--cloud-rgb:104,182,214;--cloud-ink:#68b6d6}
+  .peer-cloud.tone-peer-b{--cloud-rgb:174,146,224;--cloud-ink:#ae92e0}
+  .peer-cloud.tone-peer-c{--cloud-rgb:218,134,168;--cloud-ink:#da86a8}
+  .peer-cloud-veil{opacity:.85}
+  .peer-cloud-core{opacity:.92}
+  .peer-cloud-pill{
+    fill:rgba(15,18,24,.84);stroke:rgba(var(--cloud-rgb),.42);stroke-width:1}
+  .peer-cloud-text{
+    font-family:var(--mono);font-size:10px;font-weight:600;
+    letter-spacing:.08em;fill:var(--cloud-ink)}
+  #net.focus .peer-cloud{opacity:.48}
+  html[data-color-theme="light"] .peer-cloud.tone-local{--cloud-ink:#8a5608}
+  html[data-color-theme="light"] .peer-cloud.tone-peer-a{--cloud-ink:#1b6582}
+  html[data-color-theme="light"] .peer-cloud.tone-peer-b{--cloud-ink:#5a3c96}
+  html[data-color-theme="light"] .peer-cloud.tone-peer-c{--cloud-ink:#91325a}
+  html[data-color-theme="light"] .peer-cloud-veil{opacity:.95}
+  html[data-color-theme="light"] .peer-cloud-core{opacity:1}
+  html[data-color-theme="light"] .peer-cloud-pill{
+    fill:rgba(252,250,245,.92);stroke:rgba(var(--cloud-rgb),.74);stroke-width:1.1}
   .nettool{top:13px;left:14px;gap:6px}
   .win,.netinfo,.sel-toggle,.legend{
     background:rgba(17,20,25,.9);border:1px solid var(--hair);
@@ -35240,7 +35262,10 @@ async function netTick(){
     // 着いたら捨てる（線の上の数が一瞬1つ戻って見えないように）。番号は関数に持つ。
     const seq=netTick.seq=(netTick.seq||0)+1;
     const qs=gWin==="all"?"all=1":"days="+gWin;
-    const r=await fetch('/api/graph?'+qs);
+    const [r,peerSnap]=await Promise.all([
+      fetch('/api/graph?'+qs),
+      fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
+    ]);
     if(r.status===503)return;   // busy: keep the current graph, poll again
     const j=await r.json();
     if(seq<(netTick.shown||0))return;
@@ -35248,18 +35273,24 @@ async function netTick(){
     const {w,h}=netDims();
     const previousNodeCount=gmap.size;
     const mapWasCleared=gmap.size===0&&gEls.node&&gEls.node.size>0;
+    const peerMerged=(window.OrreryNetworkCore&&window.OrreryNetworkCore.mergePeerSnapshot)
+      ?window.OrreryNetworkCore.mergePeerSnapshot(j.nodes,j.edges,j.spawn,peerSnap)
+      :{active:false,nodes:j.nodes,edges:j.edges,spawn:j.spawn};
+    const peerActive=peerMerged.active;
     const seen=new Set();
-    for(const n of j.nodes){
+    for(const n of peerMerged.nodes){
       seen.add(n.name);
       let g=gmap.get(n.name);
-      if(!g){g={x:w/2+(Math.random()-.5)*120,
-        y:h/2+(Math.random()-.5)*120,vx:0,vy:0,fixed:false};
+      if(!g){
+        const initX=peerActive?(n.isRemote?w*0.70:w*0.30):w/2;
+        g={x:initX+(Math.random()-.5)*120,
+          y:h/2+(Math.random()-.5)*120,vx:0,vy:0,fixed:false};
         gmap.set(n.name,g);}
       // 呟き: 状態遷移を検出（前回値と比較。初回は発火しない）
       const newSt=n.act_state||'';
       const newTier=(typeof n.ctx_used==='number')
         ?(n.ctx_used<50?'hi':n.ctx_used<80?'mid':'lo'):null;
-      if(g._prevSt!==undefined&&n.running&&!drag&&!pan){
+      if(!n.isRemote&&g._prevSt!==undefined&&n.running&&!drag&&!pan){
         const fresh=!g._nextSpeakTs||Date.now()>=g._nextSpeakTs;
         if(fresh){
           if(g._prevSt==='wait'&&newSt==='work')
@@ -35274,7 +35305,7 @@ async function netTick(){
       }
       g._prevSt=newSt; g._prevTier=newTier;
       Object.assign(g,{model:n.model,provider:n.provider||'',
-        model_raw:n.model_raw||'',locality:n.locality||null,
+        model_raw:n.model_raw||'',program:n.program||'',locality:n.locality||null,
         running:!!n.running,terminal:n.terminal,
         present:!!n.present,retired:!!n.retired,rel:n.rel||'—',
         display_only:n.display_only===true,
@@ -35294,17 +35325,28 @@ async function netTick(){
         mail_status:n.mail_status||'',mail_reason:n.mail_reason||'',mail_message:n.mail_message||'',
         resume_mode:n.resume_mode||'',
         resumeCapability:n.resume_capability||'provenance_missing'});
+      if(peerActive&&n.machineId){
+        Object.assign(g,{
+          machineId:n.machineId,machineName:n.machineName||n.machineId,
+          machineGlyph:n.machineGlyph||(n.isRemote?'▲':'◆'),
+          machineTone:n.machineTone||(n.isRemote?'peer-a':'local'),
+          isRemote:!!n.isRemote,displayName:n.displayName||n.name
+        });
+      }else{
+        delete g.machineId; delete g.machineName; delete g.machineGlyph;
+        delete g.machineTone; delete g.isRemote; delete g.displayName;
+      }
     }
     for(const k of[...gmap.keys()])if(!seen.has(k))gmap.delete(k);
     graphStateAt=Date.now();
     refreshPanelButtons();
-    gedges=j.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
-    gspawn=j.spawn.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
+    gedges=peerMerged.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
+    gspawn=peerMerged.spawn.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
     for(const e of gedges){const a=gmap.get(e.source),b=gmap.get(e.target);
       if(a)a.deg++;if(b)b.deg++;}
     document.getElementById('netinfo').innerHTML=
       j.error?`<b>DEGRADED</b> · ${esc(j.error)}`:
-      `<b>${j.shown??gmap.size}</b> nodes · ${gedges.length} links · `+
+      `<b>${peerActive?gmap.size:(j.shown??gmap.size)}</b> nodes · ${gedges.length} links · `+
       `${gspawn.length} spawn ${gWin==="all"?"":"· "+gWinLabel+" window"}`+
       ` / total ${j.total??'?'}`;
     // DOM に影響する状態だけを安定順に並べ、変化のない poll は再構築しない。
@@ -35315,7 +35357,8 @@ async function netTick(){
       g.provider_stall?.kind||'',g.provider_stall?.notification_status||'',
       typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):null,
       g.model||'',g.provider||'',providerKeyFor(g),g.deg,
-      g.annot&&g.annot.emoji||'',g.annot&&g.annot.role||''
+      g.annot&&g.annot.emoji||'',g.annot&&g.annot.role||'',
+      g.machineId||'',g.displayName||'',g.isRemote?1:0
     ]).sort((a,b)=>a[0].localeCompare(b[0]));
     const edgeKey=gedges.map(e=>[e.source,e.target,+e.count||0])
       .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -35586,14 +35629,16 @@ function tipShow(name,ev){
     hpRow+=`<div class="gt-row"><b>state</b><span>`+
       `${STL[g.actState]||'—'}${tm}</span></div>`;
   }
-  const _sci=avatarKeyOf(name);
+  const _label=g.displayName||name;
+  const _sci=avatarKeyOf(_label);
   const _pt=_sci
     ? `<img class="gt-port" src="${portURL(_sci,true)}" alt="" `+
       `onerror="portraitFallback(this)">` : '';
+  const _mach=g.isRemote&&g.machineName?` · ${esc(g.machineGlyph||'▲')} ${esc(g.machineName)}`:'';
   gtip.innerHTML=
     `<div class="gt-hd">${_pt}<div class="gt-nm">`+
-    `<span class="gt-led"></span>${esc(name)}</div></div>`+
-    `<div class="gt-meta">${stat} · ${esc(g.model||'?')} · last ${esc(g.rel)}</div>`+
+    `<span class="gt-led"></span>${esc(_label)}</div></div>`+
+    `<div class="gt-meta">${stat}${_mach} · ${esc(g.model||'?')} · last ${esc(g.rel)}</div>`+
     roleRow+hpRow+(g.mail_status==='unavailable'
       ? `<div class="gt-row"><b>mail</b><span>UNAVAILABLE · ${esc(g.mail_reason)}<br>${esc(g.mail_message)}</span></div>` : '')+
     `<div class="gt-row"><b>task</b><span>${task}</span></div>`+liveRow+delivRow;

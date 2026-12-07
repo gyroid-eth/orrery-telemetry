@@ -15,8 +15,9 @@ const SCIENTISTS=["Leeuwenhoek","Boltzmann","Arrhenius","Ramanujan",
   "Somerville","Lavoisier","Lovelace","Goodall","Pauling","Noether",
   "Yukawa","Hopper","Lamarr","Bose","Watt"].sort((a,b)=>b.length-a.length);
 function scientistOf(name){
+  const base=String(name||'').split('@')[0].toLowerCase();
   for(const s of SCIENTISTS)
-    if(name.toLowerCase().endsWith(s.toLowerCase()))return s;
+    if(base.endsWith(s.toLowerCase()))return s;
   return null;
 }
 function portURL(sci,hi){
@@ -73,9 +74,12 @@ function providerKeyFor(g){
   }
   if(Object.hasOwn(_PROVIDER_ASPECT,raw)&&(!Object.hasOwn(window.OrreryLocalModelMakers,raw)||raw==='deepseek')&&
      (raw!=='deepseek'||window.AGENTSTACK_DSH_ENABLED===true))return raw;
-  const model=String((g&&g.model)||'').toLowerCase();
-  if(/claude|opus|sonnet|haiku|fable|mythos/.test(model))return 'anthropic';
-  if(/codex|gpt/.test(model))return 'openai';
+  const model=String((g&&(g.model||g.model_raw))||'').toLowerCase();
+  const prog=String((g&&g.program)||'').toLowerCase();
+  if(/claude|opus|sonnet|haiku|fable|mythos/.test(model)||prog==='claude-code')return 'anthropic';
+  if(/codex|gpt/.test(model)||prog==='codex-cli')return 'openai';
+  if(/gemini/.test(model)||prog==='antigravity')return 'google';
+  if((/deepseek/.test(model)||prog==='deepseek')&&window.AGENTSTACK_DSH_ENABLED===true)return 'deepseek';
   return '';
 }
 function providerBadge(provider,x,y,size=14){
@@ -175,7 +179,8 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     }
     grp.appendChild(svgEl('circle',{
       class:'motion-ring',r:NR+9,pathLength:100}));
-    const pkey=avatar(name);
+    const labelName=(g&&g.displayName)||name;
+    const pkey=avatar(labelName);
     if(pkey){
       const img=svgEl('image',{class:'pimg',href:portURL(pkey,true),
         x:-NR,y:-NR,width:2*NR,height:2*NR,
@@ -200,11 +205,11 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     }
     renderLiveStateBubble(grp,g.actState);
     const tx=svgEl('text',{x:0,y:NR+16,'text-anchor':'middle'});
-    tx.textContent=name;
+    tx.textContent=labelName;
     if(g.requested_name){
             tx.setAttribute('class','nlab-subst');
       const st=svgEl('title');
-      st.textContent='requested '+g.requested_name+', registered as '+name;
+      st.textContent='requested '+g.requested_name+', registered as '+labelName;
       grp.appendChild(st);
     }
     grp.appendChild(tx);
