@@ -10,6 +10,7 @@ if(location.pathname==='/reader-pane'){
 }
 window.AGENTSTACK_DSH_ENABLED=true;
 const $=s=>document.querySelector(s),node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+const graphToolFocus=()=>($('.goo-trigger')||$('#graph-search-toggle')).focus({preventScroll:true});
 function icon(name){
  const namespace='http://www.w3.org/2000/svg';
  const svg=document.createElementNS(namespace,'svg'),use=document.createElementNS(namespace,'use');
@@ -688,7 +689,7 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
 $('#graph-search-toggle').onclick=()=>setGraphSearch($('#graph-search').hidden);
 $('#graph-search').addEventListener('keydown',event=>{
  if(event.key==='Escape'){
-  setGraphSearch(false);$('#graph-search-toggle').focus({preventScroll:true});
+  setGraphSearch(false);graphToolFocus();
  }
 });
 document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;syncFilters();renderActivity();});
@@ -898,7 +899,7 @@ function initGraphFullscreen(){
   if(top){if(top.id==='terminal-sheet')window.OrreryMobileTerminal.close();else top.close();return true;}
   if(!$('#settings').hidden){settings(false);return true;}
   if(graphMenus.some(details=>details.open)){closeGraphMenus();return true;}
-  if(!$('#graph-search').hidden){setGraphSearch(false);$('#graph-search-toggle').focus({preventScroll:true});return true;}
+  if(!$('#graph-search').hidden){setGraphSearch(false);graphToolFocus();return true;}
   return false;
  };
  const resize=()=>{
