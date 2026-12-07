@@ -18,12 +18,31 @@ import uvicorn
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+from mcp.types import CallToolResult, ContentBlock, TextContent
 from pydantic import ValidationError
 
 from .contract import PUBLISHED_TOOLS
 from .tool_descriptions import COMPACT_TOOL_DESCRIPTIONS
 
 _EXPECTED_UVICORN_VERSION = "0.52.1"
+
+
+class ToolExecutionError(Exception):
+    def __init__(self, error_type: str, message: str, *, recoverable: bool = True, data: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.error_type = error_type
+        self.recoverable = recoverable
+        self.data = data or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "error": {
+                "type": self.error_type,
+                "message": str(self),
+                "recoverable": self.recoverable,
+                "data": self.data,
+            }
+        }
 
 
 def _assert_uvicorn_signal_contract() -> None:
@@ -204,6 +223,23 @@ class CompatibilityFastMCP(FastMCP):
         self._agentstack_declared_tools: set[str] = set()
         self._agentstack_published_tools: set[str] = set()
         self._agentstack_declared_resources: set[str] = set()
+
+    async def _call_tool_mcp(
+        self, key: str, arguments: dict[str, Any]
+    ) -> list[ContentBlock] | tuple[list[ContentBlock], dict[str, Any]] | CallToolResult:
+        try:
+            return await super()._call_tool_mcp(key, arguments)
+        except ToolError as exc:
+            # FastMCP wraps application exceptions in ToolError. Keep its
+            # existing text and error flag while exposing the whois code.
+            cause = exc.__cause__
+            if key != "whois" or not isinstance(cause, ToolExecutionError):
+                raise
+            return CallToolResult(
+                isError=True,
+                content=[TextContent(type="text", text=str(exc))],
+                structuredContent={"error": {"type": cause.error_type}},
+            )
 
     async def run_http_async(self, *args: Any, **kwargs: Any) -> None:
         """Run HTTP with a TERM path that reaches the FastMCP lifespan exit."""

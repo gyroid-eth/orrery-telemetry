@@ -17,6 +17,15 @@ from _installed_client_payload import copy_client_library
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+# Current ORRERY Mail reports a free name as a typed tool error, not as prose.
+# The whois stub carries that shape so these tests exercise the current
+# protocol; older Mail's text-only reply is covered by test_name_availability.py.
+_WHOIS_NOT_FOUND_RESPONSE = (
+    '{"jsonrpc":"2.0","id":"1","result":{"isError":true,'
+    '"content":[{"type":"text","text":"Error calling tool whois: agent not found"}],'
+    '"structuredContent":{"error":{"type":"NOT_FOUND"}}}}'
+)
+
 
 def _read(relative: str) -> str:
     return (_ROOT / relative).read_text(encoding="utf-8")
@@ -105,19 +114,26 @@ ags_mcp_call() {{
   if [[ "$tool" == "register_agent" ]]; then
     printf '%s\\n' "$@" > "$CAPTURE"
     printf '%s\\n' '{{"result":{{"structuredContent":{{"name":"Fresh-Dirac","registration_token":"server-token"}}}}}}'
+  elif [[ "$tool" == "whois" ]]; then
+    printf '%s\\n' "$WHOIS_NOT_FOUND_RESPONSE"
   else
     printf '%s\\n' '{{"result":{{"structuredContent":{{"id":1}}}}}}'
   fi
 }}
-ags_agent_exists() {{ return 1; }}
 ags_generate_registration_token() {{ printf '%s\\n' fresh-owner-token; }}
 ags_store_registration_token() {{ return 0; }}
 ags_apply_contact_policy() {{ return 0; }}
 CHILD_REGISTRATION_TOKEN=stale-owner-token
-export CHILD_REGISTRATION_TOKEN CAPTURE
+export CHILD_REGISTRATION_TOKEN CAPTURE WHOIS_NOT_FOUND_RESPONSE
 ags_register_session /project codex model cx /work Fresh-Dirac candidate >/dev/null
 '''
-        _run_bash(script, {"CAPTURE": str(capture)})
+        _run_bash(
+            script,
+            {
+                "CAPTURE": str(capture),
+                "WHOIS_NOT_FOUND_RESPONSE": _WHOIS_NOT_FOUND_RESPONSE,
+            },
+        )
         args = capture.read_text(encoding="utf-8")
         assert "registration_token=fresh-owner-token" in args, args
         assert "stale-owner-token" not in args, args
@@ -132,6 +148,8 @@ ags_mcp_call() {{
   local tool="$1"; shift
   if [[ "$tool" == "register_agent" ]]; then
     printf '%s\\n' '{{"result":{{"structuredContent":{{"name":"FrostyPasteur","registration_token":"stable-owner-token"}}}}}}'
+  elif [[ "$tool" == "whois" ]]; then
+    printf '%s\\n' "$WHOIS_NOT_FOUND_RESPONSE"
   else
     printf '%s\\n' '{{"result":{{"structuredContent":{{"id":1}}}}}}'
   fi
@@ -139,6 +157,7 @@ ags_mcp_call() {{
 ags_generate_registration_token() {{ printf '%s\\n' requested-owner-token; }}
 ags_store_registration_token() {{ printf '%s|%s\\n' "$1" "$2"; }}
 ags_apply_contact_policy() {{ :; }}
+export WHOIS_NOT_FOUND_RESPONSE
 for _ in 1 2; do
   ags_register_session /project codex model cx /work Frosty-Pasteur candidate >/dev/null
   printf 'registered=%s token=%s substituted=%s requested=%s returned=%s\\n' \
@@ -147,7 +166,9 @@ for _ in 1 2; do
     "$AGS_SERVER_RETURNED_AGENT_NAME"
 done
 '''
-    result = _run_bash(script)
+    result = _run_bash(
+        script, {"WHOIS_NOT_FOUND_RESPONSE": _WHOIS_NOT_FOUND_RESPONSE}
+    )
     assert result.stdout.splitlines() == [
         "registered=FrostyPasteur token=stable-owner-token substituted=1 "
         "requested=Frosty-Pasteur returned=FrostyPasteur",

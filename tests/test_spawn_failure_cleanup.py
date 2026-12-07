@@ -40,7 +40,11 @@ def mail_fixture(fail_method):
                         "registration_token": state["token"]}
             elif method == "whois":
                 if not state["registered"]:
-                    self.reply(request, error={"code": -32000, "message": "Agent not found"})
+                    # Mail answers a free name with a typed tool error, not a
+                    # JSON-RPC error; the launcher treats the latter as unknown.
+                    missing = {"error": {"type": "NOT_FOUND", "message": "Agent not found"}}
+                    self.reply(request, result={"isError": True, "structuredContent": missing,
+                               "content": [{"type": "text", "text": "Agent not found"}]})
                     return
                 data = {"name": NAME, "retired_at": "2026-01-01T00:00:00Z" if state["retired"] else None}
             elif method == "file_reservation_paths":
