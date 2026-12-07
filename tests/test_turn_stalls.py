@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import json
+import threading
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from dashboard import server, turn_stalls
+from _dashboard_http_fixture import dashboard_http_fixture
 
 NOW = 1_800_000_000
 
@@ -128,6 +132,123 @@ def _row(**changes):
                parent_agent="ParentNewton")
     row.update(changes)
     return row
+
+
+@pytest.fixture
+def startup_monitor(monkeypatch, isolated_provider_stall_runtime):
+    monkeypatch.setattr(server, "_turn_stall_startup", None)
+    monkeypatch.setattr(server, "_AGENTS_REUSE", server._RosterReuse())
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "tmux_state",
+                        lambda: {"FixtureChild": {"created": 1, "session_id": "$1", "pane_pid": 17}})
+    monkeypatch.setattr(server, "_resume_registration",
+                        lambda name, programs: {"agent_id": 2, "project_key": "/fixture"})
+    monkeypatch.setattr(server, "_provider_stall_state", lambda name, session: None)
+    try:
+        yield _row(name="FixtureChild", created=1, running=True, category="agent")
+    finally:
+        server._stop_turn_stall_monitor()
+
+
+@pytest.mark.parametrize("path", ["/api/agents", "/api/agents?scope=live&days=7"])
+def test_startup_scan_uses_the_first_http_roster(monkeypatch, startup_monitor, path):
+    calls, observed = [], []
+    scanned = threading.Event()
+    monkeypatch.setattr(server, "_TURN_STALL_STARTUP_GRACE", 5)
+
+    def build(history_days, **options):
+        calls.append(threading.current_thread().name)
+        return [startup_monitor]
+
+    def tick(self, samples):
+        observed.extend(samples)
+        scanned.set()
+
+    monkeypatch.setattr(server, "build_agents", build)
+    monkeypatch.setattr(turn_stalls.Monitor, "tick", tick)
+    with dashboard_http_fixture(server) as httpd:
+        httpd.timeout = 5
+        listener = threading.Thread(target=httpd.handle_request)
+        listener.start()
+        try:
+            server._start_turn_stall_monitor()
+            with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_port}{path}", timeout=5) as response:
+                assert json.load(response)["agents"] == [startup_monitor]
+            assert scanned.wait(5)
+            assert len(calls) == 1 and calls[0] != "stalled-turns"
+            assert [row["stall_at"] for row in observed] == [startup_monitor["stall_at"]]
+        finally:
+            listener.join(5)
+
+
+def test_startup_without_http_confirms_the_stop_on_the_second_scan(monkeypatch, startup_monitor):
+    delivered = threading.Event()
+    calls, delays, sent = [], [], []
+    grace = 0.01
+
+    class Stop(threading.Event):
+        def wait(self, timeout=None):
+            delays.append(timeout)
+            if len(delays) == 1:
+                return self.is_set()
+            return super().wait(timeout)
+
+    def build(history_days=server.HISTORY_DAYS_DEFAULT, **options):
+        calls.append(history_days)
+        return [startup_monitor]
+
+    def send(row):
+        sent.append((len(calls), row["stall_at"]))
+        delivered.set()
+        return "sent"
+
+    monkeypatch.setattr(server, "_TURN_STALL_STARTUP_GRACE", grace)
+    monkeypatch.setattr(server, "_turn_stall_stop", Stop())
+    monkeypatch.setattr(server, "build_agents", build)
+    monkeypatch.setattr(server, "_stalled_turn_send", send)
+    server._start_turn_stall_monitor()
+    assert delivered.wait(5)
+    assert sent == [(2, startup_monitor["stall_at"])]
+    assert calls == [server.HISTORY_DAYS_DEFAULT] * 2
+    assert delays[0] == pytest.approx(server._TURN_STALL_INTERVAL - grace)
+
+
+def test_first_request_joins_a_monitor_capture_that_already_started(monkeypatch, startup_monitor):
+    startup = server._TurnStallStartup()
+    building, joined, release = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(server, "_TURN_STALL_STARTUP_GRACE", 0)
+    original_wait = server.wait
+
+    def build(history_days, **options):
+        assert not building.is_set()
+        building.set()
+        assert release.wait(5)
+        return [startup_monitor]
+
+    def wait_for_capture(futures, *, timeout):
+        if startup._answer in futures:
+            joined.set()
+        return original_wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(server, "build_agents", build)
+    monkeypatch.setattr(server, "wait", wait_for_capture)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        scan = threads.submit(startup.first_rows, threading.Event())
+        try:
+            assert building.wait(5)
+            request = threads.submit(server._roster_response_body,
+                                     server._AGENTS_REUSE, server.HISTORY_DAYS_DEFAULT, "",
+                                     startup=startup)
+            assert joined.wait(5)
+        finally:
+            release.set()
+        assert scan.result(timeout=5)[0] == [startup_monitor]
+        assert json.loads(request.result(timeout=5))["agents"] == [startup_monitor]
+
+
+def test_shared_stall_row_does_not_belong_to_a_replaced_session(startup_monitor):
+    row = {**startup_monitor, "created": 0}
+    assert server._stalled_turn_samples([row]) == []
 
 
 def test_samples_skip_a_stop_the_capacity_monitor_already_claimed(monkeypatch):
