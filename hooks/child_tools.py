@@ -238,16 +238,36 @@ def _windows_registry_value(key, name) -> str:
     return ""
 
 
+_WINDOWS_LINUX_PATH_CACHE = {}
+_WINDOWS_LINUX_PATH_LOCK = threading.Lock()
+
+
 def _windows_linux_path(value) -> Path | None:
+    """One wslpath call per distinct Windows path for this process.
+
+    Only a successful absolute path is remembered: a transient failure must
+    be retried on the next probe instead of surviving until a restart.
+    """
     if not value:
         return None
+    key = str(value)
+    with _WINDOWS_LINUX_PATH_LOCK:
+        cached = _WINDOWS_LINUX_PATH_CACHE.get(key)
+    if cached is not None:
+        return cached
     try:
         result = subprocess.run(["wslpath", "-u", value], stdin=subprocess.DEVNULL,
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=1)
     except (OSError, subprocess.SubprocessError):
         return None
     path = Path(result.stdout.strip())
-    return path if result.returncode == 0 and path.is_absolute() else None
+    if result.returncode != 0 or not path.is_absolute():
+        return None
+    with _WINDOWS_LINUX_PATH_LOCK:
+        if len(_WINDOWS_LINUX_PATH_CACHE) >= 128:
+            _WINDOWS_LINUX_PATH_CACHE.clear()
+        _WINDOWS_LINUX_PATH_CACHE[key] = path
+    return path
 
 
 def _ego_windows_candidates():

@@ -1875,6 +1875,7 @@ def invalidate_display_reuse() -> None:
     _FINISHED_CLAUDE_CWDS.invalidate()
     _FINISHED_RESUME.invalidate()
     _FINISHED_PERMISSION_CONTROLS.invalidate()
+    _CLAUDE_SETTINGS_CACHE.invalidate()
     _clear_claude_transcript_reuse()
     claude_history.invalidate_roster_cache()
 
@@ -3388,6 +3389,18 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
 
 _CUA_MISSING_REASON = ("cua-driver is not defined; add it to ~/.claude.json "
                        "or choose Off (docs/computer-use.md)")
+_CLAUDE_SETTINGS_CACHE = _VersionedDisplayCache(8)
+
+
+def _claude_settings(path=None):
+    """One parse per ~/.claude.json version, shared by every roster build."""
+    path = path or _env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json")
+    try:
+        return _CLAUDE_SETTINGS_CACHE.get(
+            path, lambda: _file_target_version(path),
+            lambda: _child_tools_module()._load_claude_settings(path))
+    except Exception:
+        return {}
 
 
 @functools.lru_cache(maxsize=128)
@@ -3998,10 +4011,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
 
     @functools.cache
     def cua_settings():
-        try:
-            return _child_tools_module()._load_claude_settings(_env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
-        except Exception:
-            return {}
+        return _claude_settings()
 
     @functools.lru_cache(maxsize=128)
     def cua_reason(cwd):

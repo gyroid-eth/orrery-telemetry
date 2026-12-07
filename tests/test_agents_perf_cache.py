@@ -1448,7 +1448,8 @@ def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_wo
             assert json.loads(server._AgentsAnswer(30).body("")) == cold
             warm_elapsed.append(time.perf_counter() - start)
             assert calls == [True] * 8
-            assert len(config_reads) == (0 if sys.platform == "darwin" else 1)
+            # The parsed settings are shared by file version across builds.
+            assert not config_reads
 
         calls.clear()
         start = time.perf_counter()
