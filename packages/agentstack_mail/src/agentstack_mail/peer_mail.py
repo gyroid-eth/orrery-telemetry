@@ -358,6 +358,9 @@ class PeerDeliveryStore:
 class PeerMailRuntime:
     """In-process Peer Mail runtime owning mTLS server, client, and deduplication store."""
 
+    _DASHBOARD_ROSTER_TIMEOUT = 6.0
+    _DASHBOARD_ROSTER_TTL = 3.0
+
     def __init__(
         self,
         config: PeerMailConfig,
@@ -380,6 +383,8 @@ class PeerMailRuntime:
             retry_delay=config.retry_delay_seconds,
         )
         self._handler_lock = threading.Lock()
+        self._roster_cache_lock = threading.Lock()
+        self._roster_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
         self._started = False
@@ -457,17 +462,21 @@ class PeerMailRuntime:
         return f"http://127.0.0.1:{port}/api/agents?scope=live"
 
     def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
+        with self._roster_cache_lock:
+            cached = self._roster_cache
+        if cached is not None and (time.monotonic() - cached[0]) < self._DASHBOARD_ROSTER_TTL:
+            return list(cached[1])
         url = self._dashboard_agents_url()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(url, timeout=1.5) as resp:
+            with opener.open(url, timeout=self._DASHBOARD_ROSTER_TIMEOUT) as resp:
                 if int(getattr(resp, "status", 0)) != 200:
-                    return None
+                    return list(cached[1]) if cached is not None else None
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception:
-            return None
+            return list(cached[1]) if cached is not None else None
         if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
-            return None
+            return list(cached[1]) if cached is not None else None
 
         agents: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -511,6 +520,8 @@ class PeerMailRuntime:
                 }
             )
             agents.append(cleaned)
+        with self._roster_cache_lock:
+            self._roster_cache = (time.monotonic(), list(agents))
         return agents
 
     def _collect_sqlite_agents(self) -> list[dict[str, Any]]:
@@ -533,6 +544,7 @@ class PeerMailRuntime:
                     WHERE {retired_clause}{program_expr} != 'peer-mail'
                       AND instr(name, '@') = 0
                     {order_clause}
+                    LIMIT 50
                     """
                 ).fetchall()
         except sqlite3.Error:

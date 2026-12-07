@@ -15694,7 +15694,7 @@ def _screen_http():
 
 
 _PEER_SNAPSHOT_TTL = 3.0
-_PEER_SNAPSHOT_TIMEOUT = 2.5
+_PEER_SNAPSHOT_TIMEOUT = 8.0
 _PEER_REMOTE_STYLES = (
     ("▲", "triangle", "dashed", "peer-a"),
     ("●", "circle", "dotted", "peer-b"),

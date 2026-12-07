@@ -76,10 +76,220 @@ function paintMailCounts(elements,previous,edges,multiplier){
     if(tx.textContent!==count)tx.textContent=count;
   }
 }
+const PEER_TONE_RGB=Object.freeze({
+  local:'242, 182, 90',
+  'peer-a':'104, 182, 214',
+  'peer-b':'174, 146, 224',
+  'peer-c':'218, 134, 168',
+});
+function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
+  const srcNodes=Array.isArray(nodes)?nodes:[];
+  const srcEdges=Array.isArray(edges)?edges:[];
+  const srcSpawn=Array.isArray(spawn)?spawn:[];
+  if(!peerSnap||peerSnap.configured!==true||!Array.isArray(peerSnap.machines)||!peerSnap.machines.length){
+    return {active:false,nodes:srcNodes,edges:srcEdges,spawn:srcSpawn};
+  }
+  const localMachine=peerSnap.machines.find(m=>m&&m.isLocal===true)||null;
+  const remoteBySlug=new Map(), remoteById=new Map();
+  for(const m of peerSnap.machines){
+    if(!m||m.isLocal||m.shareable===false)continue;
+    const slug=String(m.slug||m.name||'').toLowerCase();
+    if(slug)remoteBySlug.set(slug,m);
+    if(m.id)remoteById.set(m.id,m);
+  }
+  const parseShadow=(nm)=>{
+    if(!nm)return null;
+    const at=nm.lastIndexOf('@');
+    if(at<=0||at>=nm.length-1)return null;
+    const slug=nm.slice(at+1).toLowerCase();
+    const rm=remoteBySlug.get(slug);
+    return rm?{base:nm.slice(0,at),slug,machine:rm}:null;
+  };
+  const mergedNodes=[], nodeByKey=new Map(), shadowKeyMap=new Map(), localKeyByLower=new Map();
+  for(const n of srcNodes){
+    if(!n||!n.name)continue;
+    const sh=parseShadow(n.name);
+    let entry;
+    if(sh){
+      shadowKeyMap.set((sh.base+'@'+sh.slug).toLowerCase(),n.name);
+      entry={...n,machineId:sh.machine.id,machineName:sh.machine.name,
+        machineGlyph:sh.machine.glyph||'▲',machineTone:sh.machine.tone_token||'peer-a',
+        isRemote:true,displayName:sh.base};
+    }else if(localMachine){
+      localKeyByLower.set(n.name.toLowerCase(),n.name);
+      entry={...n,machineId:localMachine.id,machineName:localMachine.name,
+        machineGlyph:localMachine.glyph||'◆',machineTone:'local',
+        isRemote:false,displayName:n.name};
+    }else{
+      entry={...n};
+    }
+    mergedNodes.push(entry);
+    nodeByKey.set(n.name,entry);
+  }
+  const remoteKeyByMachineAndName=new Map();
+  if(Array.isArray(peerSnap.agents)){
+    for(const agent of peerSnap.agents){
+      if(!agent||agent.isLocal!==false||agent.shareable===false)continue;
+      const machine=remoteById.get(agent.machine_id)||
+        remoteBySlug.get(String(agent.machine_slug||agent.peer_id||'').toLowerCase());
+      if(!machine)continue;
+      const qual=agent.qualified_name||`${agent.name}@${machine.slug}`;
+      const key=shadowKeyMap.get(qual.toLowerCase())||qual;
+      const role=String(agent.role||(agent.annot&&agent.annot.role)||'');
+      const existing=nodeByKey.get(key);
+      const patch={
+        name:key,displayName:agent.name,role,
+        model:agent.model||'',model_raw:agent.model_raw||'',
+        provider:agent.provider||'',program:agent.program||'',
+        locality:agent.locality||null,
+        running:!!agent.running,present:!!agent.running,retired:false,display_only:false,
+        state:agent.running?'run':'gone',
+        act_state:agent.act_state||'',
+        ctx_used:(typeof agent.ctx_used==='number'?agent.ctx_used:null),
+        ctx_window:agent.ctx_window||'',
+        work_disp:agent.work_disp||'',last_disp:agent.last_disp||'',
+        annot:agent.annot||(role?{role}:null),
+        task:(agent.annot&&agent.annot.task)||agent.task||'',
+        rel:(existing&&existing.rel&&existing.rel!=='—')?existing.rel:(agent.running?'live':'—'),
+        machineId:machine.id,machineName:machine.name,
+        machineGlyph:machine.glyph||'▲',machineTone:machine.tone_token||'peer-a',
+        isRemote:true,
+      };
+      if(existing){
+        Object.assign(existing,patch);
+      }else{
+        mergedNodes.push(patch);
+        nodeByKey.set(key,patch);
+      }
+      remoteKeyByMachineAndName.set(`${machine.id}\0${String(agent.name||'').toLowerCase()}`,key);
+    }
+  }
+  const mergedEdges=srcEdges.filter(e=>nodeByKey.has(e.source)&&nodeByKey.has(e.target)).map(e=>({...e}));
+  const mergedSpawn=srcSpawn.filter(e=>nodeByKey.has(e.source)&&nodeByKey.has(e.target)).map(e=>({...e}));
+  const resolvePartyKey=(p)=>{
+    if(!p||!p.name)return null;
+    if(p.isLocal){
+      if(nodeByKey.has(p.name))return p.name;
+      return localKeyByLower.get(String(p.name).toLowerCase())||null;
+    }
+    const byLive=remoteKeyByMachineAndName.get(`${p.machine_id}\0${String(p.name).toLowerCase()}`);
+    if(byLive&&nodeByKey.has(byLive))return byLive;
+    const rm=remoteById.get(p.machine_id);
+    if(rm){
+      const cand=`${p.name}@${rm.slug}`;
+      const shKey=shadowKeyMap.get(cand.toLowerCase())||cand;
+      if(nodeByKey.has(shKey))return shKey;
+    }
+    return null;
+  };
+  if(Array.isArray(peerSnap.messages)){
+    const existingEdges=new Set(mergedEdges.map(e=>`${e.source}\0${e.target}`));
+    const peerEdgeCounts=new Map();
+    for(const msg of peerSnap.messages){
+      if(!msg||msg.delivery_state!=='delivered'||msg.shareable===false)continue;
+      const src=resolvePartyKey(msg.sender_party);
+      if(!src)continue;
+      for(const rec of (msg.recipients||[])){
+        const dst=resolvePartyKey(rec);
+        if(!dst||dst===src)continue;
+        const ek=`${src}\0${dst}`;
+        if(existingEdges.has(ek))continue;
+        let entry=peerEdgeCounts.get(ek);
+        if(!entry){entry={source:src,target:dst,count:0};peerEdgeCounts.set(ek,entry);}
+        entry.count++;
+      }
+    }
+    for(const e of peerEdgeCounts.values())mergedEdges.push(e);
+  }
+  if(Array.isArray(peerSnap.agents)){
+    const existingSpawn=new Set(mergedSpawn.map(e=>`${e.source}\0${e.target}`));
+    for(const child of peerSnap.agents){
+      if(!child||child.isLocal!==false||child.shareable===false||!child.parent_agent)continue;
+      const machine=remoteById.get(child.machine_id)||
+        remoteBySlug.get(String(child.machine_slug||child.peer_id||'').toLowerCase());
+      if(!machine)continue;
+      const ck=remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.name||'').toLowerCase()}`);
+      const pk=remoteKeyByMachineAndName.get(`${machine.id}\0${String(child.parent_agent).trim().toLowerCase()}`);
+      if(!pk||!ck||pk===ck||!nodeByKey.has(pk)||!nodeByKey.has(ck))continue;
+      const sk=`${pk}\0${ck}`;
+      if(!existingSpawn.has(sk)){
+        existingSpawn.add(sk);
+        mergedSpawn.push({source:pk,target:ck,count:1});
+      }
+    }
+  }
+  return {active:true,nodes:mergedNodes,edges:mergedEdges,spawn:mergedSpawn};
+}
+function collectMachines(gmap){
+  const byId=new Map();
+  for(const g of gmap.values()){
+    if(!g||!g.machineId)continue;
+    const id=String(g.machineId);
+    if(!byId.has(id)){
+      const isLocal=g.machineTone==='local'||g.isRemote===false;
+      byId.set(id,{
+        id,
+        name:String(g.machineName||id),
+        glyph:String(g.machineGlyph||(isLocal?'◆':'▲')),
+        tone:String(g.machineTone||(isLocal?'local':'peer-a')),
+        isLocal,
+      });
+    }
+  }
+  return [...byId.values()].sort((a,b)=>{
+    if(a.isLocal!==b.isLocal)return a.isLocal?-1:1;
+    return a.id.localeCompare(b.id);
+  });
+}
 function buildElements(gsvg,gmap,gedges,gspawn,options){
   const LWMUL=options.widthMultiplier;
-  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node')].forEach(n=>n.remove());
-  const gEls={node:new Map(),edge:[],badge:[]};
+  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
+  const gEls={node:new Map(),edge:[],badge:[],clouds:[]};
+  const machines=collectMachines(gmap);
+  if(machines.length>0){
+    let defsEl=(gsvg.querySelector&&gsvg.querySelector('defs'))||
+      [...(gsvg.children||[])].find(c=>(c.tagName||c.tag||'').toLowerCase()==='defs')||null;
+    if(!defsEl){
+      defsEl=svgEl('defs',{'data-peer-cloud-def':'1'});
+      if(gsvg.firstChild&&gsvg.insertBefore)gsvg.insertBefore(defsEl,gsvg.firstChild);
+      else gsvg.appendChild(defsEl);
+    }
+    const blur=svgEl('filter',{id:'peer-cloud-blur',x:'-40%',y:'-40%',width:'180%',height:'180%','data-peer-cloud-def':'1'});
+    blur.appendChild(svgEl('feGaussianBlur',{stdDeviation:'16'}));
+    defsEl.appendChild(blur);
+    const layer=svgEl('g',{class:'peer-clouds-layer'});
+    if(defsEl.nextSibling&&gsvg.insertBefore)gsvg.insertBefore(layer,defsEl.nextSibling);
+    else gsvg.appendChild(layer);
+    machines.forEach((m,idx)=>{
+      const tone=Object.hasOwn(PEER_TONE_RGB,m.tone)?m.tone:(m.isLocal?'local':'peer-a');
+      const rgb=PEER_TONE_RGB[tone];
+      const veilGradId=`peer-cloud-veil-${idx}`;
+      const coreGradId=`peer-cloud-core-${idx}`;
+      const vg=svgEl('radialGradient',{id:veilGradId,cx:'50%',cy:'50%',r:'50%','data-peer-cloud-def':'1'});
+      for(const[offset,opacity]of[['0%',.40],['48%',.17],['78%',.05],['100%',0]])
+        vg.appendChild(svgEl('stop',{offset,'stop-color':`rgb(${rgb})`,'stop-opacity':opacity}));
+      defsEl.appendChild(vg);
+      const cg=svgEl('radialGradient',{id:coreGradId,cx:'50%',cy:'50%',r:'50%','data-peer-cloud-def':'1'});
+      for(const[offset,opacity]of[['0%',.28],['62%',.10],['100%',0]])
+        cg.appendChild(svgEl('stop',{offset,'stop-color':`rgb(${rgb})`,'stop-opacity':opacity}));
+      defsEl.appendChild(cg);
+      const grp=svgEl('g',{class:`peer-cloud tone-${tone}`,'data-machine-id':m.id,'data-tone':tone});
+      const veil=svgEl('ellipse',{class:'peer-cloud-veil',fill:`url(#${veilGradId})`,filter:'url(#peer-cloud-blur)'});
+      const core=svgEl('rect',{class:'peer-cloud-core',fill:`url(#${coreGradId})`,filter:'url(#peer-cloud-blur)'});
+      const labelGrp=svgEl('g',{class:'peer-cloud-label'});
+      const pill=svgEl('rect',{class:'peer-cloud-pill',height:'18',rx:'9',ry:'9'});
+      const labelText=`${m.glyph} ${m.name}`;
+      const text=svgEl('text',{class:'peer-cloud-text','text-anchor':'middle','dominant-baseline':'central'});
+      text.textContent=labelText;
+      labelGrp.appendChild(pill);
+      labelGrp.appendChild(text);
+      grp.appendChild(veil);
+      grp.appendChild(core);
+      grp.appendChild(labelGrp);
+      layer.appendChild(grp);
+      gEls.clouds.push({machineId:m.id,grp,veil,core,labelGrp,pill,text,labelText,isLocal:m.isLocal});
+    });
+  }
   // kind 別 (to/cc/bcc) かつ方向別 (A→B / B→A) に分かれて来る gedges を
   // pair 単位 (向き非依存) で合計し、各 pair に 1 個だけバッジを出す。
   // /api/edge-messages も双方向集計なので、これで drawer の count と一致する。
@@ -228,10 +438,52 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
       }
     }
   }
+  const machines=collectMachines(gmap);
+  let clusters=null;
+  if(machines.length>1){
+    clusters=new Map();
+    const list=[];
+    machines.forEach((m,idx)=>{
+      const fx=machines.length===2?(idx===0?0.30:0.70):(0.25+0.50*(idx/(machines.length-1)));
+      const st={id:m.id,anchor:{x:w*fx,y:h*0.5},sumX:0,sumY:0,minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity,count:0,cx:w*fx,cy:h*0.5,radius:72,rx:0,ry:0};
+      clusters.set(m.id,st);
+      list.push(st);
+    });
+    for(const g of arr){
+      if(!g||!g.machineId)continue;
+      const st=clusters.get(String(g.machineId));
+      if(!st)continue;
+      st.sumX+=g.x;st.sumY+=g.y;st.count++;
+      if(g.x<st.minX)st.minX=g.x;if(g.x>st.maxX)st.maxX=g.x;
+      if(g.y<st.minY)st.minY=g.y;if(g.y>st.maxY)st.maxY=g.y;
+    }
+    for(const st of list){
+      if(!st.count)continue;
+      st.cx=st.sumX/st.count;st.cy=st.sumY/st.count;
+      st.radius=Math.max(72,Math.hypot(st.maxX-st.minX,st.maxY-st.minY)*0.5+56);
+    }
+    for(let i=0;i<list.length;i++){
+      const A=list[i];if(!A.count)continue;
+      for(let j=i+1;j<list.length;j++){
+        const B=list[j];if(!B.count)continue;
+        let dx=A.cx-B.cx,dy=A.cy-B.cy,d=Math.hypot(dx,dy);
+        const minDist=A.radius+B.radius+72;
+        if(d<minDist){
+          if(d<40){dx=A.anchor.x-B.anchor.x||-1;dy=0;d=Math.abs(dx);}
+          const push=Math.min(1.4,(minDist-d)*0.008);
+          const ux=(dx/d)*push,uy=(dy/d)*push;
+          A.rx+=ux;A.ry+=uy;B.rx-=ux;B.ry-=uy;
+        }
+      }
+    }
+  }
   const spring=(s,t,k)=>{
     const a=gmap.get(s),b=gmap.get(t);if(!a||!b)return;
+    const cross=clusters&&a.machineId&&b.machineId&&a.machineId!==b.machineId;
+    const targetL=cross?L*1.6:L;
+    const effK=cross?k*0.25:k;
     let dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1,
-      f=(d-L)*k,ux=dx/d*f,uy=dy/d*f;
+      f=(d-targetL)*effK,ux=dx/d*f,uy=dy/d*f;
     if(!a.fixed){a.vx+=ux;a.vy+=uy;}
     if(!b.fixed){b.vx-=ux;b.vy-=uy;}
   };
@@ -241,8 +493,14 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
   for(const g of arr){
     if(g.fixed)continue;
     const ox=g.x,oy=g.y;
-    g.vx+=(w/2-g.x)*GR*0.04;
-    g.vy+=(h/2-g.y)*GR*0.04;
+    const st=clusters&&g.machineId?clusters.get(String(g.machineId)):null;
+    if(st){
+      g.vx+=(st.cx-g.x)*GR*0.14+(st.anchor.x-g.x)*GR*0.16+st.rx;
+      g.vy+=(st.cy-g.y)*GR*0.14+(st.anchor.y-g.y)*GR*0.10+st.ry;
+    }else{
+      g.vx+=(w/2-g.x)*GR*0.04;
+      g.vy+=(h/2-g.y)*GR*0.04;
+    }
     g.vx*=.86*simCool;g.vy*=.86*simCool;
     g.x+=Math.max(-18,Math.min(18,g.vx));
     g.y+=Math.max(-18,Math.min(18,g.vy));
@@ -274,6 +532,55 @@ function paint(gmap,gEls,NSIZE=13){
     const g=gmap.get(nm);if(g)o.grp.setAttribute('transform',
       `translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
       +(nsc!==1?` scale(${nsc.toFixed(3)})`:''));
+  }
+  if(gEls.clouds&&gEls.clouds.length){
+    const byMachine=new Map();
+    for(const g of gmap.values()){
+      if(!g||!g.machineId)continue;
+      const id=String(g.machineId);
+      let list=byMachine.get(id);
+      if(!list){list=[];byMachine.set(id,list);}
+      list.push(g);
+    }
+    const padCoreX=Math.max(58,52*nsc), padCoreY=Math.max(54,48*nsc);
+    const labelGap=Math.max(46,38*nsc)+14;
+    for(const cl of gEls.clouds){
+      const list=byMachine.get(cl.machineId);
+      if(!list||!list.length){
+        cl.grp.setAttribute('display','none');
+        continue;
+      }
+      if(cl.grp.removeAttribute)cl.grp.removeAttribute('display');
+      else cl.grp.setAttribute('display','');
+      let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+      for(const g of list){
+        if(g.x<minX)minX=g.x; if(g.x>maxX)maxX=g.x;
+        if(g.y<minY)minY=g.y; if(g.y>maxY)maxY=g.y;
+      }
+      const cx=(minX+maxX)/2, cy=(minY+maxY)/2;
+      const hw=(maxX-minX)/2, hh=(maxY-minY)/2;
+      const coreW=(hw+padCoreX)*2, coreH=(hh+padCoreY)*2;
+      const coreR=Math.min(coreW,coreH)*0.48;
+      cl.veil.setAttribute('cx',cx.toFixed(1));
+      cl.veil.setAttribute('cy',cy.toFixed(1));
+      cl.veil.setAttribute('rx',(hw+padCoreX+44).toFixed(1));
+      cl.veil.setAttribute('ry',(hh+padCoreY+38).toFixed(1));
+      cl.core.setAttribute('x',(cx-coreW/2).toFixed(1));
+      cl.core.setAttribute('y',(cy-coreH/2).toFixed(1));
+      cl.core.setAttribute('width',coreW.toFixed(1));
+      cl.core.setAttribute('height',coreH.toFixed(1));
+      cl.core.setAttribute('rx',coreR.toFixed(1));
+      cl.core.setAttribute('ry',coreR.toFixed(1));
+      let tw=0;
+      try{if(cl.text.getBBox)tw=cl.text.getBBox().width;}catch(_){tw=0;}
+      if(!(tw>0))tw=cl.labelText.length*6.2;
+      const pw=Math.max(46,tw+16), ph=18;
+      cl.pill.setAttribute('x',(-pw/2).toFixed(1));
+      cl.pill.setAttribute('y',(-ph/2).toFixed(1));
+      cl.pill.setAttribute('width',pw.toFixed(1));
+      cl.pill.setAttribute('height',ph);
+      cl.labelGrp.setAttribute('transform',`translate(${cx.toFixed(1)} ${(minY-labelGap).toFixed(1)})`);
+    }
   }
 }
 
@@ -317,12 +624,15 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
   const K_MIN=minK,FIT_K_MAX=maxK,FIT_PAD=pad;
   const arr=[...gmap.values()];
   if(!arr.length)return;
-  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity,hasClouds=false;
   for(const g of arr){
     if(g.x<x0)x0=g.x; if(g.x>x1)x1=g.x;
     if(g.y<y0)y0=g.y; if(g.y>y1)y1=g.y;
+    if(g.machineId)hasClouds=true;
   }
-  x0-=FIT_PAD;y0-=FIT_PAD;x1+=FIT_PAD;y1+=FIT_PAD;
+  const padX=hasClouds?Math.max(FIT_PAD,110):FIT_PAD;
+  const padY=hasClouds?Math.max(FIT_PAD,98):FIT_PAD;
+  x0-=padX;y0-=padY;x1+=padX;y1+=padY;
   const {w,h}=dims;
   const bw=Math.max(1,x1-x0), bh=Math.max(1,y1-y0);
   const k=Math.max(K_MIN,Math.min(FIT_K_MAX,Math.min(Math.max(1,w-2*insetX)/bw,Math.max(1,h-2*insetY)/bh)));
@@ -330,7 +640,7 @@ function fit(gmap,dims,{minK=0.3,maxK=2,pad=64,insetX=0,insetY=0}={}){
   return {k,vx:(x0+x1)/2-w/(2*k),vy:(y0+y1)/2-h/(2*k)};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,buildElements,paintMailCounts,step,paint,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,mergePeerSnapshot,buildElements,paintMailCounts,step,paint,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -166,3 +166,28 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
         assert by_msg["Outbound task"]["sender_party"]["party_key"] == "v1:peer-node-local:7" and by_msg["Outbound task"]["recipients"][0]["party_key"] == "v1:peer-node-peer:99"
     finally:
         httpd.shutdown(); httpd.server_close()
+
+
+def test_roster_sqlite_limit_and_dashboard_cache_survives_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
+    db_path = tmp_path / "bulk.sqlite3"
+    _seed_db(db_path, [(i, f"HistNode{i:03d}", "codex", "gpt-5", f"2026-12-07T00:{i // 60:02d}:{i % 60:02d}Z", None) for i in range(1, 71)])
+    cfg = PeerMailConfig(
+        enabled=True, self_label="node-b", bind_ip="127.0.0.1", https_port=0,
+        tls_cert_path=Path(cb["cert_path"]), tls_key_path=Path(cb["key_path"]),
+        peers={"node-a": PeerEndpoint("node-a", f"https://127.0.0.1:{_unused_port()}", ca["cert_path"], ca["cert_sha256"])},
+    )
+    rt = PeerMailRuntime(cfg, db_path=db_path)
+    assert len(rt._collect_sqlite_agents()) == 50
+    mock_dash = _mock_http({"agents": [{"mail_agent_id": 1, "name": "LiveOnly", "program": "claude-code", "provider": "anthropic", "model": "claude-sonnet", "running": True, "act_state": "work"}]})
+    try:
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_dash.server_port}")
+        first = rt.collect_local_roster()["agents"]
+        assert [a["name"] for a in first] == ["LiveOnly"] and first[0]["presence_observed"] is True
+        monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TTL", 0.0)
+        monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TIMEOUT", 0.2)
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+        second = rt.collect_local_roster()["agents"]
+        assert [a["name"] for a in second] == ["LiveOnly"] and second[0]["presence_observed"] is True
+    finally:
+        mock_dash.shutdown(); mock_dash.server_close()
