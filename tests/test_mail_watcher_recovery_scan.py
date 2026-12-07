@@ -339,8 +339,8 @@ tmux() {
         show-environment) : ;;
         display-message)
             case "$5" in
-                '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}|'*)
-                    printf '300|$1|ProbeAgent|1700000000|%%1|400|0|0\n'
+                '#{pid}|#{session_id}|#{session_name}|#{session_created}|#{pane_id}|#{pane_pid}')
+                    printf '300|$1|ProbeAgent|1700000000|%%1|400\n'
                     ;;
                 '#{pane_current_command}|#{cursor_y}')
                     [[ "$4" == %1 && -n "$METADATA" ]] || return 1
@@ -661,7 +661,7 @@ release_delivery_lease() { :; }
 log() { :; }
 tmux() {
     case "$1" in
-        display-message) printf '300|$1|DifferentAgent|1700000000|%%1|400|0|0\n' ;;
+        display-message) printf '300|$1|DifferentAgent|1700000000|%%1|400\n' ;;
         list-sessions)
             case "$INVENTORY" in
                 missing) echo ProbeAgentLonger ;;
@@ -680,6 +680,56 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 1 "" 0 lease
     state = json.loads((tmp_path / "state.json").read_text())
     assert state["ProbeAgent:777"]["last_result"] == expected
     assert pending.exists() == (inventory != "missing")
+
+
+def test_global_tmux_flags_do_not_suppress_delivery(tmp_path):
+    tmux_bin = shutil.which("tmux")
+    if tmux_bin is None:
+        pytest.skip("requires tmux")
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_DIR="$1"
+STATE_FILE="$1/state.json"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+GEMINI_INTERACTIVE_HELPER="$1/missing-gemini-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    if [[ "$1" == submit-input ]]; then
+        cp "$3" "$STATE_DIR/submitted"
+    else
+        "$TEST_TMUX" -L mail-flags "$@"
+    fi
+}
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 1
+'''
+    pending = tmp_path / "777.signal"
+    pending.write_text("{}")
+    with tempfile.TemporaryDirectory(prefix="mail-flags-", dir="/tmp") as isolated:
+        env = dict(os.environ, HOME=isolated, TMUX_TMPDIR=isolated, TEST_TMUX=tmux_bin)
+        for key in ("TMUX", "TMUX_PANE", "AGENTSTACK_MAIL_DISABLED", "AGENTSTACK_GEMINI_INTERACTIVE"):
+            env.pop(key, None)
+
+        def tmux(*args, check=True):
+            return subprocess.run([tmux_bin, "-L", "mail-flags", "-f", "/dev/null", *args],
+                                  env=env, capture_output=True, text=True, check=check, timeout=10)
+
+        try:
+            tmux("new-session", "-d", "-s", "ProbeAgent", "sleep 30")
+            for flag in ("AGENTSTACK_MAIL_DISABLED", "AGENTSTACK_GEMINI_INTERACTIVE"):
+                tmux("set-environment", "-g", flag, "1")
+                assert tmux("show-environment", "-t", "ProbeAgent", flag, check=False).returncode != 0
+            subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                           env=env, capture_output=True, text=True, check=True, timeout=12)
+        finally:
+            tmux("kill-server", check=False)
+
+    assert not pending.exists()
+    assert "ORRERY Mail notification: message #777" in (tmp_path / "submitted").read_text()
 
 
 def test_a_read_receipt_marks_success_and_removes_the_signal(tmp_path):
