@@ -4305,36 +4305,21 @@ print("")
 '
 }
 
-# Three-valued: available | occupied | unknown. See ags_agent_name_status in
-# bin/lib/agentstack-register.sh — whois reports "not found" through the error
-# channel, so the error text decides, and anything we cannot classify is
-# 'unknown' (never treated as a free name).
+# Three-valued: available | occupied | unknown. The classification is shared
+# with ags_agent_name_status in bin/lib/agentstack-register.sh, so this direct
+# launch path also treats result.isError as an error instead of a free name.
+# Only the transport is local: it carries the token this launcher resolved.
 child_agent_name_status() {
     local agent_name="$1" args_json response
     args_json=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 print(json.dumps({'project_key': sys.argv[1], 'agent_name': sys.argv[2]}))
 " "$PROJECT_KEY" "$agent_name")
-    response="$(call_mcp "whois" "$args_json" 2>/dev/null || true)"
-    if [[ -z "$response" ]]; then
+    if ! response="$(call_mcp "whois" "$args_json" 2>/dev/null)" || [[ -z "$response" ]]; then
         printf 'unknown\n'
         return 0
     fi
-    if printf '%s' "$response" | mcp_response_has_error; then
-        if printf '%s' "$response" | grep -qiE "requires[ _]registration_token|already authenticated"; then
-            printf 'occupied\n'
-        elif printf '%s' "$response" | grep -qiE "not found|does not exist|no such agent|unknown agent"; then
-            printf 'available\n'
-        else
-            printf 'unknown\n'
-        fi
-        return 0
-    fi
-    if [[ -n "$(printf '%s' "$response" | mcp_extract_agent_name)" ]]; then
-        printf 'occupied\n'
-    else
-        printf 'available\n'
-    fi
+    printf '%s\n' "$response" | ags_classify_agent_name_response
 }
 
 child_agent_exists() {

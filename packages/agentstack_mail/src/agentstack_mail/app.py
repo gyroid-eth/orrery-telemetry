@@ -52,7 +52,7 @@ from .authorization import (
     record_shadow_authorization,
     redact_tool_arguments,
 )
-from .boundary import CompatibilityFastMCP
+from .boundary import CompatibilityFastMCP, ToolExecutionError
 from .config import Settings, get_settings
 from .contract import INBOX_CURSOR_MAX, OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
 from .search_query import (
@@ -432,24 +432,6 @@ def _filtered_tool_decorator(
             return func
 
         return noop_decorator
-
-
-class ToolExecutionError(Exception):
-    def __init__(self, error_type: str, message: str, *, recoverable: bool = True, data: Optional[dict[str, Any]] = None):
-        super().__init__(message)
-        self.error_type = error_type
-        self.recoverable = recoverable
-        self.data = data or {}
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "error": {
-                "type": self.error_type,
-                "message": str(self),
-                "recoverable": self.recoverable,
-                "data": self.data,
-            }
-        }
 
 
 def _record_tool_error(tool_name: str, exc: Exception) -> None:
@@ -3740,7 +3722,7 @@ def _resolve_agent_from_rows(agents: Sequence[Agent], name: str) -> Optional[Age
 
 
 def _origin_mismatch() -> ToolExecutionError:
-    return ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+    return ToolExecutionError("AGENT_ORIGIN_MISMATCH", "The agent does not match the original Mail project.")
 
 
 def _is_cutover_agent(project: Project, agent: Agent) -> bool:
@@ -3787,13 +3769,6 @@ async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]
         )
         agent = _resolve_agent_from_rows(result.scalars().all(), name)
     if agent is not None and _is_cutover_agent(project, agent):
-        raise _origin_mismatch()
-    return agent
-
-
-async def _get_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Agent:
-    agent = await _find_origin_agent(project, name, origin)
-    if agent is None:
         raise _origin_mismatch()
     return agent
 
@@ -3993,7 +3968,7 @@ def _reject_placeholder_agent_name(name: str) -> None:
             )
 
 
-async def _get_agent(project: Project, name: str) -> Agent:
+async def _get_agent(project: Project, name: str, *, report_absence: bool = False) -> Agent:
     """Get agent by name with helpful error messages and suggestions."""
     await ensure_schema()
 
@@ -4025,7 +4000,12 @@ async def _get_agent(project: Project, name: str) -> Agent:
 
     origin = getattr(project, "_origin_agents", None)
     if origin is not None:
-        return await _get_origin_agent(project, name, origin)
+        agent = await _find_origin_agent(project, name, origin)
+        if agent is not None:
+            return agent
+        if not report_absence or _is_cutover_name(project, name):
+            raise _origin_mismatch()
+        raise ToolExecutionError("NOT_FOUND", f"Agent '{name}' not found in project '{project.human_key}'.")
 
     async with get_session() as session:
         result = await session.execute(
@@ -4038,12 +4018,16 @@ async def _get_agent(project: Project, name: str) -> Agent:
         if agent:
             return agent
 
+    if report_absence and _is_cutover_name(project, name):
+        raise _origin_mismatch()
+
     # Agent not found - provide helpful suggestions
     suggestions = await _find_similar_agents(project, normalized_name)
     available_agents = await _list_project_agents(project)
 
     # Check for common mistakes (Unix username, program name, etc.)
     mistake = _detect_agent_name_mistake(name)
+    error_type = mistake[0] if mistake and not report_absence else "NOT_FOUND"
     mistake_hint = ""
     if mistake:
         mistake_hint = f"\n\nHINT: {mistake[1]}"
@@ -4052,7 +4036,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         # Found similar names - probably a typo
         suggestion_text = ", ".join([f"'{s[0]}'" for s in suggestions[:3]])
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found in project '{project.human_key}'. Did you mean: {suggestion_text}? "
             f"Agent names are case-insensitive but must match exactly.{mistake_hint}",
             recoverable=True,
@@ -4069,7 +4053,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         agents_list = ", ".join([f"'{a}'" for a in available_agents[:5]])
         more_text = f" and {len(available_agents) - 5} more" if len(available_agents) > 5 else ""
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found in project '{project.human_key}'. "
             f"Available agents: {agents_list}{more_text}. "
             f"Use register_agent to create a new agent identity.{mistake_hint}",
@@ -4084,7 +4068,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
     else:
         # Project has no agents
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found. Project '{project.human_key}' has no registered agents yet. "
             f"Use register_agent to create an agent identity first (omit 'name' to auto-generate a valid one). "
             f"Example: register_agent(project_key='{project.slug}', program='claude-code', model='opus-4'){mistake_hint}",
@@ -6935,7 +6919,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             Agent profile augmented with { recent_commits: [{hexsha, summary, authored_ts}] } when requested.
         """
         project = await _get_project_by_identifier(project_key)
-        agent = await _get_agent(project, agent_name)
+        agent = await _get_agent(project, agent_name, report_absence=True)
         profile = _agent_to_dict(agent)
         recent: list[dict[str, Any]] = []
         if include_recent_commits:
