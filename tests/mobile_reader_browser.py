@@ -192,6 +192,18 @@ def serve_reader(session=None, root=None):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
             operation = self.path.rsplit('/', 1)[-1]
+            if self.path == '/view/conversation/path':
+                state.setdefault('path_calls', []).append(payload)
+                if 'texts' in payload:
+                    paths = []
+                    for text in payload['texts']:
+                        match = next((item for item in state.get('path_files', [])
+                                      if text.startswith(item)), None)
+                        target = state.get('path_targets', {}).get(match, match)
+                        paths.append({'shown': match, 'path': target} if match else None)
+                    return self.send(dict(ok=True, paths=paths))
+                preview = state.get('path_previews', {}).get(payload.get('path'))
+                return self.send(preview or dict(ok=False, error='preview_path_denied'))
             if self.path == '/view/terminal/session':
                 if not state.get('session'):
                     return self.send(dict(error='input_unavailable'), status=503)

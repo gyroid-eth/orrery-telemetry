@@ -701,6 +701,16 @@ function body(text,assistant=false,images){
  if(m&&assistant){
   m.renderDocument(text,box,{codeControls:true});
   renderMarkdownImages(box,images,m,{barePaths:true});
+  if(m.observePaths&&!window.OrreryDemo?.on){
+   m.observePaths(box,{probePaths:async texts=>(await pathRequest({texts})).paths});
+   box.addEventListener('click',event=>{
+    const link=event.target.closest?.('a[data-local-path]');
+    if(!link||!box.contains(link))return;
+    event.preventDefault();event.stopPropagation();
+    const path=link.dataset.localPath;
+    openPreview({path,label:path.split('/').pop()});
+   });
+  }
  }
  else if(m)m.renderText(text,box);else box.textContent=text;
  return box;
@@ -879,11 +889,12 @@ function shownFiles(e){
  const box=make('div','conversation-shown-files');box.dataset.shownFor=e.id;
  box.dataset.role=e.role==='user'?'user':'assistant';
  for(const x of e.files){
-  if(x.kind!=='image'||typeof x.ref!=='string'||!REF.test(x.ref)){
+  if(typeof x.ref!=='string'||!REF.test(x.ref)){
    if(e.role!=='user')box.append(make('span','conversation-chip',x.label));
    continue;
   }
-  box.append(thumbnail(x));
+  if(x.kind==='image'){box.append(thumbnail(x));continue;}
+  if(e.role!=='user')box.append(chip(x));
  }
  return box.childElementCount?box:null;
 }
@@ -1064,6 +1075,23 @@ async function documentRequest(reference,body,signal){
  }finally{signal.removeEventListener('abort',stop);clearTimeout(timer);}
 }
 
+async function pathRequest(body,signal){
+ const abort=new AbortController(),stop=()=>abort.abort();
+ if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
+ const timer=setTimeout(stop,WAIT);
+ try{
+  const response=await fetch('/view/conversation/path',{
+   method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal,
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({name,...body}),
+  });
+  const raw=await response.text();
+  if(raw.length>MAX_PREVIEW_BYTES)throw Error('preview_too_large');
+  const value=JSON.parse(raw);
+  if(!response.ok||value?.ok!==true)throw Error(value?.error||'preview_unavailable');
+  return value;
+ }finally{signal?.removeEventListener('abort',stop);clearTimeout(timer);}
+}
+
 function nativeDocumentMedia(value,label,page){
  if(!REF.test(value.media_ref??''))return null;
  const url='/view/conversation/document-media?name='+encodeURIComponent(name)+'&ref='+value.media_ref;
@@ -1215,6 +1243,7 @@ async function openPreview(x,options={}){
    const {target,wiki}=x.note;
    v=await documentRequest(x.note.reference,wiki===false?{target,wiki}:{target},c.signal);
   }
+  else if(x.path)v=await pathRequest({path:x.path},c.signal);
   else{
    const r=await fetch('/view/conversation/preview?name='+encodeURIComponent(name)+'&ref='+x.ref,
     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
@@ -1225,7 +1254,7 @@ async function openPreview(x,options={}){
  if(g!==gen||panel!==box)return;
  previewRequest=null;
  if(status===410)v={ok:false,error:'preview_expired'};
- const label=x.note&&v?.label?v.label:x.label;
+ const label=(x.note||x.path)&&v?.label?v.label:x.label;
  title.textContent=label;box.setAttribute('aria-label','Preview of '+label);
  if(v?.ok===true&&v.kind==='text'&&typeof v.text==='string'&&!x.markdown){
   state.textContent=v.truncated===true?'Showing the start of the file.':'';
