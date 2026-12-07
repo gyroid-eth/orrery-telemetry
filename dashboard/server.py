@@ -15755,10 +15755,9 @@ def _is_loopback_client(addr: str) -> bool:
         return False
 
 
-def _default_machine_style(label: str) -> dict:
-    canonical = str(label or "").strip().lower()
-    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(_PEER_STYLE_PALETTE)
-    glyph, glyph_id, pattern_id, tone_token, color = _PEER_STYLE_PALETTE[idx]
+def _default_machine_style_for_index(idx: int) -> dict:
+    slot = int(idx) % len(_PEER_STYLE_PALETTE)
+    glyph, glyph_id, pattern_id, tone_token, color = _PEER_STYLE_PALETTE[slot]
     return {
         "glyph": glyph,
         "glyph_id": glyph_id,
@@ -15768,6 +15767,33 @@ def _default_machine_style(label: str) -> dict:
         "pattern_id": pattern_id,
         "custom": False,
     }
+
+
+def _default_machine_style(label: str, *, order_index: int | None = None) -> dict:
+    if order_index is not None:
+        return _default_machine_style_for_index(order_index)
+    canonical = str(label or "").strip().lower()
+    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(_PEER_STYLE_PALETTE)
+    return _default_machine_style_for_index(idx)
+
+
+def _compute_machine_order_indices(created_at_by_label: dict) -> dict[str, int]:
+    if not created_at_by_label:
+        return {}
+    entries: list[tuple[int, str, str]] = []
+    for raw_label, raw_ts in created_at_by_label.items():
+        label = str(raw_label or "").strip()
+        if not label or type(raw_ts) is not int or raw_ts < 0:
+            return {}
+        entries.append((raw_ts, label.lower(), raw_label))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return {orig_label: idx for idx, (_, _, orig_label) in enumerate(entries)}
+
+
+def _parse_peer_created_at(raw) -> int | None:
+    if type(raw) is int and raw >= 0:
+        return raw
+    return None
 
 
 def _validate_machine_style_emoji(raw) -> tuple[str | None, str | None]:
@@ -15811,8 +15837,8 @@ def _validate_machine_style_color(raw) -> tuple[str | None, str | None]:
     return val.lower(), None
 
 
-def _resolve_machine_style(label: str, raw_style=None) -> dict:
-    auto = _default_machine_style(label)
+def _resolve_machine_style(label: str, raw_style=None, *, auto_style=None, order_index: int | None = None) -> dict:
+    auto = dict(auto_style) if isinstance(auto_style, dict) else _default_machine_style(label, order_index=order_index)
     emoji = None
     color = None
     raw_custom = None
@@ -15824,6 +15850,8 @@ def _resolve_machine_style(label: str, raw_style=None) -> dict:
         if color_err is None:
             color = parsed_color
         raw_custom = raw_style.get("custom")
+    if raw_custom is False and emoji is None:
+        color = None
     custom = bool(
         emoji is not None
         or (color is not None and (color != auto["color"] or raw_custom is not False))
@@ -15957,12 +15985,21 @@ def _load_peer_snapshot_config() -> dict | None:
         except Exception:
             continue
         peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp}
+    created_at = _parse_peer_created_at(data.get("created_at"))
+    if created_at is None:
+        try:
+            created_at = int(cfg_path.stat().st_mtime)
+        except OSError:
+            created_at = None
+    raw_machine_style = dict(data.get("machine_style")) if isinstance(data.get("machine_style"), dict) else None
     return {
         "config_path": str(cfg_path),
         "self_label": self_label,
         "tls_cert_path": str(cert_path),
         "tls_key_path": str(key_path),
-        "machine_style": _resolve_machine_style(self_label, data.get("machine_style")),
+        "raw_machine_style": raw_machine_style,
+        "machine_style": _resolve_machine_style(self_label, raw_machine_style),
+        "created_at": created_at,
         "peers": peers,
     }
 
@@ -16175,6 +16212,68 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
     return entry
 
 
+def _peer_meta_key(label: str) -> str:
+    return f"\0meta:{str(label or '').strip().lower()}"
+
+
+def _local_meta_key(label: str) -> str:
+    return f"\0local:{str(label or '').strip().lower()}"
+
+
+def _get_peer_meta(peer: dict) -> dict | None:
+    entry = _PEER_LAST_LIVE_ROSTER.get(_peer_meta_key(peer["label"]))
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("base_url") not in (None, peer["base_url"]):
+        return None
+    if entry.get("cert_sha256") not in (None, peer["cert_sha256"]):
+        return None
+    return entry
+
+
+def _set_peer_meta(peer: dict, *, created_at: int | None = None, auto_style: dict | None = None) -> None:
+    key = _peer_meta_key(peer["label"])
+    existing = _get_peer_meta(peer)
+    entry = dict(existing) if existing is not None else {}
+    entry["base_url"] = peer["base_url"]
+    entry["cert_sha256"] = peer["cert_sha256"]
+    if created_at is not None:
+        entry["machine_created_at"] = created_at
+    if auto_style is not None:
+        entry["auto_style"] = dict(auto_style)
+    _PEER_LAST_LIVE_ROSTER[key] = entry
+
+
+def _validate_remote_local_edges(peer_label: str, raw_local_edges) -> list[dict]:
+    if not isinstance(raw_local_edges, list):
+        return []
+    expected = peer_label.strip().lower()
+    validated: list[dict] = []
+    for edge in raw_local_edges:
+        if not isinstance(edge, dict):
+            continue
+        raw_from_machine = edge.get("from_machine")
+        if raw_from_machine is None or (isinstance(raw_from_machine, str) and not raw_from_machine.strip()):
+            from_machine = peer_label
+        elif isinstance(raw_from_machine, str) and raw_from_machine.strip().lower() == expected:
+            from_machine = peer_label
+        else:
+            continue
+        from_name = str(edge.get("from_name") or "").strip()
+        to_name = str(edge.get("to_name") or "").strip()
+        if not from_name or not to_name or "@" in from_name or "@" in to_name or from_name.lower() == to_name.lower():
+            continue
+        validated.append({
+            "id": edge.get("id"),
+            "from_name": from_name,
+            "from_machine": from_machine,
+            "to_name": to_name,
+            "subject": str(edge.get("subject") or ""),
+            "created_ts": _parse_peer_edge_ts(edge.get("created_ts")),
+        })
+    return validated
+
+
 def _get_last_live_roster(peer: dict) -> dict | None:
     entry = _PEER_LAST_LIVE_ROSTER.get(peer["label"])
     if not isinstance(entry, dict):
@@ -16188,61 +16287,111 @@ def _get_last_live_roster(peer: dict) -> dict | None:
     return entry
 
 
-def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
+def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int) -> dict:
     cache_key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
     with _PEER_SNAPSHOT_LOCK:
         cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
         last_live = _get_last_live_roster(peer)
+        last_meta = _get_peer_meta(peer)
     if cached is not None and (time.monotonic() - cached["fetched_at"]) < _PEER_SNAPSHOT_TTL:
         cached_style = (
             dict(cached["machine_style"])
             if isinstance(cached.get("machine_style"), dict)
             else _default_machine_style(peer["label"])
         )
-        return (
-            "connected", "Connected", bool(cached.get("directory_stale", False)), cached["synced_at"],
-            "verified", None, list(cached["agents"]), list(cached.get("peer_edges") or []), cached_style,
-        )
+        cached_raw_style = dict(cached["raw_style"]) if isinstance(cached.get("raw_style"), dict) else None
+        return {
+            "state": "connected",
+            "conn_label": "Connected",
+            "directory_stale": bool(cached.get("directory_stale", False)),
+            "synced_at": cached["synced_at"],
+            "auth": "verified",
+            "retry_at": None,
+            "agents": list(cached["agents"]),
+            "peer_edges": list(cached.get("peer_edges") or []),
+            "local_edges": list(cached.get("local_edges") or []),
+            "raw_style": cached_raw_style,
+            "machine_style": cached_style,
+            "machine_created_at": cached.get("machine_created_at"),
+        }
     try:
         resp = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
         raw_edges = resp.get("peer_edges") if isinstance(resp.get("peer_edges"), list) else []
-        raw_style = resp.get("machine_style")
+        validated_local_edges = _validate_remote_local_edges(peer["label"], resp.get("local_edges"))
+        raw_style_in = resp.get("machine_style")
+        raw_style = dict(raw_style_in) if isinstance(raw_style_in, dict) else None
         advertised_style = (
             _resolve_machine_style(peer["label"], raw_style)
-            if isinstance(raw_style, dict)
+            if raw_style is not None
             else None
         )
+        advertised_created_at = _parse_peer_created_at(resp.get("machine_created_at"))
         roster_observed = resp.get("roster_observed")
         roster_stale = bool(resp.get("roster_stale", False))
         unobserved_or_stale_empty = (roster_observed is False) or (roster_stale and not raw_agents)
         if unobserved_or_stale_empty:
             with _PEER_SNAPSHOT_LOCK:
                 last_live = _get_last_live_roster(peer)
+                last_meta = _get_peer_meta(peer)
             if last_live is not None:
                 retained_agents = list(last_live["agents"])
                 synced_at = last_live.get("synced_at")
             else:
                 retained_agents = []
                 synced_at = None
+            retained_local_edges = (
+                list(validated_local_edges)
+                if validated_local_edges
+                else (list(last_live.get("local_edges") or []) if last_live is not None else [])
+            )
+            if raw_style is not None:
+                effective_raw_style = raw_style
+            elif last_live is not None and isinstance(last_live.get("raw_style"), dict):
+                effective_raw_style = dict(last_live["raw_style"])
+            else:
+                effective_raw_style = None
             if advertised_style is not None:
                 effective_style = advertised_style
             elif last_live is not None and isinstance(last_live.get("machine_style"), dict):
                 effective_style = dict(last_live["machine_style"])
             else:
                 effective_style = _default_machine_style(peer["label"])
+            if advertised_created_at is not None:
+                effective_created_at = advertised_created_at
+            elif last_meta is not None and last_meta.get("machine_created_at") is not None:
+                effective_created_at = last_meta.get("machine_created_at")
+            elif last_live is not None:
+                effective_created_at = last_live.get("machine_created_at")
+            else:
+                effective_created_at = None
             with _PEER_SNAPSHOT_LOCK:
+                if effective_created_at is not None:
+                    _set_peer_meta(peer, created_at=effective_created_at)
                 _PEER_SNAPSHOT_CACHE[cache_key] = {
                     "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": True,
                     "agents": list(retained_agents), "peer_edges": list(raw_edges),
+                    "local_edges": list(retained_local_edges),
+                    "raw_style": dict(effective_raw_style) if effective_raw_style is not None else None,
                     "machine_style": dict(effective_style),
+                    "machine_created_at": effective_created_at,
                 }
-            return (
-                "connected", "Connected", True, synced_at, "verified", None,
-                list(retained_agents), list(raw_edges), dict(effective_style),
-            )
+            return {
+                "state": "connected",
+                "conn_label": "Connected",
+                "directory_stale": True,
+                "synced_at": synced_at,
+                "auth": "verified",
+                "retry_at": None,
+                "agents": list(retained_agents),
+                "peer_edges": list(raw_edges),
+                "local_edges": list(retained_local_edges),
+                "raw_style": dict(effective_raw_style) if effective_raw_style is not None else None,
+                "machine_style": dict(effective_style),
+                "machine_created_at": effective_created_at,
+            }
         synced_at = int(time.time())
         directory_stale = roster_stale
         effective_style = (
@@ -16252,17 +16401,35 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
             _PEER_LAST_LIVE_ROSTER[peer["label"]] = {
                 "base_url": peer["base_url"], "cert_sha256": peer["cert_sha256"],
                 "synced_at": synced_at, "agents": list(raw_agents),
+                "local_edges": list(validated_local_edges),
+                "raw_style": dict(raw_style) if raw_style is not None else None,
                 "machine_style": dict(effective_style),
+                "machine_created_at": advertised_created_at,
             }
+            if advertised_created_at is not None:
+                _set_peer_meta(peer, created_at=advertised_created_at)
             _PEER_SNAPSHOT_CACHE[cache_key] = {
                 "fetched_at": time.monotonic(), "synced_at": synced_at, "directory_stale": directory_stale,
                 "agents": list(raw_agents), "peer_edges": list(raw_edges),
+                "local_edges": list(validated_local_edges),
+                "raw_style": dict(raw_style) if raw_style is not None else None,
                 "machine_style": dict(effective_style),
+                "machine_created_at": advertised_created_at,
             }
-        return (
-            "connected", "Connected", directory_stale, synced_at, "verified", None,
-            list(raw_agents), list(raw_edges), dict(effective_style),
-        )
+        return {
+            "state": "connected",
+            "conn_label": "Connected",
+            "directory_stale": directory_stale,
+            "synced_at": synced_at,
+            "auth": "verified",
+            "retry_at": None,
+            "agents": list(raw_agents),
+            "peer_edges": list(raw_edges),
+            "local_edges": list(validated_local_edges),
+            "raw_style": dict(raw_style) if raw_style is not None else None,
+            "machine_style": dict(effective_style),
+            "machine_created_at": advertised_created_at,
+        }
     except Exception as exc:
         auth = "failed" if (getattr(exc, "status", None) == 403 or isinstance(exc, ssl.SSLError)) else "unknown"
         retry = now_epoch + int(_PEER_SNAPSHOT_TTL)
@@ -16276,17 +16443,70 @@ def _fetch_peer_roster(cfg: dict, peer: dict, now_epoch: int):
                     else _default_machine_style(peer["label"])
                 )
             )
-            return ("degraded", "Degraded", True, cached["synced_at"], "failed" if auth == "failed" else "verified", retry,
-                    list(cached["agents"]), list(cached.get("peer_edges") or []), fallback_style)
+            cached_raw = (
+                dict(cached["raw_style"])
+                if isinstance(cached.get("raw_style"), dict)
+                else (
+                    dict(last_live["raw_style"])
+                    if last_live is not None and isinstance(last_live.get("raw_style"), dict)
+                    else None
+                )
+            )
+            cached_created_at = cached.get("machine_created_at")
+            if cached_created_at is None and last_meta is not None:
+                cached_created_at = last_meta.get("machine_created_at")
+            return {
+                "state": "degraded",
+                "conn_label": "Degraded",
+                "directory_stale": True,
+                "synced_at": cached["synced_at"],
+                "auth": "failed" if auth == "failed" else "verified",
+                "retry_at": retry,
+                "agents": list(cached["agents"]),
+                "peer_edges": list(cached.get("peer_edges") or []),
+                "local_edges": list(cached.get("local_edges") or []),
+                "raw_style": cached_raw,
+                "machine_style": fallback_style,
+                "machine_created_at": cached_created_at,
+            }
         if last_live is not None:
             fallback_style = (
                 dict(last_live["machine_style"])
                 if isinstance(last_live.get("machine_style"), dict)
                 else _default_machine_style(peer["label"])
             )
-            return ("degraded", "Degraded", True, last_live.get("synced_at"), "failed" if auth == "failed" else "verified", retry,
-                    list(last_live["agents"]), [], fallback_style)
-        return ("offline", "Offline", False, None, auth, retry, [], [], _default_machine_style(peer["label"]))
+            live_created_at = last_live.get("machine_created_at")
+            if live_created_at is None and last_meta is not None:
+                live_created_at = last_meta.get("machine_created_at")
+            return {
+                "state": "degraded",
+                "conn_label": "Degraded",
+                "directory_stale": True,
+                "synced_at": last_live.get("synced_at"),
+                "auth": "failed" if auth == "failed" else "verified",
+                "retry_at": retry,
+                "agents": list(last_live["agents"]),
+                "peer_edges": [],
+                "local_edges": list(last_live.get("local_edges") or []),
+                "raw_style": dict(last_live["raw_style"]) if isinstance(last_live.get("raw_style"), dict) else None,
+                "machine_style": fallback_style,
+                "machine_created_at": live_created_at,
+            }
+        meta_created_at = last_meta.get("machine_created_at") if last_meta is not None else None
+        return {
+            "state": "offline",
+            "conn_label": "Offline",
+            "directory_stale": False,
+            "synced_at": None,
+            "auth": auth,
+            "retry_at": retry,
+            "agents": [],
+            "peer_edges": [],
+            "local_edges": [],
+            "raw_style": None,
+            "machine_style": _default_machine_style(peer["label"]),
+            "machine_created_at": meta_created_at,
+        }
 
 
 def _peer_snapshot_party_ref(agent: dict) -> dict:
@@ -16296,6 +16516,45 @@ def _peer_snapshot_party_ref(agent: dict) -> dict:
     }
 
 
+def _resolve_local_peer_style_state(cfg: dict) -> tuple[dict, dict]:
+    self_label = cfg["self_label"]
+    peers = cfg["peers"]
+    created_at_by_label: dict[str, int | None] = {self_label: cfg.get("created_at")}
+    with _PEER_SNAPSHOT_LOCK:
+        for lbl, peer in peers.items():
+            cache_key = (peer["base_url"], peer["cert_sha256"], lbl.lower())
+            cached = _PEER_SNAPSHOT_CACHE.get(cache_key)
+            peer_ts = cached.get("machine_created_at") if isinstance(cached, dict) else None
+            if peer_ts is None:
+                meta = _get_peer_meta(peer)
+                if meta is not None:
+                    peer_ts = meta.get("machine_created_at")
+            if peer_ts is None:
+                last_live = _get_last_live_roster(peer)
+                if last_live is not None:
+                    peer_ts = last_live.get("machine_created_at")
+            created_at_by_label[lbl] = peer_ts
+        order_indices = _compute_machine_order_indices(created_at_by_label)
+        if order_indices:
+            auto_style = _default_machine_style(self_label, order_index=order_indices[self_label])
+            _PEER_LAST_LIVE_ROSTER[_local_meta_key(self_label)] = {
+                "config_path": cfg["config_path"],
+                "auto_style": dict(auto_style),
+            }
+        else:
+            local_meta = _PEER_LAST_LIVE_ROSTER.get(_local_meta_key(self_label))
+            if (
+                isinstance(local_meta, dict)
+                and local_meta.get("config_path") == cfg["config_path"]
+                and isinstance(local_meta.get("auto_style"), dict)
+            ):
+                auto_style = dict(local_meta["auto_style"])
+            else:
+                auto_style = _default_machine_style(self_label)
+    resolved = _resolve_machine_style(self_label, cfg.get("raw_machine_style"), auto_style=auto_style)
+    return resolved, auto_style
+
+
 def _peer_snapshot_payload() -> dict:
     cfg = _load_peer_snapshot_config()
     if cfg is None:
@@ -16303,8 +16562,74 @@ def _peer_snapshot_payload() -> dict:
 
     now = int(time.time())
     self_label = cfg["self_label"]
+    peers = cfg["peers"]
+    peer_labels = sorted(peers.keys())
+    results: dict[str, dict] = {}
+    if peer_labels:
+        if len(peer_labels) == 1:
+            results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
+        else:
+            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 8)) as pool:
+                futs = {lbl: pool.submit(_fetch_peer_roster, cfg, peers[lbl], now) for lbl in peer_labels}
+                for lbl, fut in futs.items():
+                    try:
+                        results[lbl] = fut.result()
+                    except Exception:
+                        results[lbl] = {
+                            "state": "offline",
+                            "conn_label": "Offline",
+                            "directory_stale": False,
+                            "synced_at": None,
+                            "auth": "unknown",
+                            "retry_at": now + int(_PEER_SNAPSHOT_TTL),
+                            "agents": [],
+                            "peer_edges": [],
+                            "local_edges": [],
+                            "raw_style": None,
+                            "machine_style": _default_machine_style(lbl),
+                            "machine_created_at": None,
+                        }
+
+    created_at_by_label: dict[str, int | None] = {self_label: cfg.get("created_at")}
+    for lbl in peer_labels:
+        created_at_by_label[lbl] = results[lbl].get("machine_created_at")
+    order_indices = _compute_machine_order_indices(created_at_by_label)
+    peer_styles: dict[str, dict] = {}
+    with _PEER_SNAPSHOT_LOCK:
+        if order_indices:
+            local_auto = _default_machine_style(self_label, order_index=order_indices[self_label])
+            _PEER_LAST_LIVE_ROSTER[_local_meta_key(self_label)] = {
+                "config_path": cfg["config_path"],
+                "auto_style": dict(local_auto),
+            }
+            local_style = _resolve_machine_style(self_label, cfg.get("raw_machine_style"), auto_style=local_auto)
+            for lbl in peer_labels:
+                peer_auto = _default_machine_style(lbl, order_index=order_indices[lbl])
+                _set_peer_meta(peers[lbl], created_at=created_at_by_label[lbl], auto_style=peer_auto)
+                peer_styles[lbl] = _resolve_machine_style(lbl, results[lbl].get("raw_style"), auto_style=peer_auto)
+        else:
+            local_meta = _PEER_LAST_LIVE_ROSTER.get(_local_meta_key(self_label))
+            if (
+                isinstance(local_meta, dict)
+                and local_meta.get("config_path") == cfg["config_path"]
+                and isinstance(local_meta.get("auto_style"), dict)
+            ):
+                local_auto = dict(local_meta["auto_style"])
+            else:
+                local_auto = _default_machine_style(self_label)
+            local_style = _resolve_machine_style(self_label, cfg.get("raw_machine_style"), auto_style=local_auto)
+            for lbl in peer_labels:
+                pmeta = _get_peer_meta(peers[lbl])
+                if isinstance(pmeta, dict) and isinstance(pmeta.get("auto_style"), dict):
+                    peer_styles[lbl] = _resolve_machine_style(
+                        lbl,
+                        results[lbl].get("raw_style"),
+                        auto_style=pmeta["auto_style"],
+                    )
+                else:
+                    peer_styles[lbl] = dict(results[lbl]["machine_style"])
+
     local_inst = f"peer-{self_label}"
-    local_style = cfg["machine_style"]
     local_machine = {
         "id": local_inst, "mail_instance_id": local_inst, "peer_id": self_label,
         "name": self_label, "slug": self_label.lower(),
@@ -16330,59 +16655,54 @@ def _peer_snapshot_payload() -> dict:
             seen_local.add(formatted["name"].lower())
             agents.append(formatted)
 
-    peers = cfg["peers"]
     local_db = DB_PATH or _resolve_mail_db()
     if local_db and peers:
         for edge in _collect_local_peer_edges(local_db, set(peers.keys()), limit=50):
             raw_edges_by_target.append((self_label, edge))
 
-    peer_labels = sorted(peers.keys())
-    if peer_labels:
-        if len(peer_labels) == 1:
-            results = {peer_labels[0]: _fetch_peer_roster(cfg, peers[peer_labels[0]], now)}
-        else:
-            results = {}
-            with ThreadPoolExecutor(max_workers=min(len(peer_labels), 8)) as pool:
-                futs = {lbl: pool.submit(_fetch_peer_roster, cfg, peers[lbl], now) for lbl in peer_labels}
-                for lbl, fut in futs.items():
-                    try:
-                        results[lbl] = fut.result()
-                    except Exception:
-                        results[lbl] = (
-                            "offline", "Offline", False, None, "unknown",
-                            now + int(_PEER_SNAPSHOT_TTL), [], [], _default_machine_style(lbl),
-                        )
-        for lbl in peer_labels:
-            state, conn_label, stale, synced_at, auth, retry_at, raw_remote, remote_edges, peer_style = results[lbl]
-            peer_inst = f"peer-{lbl}"
-            peer_machine = {
-                "id": peer_inst, "mail_instance_id": peer_inst, "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
-                "glyph": peer_style["glyph"], "glyph_id": peer_style["glyph_id"],
-                "emoji": peer_style["emoji"], "color": peer_style["color"],
-                "pattern_id": peer_style["pattern_id"], "tone_token": peer_style["tone_token"],
-                "custom_style": bool(peer_style.get("custom", False)),
-                "isLocal": False, "shareable": True,
-                "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
-                               "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
-            }
-            machines.append(peer_machine)
-            seen_remote: set[str] = set()
-            for row in raw_remote:
-                formatted = _format_peer_snapshot_agent(row, peer_machine, is_local=False, directory_stale=stale)
-                if formatted is not None and formatted["name"].lower() not in seen_remote:
-                    seen_remote.add(formatted["name"].lower())
-                    agents.append(formatted)
-            for edge in remote_edges:
-                raw_edges_by_target.append((lbl, edge))
+    for lbl in peer_labels:
+        res = results[lbl]
+        state = res["state"]
+        conn_label = res["conn_label"]
+        stale = res["directory_stale"]
+        synced_at = res["synced_at"]
+        auth = res["auth"]
+        retry_at = res["retry_at"]
+        raw_remote = res["agents"]
+        remote_edges = res["peer_edges"]
+        remote_local_edges = res["local_edges"]
+        peer_style = peer_styles[lbl]
+        peer_inst = f"peer-{lbl}"
+        peer_machine = {
+            "id": peer_inst, "mail_instance_id": peer_inst, "peer_id": lbl, "name": lbl, "slug": lbl.lower(),
+            "glyph": peer_style["glyph"], "glyph_id": peer_style["glyph_id"],
+            "emoji": peer_style["emoji"], "color": peer_style["color"],
+            "pattern_id": peer_style["pattern_id"], "tone_token": peer_style["tone_token"],
+            "custom_style": bool(peer_style.get("custom", False)),
+            "isLocal": False, "shareable": True,
+            "connection": {"state": state, "label": conn_label, "last_contact_at": synced_at,
+                           "next_retry_at": retry_at, "auth_state": auth, "directory_synced_at": synced_at, "directory_stale": stale},
+        }
+        machines.append(peer_machine)
+        seen_remote: set[str] = set()
+        for row in raw_remote:
+            formatted = _format_peer_snapshot_agent(row, peer_machine, is_local=False, directory_stale=stale)
+            if formatted is not None and formatted["name"].lower() not in seen_remote:
+                seen_remote.add(formatted["name"].lower())
+                agents.append(formatted)
+        for edge in remote_edges:
+            raw_edges_by_target.append((lbl, edge))
+        for edge in remote_local_edges:
+            raw_edges_by_target.append((lbl, edge))
 
     agent_map = {(a["peer_id"].lower(), a["name"].lower()): a for a in agents}
-    messages, seen_edges, seen_ids = [], set(), set()
+    messages, seen_edges, seen_ids, seen_msg_ids = [], set(), set(), set()
     for to_machine, edge in raw_edges_by_target:
         if not isinstance(edge, dict):
             continue
         sender = agent_map.get((str(edge.get("from_machine") or "").strip().lower(), str(edge.get("from_name") or "").strip().lower()))
         recipient = agent_map.get((to_machine.lower(), str(edge.get("to_name") or "").strip().lower()))
-        if sender is None or recipient is None:
+        if sender is None or recipient is None or sender["party_key"] == recipient["party_key"]:
             continue
         edge_id = edge.get("id")
         subject = str(edge.get("subject") or "")
@@ -16391,13 +16711,22 @@ def _peer_snapshot_payload() -> dict:
         except (TypeError, ValueError):
             created_ts = 0
         dedup_content = (sender["party_key"], recipient["party_key"], subject, created_ts)
-        dedup_src = (to_machine.lower(), edge_id, recipient["party_key"])
-        if dedup_content in seen_edges or dedup_src in seen_ids:
+        dedup_src = (
+            (to_machine.lower(), edge_id, sender["party_key"], recipient["party_key"])
+            if edge_id is not None
+            else None
+        )
+        if dedup_content in seen_edges or (dedup_src is not None and dedup_src in seen_ids):
             continue
         seen_edges.add(dedup_content)
-        seen_ids.add(dedup_src)
+        if dedup_src is not None:
+            seen_ids.add(dedup_src)
+        msg_id = f"peer-edge-{to_machine}-{edge_id}-{recipient['name']}"
+        if msg_id in seen_msg_ids:
+            msg_id = f"peer-edge-{to_machine}-{edge_id}-{sender['name']}-{recipient['name']}-{len(messages)}"
+        seen_msg_ids.add(msg_id)
         messages.append({
-            "id": f"peer-edge-{to_machine}-{edge_id}-{recipient['name']}",
+            "id": msg_id,
             "delivery_state": "delivered", "resolution_state": "resolved",
             "shareable": True, "synthetic": False,
             "subject": subject, "created_ts": created_ts, "delivered_at": created_ts,
@@ -16473,9 +16802,8 @@ def _update_peer_machine_style(payload: dict) -> tuple[int, dict]:
             return 500, {"ok": False, "error": "peer_config_write_failed"}
         with _PEER_SNAPSHOT_LOCK:
             _PEER_SNAPSHOT_CACHE.clear()
-        self_label = cfg["self_label"]
-        resolved = _resolve_machine_style(self_label, style_obj if style_obj else None)
-        auto = _default_machine_style(self_label)
+        updated_cfg = {**cfg, "raw_machine_style": dict(style_obj) if style_obj else None}
+        resolved, auto = _resolve_local_peer_style_state(updated_cfg)
         return 200, {"ok": True, "style": resolved, "auto_style": auto}
 
 
@@ -16490,11 +16818,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"configured": False, "machine": None, "style": None, "auto_style": None}
             else:
                 self_label = cfg["self_label"]
+                style, auto_style = _resolve_local_peer_style_state(cfg)
                 payload = {
                     "configured": True,
                     "machine": self_label,
-                    "style": cfg["machine_style"],
-                    "auto_style": _default_machine_style(self_label),
+                    "style": style,
+                    "auto_style": auto_style,
                 }
             self._send(
                 200,

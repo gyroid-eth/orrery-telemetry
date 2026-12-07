@@ -264,6 +264,108 @@ def collect_inbound_peer_edges(
     return edges
 
 
+def collect_local_intra_edges(
+    db_path: str | Path,
+    self_label: str,
+    live_agent_names: AbstractSet[str] | list[str] | tuple[str, ...],
+    *,
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    """Return recent intra-machine Mail edge metadata (no bodies) between live local agents."""
+    path = Path(db_path)
+    machine_label = str(self_label or "").strip()
+    if not path.is_file() or not machine_label or limit <= 0 or not live_agent_names:
+        return []
+    live_lower = sorted(
+        {
+            str(name).strip().lower()
+            for name in live_agent_names
+            if isinstance(name, str) and str(name).strip() and "@" not in str(name)
+        }
+    )
+    if len(live_lower) < 2:
+        return []
+    live_set = set(live_lower)
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not {"messages", "message_recipients", "agents"}.issubset(tables):
+                return []
+            agent_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+            retired_clause = "s.retired_at IS NULL AND r.retired_at IS NULL AND " if "retired_at" in agent_cols else ""
+            sender_prog = "COALESCE(s.program, '')" if "program" in agent_cols else "''"
+            recip_prog = "COALESCE(r.program, '')" if "program" in agent_cols else "''"
+            if len(live_lower) <= 400:
+                placeholders = ",".join("?" for _ in live_lower)
+                name_filter = f"AND lower(s.name) IN ({placeholders}) AND lower(r.name) IN ({placeholders})"
+                params: tuple[Any, ...] = (*live_lower, *live_lower, limit)
+            else:
+                name_filter = ""
+                params = (max(limit * 4, limit),)
+            rows = conn.execute(
+                f"""
+                SELECT id, sender_name, recipient_name, subject, created_ts
+                FROM (
+                    SELECT id, sender_name, recipient_name, subject, created_ts,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY lower(sender_name), lower(recipient_name)
+                               ORDER BY created_ts DESC, id DESC
+                           ) AS rn
+                    FROM (
+                        SELECT m.id, s.name AS sender_name, r.name AS recipient_name,
+                               COALESCE(m.subject, '') AS subject, m.created_ts
+                        FROM messages m
+                        JOIN agents s ON m.sender_id = s.id
+                        JOIN message_recipients mr ON mr.message_id = m.id
+                        JOIN agents r ON mr.agent_id = r.id
+                        WHERE {retired_clause}{sender_prog} != 'peer-mail'
+                          AND instr(s.name, '@') = 0
+                          AND {recip_prog} != 'peer-mail'
+                          AND instr(r.name, '@') = 0
+                          AND lower(s.name) != lower(r.name)
+                          {name_filter}
+                        GROUP BY m.id, lower(s.name), lower(r.name)
+                    )
+                )
+                ORDER BY (CASE WHEN rn = 1 THEN 0 ELSE 1 END) ASC, created_ts DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        from_name = str(row["sender_name"] or "").strip()
+        to_name = str(row["recipient_name"] or "").strip()
+        if (
+            not from_name
+            or not to_name
+            or "@" in from_name
+            or "@" in to_name
+            or from_name.lower() == to_name.lower()
+            or from_name.lower() not in live_set
+            or to_name.lower() not in live_set
+        ):
+            continue
+        edges.append(
+            {
+                "id": int(row["id"]),
+                "from_name": from_name,
+                "from_machine": machine_label,
+                "to_name": to_name,
+                "subject": str(row["subject"] or ""),
+                "created_ts": _parse_ts_epoch(row["created_ts"]),
+            }
+        )
+        if len(edges) >= limit:
+            break
+    edges.sort(key=lambda edge: (-edge["created_ts"], -edge["id"]))
+    return edges
+
+
 def _strip_secret_keys(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {
@@ -287,11 +389,10 @@ def validate_peer_label(value: Any, *, field: str = "label") -> str:
     return value
 
 
-def default_machine_style(label: str) -> dict[str, Any]:
-    """Return the deterministic cross-machine default style for a canonical machine label."""
-    canonical = str(label or "").strip().lower()
-    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(MACHINE_STYLE_PALETTE)
-    glyph, glyph_id, pattern_id, tone_token, color = MACHINE_STYLE_PALETTE[idx]
+def default_machine_style_for_index(idx: int) -> dict[str, Any]:
+    """Return the default cross-machine style for a 0-based connection-order palette slot."""
+    slot = int(idx) % len(MACHINE_STYLE_PALETTE)
+    glyph, glyph_id, pattern_id, tone_token, color = MACHINE_STYLE_PALETTE[slot]
     return {
         "glyph": glyph,
         "glyph_id": glyph_id,
@@ -301,6 +402,35 @@ def default_machine_style(label: str) -> dict[str, Any]:
         "pattern_id": pattern_id,
         "custom": False,
     }
+
+
+def default_machine_style(label: str, *, order_index: int | None = None) -> dict[str, Any]:
+    """Return the default style for order_index when provided, else deterministic label hash."""
+    if order_index is not None:
+        return default_machine_style_for_index(order_index)
+    canonical = str(label or "").strip().lower()
+    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(MACHINE_STYLE_PALETTE)
+    return default_machine_style_for_index(idx)
+
+
+def compute_machine_order_indices(created_at_by_label: Mapping[str, int | None]) -> dict[str, int]:
+    """Return 0-based order indices sorted by (created_at, label.lower()) iff all timestamps are known."""
+    if not created_at_by_label:
+        return {}
+    entries: list[tuple[int, str, str]] = []
+    for raw_label, raw_ts in created_at_by_label.items():
+        label = str(raw_label or "").strip()
+        if not label or type(raw_ts) is not int or raw_ts < 0:
+            return {}
+        entries.append((raw_ts, label.lower(), raw_label))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return {orig_label: idx for idx, (_, _, orig_label) in enumerate(entries)}
+
+
+def _parse_created_at_epoch(raw: Any) -> int | None:
+    if type(raw) is int and raw >= 0:
+        return raw
+    return None
 
 
 def validate_machine_style_emoji(raw: Any) -> tuple[str | None, str | None]:
@@ -346,9 +476,19 @@ def validate_machine_style_color(raw: Any) -> tuple[str | None, str | None]:
     return val.lower(), None
 
 
-def resolve_machine_style(label: str, raw_style: Any = None) -> dict[str, Any]:
-    """Merge optional custom emoji/color with deterministic defaults, failing softly on invalid fields."""
-    auto = default_machine_style(label)
+def resolve_machine_style(
+    label: str,
+    raw_style: Any = None,
+    *,
+    auto_style: Mapping[str, Any] | None = None,
+    order_index: int | None = None,
+) -> dict[str, Any]:
+    """Merge optional custom emoji/color with defaults, failing softly on invalid fields."""
+    auto = (
+        dict(auto_style)
+        if isinstance(auto_style, Mapping)
+        else default_machine_style(label, order_index=order_index)
+    )
     emoji: str | None = None
     color: str | None = None
     raw_custom: Any = None
@@ -360,6 +500,8 @@ def resolve_machine_style(label: str, raw_style: Any = None) -> dict[str, Any]:
         if color_err is None:
             color = parsed_color
         raw_custom = raw_style.get("custom")
+    if raw_custom is False and emoji is None:
+        color = None
     custom = bool(
         emoji is not None
         or (color is not None and (color != auto["color"] or raw_custom is not False))
@@ -451,6 +593,7 @@ class PeerMailConfig:
     request_timeout_seconds: float = 10.0
     machine_style: dict[str, Any] | None = None
     config_path: Path | None = None
+    created_at: int | None = None
 
 
 def _resolve_config_path(raw: Any, base_dir: Path, *, field: str) -> Path:
@@ -523,6 +666,13 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
             cert_sha256=fp,
         )
 
+    created_at = _parse_created_at_epoch(data.get("created_at"))
+    if created_at is None:
+        try:
+            created_at = int(cfg_path.stat().st_mtime)
+        except OSError:
+            created_at = None
+
     return PeerMailConfig(
         enabled=enabled,
         self_label=self_label,
@@ -537,6 +687,7 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         request_timeout_seconds=float(data.get("request_timeout_seconds", 10.0)),
         machine_style=resolve_machine_style(self_label, data.get("machine_style")),
         config_path=cfg_path.resolve(),
+        created_at=created_at,
     )
 
 
@@ -895,7 +1046,7 @@ class PeerMailRuntime:
         self._roster_cache_lock = threading.Lock()
         self._roster_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._style_lock = threading.Lock()
-        self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any]] | None = None
+        self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any], int | None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
         self._started = False
@@ -1039,7 +1190,13 @@ class PeerMailRuntime:
                 return candidate, True
         return None, False
 
-    def _current_machine_style(self) -> dict[str, Any]:
+    def _current_machine_meta(self) -> tuple[dict[str, Any], int | None]:
+        order_index = 0 if not self.known_labels else None
+        fallback_style = resolve_machine_style(
+            self.config.self_label,
+            self.config.machine_style,
+            order_index=order_index,
+        )
         cfg_path, check_self_label = self._resolve_style_config_path()
         if cfg_path is not None:
             try:
@@ -1047,11 +1204,11 @@ class PeerMailRuntime:
                 file_key = (st.st_mtime_ns, st.st_size, st.st_ino)
                 path_str = str(cfg_path)
             except OSError:
-                return resolve_machine_style(self.config.self_label, self.config.machine_style)
+                return fallback_style, self.config.created_at
             with self._style_lock:
                 cached = self._style_cache
             if cached is not None and cached[0] == path_str and cached[1] == file_key:
-                return dict(cached[2])
+                return dict(cached[2]), cached[3]
             try:
                 data = json.loads(cfg_path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict):
@@ -1059,38 +1216,63 @@ class PeerMailRuntime:
                 if check_self_label:
                     cfg_self = str(data.get("self_label") or "").strip().lower()
                     if cfg_self != self.config.self_label.lower():
-                        return resolve_machine_style(self.config.self_label, self.config.machine_style)
-                resolved = resolve_machine_style(self.config.self_label, data.get("machine_style"))
+                        return fallback_style, self.config.created_at
+                resolved = resolve_machine_style(
+                    self.config.self_label,
+                    data.get("machine_style"),
+                    order_index=order_index,
+                )
+                created_at = _parse_created_at_epoch(data.get("created_at"))
+                if created_at is None:
+                    created_at = int(st.st_mtime)
             except Exception:
                 if cached is not None:
-                    return dict(cached[2])
-                return resolve_machine_style(self.config.self_label, self.config.machine_style)
+                    return dict(cached[2]), cached[3]
+                return fallback_style, self.config.created_at
             with self._style_lock:
-                self._style_cache = (path_str, file_key, dict(resolved))
-            return resolved
-        return resolve_machine_style(self.config.self_label, self.config.machine_style)
+                self._style_cache = (path_str, file_key, dict(resolved), created_at)
+            return resolved, created_at
+        return fallback_style, self.config.created_at
+
+    def _current_machine_style(self) -> dict[str, Any]:
+        return self._current_machine_meta()[0]
 
     def collect_local_roster(self) -> dict[str, Any]:
         agents, stale = self._collect_dashboard_agents_with_state()
-        machine_style = self._current_machine_style()
+        machine_style, machine_created_at = self._current_machine_meta()
+        peer_edges = collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50)
         if agents is None:
             return {
                 "machine_label": self.config.self_label,
                 "observed_at": int(time.time()),
                 "machine_style": machine_style,
+                "machine_created_at": machine_created_at,
                 "agents": [],
                 "roster_observed": False,
                 "roster_stale": True,
-                "peer_edges": collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50),
+                "peer_edges": peer_edges,
+                "local_edges": [],
             }
+        live_names = [
+            str(agent.get("name") or "").strip()
+            for agent in agents
+            if isinstance(agent, dict) and str(agent.get("name") or "").strip()
+        ]
+        local_edges = (
+            collect_local_intra_edges(self.db_path, self.config.self_label, live_names, limit=80)
+            if live_names
+            else []
+        )
         return {
             "machine_label": self.config.self_label,
             "observed_at": int(time.time()),
             "machine_style": machine_style,
+            "machine_created_at": machine_created_at,
             "agents": agents,
             "roster_observed": True,
             "roster_stale": stale,
-            "peer_edges": collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50),
+            "peer_edges": peer_edges,
+            "local_edges": local_edges,
         }
 
     def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
@@ -1255,7 +1437,10 @@ __all__ = [
     "PeerMailDeliveryError",
     "PeerMailRuntime",
     "collect_inbound_peer_edges",
+    "collect_local_intra_edges",
+    "compute_machine_order_indices",
     "default_machine_style",
+    "default_machine_style_for_index",
     "discover_default_peer_config",
     "load_peer_mail_config",
     "parse_peer_address",
