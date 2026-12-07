@@ -43,6 +43,7 @@ except ModuleNotFoundError:
 HERE = Path(__file__).resolve().parent
 MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
+PORTRAIT_CACHE_CONTROL = "private, max-age=3600, stale-while-revalidate=604800"
 # Leave room to compose and return the snapshot before the phone's 8s deadline.
 AGENTS_TIMEOUT = 6
 PUSH_AGENTS_TIMEOUT = 20
@@ -373,16 +374,17 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self._send(code, {'ok':False,'error':'request_rejected'})
 
-    def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None):
+    def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None,
+              cache_control='no-store'):
         if isinstance(data, dict):data=json.dumps(data,separators=(',',':'),allow_nan=False,ensure_ascii=not utf8).encode()
-        self._send_headers(status, len(data), mime, page=page)
+        self._send_headers(status, len(data), mime, page=page, cache_control=cache_control)
         if self.command != 'HEAD':self.wfile.write(data)
 
-    def _send_headers(self, status, length, mime, *, page=None, extra=()):
+    def _send_headers(self, status, length, mime, *, page=None, extra=(), cache_control='no-store'):
         self.send_response(status)
         policy={'shell':SHELL_CSP,'pane':PANE_CSP,'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
         for key,value in [('Content-Type',mime),('Content-Length',str(length)),
-                          ('Cache-Control','no-store'),('Content-Security-Policy',policy),
+                          ('Cache-Control',cache_control),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
                           ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media'} else 'DENY'),
                           ('Permissions-Policy','camera=(), microphone=(), geolocation=()'), *extra]:
@@ -603,7 +605,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.mobile_store.known_agent(window,nm):
                 self._send(404,{'ok':False,'error':'portrait_unavailable'});return
             if self.command=='HEAD':self._send(200,b'','image/png');return
-            try:self._send(200,Upstream(self.server.mobile_config.upstream_port).portrait(nm),'image/png')
+            try:
+                data=Upstream(self.server.mobile_config.upstream_port).portrait(nm)
+                self._send(200,data,'image/png',cache_control=PORTRAIT_CACHE_CONTROL)
             except (OSError,ValueError):self._send(503,{'ok':False,'error':'portrait_unavailable'})
             return
         if parts.query:
@@ -634,7 +638,8 @@ class Handler(BaseHTTPRequestHandler):
                 if file.is_symlink():raise OSError('asset_symlink')
                 data=render_app_metadata(parts.path,file.read_bytes(),self.server.mobile_config.public_origin)
             page={'/':'shell','/reader-pane':'pane'}.get(parts.path)
-            self._send(200,data,mime,page=page)
+            cache_control=PORTRAIT_CACHE_CONTROL if parts.path.startswith('/portraits/') else 'no-store'
+            self._send(200,data,mime,page=page,cache_control=cache_control)
         except LookupError:self._send(404,{'ok':False,'error':'not_found'})
         except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
 

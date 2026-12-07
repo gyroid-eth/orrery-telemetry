@@ -668,13 +668,43 @@ def test_named_portrait_requires_owner_and_published_period_roster(reader,monkey
     monkeypatch.setattr(relay.Upstream,'portrait',portrait,raising=False)
     status,headers,body=request(port,'/view/portrait?name=FixtureBot')
     assert status==200 and body==png and headers['Content-Type']=='image/png'
-    assert headers['Cache-Control']=='no-store' and calls==['FixtureBot']
+    assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+    status, headers, body = request(port, '/view/portrait?name=FixtureBot', method='HEAD')
+    assert status == 200 and headers['Cache-Control'] == 'no-store' and not body
+    assert calls == ['FixtureBot']
     for path,status in [('/view/portrait?name=UnknownFixture',404),('/view/portrait?name=../bad',400),
                         ('/view/portrait?name=FixtureBot&window=m31',400),
                         ('/view/portrait?name=FixtureBot&name=Other',400)]:
-        assert request(port,path)[0]==status
-    assert request(port,'/view/portrait?name=FixtureBot',headers={'Host':'viewer.example.ts.net:9443'})[0]==403
-    assert calls==['FixtureBot']
+        code, headers, _ = request(port, path)
+        assert code == status and headers['Cache-Control'] == 'no-store'
+    code, headers, _ = request(port, '/view/portrait?name=FixtureBot',
+                               headers={'Host':'viewer.example.ts.net:9443'})
+    assert code == 403 and headers['Cache-Control'] == 'no-store'
+    assert calls == ['FixtureBot']
+
+    def unavailable(self, name):
+        raise OSError('fixture portrait unavailable')
+
+    monkeypatch.setattr(relay.Upstream, 'portrait', unavailable)
+    status, headers, _ = request(port, '/view/portrait?name=FixtureBot')
+    assert status == 503 and headers['Cache-Control'] == 'no-store'
+
+
+def test_only_allowlisted_fixed_portraits_get_private_caching(reader):
+    port, _ = reader
+    for method in ('GET', 'HEAD'):
+        status, headers, body = request(port, '/portraits/Curie.png', method=method)
+        assert status == 200 and headers['Content-Type'] == 'image/png'
+        assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+        assert body.startswith(b'\x89PNG') if method == 'GET' else not body
+
+    for path, expected in (
+        ('/portraits/NotAnAsset.png', 404),
+        ('/portraits/Curie.png?v=1', 404),
+        ('/icons/orbit-192.png', 200),
+    ):
+        status, headers, _ = request(port, path)
+        assert status == expected and headers['Cache-Control'] == 'no-store'
 
 
 def test_portrait_upstream_is_fixed_png_bounded_without_redirect_or_identity_headers():
