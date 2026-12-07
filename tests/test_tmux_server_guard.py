@@ -34,6 +34,7 @@ def invoke(argv, payload, cwd):
     "tmux 'list-sessions;' kill-server",
     "tmux -L named kill-server; tmux kill-server",
     "bash -lc 'echo fixture; tmux kill-server'",
+    "bash -o pipefail -c 'tmux kill-server'",
     'printf "%s" "$(tmux kill-server)"',
     "tmux >out kill-server",
     *[f"true{separator}tmux kill-server" for separator in (";", "&&", "||", "|", "\n")],

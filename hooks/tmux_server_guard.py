@@ -22,11 +22,17 @@ class _SharedServerShutdown(Exception):
 
 
 def _shell_source(args: list[str]) -> str | None:
-    for index, option in enumerate(args):
-        if option in ("-", "--") or not option.startswith("-"):
+    options = iter(args)
+    for option in options:
+        if option in ("-", "+", "--") or not option.startswith(("-", "+")):
             break
-        if not option.startswith("--") and "c" in option and index + 1 < len(args):
-            return args[index + 1]
+        if option in ("--init-file", "--rcfile"):
+            next(options, None)
+        elif not option.startswith("--"):
+            if "o" in option or "O" in option:
+                next(options, None)
+            if option.startswith("-") and "c" in option:
+                return next(options, None)
     return None
 
 
