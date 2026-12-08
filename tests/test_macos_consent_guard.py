@@ -56,6 +56,14 @@ MATRIX = [
     ("cat <<'TXT'\n/usr/sbin/screencapture\nCGDisplayCreateImage(0)\nTXT", False, True),
     ("osascript -e 'display notification test'", False, False),
 ]
+TMUX_CASES = [
+    ("TMUX_TMPDIR=/tmp/fixture tmux kill-server", "TMUX_KILL_SERVER_DENIED:"),
+    ("tmux -L named kill-server", None),
+    ('grep "tmux kill-server" guide.md', None),
+]
+NATIVE_CASES = [(command, "MACOS_CONSENT_DENIED:" if denied else None, tmux)
+                for command, denied, tmux in MATRIX[:4] + MATRIX[-5:]]
+NATIVE_CASES += [(command, reason, False) for command, reason in TMUX_CASES]
 
 
 @pytest.mark.parametrize(("command", "denied", "tmux"), MATRIX)
@@ -79,9 +87,10 @@ def test_shell_hooks_and_antigravity(tmp_path, command, denied, tmux):
     assert ("Cua Driver" in verdict.get("reason", "")) is denied
 
 
-@pytest.mark.parametrize(("command", "denied", "tmux"), MATRIX[:4] + MATRIX[-5:])
-def test_hermes_adapter(tmp_path, monkeypatch, command, denied, tmux):
-    denied = denied and sys.platform == "darwin"
+@pytest.mark.parametrize(("command", "reason", "tmux"), NATIVE_CASES)
+def test_hermes_adapter(tmp_path, monkeypatch, command, reason, tmux):
+    if reason == "MACOS_CONSENT_DENIED:" and sys.platform != "darwin":
+        reason = None
     monkeypatch.setenv("AGENTSTACK_HOME", str(ROOT))
     if tmux:
         monkeypatch.setenv("TMUX", "fixture,1,0")
@@ -94,22 +103,23 @@ def test_hermes_adapter(tmp_path, monkeypatch, command, denied, tmux):
     monkeypatch.setitem(variables, "call_hook", lambda name, payload:
                         common_hook(name, payload) if name == KEY_HOOK.name else True)
     verdict = before("terminal", {"command": command})
-    assert bool(verdict) is denied
-    if denied:
-        assert verdict["action"] == "block" and "Cua Driver" in verdict["message"]
+    assert bool(verdict) is bool(reason)
+    if reason:
+        assert verdict["action"] == "block" and reason in verdict["message"]
+        guidance = "Cua Driver" if tmux else "tmux -L <name>"
+        assert guidance in verdict["message"]
 
 
 def test_dsh_native_middleware_adapter(tmp_path):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is unavailable")
-    cases = MATRIX[:4] + MATRIX[-5:]
     code = """
     import {apply, callHook} from './integrations/dsh/orrery_tools.mjs';
     import assert from 'node:assert/strict';
     const cases = JSON.parse(process.argv[1]);
     const cwd = process.argv[2];
-    for (const [command, expected, tmux] of cases) {
+    for (const [command, reason, tmux] of cases) {
       const handlers = new Map();
       const env = {AGENTSTACK_PYTHON: process.argv[3], TMUX: tmux ? 'fixture,1,0' : ''};
       apply({on: (name, handler) => handlers.set(name, handler)},
@@ -119,15 +129,16 @@ def test_dsh_native_middleware_adapter(tmp_path):
       let ran = false;
       const verdict = await handlers.get('tools/pre-execute')(
           {name: 'bash', arguments: {command}}, () => { ran = true; });
-      const denied = process.platform === 'darwin' && expected;
+      const denied = Boolean(reason) && (reason !== 'MACOS_CONSENT_DENIED:' || process.platform === 'darwin');
       assert.equal(ran, !denied, command);
       if (denied) {
         assert.equal(verdict.kind, 'deny');
-        assert.match(verdict.reason, /Cua Driver/);
+        assert.ok(verdict.reason.includes(reason), verdict.reason);
+        assert.ok(verdict.reason.includes(tmux ? 'Cua Driver' : 'tmux -L <name>'), verdict.reason);
       }
     }
     """
-    result = subprocess.run([node, "--input-type=module", "--eval", code, json.dumps(cases),
+    result = subprocess.run([node, "--input-type=module", "--eval", code, json.dumps(NATIVE_CASES),
                              str(tmp_path), sys.executable], cwd=ROOT, text=True, capture_output=True,
                             check=False, timeout=20)
     assert result.returncode == 0, result.stderr
@@ -154,7 +165,7 @@ def test_the_child_launcher_passes_the_guard(tmp_path):
 @pytest.mark.parametrize(("platform", "provider"), [
     ("darwin", "claude"), ("darwin", "gemini"), ("linux", "claude"), ("linux", "gemini"),
 ])
-def test_fixed_home_provider_hooks_follow_platform(tmp_path, monkeypatch, platform, provider):
+def test_fixed_home_provider_shell_hooks_are_wired_on_both_platforms(tmp_path, monkeypatch, platform, provider):
     import shlex
     from types import SimpleNamespace
 
@@ -174,34 +185,25 @@ def test_fixed_home_provider_hooks_follow_platform(tmp_path, monkeypatch, platfo
     entry(delivery, {"provider": provider, "launch_kind": "startup", "launch_id": "fixture",
                      "cwd": str(tmp_path)})
     if provider == "gemini":
-        if platform == "darwin":
-            hooks, options = generated["hooks.json"]
-            matcher = hooks["orrery-consent"]["PreToolUse"][0]
-            assert matcher["matcher"] == "^run_command$"
-            assert shlex.split(matcher["hooks"][0]["command"])[1:] == [str(HOOK), "--antigravity"]
-            assert options == {"preserve_groups": True}
-        else:
-            assert "hooks.json" not in generated
+        hooks, options = generated["hooks.json"]
+        matcher = hooks["orrery-consent"]["PreToolUse"][0]
+        assert matcher["matcher"] == "^run_command$"
+        assert shlex.split(matcher["hooks"][0]["command"])[1:] == [str(HOOK), "--antigravity"]
+        assert options == {"preserve_groups": True}
     else:
         hooks = generated["orrery-hooks.json"][0]["hooks"]
         assert hooks["PreToolUse"][0]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit"
-        bash = [group for group in hooks["PreToolUse"] if group["matcher"] == "Bash"]
-        if platform == "darwin":
-            assert len(bash) == 1
-            assert shlex.split(bash[0]["hooks"][0]["command"])[1:] == [str(HOOK)]
-        else:
-            assert not bash
+        bash, = [group for group in hooks["PreToolUse"] if group["matcher"] == "Bash"]
+        assert shlex.split(bash["hooks"][0]["command"])[1:] == [str(HOOK)]
 
 
-def test_legacy_headless_antigravity_hook(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_legacy_headless_antigravity_hook(tmp_path, monkeypatch, platform):
     import shlex
     from hooks import gemini_interactive
 
     destination = tmp_path / ".agents" / "hooks.json"
-    monkeypatch.setattr(sys, "platform", "linux")
-    gemini_interactive.write_headless_consent_hook(tmp_path)
-    assert not destination.exists()
-    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", platform)
     gemini_interactive.write_headless_consent_hook(tmp_path)
     declaration = json.loads(destination.read_text())
     group = declaration["orrery-consent"]["PreToolUse"][0]
@@ -211,6 +213,11 @@ def test_legacy_headless_antigravity_hook(tmp_path, monkeypatch):
     result = invoke(runner, agy_payload(tmp_path, "osascript -e fixture"), tmp_path)
     # The actual interpreter, not the generator's platform fixture, gates execution.
     assert json.loads(result.stdout)["decision"] == ("deny" if os.uname().sysname == "Darwin" else "allow")
+    for command, reason in TMUX_CASES:
+        verdict = json.loads(invoke(runner, agy_payload(tmp_path, command), tmp_path, tmux=False).stdout)
+        assert verdict["decision"] == ("deny" if reason else "allow")
+        if reason:
+            assert verdict["reason"].startswith(reason)
     with pytest.raises(ValueError, match="already has .agents/hooks.json"):
         gemini_interactive.write_headless_consent_hook(tmp_path)
     assert json.loads(destination.read_text()) == declaration

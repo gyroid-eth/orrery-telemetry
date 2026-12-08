@@ -405,8 +405,6 @@ def _guard_config(cwd):
 
 
 def write_headless_consent_hook(cwd):
-    if sys.platform != "darwin":
-        return
     path = _guard_config(cwd)
     if path.exists() or path.is_symlink():
         raise ValueError("The worktree already has .agents/hooks.json")
@@ -1383,7 +1381,8 @@ def _run_guard_hooks(checks, payload, cwd, *, overwrite=None):
             return {"decision": "deny", "reason": f"ORRERY hook timed out ({hook})"}
         if result.returncode:
             reason = getattr(result, "stderr", "").strip()
-            if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
+            if hook == "deny-llm-key-read.py" and reason.startswith((
+                    "MACOS_CONSENT_DENIED:", "TMUX_KILL_SERVER_DENIED:")):
                 return {"decision": "deny", "reason": reason}
             return {"decision": "deny", "reason": f"ORRERY blocked this action ({hook})"}
     return {"decision": "allow", **({"overwrite": overwrite} if overwrite else {})}
