@@ -533,6 +533,33 @@ def resume_workspace(runtime, name, registration, conversation, *, session=None)
     return cwd
 
 
+def _group_uses_this_install(group):
+    """An older managed command from this install may be upgraded in place."""
+    if not isinstance(group, dict):
+        return False
+    own = Path(__file__).resolve()
+    for matchers in group.values():
+        if not isinstance(matchers, list):
+            continue
+        for matcher in matchers:
+            if not isinstance(matcher, dict):
+                continue
+            hooks = list(matcher.get("hooks", ()))
+            if "command" in matcher:
+                hooks.append(matcher)
+            for hook in hooks:
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str):
+                    continue
+                for token in shlex.split(command):
+                    try:
+                        if Path(token).resolve() == own:
+                            return True
+                    except (OSError, ValueError):
+                        continue
+    return False
+
+
 def configure(path, mode):
     """Modify the owned hook groups in the existing provider config."""
     command = shlex.join([sys.executable, str(Path(__file__).resolve()), "hook"])
@@ -545,20 +572,30 @@ def configure(path, mode):
             return
         config = {}
     current = config.get(GROUP)
-    if GROUP in config and current != expected:
+    decode_current = config.get(DECODE_READER_GROUP)
+    if (mode == "install" and GROUP in config and current != expected
+            and not _group_uses_this_install(current)):
         # Honor edited or disabled rules. Setup only owns its exact group.
         raise ValueError("existing ORRERY Reader hook group differs from the managed group")
-    if DECODE_READER_GROUP in config and config[DECODE_READER_GROUP] != observer:
+    if (mode == "install" and DECODE_READER_GROUP in config and decode_current != observer
+            and not _group_uses_this_install(decode_current)):
         raise ValueError("existing ORRERY decode hook group differs from the managed group")
-    if mode == "install" and (current is None or DECODE_READER_GROUP not in config):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        config[GROUP] = expected
-        config[DECODE_READER_GROUP] = observer
-        _atomic_json(path, config)
-    elif mode == "uninstall" and (current is not None or DECODE_READER_GROUP in config):
-        config.pop(GROUP, None)
-        config.pop(DECODE_READER_GROUP, None)
-        _atomic_json(path, config)
+    if mode == "install":
+        if current != expected or decode_current != observer:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            config[GROUP] = expected
+            config[DECODE_READER_GROUP] = observer
+            _atomic_json(path, config)
+    elif mode == "uninstall":
+        changed = False
+        if current is not None and _group_uses_this_install(current):
+            config.pop(GROUP, None)
+            changed = True
+        if decode_current is not None and _group_uses_this_install(decode_current):
+            config.pop(DECODE_READER_GROUP, None)
+            changed = True
+        if changed:
+            _atomic_json(path, config)
 
 
 def first_task(runtime, name, nonce, payload, environment):
