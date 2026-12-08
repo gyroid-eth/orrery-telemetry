@@ -854,6 +854,12 @@ class Handler(BaseHTTPRequestHandler):
                     latest=self.server.mobile_store.published_record(window)
                     if latest is None or latest[1]!=instance_check['expected_instance']:
                         raise ValueError('mail_instance_mismatch')
+                if parts.path=='/view/mail' and pair is None and cursor is None and shadow=='1' and hasattr(self.server.mobile_store,'states_for'):
+                    try:
+                        states,states_truncated=self.server.mobile_store.states_for(window)
+                        payload={**payload,'states':states,'states_truncated':states_truncated}
+                    except (OSError,ValueError,TypeError):
+                        pass
                 self._send(200,payload)
             except LookupError:self._send(410,{'error':'mail_event_or_cursor_expired'})
             except (OSError,ValueError,TypeError):self._send(503,{'error':'mail_unavailable'})
