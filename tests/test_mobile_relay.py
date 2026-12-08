@@ -2278,3 +2278,95 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r =>
     result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'ok'
+
+
+def test_push_tick_uses_live_scope_and_matches_running_agents(tmp_path, monkeypatch):
+    """Mobile push polling fetches /api/agents?scope=live and detects the same running agent."""
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    monkeypatch.setattr(relay.mobile_push.importlib.metadata, 'version', lambda pkg: relay.mobile_push.VERSION)
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    paths = []
+    state = {'act_state': 'wait'}
+    sent = []
+
+    class ScopedAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            paths.append(self.path)
+            live_row = {
+                'name': 'Alpha', 'mail_instance_id': uuid_str, 'mail_agent_id': 1,
+                'running': True, 'act_state': state['act_state'], 'retired': False,
+            }
+            stopped_row = {
+                'name': 'RetiredOne', 'mail_instance_id': uuid_str, 'mail_agent_id': 2,
+                'running': False, 'act_state': None, 'retired': True,
+            }
+            if self.path == '/api/agents?scope=live':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                           'scope': 'live', 'agents': [live_row]}
+            elif self.path == '/api/agents':
+                payload = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                           'agents': [live_row, stopped_row]}
+            elif self.path.startswith('/api/agents/Alpha/conversation'):
+                payload = {'events': state.get('events', [])}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), ScopedAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config(
+                'owner@example.test',
+                'https://viewer.example.ts.net:9443',
+                upstream_port=upstream_port,
+                phone_policy_reviewed=True,
+                history_enabled=True,
+                push_enabled=True,
+            )
+            events = [{'id': 'e0', 'kind': 'text', 'role': 'assistant', 'text': 'Started.'}]
+            srv = relay.make_server(
+                config, store=Store(), test_port=0,
+                history_client=relay.mobile_push.SimpleNamespace(page=lambda name: {'events': list(events)}),
+            )
+            srv.mobile_push.stop.set()
+            if srv.mobile_push.thread is not None:
+                srv.mobile_push.thread.join(2.0)
+            srv.mobile_push.stop.clear()
+            clock = [1000.0]
+            srv.mobile_push.clock = lambda: clock[0]
+            srv.mobile_push.demo = lambda: {'supported': True, 'on': False}
+            srv.mobile_push.sender = lambda sub, data, *_: (sent.append((sub, data)) or 201)
+            with serving(srv) as port:
+                sub = _push_subscription('live')
+                assert _push_post(port, 'key', {})[0] == 200
+                status, _ = _push_post(port, 'save', {
+                    'subscription': sub, 'agent': 'Alpha',
+                    'reply_needed': True, 'finished': True, 'previews': False,
+                })
+                assert status == 200
+                paths.clear()
+                srv.mobile_push.tick()  # initial baseline (wait)
+                clock[0] += relay.mobile_push.INTERVAL
+                state['act_state'] = 'work'
+                srv.mobile_push.tick()  # arm work
+                clock[0] += relay.mobile_push.INTERVAL
+                events.append({'id': 'e1', 'kind': 'text', 'role': 'assistant', 'text': 'Done.'})
+                state['act_state'] = 'wait'
+                srv.mobile_push.tick()  # observe transition -> pending
+                clock[0] += relay.mobile_push.INTERVAL
+                srv.mobile_push.tick()  # deliver pending
+                assert '/api/agents?scope=live' in paths
+                assert '/api/agents' not in paths
+                assert len(sent) == 1 and sent[0][1]['agent'] == 'Alpha'
+    finally:
+        backend.server_close()

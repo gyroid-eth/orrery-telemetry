@@ -71,14 +71,17 @@ class ReceiptIndex:
         self._physical_dirs = {}
         self._projects_match = {}
         try:
-            entries = os.listdir(self.directory)
+            entries = sorted(os.listdir(self.directory))
         except OSError:
             entries = []
+        versions = []
         for entry in entries:
             if not re.fullmatch(r"[0-9]+\.json", entry):
                 continue
             aid = int(entry[:-5])
-            record = self.read_record(entry)
+            ver = file_version(os.path.join(self.directory, entry))
+            versions.append((aid, ver))
+            record = self.read_record(entry, ver=ver)
             self.records[aid] = record
             if not record or record.get("schema_version") != 2 or record.get("binding_kind") != "self":
                 continue
@@ -96,12 +99,24 @@ class ReceiptIndex:
                     self.owners[("path", self.transcript_realpath(path))].add(aid)
                 except (OSError, ValueError):
                     pass
+        self.version = hashlib.sha256(repr((file_version(self.directory), tuple(versions))).encode()).digest()
 
-    def read_record(self, entry):
+    def read_record(self, entry, *, ver=None):
         path = os.path.join(self.directory, entry)
         if not self.roster:
             return _history_regular_json(path)
-        return _ROSTER_RECEIPTS.get(path, lambda: file_version(path), lambda: _history_regular_json(path))
+        if ver is None:
+            return _ROSTER_RECEIPTS.get(path, lambda: file_version(path), lambda: _history_regular_json(path))
+        first = True
+
+        def version():
+            nonlocal first
+            if first:
+                first = False
+                return ver
+            return file_version(path)
+
+        return _ROSTER_RECEIPTS.get(path, version, lambda: _history_regular_json(path))
 
     def physical_dir(self, path):
         if path not in self._physical_dirs:

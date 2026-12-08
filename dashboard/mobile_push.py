@@ -231,9 +231,10 @@ def publish(sub, payload, key_file, contact):
 
 class PushService:
     def __init__(self, root, owner, origin, roster, history, demo, *, enabled=False,
-                 sender=publish, ready=dependency_ready, clock=time.time):
+                 sender=publish, ready=dependency_ready, clock=time.time, live_roster=None):
         self.root, self.owner, self.origin = Path(root), owner, origin
         self.roster, self.history, self.demo = roster, history, demo
+        self.live_roster = live_roster
         self.enabled, self.sender, self.ready, self.clock = enabled, sender, ready, clock
         self.lock = threading.RLock()
         self.observer_lock = threading.Lock()
@@ -477,7 +478,7 @@ class PushService:
                 if self._demo_state() is None:
                     raise PushError('demo_unknown')
                 if not self._fresh(observed):return
-                agents = self.roster()
+                agents = (self.live_roster or self.roster)()
             except (OSError,ValueError,TypeError):
                 self._reset();return
             if not self._fresh(observed):return
