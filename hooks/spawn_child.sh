@@ -995,8 +995,10 @@ prepare_codex_child_resume_state() {
 # rebuilds. Empty for a standalone child, and for a name the proxy would refuse
 # (a launch that uses the proxy is stopped over such a name before it starts).
 recordable_parent_name() {
-    if [[ "${PARENT_NAME:-}" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]]; then
-        printf '%s' "$PARENT_NAME"
+    local parent="${PARENT_NAME:-}"
+    if [[ "$parent" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]] ||
+       [[ "$parent" =~ ^[A-Za-z][A-Za-z0-9_-]{0,127}@[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ && "$parent" != *..* ]]; then
+        printf '%s' "$parent"
     fi
 }
 
@@ -2879,9 +2881,13 @@ ensure_child_proxy_parent() {
     local runner="${AGENTSTACK_MCP_PROXY:-${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/integrations/codex_app/plugin/scripts/run-mcp.sh}"
     [[ -n "${PARENT_NAME:-}" ]] || return 0
     if [[ "$phase" == before ]]; then
+        if [[ "$PARENT_NAME" == *@* && ! -x "$runner" ]]; then
+            echo "Error: a remote parent requires the child's ORRERY Mail proxy." >&2
+            return 1
+        fi
         [[ -x "$runner" ]] || return 0
-        if [[ ! "$PARENT_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]]; then
-            echo "Error: the parent name '$PARENT_NAME' cannot be given to the child's ORRERY Mail proxy (letters, digits and '-' only)." >&2
+        if [[ -z "$(recordable_parent_name)" ]]; then
+            echo "Error: the parent name '$PARENT_NAME' cannot be given to the child's ORRERY Mail proxy." >&2
             echo "  Set PARENT_AGENT to the parent's ORRERY Mail agent name, or use --standalone for a child with no parent." >&2
             return 1
         fi
@@ -2902,6 +2908,8 @@ def refuse(message):
     raise SystemExit(1)
 
 
+if not path and "@" in parent:
+    refuse("no ORRERY Mail proxy could be prepared for this child with a remote parent")
 if provider == "codex" and not path:
     try:
         config = tomllib.loads((pathlib.Path(source_home) / "config.toml").read_text(encoding="utf-8"))
@@ -3114,7 +3122,7 @@ claude_child_system_prompt() {
             initial_task="The first user message tells you how to fetch the task from ${parent_name}. Fetch the task with include_bodies set to true."
         fi
         printf 'This Claude Code session is the ORRERY child agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine because its parent agent %s delegated a task to it; ORRERY delegation is set up on this machine by the person who runs it. %s Carry out the task using your usual judgment. %s Report to %s with mcp__orrery-mail__send_message, not with any other messaging tool.' \
-            "$child_name" "$parent_name" "$initial_task" "$mail" "$parent_name"
+            "$child_name" "$parent_name" "$initial_task" "$mail" "$(parent_mail_recipient "$parent_name")"
     else
         printf 'This Claude Code session is the standalone ORRERY agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine; ORRERY is set up on this machine by the person who runs it. The first user message is its task. Carry it out, using your usual judgment. %s' \
             "$child_name" "$mail"
@@ -3159,6 +3167,12 @@ claude_watch_initial_task() {
     disown 2>/dev/null || true
 }
 
+parent_mail_recipient() {
+    local name="$1"
+    [[ "$name" != *@* || "$name" == @* ]] || printf '@'
+    printf '%s' "$name"
+}
+
 build_embedded_task_prompt() {
     local child_name="$1"
     local parent_name="$2"
@@ -3167,7 +3181,7 @@ build_embedded_task_prompt() {
     local task_text="$5"
     printf 'あなたは %s（親: %s）。この起動は --embed-task mode です。ORRERY Mail への登録は親が完了済み・儀式不要です。ensure_project・register_agent は実行しないでください。起動時の確認として fetch_inbox を実行する必要はありません。後から届く ORRERY Mail の通知が途中で切れているか本文を含まず、本文を読む必要がある場合は fetch_inbox を使ってください。現在時刻: %s。project_key は %s。以下のタスクが正本です。直ちに開始し、完了したら ORRERY Mail の send_message（Claude Code の SendMessage ではない）で %s に報告してください:\n\n%s' \
         "$child_name" "$parent_name" "$spawned_at" "$project_key" \
-        "$parent_name" "$task_text"
+        "$(parent_mail_recipient "$parent_name")" "$task_text"
 }
 
 # The Claude child's tmux command. Resolve the pinned launch target after the

@@ -54,10 +54,10 @@ import urllib.request
 from collections import defaultdict, deque, OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 72
+API_GENERATION = 73
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -5047,6 +5047,23 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
     return {"ok": True, "annot": {"name": name, **annotation}}
 
 
+def _update_agent_role(payload: dict) -> tuple[int, dict]:
+    name, role = payload.get("name"), payload.get("role")
+    if (set(payload) != {"name", "role"} or not isinstance(name, str)
+            or not _valid(name) or not isinstance(role, str)):
+        return 400, {"ok": False, "error": "expected an agent name and a role string"}
+    try:
+        agent = lookup_agent(name)
+        if not agent or agent.get("category") == "retired" or agent.get("program") == "peer-mail":
+            return 404, {"ok": False, "error": "agent_not_found"}
+        result = _write_annotation(agent["name"], role=role)
+    except (OSError, sqlite3.Error, RuntimeError):
+        return 503, {"ok": False, "error": "annotation_unavailable"}
+    if not result["ok"]:
+        return 400, result
+    return 200, result
+
+
 def _graph_health(g: dict) -> dict:
     return {
         **({"error": g["error"]} if "error" in g else {}),
@@ -6688,6 +6705,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     # (#144). Only this session-scoped name is set: AGENTSTACK_CLAUDE_MODEL is
     # the default for agents this session later launches.
     resume_environment["CLAUDE_CHILD_MODEL"] = registration.get("model") or "claude-code"
+    if child_state is not None and agent_card.peer_parent_address(child_state.get("parent_agent")):
+        resume_environment["PARENT_AGENT"] = child_state["parent_agent"]
     if child_state is not None and chrome_launch_id:
         resume_environment["AGENTSTACK_CLAUDE_LAUNCH_ID"] = chrome_launch_id
     if child_state is not None and (generation := module.tools_change_generation()):
@@ -7604,7 +7623,7 @@ def _write_claude_resume_mcp_config(session: str, registration: dict, *, parent=
     the resumed proxy reports the child as a root with no parent.
     """
     if parent is not None and (not isinstance(parent, str)
-                               or not _child_resume_module().PROXY_AGENT_NAME.fullmatch(parent)):
+                               or not _child_resume_module().PROXY_PARENT_AGENT.fullmatch(parent)):
         raise _ResumeCapabilityError("config_unrestorable", "The recorded parent cannot be given to the Mail proxy")
     proxy = {"command": _claude_resume_proxy_runner(), "args": [], "env": {
         "AGENTSTACK_PROXY_AGENT_NAME": session,
@@ -8059,6 +8078,8 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             'AGENT_NAME': session, 'AGENTSTACK_RESERVED_IDENTITY': '1',
             'AGENTSTACK_CHILD_SANDBOX': child_sandbox,
         }
+        if agent_card.peer_parent_address(state.get('parent_agent')):
+            environment['PARENT_AGENT'] = state['parent_agent']
         _resume_windows_interop(environment, tools)
         for key in ('AGENTSTACK_PYTHON', 'AGENTSTACK_SCREEN_PYTHON'):
             if os.environ.get(key):
@@ -10602,7 +10623,8 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
                             stalled=False) -> str:
     """Revalidate lineage and use the child's canonical owner material."""
     name, parent = row["name"], row["parent"]
-    if not _valid(name) or not _valid(parent) or parent == name:
+    peer_parent = agent_card.peer_parent_address(parent)
+    if not _valid(name) or not (_valid(parent) or peer_parent) or parent == name:
         return "parent_unverified"
     session = tmux_state().get(name)
     generation = _human_wait_generation if human else _provider_generation
@@ -10617,7 +10639,7 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
     if not registration or registration["agent_id"] != row["agent_id"] or registration["project_key"] != row["project_key"]:
         return "parent_unverified"
     parents = None if human or stalled else {"codex", "codex-cli", "claude", "claude-code"}
-    if not _resume_registration(parent, parents):
+    if not peer_parent and not _resume_registration(parent, parents):
         return "parent_unverified"
     try:
         module = _child_resume_module()
@@ -10631,8 +10653,9 @@ def _child_observation_mail(row: dict, subject: str, body: str, *, human=False,
             return "parent_unverified"
     except Exception:
         return "parent_unverified"
+    recipient = f"@{parent}" if peer_parent else parent
     result = _mcp_call("send_message", dict(project_key=row["project_key"],
-        sender_name=name, sender_token=token, to=[parent], importance="high",
+        sender_name=name, sender_token=token, to=[recipient], importance="high",
         subject=subject, body_md=body), timeout=3)
     # An HTTP failure may occur after Mail commits. Never create a second send.
     if result.get("ok"):
@@ -14163,6 +14186,9 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     if "emoji" in payload and not isinstance(payload["emoji"], str):
         return None, {"ok": False, "error": "emoji must be a string"}
     standalone = payload.get("standalone", False)
+    parent = payload.get("parent") or ""
+    if not standalone and not isinstance(parent, str):
+        return None, {"ok": False, "error": "parent name invalid"}
     require_spawn_root = payload.get("require_spawn_root", False)
     if type(require_spawn_root) is not bool:
         return None, {"ok": False, "error": "require_spawn_root must be boolean"}
@@ -14176,7 +14202,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     request = {
         "dry_run": payload.get("dry_run", False),
         "standalone": standalone,
-        "parent": (payload.get("parent") or "").strip(),
+        "parent": "" if standalone else parent.strip(),
         "task": (payload.get("task") or "").strip(),
         "role": (payload.get("role") or "").strip()[:40],
         "group": (payload.get("group") or "").strip()[:24],
@@ -14185,12 +14211,9 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "requested_name": (payload.get("name") or "").strip(),
         "work_dir": os.path.expanduser(work_dir),
     }
-    if not standalone and (
-            not request["parent"]
-            or _NAME_RE.fullmatch(request["parent"]) is None):
+    if (not standalone and _NAME_RE.fullmatch(request["parent"]) is None
+            and agent_card.peer_parent_address(request["parent"]) is None):
         return None, {"ok": False, "error": "parent name invalid"}
-    if standalone:
-        request["parent"] = ""
     if not request["task"]:
         return None, {"ok": False, "error": "task description required"}
     return request, None
@@ -14601,7 +14624,7 @@ def spawn_with_launch_spec(payload: dict, spec: SpawnLaunchSpec) -> dict:
     def discard_handoff() -> None:
         if payload.get("dry_run") is True or handoff.get('cleanup_unknown'):
             return
-        for path in (*spec.handoff_paths, *handoff.get("phase_paths", ())):
+        for path in (*spec.handoff_paths, *handoff.get("launch_paths", ())):
             try:
                 os.unlink(path)
             except FileNotFoundError:
@@ -14637,11 +14660,13 @@ def _spawn_env_overrides(payload: dict, spec: SpawnLaunchSpec) -> dict[str, str]
 
 
 def _spawn_argv(request: dict, spec: SpawnLaunchSpec,
-                child_name: str, token_file: str) -> list[str]:
+                child_name: str, token_file: str, task_file: str | None = None) -> list[str]:
     """Build both preview and actual launch arguments without side effects."""
     args = [spec.script, "--pre-registered", child_name, "--child-token-file", token_file]
     if request["standalone"]:
         args.append("--standalone")
+    if task_file is not None:
+        args.extend(["--embed-task", "--task-file", task_file])
     args.extend(spec.provider_args)
     args.extend(["--model", spec.model])
     if spec.effort_arg:
@@ -14650,8 +14675,10 @@ def _spawn_argv(request: dict, spec: SpawnLaunchSpec,
         args.append("--worktree")
         if request["worktree_base"]:
             args.extend(["--worktree-base", request["worktree_base"]])
-    args.extend([request["task"][:4000] if request["standalone"] else request["task"][:80],
-                 request["work_dir"]])
+    # Keep the directory in the second positional slot even if it disappears
+    # before exec. The launcher will then reject it instead of using its cwd.
+    task_arg = "" if task_file is not None else request["task"][:4000 if request["standalone"] else 80]
+    args.extend([task_arg, request["work_dir"]])
     return args
 
 
@@ -14735,6 +14762,14 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
 
     if require_spawn_root and not _spawn_root_matches(work_dir):
         return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
+    peer_parent = agent_card.peer_parent_address(parent)
+    if peer_parent:
+        parent, error = _resolve_peer_spawn_parent(*peer_parent)
+        if error:
+            return {"ok": False, "error": error}
+    # The peer cannot author Mail on this instance. Use the launcher's private
+    # embedded task handoff unless the provider already hands off its own task.
+    embed_task = bool(peer_parent and spec.task_mail)
     if request["dry_run"]:
         return {
             "ok": True, "dry_run": True, "provider": provider,
@@ -14742,7 +14777,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             "model": model_str, "effort": effort, "dir": work_dir,
             "standalone": standalone, "worktree": worktree,
             "argv": _spawn_argv(request, spec, requested_name or "<child-name>",
-                                "<child-token-file>"),
+                                "<child-token-file>", "<child-task-file>" if embed_task else None),
             "launcher_env": _spawn_env_overrides(payload, spec),
         }
 
@@ -14848,14 +14883,14 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     # 3) Normal children receive the task through agent-mail.  Standalone
     # children have no parent/sender, so the launcher receives the full task
     # directly and no synthetic self-mail is created.
-    if not standalone:
+    if not standalone and not peer_parent:
         parent_token = _runtime_agent_token(parent)
         if not parent_token:
             return retained_registration_error(
                 f"parent registration token unavailable for '{parent}'")
     # A launcher that delivers the task itself owns the only task authority;
     # a second copy by mail would carry conflicting completion instructions.
-    if not standalone and spec.task_mail:
+    if not standalone and not peer_parent and spec.task_mail:
         task_preview = " ".join(task.split())[:50]
         subject = f"タスク依頼: {task_preview}"
         body_lines = [
@@ -15041,9 +15076,17 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             cleanup_incomplete=True, cleanup_state='unknown', **fields)
 
     token_dir = os.path.join(RUNTIME_DIR, "spawn-tokens")
+    task_file = None
+    launch_paths = handoff.setdefault("launch_paths", [])
     try:
         os.makedirs(token_dir, mode=0o700, exist_ok=True)
         os.chmod(token_dir, 0o700)
+        if embed_task:
+            with tempfile.NamedTemporaryFile(dir=token_dir, prefix=f"task-{child_name}-",
+                                             mode="w", encoding="utf-8", delete=False) as fh:
+                task_file = fh.name
+                launch_paths.append(task_file)
+                fh.write(task)
         token_file = os.path.join(
             token_dir, f"{child_name}.{secrets.token_hex(8)}.token")
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -15077,7 +15120,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             os.chmod(binding_file, 0o600)
     except Exception as e:  # noqa: BLE001
         remove_spawn_credentials()
-        return retained_registration_error(f"spawn token write failed: {e}")
+        return retained_registration_error(f"spawn handoff write failed: {e}")
 
     env = os.environ.copy()
     # Provider values first: the identity/context keys below always win.
@@ -15129,7 +15172,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
             fd, phase_path = tempfile.mkstemp(prefix="checkout-", dir=token_dir)
             os.close(fd)
             phase_file = Path(phase_path)
-            handoff["phase_paths"] = [phase_path]
+            launch_paths.append(phase_path)
             env["AGENTSTACK_SPAWN_PHASE_FILE"] = phase_path
         log_dir = os.path.join(HERE, "logs")
         os.makedirs(log_dir, exist_ok=True)
@@ -15148,7 +15191,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         if require_spawn_root and not _spawn_root_matches(work_dir):
             remove_spawn_credentials(keep_owner_credential=True)
             return retained_registration_error(_SPAWN_ROOT_ERROR, error_code="launch_directory")
-        args = _spawn_argv(request, spec, child_name, token_file)
+        args = _spawn_argv(request, spec, child_name, token_file, task_file)
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
                                 start_new_session=True)
 
@@ -15864,6 +15907,7 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     "/view/spawn/status",
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    "/api/agent-role",
     "/view/conversation/document",
     "/view/conversation/path",
     "/view/terminal/targets",
@@ -16073,9 +16117,10 @@ def _parse_peer_relay_request(method: str, raw_request_target: str) -> tuple[str
 
 
 class _PeerSnapshotError(Exception):
-    def __init__(self, status: int, message: str = "") -> None:
+    def __init__(self, status: int, message: str = "", *, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def _resolve_peer_path(raw, base_dir: Path) -> Path | None:
@@ -16167,7 +16212,7 @@ def _load_peer_snapshot_config() -> dict | None:
     }
 
 
-def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
+def _mtls_get_peer_json(cfg: dict, peer: dict, timeout: float, path: str) -> dict:
     parsed = urlparse(peer["base_url"])
     ctx = ssl.create_default_context(cafile=peer["ca_cert_path"])
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -16178,17 +16223,77 @@ def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
         peer_der = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
         if not peer_der or not hmac.compare_digest(hashlib.sha256(peer_der).hexdigest(), peer["cert_sha256"]):
             raise _PeerSnapshotError(403, "certificate fingerprint mismatch")
-        conn.request("GET", "/v1/agents", headers={"Accept": "application/json", "Connection": "close"})
+        conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
         resp = conn.getresponse()
-        raw = resp.read()
         if resp.status != 200:
-            raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}")
+            try:
+                error = json.loads(resp.read(4096))
+            except ValueError:
+                error = None
+            code = error.get("error") if isinstance(error, dict) else None
+            raise _PeerSnapshotError(int(resp.status), f"HTTP {resp.status}", code=code)
+        raw = resp.read()
     finally:
         conn.close()
     data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("invalid JSON object")
     return data
+
+
+def _mtls_get_peer_agents(cfg: dict, peer: dict, timeout: float) -> dict:
+    return _mtls_get_peer_json(cfg, peer, timeout, "/v1/agents")
+
+
+def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
+    return _mtls_get_peer_json(cfg, peer, _PEER_SNAPSHOT_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
+
+
+def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[str | None, str | None]:
+    cfg = _load_peer_snapshot_config()
+    if cfg is None:
+        return None, "remote parent requires Peer Mail configuration"
+    peer = next((peer for key, peer in cfg["peers"].items() if key.lower() == label.lower()), None)
+    if peer is None:
+        return None, f"remote parent machine '{label}' is not a configured peer"
+    try:
+        # Display snapshots may fall back to cached agents while a peer is
+        # offline. A launch needs an authenticated, observed roster instead.
+        roster = _mtls_get_peer_agents(cfg, peer, _PEER_SNAPSHOT_TIMEOUT)
+        advertised = roster.get("machine_label")
+        agents = roster.get("agents")
+        if (not isinstance(advertised, str) or advertised.lower() != peer["label"].lower()
+                or not isinstance(agents, list) or roster.get("roster_observed") is not True
+                or roster.get("roster_stale") is not False):
+            raise ValueError("peer roster is unverified or stale")
+    except (OSError, http.client.HTTPException, ValueError, _PeerSnapshotError):
+        return None, f"remote parent roster unavailable for machine '{label}'"
+    visible = {
+        agent["name"] for agent in agents
+        if isinstance(agent, dict) and isinstance(agent.get("name"), str)
+        and agent["name"].lower() == name.lower() and not agent.get("retired")
+        and agent.get("category") != "retired" and agent.get("program") != "peer-mail"
+    }
+    address = f"{name}@{label}"
+    missing = f"remote parent '{address}' was not found in the peer roster"
+    if not visible:
+        return None, missing
+    unavailable = f"remote parent Mail lookup unavailable for '{address}'"
+    try:
+        canonical_name = _mtls_get_peer_recipient(cfg, peer, name).get("name")
+    except _PeerSnapshotError as exc:
+        if exc.code in ("RECIPIENT_NOT_FOUND", "AGENT_RETIRED"):
+            return None, f"remote parent '{address}' is not an active Mail recipient"
+        if exc.code == "AMBIGUOUS_RECIPIENT":
+            return None, f"remote parent Mail recipient '{address}' is ambiguous"
+        if exc.status == 404:
+            return None, f"remote parent Mail upgrade required on machine '{label}'"
+        return None, unavailable
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, unavailable
+    if not isinstance(canonical_name, str) or canonical_name not in visible:
+        return None, missing
+    return f"{canonical_name}@{peer['label']}", None
 
 
 def _mtls_peer_relay(
@@ -16342,6 +16447,7 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
     if not name or "@" in name or raw.get("retired") or category == "retired" or program == "peer-mail":
         return None
     cleaned = _strip_peer_secret_keys(raw)
+    cleaned.pop("parent_party", None)
     running = bool(raw.get("running"))
     raw_id = raw.get("mail_agent_id") if is_local else raw.get("id")
     if raw_id in (None, ""):
@@ -16859,6 +16965,16 @@ def _peer_snapshot_payload() -> dict:
             raw_edges_by_target.append((lbl, edge))
 
     agent_map = {(a["peer_id"].lower(), a["name"].lower()): a for a in agents}
+    machine_ids = {machine["peer_id"].lower(): machine["id"] for machine in machines}
+    for agent in agents:
+        parent = agent_card.parent_name(agent.get("parent_agent"), agent["name"])
+        if parent:
+            parent_name, parent_label = agent_card.peer_parent_address(parent) or (parent, agent["peer_id"])
+            parent_row = agent_map.get((parent_label.lower(), parent_name.lower()))
+            agent["parent_party"] = {
+                "name": parent_row["name"] if parent_row else parent_name,
+                "machine_id": machine_ids.get(parent_label.lower(), f"peer-{parent_label}"),
+            }
     messages, seen_edges, seen_ids, seen_msg_ids = [], set(), set(), set()
     for to_machine, edge in raw_edges_by_target:
         if not isinstance(edge, dict):
@@ -17051,6 +17167,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8")
             return
         peer_label, relay_path, target = parsed
+        if relay_path == "/api/agent-role" and not _is_loopback_client(self.client_address[0]):
+            self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
+            return
         cfg = _load_peer_snapshot_config()
         if cfg is None:
             self._send(404, b'{"ok":false,"error":"peer_mail_unconfigured"}', "application/json; charset=utf-8")
@@ -17116,6 +17235,11 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ssl.SSLError, http.client.HTTPException, TimeoutError, _PeerSnapshotError):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
+
+        if status == 200 and relay_path == "/api/agent-role":
+            key = (peer["base_url"], peer["cert_sha256"], peer["label"].lower())
+            with _PEER_SNAPSHOT_LOCK:
+                _PEER_SNAPSHOT_CACHE.pop(key, None)
 
         self.send_response(status)
         self.send_header("Content-Type", ctype)
@@ -17840,7 +17964,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_post()
         finally:
-            if not self.path.startswith(_PEER_RELAY_PREFIX):
+            if (not self.path.startswith(_PEER_RELAY_PREFIX)
+                    and self.path.partition("?")[0] != "/api/agent-role"):
                 # Local operations can reply without using _send.
                 invalidate_display_reuse()
 
@@ -17888,7 +18013,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not (path == "/api/browser-prefs" and not FRESH_MODE) and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
-                        "/api/annotate", "/api/spawn", "/api/reactivate",
+                        "/api/annotate", "/api/agent-role", "/api/spawn", "/api/reactivate",
                         "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
             self._send(404, b"not found", "text/plain")
             return
@@ -17919,7 +18044,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if FRESH_MODE:
+            if FRESH_MODE or path == "/api/agent-role":
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
                         or not 0<int(lengths[0])<=131072 or self.headers.get('Transfer-Encoding')):
@@ -17995,6 +18120,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 status = 409 if result.get("error_code") in ("profile_busy", "attempt_conflict") else 400
             self._send(status, json.dumps(result, ensure_ascii=FRESH_MODE).encode(),
+                       "application/json; charset=utf-8")
+            return
+        if path == "/api/agent-role" and not FRESH_MODE:
+            if not _is_loopback_client(self.client_address[0]):
+                self._send(403, b'{"ok":false,"error":"loopback_only"}', "application/json; charset=utf-8")
+                return
+            status, result = _update_agent_role(body)
+            self._send(status, json.dumps(result, ensure_ascii=False).encode(),
                        "application/json; charset=utf-8")
             return
         if FRESH_MODE:

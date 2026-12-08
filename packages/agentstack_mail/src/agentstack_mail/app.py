@@ -144,6 +144,39 @@ class _PeerDuplicateDeliveryError(Exception):
         self.delivery_id = delivery_id
 
 
+async def _resolve_peer_recipient(name: str) -> tuple[Agent, Project]:
+    """Resolve the active, unambiguous Mail identity for inbound peer delivery."""
+    await ensure_schema()
+    async with get_session() as session:
+        candidates = (await session.execute(select(Agent).where(
+            cast(Any, func.lower(Agent.name)) == name.lower(),
+            cast(Any, func.coalesce(Agent.program, "")) != "peer-mail",
+        ))).scalars().all()
+        active = [agent for agent in candidates if agent.retired_at is None]
+        if not active:
+            if candidates:
+                raise PeerMailDeliveryError("AGENT_RETIRED", f"Recipient '{name}' is retired.", status=410)
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' not found.", status=404)
+        matches = [agent for agent in active if agent.name == name] or active
+        if len(matches) > 1:
+            raise PeerMailDeliveryError(
+                "AMBIGUOUS_RECIPIENT", f"Recipient '{name}' is ambiguous across multiple projects.", status=409,
+            )
+        agent = matches[0]
+        project = await session.get(Project, agent.project_id)
+        if project is None:
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' project not found.", status=404)
+    return agent, project
+
+
+async def _peer_recipient_lookup(name: str) -> tuple[int, dict[str, Any]]:
+    try:
+        agent, _ = await _resolve_peer_recipient(name)
+    except PeerMailDeliveryError as exc:
+        return exc.status, {"error": exc.code, "message": str(exc)}
+    return 200, {"name": agent.name}
+
+
 def _partition_peer_recipients(
     runtime: PeerMailRuntime,
     to_list: Sequence[str],
@@ -924,7 +957,9 @@ def _lifespan_factory(
                     )
             handler_fn = peer_handler_ref[0] if peer_handler_ref else None
             if handler_fn is not None:
-                peer_mail_runtime.attach_inbound_handler(asyncio.get_running_loop(), handler_fn)
+                peer_mail_runtime.attach_inbound_handler(
+                    asyncio.get_running_loop(), handler_fn, recipient_lookup=_peer_recipient_lookup,
+                )
             if not peer_mail_runtime.is_running:
                 peer_mail_runtime.start()
                 started_peer_runtime = True
@@ -3775,6 +3810,9 @@ async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]
 
 def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
     name = name.strip()
+    if name.startswith("@") and name.count("@") == 2:
+        # A configured peer consumes @Name@machine before local resolution.
+        raise ToolExecutionError("PEER_UNREACHABLE", "The addressed Peer Mail machine is not configured.")
     if name.startswith("project:"):
         key, separator, agent = name.removeprefix("project:").partition("#")
         if not separator:
@@ -5845,37 +5883,10 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if existing_id is not None:
                 return 200, {"status": "Delivered", "id": existing_id, "duplicate": True}
 
-            await ensure_schema()
-            async with get_session() as session:
-                candidates = (
-                    await session.execute(
-                        select(Agent)
-                        .where(
-                            cast(Any, func.lower(Agent.name)) == recipient_name.lower(),
-                            cast(Any, func.coalesce(Agent.program, "")) != "peer-mail",
-                        )
-                        .order_by(cast(Any, Agent.last_active_ts).desc(), cast(Any, Agent.id).desc())
-                    )
-                ).scalars().all()
-
-            active_candidates = [a for a in candidates if a.retired_at is None]
-            if not active_candidates:
-                if candidates:
-                    return 410, {"error": "AGENT_RETIRED", "message": f"Recipient '{recipient_name}' is retired."}
-                return 404, {"error": "RECIPIENT_NOT_FOUND", "message": f"Recipient '{recipient_name}' not found."}
-
-            exact = [a for a in active_candidates if a.name == recipient_name]
-            matches = exact or active_candidates
-            if len(matches) > 1:
-                return 409, {
-                    "error": "AMBIGUOUS_RECIPIENT",
-                    "message": f"Recipient '{recipient_name}' is ambiguous across multiple projects.",
-                }
-            target_agent = matches[0]
-            async with get_session() as session:
-                target_project = await session.get(Project, target_agent.project_id)
-            if target_project is None:
-                return 404, {"error": "RECIPIENT_NOT_FOUND", "message": f"Recipient '{recipient_name}' project not found."}
+            try:
+                target_agent, target_project = await _resolve_peer_recipient(recipient_name)
+            except PeerMailDeliveryError as exc:
+                return exc.status, {"error": exc.code, "message": str(exc)}
 
             now_ts = _aware_utc()
             async with get_session() as session:

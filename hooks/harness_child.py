@@ -409,7 +409,7 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
     prompt = state_dir / 'resume-prompt.txt'
     child_resume._atomic_bytes(prompt, b'')
     parent = state.get('parent_agent')
-    if parent and not child_resume.PROXY_AGENT_NAME.fullmatch(parent):
+    if parent and not child_resume.PROXY_PARENT_AGENT.fullmatch(parent):
         raise ValueError('invalid_parent_identity')
     proxy_env = dict(AGENTSTACK_PROXY_AGENT_NAME=name,
         AGENTSTACK_PROXY_TOKEN_FILE=str(runtime / ('agent_token_' + name)),

@@ -475,7 +475,7 @@ def launch_parent(state):
     if state["gemini_launch"].get("standalone") is True and parent is None:
         return ""
     if (not state["gemini_launch"].get("standalone") and isinstance(parent, str)
-            and child_resume.PROXY_AGENT_NAME.fullmatch(parent)):
+            and child_resume.PROXY_PARENT_AGENT.fullmatch(parent)):
         return parent
     raise ValueError("Antigravity launch parent does not match its saved settings")
 
@@ -693,6 +693,8 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     instructions = []
     if managed_mail:
         recipient = parent or "<recipient agent name>"
+        if "@" in recipient and not recipient.startswith("@"):
+            recipient = f"@{recipient}"
         arguments = json.dumps({"to": [recipient], "subject": "<subject>", "body_md": "<message>"})
         instructions.append(
             "For ORRERY Mail, use the registered `orrery-mail` MCP tool `send_message` "

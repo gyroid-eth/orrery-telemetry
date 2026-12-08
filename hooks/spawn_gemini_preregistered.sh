@@ -555,6 +555,7 @@ anchored_resources = [
     os.fspath(workspace_root / item) for item in resources.split(",") if item
 ]
 resource_text = "\n".join(f"- {item}" for item in anchored_resources) or "- (explicitly none)"
+recipient = f"@{parent}" if "@" in parent and not parent.startswith("@") else parent
 prefix = (
     f"You are {child}, a delegated Antigravity child of {parent}. "
     f"Your active workspace root is {workspace_root}. "
@@ -564,7 +565,7 @@ prefix = (
     f"If a declared resource is absent from this {location}, report that exact failure instead of searching elsewhere. "
     f"Any matching path mentioned in the canonical task refers to the {location}-anchored path below. "
     "Do not register another ORRERY identity. "
-    + (f"Report to {parent} using the ORRERY Mail MCP send_message tool. "
+    + (f"Report to {recipient} using the ORRERY Mail MCP send_message tool. "
        "After sending your completion report or a question that blocks your work, end your turn and keep the session open. "
        "Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop. "
        "Use the native file edit tools and hold a file reservation for every edit. "
