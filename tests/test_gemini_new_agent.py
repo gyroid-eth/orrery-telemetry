@@ -251,6 +251,8 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         lambda _adjectives, scientists: {name: "unknown" for name in scientists},
     )
     data = server.spawn_names_payload()
+    assert data["api"] == 75
+    assert data["supports_efficient_file_io"] is True
     gemini = next(provider for provider in data["providers"] if provider["id"] == "gemini")
     assert gemini == {
         "id": "gemini",
@@ -1716,8 +1718,9 @@ def _mail_calls(run) -> list[str]:
     (False, False, "on", "off", "", "auto"),
 ])
 @pytest.mark.parametrize("kernel", ["Darwin", "Linux"])
+@pytest.mark.parametrize("file_io", ["off", "on"])
 def test_bash_adapter_separates_launch_configuration_from_the_selected_workspace(
-        tmp_path, delegated, isolation, child_sandbox, saved_sandbox, override, mode, kernel):
+        tmp_path, delegated, isolation, child_sandbox, saved_sandbox, override, mode, kernel, file_io):
     selected = _make_repo(tmp_path) if isolation else tmp_path / "vault"
     selected.mkdir(exist_ok=True)
     home = tmp_path / "install"
@@ -1824,12 +1827,15 @@ else:
     binding.chmod(0o600)
     task = tmp_path / "task.txt"
     task.write_text("One canonical task.")
+    file_io_args = [] if kernel == "Linux" and file_io == "on" else ["--tools", f"efficient-file-io:{file_io}"]
     result = _REAL_RUN(
         ["/bin/bash", str(ADAPTER), "--pre-registered", "FixtureAgy", "--child-token-file", str(token),
          *(["--no-worktree"] if delegated else ["--standalone"]),
          *(["--worktree"] if isolation else []), "--model", "gemini-fixture",
+         *file_io_args,
          "preview", str(selected)],
         env={**os.environ, "HOME":str(tmp_path), "PATH":f"{fake_bin}:{os.environ['PATH']}",
+             "AGENTSTACK_CHILD_DEFAULT_TOOLS":"efficient-file-io:on",
              "PARENT_AGENT":"FixtureParent" if delegated else "Unrelated",
              "AGENTSTACK_GEMINI_RESOURCES":"notes/fake.md" if delegated else "",
              "AGENTSTACK_CHILD_SANDBOX":"", "AGENTSTACK_GEMINI_STANDALONE_SANDBOX":override,
@@ -1860,7 +1866,11 @@ else:
     assert ("command(*)" in settings["permissions"]["allow"]) == (mode == "accept-edits")
     delivered = capture.with_suffix(".task").read_text()
     assert delivered.count("One canonical task.") == 1
+    assert ("reserve every target before running a script" in delivered) == (file_io == "on")
     if delegated:
+        baseline = ("Use the native file edit tools and hold a file reservation for every edit. "
+                    "After a resume, obtain any needed reservations again.\n")
+        assert (baseline in delivered) == (file_io == "off")
         assert "a delegated Antigravity child of FixtureParent" in delivered
         assert str(selected / "notes/fake.md") in delivered
         assert (selected / ".agents/hooks.json").read_text() == "{}"

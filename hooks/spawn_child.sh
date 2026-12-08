@@ -567,22 +567,7 @@ fi
 # Tools selection. Parsed here so that an invalid request stops before any
 # registration or tmux work; what can only be checked in the child's final
 # directory (servers, computer use) is checked again just before launch.
-if [[ -n "${AGENTSTACK_CHILD_DEFAULT_TOOLS:-}" ]]; then
-    # Resolve defaults only after the final directory is known. Explicit base
-    # or tools/profile bypass them entirely, including --base default and the
-    # legacy --codex-mcp reduction. Defaults must never widen that reduction.
-    if [[ -z "$CHILD_TOOLS_BASE" && ${#CHILD_TOOLS_ARGS[@]} -eq 0 \
-            && "$CODEX_MCP_PROFILE_CLI" != true ]]; then
-        CHILD_TOOLS_FROM_DEFAULTS=true
-    else
-        CHILD_DEFAULT_TOOLS_NOTICE="Default tools were not applied because an explicit base, tools or MCP profile takes precedence."
-        echo "[spawn_child] Notice: $CHILD_DEFAULT_TOOLS_NOTICE" >&2
-    fi
-fi
 if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
-    if [[ "$CHILD_TOOLS_BASE" == "mail-only" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
-        CHILD_TOOLS_RESTRICTIVE=true
-    fi
     if [[ "$USE_CODEX" == true && "$CHILD_TOOLS_BASE" == "mail-only" ]]; then
         if [[ "$CODEX_MCP_PROFILE_CLI" == true && "$CODEX_MCP_PROFILE" != "orrery-only" ]]; then
             echo "Error: --base mail-only contradicts --codex-mcp $CODEX_MCP_PROFILE" >&2
@@ -597,7 +582,7 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
             --chrome-device "$CLAUDE_CHILD_CHROME_DEVICE")"; then
         exit 1
     fi
-    IFS=$'\t' read -r CHILD_TOOLS_SPEC _tools_chrome _tools_device <<< "$CHILD_TOOLS_PARSED"
+    IFS=$'\t' read -r CHILD_TOOLS_SPEC CHILD_TOOLS_RESTRICTIVE _tools_chrome _tools_device <<< "$CHILD_TOOLS_PARSED"
     if [[ "$CHILD_TOOLS_SPEC" == *'"personal_browser":'* ]] &&
             ! python3 "$HOOKS_DIR/child_tools.py" check-personal-browser --spec "$CHILD_TOOLS_SPEC"; then
         exit 1
@@ -605,6 +590,16 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
     if [[ "$USE_CODEX" != true && -z "$HARNESS" && "$_tools_chrome" == 1 ]]; then
         CLAUDE_CHILD_CHROME=true
         CLAUDE_CHILD_CHROME_DEVICE="$_tools_device"
+    fi
+fi
+if [[ -n "${AGENTSTACK_CHILD_DEFAULT_TOOLS:-}" ]]; then
+    # The prompt-only switch can override its own default without changing tool access.
+    if [[ -z "$CHILD_TOOLS_BASE" && "$CHILD_TOOLS_RESTRICTIVE" != true \
+            && "$CODEX_MCP_PROFILE_CLI" != true ]]; then
+        CHILD_TOOLS_FROM_DEFAULTS=true
+    else
+        CHILD_DEFAULT_TOOLS_NOTICE="Default tools were not applied because an explicit base, tools or MCP profile takes precedence."
+        echo "[spawn_child] Notice: $CHILD_DEFAULT_TOOLS_NOTICE" >&2
     fi
 fi
 
@@ -3294,6 +3289,7 @@ resolve_child_default_tools() {
     local resolved tools_chrome tools_device
     resolved="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" defaults \
         --selection "$AGENTSTACK_CHILD_DEFAULT_TOOLS" \
+        --requested-spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
         --cwd "$WORK_DIR" \
         --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
@@ -3319,16 +3315,16 @@ warn_windows_screen_session() {
     "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" windows-session --spec "$CHILD_TOOLS_SPEC" || true
 }
 
-# Appended to the child's first prompt when tools were selected.
+# Appended to the child's first prompt for tool selections or file I/O guidance.
 child_tools_prompt_block() {
     if [[ -n "$CHILD_DEFAULT_TOOLS_NOTICE" ]]; then
         printf '\n\n%s' "$CHILD_DEFAULT_TOOLS_NOTICE"
     fi
-    [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
+    [[ "$CHILD_TOOLS_RESTRICTIVE" == true || "$CHILD_TOOLS_SPEC" == *'"efficient_file_io":true'* ]] || return 0
     local text
     text="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" prompt --spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
-        --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")" || return 1
+        --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)" "$@")" || return 1
     printf '\n\n%s' "$text"
 }
 
@@ -3907,7 +3903,7 @@ ${TASK}"
         fi
         CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
         if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-            CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+            CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
             CODEX_PROMPT+="$CODEX_EGO_PROMPT"
         fi
         if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
@@ -4805,7 +4801,7 @@ elif [[ "$USE_CODEX" == true ]]; then
     CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
     CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
     if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-        CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+        CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
         CODEX_PROMPT+="$CODEX_EGO_PROMPT"
     fi
     if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then

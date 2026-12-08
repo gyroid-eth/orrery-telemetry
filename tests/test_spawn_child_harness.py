@@ -41,31 +41,35 @@ def fixture(tmp_path, *, gone=False, harness='dsh'):
 
 @pytest.mark.parametrize('standalone',[False,True])
 @pytest.mark.parametrize('backend',['strata','strata-epyc'])
-def test_standard_preregistered_harness_reuses_binding_proxy_and_real_workdir(tmp_path,standalone,backend):
-    env,work,token=fixture(tmp_path)
+@pytest.mark.parametrize('harness,file_io',[('dsh',None),('dsh','on'),('hermes','off'),('hermes','on')])
+def test_standard_preregistered_harness_reuses_binding_proxy_and_real_workdir(tmp_path,standalone,backend,harness,file_io):
+    env,work,token=fixture(tmp_path,harness=harness)
     helper=tmp_path/'harness-fixture.py'
     helper.write_text(helper.read_text().replace('{"python":sys.executable}',
         '{"python":sys.executable,"connection_kind":"strata"}'))
     env['AGENTSTACK_CHILD_RESUME_RETENTION_DAYS']='0'
     args=['/bin/bash',str(SPAWN),'--pre-registered','HarnessChild','--child-token-file',str(token),
-          '--harness','dsh','--backend',backend,'--model','formal-model']
+          '--harness',harness,'--backend',backend,'--model','formal-model']
+    if file_io:args+=['--tools',f'efficient-file-io:{file_io}']
     if standalone:args+=['--standalone','',str(work)]
     else:args+=['--embed-task','Literal $(must-not-run) `task`',str(work)]
     result=subprocess.run(args,env=env,cwd=ROOT,text=True,capture_output=True,timeout=25)
     assert result.returncode==0,result.stderr
     assert result.stdout.strip()=='HarnessChild'
     state=json.loads((Path(env['AGENTSTACK_RUNTIME_DIR'])/'child-agents/HarnessChild.json').read_text())
-    assert state['program']=='dsh' and state['provider']=='dsh'
+    assert state['program']==harness and state['provider']==harness
     h=json.loads((Path(state['harness_state_dir'])/'input.json').read_text())
     assert h['backend_id']==state['harness_backend']==backend
     assert h['backend_kind']==state['harness_backend_kind']=='strata'
     assert h['cwd']==str(work.resolve())
     assert h['parent_agent']==(None if standalone else 'ParentAgent')
     prompt=Path(h['prompt_file']).read_text()
-    assert (prompt=='' if standalone else 'Literal $(must-not-run) `task`' in prompt)
+    assert ('reserve every target before running a script' in prompt) == (file_io=='on')
+    if not standalone:assert 'Literal $(must-not-run) `task`' in prompt
+    elif file_io!='on':assert prompt==''
     assert Path(h['instructions_file']).is_file()
     proxy_config=json.loads(Path(h['mcp_config']).read_text())
-    assert {row['env']['AGENTSTACK_PROXY_PROGRAM'] for row in proxy_config['mcpServers'].values()}=={'dsh'}
+    assert {row['env']['AGENTSTACK_PROXY_PROGRAM'] for row in proxy_config['mcpServers'].values()}=={harness}
     assert not (tmp_path/'forbidden-native-probe').exists()
     assert not token.exists() and not Path(str(token)+'.binding.json').exists()
     assert not (Path(env['AGENTSTACK_RUNTIME_DIR'])/'child-agents/.HarnessChild.registration-pending.json').exists()
