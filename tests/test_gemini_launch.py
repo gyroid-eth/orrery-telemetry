@@ -180,7 +180,7 @@ def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
     assert "--mode" not in child_only and "--sandbox" not in child_only
 
 
-def test_top_level_approves_the_same_managed_mail_tools_as_a_child(tmp_path) -> None:
+def test_top_level_approves_the_parentless_mail_tools(tmp_path) -> None:
     config = tmp_path / ".gemini" / "config" / "mcp_config.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
@@ -191,8 +191,13 @@ def test_top_level_approves_the_same_managed_mail_tools_as_a_child(tmp_path) -> 
         "bootstrap", "fetch_inbox", "send_message", "reply_message",
         "acknowledge_message", "reserve_files", "renew_reservations",
         "release_reservations", "runtime_status", "show_files", "whois",
+        "mark_message_read", "request_contact",
     ):
         assert f"mcp(orrery-mail/{tool})" in settings["permissions"]["allow"]
+    # These ask first, as they do for a Claude top-level.
+    for tool in ("macro_contact_handshake", "search_messages", "summarize_thread",
+                 "retire_agent", "unretire_agent"):
+        assert f"mcp(orrery-mail/{tool})" not in settings["permissions"]["allow"]
 
 
 def test_bootstrap_registers_antigravity_runtime_and_model() -> None:

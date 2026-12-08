@@ -850,8 +850,9 @@ def top_level_argv(binary, cwd, model, effort):
     permissions = settings["permissions"]
     if not isinstance(permissions, dict):
         permissions = {}
-    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in MAIL_TOOLS]
-                  if _matches_managed_mcp(home, cwd, None, "orrery-mail", _mail_server(), MAIL_TOOLS) else [])
+    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in PARENTLESS_MAIL_APPROVED_TOOLS]
+                  if _matches_managed_mcp(home, cwd, None, "orrery-mail", _mail_server(),
+                                          PARENTLESS_MAIL_APPROVED_TOOLS) else [])
     explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys([
         *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit),
