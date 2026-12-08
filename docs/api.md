@@ -47,7 +47,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/fs/dirs` | optional `path` | root-scoped child directories |
 | GET | `/api/fs/dir-search` | `q`, `under`（任意） | 作業フォルダ名の検索（API 41） |
 | GET | `/api/agents` | なし | `{ts, agents}` |
-| GET | `/api/peer-snapshot` | なし | 接続機械・エージェント・メッセージと `parent_party`（API 73） |
+| GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
 | GET | `/api/graph` | `days`, `all` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
@@ -897,11 +897,11 @@ request:
 
 ## Peer Mail の親子関係と role（API 73）
 
-標準ダッシュボードの `POST /api/spawn` は、`parent` に `名前@機械` を受け付けます。親は、設定済み peer が `roster_observed: true` と `roster_stale: false` を返した roster に載り、その機械の Mail で有効かつ一意な宛先に解決できる必要があります。親の機械の `GET /v1/recipient?name=<name>` を mTLS で照会してから、子を登録します。子から親へ送る場合は、Peer Mail 専用宛先 `@名前@機械` を使います。
+標準ダッシュボードの `POST /api/spawn` は、`parent` に `名前@コンピューター` を受け付けます。親は、設定済み peer が `roster_observed: true` と `roster_stale: false` を返した roster に載り、そのコンピューターの Mail で有効かつ一意な宛先に解決できる必要があります。親のコンピューターの `GET /v1/recipient?name=<name>` を mTLS で照会してから、子を登録します。子から親へ送る場合は、Peer Mail 専用宛先 `@名前@コンピューター` を使います。
 
-親の機械には `GET /v1/recipient` に対応した ORRERY Mail が必要です。このエンドポイントが無い peer には子を登録せず、spawn の失敗コード `remote_parent_upgrade_required` で親の機械の更新を案内します。
+親のコンピューターには `GET /v1/recipient` に対応した ORRERY Mail が必要です。このエンドポイントが無い peer には子を登録せず、spawn の失敗コード `remote_parent_upgrade_required` で親のコンピューターの更新を案内します。
 
-Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じ機械の親にもこの形を使います。
+Peer Mail の `GET /v1/agents` とダッシュボードの `GET /api/peer-snapshot` は、親の参照がある子の行に `parent_party` を返します。`{"name":"ParentAgent","machine_id":"peer-node-b"}` の `name` と `machine_id` は、snapshot 内の親の行の同名フィールドに対応します。同じコンピューターの親にもこの形を使います。
 
 `POST /api/peer-relay/<machine>/api/agent-role` の `<machine>` は対象行の `peer_id` です。手元のダッシュボードの loopback から `{"name":"WorkerAgent","role":"reviewer"}` を JSON で送ると、Peer Mail の mTLS 経由で相手のダッシュボードが role を保存します。空文字で role を解除でき、group と task は保持されます。成功時は HTTP 200 と `/api/annotate` と同じ `annot` または `removed` を返します。対象が見つからない場合は HTTP 404、loopback 外の要求は HTTP 403 です。
 

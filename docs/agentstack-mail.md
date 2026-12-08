@@ -104,7 +104,7 @@ command は実装済みです。Installer は既定でこの provider を、固�
 ORRERY Mail は **instance scope**（新しい方式）を本線とします。新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から **instance scope** で始まります（切り替え作業は不要です）。
 
 - **instance scope（新しい方式・新規 install の既定）**:
-  - 1 台の機械（1 つの ORRERY Mail instance）で単一の共有名簿を扱います。`health_check` は `capabilities.single_scope_v1` と `scope_mode: "instance"` を返します。
+  - 1 台のコンピューター（1 つの ORRERY Mail instance）で単一の共有名簿を扱います。`health_check` は `capabilities.single_scope_v1` と `scope_mode: "instance"` を返します。
   - `ensure_project` はインスタンス全体を指す公開キー `/__orrery_global__` を `human_key` として返し、Mail ツールは `project_key`（`ensure_project` / `macro_start_session` は `human_key`）を省略できます。
   - 切り替え済み DB では、旧 project の識別子一覧を `legacy_project_keys_json`、各識別子の旧 agent 名と永続 agent ID の組を `legacy_agent_ids_json` に記録し、旧キーを明示した宛先は由来表で解決します。切り替え後に登録した agent は由来表に無いためどの旧キーでも届きますが、由来表にある別の旧 project の agent にはそのキーから届きません。未知の宛先を含む送信は配送前に拒否されます。
   - ファイル予約の保護範囲は `$AGENTSTACK_HOME/protected-roots.json`（下の `agentstack-protected-roots`）を編集フックが編集直前に読み、物理絶対パスで判定します。
