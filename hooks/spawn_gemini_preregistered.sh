@@ -46,7 +46,7 @@ USE_WORKTREE=""
 STANDALONE=false
 CHILD_NAME=""
 CHILD_TOKEN_FILE=""
-MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high}"
+MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
 WORK_DIR=""
 
 MAIL_HELPER="$AGENTSTACK_HOME_DIR/bin/agentstack-gemini-child-mail"

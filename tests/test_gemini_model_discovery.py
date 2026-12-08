@@ -22,7 +22,7 @@ import dashboard.provider_server as server
 
 gemini = sys.modules["_orrery_provider_dashboard_gemini"]
 BASE = SimpleNamespace(_SPAWN_MODELS=(), _codex_models=lambda: ())
-FALLBACK = ["gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low"]
+FALLBACK = ["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low"]
 
 
 @pytest.fixture(autouse=True)
@@ -56,11 +56,36 @@ def test_cli_catalog_excludes_unavailable_fallbacks_and_other_providers(monkeypa
         "low", "medium", "high"]
 
 
+def test_default_is_the_current_light_model():
+    assert gemini._catalog_item(FALLBACK)["default_model"] == "gemini-4-neon-high"
+
+
+def test_default_follows_the_catalog_when_the_preferred_name_is_gone(monkeypatch):
+    monkeypatch.setattr(gemini, "_discover_models",
+                        lambda: ("gemini-5-carbon-low", "gemini-5-carbon-high"))
+    models, error = gemini._gemini_models(BASE)
+    assert error == ""
+    assert models[0] == "gemini-5-carbon-low"
+
+
+def test_stale_default_model_is_rejected_when_the_catalog_is_readable(monkeypatch, tmp_path):
+    monkeypatch.setattr(gemini, "_discover_models", lambda: tuple(FALLBACK))
+    result = server.do_spawn({
+        "parent": "Parent", "task": "audit", "dir": str(tmp_path),
+        "provider": "gemini", "model": "gemini-3.8-flash-high", "effort": "high",
+        "resources": "src/**", "dry_run": True,
+    })
+    assert result == {
+        "ok": False,
+        "error": "model not allowed for provider gemini: gemini-3.8-flash-high",
+    }
+
+
 def test_single_effort_is_the_only_offered_effort():
     models = FALLBACK + ["gemini-4-argon-high"]
     catalog = gemini._catalog_item(models)
     assert catalog["model_efforts"]["gemini-4-argon-high"] == ["high"]
-    assert catalog["model_efforts"]["gemini-3.8-flash-high"] == ["low", "medium", "high"]
+    assert catalog["model_efforts"]["gemini-4-neon-high"] == ["low", "medium", "high"]
     assert gemini._catalog_item(["custom-model"])["model_efforts"]["custom-model"] == [
         "low", "medium", "high"]
 
@@ -68,13 +93,14 @@ def test_single_effort_is_the_only_offered_effort():
 def test_xhigh_is_offered_only_for_families_with_that_variant():
     catalog = gemini._catalog_item(FALLBACK + [
         "gemini-4-neon-xhigh", "gemini-4-neon-low",
-        "gemini-4-carbon-high", "gemini-pro-orchestrator", "xhigh",
+        "gemini-4-carbon-high", "gemini-4-argon-low", "gemini-4-argon-medium",
+        "gemini-4-argon-high", "gemini-pro-orchestrator", "xhigh",
     ])
     assert catalog["efforts"] == ["low", "medium", "high", "xhigh"]
     levels = catalog["model_efforts"]
-    assert levels["gemini-4-neon-low"] == levels["gemini-4-neon-xhigh"] == ["low", "xhigh"]
+    assert levels["gemini-4-neon-high"] == ["low", "medium", "high", "xhigh"]
     assert levels["gemini-4-carbon-high"] == ["high"]
-    assert "xhigh" not in levels["gemini-3.8-flash-high"]
+    assert "xhigh" not in levels["gemini-4-argon-high"]
     assert levels["gemini-pro-orchestrator"] == []
     assert levels["xhigh"] == ["low", "medium", "high"]
 
@@ -133,11 +159,11 @@ def test_cli_timeout_is_bounded(monkeypatch, tmp_path):
     assert gemini._gemini_models(BASE) == (FALLBACK, "")
 
 
-def test_spawn_dry_run_does_not_query_cli(monkeypatch, tmp_path):
+def test_explicit_allow_list_spawn_does_not_query_cli(monkeypatch, tmp_path):
     def unexpected():
-        pytest.fail("Gemini explicit spawn/dry_run started model discovery")
+        pytest.fail("An explicit Gemini allow-list started model discovery")
     monkeypatch.setattr(gemini, "_discover_models", unexpected)
-    monkeypatch.delenv("AGENTSTACK_GEMINI_MODELS", raising=False)
+    monkeypatch.setenv("AGENTSTACK_GEMINI_MODELS", "gemini-4-argon-high")
     result = server.do_spawn({"parent":"Parent", "task":"audit", "dir":str(tmp_path),
                               "provider":"gemini", "model":"gemini-4-argon-high",
                               "effort":"high", "resources":"../invalid", "dry_run":True})

@@ -256,9 +256,9 @@ def test_gemini_cli_defaults_are_preserved_and_explicit_override_wins(tmp_path):
     assert _resolve_like_the_installer(home, *names) == ["gemini-3.8-flash-high", "high"]
     assert _resolve_like_the_installer(home, *names, args=("--reset-settings",)) == ["", ""]
     assert _resolve_like_the_installer(home, *names, env={
-        "AGENTSTACK_GEMINI_MODEL": "gemini-4-hydrogen-xhigh",
+        "AGENTSTACK_GEMINI_MODEL": "gemini-4-neon-xhigh",
         "AGENTSTACK_GEMINI_EFFORT": "medium",
-    }) == ["gemini-4-hydrogen-xhigh", "medium"]
+    }) == ["gemini-4-neon-xhigh", "medium"]
     _write_env_sh_like_the_installer(home, {
         **chosen, "GEMINI_MODEL_SETTING": "gemini-3.8-flash-high",
         "GEMINI_EFFORT_SETTING": "high",

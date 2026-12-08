@@ -9,7 +9,7 @@
 #
 # Env:
 #   AGENTSTACK_GEMINI_BIN      Antigravity CLI binary (default: agy)
-#   AGENTSTACK_GEMINI_MODEL    model slug (default: gemini-3.8-flash-high)
+#   AGENTSTACK_GEMINI_MODEL    model slug (default: gemini-4-neon-high)
 #   AGENTSTACK_GEMINI_EFFORT   low|medium|high (default: high)
 #
 # The launcher deliberately does not override Antigravity permission/sandbox
@@ -30,7 +30,7 @@ if [[ "$_ags_selected_rc" == 0 ]]; then
 fi
 
 GEMINI_BIN="${AGENTSTACK_GEMINI_BIN:-agy}"
-GEMINI_MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high}"
+GEMINI_MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
 GEMINI_EFFORT="${AGENTSTACK_GEMINI_EFFORT:-high}"
 BOOTSTRAP="$BIN_DIR/agentstack-gemini-bootstrap"
 DRY_RUN=false

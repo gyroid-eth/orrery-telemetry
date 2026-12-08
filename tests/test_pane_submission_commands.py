@@ -2260,3 +2260,84 @@ def test_codex_hidden_paste_cannot_be_counted_as_the_next_notice(monkeypatch, tm
     assert attempt(748) == 'accepted'
     assert accepted == [747, 748]
     assert effects == [('paste', 747), ('enter', 747), ('paste', 748), ('enter', 748)]
+
+
+_AGY_EXIT_BORDER = '─' * 80
+_AGY_EXIT_FOOTER = 'auto · Gemini 4 Neon (High) · high'
+_AGY_EXIT_EMPTY = [_AGY_EXIT_BORDER, '> ', _AGY_EXIT_BORDER, _AGY_EXIT_FOOTER]
+_AGY_EXIT_MENU = [
+    _AGY_EXIT_BORDER, '> /exit', _AGY_EXIT_BORDER,
+    '> /exit  Exit the CLI',
+    '  ↑/↓ Navigate · enter Select · tab Complete',
+    _AGY_EXIT_FOOTER,
+]
+_AGY_EXIT_METADATA = f'{FIXTURE_SOCKET}\t1138\t%1\t19281\t1\t0\t{{col}}\t1\tagy'
+
+
+def _agy_exit_terminal(monkeypatch, tmp_path, *, generation, col, after, before=None):
+    """Drive the real exit submission against the reported Antigravity screen."""
+    runtime = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux.py'))
+    submission = runtime['module_api']('pane_submission')
+    metadata = _AGY_EXIT_METADATA.format(col=col)
+    state = {'pasted': False, 'entered': False}
+
+    def command(*args, **kwargs):
+        if args[0] == 'display-message' and len(args) > 4 and args[4] == submission['METADATA']:
+            if state['entered']:
+                lines, row, column = after, 0, 23
+            elif state['pasted']:
+                lines, row, column = _AGY_EXIT_MENU, 1, col
+            elif before is not None:
+                lines, row, column = before, 1, col
+            else:
+                lines, row, column = _AGY_EXIT_EMPTY, 1, 2
+            return subprocess.CompletedProcess(
+                args, 0, capture_reply(args, metadata, lines, generation=generation), '')
+        if args[0] == 'paste-buffer':
+            state['pasted'] = True
+        elif args[0] == 'send-keys' and args[-1] == 'C-m':
+            state['entered'] = True
+        elif args[0] == 'if-shell' and effect_key(args) == 'C-m':
+            state['entered'] = True
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    lock = tmp_path / 'pane.lock'
+    monkeypatch.setitem(submission['submit'].__globals__, 'try_lock',
+                        lambda _view: os.open(lock, os.O_RDWR | os.O_CREAT, 0o600))
+    reasons = []
+    error, interrupted = runtime['submit_terminal_exit'](
+        command, lambda: True, '%1', on_refusal=lambda reason, _frame: reasons.append(reason))
+    return error, interrupted, state, reasons
+
+
+@pytest.mark.parametrize('generation', ['10', ''])
+@pytest.mark.parametrize('col', [2, 7])
+def test_agy_exit_picker_confirms_the_selected_exit_command(monkeypatch, tmp_path, generation, col):
+    error, interrupted, state, reasons = _agy_exit_terminal(
+        monkeypatch, tmp_path, generation=generation, col=col, after=_AGY_EXIT_EMPTY)
+    assert error is None and not interrupted and reasons == []
+    assert state['pasted'] and state['entered']
+
+
+@pytest.mark.parametrize('generation', ['10', ''])
+@pytest.mark.parametrize('col', [2, 7])
+def test_agy_exit_picker_retry_confirms_an_existing_selection(monkeypatch, tmp_path, generation, col):
+    error, interrupted, state, reasons = _agy_exit_terminal(
+        monkeypatch, tmp_path, generation=generation, col=col, after=_AGY_EXIT_EMPTY,
+        before=_AGY_EXIT_MENU)
+    assert error is None and not interrupted and reasons == []
+    assert not state['pasted'] and state['entered']
+
+
+def test_agy_exit_picker_does_not_confirm_another_candidate(monkeypatch, tmp_path):
+    menu = [
+        _AGY_EXIT_BORDER, '> /exit', _AGY_EXIT_BORDER,
+        '  /exit     Exit the CLI',
+        '> /exitall  Exit without saving',
+        '  ↑/↓ Navigate · enter Select · tab Complete',
+        _AGY_EXIT_FOOTER,
+    ]
+    error, _interrupted, state, _reasons = _agy_exit_terminal(
+        monkeypatch, tmp_path, generation='10', col=2, after=_AGY_EXIT_EMPTY, before=menu)
+    assert error is not None
+    assert not state['pasted'] and not state['entered']
