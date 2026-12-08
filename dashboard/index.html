@@ -37728,7 +37728,7 @@ function renderSpawnDshApproval(harness){
   const hermesField=SPM('spm-hermes-permission-field'),hermesSelect=SPM('spm-hermes-permission');
   const hermesHint=SPM('spm-hermes-permission-hint');
   if(hermesSelect&&hermesSelect.options){
-    const hermes=harness==='hermes';
+    const hermes=harness==='hermes'&&spmBrowserCatalog?.supports_hermes_permission!==false;
     hermesField.hidden=!hermes;
     hermesSelect.disabled=!hermes;
     if(!hermes){

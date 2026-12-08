@@ -14058,6 +14058,7 @@ def spawn_names_payload() -> dict:
         "native_browser_dirs": _native_browser_directories(dirs) if local_catalog and not FRESH_MODE else [],
         "api": API_GENERATION,
         "supports_browser_off": not FRESH_MODE,
+        "supports_hermes_permission": not FRESH_MODE,
         "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
         **(_spawn_browser_catalog() if not FRESH_MODE else {}),
         "models": list(claude_models),
