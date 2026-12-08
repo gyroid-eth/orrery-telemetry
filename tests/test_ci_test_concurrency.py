@@ -1,4 +1,4 @@
-"""Only queued tests for the same workflow inputs share a group."""
+"""Non-PR runs share a group only for identical inputs; a new PR push replaces the old run."""
 
 import re
 from pathlib import Path
@@ -66,11 +66,34 @@ def test_daily_and_manual_runs_add_independent_macos_jobs():
 def test_queue_key_preserves_running_tests_and_distinguishes_revisions():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/tests.yml").read_text()
     block, jobs = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)
-    assert re.search(r"^  cancel-in-progress: false$", block, re.MULTILINE)
+    assert re.search(
+        r"^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$",
+        block, re.MULTILINE,
+    )
 
-    group, = re.findall(r"\$\{\{\s*format\('([^']+)',\s*(.*?)\)\s*\}\}", block, re.DOTALL)
-    template, arguments = group
-    inputs = [part.strip() for part in arguments.split(",")]
+    expression = block.split("group: >-\n", 1)[1].split("  cancel-in-progress:", 1)[0]
+    pr_expression, non_pr_expression = expression.split("|| format(", 1)
+    non_pr_expression = "format(" + non_pr_expression
+
+    def parse_format(text):
+        match = re.fullmatch(r"\s*format\('([^']+)',\s*(.*?)\)\s*(?:\}\})?\s*", text, re.DOTALL)
+        assert match, text
+        template, arguments = match.groups()
+        return template, [part.strip() for part in arguments.split(",")]
+
+    assert "github.event_name == 'pull_request'" in pr_expression
+    pr_template, pr_inputs = parse_format(pr_expression[pr_expression.index("format("):])
+    assert pr_template == "{0}-{1}-{2}-pull-request"
+    assert pr_inputs == [
+        "github.workflow", "github.event_name", "github.event.pull_request.number",
+    ]
+    for token in (
+        "github.sha", "github.event.before", "github.event.pull_request.base.sha",
+        "github.event.pull_request.head.sha", "github.run_id", "ORRERY_CI_SHADOW",
+    ):
+        assert token not in pr_expression
+
+    template, inputs = parse_format(non_pr_expression)
     assert inputs[:6] == [
         "github.workflow",
         "github.event_name",
