@@ -40,7 +40,7 @@ The file must run standalone: no imports, no reliance on load order beyond
 ```
 { name: 'AmberKepler',        // Adjective + scientist surname, see portraits
   parent: 'MossSomerville',   // omit for a root agent
-  role: 'schema', emoji: '🧩', group: 'demo',   // omit role for no chip
+  role: 'schema', group: 'demo',   // omit role for no chip
   model: 'Opus 5', model_raw: 'claude-opus-5', provider: 'anthropic',
   program: 'claude-code',     // or 'codex' with provider 'openai'
   born: 15,                   // seconds into the loop

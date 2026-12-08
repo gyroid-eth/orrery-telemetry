@@ -4,31 +4,403 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
+import http.client
 import json
+import os
 import re
+import socket
 import sqlite3
+import ssl
 import threading
+import time
+import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Set as AbstractSet
 from contextlib import closing
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from .peer_mail_https import (
+    AGENTS_PATH,
+    DELIVER_PATH,
     PeerEndpoint,
     PeerMailDeliveryError,
     PeerMailHttpsClient,
     PeerMailHttpsServer,
+    _PeerHttpsThreadingServer,
     cert_sha256_fingerprint,
     validate_explicit_bind_ip,
 )
 
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
+AGENT_ROLE_PATH = "/api/agent-role"
+RECIPIENT_PATH = "/v1/recipient"
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
+    ("◆", "diamond", "solid", "local", "#f2b65a"),
+    ("▲", "triangle", "dashed", "peer-a", "#68b6d6"),
+    ("●", "circle", "dotted", "peer-b", "#b48ef0"),
+    ("■", "square", "double", "peer-c", "#63c98a"),
+    ("⬢", "hexagon", "dashed", "peer-d", "#e87f9a"),
+)
+MACHINE_STYLE_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+MACHINE_STYLE_MAX_EMOJI_LEN = 16
+RELAY_PATH_PREFIX = "/v1/relay/"
+MAX_RELAY_POST_BYTES = 12 * 1024 * 1024
+MAX_RELAY_RESPONSE_BYTES = 16 * 1024 * 1024
+_RELAY_UPSTREAM_TIMEOUT = 14.0
+# Preparing a launch is slower than a panel read; only /view/spawn waits longer.
+_RELAY_SPAWN_TIMEOUT = 100.0
+RELAY_SPAWN_PATHS = frozenset(
+    {
+        "/view/spawn",
+        "/view/spawn/dirs",
+        "/view/spawn/dir-search",
+        "/view/spawn/status",
+    }
+)
+RELAY_ALLOWED_GET_PATHS = frozenset(
+    {
+        "/api/edge-messages",
+        "/view/history",
+        "/view/mail",
+        "/view/message",
+        "/view/conversation",
+        "/view/conversation/preview",
+        "/view/conversation/diff",
+        "/view/conversation/detail",
+        "/view/conversation/document-media",
+        "/view/terminal",
+        "/view/portrait",
+        "/reader-pane",
+        "/view/spawn",
+        "/view/spawn/dirs",
+        "/view/spawn/dir-search",
+        "/view/spawn/status",
+    }
+)
+RELAY_ALLOWED_POST_PATHS = frozenset(
+    {
+        AGENT_ROLE_PATH,
+        "/view/conversation/document",
+    "/view/conversation/path",
+        "/view/terminal/targets",
+        "/view/terminal/preview",
+        "/view/terminal/prepare",
+        "/view/terminal/commit",
+        "/view/terminal/cancel",
+        "/view/terminal/status",
+        "/view/terminal/image",
+        "/view/terminal/file",
+        "/view/terminal/keys",
+        "/view/terminal/interrupt",
+        "/view/terminal/steer",
+        "/view/terminal/approve",
+        "/view/terminal/answer",
+        "/view/terminal/escape",
+        "/view/spawn",
+    }
+)
+_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:secret|password|passwd|credential|credentials|api_?key|private_?key|"
+    r"bearer|authorization|auth_header|cookie|token|env|environ)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_header_value(raw: str | None, *, max_len: int = 256) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > max_len:
+        return None
+    if not all(0x20 <= ord(c) < 0x7F for c in val):
+        return None
+    return val
+
+
+def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | None:
+    """Validate an allowlisted mobile-relay path/query; return (path, target) or None."""
+    method_upper = method.upper() if isinstance(method, str) else ""
+    if method_upper not in {"GET", "HEAD", "POST"}:
+        return None
+    if not isinstance(raw_target, str) or not raw_target.startswith("/"):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_target) or "#" in raw_target or "\\" in raw_target:
+        return None
+    lowered = raw_target.lower()
+    if "//" in raw_target or ".." in raw_target or any(
+        tok in lowered for tok in ("%2e", "%2f", "%5c", "%00", "%0d", "%0a")
+    ):
+        return None
+    path, sep, query = raw_target.partition("?")
+    if "%" in path:
+        return None
+    if method_upper in {"GET", "HEAD"}:
+        if path not in RELAY_ALLOWED_GET_PATHS:
+            return None
+        return path, (f"{path}?{query}" if sep else path)
+    if sep or path not in RELAY_ALLOWED_POST_PATHS:
+        return None
+    return path, path
+
+
+def _load_local_mobile_relay_config() -> tuple[int, str, str, str] | None:
+    """Read local mobile relay config from AGENTSTACK_MOBILE_CONFIG or ~/.agentstack/mobile.json."""
+    env_cfg = (os.environ.get("AGENTSTACK_MOBILE_CONFIG") or "").strip()
+    if env_cfg:
+        cfg_path = Path(env_cfg).expanduser()
+    else:
+        base = Path(os.environ.get("AGENTSTACK_HOME") or (Path.home() / ".agentstack")).expanduser()
+        cfg_path = base / "mobile.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("access") is False:
+        return None
+    listen_port = data.get("listen_port", 8781)
+    if type(listen_port) is not int or not 1 <= listen_port <= 65535:
+        return None
+    owner_login = data.get("owner_login")
+    if (
+        not isinstance(owner_login, str)
+        or not 1 <= len(owner_login) <= 254
+        or not owner_login.isascii()
+        or any(ord(c) <= 32 or ord(c) >= 127 for c in owner_login)
+    ):
+        return None
+    public_origin_raw = data.get("public_origin")
+    if (
+        not isinstance(public_origin_raw, str)
+        or not 1 <= len(public_origin_raw) <= 254
+        or not public_origin_raw.isascii()
+        or any(ord(c) <= 32 or ord(c) >= 127 for c in public_origin_raw)
+    ):
+        return None
+    parsed = urlparse(public_origin_raw)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or not parsed.netloc
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    host_authority = parsed.netloc
+    public_origin = f"{parsed.scheme}://{host_authority}"
+    return listen_port, owner_login, public_origin, host_authority
+
+
+def _parse_ts_epoch(raw: Any) -> int:
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return 0
+        try:
+            return int(float(s))
+        except ValueError:
+            pass
+        try:
+            dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            return 0
+    return 0
+
+
+def collect_inbound_peer_edges(
+    db_path: str | Path,
+    known_labels: AbstractSet[str],
+    *,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Return recent inbound cross-machine Mail edge metadata (no bodies) from SQLite."""
+    path = Path(db_path)
+    if not path.is_file() or not known_labels or limit <= 0:
+        return []
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not {"messages", "message_recipients", "agents"}.issubset(tables):
+                return []
+            agent_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+            retired_clause = "r.retired_at IS NULL AND " if "retired_at" in agent_cols else ""
+            sender_prog = "COALESCE(s.program, '')" if "program" in agent_cols else "''"
+            recip_prog = "COALESCE(r.program, '')" if "program" in agent_cols else "''"
+            rows = conn.execute(
+                f"""
+                SELECT m.id, s.name AS sender_name, r.name AS recipient_name,
+                       COALESCE(m.subject, '') AS subject, m.created_ts
+                FROM messages m
+                JOIN agents s ON m.sender_id = s.id
+                JOIN message_recipients mr ON mr.message_id = m.id
+                JOIN agents r ON mr.agent_id = r.id
+                WHERE ({sender_prog} = 'peer-mail' OR instr(s.name, '@') > 0)
+                  AND {retired_clause}{recip_prog} != 'peer-mail'
+                  AND instr(r.name, '@') = 0
+                ORDER BY m.created_ts DESC, m.id DESC
+                LIMIT ?
+                """,
+                (max(limit * 2, limit),),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        parsed = parse_peer_address(str(row["sender_name"] or ""), known_labels)
+        if parsed is None:
+            continue
+        from_name, from_machine = parsed
+        to_name = str(row["recipient_name"] or "").strip()
+        if not to_name or "@" in to_name:
+            continue
+        edges.append(
+            {
+                "id": int(row["id"]),
+                "from_name": from_name,
+                "from_machine": from_machine,
+                "to_name": to_name,
+                "subject": str(row["subject"] or ""),
+                "created_ts": _parse_ts_epoch(row["created_ts"]),
+            }
+        )
+        if len(edges) >= limit:
+            break
+    return edges
+
+
+def collect_local_intra_edges(
+    db_path: str | Path,
+    self_label: str,
+    live_agent_names: AbstractSet[str] | list[str] | tuple[str, ...],
+    *,
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    """Return recent intra-machine Mail edge metadata (no bodies) between live local agents."""
+    path = Path(db_path)
+    machine_label = str(self_label or "").strip()
+    if not path.is_file() or not machine_label or limit <= 0 or not live_agent_names:
+        return []
+    live_lower = sorted(
+        {
+            str(name).strip().lower()
+            for name in live_agent_names
+            if isinstance(name, str) and str(name).strip() and "@" not in str(name)
+        }
+    )
+    if len(live_lower) < 2:
+        return []
+    live_set = set(live_lower)
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not {"messages", "message_recipients", "agents"}.issubset(tables):
+                return []
+            agent_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+            retired_clause = "s.retired_at IS NULL AND r.retired_at IS NULL AND " if "retired_at" in agent_cols else ""
+            sender_prog = "COALESCE(s.program, '')" if "program" in agent_cols else "''"
+            recip_prog = "COALESCE(r.program, '')" if "program" in agent_cols else "''"
+            if len(live_lower) <= 400:
+                placeholders = ",".join("?" for _ in live_lower)
+                name_filter = f"AND lower(s.name) IN ({placeholders}) AND lower(r.name) IN ({placeholders})"
+                params: tuple[Any, ...] = (*live_lower, *live_lower, limit)
+            else:
+                name_filter = ""
+                params = (max(limit * 4, limit),)
+            rows = conn.execute(
+                f"""
+                SELECT id, sender_name, recipient_name, subject, created_ts
+                FROM (
+                    SELECT id, sender_name, recipient_name, subject, created_ts,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY lower(sender_name), lower(recipient_name)
+                               ORDER BY created_ts DESC, id DESC
+                           ) AS rn
+                    FROM (
+                        SELECT m.id, s.name AS sender_name, r.name AS recipient_name,
+                               COALESCE(m.subject, '') AS subject, m.created_ts
+                        FROM messages m
+                        JOIN agents s ON m.sender_id = s.id
+                        JOIN message_recipients mr ON mr.message_id = m.id
+                        JOIN agents r ON mr.agent_id = r.id
+                        WHERE {retired_clause}{sender_prog} != 'peer-mail'
+                          AND instr(s.name, '@') = 0
+                          AND {recip_prog} != 'peer-mail'
+                          AND instr(r.name, '@') = 0
+                          AND lower(s.name) != lower(r.name)
+                          {name_filter}
+                        GROUP BY m.id, lower(s.name), lower(r.name)
+                    )
+                )
+                ORDER BY (CASE WHEN rn = 1 THEN 0 ELSE 1 END) ASC, created_ts DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    edges: list[dict[str, Any]] = []
+    for row in rows:
+        from_name = str(row["sender_name"] or "").strip()
+        to_name = str(row["recipient_name"] or "").strip()
+        if (
+            not from_name
+            or not to_name
+            or "@" in from_name
+            or "@" in to_name
+            or from_name.lower() == to_name.lower()
+            or from_name.lower() not in live_set
+            or to_name.lower() not in live_set
+        ):
+            continue
+        edges.append(
+            {
+                "id": int(row["id"]),
+                "from_name": from_name,
+                "from_machine": machine_label,
+                "to_name": to_name,
+                "subject": str(row["subject"] or ""),
+                "created_ts": _parse_ts_epoch(row["created_ts"]),
+            }
+        )
+        if len(edges) >= limit:
+            break
+    edges.sort(key=lambda edge: (-edge["created_ts"], -edge["id"]))
+    return edges
+
+
+def _strip_secret_keys(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(k): _strip_secret_keys(v)
+            for k, v in value.items()
+            if isinstance(k, str) and not _SECRET_KEY_RE.search(k)
+        }
+    if isinstance(value, list):
+        return [_strip_secret_keys(item) for item in value]
+    return value
 
 InboundHandler = Callable[[str, dict[str, Any]], Awaitable[tuple[int, dict[str, Any]]]]
+RecipientLookup = Callable[[str], Awaitable[tuple[int, dict[str, Any]]]]
 
 
 def validate_peer_label(value: Any, *, field: str = "label") -> str:
@@ -38,6 +410,134 @@ def validate_peer_label(value: Any, *, field: str = "label") -> str:
             f"{field} must match ^[A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}$ without '..', got {value!r}"
         )
     return value
+
+
+def default_machine_style_for_index(idx: int) -> dict[str, Any]:
+    """Return the default cross-machine style for a 0-based connection-order palette slot."""
+    slot = int(idx) % len(MACHINE_STYLE_PALETTE)
+    glyph, glyph_id, pattern_id, tone_token, color = MACHINE_STYLE_PALETTE[slot]
+    return {
+        "glyph": glyph,
+        "glyph_id": glyph_id,
+        "emoji": None,
+        "color": color,
+        "tone_token": tone_token,
+        "pattern_id": pattern_id,
+        "custom": False,
+    }
+
+
+def default_machine_style(label: str, *, order_index: int | None = None) -> dict[str, Any]:
+    """Return the default style for order_index when provided, else deterministic label hash."""
+    if order_index is not None:
+        return default_machine_style_for_index(order_index)
+    canonical = str(label or "").strip().lower()
+    idx = hashlib.sha256(canonical.encode("utf-8")).digest()[0] % len(MACHINE_STYLE_PALETTE)
+    return default_machine_style_for_index(idx)
+
+
+def compute_machine_order_indices(created_at_by_label: Mapping[str, int | None]) -> dict[str, int]:
+    """Return 0-based order indices sorted by (created_at, label.lower()) iff all timestamps are known."""
+    if not created_at_by_label:
+        return {}
+    entries: list[tuple[int, str, str]] = []
+    for raw_label, raw_ts in created_at_by_label.items():
+        label = str(raw_label or "").strip()
+        if not label or type(raw_ts) is not int or raw_ts < 0:
+            return {}
+        entries.append((raw_ts, label.lower(), raw_label))
+    entries.sort(key=lambda item: (item[0], item[1]))
+    return {orig_label: idx for idx, (_, _, orig_label) in enumerate(entries)}
+
+
+def _parse_created_at_epoch(raw: Any) -> int | None:
+    if type(raw) is int and raw >= 0:
+        return raw
+    return None
+
+
+def validate_machine_style_emoji(raw: Any) -> tuple[str | None, str | None]:
+    """Strictly validate an optional custom machine emoji; return (value_or_none, error_or_none)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "emoji must be a string or null"
+    if raw == "":
+        return None, None
+    if any(
+        ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF or c in "\u2028\u2029"
+        for c in raw
+    ):
+        return None, "emoji must not contain control characters or newlines"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if any(c.isspace() for c in val):
+        return None, "emoji must not contain whitespace"
+    if "<" in val or ">" in val:
+        return None, "emoji must not contain HTML angle brackets"
+    if len(val) > MACHINE_STYLE_MAX_EMOJI_LEN:
+        return None, f"emoji must be at most {MACHINE_STYLE_MAX_EMOJI_LEN} characters"
+    return val, None
+
+
+def validate_machine_style_color(raw: Any) -> tuple[str | None, str | None]:
+    """Strictly validate an optional #rrggbb color; return (normalized_or_none, error_or_none)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        return None, "color must be a string or null"
+    if raw == "":
+        return None, None
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in raw):
+        return None, "color must not contain control characters"
+    val = raw.strip(" ")
+    if not val:
+        return None, None
+    if not MACHINE_STYLE_HEX_RE.fullmatch(val):
+        return None, "color must be a 6-digit hex color (#rrggbb)"
+    return val.lower(), None
+
+
+def resolve_machine_style(
+    label: str,
+    raw_style: Any = None,
+    *,
+    auto_style: Mapping[str, Any] | None = None,
+    order_index: int | None = None,
+) -> dict[str, Any]:
+    """Merge optional custom emoji/color with defaults, failing softly on invalid fields."""
+    auto = (
+        dict(auto_style)
+        if isinstance(auto_style, Mapping)
+        else default_machine_style(label, order_index=order_index)
+    )
+    emoji: str | None = None
+    color: str | None = None
+    raw_custom: Any = None
+    if isinstance(raw_style, Mapping):
+        parsed_emoji, emoji_err = validate_machine_style_emoji(raw_style.get("emoji"))
+        if emoji_err is None:
+            emoji = parsed_emoji
+        parsed_color, color_err = validate_machine_style_color(raw_style.get("color"))
+        if color_err is None:
+            color = parsed_color
+        raw_custom = raw_style.get("custom")
+    if raw_custom is False and emoji is None:
+        color = None
+    custom = bool(
+        emoji is not None
+        or (color is not None and (color != auto["color"] or raw_custom is not False))
+    )
+    return {
+        "glyph": emoji if emoji is not None else auto["glyph"],
+        "glyph_id": "emoji" if emoji is not None else auto["glyph_id"],
+        "emoji": emoji,
+        "color": color if color is not None else auto["color"],
+        "tone_token": auto["tone_token"],
+        "pattern_id": auto["pattern_id"],
+        "custom": custom,
+    }
 
 
 def parse_peer_address(raw: str, known_labels: AbstractSet[str]) -> tuple[str, str] | None:
@@ -114,6 +614,9 @@ class PeerMailConfig:
     retry_delay_seconds: float = 1.0
     handshake_timeout_seconds: float = 5.0
     request_timeout_seconds: float = 10.0
+    machine_style: dict[str, Any] | None = None
+    config_path: Path | None = None
+    created_at: int | None = None
 
 
 def _resolve_config_path(raw: Any, base_dir: Path, *, field: str) -> Path:
@@ -186,6 +689,13 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
             cert_sha256=fp,
         )
 
+    created_at = _parse_created_at_epoch(data.get("created_at"))
+    if created_at is None:
+        try:
+            created_at = int(cfg_path.stat().st_mtime)
+        except OSError:
+            created_at = None
+
     return PeerMailConfig(
         enabled=enabled,
         self_label=self_label,
@@ -198,6 +708,9 @@ def load_peer_mail_config(path: str | Path) -> PeerMailConfig:
         retry_delay_seconds=float(data.get("retry_delay_seconds", 1.0)),
         handshake_timeout_seconds=float(data.get("handshake_timeout_seconds", 5.0)),
         request_timeout_seconds=float(data.get("request_timeout_seconds", 10.0)),
+        machine_style=resolve_machine_style(self_label, data.get("machine_style")),
+        config_path=cfg_path.resolve(),
+        created_at=created_at,
     )
 
 
@@ -250,8 +763,308 @@ class PeerDeliveryStore:
             )
 
 
+RelayHandler = Callable[
+    [str, str, str, Mapping[str, str], bytes | None],
+    tuple[int, str, bytes, list[tuple[str, str]]],
+]
+
+
+class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
+    """PeerMailHttpsServer subclass adding allowlisted mTLS /v1/relay/<tail> forwarding."""
+
+    def __init__(
+        self,
+        *,
+        on_relay: RelayHandler | None = None,
+        on_recipient: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
+        max_relay_body_bytes: int = MAX_RELAY_POST_BYTES,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._on_relay = on_relay
+        self._on_recipient = on_recipient
+        self.max_relay_body_bytes = int(max_relay_body_bytes)
+
+    def start(self) -> None:
+        if self._httpd is not None:
+            return
+        owner = self
+
+        class _RelayDeliverHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, status: int, body: Mapping[str, Any]) -> None:
+                raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(raw)
+
+            def _send_raw(
+                self,
+                status: int,
+                content_type: str,
+                body: bytes,
+                extra_headers: list[tuple[str, str]] | None = None,
+                *,
+                head_content_length: str | None = None,
+            ) -> None:
+                self.send_response(int(status))
+                self.send_header("Content-Type", content_type)
+                length_val = head_content_length if (self.command == "HEAD" and head_content_length is not None) else str(len(body))
+                self.send_header("Content-Length", length_val)
+                self.send_header("Cache-Control", "no-store")
+                for key, value in extra_headers or ():
+                    self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _is_known_path(self) -> bool:
+                if self.path == DELIVER_PATH:
+                    return True
+                if owner._on_recipient is not None and self.path.partition("?")[0] == RECIPIENT_PATH:
+                    return True
+                return owner._on_agents is not None and self.path == AGENTS_PATH
+
+            def _handle_non_post(self) -> None:
+                if not self._is_known_path():
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
+                    return
+                self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
+
+            def _handle_relay(self, method: str) -> None:
+                peer_label = owner._identify_peer_label(self.connection)
+                if peer_label is None:
+                    self._send_json(
+                        403,
+                        {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
+                    )
+                    return
+                raw_tail = "/" + self.path[len(RELAY_PATH_PREFIX) :]
+                if validate_relay_target(method, raw_tail) is None:
+                    self._send_json(404, {"ok": False, "error": "not_found"})
+                    return
+                try:
+                    self.connection.settimeout(max(owner.request_timeout, _RELAY_UPSTREAM_TIMEOUT + 2.0))
+                except OSError:
+                    pass
+
+                body_bytes: bytes | None = None
+                if method == "POST":
+                    if self.headers.get("Transfer-Encoding"):
+                        self._send_json(400, {"ok": False, "error": "invalid_request"})
+                        return
+                    content_length_raw = self.headers.get("Content-Length")
+                    if content_length_raw is None:
+                        self._send_json(400, {"ok": False, "error": "content_length_required"})
+                        return
+                    try:
+                        content_length = int(content_length_raw)
+                    except ValueError:
+                        self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+                        return
+                    if content_length < 0:
+                        self._send_json(400, {"ok": False, "error": "invalid_content_length"})
+                        return
+                    if content_length > owner.max_relay_body_bytes:
+                        self._send_json(413, {"ok": False, "error": "payload_too_large"})
+                        return
+                    body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+                    if len(body_bytes) != content_length:
+                        self._send_json(400, {"ok": False, "error": "truncated_request_body"})
+                        return
+
+                req_headers: dict[str, str] = {}
+                for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+                    val = _sanitize_header_value(self.headers.get(hdr))
+                    if val is not None:
+                        req_headers[hdr] = val
+                if method in {"GET", "HEAD"}:
+                    rng = _sanitize_header_value(self.headers.get("Range"))
+                    if rng is not None:
+                        req_headers["Range"] = rng
+
+                assert owner._on_relay is not None
+                try:
+                    status, content_type, resp_bytes, extra_headers = owner._on_relay(
+                        peer_label, method, raw_tail, req_headers, body_bytes
+                    )
+                except Exception:
+                    self._send_json(503, {"ok": False, "error": "mobile_relay_unavailable"})
+                    return
+                head_len = None
+                filtered_extra: list[tuple[str, str]] = []
+                for k, v in extra_headers:
+                    if k.lower() == "x-head-content-length":
+                        head_len = v
+                    else:
+                        filtered_extra.append((k, v))
+                self._send_raw(status, content_type, resp_bytes, filtered_extra, head_content_length=head_len)
+
+            def do_GET(self) -> None:
+                path, _, query = self.path.partition("?")
+                if path == RECIPIENT_PATH and owner._on_recipient is not None:
+                    if owner._identify_peer_label(self.connection) is None:
+                        self._send_json(403, {"error": "NOT_AUTHORIZED"})
+                        return
+                    try:
+                        params = parse_qs(query, strict_parsing=True, max_num_fields=1)
+                    except ValueError:
+                        params = {}
+                    name = params.get("name", [""])[0]
+                    if not AGENT_NAME_PATTERN.fullmatch(name):
+                        self._send_json(400, {"error": "INVALID_ARGUMENT"})
+                        return
+                    try:
+                        status, result = owner._on_recipient(name)
+                    except Exception:
+                        self._send_json(500, {"error": "INTERNAL_ERROR"})
+                        return
+                    self._send_json(status, result)
+                    return
+                if self.path == AGENTS_PATH and owner._on_agents is not None:
+                    peer_label = owner._identify_peer_label(self.connection)
+                    if peer_label is None:
+                        self._send_json(
+                            403,
+                            {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
+                        )
+                        return
+                    try:
+                        status, resp_body = owner._on_agents(peer_label)
+                    except Exception:
+                        self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal roster error."})
+                        return
+                    self._send_json(int(status), resp_body)
+                    return
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("GET")
+                    return
+                self._handle_non_post()
+
+            def do_HEAD(self) -> None:
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("HEAD")
+                    return
+                self._handle_non_post()
+
+            do_PUT = _handle_non_post
+            do_DELETE = _handle_non_post
+            do_PATCH = _handle_non_post
+            do_OPTIONS = _handle_non_post
+
+            def do_POST(self) -> None:
+                if self.path.startswith(RELAY_PATH_PREFIX) and owner._on_relay is not None:
+                    self._handle_relay("POST")
+                    return
+                if self.path != DELIVER_PATH:
+                    if self._is_known_path():
+                        self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
+                        return
+                    self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
+                    return
+
+                peer_label = owner._identify_peer_label(self.connection)
+                if peer_label is None:
+                    self._send_json(403, {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."})
+                    return
+
+                content_length_raw = self.headers.get("Content-Length")
+                if content_length_raw is None:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Content-Length header is required."})
+                    return
+                try:
+                    content_length = int(content_length_raw)
+                except ValueError:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Invalid Content-Length header."})
+                    return
+                if content_length < 0:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Negative Content-Length."})
+                    return
+                if content_length > owner.max_body_bytes:
+                    self._send_json(
+                        413,
+                        {"error": "PAYLOAD_TOO_LARGE", "message": f"Payload exceeds {owner.max_body_bytes} bytes."},
+                    )
+                    return
+
+                body_bytes = self.rfile.read(content_length) if content_length > 0 else b""
+                if len(body_bytes) != content_length:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Truncated request body."})
+                    return
+
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be valid UTF-8 JSON."})
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json(400, {"error": "INVALID_ARGUMENT", "message": "Request body must be a JSON object."})
+                    return
+
+                try:
+                    status, resp_body = owner._on_deliver(peer_label, payload)
+                except Exception:
+                    self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal delivery error."})
+                    return
+                self._send_json(int(status), resp_body)
+
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+        ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
+        for ep in self._peers:
+            ssl_ctx.load_verify_locations(cafile=ep.ca_cert_path)
+
+        def _process_request_thread(srv: _PeerHttpsThreadingServer, request: socket.socket, client_address: Any) -> None:
+            tls_sock: ssl.SSLSocket | None = None
+            try:
+                tls_sock = ssl_ctx.wrap_socket(
+                    request,
+                    server_side=True,
+                    do_handshake_on_connect=False,
+                )
+                tls_sock.settimeout(owner.handshake_timeout)
+                tls_sock.do_handshake()
+                tls_sock.settimeout(owner.request_timeout)
+                srv.finish_request(tls_sock, client_address)
+            except Exception:
+                srv.handle_error(tls_sock or request, client_address)
+            finally:
+                srv.shutdown_request(tls_sock or request)
+
+        server_cls = type(
+            "_BoundPeerHttpsServer",
+            (_PeerHttpsThreadingServer,),
+            {
+                "address_family": socket.AF_INET6 if self._ip_obj.version == 6 else socket.AF_INET,
+                "process_request_thread": _process_request_thread,
+            },
+        )
+        httpd = server_cls((self.bind_ip, self.requested_port), _RelayDeliverHandler)
+        self._httpd = httpd
+        self._thread = threading.Thread(
+            target=httpd.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="peer-mail-https",
+            daemon=True,
+        )
+        self._thread.start()
+
+
 class PeerMailRuntime:
     """In-process Peer Mail runtime owning mTLS server, client, and deduplication store."""
+
+    _DASHBOARD_ROSTER_TIMEOUT = 6.0
+    _DASHBOARD_ROSTER_TTL = 3.0
 
     def __init__(
         self,
@@ -259,8 +1072,10 @@ class PeerMailRuntime:
         *,
         db_path: str | Path | None = None,
         database_url: str | None = None,
+        config_path: str | Path | None = None,
     ) -> None:
         self.config = config
+        self._config_path: Path | None = Path(config_path) if config_path is not None else config.config_path
         resolved_db = Path(db_path) if db_path is not None else sqlite_path_from_database_url(database_url)
         if resolved_db is None:
             raise ValueError("PeerMailRuntime requires a file-backed SQLite db_path or database_url")
@@ -275,16 +1090,24 @@ class PeerMailRuntime:
             retry_delay=config.retry_delay_seconds,
         )
         self._handler_lock = threading.Lock()
+        self._roster_cache_lock = threading.Lock()
+        self._roster_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._style_lock = threading.Lock()
+        self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any], int | None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
+        self._recipient_lookup: RecipientLookup | None = None
         self._started = False
-        self.server = PeerMailHttpsServer(
+        self.server = _PeerMailRelayHttpsServer(
             bind_ip=config.bind_ip,
             port=config.https_port,
             cert_path=config.tls_cert_path,
             key_path=config.tls_key_path,
             peers=config.peers,
             on_deliver=self._dispatch_inbound,
+            on_agents=self._handle_agents,
+            on_relay=self._handle_relay,
+            on_recipient=self._dispatch_recipient,
             handshake_timeout=config.handshake_timeout_seconds,
             request_timeout=config.request_timeout_seconds,
         )
@@ -300,28 +1123,347 @@ class PeerMailRuntime:
     def parse_address(self, raw: str) -> tuple[str, str] | None:
         return parse_peer_address(raw, self.known_labels)
 
-    def attach_inbound_handler(self, loop: asyncio.AbstractEventLoop, coro_fn: InboundHandler) -> None:
+    def attach_inbound_handler(self, loop: asyncio.AbstractEventLoop, coro_fn: InboundHandler, *,
+                               recipient_lookup: RecipientLookup | None = None) -> None:
         with self._handler_lock:
             self._loop = loop
             self._inbound_handler = coro_fn
+            self._recipient_lookup = recipient_lookup
 
     def detach_inbound_handler(self) -> None:
         with self._handler_lock:
             self._loop = None
             self._inbound_handler = None
+            self._recipient_lookup = None
 
     def _dispatch_inbound(self, peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._handler_lock:
             loop = self._loop
             handler = self._inbound_handler
+        return self._run_inbound(loop, handler, peer_label, payload)
+
+    def _dispatch_recipient(self, name: str) -> tuple[int, dict[str, Any]]:
+        with self._handler_lock:
+            loop = self._loop
+            handler = self._recipient_lookup
+        return self._run_inbound(loop, handler, name)
+
+    def _run_inbound(self, loop, handler, *args) -> tuple[int, dict[str, Any]]:
         if loop is None or handler is None or loop.is_closed():
             return 503, {"error": "SERVICE_UNAVAILABLE", "message": "Mail server is still starting"}
-        fut = asyncio.run_coroutine_threadsafe(handler(peer_label, payload), loop)
+        fut = asyncio.run_coroutine_threadsafe(handler(*args), loop)
         try:
             return fut.result(timeout=self.config.request_timeout_seconds)
         except TimeoutError:
             fut.cancel()
             return 504, {"error": "TIMEOUT", "message": "Inbound delivery timed out."}
+
+    @staticmethod
+    def _dashboard_agents_url() -> str:
+        raw = (os.environ.get("AGENTSTACK_DASHBOARD_URL") or "").strip()
+        if raw:
+            parsed = urlparse(raw)
+            if parsed.path in {"", "/"} and not parsed.query:
+                return f"{raw.rstrip('/')}/api/agents?scope=live"
+            return raw
+        port_raw = (os.environ.get("AGENTSTACK_PORT") or "").strip()
+        try:
+            port = int(port_raw) if port_raw else 8770
+        except ValueError:
+            port = 8770
+        return f"http://127.0.0.1:{port}/api/agents?scope=live"
+
+    def _collect_dashboard_agents_with_state(self) -> tuple[list[dict[str, Any]] | None, bool]:
+        with self._roster_cache_lock:
+            cached = self._roster_cache
+        if cached is not None and (time.monotonic() - cached[0]) < self._DASHBOARD_ROSTER_TTL:
+            return list(cached[1]), False
+        url = self._dashboard_agents_url()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(url, timeout=self._DASHBOARD_ROSTER_TIMEOUT) as resp:
+                if int(getattr(resp, "status", 0)) != 200:
+                    return (list(cached[1]), True) if cached is not None else (None, True)
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return (list(cached[1]), True) if cached is not None else (None, True)
+        if not isinstance(data, dict) or not isinstance(data.get("agents"), list):
+            return (list(cached[1]), True) if cached is not None else (None, True)
+
+        agents: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in data["agents"]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name or "@" in name or name.lower() in seen:
+                continue
+            if item.get("retired"):
+                continue
+            category = str(item.get("category") or "").strip().lower()
+            if category == "retired":
+                continue
+            program = str(item.get("program") or "").strip()
+            if program == "peer-mail":
+                continue
+            cleaned = _strip_secret_keys(item)
+            cleaned.pop("parent_party", None)
+            parent = item.get("parent_agent")
+            if isinstance(parent, str):
+                remote_parent = parse_peer_address(parent, self.known_labels)
+                if remote_parent is None and AGENT_NAME_PATTERN.fullmatch(parent) and parent != name:
+                    remote_parent = (parent, self.config.self_label)
+                if remote_parent:
+                    parent_name, parent_label = remote_parent
+                    cleaned["parent_party"] = {"name": parent_name, "machine_id": f"peer-{parent_label}"}
+            running = bool(item.get("running"))
+            raw_id = item.get("mail_agent_id")
+            if raw_id is None or raw_id == "":
+                raw_id = item.get("id")
+            agent_id = str(raw_id) if raw_id not in (None, "") else name
+            model = str(item.get("model") or "").strip()
+            provider = str(item.get("provider") or "").strip()
+            act_state = str(item.get("act_state") or "").strip() or ("wait" if running else "unknown")
+            annot = cleaned.get("annot")
+            role = str(annot.get("role") or "").strip() if isinstance(annot, dict) else str(cleaned.get("role") or "").strip()
+            seen.add(name.lower())
+            cleaned.update(
+                {
+                    "id": agent_id,
+                    "name": name,
+                    "program": program,
+                    "provider": provider,
+                    "model": model,
+                    "running": running,
+                    "act_state": act_state,
+                    "presence_observed": True,
+                    "role": role,
+                }
+            )
+            agents.append(cleaned)
+        with self._roster_cache_lock:
+            self._roster_cache = (time.monotonic(), list(agents))
+        return agents, False
+
+    def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
+        return self._collect_dashboard_agents_with_state()[0]
+
+    def _resolve_style_config_path(self) -> tuple[Path | None, bool]:
+        if self._config_path is not None:
+            return self._config_path, False
+        if self.config.machine_style is None:
+            env_cfg = (os.environ.get("AGENTSTACK_MAIL_PEER_CONFIG") or "").strip()
+            if env_cfg:
+                return Path(env_cfg).expanduser(), True
+            candidate = self.db_path.parent / "peer-mail.json"
+            if candidate.is_file():
+                return candidate, True
+        return None, False
+
+    def _current_machine_meta(self) -> tuple[dict[str, Any], int | None]:
+        order_index = 0 if not self.known_labels else None
+        fallback_style = resolve_machine_style(
+            self.config.self_label,
+            self.config.machine_style,
+            order_index=order_index,
+        )
+        cfg_path, check_self_label = self._resolve_style_config_path()
+        if cfg_path is not None:
+            try:
+                st = cfg_path.stat()
+                file_key = (st.st_mtime_ns, st.st_size, st.st_ino)
+                path_str = str(cfg_path)
+            except OSError:
+                return fallback_style, self.config.created_at
+            with self._style_lock:
+                cached = self._style_cache
+            if cached is not None and cached[0] == path_str and cached[1] == file_key:
+                return dict(cached[2]), cached[3]
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("peer-mail config must be a JSON object")
+                if check_self_label:
+                    cfg_self = str(data.get("self_label") or "").strip().lower()
+                    if cfg_self != self.config.self_label.lower():
+                        return fallback_style, self.config.created_at
+                resolved = resolve_machine_style(
+                    self.config.self_label,
+                    data.get("machine_style"),
+                    order_index=order_index,
+                )
+                created_at = _parse_created_at_epoch(data.get("created_at"))
+                if created_at is None:
+                    created_at = int(st.st_mtime)
+            except Exception:
+                if cached is not None:
+                    return dict(cached[2]), cached[3]
+                return fallback_style, self.config.created_at
+            with self._style_lock:
+                self._style_cache = (path_str, file_key, dict(resolved), created_at)
+            return resolved, created_at
+        return fallback_style, self.config.created_at
+
+    def _current_machine_style(self) -> dict[str, Any]:
+        return self._current_machine_meta()[0]
+
+    def collect_local_roster(self) -> dict[str, Any]:
+        agents, stale = self._collect_dashboard_agents_with_state()
+        machine_style, machine_created_at = self._current_machine_meta()
+        peer_edges = collect_inbound_peer_edges(self.db_path, self.known_labels, limit=50)
+        if agents is None:
+            return {
+                "machine_label": self.config.self_label,
+                "observed_at": int(time.time()),
+                "machine_style": machine_style,
+                "machine_created_at": machine_created_at,
+                "agents": [],
+                "roster_observed": False,
+                "roster_stale": True,
+                "peer_edges": peer_edges,
+                "local_edges": [],
+            }
+        live_names = [
+            str(agent.get("name") or "").strip()
+            for agent in agents
+            if isinstance(agent, dict) and str(agent.get("name") or "").strip()
+        ]
+        local_edges = (
+            collect_local_intra_edges(self.db_path, self.config.self_label, live_names, limit=80)
+            if live_names
+            else []
+        )
+        return {
+            "machine_label": self.config.self_label,
+            "observed_at": int(time.time()),
+            "machine_style": machine_style,
+            "machine_created_at": machine_created_at,
+            "agents": agents,
+            "roster_observed": True,
+            "roster_stale": stale,
+            "peer_edges": peer_edges,
+            "local_edges": local_edges,
+        }
+
+    def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
+        return 200, self.collect_local_roster()
+
+    def _relay_agent_role(self, body: bytes) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+        unavailable = (503, "application/json", b'{"ok":false,"error":"dashboard_unavailable"}', [])
+        try:
+            dashboard = urlparse(self._dashboard_agents_url())
+            if dashboard.scheme != "http" or dashboard.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                return unavailable
+            with closing(http.client.HTTPConnection(dashboard.hostname, dashboard.port or 80,
+                                                    timeout=_RELAY_UPSTREAM_TIMEOUT)) as conn:
+                conn.request("POST", AGENT_ROLE_PATH, body=body,
+                             headers={"Content-Type": "application/json", "Connection": "close"})
+                response = conn.getresponse()
+                if response.headers.get_content_type() != "application/json":
+                    return unavailable
+                status = response.status
+                raw = response.read(MAX_RELAY_RESPONSE_BYTES + 1)
+        except (OSError, ValueError, http.client.HTTPException):
+            return unavailable
+        if len(raw) > MAX_RELAY_RESPONSE_BYTES:
+            return unavailable
+        if status == 200:
+            with self._roster_cache_lock:
+                self._roster_cache = None
+        return status, "application/json", raw, []
+
+    def _handle_relay(
+        self,
+        _peer_label: str,
+        method: str,
+        raw_tail: str,
+        req_headers: Mapping[str, str],
+        body_bytes: bytes | None,
+    ) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+        validated = validate_relay_target(method, raw_tail)
+        if validated is None:
+            return (
+                404,
+                "application/json",
+                json.dumps({"ok": False, "error": "not_found"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        relay_path, target = validated
+        if relay_path == AGENT_ROLE_PATH:
+            return self._relay_agent_role(body_bytes or b"")
+        mobile_cfg = _load_local_mobile_relay_config()
+        if mobile_cfg is None:
+            return (
+                503,
+                "application/json",
+                json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        listen_port, owner_login, public_origin, host_authority = mobile_cfg
+        is_reader_pane = relay_path == "/reader-pane"
+        headers: dict[str, str] = {
+            "Host": host_authority,
+            "Origin": public_origin,
+            "Tailscale-User-Login": owner_login,
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "navigate" if is_reader_pane else "cors",
+            "Sec-Fetch-Dest": "document" if is_reader_pane else "empty",
+            "Connection": "close",
+        }
+        if method == "POST":
+            payload = body_bytes if body_bytes is not None else b""
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(payload))
+        else:
+            payload = None
+        for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
+            val = _sanitize_header_value(req_headers.get(hdr))
+            if val is not None:
+                headers[hdr] = val
+        if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            rng = _sanitize_header_value(req_headers.get("Range"))
+            if rng is not None:
+                headers["Range"] = rng
+
+        conn = http.client.HTTPConnection(
+            "127.0.0.1",
+            listen_port,
+            timeout=_RELAY_SPAWN_TIMEOUT if relay_path in RELAY_SPAWN_PATHS else _RELAY_UPSTREAM_TIMEOUT,
+        )
+        try:
+            conn.request(method, target, body=payload, headers=headers)
+            resp = conn.getresponse()
+            status = int(resp.status)
+            content_type = _sanitize_header_value(resp.getheader("Content-Type")) or "application/octet-stream"
+            extra_headers: list[tuple[str, str]] = []
+            for passthrough in ("Accept-Ranges", "Content-Range"):
+                pval = _sanitize_header_value(resp.getheader(passthrough))
+                if pval is not None:
+                    extra_headers.append((passthrough, pval))
+            if method == "HEAD":
+                upstream_len = resp.getheader("Content-Length")
+                if upstream_len is not None and upstream_len.isascii() and upstream_len.isdigit():
+                    extra_headers.append(("X-Head-Content-Length", upstream_len))
+                raw_resp = b""
+            else:
+                raw_resp = resp.read(MAX_RELAY_RESPONSE_BYTES + 1)
+                if len(raw_resp) > MAX_RELAY_RESPONSE_BYTES:
+                    return (
+                        503,
+                        "application/json",
+                        json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                        [],
+                    )
+            return status, content_type, raw_resp, extra_headers
+        except (OSError, http.client.HTTPException, TimeoutError):
+            return (
+                503,
+                "application/json",
+                json.dumps({"ok": False, "error": "mobile_relay_unavailable"}, separators=(",", ":")).encode("utf-8"),
+                [],
+            )
+        finally:
+            conn.close()
 
     def start(self) -> None:
         if self._started:
@@ -386,15 +1528,31 @@ class PeerMailRuntime:
 __all__ = [
     "AGENT_NAME_PATTERN",
     "LABEL_PATTERN",
+    "MACHINE_STYLE_HEX_RE",
+    "MACHINE_STYLE_MAX_EMOJI_LEN",
+    "MACHINE_STYLE_PALETTE",
+    "MAX_RELAY_POST_BYTES",
+    "RELAY_ALLOWED_GET_PATHS",
+    "RELAY_ALLOWED_POST_PATHS",
+    "RELAY_PATH_PREFIX",
     "VALID_IMPORTANCE",
     "PeerDeliveryStore",
     "PeerEndpoint",
     "PeerMailConfig",
     "PeerMailDeliveryError",
     "PeerMailRuntime",
+    "collect_inbound_peer_edges",
+    "collect_local_intra_edges",
+    "compute_machine_order_indices",
+    "default_machine_style",
+    "default_machine_style_for_index",
     "discover_default_peer_config",
     "load_peer_mail_config",
     "parse_peer_address",
+    "resolve_machine_style",
     "sqlite_path_from_database_url",
+    "validate_machine_style_color",
+    "validate_machine_style_emoji",
     "validate_peer_label",
+    "validate_relay_target",
 ]

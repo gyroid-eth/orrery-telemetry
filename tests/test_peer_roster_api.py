@@ -1,0 +1,534 @@
+"""Tests for mTLS peer roster endpoint (GET /v1/agents) and dashboard GET /api/peer-snapshot."""
+
+from __future__ import annotations
+
+import http.client, json, socket, sqlite3, ssl, sys, threading, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentstack_mail.peer_mail import (
+    PeerMailConfig,
+    PeerMailRuntime,
+    collect_local_intra_edges,
+    default_machine_style,
+)
+from agentstack_mail.peer_mail_https import (
+    AGENTS_PATH, PeerEndpoint, PeerMailDeliveryError, PeerMailHttpsClient, PeerMailHttpsServer, generate_self_signed_ip_cert,
+)
+from dashboard import server
+
+
+def _unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _seed_db(db_path: Path, agents: list[tuple[Any, ...]], msgs: list[tuple[Any, ...]] = ()) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            "CREATE TABLE agents (id INTEGER PRIMARY KEY, name TEXT, program TEXT, model TEXT, last_active_ts TEXT, retired_at TEXT);"
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, sender_id INTEGER, subject TEXT, body_md TEXT, created_ts TEXT);"
+            "CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER, kind TEXT);"
+        )
+        conn.executemany("INSERT INTO agents VALUES (?, ?, ?, ?, ?, ?)", agents)
+        for mid, sid, rid, subj, body, ts in msgs:
+            conn.execute("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", (mid, sid, subj, body, ts))
+            conn.execute("INSERT INTO message_recipients VALUES (?, ?, 'to')", (mid, rid))
+
+
+def _mock_http(payload: dict[str, Any]) -> ThreadingHTTPServer:
+    class _H(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None: return
+        def do_GET(self) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+@pytest.mark.parametrize("mode", ["dashboard", "cold_miss"])
+def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
+    db_b = tmp_path / "node_b.sqlite3"
+    _seed_db(db_b, [
+        (11, "AlphaNode", "claude-code", "claude-sonnet", "2026-12-07T00:00:00Z", None),
+        (12, "ShadowRelay", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (13, "Ghost@node-a", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (14, "RetiredNode", "codex", "gpt-5", "2026-12-07T00:00:00Z", "2026-12-06T00:00:00Z"),
+    ], msgs=[
+        (101, 13, 11, "Ping from A", "secret-body", "2026-12-07T00:00:00Z"),
+        (102, 13, 14, "To retired", "ignored", "2026-12-07T00:00:00Z"),
+    ])
+    mock_dash = _mock_http({"agents": [
+        {"mail_agent_id": 55, "name": "LiveWorker", "category": "agent", "program": "claude-code", "provider": "anthropic",
+         "model": "claude-sonnet", "effort": "high", "running": True, "act_state": "work", "parent_agent": "RootLead",
+         "ctx_used": 42000, "ctx_window": 200000, "work_disp": "1m 20s", "last_disp": "30s",
+         "annot": {"role": "reviewer", "api_key": "leaked"}, "registration_token": "secret-tok", "env": {"X": "1"}},
+        {"mail_agent_id": 59, "name": "ResidentBot", "category": "bot", "program": "helper-bot", "provider": "openai", "model": "gpt-5", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 56, "name": "PeerShadow", "program": "peer-mail", "running": True},
+        {"mail_agent_id": 57, "name": "Bad@node-a", "program": "codex", "running": True},
+        {"mail_agent_id": 58, "name": "OldWorker", "category": "retired", "program": "codex", "retired": True, "running": False},
+    ]}) if mode == "dashboard" else None
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_dash.server_port if mock_dash else _unused_port()}")
+    cfg_b = PeerMailConfig(
+        enabled=True, self_label="node-b", bind_ip="127.0.0.1", https_port=0,
+        tls_cert_path=Path(cb["cert_path"]), tls_key_path=Path(cb["key_path"]),
+        peers={"node-a": PeerEndpoint("node-a", f"https://127.0.0.1:{_unused_port()}", ca["cert_path"], ca["cert_sha256"])},
+    )
+    try:
+        with PeerMailRuntime(cfg_b, db_path=db_b) as rt_b:
+            ep_b = PeerEndpoint("node-b", f"https://127.0.0.1:{rt_b.bound_port}", cb["cert_path"], cb["cert_sha256"])
+            client_a = PeerMailHttpsClient(cert_path=ca["cert_path"], key_path=ca["key_path"], peers=[ep_b])
+            res = client_a.get_agents("node-b", timeout=3.0)
+            assert res["machine_label"] == "node-b" and isinstance(res["observed_at"], int)
+            assert res["machine_style"] == default_machine_style("node-b")
+            assert res["peer_edges"] == [{"id": 101, "from_name": "Ghost", "from_machine": "node-a", "to_name": "AlphaNode", "subject": "Ping from A", "created_ts": 1796601600}]
+            by_name = {a["name"]: a for a in res["agents"]}
+            if mode == "dashboard":
+                assert res["roster_observed"] is True and res["roster_stale"] is False
+                assert set(by_name) == {"LiveWorker", "ResidentBot"} and by_name["ResidentBot"]["category"] == "bot"
+                w = by_name["LiveWorker"]
+                assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
+                assert w["parent_agent"] == "RootLead" and w["ctx_used"] == 42000 and w["ctx_window"] == 200000 and w["work_disp"] == "1m 20s" and w["effort"] == "high"
+                assert w["parent_party"] == {"name": "RootLead", "machine_id": "peer-node-b"}
+                assert "parent_party" not in by_name["ResidentBot"]
+                assert w["annot"] == {"role": "reviewer"} and "registration_token" not in w and "env" not in w
+            else:
+                assert res["agents"] == []
+                assert res["roster_observed"] is False and res["roster_stale"] is True
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.load_verify_locations(cafile=cb["cert_path"]); ctx.load_cert_chain(certfile=ca["cert_path"], keyfile=ca["key_path"])
+            conn = http.client.HTTPSConnection("127.0.0.1", rt_b.bound_port, timeout=3.0, context=ctx)
+            conn.request("POST", AGENTS_PATH, body=b"{}", headers={"Content-Type": "application/json", "Content-Length": "2"})
+            assert conn.getresponse().status == 405; conn.close()
+            rt_b.server._peer_pins = [("0" * 64, "node-a")]
+            with pytest.raises(PeerMailDeliveryError) as exc_info:
+                client_a.get_agents("node-b", timeout=3.0)
+            assert exc_info.value.status == 403 and exc_info.value.code == "NOT_AUTHORIZED"
+    finally:
+        if mock_dash is not None: mock_dash.shutdown(); mock_dash.server_close()
+
+
+def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [
+        (7, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None),
+        (70, "RemoteCoder@node-peer", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+    ], msgs=[(201, 70, 7, "Inbound reply", "hidden-body", "2026-12-07T00:01:00Z")])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None); monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.delenv("AGENTSTACK_MAIL_PEER_CONFIG", raising=False)
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 7, "name": "LocalLead", "category": "agent", "program": "codex", "provider": "openai",
+         "model": "gpt-5", "effort": "high", "running": True, "act_state": "work", "parent_agent": "Root",
+         "ctx_used": 12000, "ctx_window": 128000, "work_disp": "45s", "last_disp": "10s", "annot": {"role": "lead"}, "registration_token": "hidden"},
+        {"mail_agent_id": 9, "name": "LocalBot", "category": "bot", "program": "helper", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 8, "name": "OldRetired", "category": "retired", "retired": True, "running": False},
+    ])
+    server.invalidate_display_reuse(); server._PEER_SNAPSHOT_CACHE.clear(); server._PEER_LAST_LIVE_ROSTER.clear()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    opener, url = urllib.request.build_opener(urllib.request.ProxyHandler({})), f"http://127.0.0.1:{httpd.server_port}/api/peer-snapshot"
+    try:
+        assert json.loads(opener.open(url, timeout=5.0).read()) == {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
+        cl, cr, co = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem", "off"))
+        remote_srv = PeerMailHttpsServer(
+            bind_ip="127.0.0.1", port=0, cert_path=cr["cert_path"], key_path=cr["key_path"],
+            peers=[PeerEndpoint("node-local", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
+            on_deliver=lambda _p, _b: (200, {"ok": True}),
+            on_agents=lambda _p: (200, {"machine_label": "node-peer", "observed_at": 1765000000,
+                                       "roster_observed": True, "roster_stale": False, "agents": [
+                {"id": "99", "name": "RemoteCoder", "category": "bot", "program": "claude-code", "provider": "anthropic",
+                 "model": "claude-sonnet", "effort": "medium", "running": True, "act_state": "wait", "presence_observed": True,
+                 "parent_agent": "PeerLead", "ctx_used": 9000, "ctx_window": 200000, "work_disp": "2m", "last_disp": "5s", "role": "coder", "secret_key": "nope"},
+            ], "peer_edges": [{"id": 301, "from_name": "LocalLead", "from_machine": "node-local", "to_name": "RemoteCoder", "subject": "Outbound task", "created_ts": 1796601700}]}),
+        )
+        with remote_srv:
+            cfg_path = tmp_path / "peer-mail.json"
+            cfg_path.write_text(json.dumps({
+                "enabled": True, "self_label": "node-local", "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+                "tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"],
+                "peers": {
+                    "node-peer": {"base_url": f"https://127.0.0.1:{remote_srv.bound_port}", "ca_cert_path": cr["cert_path"]},
+                    "node-down": {"base_url": f"https://127.0.0.1:{_unused_port()}", "ca_cert_path": co["cert_path"], "cert_sha256": co["cert_sha256"]},
+                },
+            }), encoding="utf-8")
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+            for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
+                monkeypatch.setitem(sys.modules, mod, None)
+            snap = json.loads(opener.open(url, timeout=10.0).read())
+            # This older mTLS server has a current roster and no recipient endpoint.
+            parent, error = server._resolve_peer_spawn_parent("RemoteCoder", "node-peer")
+            assert parent is None
+            failure = server.spawn_failure.describe({"ok": False, "error": error})
+            assert failure["code"] == "remote_parent_upgrade_required"
+            assert "Update ORRERY Mail" in failure["text"]
+        by_m, by_a, by_msg = {m["peer_id"]: m for m in snap["machines"]}, {a["name"]: a for a in snap["agents"]}, {m["subject"]: m for m in snap["messages"]}
+        assert snap["configured"] is True and snap["version"] == 1 and snap["synthetic"] is False
+        assert by_m["node-local"]["isLocal"] is True and by_m["node-peer"]["connection"]["state"] == "connected" and by_m["node-down"]["connection"]["state"] == "offline"
+        for lbl in ("node-local", "node-peer", "node-down"):
+            exp = server._default_machine_style(lbl)
+            assert by_m[lbl]["glyph"] == exp["glyph"] and by_m[lbl]["glyph_id"] == exp["glyph_id"]
+            assert by_m[lbl]["emoji"] is None and by_m[lbl]["color"] == exp["color"]
+            assert by_m[lbl]["tone_token"] == exp["tone_token"] and by_m[lbl]["pattern_id"] == exp["pattern_id"]
+        assert set(by_a) == {"LocalLead", "LocalBot", "RemoteCoder"} and by_a["LocalBot"]["category"] == "bot"
+        assert by_a["LocalLead"]["machine_color"] == server._default_machine_style("node-local")["color"]
+        assert by_a["RemoteCoder"]["machine_color"] == server._default_machine_style("node-peer")["color"]
+        assert by_a["LocalLead"]["party_key"] == "v1:peer-node-local:7" and by_a["LocalLead"]["ctx_used"] == 12000 and "registration_token" not in by_a["LocalLead"]
+        rc = by_a["RemoteCoder"]
+        assert rc["party_key"] == "v1:peer-node-peer:99" and rc["parent_agent"] == "PeerLead" and rc["ctx_used"] == 9000 and "secret_key" not in rc
+        assert rc["parent_party"] == {"name": "PeerLead", "machine_id": "peer-node-peer"}
+        assert by_a["LocalLead"]["parent_party"] == {"name": "Root", "machine_id": "peer-node-local"}
+        assert set(by_msg) == {"Inbound reply", "Outbound task"}
+        inb = by_msg["Inbound reply"]
+        assert inb["delivery_state"] == "delivered" and inb["shareable"] is True and inb["synthetic"] is False
+        assert inb["sender_party"]["party_key"] == "v1:peer-node-peer:99" and inb["recipients"][0]["party_key"] == "v1:peer-node-local:7"
+        assert by_msg["Outbound task"]["sender_party"]["party_key"] == "v1:peer-node-local:7" and by_msg["Outbound task"]["recipients"][0]["party_key"] == "v1:peer-node-peer:99"
+    finally:
+        httpd.shutdown(); httpd.server_close()
+
+
+@pytest.mark.parametrize("roster_fields", [
+    {"roster_observed": True, "roster_stale": True},
+    {"roster_observed": False, "roster_stale": False},
+    {"roster_observed": True, "roster_stale": False, "machine_label": "wrong-peer"},
+    {"roster_observed": True},
+    {"roster_stale": False},
+])
+def test_spawn_rejects_unverified_peer_roster(monkeypatch, roster_fields):
+    peer = {"label": "node-b"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": peer}})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+        "machine_label": "node-b", "agents": [{"name": "RemoteLead"}], **roster_fields,
+    })
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args:
+                        pytest.fail("invalid roster reached the Mail recipient check"))
+    parent, error = server._resolve_peer_spawn_parent("RemoteLead", "node-b")
+    assert parent is None and "roster unavailable" in error
+
+
+def test_roster_cold_start_never_dumps_sqlite_and_cache_survives_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
+    db_path = tmp_path / "bulk.sqlite3"
+    _seed_db(db_path, [(i, f"HistNode{i:03d}", "codex", "gpt-5", f"2026-12-07T00:{i // 60:02d}:{i % 60:02d}Z", None) for i in range(1, 71)])
+    cfg = PeerMailConfig(
+        enabled=True, self_label="node-b", bind_ip="127.0.0.1", https_port=0,
+        tls_cert_path=Path(cb["cert_path"]), tls_key_path=Path(cb["key_path"]),
+        peers={"node-a": PeerEndpoint("node-a", f"https://127.0.0.1:{_unused_port()}", ca["cert_path"], ca["cert_sha256"])},
+    )
+    rt = PeerMailRuntime(cfg, db_path=db_path)
+    monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TIMEOUT", 0.2)
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+    cold = rt.collect_local_roster()
+    assert cold["agents"] == []
+    assert cold["roster_observed"] is False
+    assert cold["roster_stale"] is True
+
+    mock_dash = _mock_http({"agents": [{"mail_agent_id": 1, "name": "LiveOnly", "program": "claude-code", "provider": "anthropic", "model": "claude-sonnet", "running": True, "act_state": "work"}]})
+    try:
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_dash.server_port}")
+        first = rt.collect_local_roster()
+        assert [a["name"] for a in first["agents"]] == ["LiveOnly"]
+        assert first["agents"][0]["presence_observed"] is True
+        assert first["roster_observed"] is True and first["roster_stale"] is False
+
+        monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TTL", 0.0)
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+        second = rt.collect_local_roster()
+        assert [a["name"] for a in second["agents"]] == ["LiveOnly"]
+        assert second["agents"][0]["presence_observed"] is True
+        assert second["roster_observed"] is True and second["roster_stale"] is True
+    finally:
+        mock_dash.shutdown(); mock_dash.server_close()
+
+
+def test_dashboard_peer_snapshot_retains_last_live_roster_on_unobserved_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [(7, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 7, "name": "LocalLead", "category": "agent", "program": "codex", "provider": "openai",
+         "model": "gpt-5", "running": True, "act_state": "work"},
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cl, cr = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem"))
+    remote_state: dict[str, Any] = {
+        "payload": {
+            "machine_label": "node-peer",
+            "observed_at": 1765000000,
+            "roster_observed": True,
+            "roster_stale": False,
+            "agents": [
+                {"id": "99", "name": "RemoteCoder", "category": "agent", "program": "claude-code", "provider": "anthropic",
+                 "model": "claude-sonnet", "running": True, "act_state": "work", "presence_observed": True},
+            ],
+            "peer_edges": [],
+        }
+    }
+    remote_srv = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=cr["cert_path"], key_path=cr["key_path"],
+        peers=[PeerEndpoint("node-local", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
+        on_deliver=lambda _p, _b: (200, {"ok": True}),
+        on_agents=lambda _p: (200, remote_state["payload"]),
+    )
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{httpd.server_port}/api/peer-snapshot"
+    try:
+        with remote_srv:
+            cfg_path = tmp_path / "peer-mail.json"
+            cfg_path.write_text(json.dumps({
+                "enabled": True, "self_label": "node-local", "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+                "tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"],
+                "peers": {
+                    "node-peer": {"base_url": f"https://127.0.0.1:{remote_srv.bound_port}", "ca_cert_path": cr["cert_path"]},
+                },
+            }), encoding="utf-8")
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+
+            snap1 = json.loads(opener.open(url, timeout=10.0).read())
+            m1 = {m["peer_id"]: m for m in snap1["machines"]}["node-peer"]
+            a1 = {a["name"]: a for a in snap1["agents"]}
+            assert m1["connection"]["state"] == "connected" and m1["connection"]["directory_stale"] is False
+            assert "RemoteCoder" in a1 and a1["RemoteCoder"]["directory_stale"] is False
+
+            # Subsequent poll where remote peer's dashboard was unavailable on cold start
+            server._PEER_SNAPSHOT_CACHE.clear()
+            remote_state["payload"] = {
+                "machine_label": "node-peer",
+                "observed_at": 1765000010,
+                "roster_observed": False,
+                "roster_stale": True,
+                "agents": [],
+                "peer_edges": [],
+            }
+            snap2 = json.loads(opener.open(url, timeout=10.0).read())
+            m2 = {m["peer_id"]: m for m in snap2["machines"]}["node-peer"]
+            a2 = {a["name"]: a for a in snap2["agents"]}
+            assert m2["connection"]["state"] == "connected" and m2["connection"]["directory_stale"] is True
+            assert "RemoteCoder" in a2 and a2["RemoteCoder"]["directory_stale"] is True
+
+            # Subsequent poll with roster_stale=True and empty agents also retains last live roster
+            server._PEER_SNAPSHOT_CACHE.clear()
+            remote_state["payload"] = {
+                "machine_label": "node-peer",
+                "observed_at": 1765000020,
+                "roster_observed": True,
+                "roster_stale": True,
+                "agents": [],
+                "peer_edges": [],
+            }
+            snap3 = json.loads(opener.open(url, timeout=10.0).read())
+            m3 = {m["peer_id"]: m for m in snap3["machines"]}["node-peer"]
+            a3 = {a["name"]: a for a in snap3["agents"]}
+            assert m3["connection"]["directory_stale"] is True
+            assert "RemoteCoder" in a3 and a3["RemoteCoder"]["directory_stale"] is True
+
+            # Once remote recovers with fresh live roster, directory_stale clears and updates
+            server._PEER_SNAPSHOT_CACHE.clear()
+            remote_state["payload"] = {
+                "machine_label": "node-peer",
+                "observed_at": 1765000030,
+                "roster_observed": True,
+                "roster_stale": False,
+                "agents": [
+                    {"id": "100", "name": "RemoteFresh", "category": "agent", "program": "codex", "provider": "openai",
+                     "model": "gpt-5", "running": True, "act_state": "wait", "presence_observed": True},
+                ],
+                "peer_edges": [],
+            }
+            snap4 = json.loads(opener.open(url, timeout=10.0).read())
+            m4 = {m["peer_id"]: m for m in snap4["machines"]}["node-peer"]
+            a4 = {a["name"]: a for a in snap4["agents"]}
+            assert m4["connection"]["directory_stale"] is False
+            assert "RemoteFresh" in a4 and "RemoteCoder" not in a4 and a4["RemoteFresh"]["directory_stale"] is False
+    finally:
+        httpd.shutdown(); httpd.server_close()
+
+
+def test_collect_local_intra_edges_pair_coverage_filtering_and_no_bodies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "intra.sqlite3"
+    agents = [
+        (1, "Alpha", "codex", "gpt-5", "2026-12-07T00:00:00Z", None),
+        (2, "Beta", "claude-code", "claude-sonnet", "2026-12-07T00:00:00Z", None),
+        (3, "Gamma", "codex", "gpt-5", "2026-12-07T00:00:00Z", None),
+        (4, "Delta", "antigravity", "gemini", "2026-12-07T00:00:00Z", None),
+        (5, "RetiredAgent", "codex", "gpt-5", "2026-12-07T00:00:00Z", "2026-12-06T00:00:00Z"),
+        (6, "ShadowPeer", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (7, "Remote@host-b", "peer-mail", "none", "2026-12-07T00:00:00Z", None),
+        (8, "OfflineLocal", "codex", "gpt-5", "2026-12-07T00:00:00Z", None),
+    ]
+    msgs: list[tuple[Any, ...]] = [
+        # Older distinct pair Gamma -> Delta (must NOT be crowded out by chatty Alpha -> Beta)
+        (1, 3, 4, "Quiet pair topic", "CONFIDENTIAL_BODY_1", "2026-12-07T00:01:00Z"),
+        # Self-loop Alpha -> Alpha (excluded)
+        (2, 1, 1, "Self note", "SELF_BODY", "2026-12-07T00:02:00Z"),
+        # To retired agent (excluded)
+        (3, 1, 5, "To retired", "RETIRED_BODY", "2026-12-07T00:03:00Z"),
+        # From peer-mail program (excluded)
+        (4, 6, 1, "From shadow", "SHADOW_BODY", "2026-12-07T00:04:00Z"),
+        # From @ name (excluded)
+        (5, 7, 1, "From remote", "REMOTE_BODY", "2026-12-07T00:05:00Z"),
+        # To non-live agent not in live_agent_names (excluded)
+        (6, 1, 8, "To offline", "OFFLINE_BODY", "2026-12-07T00:06:00Z"),
+    ]
+    # Chatty pair Alpha -> Beta sends 25 newer messages
+    for idx in range(25):
+        mid = 100 + idx
+        msgs.append((mid, 1, 2, f"Chatty {idx}", f"SECRET_CHATTY_{idx}", f"2026-12-07T01:{idx:02d}:00Z"))
+    _seed_db(db_path, agents, msgs)
+
+    live_names = {"Alpha", "Beta", "Gamma", "Delta", "ShadowPeer", "Remote@host-b", "RetiredAgent"}
+    edges = collect_local_intra_edges(db_path, "host-a", live_names, limit=5)
+    assert len(edges) == 5
+    pairs = {(e["from_name"], e["to_name"]) for e in edges}
+    assert ("Gamma", "Delta") in pairs
+    assert ("Alpha", "Beta") in pairs
+    for edge in edges:
+        assert set(edge) == {"id", "from_name", "from_machine", "to_name", "subject", "created_ts"}
+        assert edge["from_machine"] == "host-a"
+        assert "CONFIDENTIAL_BODY" not in json.dumps(edge)
+        assert "SECRET_CHATTY" not in json.dumps(edge)
+
+    # collect_local_roster includes local_edges when live, and [] when cold/unobserved
+    ca, cb = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("a", "b"))
+    cfg = PeerMailConfig(
+        enabled=True, self_label="host-a", bind_ip="127.0.0.1", https_port=0,
+        tls_cert_path=Path(ca["cert_path"]), tls_key_path=Path(ca["key_path"]),
+        peers={"host-b": PeerEndpoint("host-b", f"https://127.0.0.1:{_unused_port()}", cb["cert_path"], cb["cert_sha256"])},
+    )
+    rt = PeerMailRuntime(cfg, db_path=db_path)
+    monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TIMEOUT", 0.2)
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{_unused_port()}")
+    cold = rt.collect_local_roster()
+    assert cold["roster_observed"] is False
+    assert cold["local_edges"] == []
+
+    mock_dash = _mock_http({"agents": [
+        {"mail_agent_id": 1, "name": "Alpha", "program": "codex", "running": True, "act_state": "work"},
+        {"mail_agent_id": 2, "name": "Beta", "program": "claude-code", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 3, "name": "Gamma", "program": "codex", "running": True, "act_state": "work"},
+        {"mail_agent_id": 4, "name": "Delta", "program": "antigravity", "running": True, "act_state": "wait"},
+    ]})
+    try:
+        monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{mock_dash.server_port}")
+        rt._roster_cache = None
+        live = rt.collect_local_roster()
+        assert live["roster_observed"] is True
+        live_pairs = {(e["from_name"], e["to_name"]) for e in live["local_edges"]}
+        assert ("Gamma", "Delta") in live_pairs and ("Alpha", "Beta") in live_pairs
+        assert "CONFIDENTIAL_BODY" not in json.dumps(live)
+    finally:
+        mock_dash.shutdown(); mock_dash.server_close()
+
+
+def test_dashboard_peer_snapshot_remote_local_edges_anti_spoof_dedup_and_retention(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_db = tmp_path / "local.sqlite3"
+    _seed_db(local_db, [(1, "LocalLead", "codex", "gpt-5", "2026-12-07T00:00:00Z", None)])
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "DB_PATH", str(local_db))
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: [
+        {"mail_agent_id": 1, "name": "LocalLead", "category": "agent", "program": "codex", "running": True, "act_state": "work"}
+    ])
+    server.invalidate_display_reuse()
+    server._PEER_SNAPSHOT_CACHE.clear()
+    server._PEER_LAST_LIVE_ROSTER.clear()
+
+    cl, cr = (generate_self_signed_ip_cert(tmp_path / f"{n}.crt", tmp_path / f"{n}.key", bind_ip="127.0.0.1") for n in ("loc", "rem"))
+    remote_state: dict[str, Any] = {
+        "mode": "live",
+        "payload": {
+            "machine_label": "host-b",
+            "observed_at": 1765000000,
+            "machine_created_at": 1700000200,
+            "roster_observed": True,
+            "roster_stale": False,
+            "agents": [
+                {"id": "10", "name": "SoloOne", "category": "agent", "program": "codex", "running": True, "act_state": "work", "presence_observed": True},
+                {"id": "11", "name": "SoloTwo", "category": "agent", "program": "claude-code", "running": True, "act_state": "wait", "presence_observed": True},
+            ],
+            "peer_edges": [
+                {"id": 500, "from_name": "LocalLead", "from_machine": "host-a", "to_name": "SoloOne", "subject": "Cross task", "created_ts": 1796601800},
+            ],
+            "local_edges": [
+                # Valid explicit from_machine matching host-b
+                {"id": 601, "from_name": "SoloOne", "from_machine": "host-b", "to_name": "SoloTwo", "subject": "Intra explicit", "created_ts": 1796601810},
+                # Duplicate of 601 (must deduplicate cleanly)
+                {"id": 601, "from_name": "SoloOne", "from_machine": "host-b", "to_name": "SoloTwo", "subject": "Intra explicit", "created_ts": 1796601810},
+                # Valid omitted from_machine (defaults to host-b)
+                {"id": 602, "from_name": "SoloTwo", "to_name": "SoloOne", "subject": "Intra defaulted", "created_ts": 1796601820},
+                # Spoofed foreign from_machine (MUST be rejected!)
+                {"id": 603, "from_name": "LocalLead", "from_machine": "host-a", "to_name": "SoloTwo", "subject": "Spoofed cross", "created_ts": 1796601830},
+                # Self-loop (MUST be rejected!)
+                {"id": 604, "from_name": "SoloOne", "from_machine": "host-b", "to_name": "SoloOne", "subject": "Self loop", "created_ts": 1796601840},
+            ],
+        },
+    }
+
+    def _on_agents(_p: str) -> tuple[int, dict[str, Any]]:
+        if remote_state["mode"] == "down":
+            return 500, {"error": "down"}
+        return 200, remote_state["payload"]
+
+    remote_srv = PeerMailHttpsServer(
+        bind_ip="127.0.0.1", port=0, cert_path=cr["cert_path"], key_path=cr["key_path"],
+        peers=[PeerEndpoint("host-a", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
+        on_deliver=lambda _p, _b: (200, {"ok": True}),
+        on_agents=_on_agents,
+    )
+    with remote_srv:
+        cfg_path = tmp_path / "peer-mail.json"
+        cfg_path.write_text(json.dumps({
+            "enabled": True, "self_label": "host-a", "created_at": 1700000100,
+            "bind_ip": "127.0.0.1", "https_port": _unused_port(),
+            "tls_cert_path": cl["cert_path"], "tls_key_path": cl["key_path"],
+            "peers": {"host-b": {"base_url": f"https://127.0.0.1:{remote_srv.bound_port}", "ca_cert_path": cr["cert_path"]}},
+        }), encoding="utf-8")
+        monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(cfg_path))
+        for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
+            monkeypatch.setitem(sys.modules, mod, None)
+
+        snap1 = server._peer_snapshot_payload()
+        subjects1 = [m["subject"] for m in snap1["messages"]]
+        assert sorted(subjects1) == ["Cross task", "Intra defaulted", "Intra explicit"]
+        by_subj = {m["subject"]: m for m in snap1["messages"]}
+        assert by_subj["Intra explicit"]["sender_party"]["party_key"] == "v1:peer-host-b:10"
+        assert by_subj["Intra explicit"]["recipients"][0]["party_key"] == "v1:peer-host-b:11"
+        assert by_subj["Intra defaulted"]["sender_party"]["party_key"] == "v1:peer-host-b:11"
+        assert by_subj["Intra defaulted"]["recipients"][0]["party_key"] == "v1:peer-host-b:10"
+
+        # When roster_observed: false, retained last-live local_edges keep SoloOne <-> SoloTwo linked
+        server._PEER_SNAPSHOT_CACHE.clear()
+        remote_state["payload"] = {
+            "machine_label": "host-b",
+            "observed_at": 1765000010,
+            "machine_created_at": 1700000200,
+            "roster_observed": False,
+            "roster_stale": True,
+            "agents": [],
+            "peer_edges": [],
+            "local_edges": [],
+        }
+        snap2 = server._peer_snapshot_payload()
+        assert sorted(m["subject"] for m in snap2["messages"]) == ["Intra defaulted", "Intra explicit"]
+
+        # When temporarily offline (degraded), retained last-live local_edges still remain
+        server._PEER_SNAPSHOT_CACHE.clear()
+        remote_state["mode"] = "down"
+        snap3 = server._peer_snapshot_payload()
+        m3 = {m["peer_id"]: m for m in snap3["machines"]}["host-b"]
+        assert m3["connection"]["state"] == "degraded"
+        assert sorted(m["subject"] for m in snap3["messages"]) == ["Intra defaulted", "Intra explicit"]

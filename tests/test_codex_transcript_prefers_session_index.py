@@ -181,6 +181,23 @@ def test_valid_index_is_the_only_cold_resolution(binding, monkeypatch) -> None:
     assert server._codex_transcript_path(AGENT) == str(binding["transcript"])
 
 
+@pytest.mark.parametrize("cache_files", [False, True])
+def test_plain_rollout_metadata_uses_the_session_start_byte_limit(binding, cache_files):
+    path = binding["transcript"]
+    _write_index(binding["index_dir"], AGENT_ID, _index_record(binding["project"], path))
+    header = json.loads(path.read_text())
+    header["padding"] = "x" * (128 * 1024)
+    path.write_text(json.dumps(header) + "\n")
+    assert server._codex_history_binding(AGENT, cache_files=cache_files)["transcript_path"] == str(path)
+
+    header["padding"] = "é" * (128 * 1024)
+    path.write_text(json.dumps(header, ensure_ascii=False) + "\n", encoding="utf-8")
+    result = server._codex_history_binding(
+        AGENT, cache_files=cache_files, now=time.time() + server.CODEX_BINDING_GRACE_SECONDS + 1)
+    assert result["history_binding"] == "unconfirmed"
+    assert "transcript_path" not in result
+
+
 def _compress(data: bytes) -> bytes:
     try:
         from compression import zstd

@@ -15,9 +15,34 @@ const SCIENTISTS=["Leeuwenhoek","Boltzmann","Arrhenius","Ramanujan",
   "Somerville","Lavoisier","Lovelace","Goodall","Pauling","Noether",
   "Yukawa","Hopper","Lamarr","Bose","Watt"].sort((a,b)=>b.length-a.length);
 function scientistOf(name){
+  const base=String(name||'').split('@')[0].toLowerCase();
   for(const s of SCIENTISTS)
-    if(name.toLowerCase().endsWith(s.toLowerCase()))return s;
+    if(base.endsWith(s.toLowerCase()))return s;
   return null;
+}
+function sameAgentName(left,right){
+  // ORRERY Mail may drop separators or change case while granting a name.
+  const norm=value=>String(value==null?'':value).replace(/[\s-]+/g,'').toLowerCase();
+  return norm(left)===norm(right);
+}
+function peerSlugFor(name,g){
+  if(!g||!g.isRemote)return '';
+  const raw=String(g.machineSlug||g.machine_slug||g.peer_id||g.machineName||'').trim();
+  if(raw)return raw;
+  const nm=String(name||'');
+  const at=nm.lastIndexOf('@');
+  if(at>0&&at<nm.length-1)return nm.slice(at+1).trim();
+  const mid=String(g.machineId||'').trim();
+  return mid.startsWith('peer-')?mid.slice(5):mid;
+}
+function baseNameFor(name,g){
+  const raw=String((g&&g.displayName)||name||'').trim();
+  if(!g||!g.isRemote)return raw;
+  const at=raw.lastIndexOf('@');
+  return at>0?raw.slice(0,at):raw;
+}
+function peerPortraitURL(slug,baseName,prefix='/api/peer-relay/'){
+  return `${prefix}${encodeURIComponent(slug)}/view/portrait?name=${encodeURIComponent(baseName)}`;
 }
 function portURL(sci,hi){
   /* Portraits come from the server, which resolves a name to a file. A
@@ -28,16 +53,49 @@ function portURL(sci,hi){
     return window.AGENTSTACK_DEMO.portraitURL(sci,hi);
   return `/portrait?name=${encodeURIComponent(sci)}${hi?'&hi=1':''}`;
 }
-function portraitFallback(el){
-  if(!el||el.dataset.portraitFallback==='1'){
-    if(el){el.hidden=true;el.style.display='none';}
-    return;
+function hidePortraitToDisc(el){
+  if(!el)return;
+  el.hidden=true;
+  if(el.style)el.style.display='none';
+  const grp=el.parentNode;
+  if(!grp||!grp.querySelector)return;
+  const dot=grp.querySelector('.dot');
+  if(dot){
+    if(dot.style)dot.style.display='';
+    if(dot.removeAttribute)dot.removeAttribute('style');
   }
-  el.dataset.portraitFallback='1';
+  for(const cls of ['.portrait-shade','.prole']){
+    const ring=grp.querySelector(cls);
+    if(ring&&ring.style)ring.style.display='none';
+  }
+}
+function portraitFallback(el){
+  const done=(el&&el.dataset&&el.dataset.portraitFallback==='1')
+    ||(el&&el.getAttribute&&el.getAttribute('data-portrait-fallback')==='1');
+  if(!el||done){
+    hidePortraitToDisc(el);
+    return true;
+  }
+  if(el.dataset)el.dataset.portraitFallback='1';
+  else if(el.setAttribute)el.setAttribute('data-portrait-fallback','1');
+  const fallbackUrl=(el.dataset&&el.dataset.portraitFallbackUrl)
+    ||(el.getAttribute&&el.getAttribute('data-portrait-fallback-url'))||'';
+  if(fallbackUrl){
+    if(el.dataset)delete el.dataset.portraitFallbackUrl;
+    if(el.removeAttribute)el.removeAttribute('data-portrait-fallback-url');
+    if(el.tagName&&el.tagName.toLowerCase()==='image')el.setAttribute('href',fallbackUrl);
+    else el.src=fallbackUrl;
+    return false;
+  }
   const u=new URL(el.getAttribute('src')||el.getAttribute('href')||'',location.href);
+  if(!u.searchParams.has('hi')){
+    hidePortraitToDisc(el);
+    return true;
+  }
   u.searchParams.delete('hi');
   if(el.tagName&&el.tagName.toLowerCase()==='image')el.setAttribute('href',u.pathname+u.search);
   else el.src=u.pathname+u.search;
+  return false;
 }
 // provider (AI 提供元) をメダリオン右下の丸座金に載せる。
 // 公式ロゴ SVG（bone カラーで再着色済み）は /assets/ から配信。
@@ -73,9 +131,12 @@ function providerKeyFor(g){
   }
   if(Object.hasOwn(_PROVIDER_ASPECT,raw)&&(!Object.hasOwn(window.OrreryLocalModelMakers,raw)||raw==='deepseek')&&
      (raw!=='deepseek'||window.AGENTSTACK_DSH_ENABLED===true))return raw;
-  const model=String((g&&g.model)||'').toLowerCase();
-  if(/claude|opus|sonnet|haiku|fable|mythos/.test(model))return 'anthropic';
-  if(/codex|gpt/.test(model))return 'openai';
+  const model=String((g&&(g.model||g.model_raw))||'').toLowerCase();
+  const prog=String((g&&g.program)||'').toLowerCase();
+  if(/claude|opus|sonnet|haiku|fable|mythos/.test(model)||prog==='claude-code')return 'anthropic';
+  if(/codex|gpt/.test(model)||prog==='codex-cli')return 'openai';
+  if(/gemini/.test(model)||prog==='antigravity')return 'google';
+  if((/deepseek/.test(model)||prog==='deepseek')&&window.AGENTSTACK_DSH_ENABLED===true)return 'deepseek';
   return '';
 }
 function providerBadge(provider,x,y,size=14){
@@ -139,14 +200,49 @@ function renderLiveStateBubble(grp,actState){
   return bubble;
 }
 
-function render(name,g,{selected=false,avatar=scientistOf}={}){
+const REMOTE_TONE_COLOR={local:'#f2b65a','peer-a':'#68b6d6','peer-b':'#b48ef0','peer-c':'#63c98a','peer-d':'#e87f9a'};
+function explicitMachineColor(g){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.normalizeHexColor)return core.normalizeHexColor(g&&g.machineColor);
+  const raw=g&&typeof g.machineColor==='string'?g.machineColor.trim():'';
+  return /^#[0-9a-fA-F]{6}$/.test(raw)?raw.toLowerCase():null;
+}
+function remoteMachineColor(g){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.resolveMachineColor)return core.resolveMachineColor(g&&g.machineColor,g&&g.machineTone,false);
+  const explicit=explicitMachineColor(g);
+  if(explicit)return explicit;
+  const tone=g&&g.machineTone;
+  return (tone&&Object.hasOwn(REMOTE_TONE_COLOR,tone))?REMOTE_TONE_COLOR[tone]:'#68b6d6';
+}
+function hexToRgb(hex){
+  const core=typeof window!=='undefined'&&window.OrreryNetworkCore;
+  if(core&&core.hexToRgbString)return core.hexToRgbString(hex);
+  if(typeof hex!=='string'||!/^#[0-9a-fA-F]{6}$/.test(hex))return null;
+  return `${parseInt(hex.slice(1,3),16)}, ${parseInt(hex.slice(3,5),16)}, ${parseInt(hex.slice(5,7),16)}`;
+}
+
+function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/api/peer-relay/',localPortraitURL=portURL,onPortraitExhausted=null}={}){
     const st=g.retired?'retired'
       :(g.state||(g.running?'run':g.present?'finished':'gone'));
     const selCls=selected?' selnode':'';
-    const cls=`node ${st} sp-${g.role}${selCls}`;
-    const grp=svgEl('g',{class:cls});
+    const isRemote=Boolean(g&&g.isRemote);
+    const remoteCls=isRemote?' remote-node':'';
+    const cls=`node ${st} sp-${g.role}${selCls}${remoteCls}`;
+    const remoteColor=isRemote?remoteMachineColor(g):null;
+    const machineColor=remoteColor||explicitMachineColor(g);
+    const machineRgb=machineColor?hexToRgb(machineColor):null;
+    const grpAttrs={class:cls};
+    if(machineColor)grpAttrs['data-machine-color']=machineColor;
+    const grp=svgEl('g',grpAttrs);
+    if(machineColor&&grp.style){
+      grp.style.setProperty('--machine-color',machineColor);
+      if(machineRgb)grp.style.setProperty('--machine-rgb',machineRgb);
+    }
     grp.appendChild(svgEl('circle',{class:'node-halo',r:NR+11}));
-    grp.appendChild(svgEl('circle',{class:'ring',r:NR+1}));
+    const ringAttrs={class:'ring',r:NR+1};
+    if(remoteColor){ringAttrs.stroke=remoteColor;ringAttrs['stroke-opacity']='0.55';}
+    grp.appendChild(svgEl('circle',ringAttrs));
     if(st==='run'){
       const aw=g.actState||'wait';
       grp.classList.add('act-'+aw);
@@ -173,18 +269,45 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
       arc.setAttribute('stroke-dasharray',arcDash);
       grp.appendChild(arc);
     }
-    grp.appendChild(svgEl('circle',{
-      class:'motion-ring',r:NR+9,pathLength:100}));
-    const pkey=avatar(name);
+    const motionAttrs={class:'motion-ring',r:NR+9,pathLength:100};
+    if(remoteColor)motionAttrs.stroke=remoteColor;
+    grp.appendChild(svgEl('circle',motionAttrs));
+    const labelName=(g&&g.displayName)||name;
+    const baseName=baseNameFor(name,g);
+    const pkey=avatar(labelName);
     if(pkey){
-      const img=svgEl('image',{class:'pimg',href:portURL(pkey,true),
+      const slug=peerSlugFor(name,g);
+      const localUrl=localPortraitURL(isRemote?baseName:pkey,true);
+      const primaryUrl=slug?peerPortraitURL(slug,baseName,peerPortraitPrefix):localUrl;
+      const rad=g.running?8:g.deg>3?7:6;
+      // The dot is the fallback. An <image> with a broken href paints for the
+      // length of the failed request and then disappears, which reads as a
+      // flash on every redraw. Keep the image invisible and reveal it only
+      // after it loads; the existing error path restores the dot/initials.
+      const dot=svgEl('circle',{class:'dot',r:rad,style:'display:none'});
+      const img=svgEl('image',{class:'pimg',
         x:-NR,y:-NR,width:2*NR,height:2*NR,
         'clip-path':'url(#pclip)',
         preserveAspectRatio:'xMidYMid slice'});
-      img.addEventListener('error',()=>portraitFallback(img));
+      if(img.style)img.style.visibility='hidden';
+      const showPortrait=()=>{
+        if(img.style)img.style.removeProperty('visibility');
+        if(dot.style)dot.style.display='none';
+      };
+      img.addEventListener('load',showPortrait);
+      if(slug&&localUrl&&localUrl!==primaryUrl){
+        img.setAttribute('data-portrait-fallback-url',localUrl);
+      }
+      img.addEventListener('error',()=>{
+        if(portraitFallback(img)&&typeof onPortraitExhausted==='function'){
+          onPortraitExhausted(img,grp,dot);
+        }
+      });
+      grp.appendChild(dot);
       grp.appendChild(img);
       grp.appendChild(svgEl('circle',{class:'portrait-shade',r:NR}));
       grp.appendChild(svgEl('circle',{class:'prole',r:NR,fill:'none'}));
+      img.setAttribute('href',primaryUrl);
     }else{
       const rad=g.running?8:g.deg>3?7:6;
       grp.appendChild(svgEl('circle',{class:'dot',r:rad}));
@@ -199,16 +322,23 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
       }
     }
     renderLiveStateBubble(grp,g.actState);
+    // The shared core lifts this text into the label layer, above every
+    // medallion. Keep the normal label class-free so existing typography
+    // selectors stay valid; the amber mark is reserved for a real identity
+    // change. A requested `Aaa-Bbb` granted as `AaaBbb` is the same agent.
+    const requestedName=String(g.requested_name||'').trim();
+    const substituted=Boolean(requestedName)&&!sameAgentName(requestedName,labelName);
     const tx=svgEl('text',{x:0,y:NR+16,'text-anchor':'middle'});
-    tx.textContent=name;
-    if(g.requested_name){
-            tx.setAttribute('class','nlab-subst');
+    tx.__orreryName=true;
+    tx.textContent=labelName;
+    if(substituted){
+      tx.setAttribute('class','nlab-subst');
       const st=svgEl('title');
-      st.textContent='requested '+g.requested_name+', registered as '+name;
+      st.textContent='requested '+requestedName+', registered as '+labelName;
       grp.appendChild(st);
     }
     grp.appendChild(tx);
-    const annotLab=g.annot?((g.annot.emoji?g.annot.emoji+' ':'')+(g.annot.role||'')).trim():'';
+    const annotLab=g.annot?String(g.annot.role||'').trim():'';
     const hasAnnot=!!annotLab;
     if(hasAnnot){
       const lab=annotLab;
@@ -226,6 +356,7 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     if(g.mail_status==='unavailable'){
       const mailLabel=svgEl('text',{x:0,y:NR+(hasAnnot?43:30),'text-anchor':'middle',
         style:'font-family:var(--mono);font-size:8.5px;fill:var(--ink-dim)'});
+      mailLabel.__orreryNote=true;
       mailLabel.textContent='MAIL UNAVAILABLE';
       const mailTitle=svgEl('title');
       mailTitle.textContent=(g.mail_message||'This agent cannot send or receive ORRERY Mail')+' · '+(g.mail_reason||'');
@@ -234,6 +365,7 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     if(g.provider_stall){
       const label=svgEl('text',{x:0,y:-NR-16,
         'text-anchor':'middle',style:'font-family:var(--mono);font-size:8.5px;fill:var(--alert)'});
+      label.__orreryNote=true;
       label.textContent='CAPACITY';
       const title=svgEl('title');
       title.textContent=g.provider_stall.error+' · '+g.provider_stall.notification_status;
@@ -241,5 +373,5 @@ function render(name,g,{selected=false,avatar=scientistOf}={}){
     }
     return grp;
 }
-window.OrreryNetworkNode={render,scientistOf,portURL,portraitFallback,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
+window.OrreryNetworkNode={render,scientistOf,sameAgentName,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
 })();

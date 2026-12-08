@@ -28,19 +28,32 @@ def test_task_only_annotation_roundtrip_and_clear(annotations):
 
 
 def test_partial_update_keeps_other_fields_and_explicit_clear_keeps_task(annotations):
-    server._write_annotation('BuilderFixture', 'builder', '✳', 'fixtures', task='Original override')
+    server._write_annotation('BuilderFixture', 'builder', 'fixtures', task='Original override')
     server._write_annotation('BuilderFixture', role='reviewer')
     assert server._annotations()['BuilderFixture'] == {
-        'role': 'reviewer', 'emoji': '✳', 'group': 'fixtures', 'task': 'Original override',
+        'role': 'reviewer', 'group': 'fixtures', 'task': 'Original override',
     }
-    server._write_annotation('BuilderFixture', '', '', '')
+    server._write_annotation('BuilderFixture', '', '')
     assert server._annotations()['BuilderFixture']['task'] == 'Original override'
     assert server._write_annotation('BuilderFixture', task='')['removed'] == 'BuilderFixture'
 
 
-def test_legacy_full_update_still_clears_all_legacy_fields(annotations):
-    server._write_annotation('BuilderFixture', 'builder', '✳', 'fixtures')
-    assert server._write_annotation('BuilderFixture', '', '', '') == {'ok': True, 'removed': 'BuilderFixture'}
+def test_legacy_full_update_still_clears_all_fields(annotations):
+    server._write_annotation('BuilderFixture', 'builder', 'fixtures')
+    assert server._write_annotation('BuilderFixture', '', '') == {'ok': True, 'removed': 'BuilderFixture'}
+
+
+def test_legacy_role_emoji_is_ignored_on_read_and_dropped_on_write(annotations):
+    annotations.parent.mkdir(parents=True)
+    annotations.write_text(json.dumps({
+        'BuilderFixture': {'role': 'builder', 'emoji': '✳', 'group': 'fixtures'},
+    }))
+    assert server._annotations()['BuilderFixture'] == {
+        'role': 'builder', 'group': 'fixtures',
+    }
+    server._write_annotation('BuilderFixture', role='reviewer')
+    stored = json.loads(annotations.read_text())['BuilderFixture']
+    assert stored == {'role': 'reviewer', 'group': 'fixtures'}
 
 
 def test_task_bound_is_unicode_characters_and_empty_override_is_removed(annotations):
@@ -50,7 +63,7 @@ def test_task_bound_is_unicode_characters_and_empty_override_is_removed(annotati
 
 
 def test_http_partial_update_preserves_omitted_fields(annotations):
-    server._write_annotation('BuilderFixture', 'builder', '✳', 'fixtures')
+    server._write_annotation('BuilderFixture', 'builder', 'fixtures')
     http = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
@@ -63,7 +76,7 @@ def test_http_partial_update_preserves_omitted_fields(annotations):
         with urllib.request.urlopen(request) as response:
             result = json.load(response)
         assert result['annot'] == {'name': 'BuilderFixture', 'role': 'builder',
-                                   'emoji': '✳', 'group': 'fixtures', 'task': 'User summary'}
+                                   'group': 'fixtures', 'task': 'User summary'}
         with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/annotations') as response:
             stored = json.load(response)['annotations']['BuilderFixture']
         assert stored == {key: value for key, value in result['annot'].items() if key != 'name'}
@@ -73,10 +86,10 @@ def test_http_partial_update_preserves_omitted_fields(annotations):
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize('field', ['task', 'role', 'emoji', 'group'])
+@pytest.mark.parametrize('field', ['task', 'role', 'group'])
 @pytest.mark.parametrize('alone', [False, True], ids=['keep-other-fields', 'remove-last-field'])
 def test_http_null_clears_field_and_removes_annotation_only_when_empty(annotations, field, alone):
-    values = {'role': 'builder', 'emoji': '✳', 'group': 'fixtures', 'task': 'User summary'}
+    values = {'role': 'builder', 'group': 'fixtures', 'task': 'User summary'}
     server._write_annotation('BuilderFixture', **({field: values[field]} if alone else values))
     http = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
     thread = threading.Thread(target=http.serve_forever, daemon=True)
@@ -134,7 +147,7 @@ def test_task_override_in_wrapped_legacy_store_migrates_without_losing_peers(ann
 
 
 def test_independent_concurrent_partial_updates_keep_both_fields(annotations):
-    server._write_annotation('BuilderFixture', 'builder', '✳', 'fixtures')
+    server._write_annotation('BuilderFixture', 'builder', 'fixtures')
     barrier = threading.Barrier(2)
     results = []
     def update(**fields):
@@ -148,7 +161,7 @@ def test_independent_concurrent_partial_updates_keep_both_fields(annotations):
         thread.join(timeout=3)
     assert len(results) == 2 and all(result['ok'] for result in results)
     assert server._annotations()['BuilderFixture'] == {
-        'role': 'reviewer', 'emoji': '✳', 'group': 'fixtures', 'task': 'User summary',
+        'role': 'reviewer', 'group': 'fixtures', 'task': 'User summary',
     }
 
 

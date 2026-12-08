@@ -1,0 +1,816 @@
+/* Shared network graph stylesheet for PC, Mobile, and Cockpit mini-graph. */
+
+/* ── Edges & translucent arrowheads ───────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .edge {
+  stroke: var(--ink-dim, #9a9384);
+  fill: none;
+  opacity: .22;
+  transition: opacity .15s, stroke-width .15s;
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .edge.spawn {
+  stroke: var(--ln-delegate, #83b06a);
+  opacity: .4;
+  stroke-width: 1.25 !important;
+  stroke-dasharray: none !important;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .edge {
+  opacity: .06;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .edge.hl {
+  opacity: .92;
+  stroke-width: 2.4;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .edge-hit {
+  stroke: transparent;
+  stroke-width: 14;
+  fill: none;
+  cursor: pointer;
+  pointer-events: stroke;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .edge-hit:hover + .edge,
+:is(#net, .miniorrery.telemetry-physics) .edge.hot {
+  opacity: .92 !important;
+  stroke-width: 2.6 !important;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .edge.firing {
+  opacity: .92 !important;
+  stroke-width: 2.4 !important;
+  transition: opacity .9s ease-out, stroke-width .9s ease-out;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .edge-count {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: 9px;
+  font-weight: 500;
+  fill: var(--ink-dim, #9a9384);
+  text-anchor: middle;
+  dominant-baseline: middle;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--bg, #0d0f12);
+  stroke-width: 2.4px;
+  opacity: .78;
+  letter-spacing: .3px;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .edge-count {
+  opacity: .18;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .edge-count.hl {
+  opacity: 1;
+  font-size: 11px;
+}
+
+:is(#net, .miniorrery.telemetry-physics) :is(#mk-c, #mk-s) :is(path, polygon),
+:is(#net, .miniorrery.telemetry-physics) .arrow {
+  fill: var(--amber, #f2b65a);
+  fill-opacity: .55;
+  opacity: .55;
+}
+
+/* ── Node medallions, lineage, & state ────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .node {
+  cursor: pointer;
+  --act: 0;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node circle {
+  stroke: var(--bg, #0d0f12);
+  stroke-width: 1.5;
+  transition: opacity .15s;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .node-halo {
+  fill: url(#node-halo-grad);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run .node-halo {
+  opacity: .34;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.selnode .node-halo {
+  opacity: .24;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node.hl .node-halo {
+  opacity: .2;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ring {
+  fill: none;
+  stroke: var(--ink-dim, #9a9384);
+  stroke-width: 1.1;
+  opacity: 0;
+  transition: opacity .25s;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.idle {
+  opacity: .8;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.idle .ring {
+  opacity: .3;
+  stroke: var(--ink-dim, #9a9384);
+  stroke-width: 1.2;
+  r: 16;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run .ring,
+:is(#net, .miniorrery.telemetry-physics) .node.finished .ring,
+:is(#net, .miniorrery.telemetry-physics) .node.gone .ring {
+  opacity: 0;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.selnode .ring {
+  opacity: 1;
+  stroke: var(--amber, #f2b65a);
+  stroke-width: 1.25;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .pulse {
+  fill: none;
+  stroke: var(--amber, #f2b65a);
+  stroke-width: 1.6;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run .pulse {
+  animation: beat 3.4s ease-out infinite;
+}
+
+@keyframes beat {
+  0% { opacity: .92; transform: scale(.5); }
+  60% { opacity: .42; }
+  100% { opacity: 0; transform: scale(2.6); }
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .pimg {
+  image-rendering: auto;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .portrait-shade {
+  fill: var(--shade, #000);
+  opacity: .08;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run .portrait-shade {
+  opacity: 0;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .portrait-shade {
+  opacity: .54;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired .portrait-shade {
+  opacity: .66;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run :is(.pimg, .portrait-shade, .prole, .dot) {
+  transform: scale(1.2);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.finished :is(.pimg, .portrait-shade, .prole, .dot) {
+  transform: scale(.78);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.gone :is(.pimg, .portrait-shade, .prole, .dot) {
+  transform: scale(.72);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.finished {
+  opacity: .4;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.gone {
+  opacity: .42;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired {
+  opacity: .28;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node {
+  opacity: .26;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node.hl {
+  opacity: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node.hl :is(.prole, .dot) {
+  stroke-width: 2.8;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-none .dot {
+  fill: var(--ink-faint, #5f5c52);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-parent .dot {
+  fill: var(--ln-local, #5fb3a3);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-child .dot {
+  fill: var(--ln-remote, #b58be0);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-both .dot {
+  fill: var(--ln-delegate, #83b06a);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .prole {
+  stroke: var(--ink-faint, #5f5c52);
+  stroke-width: 1.55;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-parent .prole {
+  stroke: var(--ln-local, #5fb3a3);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-child .prole {
+  stroke: var(--ln-remote, #b58be0);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.sp-both .prole {
+  stroke: var(--ln-delegate, #83b06a);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run :is(.dot, .prole) {
+  stroke-width: 2.8;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:hover :is(.dot, .prole) {
+  stroke: var(--cyan, var(--amber, #f2b65a));
+}
+
+/* ── Context gauge & working motion ring ──────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .node :is(.ctx-track, .ctx-arc-glow, .ctx-arc) {
+  fill: none;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ctx-track {
+  stroke: rgba(236, 229, 214, .1);
+  stroke-width: 1.3;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ctx-arc-glow {
+  stroke: var(--machine-color, var(--amber, #f2b65a));
+  stroke-width: 4.2;
+  opacity: .16;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ctx-arc {
+  stroke: var(--machine-color, var(--amber, #f2b65a));
+  stroke-width: 1.55;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ctx-arc-glow.ctx-low {
+  stroke: var(--alert, #ff6a5d);
+  opacity: .22;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .ctx-arc.ctx-low {
+  stroke: var(--alert, #ff6a5d);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .motion-ring {
+  fill: none;
+  stroke: var(--amber, #f2b65a);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 30 70;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.act-work .motion-ring {
+  opacity: .9;
+  animation: motion-spin 1.5s linear infinite;
+}
+
+@keyframes motion-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Node typography & role pills ─────────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .node text {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-weight: 500;
+  font-size: 10px;
+  letter-spacing: .055em;
+  fill: var(--ink, #ece5d6);
+  paint-order: stroke;
+  stroke: var(--bg, #0d0f12);
+  stroke-width: 2.2px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node text:is(:not([class]), .name, .nlab, .nlab-subst) {
+  font-family: var(--serif, 'Fraunces', Georgia, serif);
+  font-weight: 500;
+  font-size: 10.5px;
+  letter-spacing: .02em;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run text:is(:not([class]), .name, .nlab, .nlab-subst) {
+  fill: var(--ink, #ece5d6);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Labels are lifted out of each node group so a later medallion cannot cover
+   them. The wrapper keeps the node's classes for typography and state, but
+   the layer itself must never steal a pointer from the node underneath. */
+:is(#net, .miniorrery.telemetry-physics) .node-labels-layer {
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .nlab-subst {
+  fill: var(--amber, #f2b65a);
+  text-decoration: underline dotted;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) text {
+  fill: var(--ink-dim, #9a9384);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired text {
+  fill: var(--ink-faint, #5f5c52);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .annot-pill {
+  fill: rgba(17, 19, 25, .72);
+  stroke: rgba(255, 255, 255, .09);
+  stroke-width: .75;
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .annot-lab {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: 6.8px;
+  font-weight: 500;
+  letter-spacing: .13em;
+  fill: var(--ink-dim, #9a9384);
+  stroke: none;
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .annot-pill {
+  stroke: var(--ink-dim, #9a9384);
+  opacity: .62;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .annot-lab {
+  fill: var(--ink-dim, #9a9384);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired :is(.annot-pill, .annot-lab) {
+  opacity: .4;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node:not(.hl) :is(.annot-pill, .annot-lab) {
+  opacity: .18;
+}
+
+/* ── Provider badge ───────────────────────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .node .provider-badge {
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .provider-seat-shadow {
+  fill: rgba(0, 0, 0, .45);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .provider-seat {
+  fill: rgba(17, 19, 25, .9);
+  stroke: rgba(255, 255, 255, .14);
+  stroke-width: .8;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .provider-local {
+  --provider-local-lime: #c3d77b;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .provider-local-ring {
+  stroke: var(--provider-local-lime, #c3d77b);
+  stroke-width: 1.1;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .provider-logo {
+  pointer-events: none;
+  opacity: .82;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.run .provider-logo {
+  opacity: .96;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .provider-logo {
+  opacity: .45;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired .provider-logo {
+  opacity: .28;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .node.hl .provider-logo {
+  opacity: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .provider-badge {
+  opacity: .48;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.retired .provider-badge {
+  opacity: .26;
+}
+
+/* ── Intervention bubbles & murmurs ───────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .node :is(.askbub, .qbub) {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .bubo {
+  fill: none;
+  stroke: var(--amber, #f2b65a);
+  stroke-width: 1.6;
+  opacity: .72;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .askbub .bubo {
+  stroke: #ff6a5d;
+  opacity: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .qbub .bubo {
+  stroke: #36e8ff;
+  opacity: .95;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node :is(.askbub .bx, .qbub .bq) {
+  font: italic 600 16px var(--serif, 'Fraunces', Georgia, serif);
+  letter-spacing: -.04em;
+  paint-order: stroke;
+  stroke: rgba(8, 6, 5, .9);
+  stroke-width: 2.6px;
+  stroke-linejoin: round;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .askbub .bx {
+  fill: #ff8a7d;
+  filter: drop-shadow(0 0 5px rgba(255, 106, 93, .7));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .qbub .bq {
+  fill: #7ceeff;
+  filter: drop-shadow(0 0 5px rgba(54, 232, 255, .65));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub .bq,
+:is(#net, .miniorrery.telemetry-physics) .node.act-ask .askbub .bx {
+  animation: statebounce 1.25s cubic-bezier(.3, 1.5, .5, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub .bq {
+  animation-duration: 1.6s;
+}
+
+@keyframes statebounce {
+  0% { transform: scale(.45) translateY(4px); opacity: .35; }
+  35% { transform: scale(1.22) translateY(-3px); opacity: 1; }
+  52% { transform: scale(.92) translateY(0); }
+  66% { transform: scale(1.08); }
+  80% { transform: scale(.98); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .murmur {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: murmur 3.8s ease-out forwards;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .murmur :is(.mbp, .mtail) {
+  fill: var(--panel, #111419);
+  fill-opacity: .94;
+  stroke: var(--ink-dim, #9a9384);
+  stroke-opacity: .45;
+  stroke-width: .75;
+  stroke-linejoin: round;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .murmur .mtail {
+  fill-opacity: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node .murmur .mtx {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-weight: 500;
+  font-size: 9px;
+  letter-spacing: .02em;
+  fill: var(--ink, #ece5d6);
+  stroke: none;
+}
+
+@keyframes murmur {
+  0% { opacity: 0; transform: scale(.55) translateY(5px); }
+  7% { opacity: 1; transform: scale(1.12) translateY(-2px); }
+  14% { transform: scale(1) translateY(0); }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1) translateY(-3px); }
+}
+
+:is(#net, .miniorrery.telemetry-physics).dense :is(.node text, .annot-pill, .annot-lab, .edge-count, .provider-badge, .ctx-track, .ctx-arc, .ctx-arc-glow, .askbub, .qbub) {
+  display: none;
+}
+
+/* ── Soft Nebula peer clouds ──────────────────────────────── */
+:is(#net, .miniorrery.telemetry-physics) .peer-clouds-layer {
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud {
+  transition: opacity .18s ease;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud.tone-local {
+  --cloud-rgb: 242, 182, 90;
+  --cloud-ink: #f2b65a;
+  --cloud-ink-light: #8a5608;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud.tone-peer-a {
+  --cloud-rgb: 104, 182, 214;
+  --cloud-ink: #68b6d6;
+  --cloud-ink-light: #1b6582;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud.tone-peer-b {
+  --cloud-rgb: 180, 142, 240;
+  --cloud-ink: #b48ef0;
+  --cloud-ink-light: #5a3c96;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud.tone-peer-c {
+  --cloud-rgb: 99, 201, 138;
+  --cloud-ink: #63c98a;
+  --cloud-ink-light: #1f6f42;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud.tone-peer-d {
+  --cloud-rgb: 232, 127, 154;
+  --cloud-ink: #e87f9a;
+  --cloud-ink-light: #8f2b48;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-veil {
+  opacity: .85;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-core {
+  opacity: .92;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-label {
+  pointer-events: none;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-pill {
+  fill: rgba(15, 18, 24, .84);
+  stroke: rgba(var(--cloud-rgb), .42);
+  stroke-width: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud[data-custom-color="1"] .peer-cloud-pill {
+  stroke: var(--cloud-color, rgba(var(--cloud-rgb), .42));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-text {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  fill: var(--cloud-ink);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-shape {
+  fill: var(--cloud-ink);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud[data-custom-color="1"] :is(.peer-cloud-text, .peer-cloud-shape) {
+  fill: var(--cloud-color, var(--cloud-ink));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .peer-cloud-emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 11px;
+  line-height: 1;
+}
+
+:is(#net, .miniorrery.telemetry-physics).focus .peer-cloud {
+  opacity: .48;
+}
+
+/* ── Remote node rings (custom machine.color > tone_token) ── */
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .ring {
+  stroke: var(--machine-color, #68b6d6);
+  stroke-opacity: .55;
+  opacity: 1;
+  stroke-width: 1.25;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]):is(.finished, .gone) .ring {
+  opacity: .72;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).retired .ring {
+  opacity: .45;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).selnode .ring {
+  opacity: 1;
+  stroke: var(--amber, #f2b65a);
+  stroke-opacity: 1;
+  stroke-width: 1.45;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).act-work .motion-ring {
+  stroke: var(--machine-color, #68b6d6);
+  opacity: 1;
+  filter: drop-shadow(0 0 4px rgb(var(--machine-rgb, 104, 182, 214) / .72));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]):is(.sp-none, .sp-parent, .sp-child, .sp-both) .prole,
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .prole {
+  stroke: var(--machine-color, #68b6d6);
+  stroke-opacity: .42;
+  stroke-width: 1.35;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).run :is(.dot, .prole) {
+  stroke-width: 1.55;
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]):is(.sp-none, .sp-parent, .sp-child, .sp-both) .dot,
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .dot {
+  fill: var(--machine-color, #68b6d6);
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .ctx-arc-glow:not(.ctx-low),
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) .ctx-arc:not(.ctx-low) {
+  stroke: var(--machine-color, var(--amber, #f2b65a));
+}
+
+:is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]) :is(.ctx-arc-glow, .ctx-arc).ctx-low {
+  stroke: var(--alert, #ff6a5d);
+}
+
+.mobile :is(#net, .miniorrery.telemetry-physics) .node:is(.remote-node, [data-peer-remote="1"]).act-work[data-decode-active] .motion-ring {
+  filter: drop-shadow(0 0 calc(max(.28, var(--decode-ring-glow, 0)) * 14px) rgb(var(--machine-rgb, 104, 182, 214) / max(.65, var(--decode-ring-glow, 0))));
+}
+
+/* ── Light theme adjustments ──────────────────────────────── */
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .portrait-shade {
+  fill: var(--ink, #25231f);
+  opacity: .025;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node:is(.finished, .gone) .portrait-shade {
+  opacity: .18;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node.retired .portrait-shade {
+  opacity: .26;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .ctx-track {
+  stroke: var(--hair, rgba(37, 35, 31, .26));
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .ctx-arc-glow {
+  display: none;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .annot-pill,
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-seat {
+  fill: var(--panel, #fdfcf8);
+  stroke: var(--hair, rgba(37, 35, 31, .26));
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-seat-shadow {
+  fill: var(--ink, #25231f);
+  opacity: .09;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-local {
+  --provider-local-lime: #667d18;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-seat.provider-local-ring {
+  stroke: var(--provider-local-lime);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo {
+  filter: brightness(0);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-logo[data-provider="opencode-go"] {
+  filter: none;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-badge:has(.provider-logo[data-provider="opencode-go"]) .provider-seat {
+  fill: var(--ink, #25231f);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .murmur :is(.mbp, .mtail) {
+  fill: var(--theme-surface-terminal, var(--panel, #fdfcf8));
+  stroke: var(--theme-border-control, var(--hair, rgba(37, 35, 31, .26)));
+  stroke-opacity: .6;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .murmur .mtx {
+  fill: var(--ink, #25231f);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node :is(.motion-ring, .ctx-arc) {
+  filter: none;
+  box-shadow: none;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .peer-cloud :is(.peer-cloud-text, .peer-cloud-shape) {
+  fill: var(--cloud-ink-light, color-mix(in srgb, var(--cloud-color, var(--cloud-ink)) 62%, #14120e));
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .peer-cloud[data-custom-color="1"] :is(.peer-cloud-text, .peer-cloud-shape) {
+  fill: color-mix(in srgb, var(--cloud-color, var(--cloud-ink)) 62%, #14120e);
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .peer-cloud-veil {
+  opacity: .95;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .peer-cloud-core {
+  opacity: 1;
+}
+
+html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .peer-cloud-pill {
+  fill: rgba(252, 250, 245, .92);
+  stroke: rgba(var(--cloud-rgb), .74);
+  stroke-width: 1.1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(#net, .miniorrery.telemetry-physics) .node.act-work .motion-ring,
+  :is(#net, .miniorrery.telemetry-physics) .node.run .pulse,
+  :is(#net, .miniorrery.telemetry-physics) .node.act-ask .askbub,
+  :is(#net, .miniorrery.telemetry-physics) .node.act-ask .askbub .bx,
+  :is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub,
+  :is(#net, .miniorrery.telemetry-physics) .node.act-question .qbub .bq,
+  :is(#net, .miniorrery.telemetry-physics) .node .murmur {
+    animation: none;
+  }
+
+  :is(#net, .miniorrery.telemetry-physics) .node.act-ask :is(.askbub, .askbub .bx),
+  :is(#net, .miniorrery.telemetry-physics) .node.act-question :is(.qbub, .qbub .bq),
+  :is(#net, .miniorrery.telemetry-physics) .node .murmur {
+    opacity: 1;
+  }
+}

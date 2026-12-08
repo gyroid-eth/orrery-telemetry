@@ -9,11 +9,14 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +167,7 @@ class _NodeHandle:
     https_port: int
     project_key: str
     proc: subprocess.Popen[str]
+    roster: list[dict[str, Any]]
 
     @property
     def mcp_url(self) -> str:
@@ -207,6 +211,8 @@ def _start_mail_node(
     cert_path: Path,
     key_path: Path,
     cert_sha256: str,
+    dashboard_url: str,
+    roster: list[dict[str, Any]],
 ) -> _NodeHandle:
     home_dir = node_root / "home"
     signals_dir = node_root / "signals"
@@ -228,6 +234,7 @@ def _start_mail_node(
         "AGENTSTACK_MAIL_NOTIFICATIONS_SIGNALS_DIR": str(signals_dir),
         "AGENTSTACK_MAIL_AGENT_NAME_ENFORCEMENT_MODE": "passthrough",
         "AGENTSTACK_MAIL_MANAGED_LIVENESS": "1",
+        "AGENTSTACK_DASHBOARD_URL": dashboard_url,
         "AGENTSTACK_LABEL_PREFIX": "org.agentstack.test.peermail",
     }
     log_f = open(log_path, "w", encoding="utf-8")
@@ -260,11 +267,27 @@ def _start_mail_node(
         https_port=https_port,
         project_key=project_key,
         proc=proc,
+        roster=roster,
     )
 
 
 @pytest.fixture(scope="module")
-def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _NodeHandle]:
+def peer_dashboards():
+    from test_peer_roster_api import _mock_http
+
+    rosters = ([], [])
+    dashboards = tuple(_mock_http({"agents": roster}) for roster in rosters)
+    try:
+        yield tuple((f"http://127.0.0.1:{httpd.server_port}", roster)
+                    for httpd, roster in zip(dashboards, rosters))
+    finally:
+        for httpd in dashboards:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+@pytest.fixture(scope="module")
+def mtls_pair(tmp_path_factory: pytest.TempPathFactory, peer_dashboards) -> tuple[_NodeHandle, _NodeHandle]:
     """Real 2-node mTLS ORRERY Mail pair booted via auto-discovered peer-mail.json."""
     root = tmp_path_factory.mktemp("peer_mail_pair")
     dir_a = root / "peer-a"
@@ -327,6 +350,8 @@ def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _N
         cert_path=Path(cert_a["cert_path"]),
         key_path=Path(cert_a["key_path"]),
         cert_sha256=cert_a["cert_sha256"],
+        dashboard_url=peer_dashboards[0][0],
+        roster=peer_dashboards[0][1],
     )
     node_b = _start_mail_node(
         dir_b,
@@ -337,6 +362,8 @@ def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _N
         cert_path=Path(cert_b["cert_path"]),
         key_path=Path(cert_b["key_path"]),
         cert_sha256=cert_b["cert_sha256"],
+        dashboard_url=peer_dashboards[1][0],
+        roster=peer_dashboards[1][1],
     )
     try:
         deadline = time.monotonic() + 90.0
@@ -357,6 +384,150 @@ def mtls_pair(tmp_path_factory: pytest.TempPathFactory) -> tuple[_NodeHandle, _N
 # ---------------------------------------------------------------------------
 # 1. All 4 Sender Types E2E Over Real mTLS 2-Server Pair
 # ---------------------------------------------------------------------------
+
+
+def test_dashboard_spawns_for_remote_parent_and_reports_to_it(mtls_pair, tmp_path, monkeypatch):
+    from dashboard import server
+    from test_spawn_child_embed_task import _executable, _fake_launch_env
+
+    node_a, node_b = mtls_pair
+    child, parent = "PeerSpawnChild", "PeerSpawnParent"
+    qualified_parent = f"{parent}@{node_b.label}"
+    node_a.register(parent)
+    remote_parent = node_b.register(parent)
+    ambiguous = node_b.register("PeerSpawnAmbiguous", project_key="/work/spawn-a")
+    node_b.register("PeerSpawnAmbiguous", project_key="/work/spawn-b")
+    node_b.roster.extend([
+        {"name": parent, "mail_agent_id": remote_parent["id"], "program": "claude-code", "running": True},
+        {"name": "PeerSpawnUnregistered", "program": "claude-code", "running": True},
+        {"name": "PeerSpawnAmbiguous", "mail_agent_id": ambiguous["id"], "program": "claude-code", "running": True},
+    ])
+    env, workdir = _fake_launch_env(tmp_path, codex=False)
+    runner = tmp_path / "run-mcp.sh"
+    _executable(runner, "#!/bin/bash\nexit 0\n")
+    env.update(PROJECT_KEY=node_a.project_key, AGENTSTACK_PROJECT_KEY=node_a.project_key,
+               AGENTSTACK_MCP_URL=node_a.mcp_url, AGENTSTACK_MCP_PROXY=str(runner),
+               AGENTSTACK_CHILD_RESUME_HELPER=str(REPO_ROOT / "hooks" / "child_resume.py"))
+    env.pop("PARENT_AGENT")
+    for key, value in env.items():
+        if value != os.environ.get(key):
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    monkeypatch.setattr(server, "RUNTIME_DIR", env["AGENTSTACK_RUNTIME_DIR"])
+    monkeypatch.setattr(server, "HERE", str(tmp_path / "dashboard"))
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(REPO_ROOT / "hooks" / "spawn_child.sh"))
+    monkeypatch.setattr(server, "MCP_HTTP_URL", node_a.mcp_url)
+    monkeypatch.setattr(server, "MAIL_HTTP_BEARER_MODE", "disabled")
+    monkeypatch.setattr(server, "PROJECT_KEY", node_a.project_key)
+    monkeypatch.setattr(server, "DB_PATH", str(node_a.db_path))
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(node_a.root / "peer-mail.json"))
+
+    # Keep the test's generated credential in memory to exercise the real proxy.
+    # Dashboard registration and sending still go to the real Mail service.
+    mcp_call = server._mcp_call
+    registered = {}
+
+    def capture_registration(method, args, **kw):
+        result = mcp_call(method, args, **kw)
+        if method == "register_agent" and result["ok"]:
+            registered.update(result["data"], owner=args["registration_token"])
+        return result
+
+    monkeypatch.setattr(server, "_mcp_call", capture_registration)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base = f"http://127.0.0.1:{httpd.server_port}"
+    task = "Confirm the requested behavior.\n検証メモ\n" + "full task line " * 20 + "end"
+
+    def spawn(parent_address):
+        request = urllib.request.Request(
+            base + "/api/spawn", headers={"Content-Type": "application/json"},
+            data=json.dumps({"parent": parent_address, "task": task, "name": child,
+                             "dir": str(workdir)}).encode())
+        try:
+            response = opener.open(request, timeout=40)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, json.load(response)
+
+    try:
+        for address, code in (("NoSuchParent@peer-b", "remote_parent_missing"),
+                              (f"{parent}@unknown", "remote_parent_peer"),
+                              ("PeerSpawnUnregistered@peer-b", "remote_parent_missing"),
+                              ("PeerSpawnAmbiguous@peer-b", "remote_parent_conflict")):
+            status, result = spawn(address)
+            assert status == 400 and result["failure"]["code"] == code, result
+        assert not registered
+        status, result = spawn(qualified_parent.lower())
+        assert status == 200, result
+        assert result["child_name"] == child
+        launches = Path(env["FAKE_TMUX_LOG"]).read_text()
+        assert f"PARENT_AGENT={qualified_parent}" in launches and task in launches
+        assert f"@{qualified_parent} に報告" in launches
+        assert not list((Path(server.RUNTIME_DIR) / "spawn-tokens").glob("task-*"))
+
+        proxy = AgentStackProxy(IdentityStore(tmp_path / "identities"),
+                               SnapshotStore(tmp_path / "snapshot.json"),
+                               AgentMailClient(HttpJsonRpcTransport(node_a.mcp_url)))
+        binding = proxy.bind_direct(agent_name=child, project_key=node_a.project_key,
+                                    owner_token=registered["owner"], parent_agent=qualified_parent)
+        assert proxy.send_message(binding["session_id"], to=[f"@{qualified_parent}"],
+                                  subject="Task finished", body_md="Completed")["count"] == 1
+
+        session = {"created": 1, "session_id": "$1", "pane_pid": 17, "server_pid": "23"}
+        monkeypatch.setattr(server, "tmux_state", lambda: {child: session})
+        monkeypatch.setattr(server, "_tmux", lambda args: f"PARENT_AGENT={qualified_parent}\n")
+        registration = {"agent_id": registered["id"], "project_key": node_a.project_key}
+        monkeypatch.setattr(server, "_resume_registration", lambda name, programs:
+                            registration if name == child else None)
+        sample = dict(registration, name=child, parent=qualified_parent, program="claude-code",
+                      generation=server._human_wait_generation(session))
+        assert server._child_observation_mail(sample, "Child needs input", "Approval required", human=True) == "sent"
+
+        # A retired peer label can become a local project slug. The explicit
+        # peer recipient must still fail when that peer has no route.
+        local_project = node_a.call("ensure_project", {"human_key": "/work/removed-peer"})
+        node_a.register(parent, project_key="/work/removed-peer")
+        ok, error = node_a.call_raw("send_message", {
+            "project_key": node_a.project_key, "sender_name": child, "sender_token": registered["owner"],
+            "to": [f"@{parent}@{local_project['slug']}"], "subject": "Unroutable", "body_md": "Peer only",
+        })
+        assert not ok and "The addressed Peer Mail machine is not configured." in json.dumps(error)
+        assert node_a.call("fetch_inbox", {"project_key": "/work/removed-peer", "agent_name": parent}) == []
+
+        def inbox(node):
+            return node.call("fetch_inbox", {"project_key": node.project_key, "agent_name": parent})
+
+        subjects = {"Task finished", "Child needs input"}
+        assert {m["subject"] for m in inbox(node_b) if m["from"] == f"{child}@{node_a.label}"} == subjects
+        assert not subjects.intersection(m["subject"] for m in inbox(node_a))
+
+        node_a.roster.append({"name": child, "mail_agent_id": registered["id"], "program": "claude-code",
+                              "running": True, "parent_agent": qualified_parent})
+        parent_ref = {"name": parent, "machine_id": f"peer-{node_b.label}"}
+        client_b = PeerMailHttpsClient(cert_path=node_b.cert_path, key_path=node_b.key_path, peers=[
+            PeerEndpoint(node_a.label, f"https://127.0.0.1:{node_a.https_port}",
+                         str(node_a.cert_path), node_a.cert_sha256),
+        ])
+        assert client_b.get_agents(node_a.label)["agents"][0]["parent_party"] == parent_ref
+        for node in (node_a, node_b):
+            monkeypatch.setattr(server, "DB_PATH", str(node.db_path))
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(node.root / "peer-mail.json"))
+            monkeypatch.setattr(server, "build_agents", lambda *args, **kw: node.roster)
+            server.invalidate_display_reuse()
+            with opener.open(base + "/api/peer-snapshot", timeout=10) as response:
+                rows = {agent["name"]: agent for agent in json.load(response)["agents"]}
+            assert rows[child]["parent_party"] == parent_ref
+            assert rows[parent]["machine_id"] == parent_ref["machine_id"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        node_a.roster.clear()
+        node_b.roster.clear()
 
 
 def test_e2e_raw_claude_send_signal_and_reply(mtls_pair: tuple[_NodeHandle, _NodeHandle]) -> None:
@@ -581,7 +752,7 @@ def test_e2e_codex_proxy_and_wake_coordinator_roundtrip(
     assert len(node_a.signals_for("CodexSender")) == 1
 
 
-def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
+def test_e2e_antigravity_gemini_proxy_send_and_reply_message(
     mtls_pair: tuple[_NodeHandle, _NodeHandle], tmp_path: Path
 ) -> None:
     node_a, node_b = mtls_pair
@@ -611,9 +782,6 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
         program="antigravity",
     )
 
-    # Confirm bound proxy does NOT expose reply_message (standard tool surface untouched)
-    assert not hasattr(proxy_a, "reply_message")
-
     proxy_a.send_message(
         bind_a["session_id"],
         to=["AntigravityBeta@peer-b"],
@@ -628,7 +796,7 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
     assert inbox_b[0]["from"] == "AntigravityAlpha@peer-a"
     assert inbox_b[0]["thread_id"] == "agy-thread-42"
 
-    # Reply using ONLY send_message(to=["AntigravityAlpha@peer-a"], thread_id=...)
+    # Reply using send_message(to=["AntigravityAlpha@peer-a"], thread_id=...)
     proxy_b.send_message(
         bind_b["session_id"],
         to=["AntigravityAlpha@peer-a"],
@@ -643,6 +811,24 @@ def test_e2e_antigravity_gemini_proxy_send_and_thread_reply_no_reply_message(
     assert inbox_a[0]["from"] == "AntigravityBeta@peer-b"
     assert inbox_a[0]["thread_id"] == "agy-thread-42"
     assert inbox_a[0]["body_md"] == "Pong from AntigravityBeta"
+
+    # Reply back using bound proxy reply_message (defaulting `to` to original remote sender)
+    reply_result = proxy_a.reply_message(
+        bind_a["session_id"],
+        message_id=inbox_a[0]["id"],
+        body_md="Ack via bound proxy reply_message",
+    )
+    assert reply_result["reply_to"] == inbox_a[0]["id"]
+    assert reply_result["thread_id"] == "agy-thread-42"
+    assert len(node_b.signals_for("AntigravityBeta")) == 2
+
+    inbox_b_after = proxy_b.fetch_inbox(
+        bind_b["session_id"], include_bodies=True, since_id=inbox_b[0]["id"]
+    )
+    assert len(inbox_b_after) == 1
+    assert inbox_b_after[0]["from"] == "AntigravityAlpha@peer-a"
+    assert inbox_b_after[0]["thread_id"] == "agy-thread-42"
+    assert inbox_b_after[0]["body_md"] == "Ack via bound proxy reply_message"
 
 
 # ---------------------------------------------------------------------------

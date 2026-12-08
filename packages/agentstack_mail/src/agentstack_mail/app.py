@@ -52,7 +52,7 @@ from .authorization import (
     record_shadow_authorization,
     redact_tool_arguments,
 )
-from .boundary import CompatibilityFastMCP
+from .boundary import CompatibilityFastMCP, ToolExecutionError
 from .config import Settings, get_settings
 from .contract import INBOX_CURSOR_MAX, OPTIONAL_SCOPE_ARGUMENTS, SCOPE_ARGUMENT_DESCRIPTION, SERVICE_IDENTITY
 from .search_query import (
@@ -142,6 +142,39 @@ class _PeerDuplicateDeliveryError(Exception):
         super().__init__(f"duplicate peer delivery ({peer_label}, {delivery_id})")
         self.peer_label = peer_label
         self.delivery_id = delivery_id
+
+
+async def _resolve_peer_recipient(name: str) -> tuple[Agent, Project]:
+    """Resolve the active, unambiguous Mail identity for inbound peer delivery."""
+    await ensure_schema()
+    async with get_session() as session:
+        candidates = (await session.execute(select(Agent).where(
+            cast(Any, func.lower(Agent.name)) == name.lower(),
+            cast(Any, func.coalesce(Agent.program, "")) != "peer-mail",
+        ))).scalars().all()
+        active = [agent for agent in candidates if agent.retired_at is None]
+        if not active:
+            if candidates:
+                raise PeerMailDeliveryError("AGENT_RETIRED", f"Recipient '{name}' is retired.", status=410)
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' not found.", status=404)
+        matches = [agent for agent in active if agent.name == name] or active
+        if len(matches) > 1:
+            raise PeerMailDeliveryError(
+                "AMBIGUOUS_RECIPIENT", f"Recipient '{name}' is ambiguous across multiple projects.", status=409,
+            )
+        agent = matches[0]
+        project = await session.get(Project, agent.project_id)
+        if project is None:
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' project not found.", status=404)
+    return agent, project
+
+
+async def _peer_recipient_lookup(name: str) -> tuple[int, dict[str, Any]]:
+    try:
+        agent, _ = await _resolve_peer_recipient(name)
+    except PeerMailDeliveryError as exc:
+        return exc.status, {"error": exc.code, "message": str(exc)}
+    return 200, {"name": agent.name}
 
 
 def _partition_peer_recipients(
@@ -432,24 +465,6 @@ def _filtered_tool_decorator(
             return func
 
         return noop_decorator
-
-
-class ToolExecutionError(Exception):
-    def __init__(self, error_type: str, message: str, *, recoverable: bool = True, data: Optional[dict[str, Any]] = None):
-        super().__init__(message)
-        self.error_type = error_type
-        self.recoverable = recoverable
-        self.data = data or {}
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "error": {
-                "type": self.error_type,
-                "message": str(self),
-                "recoverable": self.recoverable,
-                "data": self.data,
-            }
-        }
 
 
 def _record_tool_error(tool_name: str, exc: Exception) -> None:
@@ -942,7 +957,9 @@ def _lifespan_factory(
                     )
             handler_fn = peer_handler_ref[0] if peer_handler_ref else None
             if handler_fn is not None:
-                peer_mail_runtime.attach_inbound_handler(asyncio.get_running_loop(), handler_fn)
+                peer_mail_runtime.attach_inbound_handler(
+                    asyncio.get_running_loop(), handler_fn, recipient_lookup=_peer_recipient_lookup,
+                )
             if not peer_mail_runtime.is_running:
                 peer_mail_runtime.start()
                 started_peer_runtime = True
@@ -3756,7 +3773,7 @@ def _resolve_agent_from_rows(agents: Sequence[Agent], name: str) -> Optional[Age
 
 
 def _origin_mismatch() -> ToolExecutionError:
-    return ToolExecutionError("NOT_FOUND", "The agent does not match the original Mail project.")
+    return ToolExecutionError("AGENT_ORIGIN_MISMATCH", "The agent does not match the original Mail project.")
 
 
 def _is_cutover_agent(project: Project, agent: Agent) -> bool:
@@ -3807,15 +3824,11 @@ async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]
     return agent
 
 
-async def _get_origin_agent(project: Project, name: str, origin: dict[str, int]) -> Agent:
-    agent = await _find_origin_agent(project, name, origin)
-    if agent is None:
-        raise _origin_mismatch()
-    return agent
-
-
 def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
     name = name.strip()
+    if name.startswith("@") and name.count("@") == 2:
+        # A configured peer consumes @Name@machine before local resolution.
+        raise ToolExecutionError("PEER_UNREACHABLE", "The addressed Peer Mail machine is not configured.")
     if name.startswith("project:"):
         key, separator, agent = name.removeprefix("project:").partition("#")
         if not separator:
@@ -4009,7 +4022,7 @@ def _reject_placeholder_agent_name(name: str) -> None:
             )
 
 
-async def _get_agent(project: Project, name: str) -> Agent:
+async def _get_agent(project: Project, name: str, *, report_absence: bool = False) -> Agent:
     """Get agent by name with helpful error messages and suggestions."""
     await ensure_schema()
 
@@ -4041,7 +4054,12 @@ async def _get_agent(project: Project, name: str) -> Agent:
 
     origin = getattr(project, "_origin_agents", None)
     if origin is not None:
-        return await _get_origin_agent(project, name, origin)
+        agent = await _find_origin_agent(project, name, origin)
+        if agent is not None:
+            return agent
+        if not report_absence or _is_cutover_name(project, name):
+            raise _origin_mismatch()
+        raise ToolExecutionError("NOT_FOUND", f"Agent '{name}' not found in project '{project.human_key}'.")
 
     async with get_session() as session:
         result = await session.execute(
@@ -4054,12 +4072,16 @@ async def _get_agent(project: Project, name: str) -> Agent:
         if agent:
             return agent
 
+    if report_absence and _is_cutover_name(project, name):
+        raise _origin_mismatch()
+
     # Agent not found - provide helpful suggestions
     suggestions = await _find_similar_agents(project, normalized_name)
     available_agents = await _list_project_agents(project)
 
     # Check for common mistakes (Unix username, program name, etc.)
     mistake = _detect_agent_name_mistake(name)
+    error_type = mistake[0] if mistake and not report_absence else "NOT_FOUND"
     mistake_hint = ""
     if mistake:
         mistake_hint = f"\n\nHINT: {mistake[1]}"
@@ -4068,7 +4090,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         # Found similar names - probably a typo
         suggestion_text = ", ".join([f"'{s[0]}'" for s in suggestions[:3]])
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found in project '{project.human_key}'. Did you mean: {suggestion_text}? "
             f"Agent names are case-insensitive but must match exactly.{mistake_hint}",
             recoverable=True,
@@ -4085,7 +4107,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
         agents_list = ", ".join([f"'{a}'" for a in available_agents[:5]])
         more_text = f" and {len(available_agents) - 5} more" if len(available_agents) > 5 else ""
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found in project '{project.human_key}'. "
             f"Available agents: {agents_list}{more_text}. "
             f"Use register_agent to create a new agent identity.{mistake_hint}",
@@ -4100,7 +4122,7 @@ async def _get_agent(project: Project, name: str) -> Agent:
     else:
         # Project has no agents
         raise ToolExecutionError(
-            mistake[0] if mistake else "NOT_FOUND",
+            error_type,
             f"Agent '{name}' not found. Project '{project.human_key}' has no registered agents yet. "
             f"Use register_agent to create an agent identity first (omit 'name' to auto-generate a valid one). "
             f"Example: register_agent(project_key='{project.slug}', program='claude-code', model='opus-4'){mistake_hint}",
@@ -5896,37 +5918,10 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if existing_id is not None:
                 return 200, {"status": "Delivered", "id": existing_id, "duplicate": True}
 
-            await ensure_schema()
-            async with get_session() as session:
-                candidates = (
-                    await session.execute(
-                        select(Agent)
-                        .where(
-                            cast(Any, func.lower(Agent.name)) == recipient_name.lower(),
-                            cast(Any, func.coalesce(Agent.program, "")) != "peer-mail",
-                        )
-                        .order_by(cast(Any, Agent.last_active_ts).desc(), cast(Any, Agent.id).desc())
-                    )
-                ).scalars().all()
-
-            active_candidates = [a for a in candidates if a.retired_at is None]
-            if not active_candidates:
-                if candidates:
-                    return 410, {"error": "AGENT_RETIRED", "message": f"Recipient '{recipient_name}' is retired."}
-                return 404, {"error": "RECIPIENT_NOT_FOUND", "message": f"Recipient '{recipient_name}' not found."}
-
-            exact = [a for a in active_candidates if a.name == recipient_name]
-            matches = exact or active_candidates
-            if len(matches) > 1:
-                return 409, {
-                    "error": "AMBIGUOUS_RECIPIENT",
-                    "message": f"Recipient '{recipient_name}' is ambiguous across multiple projects.",
-                }
-            target_agent = matches[0]
-            async with get_session() as session:
-                target_project = await session.get(Project, target_agent.project_id)
-            if target_project is None:
-                return 404, {"error": "RECIPIENT_NOT_FOUND", "message": f"Recipient '{recipient_name}' project not found."}
+            try:
+                target_agent, target_project = await _resolve_peer_recipient(recipient_name)
+            except PeerMailDeliveryError as exc:
+                return exc.status, {"error": exc.code, "message": str(exc)}
 
             now_ts = _aware_utc()
             async with get_session() as session:
@@ -6971,7 +6966,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             Agent profile augmented with { recent_commits: [{hexsha, summary, authored_ts}] } when requested.
         """
         project = await _get_project_by_identifier(project_key)
-        agent = await _get_agent(project, agent_name)
+        agent = await _get_agent(project, agent_name, report_absence=True)
         profile = _agent_to_dict(agent)
         recent: list[dict[str, Any]] = []
         if include_recent_commits:

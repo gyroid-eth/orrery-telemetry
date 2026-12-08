@@ -251,6 +251,8 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         lambda _adjectives, scientists: {name: "unknown" for name in scientists},
     )
     data = server.spawn_names_payload()
+    assert data["api"] == 75
+    assert data["supports_efficient_file_io"] is True
     gemini = next(provider for provider in data["providers"] if provider["id"] == "gemini")
     assert gemini == {
         "id": "gemini",
@@ -1019,8 +1021,18 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
 # --------------------------------------------------------------------------- #
 # Dispatch contract, identity, and task authority
 # --------------------------------------------------------------------------- #
-def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env):
-    result = server.do_spawn(_gemini_payload(gemini_env))
+@pytest.mark.parametrize("parent", ["Parent", "Lead@peer-b"])
+def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monkeypatch, parent):
+    if "@" in parent:
+        monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {
+            "peers": {"peer-b": {"label": "peer-b"}},
+        })
+        monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+            "machine_label": "peer-b", "agents": [{"name": "Lead"}],
+            "roster_observed": True, "roster_stale": False,
+        })
+        monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args: {"name": "Lead"})
+    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent))
 
     assert result["ok"] is True
     assert result["provider"] == "gemini"
@@ -1042,7 +1054,7 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env):
     assert args[5:] == ["--model", "gemini-3.8-flash-medium", "--worktree",
                         "implement the requested change", str(gemini_env.repo)]
     env = kwargs["env"]
-    assert env["PARENT_AGENT"] == "Parent"
+    assert env["PARENT_AGENT"] == parent
     assert env["AGENTSTACK_GEMINI_MODEL"] == "gemini-3.8-flash-medium"
     assert env["AGENTSTACK_GEMINI_EFFORT"] == "medium"
     assert env["AGENTSTACK_GEMINI_RESOURCES"] == "src/**,tests/**"
@@ -1706,8 +1718,9 @@ def _mail_calls(run) -> list[str]:
     (False, False, "on", "off", "", "auto"),
 ])
 @pytest.mark.parametrize("kernel", ["Darwin", "Linux"])
+@pytest.mark.parametrize("file_io", ["off", "on"])
 def test_bash_adapter_separates_launch_configuration_from_the_selected_workspace(
-        tmp_path, delegated, isolation, child_sandbox, saved_sandbox, override, mode, kernel):
+        tmp_path, delegated, isolation, child_sandbox, saved_sandbox, override, mode, kernel, file_io):
     selected = _make_repo(tmp_path) if isolation else tmp_path / "vault"
     selected.mkdir(exist_ok=True)
     home = tmp_path / "install"
@@ -1814,12 +1827,15 @@ else:
     binding.chmod(0o600)
     task = tmp_path / "task.txt"
     task.write_text("One canonical task.")
+    file_io_args = [] if kernel == "Linux" and file_io == "on" else ["--tools", f"efficient-file-io:{file_io}"]
     result = _REAL_RUN(
         ["/bin/bash", str(ADAPTER), "--pre-registered", "FixtureAgy", "--child-token-file", str(token),
          *(["--no-worktree"] if delegated else ["--standalone"]),
          *(["--worktree"] if isolation else []), "--model", "gemini-fixture",
+         *file_io_args,
          "preview", str(selected)],
         env={**os.environ, "HOME":str(tmp_path), "PATH":f"{fake_bin}:{os.environ['PATH']}",
+             "AGENTSTACK_CHILD_DEFAULT_TOOLS":"efficient-file-io:on",
              "PARENT_AGENT":"FixtureParent" if delegated else "Unrelated",
              "AGENTSTACK_GEMINI_RESOURCES":"notes/fake.md" if delegated else "",
              "AGENTSTACK_CHILD_SANDBOX":"", "AGENTSTACK_GEMINI_STANDALONE_SANDBOX":override,
@@ -1850,7 +1866,11 @@ else:
     assert ("command(*)" in settings["permissions"]["allow"]) == (mode == "accept-edits")
     delivered = capture.with_suffix(".task").read_text()
     assert delivered.count("One canonical task.") == 1
+    assert ("reserve every target before running a script" in delivered) == (file_io == "on")
     if delegated:
+        baseline = ("Use the native file edit tools and hold a file reservation for every edit. "
+                    "After a resume, obtain any needed reservations again.\n")
+        assert (baseline in delivered) == (file_io == "off")
         assert "a delegated Antigravity child of FixtureParent" in delivered
         assert str(selected / "notes/fake.md") in delivered
         assert (selected / ".agents/hooks.json").read_text() == "{}"
@@ -2197,4 +2217,4 @@ def test_cockpit_payload_launch_uses_headless_policy(monkeypatch, gemini_env, he
     [(args, kwargs)] = gemini_env.launches.launched
     assert args[0] == str(gemini_env.claude_launcher)
     assert kwargs["env"]["AGENTSTACK_AUTO_OPEN_CHILD"] == ("0" if headless else "1")
-    assert annotations == [("Sunny-Curie", "review", "", "release")]
+    assert annotations == [("Sunny-Curie", "review", "release")]

@@ -94,24 +94,25 @@ def _codex_servers(env: dict, name: str) -> dict:
     return servers
 
 
-def test_a_restarted_codex_child_is_told_its_parent(tmp_path):
+@pytest.mark.parametrize("parent", [PARENT, f"{PARENT}@peer-b"])
+def test_a_restarted_codex_child_is_told_its_parent(tmp_path, parent):
     name = "PeachFermi"
     env, args = _codex_child(tmp_path, name)
-    env["PARENT_AGENT"] = PARENT
+    env["PARENT_AGENT"] = parent
 
     result = _spawn(env, args)
 
     assert result.returncode == 0, result.stderr
     servers = _codex_servers(env, name)
     for server in servers.values():
-        assert server["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] == PARENT
+        assert server["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] == parent
     status = _proxy_status(servers["orrery-mail"], tmp_path)
     # Before: {"kind": "root", "parent_external_id": null} and the child stopped.
     assert status["lineage"]["kind"] == "child"
-    assert status["lineage"]["parent_agent"] == PARENT
+    assert status["lineage"]["parent_agent"] == parent
     assert status["agent_name"] == name
     # Recorded for the proxy a later resume rebuilds.
-    assert _state(env, name)["parent_agent"] == PARENT
+    assert _state(env, name)["parent_agent"] == parent
 
 
 def test_a_standalone_codex_child_is_a_root_with_no_parent(tmp_path):

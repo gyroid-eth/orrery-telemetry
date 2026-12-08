@@ -288,6 +288,42 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
             assert status == 503 and json.loads(body) == {'error': 'usage_unavailable'}
 
 
+def test_peer_snapshot_relays_authenticated_loopback_get():
+    payload = {'configured': True, 'version': 1, 'synthetic': False, 'machines': [],
+               'agents': [{'name': 'RemoteFixture', 'isLocal': False}], 'messages': []}
+    calls = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            calls.append((self.path, self.headers.get('Tailscale-User-Login')))
+            self.send_response(200 if len(calls) == 1 else 503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream_port)
+        with serving(relay.make_server(config, store=Store(), test_port=0)) as port:
+            path = '/view/peer-snapshot'
+            assert request(port, path, headers={'Host': 'viewer.example.ts.net:9443'})[0] == 403
+            for query in ('?', '?window=day', '?window=%64ay'):
+                status, _, body = request(port, path + query)
+                assert status == 400 and json.loads(body) == {'error': 'invalid_peer_snapshot_query'}
+            assert request(port, path, method='HEAD')[0::2] == (200, b'')
+            assert not calls
+
+            status, headers, body = request(port, path)
+            assert status == 200 and headers['Cache-Control'] == 'no-store'
+            assert json.loads(body) == payload
+            assert calls == [('/api/peer-snapshot', None)]
+            status, _, body = request(port, path)
+            assert status == 503 and json.loads(body) == {'error': 'peer_snapshot_unavailable'}
+
+
 def test_owner_and_outer_authority_accept_originless_get_and_assets(reader):
     port,store=reader
     status,headers,_=request(port)
@@ -416,7 +452,7 @@ def test_single_message_and_page_dispatch_only_after_owner_admission():
         def message(self,window,event):
             calls.append((window,event))
             return {'status':'available','subject':'SYNTHETIC-SUBJECT','body':'<img src="https://example.invalid/no">'}
-        def page(self,window,cursor):
+        def page(self,window,cursor,*,include_shadow=False):
             calls.append(('page',window,cursor));return {'status':'available','events':[],'next_cursor':None}
         def close(self):pass
     server=relay.make_server(relay.Config('owner@example.test','https://viewer.example.ts.net:9443'),store=Store(),test_port=0)
@@ -668,13 +704,71 @@ def test_named_portrait_requires_owner_and_published_period_roster(reader,monkey
     monkeypatch.setattr(relay.Upstream,'portrait',portrait,raising=False)
     status,headers,body=request(port,'/view/portrait?name=FixtureBot')
     assert status==200 and body==png and headers['Content-Type']=='image/png'
-    assert headers['Cache-Control']=='no-store' and calls==['FixtureBot']
+    assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+    status, headers, body = request(port, '/view/portrait?name=FixtureBot', method='HEAD')
+    assert status == 200 and headers['Cache-Control'] == 'no-store' and not body
+    assert calls == ['FixtureBot']
     for path,status in [('/view/portrait?name=UnknownFixture',404),('/view/portrait?name=../bad',400),
                         ('/view/portrait?name=FixtureBot&window=m31',400),
                         ('/view/portrait?name=FixtureBot&name=Other',400)]:
-        assert request(port,path)[0]==status
-    assert request(port,'/view/portrait?name=FixtureBot',headers={'Host':'viewer.example.ts.net:9443'})[0]==403
-    assert calls==['FixtureBot']
+        code, headers, _ = request(port, path)
+        assert code == status and headers['Cache-Control'] == 'no-store'
+    code, headers, _ = request(port, '/view/portrait?name=FixtureBot',
+                               headers={'Host':'viewer.example.ts.net:9443'})
+    assert code == 403 and headers['Cache-Control'] == 'no-store'
+    assert calls == ['FixtureBot']
+
+    def unavailable(self, name):
+        raise OSError('fixture portrait unavailable')
+
+    monkeypatch.setattr(relay.Upstream, 'portrait', unavailable)
+    status, headers, _ = request(port, '/view/portrait?name=FixtureBot')
+    assert status == 503 and headers['Cache-Control'] == 'no-store'
+
+
+def test_only_allowlisted_fixed_portraits_get_private_caching(reader):
+    port, _ = reader
+    for method in ('GET', 'HEAD'):
+        status, headers, body = request(port, '/portraits/Curie.png', method=method)
+        assert status == 200 and headers['Content-Type'] == 'image/png'
+        assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+        assert body.startswith(b'\x89PNG') if method == 'GET' else not body
+
+    for path, expected in (
+        ('/portraits/NotAnAsset.png', 404),
+        ('/portraits/Curie.png?v=1', 404),
+        ('/icons/orbit-192.png', 200),
+    ):
+        status, headers, _ = request(port, path)
+        assert status == expected and headers['Cache-Control'] == 'no-store'
+
+
+def test_named_portrait_accepts_remote_agent_from_latest_peer_snapshot(reader, monkeypatch):
+    from test_portraits import _fixture_png
+
+    port, store = reader
+    store.known_agent = lambda window, name: False
+    agents = [{'name': 'RemoteFixture', 'isLocal': False}, {'name': 'LocalFixture', 'isLocal': True}]
+    png = _fixture_png()
+    calls = []
+
+    def portrait(self, name):
+        calls.append(name)
+        return png
+
+    monkeypatch.setattr(relay.Upstream, 'peer_snapshot', lambda self: {'agents': agents})
+    monkeypatch.setattr(relay.Upstream, 'portrait', portrait)
+    path = '/view/portrait?name=RemoteFixture'
+    assert request(port, path)[0] == 404
+    assert request(port, '/view/peer-snapshot')[0] == 200
+    status, headers, body = request(port, path)
+    assert status == 200 and headers['Content-Type'] == 'image/png' and body == png
+    for name in ('UnknownFixture', 'LocalFixture'):
+        assert request(port, '/view/portrait?name=' + name)[0] == 404
+    agents.clear()
+    assert request(port, '/view/peer-snapshot')[0] == 200
+    assert request(port, path)[0] == 404
+    assert calls == ['RemoteFixture']
 
 
 def test_portrait_upstream_is_fixed_png_bounded_without_redirect_or_identity_headers():

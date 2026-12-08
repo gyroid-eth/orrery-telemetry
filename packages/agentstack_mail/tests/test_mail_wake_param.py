@@ -446,10 +446,17 @@ def test_dashboard_spawn_task_mail_passes_wake_to(
     monkeypatch.setattr(server, "_project_key", lambda: "/project")
     monkeypatch.setattr(server, "_suggest_any_spawn_name", lambda: "BlueLake")
     monkeypatch.setattr(server, "_mcp_call", fake_mcp)
+    # The spawn looks up the claude a child would run; "" means found, version unknown.
+    monkeypatch.setattr(server, "_bind_claude_child_cli_path", lambda _hooks_dir: "")
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
     monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **k: None)
+    # tmux answers every launch check: the child session is live.
     monkeypatch.setattr(
-        server.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})()
+        server, "_tmux_run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})(),
+    )
+    monkeypatch.setattr(
+        server.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
     )
 
     result = server.do_spawn({"parent": "GreenCastle", "task": "Run checks", "dir": str(tmp_path)})

@@ -115,6 +115,7 @@ if [[ -n "$EFFORT" ]]; then
   EFFORT_OPTION="--effort $(printf '%q' "$EFFORT")"
 fi
 INTEROP_MODE=""
+selection=""
 if [[ ${#GEMINI_TOOLS[@]} -gt 0 ]]; then
   interactive_options=()
   [[ "$INTERACTIVE" != 1 ]] || interactive_options=(--gemini-interactive)
@@ -538,10 +539,22 @@ PY
 fi
 fi
 
-"$PYTHON_BIN" - "$TASK_FILE" "$TASK_EVENT_FILE" "$CHILD_NAME" "$PARENT_AGENT" "$RESOURCES" "$WORKSPACE_DIR" "$INTERACTIVE" "$USE_WORKTREE" <<'PY'
+"$PYTHON_BIN" -B - "$TASK_FILE" "$TASK_EVENT_FILE" "$CHILD_NAME" "$PARENT_AGENT" "$RESOURCES" "$WORKSPACE_DIR" "$INTERACTIVE" "$USE_WORKTREE" "$HOOKS_DIR" "${selection%%$'\t'*}" <<'PY'
 import json, os, sys
 from pathlib import Path
-raw_path, event_path, child, parent, resources, workspace, interactive, worktree = sys.argv[1:9]
+raw_path, event_path, child, parent, resources, workspace, interactive, worktree, hooks, selection = sys.argv[1:]
+sys.path.insert(0, hooks)
+from child_tools import ToolsError, default_tool_selections, efficient_file_io_prompt, parse_cli
+
+if selection:
+    tools = json.loads(selection)["tools"]
+else:
+    try:
+        common, _ = default_tool_selections(os.environ.get("AGENTSTACK_CHILD_DEFAULT_TOOLS", ""))
+        tools = parse_cli([common]) if common.strip() else {}
+    except ToolsError:
+        tools = {}
+file_io = efficient_file_io_prompt(tools)
 workspace_root = Path(workspace).resolve(strict=False)
 location = "worktree" if worktree == "true" else "workspace"
 boundary = ("Work only in this isolated worktree. " if worktree == "true"
@@ -555,6 +568,7 @@ anchored_resources = [
     os.fspath(workspace_root / item) for item in resources.split(",") if item
 ]
 resource_text = "\n".join(f"- {item}" for item in anchored_resources) or "- (explicitly none)"
+recipient = f"@{parent}" if "@" in parent and not parent.startswith("@") else parent
 prefix = (
     f"You are {child}, a delegated Antigravity child of {parent}. "
     f"Your active workspace root is {workspace_root}. "
@@ -564,18 +578,20 @@ prefix = (
     f"If a declared resource is absent from this {location}, report that exact failure instead of searching elsewhere. "
     f"Any matching path mentioned in the canonical task refers to the {location}-anchored path below. "
     "Do not register another ORRERY identity. "
-    + (f"Report to {parent} using the ORRERY Mail MCP send_message tool. "
+    + (f"Report to {recipient} using the ORRERY Mail MCP send_message tool. "
        "After sending your completion report or a question that blocks your work, end your turn and keep the session open. "
        "Replies arrive as ORRERY Mail notifications. Do not wait in a sleep loop. "
-       "Use the native file edit tools and hold a file reservation for every edit. "
-       "After a resume, obtain any needed reservations again.\n"
-       if interactive == "1" else "The launcher will report your final result to the parent automatically.\n")
+       + (file_io or "Use the native file edit tools and hold a file reservation for every edit.")
+       + " After a resume, obtain any needed reservations again.\n"
+       if interactive == "1" else "The launcher will report your final result to the parent automatically.\n"
+       + (file_io + "\n" if file_io else ""))
     +
     f"Declared resources ({location}-anchored):\n{resource_text}\n\nCanonical task:\n"
 ) if parent else (
     f"You are {child}, an independent Antigravity agent. Your working directory is {workspace_root}. "
     "Use the existing bound ORRERY Mail identity. Take a reservation before editing any file. "
     "Resolve relative paths against your working directory.\n\n"
+    + (file_io + "\n\n" if file_io else "")
 )
 with open(event_path, "w", encoding="utf-8") as fh:
     json.dump({"event": "user", "message": {"content": prefix + task}}, fh, ensure_ascii=False, separators=(",", ":"))

@@ -55,7 +55,7 @@ def stopped(request, tmp_path, monkeypatch):
     settings.write_text(json.dumps({"mcpServers": {"reader": {"command": "/bin/true"}}}))
     monkeypatch.setenv("AGENTSTACK_CLAUDE_JSON", str(settings))
     monkeypatch.setattr(server, "_codex_transcript_path", lambda name: str(transcript))
-    monkeypatch.setattr(server, "_codex_meta", lambda path: (SID, str(project)))
+    monkeypatch.setattr(server, "_codex_meta", lambda path, **_: (SID, str(project)))
     monkeypatch.setattr(server, "_codex_registration", lambda name: registration)
     monkeypatch.setattr(server, "_codex_resume_provenance", lambda *a, **k: ({"launch_origin": "child"}, ""))
     monkeypatch.setattr(server, "_transcript_path", lambda name: str(transcript))

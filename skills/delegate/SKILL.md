@@ -387,7 +387,7 @@ Use `-D` only when intentionally discarding the branch.
 
 After registering the child, add role metadata to the dashboard. This is best-effort; spawning can continue if the dashboard is down.
 
-When you give the child new work — a follow-up task, a fix, or a review — rewrite its `role` (and `emoji` when useful) in the same turn so the roster shows the current assignment. Give a child that has finished and is waiting a role that makes the wait visible, such as `waiting`.
+When you give the child new work — a follow-up task, a fix, or a review — rewrite its `role` in the same turn so the roster shows the current assignment. Give a child that has finished and is waiting a role that makes the wait visible, such as `waiting`. Roles are text-only; do not attach an emoji to one.
 
 ```bash
 curl -s -f --max-time 2 -X POST "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/annotate" \
@@ -407,7 +407,7 @@ Single child:
 ```bash
 curl -s -f --max-time 2 -X POST "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/annotate" \
   -H "Content-Type: application/json" \
-  -d '{"name":"<child-name>","role":"api-migrate","emoji":"code","group":"api-v2"}' \
+  -d '{"name":"<child-name>","role":"api-migrate","group":"api-v2"}' \
   || echo "[warn] dashboard annotation skipped" >&2
 ```
 
@@ -415,14 +415,14 @@ Several children in the same group:
 
 ```bash
 for spec in \
-  'BlueLake|schema|db|api-v2' \
-  'GreenStone|client|web|api-v2' \
-  'RedField|tests|test|api-v2'
+  'BlueLake|schema|api-v2' \
+  'GreenStone|client|api-v2' \
+  'RedField|tests|api-v2'
 do
-  IFS='|' read -r name role emoji group <<< "$spec"
+  IFS='|' read -r name role group <<< "$spec"
   curl -s -f --max-time 2 -X POST "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/annotate" \
     -H "Content-Type: application/json" \
-    -d "$(printf '{"name":"%s","role":"%s","emoji":"%s","group":"%s"}' "$name" "$role" "$emoji" "$group")" \
+    -d "$(printf '{"name":"%s","role":"%s","group":"%s"}' "$name" "$role" "$group")" \
     || echo "[warn] annotation skipped for $name" >&2
 done
 ```
@@ -432,7 +432,7 @@ You may also annotate the parent so the dashboard groups the parent and children
 ```bash
 curl -s -f --max-time 2 -X POST "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/annotate" \
   -H "Content-Type: application/json" \
-  -d '{"name":"<parent-name>","role":"lead","emoji":"lead","group":"api-v2"}' \
+  -d '{"name":"<parent-name>","role":"lead","group":"api-v2"}' \
   || true
 ```
 

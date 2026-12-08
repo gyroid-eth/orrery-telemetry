@@ -99,47 +99,29 @@ Service helper/controller と copy/verify/rollback-assess の migration
 command は実装済みです。Installer は既定でこの provider を、固定された
 `orrery-mail` の client key で provision します。
 
-### Mail スコープの互換機能
+### Mail のスコープ（instance scope と旧 project scope）
 
-新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical
-project と `namespace_metadata.scope_mode=instance` を書き込み、最初から
-`instance` scope で始まります。切替作業は不要です。既存の `project` scope 環境
-（`install-state.json` がある、`--update-mail`、`connections/local.json` が
-`project`）は installer が変更しません。切り替える場合だけ
-`agentstack-scope-migrate` を使います。
+ORRERY Mail は **instance scope**（新しい方式）を本線とします。新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から **instance scope** で始まります（切り替え作業は不要です）。
 
-`health_check` は `capabilities.single_scope_v1` と現在の `scope_mode` を返します。
-既存の `project` scope 環境では `scope_mode` は `project` です。対象の Mail ツールは schema 上
-`project_key`（`ensure_project` と `macro_start_session` は `human_key`）を省略できますが、
-project モードで省略または空を指定すると `MIGRATION_REQUIRED` を返します。
-従来の明示指定を引き続き使えます。この版の更新で DB は統合されません。
+- **instance scope（新しい方式・新規 install の既定）**:
+  - 1 台の機械（1 つの ORRERY Mail instance）で単一の共有名簿を扱います。`health_check` は `capabilities.single_scope_v1` と `scope_mode: "instance"` を返します。
+  - `ensure_project` はインスタンス全体を指す公開キー `/__orrery_global__` を `human_key` として返し、Mail ツールは `project_key`（`ensure_project` / `macro_start_session` は `human_key`）を省略できます。
+  - 切り替え済み DB では、旧 project の識別子一覧を `legacy_project_keys_json`、各識別子の旧 agent 名と永続 agent ID の組を `legacy_agent_ids_json` に記録し、旧キーを明示した宛先は由来表で解決します。切り替え後に登録した agent は由来表に無いためどの旧キーでも届きますが、由来表にある別の旧 project の agent にはそのキーから届きません。未知の宛先を含む送信は配送前に拒否されます。
+  - ファイル予約の保護範囲は `$AGENTSTACK_HOME/protected-roots.json`（下の `agentstack-protected-roots`）を編集フックが編集直前に読み、物理絶対パスで判定します。
+- **project scope（古い方式・既存環境で維持）**:
+  - 既存の **project scope** 環境（`install-state.json` がある、`--update-mail`、`connections/local.json` が `project`）は通常の installer / updater では変更せず、`scope_mode: "project"` のまま維持します。
+  - project scope で `project_key` / `human_key` を省略または空にすると `MIGRATION_REQUIRED` を返します。従来の明示指定と従来の保護フォルダ設定が引き続き適用されます。
+  - 既存の project scope 環境を instance scope へ切り替えるには `agentstack-cutover` を使います。
 
-切替処理は単一の canonical project と `namespace_metadata.scope_mode=instance`
-を揃えてから公開します。旧 project の識別子一覧は `legacy_project_keys_json`、
-各識別子の旧 agent 名と永続 agent ID の組は `legacy_agent_ids_json` に記録します。
-instance モードの `ensure_project` は、インスタンス全体を指す公開キー
-`/__orrery_global__` を `human_key` として返します。旧 project のキーを明示した
-宛先は移行時の由来表で解決し、DB やアーカイブの内部キーは保持します。
-切替の後に登録した agent は由来表に無いので、どの旧キーを付けても届きます。
-由来表にある別の旧 project の agent には、そのキーからは届きません。
-未知の宛先を含む送信は、連絡先の変更や配送を始める前に拒否されます。
+### 保護フォルダ台帳（`agentstack-protected-roots`）
 
-### 保護フォルダ台帳の準備
+`agentstack-protected-roots list`、`add <dir>`、`remove <dir>`、`status --json [--check-path <file>]` でローカル台帳（`$AGENTSTACK_HOME/protected-roots.json`）を確認・編集できます。`add` は実在するディレクトリの物理パスを記録し、`/` を拒否します。ホーム、インストール先、`/tmp` を追加すると実効パスと広い範囲の警告が出ます。
 
-`agentstack-protected-roots list`、`add <dir>`、`remove <dir>`、
-`status --json [--check-path <file>]` でローカル台帳を確認・編集できます。
-`add` は実在するディレクトリの物理パスを記録し、`/` を拒否します。
-ホーム、インストール先、`/tmp` を追加すると実効パスと広い範囲の警告が出ます。
-変更先は `$AGENTSTACK_HOME/protected-roots.json` です。今回の版では台帳を
-予約フックから参照しないため、編集の保護設定には現在の起動・設定方法が適用されます。
+**instance scope**（新しい方式）では通常ランタイムの予約フックがこの台帳を編集直前に参照します。**project scope**（古い方式・切替前）では従来の `AGENTSTACK_EXTRA_PROTECTED_ROOTS` と起動ディレクトリの保護設定が引き続き適用されます。
 
-### 移行の事前検査
+### project scope からの切り替えと事前検査
 
-`agentstack-scope-migrate plan [--json]` は、project → instance の切替が可能かを
-読むだけで調べます。Mail の管理形態、project の衝突、引き継ぐ保護、止める writer を
-出し、`ready` / `blocked` / `unknown` と終了コード 0 / 2 / 3 を返します。何も
-書き換えません。詳しくは [project → instance の事前検査](scope-migration-preflight.md)
-を参照してください。
+既存の **project scope**（古い方式）から **instance scope**（新しい方式）へ切り替えるには、`agentstack-cutover`（`preflight` / `run --dry-run` / `run` / `rollback`）を使います。手順と中断時の復旧は [project scope から instance scope へ切り替える](instance-scope-cutover.md) を参照してください。低レベルの読み取り専用検査は `agentstack-scope-migrate plan [--json]` でも直接実行でき、Mail の管理形態、project の衝突、引き継ぐ保護、止める writer を確認して `ready` / `blocked` / `unknown`（終了コード 0 / 2 / 3）を返します（[事前検査と低レベル仕様](scope-migration-preflight.md)）。
 
 ## Install と lifecycle
 
@@ -660,6 +642,6 @@ latencyの採取・集計は別の観測なので、この制約から成功や�
 rename・lock・signal/log/sourceのbyteは混ぜません。これは物理ディスクI/Oではありません。
 latencyしか採れなかったrunでJSON処理量の削減や支配要因を確定しないでください。
 
-前後はmode、source、Python/OS、fswatch、consumer、端末、通知設定、本文長、seedを固定し、
+前後はmode、source、Python/OS、signal の監視方式、consumer、端末、通知設定、本文長、seedを固定し、
 同時にtimerやlog/state/guardのcleanupを変えません。最後にoperatorが正規のcleanup/retireを確認します。
 この計測器自身は実identityや実サービスを作成・撤去しません。

@@ -239,6 +239,21 @@ def test_preflight_reports_free_port_as_available(tmp_path):
     assert f"preflight: ORRERY Mail port {port} is available" in result.stdout
 
 
+def test_preflight_finds_uv_in_the_users_local_bin_when_it_is_not_on_path(tmp_path):
+    env = _env_with_working_deps(tmp_path)
+    env.pop("AGENTSTACK_MAIL_ENV", None)
+    env["PATH"] = os.pathsep.join([env["PATH"], "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    home = pathlib.Path(env["HOME"])
+    (home / ".local/bin").mkdir(parents=True)
+    uv = _write_command(home / ".local/bin", "uv", "#!/bin/sh\nexit 0\n")
+
+    result = _run(env, "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert f"uv: {uv} (not on PATH)" in result.stdout
+    assert "uv is required" not in result.stderr
+
+
 def test_preflight_refuses_to_call_an_unprobeable_port_available(tmp_path):
     env = _env_with_working_deps(tmp_path)
     env["AGENTSTACK_PYTHON"] = str(

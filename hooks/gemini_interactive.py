@@ -64,9 +64,9 @@ ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
 CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
-MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "acknowledge_message",
-              "reserve_files", "renew_reservations", "release_reservations",
-              "runtime_status", "show_files", "whois")
+MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
+              "acknowledge_message", "reserve_files", "renew_reservations",
+              "release_reservations", "runtime_status", "show_files", "whois")
 
 
 def _home():
@@ -405,8 +405,6 @@ def _guard_config(cwd):
 
 
 def write_headless_consent_hook(cwd):
-    if sys.platform != "darwin":
-        return
     path = _guard_config(cwd)
     if path.exists() or path.is_symlink():
         raise ValueError("The worktree already has .agents/hooks.json")
@@ -475,7 +473,7 @@ def launch_parent(state):
     if state["gemini_launch"].get("standalone") is True and parent is None:
         return ""
     if (not state["gemini_launch"].get("standalone") and isinstance(parent, str)
-            and child_resume.PROXY_AGENT_NAME.fullmatch(parent)):
+            and child_resume.PROXY_PARENT_AGENT.fullmatch(parent)):
         return parent
     raise ValueError("Antigravity launch parent does not match its saved settings")
 
@@ -693,6 +691,8 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     instructions = []
     if managed_mail:
         recipient = parent or "<recipient agent name>"
+        if "@" in recipient and not recipient.startswith("@"):
+            recipient = f"@{recipient}"
         arguments = json.dumps({"to": [recipient], "subject": "<subject>", "body_md": "<message>"})
         instructions.append(
             "For ORRERY Mail, use the registered `orrery-mail` MCP tool `send_message` "
@@ -1381,7 +1381,8 @@ def _run_guard_hooks(checks, payload, cwd, *, overwrite=None):
             return {"decision": "deny", "reason": f"ORRERY hook timed out ({hook})"}
         if result.returncode:
             reason = getattr(result, "stderr", "").strip()
-            if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
+            if hook == "deny-llm-key-read.py" and reason.startswith((
+                    "MACOS_CONSENT_DENIED:", "TMUX_KILL_SERVER_DENIED:")):
                 return {"decision": "deny", "reason": reason}
             return {"decision": "deny", "reason": f"ORRERY blocked this action ({hook})"}
     return {"decision": "allow", **({"overwrite": overwrite} if overwrite else {})}

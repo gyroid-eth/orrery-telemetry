@@ -120,3 +120,9 @@ Run a self-contained two-server mTLS loopback check (never touching `~/.agentsta
 ```bash
 ./scripts/peer-mail-isolated-pair.sh self-test-loopback
 ```
+
+---
+
+## 7. Known limitations
+
+A Reader on another machine cannot open PDFs or videos larger than 16 MiB.

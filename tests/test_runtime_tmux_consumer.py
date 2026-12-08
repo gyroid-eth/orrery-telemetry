@@ -56,6 +56,67 @@ def test_normal_legacy_effect_uses_pane_id_and_explicit_socket(consumer):
     assert all(argv[1:3]==['-S',str(c.transport.path)] for argv in calls)
 
 
+@pytest.mark.parametrize('scenario', ['ready', 'disabled', 'moved'])
+def test_mail_preflight_pins_reads_to_the_admitted_session_and_pane(consumer, monkeypatch, scenario):
+    c, _, _ = consumer
+    reads = []
+    command = c.transport.command
+    identity = '123|$1|Alpha|1700000000|%1|100'
+
+    def observe(*args, **kwargs):
+        if args[0] == 'list-panes':
+            return command(*args, **kwargs)
+        reads.append(args)
+        if args[0] == 'show-environment':
+            name = args[-1]
+            enabled = scenario == 'disabled' or name == 'AGENTSTACK_GEMINI_INTERACTIVE'
+            return subprocess.CompletedProcess(args, 0 if enabled else 1, f'{name}=1\n' if enabled else '', '')
+        if args[0] == 'display-message':
+            value = identity.replace('|$1|Alpha|', '|$2|Other|') if scenario == 'moved' else identity
+            return subprocess.CompletedProcess(args, 0, value + '\n', '')
+        return subprocess.CompletedProcess(args, 0, 'prompt\n', '')
+
+    monkeypatch.setattr(c.transport, 'command', observe)
+    disabled_flag = ('show-environment', '-t', '$1', 'AGENTSTACK_MAIL_DISABLED')
+    if scenario == 'disabled':
+        assert c.mail_preflight('Alpha') == 'disabled'
+        assert reads == [disabled_flag]
+    elif scenario == 'moved':
+        with pytest.raises(API['TargetError'], match='^TMUX_TARGET_CHANGED$'):
+            c.mail_preflight('Alpha')
+        assert [args[0] for args in reads] == ['show-environment', 'display-message']
+    else:
+        assert c.mail_preflight('Alpha') == f'0|1|{identity}\nprompt\n'
+        assert reads == [
+            disabled_flag,
+            ('display-message', '-p', '-t', '%1', c.mail_preflight.__globals__['MAIL_TARGET']),
+            ('show-environment', '-t', '$1', 'AGENTSTACK_GEMINI_INTERACTIVE'),
+            ('capture-pane', '-t', '%1', '-p', '-S', '-5'),
+        ]
+
+
+def test_mail_submission_rechecks_a_flag_set_after_preflight(consumer, monkeypatch):
+    c, _, _ = consumer
+    identity = '123|$1|Alpha|1700000000|%1|100'
+    command = c.transport.command
+    disabled = False
+
+    def observe(*args, **kwargs):
+        if args[:4] == ('display-message', '-p', '-t', '%1') and args[-1].startswith('#{pid}|'):
+            return subprocess.CompletedProcess(args, 0, identity + '\n', '')
+        if args == ('show-environment', '-t', '$1', 'AGENTSTACK_MAIL_DISABLED'):
+            return subprocess.CompletedProcess(args, int(not disabled), 'AGENTSTACK_MAIL_DISABLED=1\n' if disabled else '', '')
+        assert args[0] in {'list-panes', 'show-environment', 'capture-pane', 'display-message'}
+        return command(*args, **kwargs)
+
+    monkeypatch.setattr(c.transport, 'command', observe)
+    assert c.mail_preflight('Alpha').startswith(f'0|0|{identity}')
+    disabled = True
+    reasons = []
+    assert c.submit_text('%1', 'fixture notice', on_wait=reasons.append, mail_target=identity) == 'refused'
+    assert reasons == ['mail_disabled']
+
+
 def test_initial_only_admission_mutant_is_detected_by_effect_counter(consumer,monkeypatch):
     c,calls,state=consumer;c.command(['capture-pane','-p','-t','Alpha'])
     state['global']=True

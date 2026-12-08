@@ -125,8 +125,9 @@ def serve_reader(session=None, root=None):
                 return self.send(state.get('graph_subject',{}),status=200 if 'graph_subject' in state else 404)
             if path == '/view/message' and state['mail']:
                 return self.send(dict(event=state['mail'], subject='Fixture subject', body=state.get('message_body','Fixture message body'), subject_truncated=False, body_truncated=False))
-            if path == '/view/mail' and state['mail']:
-                return self.send(dict(window='day', direction='both', events=[state['mail']], next_cursor=None))
+            if path == '/view/mail' and (state['mail'] or state.get('mail_page')):
+                return self.send(dict(window='day', direction='both', events=state.get('mail_page') or [state['mail']],
+                                      next_cursor=state.get('mail_next')))
             if path == '/view/history':
                 return self.send(dict(enabled=state.get('history_enabled', True)))
             if path == '/view/quotas':
@@ -134,6 +135,29 @@ def serve_reader(session=None, root=None):
                 return self.send(payload or {}, status=200 if payload else 503)
             if path == '/view/spawn' and state.get('spawn_catalog'):
                 return self.send(state['spawn_catalog'])
+            if path == '/view/peer-snapshot':
+                return self.send(state.get('peer_snapshot') or dict(
+                    configured=False, version=1, machines=[], agents=[], messages=[]))
+            if path.startswith('/view/peer-relay/'):
+                slug, _, tail = path[len('/view/peer-relay/'):].partition('/')
+                entry = state.get('peer_relay', {}).get(slug, {})
+                tail = '/' + tail
+                if tail == '/view/spawn':
+                    catalog = entry.get('catalog')
+                    return self.send(catalog or {'error': 'launch_unavailable'},
+                                     status=200 if catalog else 503)
+                if tail in {'/view/spawn/dirs', '/view/spawn/dir-search'}:
+                    query = parse_qs(urlsplit(self.path).query)
+                    directory = int(query.get('directory', ['0'])[0])
+                    listing = (entry.get('dirs', {}).get(directory) if tail.endswith('/dirs')
+                               else entry.get('search', {}).get((directory, query['q'][0])))
+                    return self.send(listing or {'error': 'folder_unavailable'},
+                                     status=200 if listing else 404)
+                if tail == '/view/spawn/status':
+                    status = entry.get('status')
+                    return self.send(status or {'error': 'launch_unavailable'},
+                                     status=200 if status else 404)
+                return self.send({'ok': False, 'error': 'not_found'}, status=404)
             if path in {'/view/spawn/dirs', '/view/spawn/dir-search'}:
                 query = parse_qs(urlsplit(self.path).query)
                 directory = int(query.get('directory', ['0'])[0])
@@ -192,6 +216,18 @@ def serve_reader(session=None, root=None):
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
             operation = self.path.rsplit('/', 1)[-1]
+            if self.path == '/view/conversation/path':
+                state.setdefault('path_calls', []).append(payload)
+                if 'texts' in payload:
+                    paths = []
+                    for text in payload['texts']:
+                        match = next((item for item in state.get('path_files', [])
+                                      if text.startswith(item)), None)
+                        target = state.get('path_targets', {}).get(match, match)
+                        paths.append({'shown': match, 'path': target} if match else None)
+                    return self.send(dict(ok=True, paths=paths))
+                preview = state.get('path_previews', {}).get(payload.get('path'))
+                return self.send(preview or dict(ok=False, error='preview_path_denied'))
             if self.path == '/view/terminal/session':
                 if not state.get('session'):
                     return self.send(dict(error='input_unavailable'), status=503)
@@ -205,7 +241,7 @@ def serve_reader(session=None, root=None):
                         computer_use=dict(value='view' if stopped else ('off' if state.get('computer_off') else None), action=effect, options=['off', 'view', 'control'],
                                           reason='', observation='' if stopped else 'Screen relay mode could not be verified', unavailable=state.get('computer_unavailable', {})),
                         browser_use=dict(value='off', action=effect, options=['off', 'temporary'],
-                                         reason='', observation='', unavailable={'personal':'My Chrome is unavailable'}),
+                                         reason='', observation='', unavailable={'personal':'My Browser is unavailable'}),
                     )
                     features = {'permission_batch':True} if state.get('permission_batch') else {}
                     resume_fields = {} if not payload.get('resume') else dict(
@@ -221,6 +257,11 @@ def serve_reader(session=None, root=None):
                     return self.send(dict(response, result='resumed', warning=''))
                 return self.send(dict(response, result='restarted', warning=''))
             state['calls'].append((operation, payload))
+            if self.path.startswith('/view/peer-relay/') and self.path.endswith('/view/spawn'):
+                state.setdefault('peer_posts', []).append((self.path, payload))
+                slug = self.path.split('/')[3]
+                receipt = state.get('peer_relay', {}).get(slug, {}).get('receipt')
+                return self.send(receipt or {'state': 'unknown'})
             if self.path == '/view/spawn' and state.get('spawn_receipt'):
                 return self.send(state['spawn_receipt'])
             contract = terminal_contract()

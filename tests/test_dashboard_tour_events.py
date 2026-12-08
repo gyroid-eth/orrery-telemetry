@@ -204,7 +204,7 @@ def test_edge_notification_requires_current_successfully_rendered_response(ok, h
       function renderDrawerThread(){}function renderDrawerError(){}
     """
     js += f"async function fetch(){{{'_edSeq++;' if stale else ''}return {{ok:{str(http_ok).lower()},json:async()=>({json.dumps({'ok':ok,'messages':[]})})}};}}"
-    js += function('openDrawer') + "openDrawer('A','B').then(()=>console.log(JSON.stringify(events)));"
+    js += function('edgeThreadTarget') + function('openDrawer') + "openDrawer('A','B').then(()=>console.log(JSON.stringify(events)));"
     assert actions(run(js)) == expected
 
 

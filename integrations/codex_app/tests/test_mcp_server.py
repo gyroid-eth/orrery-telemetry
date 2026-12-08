@@ -36,6 +36,11 @@ class FakeAgentMail:
     def send_message(self, **kwargs):
         return self._record("send_message", kwargs, {"count": 1})
 
+    def reply_message(self, **kwargs):
+        return self._record(
+            "reply_message", kwargs, {"id": 9, "reply_to": kwargs["message_id"]}
+        )
+
     def acknowledge_message(self, **kwargs):
         return self._record(
             "acknowledge_message", kwargs, {"message_id": kwargs["message_id"]}
@@ -354,6 +359,7 @@ def test_stdio_server_lists_only_allowlisted_tools_and_rejects_passthrough(tmp_p
         "bootstrap",
         "fetch_inbox",
         "send_message",
+        "reply_message",
         "acknowledge_message",
         "reserve_files",
         "renew_reservations",
@@ -452,7 +458,7 @@ def test_mcp_server_script_runs_directly_without_plugin_root_env(tmp_path):
     assert result.returncode == 0
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert responses[0]["result"]["serverInfo"]["name"] == "agentstack"
-    assert len(responses[1]["result"]["tools"]) == 10
+    assert len(responses[1]["result"]["tools"]) == 11
     status = responses[2]["result"]["structuredContent"]
     assert status["external_id"] == "codex:session-example"
     assert "owner-secret" not in result.stdout
@@ -632,3 +638,78 @@ def test_send_message_forwards_wake_and_rejects_invalid_values(tmp_path):
         body_md="Body",
     )
     assert "wake" not in sent_payloads[-1]["params"]["arguments"]
+
+
+def test_reply_message_injects_binding_and_supports_peer_recipients(tmp_path):
+    proxy, mail = _proxy(tmp_path)
+    proxy.bootstrap("session-example")
+
+    default_reply = _dispatch(
+        proxy, "reply_message", {"message_id": 7, "body_md": "Got it"}
+    )
+    peer_reply = _dispatch(
+        proxy,
+        "reply_message",
+        {
+            "message_id": 7,
+            "body_md": "Cross-host reply",
+            "to": ["PeerAgent@peer-host"],
+            "cc": ["Quiet-Curie"],
+            "subject_prefix": "RE:",
+        },
+    )
+
+    assert default_reply == {"id": 9, "reply_to": 7}
+    assert peer_reply == {"id": 9, "reply_to": 7}
+    assert mail.calls == [
+        (
+            "reply_message",
+            {
+                "project_key": "/workspace/example",
+                "agent_name": "Calm-Noether",
+                "registration_token": "owner-secret",
+                "message_id": 7,
+                "body_md": "Got it",
+                "to": None,
+                "cc": None,
+                "bcc": None,
+                "subject_prefix": "Re:",
+            },
+        ),
+        (
+            "reply_message",
+            {
+                "project_key": "/workspace/example",
+                "agent_name": "Calm-Noether",
+                "registration_token": "owner-secret",
+                "message_id": 7,
+                "body_md": "Cross-host reply",
+                "to": ["PeerAgent@peer-host"],
+                "cc": ["Quiet-Curie"],
+                "bcc": None,
+                "subject_prefix": "RE:",
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"message_id": 0, "body_md": "ok"},
+        {"message_id": -3, "body_md": "ok"},
+        {"message_id": True, "body_md": "ok"},
+        {"message_id": "7", "body_md": "ok"},
+        {"message_id": 7, "body_md": ""},
+        {"message_id": 7, "body_md": "ok", "subject_prefix": ""},
+        {"message_id": 7, "body_md": "ok", "to": ["bad name!"]},
+        {"message_id": 7, "body_md": "ok", "cc": ["missing-host@"]},
+        {"message_id": 7, "body_md": "ok", "bcc": [123]},
+    ],
+)
+def test_reply_message_rejects_invalid_arguments(tmp_path, arguments):
+    proxy, mail = _proxy(tmp_path)
+    proxy.bootstrap("session-example")
+    with pytest.raises(ProxyError):
+        _dispatch(proxy, "reply_message", arguments)
+    assert mail.calls == []

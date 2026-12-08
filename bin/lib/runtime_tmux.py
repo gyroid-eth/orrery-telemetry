@@ -765,6 +765,84 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return EXIT_GENERATION_UNREADABLE, interrupted
     return EXIT_INPUT_UNCONFIRMED, interrupted
 
+def _text_refusal(reason):
+    if reason in ('agent_working', 'agent-working'):
+        return 'The agent is busy. Wait for its input prompt and try again.'
+    if reason in ('agent-waiting', 'modal-open', 'editor_waiting', 'editor_compacting'):
+        return 'The agent is waiting for an answer. Finish that first.'
+    if reason in ('editor_not_empty', 'draft-continues', 'draft_not_confirmed', 'editor_changed'):
+        return 'The agent has an unsent draft. Clear it and try again.'
+    if reason in ('pane_locked',):
+        return 'The agent input is in use. Try again.'
+    if reason in ('pane_changed', 'input_not_found', 'input-not-found', 'editor-scrolled'):
+        return "The agent's terminal changed. Try again."
+    return 'The effort command could not be sent. Try again.'
+
+
+def submit_terminal_text(command, admit, pane, text, *, activity=None):
+    """Send one non-Mail line (an effort command) without bypassing the guard.
+
+    The pane submission protocol refuses a working agent, an approval or question
+    prompt, an existing draft, a slash picker that cannot be verified, and a
+    pane whose launch changed. ``admit`` re-checks the same launch immediately
+    before any key is sent. Returns ``None`` only when the editor confirmed the
+    submission; otherwise a short reason the dashboard can show as-is.
+    """
+    submission = module_api('pane_submission')
+    modal_activity = module_api('terminal_state')['current_modal_activity']
+    entered = False
+    reason = 'input_not_found'
+
+    # The submission guard intentionally sends Mail while a turn is running.
+    # An effort command must not: check the existing modal/screen parser first,
+    # before any paste can land in an approval prompt.
+    observed = {}
+
+    def remember(metadata, lines):
+        observed.update(metadata=metadata, lines=lines)
+
+    try:
+        view = submission['capture'](command, pane, on_frame=remember)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        view = None
+    if observed:
+        plain = [submission['SGR'].sub('', line) for line in observed['lines']]
+        state = activity('\n'.join(plain)) if activity else None
+        refused = terminal_exit_guard(
+            view, plain, activity=activity, modal_activity=modal_activity,
+            running=bool(view and view.running) or state == 'work', state=state)
+        if refused:
+            return _text_refusal(refused)
+
+    def guarded_command(*args, **kwargs):
+        nonlocal entered
+        result = command(*args, **kwargs)
+        key = None
+        if len(args) == 4 and args[:3] == ('send-keys', '-t', pane):
+            key = args[3]
+        elif (len(args) == 7 and args[:4] == ('if-shell', '-F', '-t', pane)
+              and args[6] == f"display-message -p {submission['KEY_REFUSED']}"):
+            if args[5] in (f'send-keys -t {pane} C-m', f'send-keys -t {pane} Tab'):
+                key = args[5].rsplit(' ', 1)[1]
+        if (not result.returncode and key in ('C-m', 'Tab')
+                and (result.stdout or '').strip() != submission['KEY_REFUSED']):
+            entered = True
+        return result
+
+    def on_wait(value):
+        nonlocal reason
+        reason = value
+
+    status = submission['submit'](guarded_command, admit, pane, text,
+                                  require_idle=True, discard_unsubmitted=True,
+                                  on_wait=on_wait)
+    if status == 'accepted':
+        return None
+    if status == 'unknown' and entered:
+        return 'The effort command was sent, but the agent did not confirm it. Check its prompt.'
+    return _text_refusal(reason)
+
+
 def identity_digest(target,principal,proof):
     return module_api('runtime_delivery')['digest'](
         dict(version=1,target=target,principal=principal,proof=proof))

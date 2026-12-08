@@ -215,6 +215,9 @@ def main(argv):
         factory=runpy.run_path(str(Path(__file__).with_name('legacy_consumer.py')))['LegacyConsumer']
         consumer=factory(home,transport_api=api)
         if argv and argv[0]=='stop-group':consumer.stop_group(argv[1]);return 0
+        if len(argv) == 2 and argv[0] == 'mail-preflight':
+            print(consumer.mail_preflight(argv[1]))
+            return 0
         if argv and argv[0]=='submit-input':
             notice = None
             retry_pending = False

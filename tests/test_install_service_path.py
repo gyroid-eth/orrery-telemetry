@@ -12,6 +12,7 @@ import pathlib
 import re
 import shlex
 import subprocess
+import sys
 from contextlib import contextmanager
 
 import pytest
@@ -22,11 +23,10 @@ INSTALLER = ROOT / "scripts" / "install.sh"
 DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
-def test_dashboard_only_payload_copies_and_updates_internal_reader(tmp_path):
+def _install_dashboard_only_payload(target):
     text = INSTALLER.read_text()
     body = text.split('install_payload() {', 1)[1].split('\n}\n', 1)[0]
-    target = tmp_path / 'install'
-    (target / 'bin').mkdir(parents=True)
+    (target / 'bin').mkdir(parents=True, exist_ok=True)
     variables = {
         'TIER': 'tier0', 'DRY_RUN': 'false', 'REPO_ROOT': str(ROOT),
         'SCRIPT_DIR': str(ROOT / 'scripts'), 'INSTALL_DIR': str(target),
@@ -37,23 +37,54 @@ def test_dashboard_only_payload_copies_and_updates_internal_reader(tmp_path):
         'RUNTIME_SCHEMA_SOURCE': str(ROOT / 'packages/agentstack_mail/src/agentstack_mail/schema_contract.py'),
         'RUNTIME_FIXTURE_SOURCE': str(ROOT / 'packages/agentstack_mail/fixtures/global-server-s2a.json'),
     }
+    payload_lists = [
+        re.search(rf'^{name}=\(\n.*?^\)', text, re.M | re.S).group()
+        for name in ('RUNTIME_CLIENT_CONTRACT_SOURCES', 'RUNTIME_PUBLIC_ENTRY_SOURCES')
+    ]
     script = '\n'.join(['set -e', *[key + '=' + shlex.quote(value) for key, value in variables.items()],
-        'RUNTIME_CLIENT_CONTRACT_SOURCES=()', 'RUNTIME_PUBLIC_ENTRY_SOURCES=()',
+        *payload_lists,
         'plan() { :; }', 'copy_core_tree() { :; }',
         'install_payload() {' + body + '\n}', 'install_payload'])
+    done = subprocess.run(['/bin/bash', '-c', script], cwd='/', stdin=subprocess.DEVNULL,
+        env={'HOME': str(target.parent), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'},
+        text=True, capture_output=True, timeout=10)
+    assert done.returncode == 0, done.stderr
+
+
+def test_dashboard_only_payload_copies_and_updates_internal_reader(tmp_path):
+    target = tmp_path / 'install'
+    target.mkdir()
     private = target / 'private-config'
     private.write_bytes(b'keep configuration bytes')
     for _ in range(2):
-        done = subprocess.run(['/bin/bash', '-c', script], cwd='/', stdin=subprocess.DEVNULL,
-            env={'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'},
-            text=True, capture_output=True, timeout=10)
-        assert done.returncode == 0, done.stderr
+        _install_dashboard_only_payload(target)
         assert (target / 'hooks/llm_secret_reader.py').read_bytes() == (ROOT / 'hooks/llm_secret_reader.py').read_bytes()
         assert (target / 'hooks/native_connections.py').read_bytes() == (ROOT / 'hooks/native_connections.py').read_bytes()
         assert private.read_bytes() == b'keep configuration bytes'
         if _ == 0:
             (target / 'hooks/llm_secret_reader.py').write_bytes(b'old installed reader')
             (target / 'hooks/native_connections.py').write_bytes(b'old installed connection rules')
+
+
+def test_dashboard_only_installed_cutover_payload(tmp_path):
+    target = tmp_path / 'install'
+    _install_dashboard_only_payload(target)
+    (target / 'env.sh').write_text('export AGENTSTACK_PORT=35123\n')
+    probe = """
+from pathlib import Path
+from bin.lib import cutover_wrapper, scope_migrate
+
+home = Path.cwd()
+blocker = cutover_wrapper._payload_blocker(home)
+assert not blocker, blocker
+assert scope_migrate.read_settings(home)["AGENTSTACK_PORT"] == ("present-value", "35123")
+"""
+    result = subprocess.run(
+        [sys.executable, '-B', '-c', probe], cwd=target,
+        env={'HOME': str(tmp_path), 'PYTHONPATH': str(ROOT / 'packages/agentstack_mail/src')},
+        text=True, capture_output=True, timeout=35,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _codex_path_block() -> str:

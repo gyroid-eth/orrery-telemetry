@@ -21,6 +21,7 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 HTTP_TIMEOUT = 3
 MAX_PARALLEL = 2
 MAX_INPUT_MODALITIES = 32
+_declared_efforts = runpy.run_path(str(Path(__file__).with_name('native_connections.py')))['declared_efforts']
 
 
 def dynamic(spec):
@@ -106,6 +107,24 @@ def input_modalities(value):
     return [item for item in ('text', 'image') if item in value]
 
 
+def model_efforts(row):
+    """Read the optional Models.dev reasoning declaration used by Go."""
+    capabilities = row.get('capabilities')
+    reasoning = capabilities.get('reasoning') if isinstance(capabilities, dict) else None
+    if not isinstance(reasoning, dict):
+        return None
+    if reasoning.get('supported') is False:
+        return []
+    if reasoning.get('supported') is not True:
+        return None
+    if not reasoning.get('effort'):
+        return []
+    levels, _ = _declared_efforts({'efforts': reasoning['effort']}, row['id'])
+    if levels and reasoning.get('toggle') is True and 'none' not in levels and 'off' not in levels:
+        return ['none', *levels]
+    return levels
+
+
 def parse_models(payload):
     values = payload.get('data') if isinstance(payload, dict) else None
     if not isinstance(values, list) or not values:
@@ -130,7 +149,8 @@ def parse_models(payload):
             'model_state': 'unloaded' if state == 'unloaded' else 'loaded' if state == 'loaded' else 'available',
             **({'meta': {'n_ctx': value['meta']['n_ctx']}} if isinstance(value.get('meta'), dict)
                 and type(value['meta'].get('n_ctx')) is int else {}),
-            **({'architecture': {'input_modalities': inputs}} if inputs is not None else {})})
+            **({'architecture': {'input_modalities': inputs}} if inputs is not None else {}),
+            **({'efforts': levels} if (levels := model_efforts(value)) is not None else {})})
     return result
 
 

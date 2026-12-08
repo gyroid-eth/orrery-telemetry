@@ -198,6 +198,8 @@ def test_api_docs_state_the_served_api_generation_and_when_it_changes() -> None:
     assert '"api": API_GENERATION' in source, "/api/version must use the shared generation"
     generation = definitions[0]
     assert all(generation in versions for versions in SUPPORTED_APIS.values())
+    for rel in ("README.md", "README.en.md"):
+        assert f"API {generation}" in _read(rel), f"{rel} shows another API generation"
     for rel, rule in (("docs/api.md", "互換の世代"), ("docs/api.en.md", "compatibility generation")):
         doc = _read(rel)
         assert f'"api":{generation}}}' in doc, f"{rel} shows another api generation"

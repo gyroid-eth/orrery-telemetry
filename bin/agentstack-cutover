@@ -1,0 +1,25 @@
+#!/bin/bash
+# Orchestrated cutover wrapper for the project -> instance Mail migration.
+# Delegates preflight, backup/apply, and rollback to bin/agentstack-scope-migrate.
+set -euo pipefail
+umask 077
+
+export PYTHONDONTWRITEBYTECODE=1
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+install_dir="$(cd "$script_dir/.." && pwd -P)"
+env_file="$install_dir/env.sh"
+reader="$install_dir/hooks/installed-env.py"
+python_bin="${AGENTSTACK_PYTHON:-}"
+if [[ -z "$python_bin" && -f "$reader" && -f "$env_file" ]]; then
+  python_bin="$(python3 "$reader" value AGENTSTACK_PYTHON "$env_file" 2>/dev/null || true)"
+fi
+if [[ "$python_bin" != /* || ! -x "$python_bin" ]]; then
+  python_bin="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -z "$python_bin" ]]; then
+  printf '%s\n' 'Python 3 is required to run agentstack-cutover.' >&2
+  exit 3
+fi
+export AGENTSTACK_HOME="${AGENTSTACK_HOME:-$install_dir}"
+exec "$python_bin" "$script_dir/lib/cutover_wrapper.py" "$@"

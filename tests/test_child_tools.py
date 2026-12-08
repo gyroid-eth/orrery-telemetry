@@ -914,17 +914,27 @@ def test_codex_defaults_check_the_merged_overlay_without_echoing_config(tmp_path
     assert overlay_text.strip() not in result.stdout + result.stderr
 
 
-def test_launcher_defaults_partial_omission_is_in_output_prompt_and_effective_record(tmp_path):
+@pytest.mark.parametrize("setting", [None, "on", "off"])
+def test_launcher_defaults_partial_omission_is_in_output_prompt_and_effective_record(tmp_path, setting):
     env, workdir = _env(tmp_path)
     env["AGENTSTACK_CHILD_DEFAULT_TOOLS"] = "browser,mcp:missing"
-    result = _launch(tmp_path, env, workdir, "DefaultBrowser")
+    flags = ()
+    if setting:
+        env["AGENTSTACK_CHILD_DEFAULT_TOOLS"] += ",efficient-file-io:on"
+    if setting == "off":
+        flags = ("--tools", "efficient-file-io:off")
+    result = _launch(tmp_path, env, workdir, "DefaultBrowser", *flags)
     assert result.returncode == 0, result.stderr
     assert "--chrome" in _inner(env)
     notice = "Default tool mcp:missing is unavailable on this machine and was omitted."
     assert notice in result.stderr
     assert notice in _log_text(env)
+    assert ("reserve every target before running a script" in _log_text(env)) == (setting == "on")
     record = json.loads(_records(env, "DefaultBrowser")[0].read_text())
-    assert record["tools"] == {"browser": {"device": ""}}
+    expected = {"browser": {"device": ""}}
+    if setting:
+        expected["efficient_file_io"] = setting == "on"
+    assert record["tools"] == expected
 
 
 def test_launcher_all_defaults_omitted_still_launches_and_announces_it(tmp_path):
@@ -1266,6 +1276,25 @@ def test_api_explicit_empty_tools_suppresses_installer_defaults(payload):
 
 def test_api_empty_selection_keeps_other_providers_legacy_launcher_arguments():
     assert server._spawn_tools_args({"tools": {}}, "gemini", False, "") == ((), None)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "gemini", "dsh", "hermes"])
+def test_efficient_file_io_preserves_the_off_prompt_and_tool_selection(provider):
+    def prompt(spec):
+        return subprocess.check_output([sys.executable, str(ROOT / "hooks/child_tools.py"),
+                                       "prompt", "--spec", json.dumps(spec), "--provider", provider])
+
+    baseline = _spec(tools={"browser_mode": "off"})
+    off = _spec(tools={**baseline["tools"], "efficient_file_io": False})
+    assert prompt(off) == prompt(baseline)
+    for enabled, mode in [(False, "off"), (True, "on")]:
+        selection = {"efficient_file_io": enabled}
+        assert server._spawn_tools_args({"tools": selection}, provider, False, "") == (
+            ("--tools", f"efficient-file-io:{mode}"), None)
+        spec = _spec(tools=child_tools.parse_cli([f"efficient-file-io:{mode}"]))
+        assert spec["tools"] == selection and not child_tools.restrictive(spec)
+        assert bool(prompt(spec)) is enabled
+    assert server._spawn_tools_args({"tools": {"efficient_file_io": "on"}}, provider, False, "")[1]
 
 
 def test_api_passes_chrome_extension_selection_to_codex_launcher():

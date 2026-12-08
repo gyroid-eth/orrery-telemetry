@@ -33,10 +33,11 @@ def _child(runtime: Path, registration: dict, *, parent: str | None) -> Path:
     return state
 
 
-def test_the_parent_survives_exit_and_reaches_the_resumed_proxy(resume):  # noqa: F811
+@pytest.mark.parametrize("parent", [PARENT, f"{PARENT}@peer-b"])
+def test_the_parent_survives_exit_and_reaches_the_resumed_proxy(resume, parent):  # noqa: F811
     runtime, registration, launches, _calls = resume
-    state = _child(runtime, registration, parent=PARENT)
-    assert json.loads(state.read_text())["parent_agent"] == PARENT
+    state = _child(runtime, registration, parent=parent)
+    assert json.loads(state.read_text())["parent_agent"] == parent
 
     result = server.do_resume(NAME)
 
@@ -44,7 +45,9 @@ def test_the_parent_survives_exit_and_reaches_the_resumed_proxy(resume):  # noqa
     config = json.loads((runtime / "child-agents" / f"{NAME}.mcp.json").read_text())
     assert config["mcpServers"]
     for proxy in config["mcpServers"].values():
-        assert proxy["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] == PARENT
+        assert proxy["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] == parent
+    if "@" in parent:
+        assert f"PARENT_AGENT={parent}" in launches[0]
 
 
 def test_a_child_with_no_recorded_parent_is_resumed_without_one(resume):  # noqa: F811
@@ -87,7 +90,8 @@ def test_recording_refuses_a_parent_the_proxy_cannot_carry(tmp_path):
     assert "parent_agent" not in json.loads((runtime / "child-agents" / f"{NAME}.json").read_text())
 
 
-@pytest.mark.parametrize("parent", [PARENT, None], ids=["child", "standalone"])
+@pytest.mark.parametrize("parent", [PARENT, f"{PARENT}@peer-b", None],
+                         ids=["child", "remote-parent", "standalone"])
 def test_a_resumed_codex_home_names_the_recorded_parent(tmp_path, parent):
     """The dashboard's Codex resume rebuilds the home without naming a parent."""
     runtime = tmp_path / "runtime"

@@ -1100,6 +1100,27 @@ say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# ssh の非 login shell では uv が PATH に無いことがある。preflight と
+# provisioning の両方がこの 1 つの解決結果を使う。
+UV_BIN=""
+find_uv() {
+  [[ -n "$UV_BIN" ]] && return 0
+  local found
+  found="$(command -v uv 2>/dev/null || true)"
+  if [[ -z "$found" ]]; then
+    local candidate
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+      if [[ -x "$candidate" ]]; then
+        found="$candidate"
+        say "uv: $found (not on PATH)"
+        break
+      fi
+    done
+  fi
+  [[ -n "$found" ]] || return 1
+  UV_BIN="$found"
+}
+
 # Show actual changes only for these documented, non-secret settings. Never
 # dump arbitrary saved settings: other values may contain credentials.
 report_setting_changes() {
@@ -2429,8 +2450,10 @@ mail_update_decide() {
 }
 
 check_dependencies() {
-  if ! command -v fswatch >/dev/null 2>&1; then
-    warn "optional dependency 'fswatch' not found; mail watcher will use polling"
+  local mail_event_tool=fswatch
+  if [[ "$PREFLIGHT_OS" == "Linux" ]]; then mail_event_tool=inotifywait; fi
+  if ! command -v "$mail_event_tool" >/dev/null 2>&1; then
+    warn "optional dependency '$mail_event_tool' not found; mail watcher will use polling"
   fi
   if [[ "$PREFLIGHT_OS" == "Darwin" ]] && [[ "$TERMINAL" != "none" ]]; then
     if [[ ! -d /Applications/Ghostty.app && ! -d "$HOME/Applications/Ghostty.app" ]] && ! command -v ghostty >/dev/null 2>&1; then
@@ -2447,7 +2470,7 @@ check_agent_mail_provisioning_dependencies() {
      [[ -n "$NATIVE_MAIL_VENV_EXPLICIT" ]]; then
     return 0
   fi
-  if ! command -v uv >/dev/null 2>&1; then
+  if ! find_uv; then
     PREFLIGHT_ERRORS=()
     preflight_error "uv is required to provision ORRERY Mail. Install it from https://docs.astral.sh/uv/getting-started/installation/ and re-run install.sh."
     preflight_finish
@@ -3013,11 +3036,13 @@ install_payload() {
     # Dashboard catalog imports both native generators when configured.
     plan "copy internal credential reader -> $HOOKS_DIR/llm_secret_reader.py"
     plan "copy native catalog helpers -> $HOOKS_DIR"
+    plan "copy cutover settings reader -> $HOOKS_DIR/installed-env.py"
     if [[ "$DRY_RUN" != true ]]; then
       mkdir -p "$HOOKS_DIR"
       cp "$REPO_ROOT/hooks/llm_secret_reader.py" "$HOOKS_DIR/llm_secret_reader.py"
       cp "$REPO_ROOT/hooks/native_connections.py" "$HOOKS_DIR/native_connections.py"
       cp "$REPO_ROOT/hooks/native_server_models.py" "$HOOKS_DIR/native_server_models.py"
+      cp "$REPO_ROOT/hooks/installed-env.py" "$HOOKS_DIR/installed-env.py"
     fi
   fi
   copy_core_tree "$REPO_ROOT/dashboard" "$DASHBOARD_DIR" "dashboard"
@@ -3067,12 +3092,21 @@ install_payload() {
     if [[ -f "$REPO_ROOT/bin/lib/scope_migrate_checks.py" ]]; then
       cp "$REPO_ROOT/bin/lib/scope_migrate_checks.py" "$BIN_DIR/lib/scope_migrate_checks.py"
     fi
+    # apply/rollback publish the converted pair from the installed payload, so
+    # the matching checkout-only modules ship beside the CLI. The recorded Mail
+    # virtualenv supplies agentstack_mail and its dependencies.
+    cp "$REPO_ROOT/bin/lib/scope_migrate_data.py" "$BIN_DIR/lib/scope_migrate_data.py"
+    cp "$REPO_ROOT/bin/lib/scope_migrate_signals.py" "$BIN_DIR/lib/scope_migrate_signals.py"
+    mkdir -p "$INSTALL_DIR/scripts/lib"
+    cp "$REPO_ROOT/scripts/lib/scope_migrate_apply.py" "$INSTALL_DIR/scripts/lib/scope_migrate_apply.py"
+    cp "$REPO_ROOT/bin/agentstack-cutover" "$BIN_DIR/agentstack-cutover"
+    cp "$REPO_ROOT/bin/lib/cutover_wrapper.py" "$BIN_DIR/lib/cutover_wrapper.py"
     cp "$REPO_ROOT/scripts/lib/launchd_helpers.sh" "$BIN_DIR/lib/launchd_helpers.sh"
     mkdir -p "$BIN_DIR/lib/scope_namespace"
     cp "$REPO_ROOT/bin/lib/scope_namespace/__init__.py" "$BIN_DIR/lib/scope_namespace/__init__.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/namespace_plan.py" "$BIN_DIR/lib/scope_namespace/namespace_plan.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/utils.py" "$BIN_DIR/lib/scope_namespace/utils.py"
-    chmod +x "$BIN_DIR/agentstack-scope-migrate"
+    chmod +x "$BIN_DIR/agentstack-scope-migrate" "$BIN_DIR/agentstack-cutover"
     cp "$REPO_ROOT/bin/lib/agentstack-scientists.sh" "$BIN_DIR/lib/agentstack-scientists.sh"
     rm -f "$BIN_DIR/lib/agentstack-managed-block.sh"
     cp "$REPO_ROOT/bin/agent-start" "$BIN_DIR/agent-start"
@@ -3551,8 +3585,8 @@ ensure_native_mail_candidate() {
       die "bundled ORRERY Mail package is dirty; build a candidate from an exact clean commit"
   fi
   local uv_bin
-  uv_bin="$(command -v uv 2>/dev/null || true)"
-  [[ -n "$uv_bin" ]] || die "uv is required to install ORRERY Mail"
+  find_uv || die "uv is required to install ORRERY Mail"
+  uv_bin="$UV_BIN"
   mkdir -p "$(dirname "$NATIVE_MAIL_VENV")"
   if ! "$uv_bin" venv --python "$PYTHON_BIN" "$NATIVE_MAIL_VENV"; then
     die "failed to create ORRERY Mail candidate venv: $NATIVE_MAIL_VENV"
@@ -5918,13 +5952,13 @@ stop_supervised_background() {
 }
 
 verify_dashboard_service() {
-  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/agents"
+  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/version"
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
   if "$PYTHON_BIN" "$REPO_ROOT/dashboard/systemd_dashboard.py" ready "$PORT"; then
     SERVICE_HEALTHY=true
-    say "dashboard healthy: http://127.0.0.1:$PORT/api/agents"
+    say "dashboard healthy: http://127.0.0.1:$PORT/api/version"
   else
     SERVICE_HEALTHY=false
     warn "dashboard service did not become healthy; install files and managed blocks were still completed"
@@ -6065,7 +6099,8 @@ for rel in ("hooks", "skills", "dashboard", "bin", "codex", "claude", "integrati
 # Only these fresh preparation files are core-owned; other templates/scripts
 # under the install root may belong to the operator or optional installers.
 for rel in ("templates/fresh/claude/CLAUDE.md", "templates/fresh/codex/AGENTS.md",
-            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py"):
+            "scripts/codex_plugin_trust.py", "scripts/build-codex-app-marketplace.py",
+            "scripts/lib/scope_migrate_apply.py"):
     path = install_dir / rel
     if path.is_file() or path.is_symlink():
         owned_files.append(str(path))
@@ -6317,7 +6352,8 @@ def _resolved_tool(name):
     if not found:
         return None
     try:
-        real = pathlib.Path(found).resolve(strict=True)
+        candidate = pathlib.Path(found)
+        real = candidate.resolve(strict=True)
         info = real.stat()
     except OSError:
         return None
@@ -6325,23 +6361,24 @@ def _resolved_tool(name):
         return None
     if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
         return None
-    # A writable ancestor lets another account replace the whole directory,
-    # so a safe 0755 file under a 0777 parent is still not a trusted tool.
-    # Sticky system directories such as /tmp are allowed: another user cannot
-    # replace a root- or user-owned entry there.
-    ancestor = real.parent
-    while True:
-        try:
-            parent_info = ancestor.stat()
-        except OSError:
-            return None
-        if ancestor != ancestor.parent and parent_info.st_uid not in (0, os.getuid()):
-            return None
-        if parent_info.st_mode & 0o022 and not parent_info.st_mode & 0o1000:
-            return None
-        if ancestor == ancestor.parent:
-            break
-        ancestor = ancestor.parent
+    # A world-writable ancestor lets another account replace the whole
+    # directory, so a safe 0755 file under a 0777 parent is still not a
+    # trusted tool. Standard Homebrew directories (0775, owned by the user or
+    # root) and sticky system directories such as /tmp are allowed.
+    for start in (candidate.parent, real.parent):
+        ancestor = start
+        while True:
+            try:
+                parent_info = ancestor.stat()
+            except OSError:
+                return None
+            if ancestor != ancestor.parent and parent_info.st_uid not in (0, os.getuid()):
+                return None
+            if parent_info.st_mode & 0o002 and not parent_info.st_mode & 0o1000:
+                return None
+            if ancestor == ancestor.parent:
+                break
+            ancestor = ancestor.parent
     return str(real)
 
 
@@ -6353,6 +6390,14 @@ manifest["resolved_tools"] = {
                  else ("tmux", "lsof", "systemd-run", "systemctl"))
     if shutil.which(name)
 }
+codex_app_dir = install_dir / "integrations" / "codex_app"
+if codex_app_dir.is_dir() and not codex_app_dir.is_symlink():
+    bridge_manifest = codex_app_dir / "install-state.json"
+    manifest.setdefault("integrations", {})["codex_app"] = {
+        "install_dir": str(codex_app_dir),
+        "mode": "bridge" if bridge_manifest.is_file() else "child-mcp-proxy",
+        "bridge_manifest": str(bridge_manifest) if bridge_manifest.is_file() else "",
+    }
 manifest["env"].update({
     "AGENTSTACK_MAIL_DIR": "$NATIVE_MAIL_SERVICE_ROOT",
     "AGENTSTACK_MAIL_STATE_ROOT": "$NATIVE_MAIL_STATE_ROOT",
@@ -6389,6 +6434,80 @@ protection_restart_guidance() {
     return 0
   fi
   warn "Protection cutover: finish work or release active reservations before changing roots; restart affected coordinated sessions together because relative reservation names can change."
+}
+
+ensure_peer_mail_created_at_file() {
+  local cfg_path="$1"
+  [[ -n "$cfg_path" && -f "$cfg_path" && ! -L "$cfg_path" ]] || return 0
+  local mode="apply"
+  if [[ "${DRY_RUN:-false}" == true ]]; then
+    mode="dry-run"
+  fi
+  local rc=0
+  "$PYTHON_BIN" - "$cfg_path" "$mode" <<'PY' || rc=$?
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+
+cfg_path = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+try:
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit(0)
+existing = data.get("created_at")
+if type(existing) is int and existing >= 0:
+    sys.exit(0)
+if mode == "dry-run":
+    sys.exit(10)
+data["created_at"] = int(time.time())
+try:
+    file_mode = cfg_path.stat().st_mode & 0o777
+except OSError:
+    file_mode = 0o600
+payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=f".{cfg_path.name}.", suffix=".tmp")
+try:
+    try:
+        os.fchmod(fd, file_mode)
+    except AttributeError:
+        os.chmod(tmp_name, file_mode)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_name, cfg_path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+  if [[ "$rc" -eq 10 ]]; then
+    plan "record created_at timestamp in $cfg_path"
+    return 0
+  fi
+  return "$rc"
+}
+
+ensure_peer_mail_created_at() {
+  local explicit_cfg="${AGENTSTACK_MAIL_PEER_CONFIG:-}"
+  local default_cfg=""
+  if [[ -n "$explicit_cfg" ]]; then
+    ensure_peer_mail_created_at_file "$explicit_cfg"
+  fi
+  if [[ -n "${MAIL_DB:-}" ]]; then
+    default_cfg="$(dirname "$MAIL_DB")/peer-mail.json"
+    if [[ "$default_cfg" != "$explicit_cfg" ]]; then
+      ensure_peer_mail_created_at_file "$default_cfg"
+    fi
+  fi
 }
 
 main() {
@@ -6500,6 +6619,7 @@ PY
   install_gemini_skill_links
   render_installed_templates
   ensure_native_agentstack_mail
+  ensure_peer_mail_created_at
   say "ORRERY Mail requested-name handling: honored (passthrough)"
   write_enrollment_connection_profile
   write_env_file

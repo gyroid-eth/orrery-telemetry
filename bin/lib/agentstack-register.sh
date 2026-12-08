@@ -657,18 +657,6 @@ ags_apply_contact_policy() {
   fi
 }
 
-# Three-valued name availability: a name we cannot check is NOT a free name.
-# Prints one of: available | occupied | unknown
-#
-# whois signals all three through an error channel, so the error TEXT decides:
-#   - "Agent '<name>' not found in project ..."   -> available (server answered)
-#   - "requires registration_token for agent ..." -> occupied (token-strict
-#     server confirming the agent exists but refusing an unauthenticated read)
-#   - empty response, transport failure, anything else -> unknown
-#
-# Previously every error mapped to "does not exist", so an auth error or a
-# timeout read as "this name is free" and a fresh session could register under
-# a live agent's identity. Availability decisions must be fail-closed.
 ags_sanitize_agent_name() {
   # Keep this byte-for-byte compatible with Mail's [^A-Za-z0-9]+ removal and
   # 128-character limit. The C locale makes the shell character class ASCII.
@@ -707,6 +695,69 @@ print(program + "\t" + model)
 ' "$2"
 }
 
+# Group one whois reply read from stdin into available | occupied | unknown.
+#
+# Current Mail reports a free name as a typed tool error, and a name owned by
+# a pre-cutover project as AGENT_ORIGIN_MISMATCH. Older Mail has no typed
+# errors at all, so a reply without one falls back to the wording rules this
+# launcher used before the codes existed:
+#   - "requires registration_token" / "already authenticated" -> occupied
+#   - "not found" / "does not exist" / "no such agent" / "unknown agent" -> available
+# A typed error wins over the text. Anything else - including older Mail's
+# "does not match the original Mail project", whose text is identical to the
+# current origin-mismatch message - is unknown, never a free name.
+ags_classify_agent_name_response() {
+  local response
+  response="$(cat)"
+  case "$(printf '%s' "$response" | ags_classify_mcp_response)" in
+    ok)
+      if [[ -n "$(printf '%s' "$response" | ags_extract_agent_name)" ]]; then
+        printf 'occupied\n'
+      else
+        printf 'unknown\n'
+      fi
+      ;;
+    tool-error)
+      printf '%s' "$response" | "${AGENTSTACK_PYTHON:-python3}" -c '
+import json, re, sys
+
+try:
+    reply = json.load(sys.stdin)
+except Exception:
+    print("unknown")
+    raise SystemExit(0)
+
+result = reply.get("result", reply) if isinstance(reply, dict) else None
+if not isinstance(result, dict):
+    print("unknown")
+    raise SystemExit(0)
+
+structured = result.get("structuredContent")
+error = structured.get("error") if isinstance(structured, dict) else None
+code = error.get("type") if result.get("isError") is True and isinstance(error, dict) else None
+if isinstance(code, str):
+    print({"NOT_FOUND": "available", "AGENT_ORIGIN_MISMATCH": "occupied"}.get(code, "unknown"))
+    raise SystemExit(0)
+
+text = "\n".join(
+    part.get("text", "")
+    for part in (result.get("content") or [])
+    if isinstance(part, dict) and isinstance(part.get("text"), str)
+)
+if re.search(r"requires[ _]registration_token|already authenticated", text, re.I):
+    print("occupied")
+elif re.search(r"not found|does not exist|no such agent|unknown agent", text, re.I):
+    print("available")
+else:
+    print("unknown")
+'
+      ;;
+    *)
+      printf 'unknown\n'
+      ;;
+  esac
+}
+
 ags_agent_name_status_once() {
   if ags_global_context_selected; then
     local context_mode
@@ -714,26 +765,12 @@ ags_agent_name_status_once() {
     if [[ "$context_mode" == "global" ]]; then printf 'unknown\n'; return 0; fi
   fi
   local project_key="$1" lookup_name="$2" response
-  response="$(ags_mcp_call "whois" "project_key=$project_key" "agent_name=$lookup_name" 2>/dev/null || true)"
-  if [[ -z "$response" ]]; then
+  if ! response="$(ags_mcp_call "whois" "project_key=$project_key" "agent_name=$lookup_name" \
+    include_recent_commits=false format=json 2>/dev/null)" || [[ -z "$response" ]]; then
     printf 'unknown\n'
     return 0
   fi
-  if printf '%s' "$response" | ags_mcp_has_error; then
-    if printf '%s' "$response" | grep -qiE "requires[ _]registration_token|already authenticated"; then
-      printf 'occupied\n'
-    elif printf '%s' "$response" | grep -qiE "not found|does not exist|no such agent|unknown agent"; then
-      printf 'available\n'
-    else
-      printf 'unknown\n'
-    fi
-    return 0
-  fi
-  if [[ -n "$(printf '%s' "$response" | ags_extract_agent_name)" ]]; then
-    printf 'occupied\n'
-  else
-    printf 'available\n'
-  fi
+  printf '%s\n' "$response" | ags_classify_agent_name_response
 }
 
 ags_agent_name_status() {

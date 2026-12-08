@@ -44,7 +44,17 @@ class Screen:
 _CODEX_QUIT = "enter continue · esc quit"
 _CODEX_BACK = "enter continue · esc back"
 _CODEX_CONFIRM = "Press enter to confirm or esc to cancel"
-_CLAUDE_APPROVAL_FOOTERS = {"Esc to cancel", "Esc to cancel · Tab to amend"}
+_CLAUDE_APPROVAL_FOOTER_EXTRAS = {"Tab to amend", "ctrl+x r to report unwanted prompt"}
+
+
+def _is_claude_approval_footer(line: str) -> bool:
+    parts = line.strip().split(" · ")
+    extras = parts[1:]
+    return (
+        parts[0] == "Esc to cancel"
+        and len(extras) == len(set(extras))
+        and set(extras) <= _CLAUDE_APPROVAL_FOOTER_EXTRAS
+    )
 
 
 def _numbered_menu(rows, options, *, cursor):
@@ -218,7 +228,7 @@ def observe(text, program, activity):
                     and any(re.match(r"^› [1-9]\d*\. ", row) for row in options)):
                 return Screen("approval", (title, _CODEX_CONFIRM))
         if program == "claude":
-            if rows[-1] in _CLAUDE_APPROVAL_FOOTERS and any(
+            if _is_claude_approval_footer(rows[-1]) and any(
                     re.match(r"^❯\s+[1-9]\d*\. ", row) for row in rows[-12:-1]):
                 return Screen("approval", (rows[-1],))
             if (rows[-1].endswith("Enter to confirm · Esc to cancel")

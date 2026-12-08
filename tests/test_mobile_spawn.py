@@ -384,6 +384,43 @@ def test_mobile_receipt_forwards_only_modes_offered_for_that_harness(mode):
     assert 'base' not in submitted[0]
 
 
+@pytest.mark.parametrize('browser,state,reason,unavailable', [
+    ('brave', 'ready', '', False),
+    ('edge', 'approval', 'Allow remote debugging in Microsoft Edge.', False),
+    ('chrome', 'stopped', 'Start Google Chrome.', True),
+])
+def test_mobile_catalog_uses_managed_browser_status_and_binds_the_reviewed_choice(browser, state, reason, unavailable):
+    personal = {'id': browser, 'status_by_harness': {'hermes': {
+        'state': state, 'reason': reason, 'unavailable': unavailable,
+    }}}
+    source = {**local_catalog(), 'browser_modes': {'hermes': ['off', 'temporary'], 'dsh': ['off', 'personal']},
+              'personal_browser_status': {'hermes': {'reason': 'Legacy Chrome status', 'unavailable': True}},
+              'browser': {'personal': personal}}
+    launched = []
+    def launch(values):
+        launched.append(values)
+        return {'ok': True, 'child_name': 'FixtureCurie'}
+    store = MobileSpawn(lambda: source, launch, lambda _: {})
+    catalog = store.catalog('a'*32, configurable=True)
+    hermes, dsh = catalog['models'][0]['harnesses']
+    assert hermes['browser_modes'] == ['off', 'temporary', 'personal']
+    assert hermes['personal_browser'] == dict(id=browser, state=state, reason=reason, unavailable=unavailable)
+    assert 'personal_browser_status' not in hermes
+    assert dsh['browser_modes'] == ['off'] and 'personal_browser' not in dsh
+
+    value = payload(catalog)
+    value.pop('browser')
+    value.update(harness='hermes', effort=None, browser_mode='personal')
+    personal['id'] = 'edge' if browser != 'edge' else 'brave'
+    if unavailable:
+        with pytest.raises(relay.mobile_spawn.SpawnError, match='invalid_launch'):
+            store.launch('a'*32, value)
+        assert not launched
+    else:
+        assert store.launch('a'*32, value)['state'] == 'ready'
+        assert launched[0]['tools']['personal_browser'] == browser
+
+
 @pytest.mark.parametrize('harness', ['dsh', 'hermes'])
 @pytest.mark.parametrize('directory,desired,expected', [
     (0, None, ['cua-driver']),
@@ -574,3 +611,39 @@ def test_mobile_receipt_classifies_preflight_without_launcher_details(result, re
     assert (public['failure_reason'], public['failure_stage']) == (reason, 'settings')
     assert 'spawn.log' not in public['failure_text']
     assert 'private fixture detail' not in json.dumps(public)
+
+
+def test_peer_relay_allows_only_the_spawn_family_and_keeps_its_timeout(monkeypatch):
+    seen = []
+
+    def fake_peer_relay(self, method, machine, target, *, req_headers=None, body=None, timeout=None):
+        seen.append((method, machine, target, timeout))
+        return (200, 'application/json', b'{"ok":true}', [], None)
+
+    monkeypatch.setattr(relay.Upstream, 'peer_relay', fake_peer_relay)
+    config = relay.Config(OWNER, ORIGIN, input_enabled=True, phone_policy_reviewed=True)
+    token = 'a'*32
+    with serving(relay.make_server(config, store=Store(), test_port=0)) as port:
+        for path in ('/view/peer-relay/beta/view/spawn',
+                     f'/view/peer-relay/beta/view/spawn/dirs?catalog={token}&directory=0',
+                     f'/view/peer-relay/beta/view/spawn/dir-search?catalog={token}&directory=0&q=proj',
+                     f'/view/peer-relay/beta/view/spawn/status?receipt={token}'):
+            assert request(port, 'GET', path)[0] == 200
+        assert request(port, 'POST', '/view/peer-relay/beta/view/spawn', {'task':'Check.'})[0] == 200
+        assert [item[2] for item in seen] == [
+            '/view/spawn',
+            f'/view/spawn/dirs?catalog={token}&directory=0',
+            f'/view/spawn/dir-search?catalog={token}&directory=0&q=proj',
+            f'/view/spawn/status?receipt={token}',
+            '/view/spawn',
+        ]
+        assert all(item[3] == relay.PEER_RELAY_SPAWN_TIMEOUT for item in seen)
+        assert relay.PEER_RELAY_SPAWN_TIMEOUT > relay.PEER_RELAY_TIMEOUT
+
+        assert request(port, 'GET', '/view/peer-relay/beta/view/portrait?name=Fixture')[0] == 200
+        assert seen[-1] == ('GET', 'beta', '/view/portrait?name=Fixture', None)
+
+        # A path outside the allowlist never reaches the forwarder.
+        assert request(port, 'GET', '/view/peer-relay/beta/view/push')[0] == 404
+        assert request(port, 'POST', '/view/peer-relay/beta/view/terminal/session', {'action':'view'})[0] == 404
+        assert len(seen) == 6

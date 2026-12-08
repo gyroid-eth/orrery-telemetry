@@ -16,9 +16,10 @@ import unicodedata
 
 # The installer puts the same stdlib-only normalizer next to this CLI. A
 # checkout uses its source directly, even when an older Mail is installed.
-if not Path(__file__).with_name("reservation_paths.py").is_file():
-    source = Path(__file__).resolve().parents[2] / "packages/agentstack_mail/src/agentstack_mail"
-    sys.path.insert(0, str(source))
+source = Path(__file__).resolve().parent
+if not (source / "reservation_paths.py").is_file():
+    source = source.parents[1] / "packages/agentstack_mail/src/agentstack_mail"
+sys.path.insert(0, str(source))
 from reservation_paths import ReservationError, matches_stored_directory, normalize_path, same_filesystem_path
 
 

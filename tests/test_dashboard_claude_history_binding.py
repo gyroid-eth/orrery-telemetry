@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import os
+import py_compile
 from pathlib import Path
 import shlex
 import sqlite3
@@ -13,6 +14,7 @@ import time
 import pytest
 
 from dashboard import server
+from hooks import child_resume, claude_chrome_policy
 from test_dashboard_history_binding_route import http  # noqa: F401 (fixture)
 from test_legacy_default_tmux_compatibility import native_default  # noqa: F401 (fixture)
 
@@ -373,3 +375,85 @@ def test_build_agents_exports_binding_for_claude(binding, monkeypatch, surface):
     if surface == "retired":
         owner, _score, exact = server._TPATH_OWNER[str(binding["transcript"])]
         assert owner == AGENT and exact
+
+
+@pytest.mark.parametrize(("owner", "helper_name", "accessor"), [
+    (claude_chrome_policy, "child_tools.py", "_child_tools"),
+    (child_resume, "native_connections.py", "_native_connection_rules"),
+])
+def test_policy_loader_reuses_rules_and_reloads_replaced_source(tmp_path, monkeypatch, owner, helper_name, accessor):
+    monkeypatch.setattr(owner, "__file__", str(tmp_path / Path(owner.__file__).name))
+    load = getattr(owner, accessor)
+    helper = tmp_path / helper_name
+    helper.write_text('VALUE = "before"\n')
+    py_compile.compile(str(helper), doraise=True)
+    original = load()
+    assert original.VALUE == "before"
+    assert load() is original
+
+    previous = helper.stat()
+    replacement = tmp_path / "replacement.py"
+    replacement.write_text('VALUE = "after!"\n')
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(helper)
+    assert helper.stat().st_size == previous.st_size
+    assert helper.stat().st_mtime_ns == previous.st_mtime_ns
+    assert load().VALUE == "after!"
+
+
+def test_roster_reuses_companion_file_verdict_until_it_changes(tmp_path, monkeypatch):
+    directory = tmp_path / "child-agents"
+    directory.mkdir()
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_batched_registrations", lambda: None)
+    project = str(tmp_path)
+    path = directory / "Fixture.tools.json"
+    path.write_text('{"tools": {}}')
+    path.chmod(0o600)
+    read = server._read_card_mapping
+    calls = []
+
+    def counted(target):
+        calls.append(target)
+        return read(target)
+
+    monkeypatch.setattr(server, "_read_card_mapping", counted)
+    assert list(server._unregistered_legacy_children(project, set())) == []
+    assert list(server._unregistered_legacy_children(project, set())) == []
+    assert calls == [path]
+
+    previous = path.stat()
+    replacement = path.with_suffix(".new")
+    replacement.write_text(json.dumps({"agent_name": "Fixture.tools", "project_key": project}))
+    replacement.chmod(0o600)
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(path)
+    assert list(server._unregistered_legacy_children(project, set())) == [
+        ("Fixture.tools", int(previous.st_mtime))]
+
+
+def test_finished_card_and_resume_share_permission_snapshot_and_recheck(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    row = {"name": "Fixture", "program": "claude-code", "history_binding": "bound",
+           "history_session_id": "session-id", "transcript_path": str(tmp_path / "session-id.jsonl")}
+    stopped = server._FinishedRosterRow(row, {"agent_id": 1}, (), (), str(tmp_path / "child-agents"))
+    token = Path(stopped.token)
+    token.touch(mode=0o600)
+    file_version = server.file_version
+    reads = []
+
+    def counted(path, **kwargs):
+        if path == stopped.token:
+            reads.append(path)
+        return file_version(path, **kwargs)
+
+    monkeypatch.setattr(server, "file_version", counted)
+    card = stopped.version_reader(stopped.card_version)
+    resume = stopped.version_reader(stopped.resume_version, None, None)
+    original_card, original_resume = card(), resume()
+    assert reads == [str(token)]
+
+    token.unlink()
+    assert card() != original_card
+    assert resume() != original_resume
+    assert reads == [str(token)] * 3

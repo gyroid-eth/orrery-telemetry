@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 DELIVER_PATH = "/v1/deliver"
+AGENTS_PATH = "/v1/agents"
 MAX_DELIVER_BODY_BYTES = 256 * 1024  # 256 KiB
 
 
@@ -209,7 +210,7 @@ def _normalize_peers(peers: Mapping[str, PeerEndpoint] | Sequence[PeerEndpoint])
 
 
 # ---------------------------------------------------------------------------
-# Dedicated mTLS HTTPS Ingress Server (Single Route: POST /v1/deliver)
+# Dedicated mTLS HTTPS Ingress Server (POST /v1/deliver, optional GET /v1/agents)
 # ---------------------------------------------------------------------------
 
 
@@ -224,7 +225,7 @@ class _PeerHttpsThreadingServer(ThreadingHTTPServer):
 
 
 class PeerMailHttpsServer:
-    """mTLS HTTPS server bound to an explicit non-wildcard IP serving POST /v1/deliver."""
+    """mTLS HTTPS server bound to an explicit non-wildcard IP serving /v1/deliver and optional /v1/agents."""
 
     def __init__(
         self,
@@ -235,6 +236,7 @@ class PeerMailHttpsServer:
         key_path: str | Path,
         peers: Mapping[str, PeerEndpoint] | Sequence[PeerEndpoint],
         on_deliver: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]],
+        on_agents: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
         max_body_bytes: int = MAX_DELIVER_BODY_BYTES,
         handshake_timeout: float = 5.0,
         request_timeout: float = 10.0,
@@ -258,6 +260,7 @@ class PeerMailHttpsServer:
             seen_fps.add(ep.cert_sha256)
             self._peer_pins.append((ep.cert_sha256, ep.label))
         self._on_deliver = on_deliver
+        self._on_agents = on_agents
         self.max_body_bytes = int(max_body_bytes)
         self.handshake_timeout = max(0.1, float(handshake_timeout))
         self.request_timeout = max(0.1, float(request_timeout))
@@ -310,13 +313,35 @@ class PeerMailHttpsServer:
                 if self.command != "HEAD":
                     self.wfile.write(raw)
 
+            def _is_known_path(self) -> bool:
+                if self.path == DELIVER_PATH:
+                    return True
+                return owner._on_agents is not None and self.path == AGENTS_PATH
+
             def _handle_non_post(self) -> None:
-                if self.path != DELIVER_PATH:
+                if not self._is_known_path():
                     self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
                     return
                 self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
 
-            do_GET = _handle_non_post
+            def do_GET(self) -> None:
+                if self.path == AGENTS_PATH and owner._on_agents is not None:
+                    peer_label = owner._identify_peer_label(self.connection)
+                    if peer_label is None:
+                        self._send_json(
+                            403,
+                            {"error": "NOT_AUTHORIZED", "message": "Client certificate is not authorized."},
+                        )
+                        return
+                    try:
+                        status, resp_body = owner._on_agents(peer_label)
+                    except Exception:
+                        self._send_json(500, {"error": "INTERNAL_ERROR", "message": "Internal roster error."})
+                        return
+                    self._send_json(int(status), resp_body)
+                    return
+                self._handle_non_post()
+
             do_PUT = _handle_non_post
             do_DELETE = _handle_non_post
             do_PATCH = _handle_non_post
@@ -325,6 +350,9 @@ class PeerMailHttpsServer:
 
             def do_POST(self) -> None:
                 if self.path != DELIVER_PATH:
+                    if owner._on_agents is not None and self.path == AGENTS_PATH:
+                        self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
+                        return
                     self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
                     return
 
@@ -459,7 +487,15 @@ class PeerMailHttpsClient:
         self.retry_delay = max(0.0, float(retry_delay))
         self._peers: dict[str, PeerEndpoint] = {ep.label.lower(): ep for ep in _normalize_peers(peers)}
 
-    def _deliver_once(self, endpoint: PeerEndpoint, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
+    def _request_once(
+        self,
+        endpoint: PeerEndpoint,
+        method: str,
+        path: str,
+        *,
+        body_bytes: bytes | None = None,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
         parsed = urlparse(endpoint.base_url)
         assert parsed.hostname is not None and parsed.port is not None
 
@@ -470,10 +506,11 @@ class PeerMailHttpsClient:
         ssl_ctx.load_verify_locations(cafile=endpoint.ca_cert_path)
         ssl_ctx.load_cert_chain(certfile=str(self.cert_path), keyfile=str(self.key_path))
 
+        req_timeout = self.timeout if timeout is None else max(0.1, float(timeout))
         conn = http.client.HTTPSConnection(
             host=parsed.hostname,
             port=parsed.port,
-            timeout=self.timeout,
+            timeout=req_timeout,
             context=ssl_ctx,
         )
         try:
@@ -492,12 +529,15 @@ class PeerMailHttpsClient:
                     status=403,
                 )
 
-            headers = {
-                "Content-Type": "application/json",
-                "Content-Length": str(len(body_bytes)),
-                "Connection": "close",
-            }
-            conn.request("POST", DELIVER_PATH, body=body_bytes, headers=headers)
+            if body_bytes is not None:
+                headers = {
+                    "Content-Type": "application/json",
+                    "Content-Length": str(len(body_bytes)),
+                    "Connection": "close",
+                }
+                conn.request(method, path, body=body_bytes, headers=headers)
+            else:
+                conn.request(method, path, headers={"Accept": "application/json", "Connection": "close"})
             resp = conn.getresponse()
             status = int(resp.status)
             raw = resp.read()
@@ -511,6 +551,39 @@ class PeerMailHttpsClient:
         except Exception:
             parsed_body = {}
         return status, parsed_body
+
+    def _deliver_once(self, endpoint: PeerEndpoint, body_bytes: bytes) -> tuple[int, dict[str, Any]]:
+        return self._request_once(endpoint, "POST", DELIVER_PATH, body_bytes=body_bytes)
+
+    def get_agents(self, peer_label: str, *, timeout: float | None = None) -> dict[str, Any]:
+        endpoint = self._peers.get(peer_label.lower())
+        if endpoint is None:
+            raise PeerMailDeliveryError(
+                "PEER_NOT_CONFIGURED",
+                f"PEER_NOT_CONFIGURED: Unknown peer label {peer_label!r}.",
+                status=400,
+            )
+        try:
+            status, resp_body = self._request_once(endpoint, "GET", AGENTS_PATH, timeout=timeout)
+            if status == 200:
+                return resp_body
+            code = str(resp_body.get("error") or f"HTTP_{status}")
+            message = str(resp_body.get("message") or f"Peer '{endpoint.label}' returned HTTP {status}.")
+            raise PeerMailDeliveryError(code, message, status=status)
+        except PeerMailDeliveryError:
+            raise
+        except ssl.SSLError as exc:
+            raise PeerMailDeliveryError(
+                "NOT_AUTHORIZED",
+                f"NOT_AUTHORIZED: TLS authentication failed for peer '{endpoint.label}': {exc}",
+                status=403,
+            ) from exc
+        except (TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise PeerMailDeliveryError(
+                "PEER_UNREACHABLE",
+                f"PEER_UNREACHABLE: Could not reach peer machine '{endpoint.label}' ({exc}).",
+                status=503,
+            ) from exc
 
     def deliver(self, peer_label: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         endpoint = self._peers.get(peer_label.lower())

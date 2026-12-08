@@ -19,6 +19,60 @@ GO_MODEL_SOURCE = CONNECTIONS['GO_MODEL_SOURCE']
 DISCOVERED_MODEL_SOURCES = ('server', GO_MODEL_SOURCE)
 declared_efforts = CONNECTIONS['declared_efforts']
 
+# Existing launches predate discovery snapshots. These exact API model IDs
+# have documented effort controls on their respective connections.
+_DEEPSEEK_EFFORTS = ('none', 'low', 'high', 'max')
+_GO_EFFORTS = {'deepseek-v4.1-flash': ('low', 'high', 'max'),
+               'deepseek-v4-pro': ('high', 'max')}
+_STRATA_QWEN_EFFORTS = ('none', 'low', 'medium', 'high')
+_NATIVE_WIRE_EFFORTS = {'dsh': ('off', 'low', 'high', 'max'),
+                        'hermes': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
+
+
+def native_live_efforts(manifest, launch):
+    """Efforts supported by both the saved route and its native adapter.
+
+    None means unreported. An empty list means the route offers no compatible
+    levels. Discovery is performed at launch, never while building the roster.
+    """
+    harness, backend, model = (launch.get(key) for key in ('program', 'backend_id', 'model'))
+    wire = _NATIVE_WIRE_EFFORTS[harness]
+    try:
+        kind, spec = CONNECTIONS['resolve_connection'](manifest, backend)
+    except (ValueError, TypeError, KeyError):
+        kind, spec = None, {}
+    declared, default = declared_efforts(spec, model)
+    reported = launch.get('server_efforts')
+    if reported is None:
+        if spec.get('model_source') == GO_MODEL_SOURCE:
+            reported = _GO_EFFORTS.get(model)
+        elif backend == 'deepseek' and model in ('deepseek-flash', 'deepseek-v4-pro'):
+            reported = _DEEPSEEK_EFFORTS
+            if harness == 'dsh' and not declared:
+                default = 'high'
+        elif backend == 'strata' and kind == 'strata' and model == 'qwen3.8-flash-next-iq3_xxs':
+            reported = _STRATA_QWEN_EFFORTS
+    if declared is None and reported is None:
+        return None, None
+    if harness == 'hermes' and kind and spec.get('model_source') not in DISCOVERED_MODEL_SOURCES:
+        try:
+            template = _read(manifest['harnesses']['hermes']['config_file'])
+            checked = load_effort_capability(template, harness=harness, backend_id=backend,
+                                            model=model, backend_kind=kind)['efforts']
+            if checked is not None:
+                wire = checked
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
+    def canonical(level):
+        return wire[0] if level in ('off', 'none') and wire and wire[0] in ('off', 'none') else level
+
+    supported = {canonical(level) for level in reported} if isinstance(reported, (list, tuple)) else set(wire)
+    allowed = supported if declared is None else supported.intersection(map(canonical, declared))
+    levels = [level for level in wire if level in allowed]
+    default = canonical(default)
+    return levels, default if default in levels else None
+
 
 def ego_native_sandboxes(*, standalone, child_sandbox, dsh_approval_mode=None):
     """Effective terminal policies for the two managed native harnesses."""

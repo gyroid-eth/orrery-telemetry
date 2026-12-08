@@ -1,0 +1,17 @@
+/* The four graph tools fold into one droplet; the buttons keep their handlers. */
+.graph-toolbar-actions.goo{position:relative;width:44px;height:44px;border:0;border-radius:50%;background:none}
+.graph-toolbar-actions.goo .goo-trigger{position:relative;z-index:2;border-radius:50%;background:none}
+.graph-toolbar-actions.goo .goo-trigger:is(:hover,[aria-expanded=true]){background:none;color:var(--amber)}
+.graph-toolbar-actions.goo .goo-trigger .mobile-icon{transition:transform .4s cubic-bezier(.34,1.56,.64,1)}
+.graph-toolbar-actions.goo.is-open .goo-trigger .mobile-icon{transform:rotate(90deg)}
+.goo-blobs{position:absolute;left:-120px;top:-120px;width:164px;height:260px;pointer-events:none;filter:url(#goo-filter) drop-shadow(0 5px 12px rgb(0 0 0/.35))}
+.goo-blobs i{position:absolute;left:120px;top:120px;width:44px;height:44px;border-radius:50%;background:var(--elev,var(--panel));transition:transform .4s cubic-bezier(.34,1.56,.64,1)}
+.goo-items{position:absolute;inset:0;z-index:3;pointer-events:none}
+.graph-toolbar-actions.goo .goo-item{position:absolute;left:0;top:0;width:44px;height:44px;margin:0;border-radius:50%;background:none;visibility:hidden;opacity:0;pointer-events:none;transform:translate(0,0) scale(.55);transition:transform .4s cubic-bezier(.34,1.56,.64,1),opacity .16s,visibility 0s .4s}
+.graph-toolbar-actions.goo.is-open .goo-item{visibility:visible;opacity:1;pointer-events:auto;transform:translate(var(--x,0),var(--y,0)) scale(1);transition-delay:0s}
+.graph-toolbar-actions.goo.is-open .goo-blobs i{transform:translate(var(--x,0),var(--y,0))}
+.graph-toolbar-actions.goo [data-i="0"]{--x:11px;--y:109px}
+.graph-toolbar-actions.goo [data-i="1"]{--x:-47px;--y:100px}
+.graph-toolbar-actions.goo [data-i="2"]{--x:-91px;--y:62px}
+.graph-toolbar-actions.goo [data-i="3"]{--x:-110px;--y:6px}
+@media(prefers-reduced-motion:reduce){.goo-blobs i,.graph-toolbar-actions.goo .goo-item,.graph-toolbar-actions.goo .goo-trigger .mobile-icon{transition:none}}

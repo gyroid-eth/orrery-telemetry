@@ -72,7 +72,7 @@ env AGENTSTACK_PYTHON="$orrery_python" AGENTSTACK_HOME="$orrery_install" \
 
 確認は `/api/version` の runtime_mode／I／capabilities、`/api/agents` のI/A、既存New Agentからstandaloneと親付き各1件、`/api/spawn-status?name=...` のnative_ready／終了記録の順です。pendingだけで起動成功としません。不明結果や準備後エラーではjob/I/Aを控え、同じ子を自動で作り直さず、既存processと準備記録を手順で確認します。provider未準備や失効は明示停止です。
 
-現段階では worktree、browser、独自base/tools、terminalを開く指定、role/group/emoji注釈、dry_runは未接続として拒否します。必要なfolder／provider設定はagentが既存手順で準備してください。通常のClaude/Codex/dsh/Hermes/Localのstandalone／親付き自動起動を手動子作成へ置き換える意味ではありません。rosterのnative receiptだけでは現在のOS生存を証明しません。Mail／graph／Terminalの接続・上限・拒否条件は[API契約](api.md)を確認してください。
+現段階では worktree、browser、独自base/tools、terminalを開く指定、role/group注釈、dry_runは未接続として拒否します。必要なfolder／provider設定はagentが既存手順で準備してください。通常のClaude/Codex/dsh/Hermes/Localのstandalone／親付き自動起動を手動子作成へ置き換える意味ではありません。rosterのnative receiptだけでは現在のOS生存を証明しません。Mail／graph／Terminalの接続・上限・拒否条件は[API契約](api.md)を確認してください。
 
 dashboardが応答してから、別の保守端末で同じ変数を再設定してCockpitを起動します。`orrery_instance`はhealthで確認した新I、`orrery_cockpit_root`は対応版checkout、`orrery_cockpit_python`はその公開依存を使える承認済みPython、`orrery_cockpit_port`は確認済みの空きport、`orrery_tmux`は確認済みの絶対binaryです。未確定なら起動しません。
 

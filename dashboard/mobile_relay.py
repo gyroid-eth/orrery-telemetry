@@ -23,7 +23,7 @@ try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
     from dashboard.mobile_diagnostics import log_cockpit_read
-    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
+    from dashboard.mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     from dashboard import mobile_input
     from dashboard import mobile_history
     from dashboard import mobile_push
@@ -33,7 +33,7 @@ except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
     from mobile_diagnostics import log_cockpit_read
-    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image
+    from mobile_projection import SnapshotStore, MobileMailStore, WINDOWS, NAME, EVENT_KEY, png_image, endpoint
     import mobile_input
     import mobile_history
     import mobile_push
@@ -43,11 +43,118 @@ except ModuleNotFoundError:
 HERE = Path(__file__).resolve().parent
 MAX_UPSTREAM_BYTES = 4 * 1024 * 1024
 UPSTREAM_TIMEOUT = 2
+PORTRAIT_CACHE_CONTROL = "private, max-age=3600, stale-while-revalidate=604800"
 # Leave room to compose and return the snapshot before the phone's 8s deadline.
 AGENTS_TIMEOUT = 6
 PUSH_AGENTS_TIMEOUT = 20
 USAGE_TIMEOUT = 30
 SPAWN_FOLDER_ROUTES = {'/view/spawn/dirs', '/view/spawn/dir-search'}
+SPAWN_ROUTES = frozenset({'/view/spawn', '/view/spawn/dirs', '/view/spawn/dir-search', '/view/spawn/status'})
+PEER_SNAPSHOT_ROUTE = '/view/peer-snapshot'
+PEER_RELAY_PREFIX = '/view/peer-relay/'
+PEER_RELAY_TIMEOUT = 20.0
+# A launch runs the same readiness checks as the desktop form. Keep the
+# receipt path alive long enough for the answer; a dropped answer can still be
+# recovered by asking /view/spawn/status with the same receipt.
+PEER_RELAY_SPAWN_TIMEOUT = 100.0
+PEER_RELAY_MAX_POST_BYTES = 12 * 1024 * 1024
+PEER_RELAY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+PEER_LABEL_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    '/api/edge-messages',
+    '/view/history',
+    '/view/mail',
+    '/view/message',
+    '/view/conversation',
+    '/view/conversation/preview',
+    '/view/conversation/diff',
+    '/view/conversation/detail',
+    '/view/conversation/document-media',
+    '/view/terminal',
+    '/view/portrait',
+    '/reader-pane',
+    '/view/spawn',
+    '/view/spawn/dirs',
+    '/view/spawn/dir-search',
+    '/view/spawn/status',
+})
+PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    '/view/conversation/document',
+    '/view/terminal/targets',
+    '/view/terminal/preview',
+    '/view/terminal/prepare',
+    '/view/terminal/commit',
+    '/view/terminal/cancel',
+    '/view/terminal/status',
+    '/view/terminal/image',
+    '/view/terminal/file',
+    '/view/terminal/keys',
+    '/view/terminal/interrupt',
+    '/view/terminal/steer',
+    '/view/terminal/approve',
+    '/view/terminal/answer',
+    '/view/terminal/escape',
+    '/view/spawn',
+})
+PEER_RELAY_HISTORY_GET_PATHS = frozenset({
+    '/view/conversation',
+    '/view/conversation/preview',
+    '/view/conversation/diff',
+    '/view/conversation/detail',
+    '/view/conversation/document-media',
+})
+
+
+def _sanitize_peer_relay_header(raw, *, max_len=256):
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > max_len:
+        return None
+    if not all(0x20 <= ord(c) < 0x7F for c in val):
+        return None
+    return val
+
+
+def _validate_peer_relay_target(method, raw_target):
+    method_upper = method.upper() if isinstance(method, str) else ''
+    if method_upper not in {'GET', 'HEAD', 'POST'}:
+        return None
+    if not isinstance(raw_target, str) or not raw_target.startswith('/'):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_target) or '#' in raw_target or '\\' in raw_target:
+        return None
+    lowered = raw_target.lower()
+    if '//' in raw_target or '..' in raw_target or any(
+        tok in lowered for tok in ('%2e', '%2f', '%5c', '%00', '%0d', '%0a')
+    ):
+        return None
+    path, sep, query = raw_target.partition('?')
+    if '%' in path:
+        return None
+    if method_upper in {'GET', 'HEAD'}:
+        if path not in PEER_RELAY_ALLOWED_GET_PATHS:
+            return None
+        return path, (f'{path}?{query}' if sep else path)
+    if sep or path not in PEER_RELAY_ALLOWED_POST_PATHS:
+        return None
+    return path, path
+
+
+def _parse_peer_relay_request(method, raw_request_target):
+    if not isinstance(raw_request_target, str) or not raw_request_target.startswith(PEER_RELAY_PREFIX):
+        return None
+    rest = raw_request_target[len(PEER_RELAY_PREFIX):]
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in rest) or '#' in rest or '\\' in rest:
+        return None
+    peer_label, sep, tail_rest = rest.partition('/')
+    if not sep or not PEER_LABEL_RE.fullmatch(peer_label) or '..' in peer_label:
+        return None
+    validated = _validate_peer_relay_target(method, '/' + tail_rest)
+    if validated is None:
+        return None
+    relay_path, target = validated
+    return peer_label, relay_path, target
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -122,17 +229,24 @@ class Upstream:
         if not png_image(data):raise ValueError('portrait_format')
         return data
 
-    def message(self,window,key,mode):
+    def message(self,window,key,mode,shadow=None):
         if window not in WINDOWS or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('message_query')
-        return json.loads(self._read('/api/mobile-message?'+urlencode({'window':window,'event':key,'mode':mode}),'application/json',MAX_UPSTREAM_BYTES,expired=True))
+        query={'window':window,'event':key,'mode':mode}
+        if shadow is not None:query['peer']=shadow
+        return json.loads(self._read('/api/mobile-message?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
+
+    def edge_messages(self,a,b,limit):
+        query={'a':a,'b':b,'limit':str(limit)}
+        return json.loads(self._read('/api/edge-messages?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
 
     def graph_effects_asset(self,path):
         return self._read(path,GRAPH_EFFECTS_ASSETS[path],128*1024,missing=True)
 
-    def mail_page(self,window,cursor,*,pair=None,direction='both'):
+    def mail_page(self,window,cursor,*,pair=None,direction='both',include_shadow=False):
         query={'window':window}
         if cursor is not None:query['cursor']=cursor
         if pair is not None:query.update(a=pair[0],b=pair[1],direction=direction)
+        if include_shadow:query['shadow']='1'
         return json.loads(self._read('/api/mobile-mail-page?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
 
     def cache_page(self,cursor):
@@ -145,6 +259,100 @@ class Upstream:
         data = self._read('/api/quotas', 'application/json', MAX_UPSTREAM_BYTES, timeout=USAGE_TIMEOUT)
         raw = mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
         return mobile_usage.project(raw, now=int(time.time()))
+
+    def peer_snapshot(self):
+        data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
+        return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
+
+    def peer_relay(self, method, machine, target, *, req_headers=None, body=None, timeout=None):
+        timeout = PEER_RELAY_TIMEOUT if timeout is None else timeout
+        con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
+        timer = None
+        started = time.monotonic()
+        deadline = started + timeout
+        reason = 'unavailable'
+        expired_flag = threading.Event()
+        upstream_path = f'/api/peer-relay/{machine}{target}'
+        try:
+            con.connect()
+            sock = con.sock
+            def expire():
+                expired_flag.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            timer = threading.Timer(max(0.001, deadline - time.monotonic()), expire)
+            timer.daemon = True
+            timer.start()
+            headers = {'Host': f'127.0.0.1:{self.port}', 'Connection': 'close'}
+            payload = None
+            if method == 'POST':
+                payload = body if body is not None else b''
+                headers['Content-Type'] = 'application/json'
+                headers['Content-Length'] = str(len(payload))
+            if isinstance(req_headers, dict):
+                for key, value in req_headers.items():
+                    clean = _sanitize_peer_relay_header(value)
+                    if clean is not None:
+                        headers[key] = clean
+            con.request(method, upstream_path, body=payload, headers=headers)
+            response = con.getresponse()
+            status = int(response.status)
+            if 300 <= status < 400:
+                reason = 'redirect'
+                raise ValueError('upstream_redirect')
+            if response.getheader('Content-Encoding', 'identity').lower() != 'identity':
+                reason = 'encoding'
+                raise ValueError('upstream_encoding')
+            ctype = _sanitize_peer_relay_header(response.getheader('Content-Type')) or 'application/octet-stream'
+            extra_headers = []
+            for passthrough in ('Accept-Ranges', 'Content-Range'):
+                pval = _sanitize_peer_relay_header(response.getheader(passthrough))
+                if pval is not None:
+                    extra_headers.append((passthrough, pval))
+            length = response.getheader('Content-Length')
+            head_len = None
+            if method == 'HEAD':
+                if length is not None:
+                    if not length.isdigit() or int(length) > PEER_RELAY_MAX_RESPONSE_BYTES:
+                        reason = 'size'
+                        raise ValueError('upstream_size')
+                    head_len = length
+                raw = b''
+            else:
+                if length is not None and (not length.isdigit() or int(length) > PEER_RELAY_MAX_RESPONSE_BYTES):
+                    reason = 'size'
+                    raise ValueError('upstream_size')
+                raw = response.read(PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > PEER_RELAY_MAX_RESPONSE_BYTES:
+                    reason = 'size'
+                    raise ValueError('upstream_size')
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout')
+            reason = None
+            return status, ctype, raw, extra_headers, head_len
+        except http.client.HTTPException as exc:
+            if expired_flag.is_set() or time.monotonic() >= deadline:
+                reason = 'timeout'
+                raise TimeoutError('upstream_timeout') from exc
+            reason = 'protocol'
+            raise ValueError('upstream_protocol') from exc
+        except OSError as exc:
+            if expired_flag.is_set() or isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+                reason = 'timeout'
+                if not isinstance(exc, TimeoutError):
+                    raise TimeoutError('upstream_timeout') from exc
+            else:
+                reason = 'connection_refused' if isinstance(exc, ConnectionRefusedError) else 'connection'
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+            con.close()
+            if self.cockpit_reads and payload is None:
+                log_cockpit_read(upstream_path, started, reason)
 
     def spawn_catalog(self):
         return self._read('/telemetry/spawn-catalog','application/json',MAX_UPSTREAM_BYTES,timeout=23,
@@ -298,6 +506,8 @@ def static_assets(root=HERE):
         '/mobile-spawn.js': (root/'mobile/spawn.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.js': (root/'mobile/spawn_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.css': (root/'mobile/spawn_controls.css', 'text/css; charset=utf-8'),
+        '/goo_menu.js': (root/'mobile/goo_menu.js', 'text/javascript; charset=utf-8'),
+        '/goo_menu.css': (root/'mobile/goo_menu.css', 'text/css; charset=utf-8'),
         '/mobile-theme.js': (root/'mobile/theme.js', 'text/javascript; charset=utf-8'),
         '/theme_core.js': (root/'theme_core.js', 'text/javascript; charset=utf-8'),
         '/push.js': (root/'mobile/push.js', 'text/javascript; charset=utf-8'),
@@ -313,6 +523,7 @@ def static_assets(root=HERE):
         '/reader_send_motion.js': (root/'mobile/reader_send_motion.js', 'text/javascript; charset=utf-8'),
         '/reader_send_motion.css': (root/'mobile/reader_send_motion.css', 'text/css; charset=utf-8'),
         '/network_core.js': (root/'network_core.js', 'text/javascript; charset=utf-8'),
+        '/network_graph.css': (root/'network_graph.css', 'text/css; charset=utf-8'),
         '/local_model_makers.js': (root/'local_model_makers.js', 'text/javascript; charset=utf-8'),
         '/network_node.js': (root/'network_node.js', 'text/javascript; charset=utf-8'),
     }
@@ -373,16 +584,17 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self._send(code, {'ok':False,'error':'request_rejected'})
 
-    def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None):
+    def _send(self, status, data, mime='application/json; charset=utf-8', *, utf8=False, page=None,
+              cache_control='no-store'):
         if isinstance(data, dict):data=json.dumps(data,separators=(',',':'),allow_nan=False,ensure_ascii=not utf8).encode()
-        self._send_headers(status, len(data), mime, page=page)
+        self._send_headers(status, len(data), mime, page=page, cache_control=cache_control)
         if self.command != 'HEAD':self.wfile.write(data)
 
-    def _send_headers(self, status, length, mime, *, page=None, extra=()):
+    def _send_headers(self, status, length, mime, *, page=None, extra=(), cache_control='no-store'):
         self.send_response(status)
         policy={'shell':SHELL_CSP,'pane':PANE_CSP,'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
         for key,value in [('Content-Type',mime),('Content-Length',str(length)),
-                          ('Cache-Control','no-store'),('Content-Security-Policy',policy),
+                          ('Cache-Control',cache_control),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
                           ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media'} else 'DENY'),
                           ('Permissions-Policy','camera=(), microphone=(), geolocation=()'), *extra]:
@@ -421,14 +633,30 @@ class Handler(BaseHTTPRequestHandler):
         if any(self.headers.get_all(h,[]) for h in ('Upgrade','Transfer-Encoding','X-HTTP-Method-Override','X-Method-Override','X-HTTP-Method')):return False
         lengths=self.headers.get_all('Content-Length',[])
         if write:
-            operation=self.path.removeprefix('/view/terminal/')
-            limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
+            if self.path.startswith(PEER_RELAY_PREFIX):
+                parsed_post= _parse_peer_relay_request('POST', self.path)
+                if parsed_post is not None and parsed_post[1]=='/view/conversation/path':
+                    limit=64*1024
+                elif parsed_post is not None and parsed_post[1].startswith('/view/terminal/'):
+                    operation=parsed_post[1].removeprefix('/view/terminal/')
+                    limit=mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES)
+                else:
+                    limit=mobile_input.MAX_JSON_BYTES
+            else:
+                operation=self.path.removeprefix('/view/terminal/')
+                limit=(64*1024 if self.path=='/view/conversation/path'
+                       else mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES))
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
                     or self.headers.get_all('Content-Type',[])!=['application/json']
                     or any(self.headers.get_all(h,[]) for h in ('Content-Encoding','Expect'))):return False
         elif len(lengths)>1 or (lengths and lengths[0]!='0'):return False
         path, _, query = target.partition('?')
-        encoded_query = self.command in {'GET', 'HEAD'} and path in SPAWN_FOLDER_ROUTES
+        if path.startswith(PEER_RELAY_PREFIX):
+            return (target == self.path and target.startswith('/') and not target.startswith('//')
+                    and '#' not in target)
+        # The peer snapshot handler rejects all queries, including encoded ones.
+        # /view/mail decodes and re-validates its two bounded pair names.
+        encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path in {PEER_SNAPSHOT_ROUTE, '/view/mail'})
         return (target == self.path and target.startswith('/') and not target.startswith('//')
                 and '#' not in target and '\\' not in target and '%' not in path
                 and (encoded_query or '%' not in query))
@@ -436,11 +664,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._admitted():
             self._send(403,{'ok':False,'error':'request_denied'});return
+        if self.path.startswith(PEER_RELAY_PREFIX):
+            self._peer_relay_get();return
         parts=urlsplit(self.path)
         if parts.path in SPAWN_FOLDER_ROUTES or parts.path in {'/view/spawn','/view/spawn/status'}:
             self._spawn_get(parts);return
         if self.path=='/view/push':
             self._send(200,self.server.mobile_push.capability());return
+        if parts.path=='/api/edge-messages':
+            # Peer-relayed PC drawer request: the mail server forwards the
+            # owner-authenticated GET here, exactly like /view/mail.
+            query=parse_qs(parts.query,keep_blank_values=True)
+            a=query.get('a',[''])[0];b=query.get('b',[''])[0];limit=query.get('limit',['60'])[0]
+            if (set(query)-{'a','b','limit'} or any(len(v)!=1 for v in query.values())
+                    or not NAME.fullmatch(a) or not NAME.fullmatch(b)
+                    or not limit.isdigit() or not 1<=int(limit)<=80):
+                self._send(400,{'ok':False,'error':'invalid_edge_query'});return
+            if self.command=='HEAD':self._send(200,b'');return
+            try:self._send(200,self.server.mobile_upstream.edge_messages(a,b,int(limit)))
+            except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'edge_unavailable'})
+            return
         if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -478,6 +721,20 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send(503, {'error': 'usage_unavailable'})
             return
+        if parts.path == PEER_SNAPSHOT_ROUTE:
+            if '?' in self.path:
+                self._send(400, {'error': 'invalid_peer_snapshot_query'});return
+            if self.command == 'HEAD':
+                self._send(200, b'');return
+            try:
+                payload = self.server.mobile_upstream.peer_snapshot()
+                body = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
+                self.server.record_peer_names(payload)
+            except (OSError, ValueError):
+                self._send(503, {'error': 'peer_snapshot_unavailable'})
+            else:
+                self._send(200, body)
+            return
         if parts.path=='/view/conversation' and self.server.mobile_config.history_enabled:
             # The phone selects an agent from the published roster and may
             # return an issued page token. It never supplies a path or cursor.
@@ -486,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
             if (set(query)-{'name','page'} or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or token is not None and not mobile_history.TOKEN.fullmatch(token)):
                 self._send(400,{'ok':False,'error':'invalid_history_query'});return
-            if not self.server.mobile_store.known_name(nm):
+            if not self.server.ensure_known_name(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             # UTF-8 on the wire: \u escapes would double a Japanese page.
@@ -515,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
                     or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or not mobile_history.TOKEN.fullmatch(ref)):
                 self._send(400,{'ok':False,'error':'invalid_'+kind+'_query'});return
-            if not self.server.mobile_store.known_name(nm):
+            if not self.server.ensure_known_name(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
@@ -552,40 +809,42 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]
-            allowed={'window','event','mode'} if parts.path=='/view/message' else {'window','cursor','a','b','direction'}
+            allowed={'window','event','mode'} if parts.path=='/view/message' else {'window','cursor','a','b','direction','shadow'}
             if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:
                 self._send(400,{'error':'invalid_mail_query'});return
             key=query.get('event',[''])[0];cursor=query.get('cursor',[None])[0]
             pair=None;direction=query.get('direction',['both'])[0]
-            mode=query.get('mode',['content'])[0]
+            shadow=query.get('shadow',[None])[0];mode=query.get('mode',['content'])[0]
+            if shadow not in {None,'1'}:self._send(400,{'error':'invalid_mail_query'});return
             if parts.path=='/view/message':
                 valid=bool(EVENT_KEY.fullmatch(key)) and mode in {'content','subject'}
             else:
                 pair_fields=set(query)&{'a','b','direction'}
                 if pair_fields:
                     pair=(query.get('a',[''])[0],query.get('b',[''])[0])
-                valid=(cursor is None or bool(EVENT_KEY.fullmatch(cursor))) and (
-                    pair is not None and pair_fields=={'a','b','direction'} and all(NAME.fullmatch(n) for n in pair) and
+                valid=(shadow!='1' or not pair_fields) and (cursor is None or bool(EVENT_KEY.fullmatch(cursor))) and (
+                    pair is not None and pair_fields=={'a','b','direction'} and all(endpoint(n,shadow=True) for n in pair) and
                     direction in {'both','forward','reverse'} and (pair[0]!=pair[1] or direction=='both') or
-                    pair is None and cursor is not None)
+                    pair is None and (cursor is not None or shadow=='1'))
             if not valid:self._send(400,{'error':'invalid_mail_query'});return
             instance_check={}
             page_meta={}
             if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
                 record=self.server.mobile_store.published_record(window)
                 if pair:
-                    if record is None or not all(any(a['name']==n for a in record[0]['agents']) for n in pair):
+                    known=lambda n:'@' in n or any(a['name']==n for a in record[0]['agents'])
+                    if record is None or not all(known(n) for n in pair):
                         self._send(404,{'error':'pair_unavailable'});return
                 if record is not None:
                     instance_check['expected_instance']=record[1]
                     page_meta['generation']=record[2]
-            elif pair and not all(self.server.mobile_store.known_agent(window,n) for n in pair):
+            elif pair and not all('@' in n or self.server.mobile_store.known_agent(window,n) for n in pair):
                 self._send(404,{'error':'pair_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             try:
                 if mode=='subject':payload=self.server.mobile_mail.subject(window,key,**instance_check)
                 elif parts.path=='/view/message':payload=self.server.mobile_mail.message(window,key,**instance_check)
-                elif pair is None:payload=self.server.mobile_mail.page(window,cursor,**instance_check,**page_meta)
+                elif pair is None:payload=self.server.mobile_mail.page(window,cursor,include_shadow=shadow=='1',**instance_check,**page_meta)
                 else:payload=self.server.mobile_mail.page(window,cursor,pair=pair,direction=direction,**instance_check,**page_meta)
                 if 'expected_instance' in instance_check:
                     latest=self.server.mobile_store.published_record(window)
@@ -600,10 +859,13 @@ class Handler(BaseHTTPRequestHandler):
             window=query.get('window',['day'])[0];nm=query.get('name',[''])[0]
             if set(query)-{'name','window'} or any(len(v)!=1 for v in query.values()) or window not in WINDOWS or not NAME.fullmatch(nm):
                 self._send(400,{'ok':False,'error':'invalid_portrait'});return
-            if not self.server.mobile_store.known_agent(window,nm):
-                self._send(404,{'ok':False,'error':'portrait_unavailable'});return
+            if not self.server.ensure_known_portrait(window,nm):
+                if 'window' in query or not self.server.ensure_known_name(nm):
+                    self._send(404,{'ok':False,'error':'portrait_unavailable'});return
             if self.command=='HEAD':self._send(200,b'','image/png');return
-            try:self._send(200,Upstream(self.server.mobile_config.upstream_port).portrait(nm),'image/png')
+            try:
+                data=Upstream(self.server.mobile_config.upstream_port).portrait(nm)
+                self._send(200,data,'image/png',cache_control=PORTRAIT_CACHE_CONTROL)
             except (OSError,ValueError):self._send(503,{'ok':False,'error':'portrait_unavailable'})
             return
         if parts.query:
@@ -634,15 +896,20 @@ class Handler(BaseHTTPRequestHandler):
                 if file.is_symlink():raise OSError('asset_symlink')
                 data=render_app_metadata(parts.path,file.read_bytes(),self.server.mobile_config.public_origin)
             page={'/':'shell','/reader-pane':'pane'}.get(parts.path)
-            self._send(200,data,mime,page=page)
+            cache_control=PORTRAIT_CACHE_CONTROL if parts.path.startswith('/portraits/') else 'no-store'
+            self._send(200,data,mime,page=page,cache_control=cache_control)
         except LookupError:self._send(404,{'ok':False,'error':'not_found'})
         except (OSError,ValueError):self._send(503,{'ok':False,'error':'asset_unavailable'})
 
     def do_HEAD(self):self.do_GET()
 
     def do_POST(self):
+        if self.path.startswith(PEER_RELAY_PREFIX):
+            self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
+        if self.path=='/view/conversation/path' and self.server.mobile_config.history_enabled:
+            self._path_post();return
         if self.path=='/view/spawn':
             self._spawn_post();return
         if self.path in {'/view/push/key','/view/push/status','/view/push/save','/view/push/remove'}:
@@ -672,6 +939,8 @@ class Handler(BaseHTTPRequestHandler):
             # A lost response cannot establish whether a commit reached tmux.
             # The UI retains only the operation ID, offers status, and never
             # repeats the send automatically.
+            if isinstance(error,mobile_input.InputUnavailable) and mobile_input.key_error(operation,str(error)):
+                self._send(403,{'error':str(error),'state':'refused'});return
             reason=str(error) if isinstance(error,mobile_input.InputUnavailable) and mobile_input.attachment_error(operation,str(error)) else 'input_unavailable'
             self._send(503,{'error':reason,'state':'unknown' if operation=='commit' else 'unavailable'})
 
@@ -684,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
         name, reference = query['name'][0], query['ref'][0]
-        if not self.server.mobile_store.known_name(name):
+        if not self.server.ensure_known_name(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         started = False
@@ -712,6 +981,40 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 error = exc.code if isinstance(exc, mobile_history.HistoryUnavailable) else 'preview_unavailable'
                 self._send(400, {'ok': False, 'error': error})
+
+    def _path_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        texts = value = None
+        try:
+            payload = self._request_json(64 * 1024, 5)
+            name = payload.pop('name')
+            if not isinstance(name, str) or not NAME.fullmatch(name) or len(payload) != 1:
+                raise ValueError('invalid_path')
+            if 'texts' in payload:
+                texts = payload['texts']
+            elif 'path' in payload:
+                value = payload['path']
+            else:
+                raise ValueError('invalid_path')
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            self._send(400, {'ok': False, 'error': 'invalid_path'})
+            return
+        if not self.server.ensure_known_name(name):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        try:
+            client = self.server.mobile_history
+            result = client.probe_paths(name, texts) if texts is not None else client.path(name, value)
+            self._send(200, mobile_history.encode(result))
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'preview_expired'})
+        except mobile_history.HistoryUnavailable as exc:
+            self._send(400, {'ok': False, 'error': exc.code})
+        except Exception:
+            self._send(503, {'ok': False, 'error': 'preview_unavailable'})
 
     def _document_post(self):
         self.close_connection = True
@@ -744,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
             self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
-        if not self.server.mobile_store.known_name(name):
+        if not self.server.ensure_known_name(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         try:
@@ -846,6 +1149,132 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400,{'error':'request_invalid'});return
         self._send(200,result)
 
+    def _peer_relay_headers(self, method, relay_path):
+        req_headers = {}
+        for hdr in ('X-Orrery-Steer', mobile_input.STEER_HEADER):
+            vals = self.headers.get_all(hdr, [])
+            if len(vals) > 1:
+                self._send(400, {'ok': False, 'error': 'invalid_request'})
+                return None
+            if vals:
+                clean = _sanitize_peer_relay_header(vals[0])
+                if clean is None or (hdr == mobile_input.STEER_HEADER and clean != '1'):
+                    self._send(400, {'ok': False, 'error': 'invalid_request'})
+                    return None
+                req_headers[hdr] = clean
+        if method in {'GET', 'HEAD'} and relay_path == '/view/conversation/document-media':
+            ranges = self.headers.get_all('Range', [])
+            if len(ranges) > 1 or (ranges and not mobile_history.DOCUMENT_RANGE.fullmatch(ranges[0])):
+                self._send(400, {'ok': False, 'error': 'invalid_document'})
+                return None
+            if ranges:
+                req_headers['Range'] = ranges[0]
+        return req_headers
+
+    def _peer_relay_forward(self, method, machine, relay_path, target, body_bytes=None):
+        req_headers = self._peer_relay_headers(method, relay_path)
+        if req_headers is None:
+            return
+        try:
+            status, ctype, raw_resp, extra_headers, head_len = self.server.mobile_upstream.peer_relay(
+                method, machine, target, req_headers=req_headers, body=body_bytes,
+                timeout=PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None,
+            )
+        except (OSError, ValueError, TypeError, TimeoutError):
+            self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
+            return
+        page = 'pane' if relay_path == '/reader-pane' else ('media' if relay_path == '/view/conversation/document-media' else None)
+        length = int(head_len) if (method == 'HEAD' and head_len is not None) else len(raw_resp)
+        self._send_headers(status, length, ctype, page=page, extra=extra_headers)
+        if method != 'HEAD' and raw_resp:
+            self.wfile.write(raw_resp)
+
+    def _peer_relay_get(self):
+        parsed = _parse_peer_relay_request(self.command, self.path)
+        if parsed is None:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        machine, relay_path, target = parsed
+        cfg = self.server.mobile_config
+        if relay_path == '/view/history':
+            if not cfg.history_enabled:
+                if self.command == 'HEAD':
+                    self._send(200, b'')
+                    return
+                body = {'enabled': False, 'page_events': mobile_history.PAGE_EVENTS,
+                        'reason': 'disabled' if cfg.phone_policy_reviewed else 'policy_not_reviewed'}
+                self._send(200, body)
+                return
+        elif relay_path in PEER_RELAY_HISTORY_GET_PATHS:
+            if not cfg.history_enabled:
+                self._send(404, {'ok': False, 'error': 'not_found'})
+                return
+            if relay_path in {'/view/conversation/diff', '/view/conversation/detail'} and not cfg.input_enabled:
+                kind = relay_path.rsplit('/', 1)[1]
+                self._send(403, {'ok': False, 'error': kind + '_unavailable'})
+                return
+        elif relay_path == '/view/terminal' and not self.server.mobile_can_send():
+            if self.command == 'HEAD':
+                self._send(200, b'')
+                return
+            self._send(200, {'contract': mobile_input.CONTRACT, 'enabled': False})
+            return
+        self._peer_relay_forward(self.command, machine, relay_path, target)
+
+    def _peer_relay_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        parsed = _parse_peer_relay_request('POST', self.path)
+        if parsed is None:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        machine, relay_path, target = parsed
+        if relay_path == '/view/conversation/document':
+            if not self.server.mobile_config.history_enabled:
+                self._no_method()
+                return
+        elif relay_path.startswith('/view/terminal/'):
+            if not self.server.mobile_can_send():
+                self._no_method()
+                return
+        elif relay_path == '/view/spawn':
+            if not self.server.mobile_can_send():
+                self._no_method()
+                return
+        else:
+            self._send(404, {'ok': False, 'error': 'not_found'})
+            return
+        try:
+            size = int(self.headers['Content-Length'])
+        except (KeyError, ValueError, TypeError):
+            self._send(400, {'ok': False, 'error': 'invalid_content_length'})
+            return
+        if size > PEER_RELAY_MAX_POST_BYTES:
+            self._send(413, {'ok': False, 'error': 'payload_too_large'})
+            return
+        timeout = {'/view/terminal/file': 60, '/view/terminal/image': 20}.get(relay_path, 5)
+        def expire():
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            body_bytes = self.rfile.read(size)
+            if len(body_bytes) != size:
+                self._send(400, {'ok': False, 'error': 'truncated_request_body'})
+                return
+        except OSError:
+            self._send(400, {'ok': False, 'error': 'invalid_request'})
+            return
+        finally:
+            timer.cancel()
+        self._peer_relay_forward('POST', machine, relay_path, target, body_bytes=body_bytes)
+
     def _no_method(self):
         self.close_connection=True
         self._send(405,{'ok':False,'error':'method_not_allowed'})
@@ -856,6 +1285,92 @@ class Handler(BaseHTTPRequestHandler):
 class ReaderServer(ThreadingHTTPServer):
     # Tailscale Serve opens one backend connection per parallel desktop asset request.
     request_queue_size = 128
+
+    def __init__(self, server_address, handler_class, bind_and_activate=True):
+        super().__init__(server_address, handler_class, bind_and_activate)
+        self._peer_names_lock = threading.Lock()
+        self._peer_names = set()
+        self._warm_lock = threading.Lock()
+        self._warmed_at = {}
+        self._peer_warmed_at = 0.0
+
+    def _maybe_warm_snapshot(self, window='day'):
+        """Fill an empty or stale window before rejecting a known live name.
+
+        A peer relay whose browser has not polled /view/snapshot yet publishes
+        no roster, so every Reader route answered 404 for real agents. Warm
+        once, serialized, and let the store's own single-flight join callers.
+        """
+        if not isinstance(getattr(self, 'mobile_store', None), SnapshotStore):
+            return
+        with self._warm_lock:
+            now = time.monotonic()
+            has_record = self.mobile_store.published_record(window) is not None
+            last = self._warmed_at.get(window, 0.0)
+            if has_record and now - last < 5.0:
+                return
+            if not has_record and now - last < 1.0:
+                return
+            self._warmed_at[window] = now
+            try:
+                self.mobile_store.snapshot(window)
+            except Exception:
+                pass
+
+    def _maybe_warm_peer_names(self):
+        upstream = getattr(self, 'mobile_upstream', None)
+        if upstream is None:
+            return False
+        with self._warm_lock:
+            now = time.monotonic()
+            if now - self._peer_warmed_at < 5.0:
+                return False
+            self._peer_warmed_at = now
+            try:
+                self.record_peer_names(upstream.peer_snapshot())
+                return True
+            except Exception:
+                return False
+
+    def ensure_known_name(self, name):
+        known_name = getattr(self.mobile_store, 'known_name', None)
+        if callable(known_name) and known_name(name):
+            return True
+        if isinstance(self.mobile_store, SnapshotStore):
+            self._maybe_warm_snapshot('day')
+            return self.mobile_store.known_name(name)
+        return False
+
+    def ensure_known_portrait(self, window, name):
+        if self.mobile_store.known_agent(window, name) or self.known_peer_agent(name):
+            return True
+        if isinstance(self.mobile_store, SnapshotStore):
+            self._maybe_warm_snapshot(window)
+            if self.mobile_store.known_agent(window, name) or self.known_peer_agent(name):
+                return True
+            if self._maybe_warm_peer_names():
+                return self.mobile_store.known_agent(window, name) or self.known_peer_agent(name)
+        return False
+
+    def record_peer_names(self, payload):
+        agents = payload.get('agents')
+        if not isinstance(agents, list):
+            raise ValueError('invalid_peer_snapshot')
+        names = set()
+        for agent in agents:
+            if not isinstance(agent, dict) or agent.get('isLocal') is not False or agent.get('shareable') is False:
+                continue
+            name = agent.get('name')
+            if isinstance(name, str) and NAME.fullmatch(name):
+                names.add(name)
+                if len(names) == 200:
+                    break
+        with self._peer_names_lock:
+            self._peer_names = names
+
+    def known_peer_agent(self, name):
+        with self._peer_names_lock:
+            return name in self._peer_names
 
     def server_close(self):
         if hasattr(self,'mobile_push'):self.mobile_push.close()

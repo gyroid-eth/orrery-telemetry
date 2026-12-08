@@ -42,3 +42,29 @@ process.stdout.write(JSON.stringify(rows.map(row=>{
         ['opencode-go', '/assets/opencode-go-dark.svg?v=0', 'opencode-go'],
         ['opencode-go', '/assets/opencode-go-dark.svg?v=0', 'opencode-go'],
     ]
+
+
+def test_only_a_real_rename_keeps_the_amber_substitution_mark():
+    """A hyphen/space/case difference is the same identity; amber means a rename."""
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is unavailable')
+    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
+const labelClass=requested=>{
+  const grp=window.OrreryNetworkNode.render('AaaBbb',{state:'run',running:true,requested_name:requested},{avatar:()=>null});
+  return grp.children.find(child=>child.tag==='text').attrs.class||null;
+};
+process.stdout.write(JSON.stringify({
+  hyphen:labelClass('Aaa-Bbb'),
+  space:labelClass('aaa bbb'),
+  same:labelClass('AaaBbb'),
+  real:labelClass('OtherName'),
+}));
+"""
+    result = subprocess.run([node, '-e', script], capture_output=True, text=True, check=True, timeout=10)
+    assert json.loads(result.stdout) == {
+        'hyphen': None,
+        'space': None,
+        'same': None,
+        'real': 'nlab-subst',
+    }

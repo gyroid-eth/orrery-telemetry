@@ -20,8 +20,9 @@ The checksum always runs. The byte comparison skips if no upstream source is
 supplied. Both run without a network request or an upstream checkout dependency.
 The mobile Reader decorates the renderer's `a[data-markdown-image]` markers.
 Local raster images use only preview IDs issued for their conversation event.
-HTTP(S) image targets become links. An absolute raster path on its own line in
-an assistant reply opens the preview when tapped if the event has an ID for it.
+HTTP(S) image targets become links. An absolute path in an assistant reply
+becomes a link only after the cockpit's existing path probe; tapping it opens
+the same preview as the PC cockpit (Markdown, text or image).
 
 `conversation_document.js` mirrors `bridge/conversation_document.js` from the same repository.
 Its source blob is `0c063a2909cac4926d5d6f3cfb0bef92cefa0d6d`. Copy the upstream body without editing it.

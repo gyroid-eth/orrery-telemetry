@@ -221,6 +221,32 @@ def test_search_uses_raw_identity_and_drag_does_not_open_reader(phone):
     assert js('opened')==[]
 
 
+def test_graph_tools_fold_into_one_goo_menu_and_outside_press_closes(phone):
+    client,js,wait,state=phone
+    graph(js,wait,state)
+    wait("document.querySelector('.graph-toolbar-actions.goo')!==null")
+    wait("!document.querySelector('.goo-item[title=\"Select agents on the graph\"]').hidden")
+    assert js("[...document.querySelectorAll('.goo-item')].map(b=>b.id||b.title)")==[
+        'Select agents on the graph','graph-search-toggle','settings-btn','graph-fullscreen']
+    assert js("getComputedStyle(document.querySelector('.goo-item')).visibility")=='hidden'
+    assert js("document.querySelector('.graph-toolbar-actions').getBoundingClientRect().width")==44
+    js("document.querySelector('.goo-trigger').click()")
+    wait("document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
+    assert js("[...document.querySelectorAll('.goo-item')].every(b=>getComputedStyle(b).visibility==='visible')")
+    assert js("document.querySelector('.goo-trigger').getAttribute('aria-expanded')")=='true'
+    client.call('Input.dispatchMouseEvent',type='mousePressed',button='left',clickCount=1,x=20,y=700)
+    client.call('Input.dispatchMouseEvent',type='mouseReleased',button='left',clickCount=1,x=20,y=700)
+    wait("!document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
+    js("document.querySelector('.goo-trigger').click()")
+    wait("document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
+    js("document.querySelector('#graph-search-toggle').click()")
+    wait("!document.querySelector('#graph-search').hidden")
+    assert js("!document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
+    assert js("document.activeElement.id")=='agent-search'
+    js("document.querySelector('#graph-search-toggle').click()")
+    wait("document.querySelector('#graph-search').hidden")
+
+
 def test_expanded_graph_fits_both_orientations_and_back_closes_reader_first(phone):
     client,js,wait,state=phone
     graph(js,wait,state)

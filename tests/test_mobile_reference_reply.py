@@ -201,6 +201,38 @@ def test_selected_reference_review_and_once_send(phone,theme):
     assert js("document.querySelector('[data-id=recorded] .conversation-text').textContent")=='Keep the role visible in Focus.'
 
 
+def test_referenced_send_with_no_receipt_stops_waiting_without_resending(phone):
+    client,js,wait,state=setup(phone)
+    stage(client,js,wait)
+    draft(js,'Keep the role visible in Focus.')
+    js("document.querySelector('#terminal-review').click()")
+    wait("Boolean(document.querySelector('.terminal-exact'))")
+    client.call('Fetch.enable',patterns=[dict(urlPattern='*/view/terminal/commit',requestStage='Response')])
+    try:
+        js("document.querySelector('.terminal-confirm').click()")
+        wait("Boolean(document.querySelector('.reader-receipt.sending'))")
+        wait("Boolean(document.querySelector('.reader-receipt.unknown'))", timeout=10)
+        assert js("document.querySelector('.reader-receipt.unknown strong').textContent")=='Outcome unknown'
+        assert not js("Boolean(document.querySelector('.reader-receipt.sending,.conversation-pending[data-state=sending]'))")
+        assert sum(op=='commit' for op,_ in state['calls'])==1
+    finally:
+        client.call('Fetch.disable')
+
+
+def test_reference_preview_exception_restores_the_unsent_draft(phone):
+    client,js,wait,state=setup(phone)
+    stage(client,js,wait)
+    draft(js,'Keep the role visible in Focus.')
+    js("document.querySelector('#terminal-review').click()")
+    wait("Boolean(document.querySelector('.terminal-exact'))")
+    js("""OrreryMobileConversation.beginPending=()=>{throw Error('fixture preview error');};
+       document.querySelector('.terminal-confirm').click();""")
+    wait("Boolean(document.querySelector('.reader-receipt.refused'))")
+    assert js("document.querySelector('#terminal-text').value")=='Keep the role visible in Focus.'
+    assert js("document.querySelector('.reader-reference-quote').textContent")==PASSAGE
+    assert not any(op=='commit' for op,_ in state['calls'])
+
+
 def test_remove_reference_keeps_the_reply(phone):
     client,js,wait,_=setup(phone)
     stage(client,js,wait)
