@@ -1685,12 +1685,15 @@ def _is_live_roster_row(row: dict) -> bool:
         and row.get("category") != "warmup"
 
 
-def _roster_response_body(reuse, history_days, scope, *, rotation=False):
+def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup=None):
     """Keep deferred enrichment inside the display generation contract.
 
     An answer can be invalidated after capture returns but before its lazy
     history is ready. Never return a projection of that invalidated answer.
     """
+    if scope != "live" or history_days != HISTORY_DAYS_DEFAULT or rotation:
+        startup = None
+
     deadline = time.monotonic() + reuse.WAIT_LIMIT
     key = ("agents", history_days)
 
@@ -1700,7 +1703,11 @@ def _roster_response_body(reuse, history_days, scope, *, rotation=False):
         return _AgentsAnswer(history_days, scope == "live")
 
     while True:
-        generation, answer = reuse.capture(key, compute, deadline=deadline)
+        if startup is None:
+            generation, answer = reuse.capture(key, compute, deadline=deadline)
+        else:
+            generation, answer = startup.capture_request(reuse, key, compute, deadline=deadline)
+            startup = None
         with reuse._lock:
             current = generation == reuse._generation
         if current:
@@ -1823,6 +1830,78 @@ _AGENTS_REUSE = _RosterReuse()
 _AGENTS_ROTATION_REUSE = _RosterReuse()
 _GRAPH_REUSE = _DisplayReuse(4.0)
 _STOPPED_BINDING_REUSE = _TimedReuse(_STOPPED_BINDING_REUSE_SECONDS)
+
+_TURN_STALL_STARTUP_GRACE = 0.25
+_TURN_STALL_INTERVAL = 20
+
+
+class _TurnStallStartup:
+    """Share the first ordinary live poll with the first stalled-turn scan."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started = threading.Event()
+        self._answer = Future()
+        self._monitor_is_capturing = False
+
+    def capture_request(self, reuse, key, compute, *, deadline):
+        with self._lock:
+            first = not self._started.is_set()
+            self._started.set()
+            # After the grace period the monitor can own the default capture.
+            # A matching request can join it while it is still in flight.
+            join = (self._monitor_is_capturing and reuse is _AGENTS_REUSE
+                    and key == ("agents", HISTORY_DAYS_DEFAULT) and not self._answer.done())
+        if join:
+            if not wait((self._answer,), timeout=max(0, deadline - time.monotonic())).done:
+                raise _DisplayBusy()
+            result = self._answer.result()
+            if result is not None:
+                return result[1:]
+        capture = functools.partial(reuse.capture, key, compute, deadline=deadline)
+        return self._publish(reuse, capture) if first else capture()
+
+    def first_rows(self, stop):
+        started = time.monotonic()
+        self._started.wait(_TURN_STALL_STARTUP_GRACE)
+        grace = min(time.monotonic() - started, _TURN_STALL_STARTUP_GRACE)
+        if stop.is_set():
+            self.stop()
+            return None, grace
+        with self._lock:
+            self._monitor_is_capturing = not self._started.is_set()
+            self._started.set()
+        reuse = _AGENTS_REUSE
+        if self._monitor_is_capturing:
+            self._publish(reuse, lambda: reuse.capture(
+                ("agents", HISTORY_DAYS_DEFAULT),
+                lambda: _AgentsAnswer(HISTORY_DAYS_DEFAULT, live_first=True),
+                deadline=time.monotonic() + reuse.WAIT_LIMIT,
+            ))
+        if wait((self._answer,), timeout=reuse.WAIT_LIMIT).done:
+            result = self._answer.result()
+            if result is not None:
+                source, generation, answer = result
+                with source._lock:
+                    if generation == source._generation:
+                        return answer.payload["agents"], grace
+        return None, grace
+
+    def _publish(self, reuse, capture):
+        result = None
+        try:
+            result = capture()
+            return result
+        finally:
+            with self._lock:
+                if not self._answer.done():
+                    self._answer.set_result((reuse, *result) if result is not None else None)
+
+    def stop(self):
+        with self._lock:
+            self._started.set()
+            if not self._answer.done():
+                self._answer.set_result(None)
 
 
 def _copy_roster_value(value):
@@ -10556,6 +10635,7 @@ _provider_stop = threading.Event()
 _turn_stall_monitor = None
 _turn_stall_thread = None
 _turn_stall_stop = threading.Event()
+_turn_stall_startup = None
 
 
 def _provider_generation(session: dict) -> str:
@@ -10720,15 +10800,17 @@ def _stalled_turn_send(row: dict) -> str:
     return _child_observation_mail(row, *turn_stalls.message(row), stalled=True)
 
 
-def _stalled_turn_samples() -> list[dict]:
+def _stalled_turn_samples(rows=None) -> list[dict]:
     """Rows #680 already marked stalled, with their current owner material."""
     sessions = tmux_state()
     samples = []
-    for row in build_agents():
+    for row in build_agents() if rows is None else rows:
         if row.get("act_state") != "stalled" or row.get("stall_at") is None:
             continue
         name, session = row.get("name"), sessions.get(row.get("name"))
         if not _valid(name) or not session:
+            continue
+        if rows is not None and row.get("created") != session.get("created"):
             continue
         program = row.get("program") or ""
         registration = _resume_registration(name, {program} if program else None)
@@ -10927,28 +11009,53 @@ def _stop_provider_stall_monitor():
 
 
 def _start_turn_stall_monitor():
-    global _turn_stall_monitor, _turn_stall_thread
+    global _turn_stall_monitor, _turn_stall_thread, _turn_stall_startup
     if FRESH_MODE or GLOBAL_MODE or os.name == "nt" or _turn_stall_monitor is not None:
         return
     _turn_stall_stop.clear()
     _turn_stall_monitor = turn_stalls.Monitor(Path(RUNTIME_DIR) / "turn-stalls.json",
                                               _stalled_turn_send)
+    startup = _turn_stall_startup = _TurnStallStartup()
 
     def run():
+        global _turn_stall_startup
+        nonlocal startup
         while not _turn_stall_stop.is_set():
+            grace = 0
             try:
-                _turn_stall_monitor.tick(_stalled_turn_samples())
+                rows = None
+                if startup is not None:
+                    try:
+                        rows, grace = startup.first_rows(_turn_stall_stop)
+                    finally:
+                        if _turn_stall_startup is startup:
+                            _turn_stall_startup = None
+                        startup = None
+                if not _turn_stall_stop.is_set():
+                    samples = _stalled_turn_samples() if rows is None else _stalled_turn_samples(rows)
+                    _turn_stall_monitor.tick(samples)
             except Exception:
                 logging.exception("Stalled-turn observation failed")
-            _turn_stall_stop.wait(20)
+            rows = None
+            # Give the first request a head start without adding the grace
+            # period to the two observations needed to confirm a stop.
+            _turn_stall_stop.wait(_TURN_STALL_INTERVAL - grace)
 
     _turn_stall_thread = threading.Thread(target=run, name="stalled-turns", daemon=True)
-    _turn_stall_thread.start()
+    try:
+        _turn_stall_thread.start()
+    except Exception:
+        _turn_stall_startup = None
+        raise
 
 
 @atexit.register
 def _stop_turn_stall_monitor():
+    global _turn_stall_startup
     _turn_stall_stop.set()
+    startup, _turn_stall_startup = _turn_stall_startup, None
+    if startup is not None:
+        startup.stop()
     if _turn_stall_thread and _turn_stall_thread is not threading.current_thread():
         _turn_stall_thread.join(timeout=4)
 
@@ -17769,8 +17876,8 @@ class Handler(BaseHTTPRequestHandler):
             reuse = _AGENTS_ROTATION_REUSE if rotation else _AGENTS_REUSE
             body = self._display_answer(
                 reuse, ("agents", history_days), None,
-                project=lambda: _roster_response_body(reuse, history_days, scope, rotation=True)
-                if rotation else _roster_response_body(reuse, history_days, scope),
+                project=lambda: _roster_response_body(
+                    reuse, history_days, scope, rotation=rotation, startup=_turn_stall_startup),
             )
             if body is not None:
                 self._send(200, body, "application/json; charset=utf-8")
