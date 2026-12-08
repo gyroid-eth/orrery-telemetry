@@ -93,6 +93,11 @@ if [[ ( "$mode" == "install" || "$mode" == "check" || "$mode" == "check-mcp" ) &
   die "session-bound MCP runner is not installed: $MCP_COMMAND. Re-run the ORRERY installer. See https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md"
 fi
 
+SKIP_MCP_WRITE=false
+if [[ "$mode" == "uninstall" && ! -e "$TARGET" ]]; then
+  SKIP_MCP_WRITE=true
+fi
+MCP_UNCHANGED=false
 TMP="$(mktemp -t agentstack-gemini-mcp.XXXXXX)"
 TARGET_TMP="${TARGET}.tmp.$$"
 cleanup() {
@@ -101,6 +106,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+if [[ "$SKIP_MCP_WRITE" != true ]]; then
 AGS_GEMINI_SETUP_TARGET="$TARGET" \
 AGS_GEMINI_SETUP_MODE="$mode" \
 AGS_GEMINI_SETUP_COMMAND="$MCP_COMMAND" \
@@ -159,6 +165,7 @@ else:
 
 print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 PY
+fi
 
 if [[ "$mode" == "check" || "$mode" == "check-mcp" ]]; then
   echo "$PROG: managed '$SERVER_KEY' is configured in $TARGET"
@@ -174,13 +181,19 @@ if [[ "$mode" == "print" ]]; then
   exit 0
 fi
 
-mkdir -p "$(dirname "$TARGET")"
-if [[ -f "$TARGET" ]]; then
-  cp "$TARGET" "$TARGET.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || cp "$TARGET" "$TARGET.bak"
+if [[ "$SKIP_MCP_WRITE" != true && -f "$TARGET" ]]; then
+  "$PYTHON_BIN" -c 'import pathlib,sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() + b"\n" else 1)' \
+    "$TARGET" "$TMP" && MCP_UNCHANGED=true
 fi
-( umask 077; cat "$TMP"; printf '\n' ) > "$TARGET_TMP"
-chmod 600 "$TARGET_TMP"
-mv -f "$TARGET_TMP" "$TARGET"
+if [[ "$SKIP_MCP_WRITE" != true && "$MCP_UNCHANGED" != true ]]; then
+  mkdir -p "$(dirname "$TARGET")"
+  if [[ -f "$TARGET" ]]; then
+    cp "$TARGET" "$TARGET.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || cp "$TARGET" "$TARGET.bak"
+  fi
+  ( umask 077; cat "$TMP"; printf '\n' ) > "$TARGET_TMP"
+  chmod 600 "$TARGET_TMP"
+  mv -f "$TARGET_TMP" "$TARGET"
+fi
 
 if [[ -f "$HISTORY_HELPER" ]]; then
   "$PYTHON_BIN" "$HISTORY_HELPER" configure "$mode" "$HISTORY_HOOKS"
@@ -197,7 +210,11 @@ if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]] && \
 fi
 
 if [[ "$mode" == "uninstall" ]]; then
-  echo "$PROG: removed '$SERVER_KEY' from $TARGET"
+  if [[ "$SKIP_MCP_WRITE" == true ]]; then
+    echo "$PROG: no managed '$SERVER_KEY' entry in $TARGET"
+  else
+    echo "$PROG: removed '$SERVER_KEY' from $TARGET"
+  fi
 else
   echo "$PROG: installed session-bound '$SERVER_KEY' into $TARGET"
   echo "$PROG: restart Antigravity CLI or use /mcp to reload the server list"

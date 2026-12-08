@@ -782,8 +782,13 @@ CLAUDE_SCOPE="${AGENTSTACK_CLAUDE_MD_SCOPE:-global}"
 check_managed_block "Claude CLAUDE.md" agentstack-claude-setup \
   AGENTSTACK_CLAUDE_MD_SCOPE="$CLAUDE_SCOPE" \
   AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
-check_managed_block "Gemini AGENTS.md" agentstack-gemini-setup --check-instructions \
-  AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
+if command -v agy >/dev/null 2>&1 || \
+   { [[ -x "$INSTALL_DIR/bin/agentstack-gemini-setup" ]] && \
+     AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="$PYTHON_BIN" \
+       "$INSTALL_DIR/bin/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; }; then
+  check_managed_block "Gemini AGENTS.md" agentstack-gemini-setup --check-instructions \
+    AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
+fi
 
 report_orphan_worktrees() {
   local root="$WORKTREE_ROOT" registered_names worktree name orphan_count=0

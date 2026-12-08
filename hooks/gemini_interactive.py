@@ -1302,6 +1302,30 @@ def _managed_hook_is_loaded(runtime, name, cwd):
         return False
 
 
+def _guard_uses_this_install(entry):
+    """An older managed command from this install may be upgraded in place."""
+    if not isinstance(entry, dict):
+        return False
+    own = Path(__file__).resolve()
+    for matchers in entry.values():
+        if not isinstance(matchers, list):
+            continue
+        for matcher in matchers:
+            if not isinstance(matcher, dict):
+                continue
+            for hook in matcher.get("hooks", ()):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str):
+                    continue
+                for token in shlex.split(command):
+                    try:
+                        if Path(token).resolve() == own:
+                            return True
+                    except (OSError, ValueError):
+                        continue
+    return False
+
+
 def configure_user_hooks(path, mode):
     if mode == "install" and not _instance_active():
         return
@@ -1312,9 +1336,10 @@ def configure_user_hooks(path, mode):
         data = history["_read"](path)
     except FileNotFoundError:
         data = {}
-    if key in data and data[key] != expected:
-        raise ValueError("existing ORRERY user guard differs from the managed declaration")
-    if mode == "install" and key not in data:
+    if mode == "install" and key in data and data[key] != expected:
+        if not _guard_uses_this_install(data[key]):
+            raise ValueError("existing ORRERY user guard differs from the managed declaration")
+    if mode == "install" and data.get(key) != expected:
         path.parent.mkdir(parents=True, exist_ok=True)
         data[key] = expected
         child_resume._atomic_json(path, data)
