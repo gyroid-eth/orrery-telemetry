@@ -925,18 +925,17 @@ async function fetchFullMail(m,ts,signal){
   const listed=await readJson(route.prefix+'/view/mail?'+query);
   if(listed.status===404&&win==='day'&&windows.length>1)continue;
   if(!listed.ok||!Array.isArray(listed.data?.events))throw Error(route.prefix?'Other machine unavailable.':'Full Mail unavailable.');
-  let candidates=listed.data.events.filter(ev=>ev&&typeof ev.key==='string');
+  let candidates=listed.data.events.filter(ev=>ev&&typeof ev.key==='string'
+   &&Math.abs((ev.event_at||0)-tsSec)<=600);
   candidates=candidates.slice().sort((x,y)=>{
    const dx=Math.abs((x.event_at||0)-tsSec),dy=Math.abs((y.event_at||0)-tsSec);
    if(dx!==dy)return dx-dy;
    const xPrior=(x.event_at||0)<=tsSec+60?0:1,yPrior=(y.event_at||0)<=tsSec+60?0:1;
    return xPrior-yPrior;
   });
-  candidates=candidates.slice(0,5);
   let matched=null;
   for(let i=0;i<candidates.length;i++){
    const ev=candidates[i];
-   if(Math.abs((ev.event_at||0)-tsSec)>600)continue;
    if(i>0&&m.subject&&m.subject!=='(no subject)'){
     const subQuery=new URLSearchParams({window:win,event:ev.key,mode:'subject'});
     const sub=await readJson(route.prefix+'/view/message?'+subQuery);

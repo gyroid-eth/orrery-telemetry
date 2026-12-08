@@ -769,6 +769,7 @@ const nowSec = Math.floor(Date.now() / 1000);
 const iso = sec => new Date(sec * 1000).toISOString();
 const kOther = 'a'.repeat(32), kReal = 'b'.repeat(32);
 const kFar = 'c'.repeat(32), kFail = 'd'.repeat(32);
+const kA = 'e'.repeat(32), kB = 'f'.repeat(32);
 const setPage = events => { pages.length = 0; pages.push({window: 'day', events}); };
 
 const window = {
@@ -811,14 +812,14 @@ source = source.replace(
 vm.runInContext(source, sandbox, {filename: 'conversation.js'});
 sandbox.window.__fullMailTest.setBase('LocalReader');
 
-const card = (ts, body) => ({
+const card = (ts, body, subject = 'Same subject') => ({
   direction: 'received', sender: 'Sender', recipients: ['LocalReader'],
-  subject: 'Same subject', importance: 'normal', coverage: body ? 'preview' : 'complete',
+  subject, importance: 'normal', coverage: body ? 'preview' : 'complete',
   body, truncated: false,
 });
-const attempt = async (ts, body) => {
+const attempt = async (ts, body, subject) => {
   try {
-    const value = await sandbox.window.__fullMailTest.fetchFullMail(card(ts, body), ts, new AbortController().signal);
+    const value = await sandbox.window.__fullMailTest.fetchFullMail(card(ts, body, subject), ts, new AbortController().signal);
     return {ok: true, body: value.body};
   } catch (error) {
     return {ok: false, error: error.message};
@@ -889,8 +890,26 @@ const attempt = async (ts, body) => {
   delete messages[kFail];
   const readFailure = await attempt(ts, 'Target preview');
 
+  // (9) The intended Mail is the 6th candidate within 600 seconds. The first
+  // candidate matches the preview too, so all six must be checked.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kFar, event_at: nowSec - 1},
+    {key: kFail, event_at: nowSec - 2},
+    {key: kA, event_at: nowSec - 3},
+    {key: kB, event_at: nowSec - 4},
+    {key: kReal, event_at: nowSec - 5},
+  ]);
+  messages[kOther] = {subject: 'Status', body: 'Shared preview WRONG'};
+  messages[kFar] = {subject: 'Other 1', body: 'Other one'};
+  messages[kFail] = {subject: 'Other 2', body: 'Other two'};
+  messages[kA] = {subject: 'Other 3', body: 'Other three'};
+  messages[kB] = {subject: 'Other 4', body: 'Other four'};
+  messages[kReal] = {subject: 'Status', body: 'Shared preview INTENDED'};
+  const sixthCandidate = await attempt(ts, 'Shared preview', 'Status');
+
   console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal, ambiguousPreview,
-    identicalResend, noTimestamp, farAway, readFailure}));
+    identicalResend, noTimestamp, farAway, readFailure, sixthCandidate}));
 })();
 """
     )
@@ -903,3 +922,4 @@ const attempt = async (ts, body) => {
     assert got["noTimestamp"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["farAway"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["readFailure"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["sixthCandidate"] == {"ok": False, "error": "Full Mail unavailable."}
