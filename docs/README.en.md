@@ -89,7 +89,7 @@ These end-user guides moved to `gyroid-eth/orrery`. Each file redirects to its c
 - [Install, update, or remove Telemetry on its own](install.en.md)
 - [Start and resume agents](launchers.en.md)
 - [Read and send prompts from a phone](mobile.en.md)
-- [Set up DeepSeek and local LLMs](native-setup.en.md)
+- [Set up OpenCode Go, DeepSeek, and local LLMs](native-setup.en.md)
 - [Use ORRERY with Obsidian](obsidian.en.md)
 - [Set up persistent agents](persistent-agents.en.md)
 - [Troubleshoot Telemetry](troubleshooting.en.md)

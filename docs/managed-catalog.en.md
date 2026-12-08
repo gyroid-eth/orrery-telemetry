@@ -64,6 +64,32 @@ Experimental `low` / `high` settings left in older manifests or private backend 
 
 The legacy dashboard can change effort for a running dsh or Hermes child in the same conversation. The dashboard uses levels shared by the model route and its native adapter. It checks model IDs with documented levels, the capabilities captured at OpenCode Go or Local launch, and declared connection settings. A dsh change goes into the child's `effort.json`. The `agent/request` hook applies it before the next request, and the `llm/stream` observer records the accepted value. Hermes receives the session-scoped `/reasoning` command through the pane submission guard. The card gives a reason when no effort can be selected. The other live commands are `/effort` in Claude Code and Antigravity and `/model --reasoning=` in Codex. Claude Code and Antigravity also update the user's default.
 
+## Native `web_search`
+
+You can configure a shared search provider for dsh and Hermes via `web_search` in the managed spawn manifest. Omitting this section keeps the existing product defaults. It does not depend on the target model or backend ID.
+
+```json
+{
+  "web_search": {
+    "provider": "exa",
+    "exa": {
+      "credential_ref": {
+        "store": "keychain",
+        "service": "orrery-web-search-exa",
+        "account": "your-account"
+      }
+    },
+    "searxng": {"url": "http://search.example.invalid:8080"}
+  }
+}
+```
+
+On macOS, run `security add-generic-password -U -s orrery-web-search-exa -a your-account -w` in your own terminal and enter the Exa key at the prompt triggered by `-w` (never pass the secret on the command line). On Linux / WSL, use the existing Secret Service format for `credential_ref`: `{"store":"secret-service","attributes":{"service":"orrery-web-search-exa","account":"your-account"}}`.
+
+To choose the search provider per launch, pass `"web_search":"searxng"` or `"web_search":"exa"` in a native `POST /api/spawn` request (or `--web-search searxng|exa` on the internal launcher). The URL and credential reference come from the same manifest configuration, and the selection is persisted for resume.
+
+dsh uses `@deepseek-ai/dsh-web-search-exa` from the pinned runtime alongside a thin SearXNG provider to pin the search destination. Hermes uses its native Exa integration and credential helper (`secrets.command`), copying the non-secret helper reference into the child-only config. Managed Hermes runtimes prepare the upstream-pinned `exa` extra during installation; update existing installations to the new generation and align private runtime references with the updated `current.json` before launching new children instead of installing the SDK on first search. For SearXNG, Hermes adds a thin provider using its native HTTP and formatting helpers; both harnesses report an error naming the failed engines when a response has zero results and `unresponsive_engines`. Hermes with an explicit search provider does not fall back to anonymous search and surfaces the failure reason directly. Secret values are never written to launch plans, config files, or arguments; a missing key or stopped search service does not block child launch and instead fails when a search runs. Automated checks cover fake HTTP and synthetic credentials; real-credential, live-service tool calls across all four combinations are verified separately. Known difference: upstream `dsh-web-search-exa@0.2.1-rc.2` uses `contents:{highlights:{highlightsPerUrl:N}}` and keeps only the first valid highlight as the snippet (Exa recommends `contents:{highlights:true}`, which Hermes follows). Both harnesses search by `query` and do not expose Exa’s recommended `objective` parameter.
+
 ## Current limitations
 
 - **Manual setup**: The [English example README](../examples/native-harnesses/README.en.md) ([Japanese](../examples/native-harnesses/README.md)) describes inactive examples with runtime references already filled in (workflow B), and help from an existing agent with non-secret settings (workflow A). After copying, check the references between files; you must enter the secret yourself and approve activation. The full set of DeepSeek / Local × dsh / Hermes combinations on Mac / WSL has not yet been verified end to end with real credentials and the standard examples. There is no common provider login CLI.

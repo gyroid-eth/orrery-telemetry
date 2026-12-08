@@ -1,14 +1,12 @@
 # API reference
 
-段A の前半: 表示と残高。DeepSeek の子の起動は次の版。
-明示opt-inはDeepSeek assetとUSD残高だけを有効化し、spawn catalogへdshを追加しない。
-`/assets/deepseek.svg` は無効時404・有効時200。残高型はAPI 21の既存 `/api/quotas` に載せる。
-
 > 日本語版: [api.md](api.md)
 
 [Previous: Dashboard](https://github.com/gyroid-eth/orrery/blob/master/docs/en/dashboard.md) · [Back to README](../README.en.md) · [Next: Configuration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-configuration.md)
 
 ## Basics
+
+DeepSeek, Local, and OpenCode Go join the standard spawn candidates once opted in with verified native runtime configuration. `/assets/deepseek.svg` returns 404 when disabled and 200 when enabled; balance data is returned on the existing `/api/quotas` endpoint (API 21).
 
 Base URL:
 
@@ -212,22 +210,11 @@ Sessions connected directly to loopback ORRERY Mail can discover `show_files` vi
 
 The cockpit and the phone can preview text and images outside the working folder from absolute paths in recorded `show_files` calls. Previews check OS read permissions, file type, size, and symbolic links. See the [Codex App tool contract](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md#agent-usage) for how bound proxies handle relative paths.
 
-## GET `/api/quotas` — 任意のDeepSeek残高（API 21）
+## GET `/api/quotas` — Optional DeepSeek balance (API 21)
 
-dsh opt-inが有効な時だけ `providers` に `provider: "dsh"` を加える。
-無効時は取得せず、既存のquota応答の形も変えない。
-残高型は `measurement_kind: "balance"`、`buckets: []` とし、
-`balance` に `currency: "USD"`、`total_balance`（金額文字列又はUSDなしのnull）、
-`is_available` を持つ。CNYは返さない。金額の原精度を保持する。
-`is_available: false` は取得成功で利用不可という意味であり、通信失敗とは区別する。
-失敗・未取得では `status: "unavailable"`、`balance: null`、固定の理由codeを返す。
-0円や百分率bucketへ置き換えない。`observed_at` / `last_observed_at` / `checked_at`
-で取得時刻を示し、4分cacheを使う。鍵・Keychainの応答・HTTPの生エラーは返さない。
+When dsh opt-in is enabled, `providers` includes an entry with `provider: "dsh"`. When disabled, no fetch runs and the existing quota response shape stays unchanged. Balance entries use `measurement_kind: "balance"`, `buckets: []`, and a `balance` object with `currency: "USD"`, `total_balance` (a monetary string, or `null` when no USD balance exists), and `is_available`. CNY is not returned, and original numeric precision is preserved. `is_available: false` represents a successful read reporting unavailability, distinct from a network failure. On failure or missing reads, the response returns `status: "unavailable"`, `balance: null`, and a fixed reason code—never replacing it with `0` or a percentage bucket. Observation timestamps are reported in `observed_at` / `last_observed_at` / `checked_at` with a 4-minute cache. Keys, Keychain responses, and raw HTTP errors are never returned.
 
-取得workerだけがKeychainの `deepseek-api` を読み、dashboardのenvへ鍵を入れない。
-既存の同一origin検査とglobal operator admissionはそのまま使う。
-[公式の残高API](https://api-docs.deepseek.com/api/get-user-balance/) と
-[取得・実確認の手順](dsh-stage-a.md)も参照。
+Only the reader worker accesses `deepseek-api` in Keychain; keys are never injected into the dashboard environment. Existing same-origin checks and global operator admission apply unchanged. See the [official DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) and [verification notes (Japanese)](dsh-stage-a.md).
 
 ## GET `/api/spawn-names`
 
