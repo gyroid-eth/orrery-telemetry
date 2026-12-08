@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 from dashboard import gemini_provider_runtime
 
+from service_teardown import TEST_LABEL_PREFIX
+
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _LAUNCHER = _ROOT / "bin" / "agent-start-gemini"
 _BOOTSTRAP = _ROOT / "bin" / "agentstack-gemini-bootstrap"
@@ -127,6 +129,7 @@ def _top_level_dry_run(home: pathlib.Path, *, cwd: pathlib.Path | None = None, *
            if not key.startswith("AGENTSTACK_") and key not in {"TMUX", "TMUX_PANE"}}
     env.update({
         "HOME": str(home), "AGENTSTACK_HOME": str(home / ".agentstack"),
+        "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX,
         "AGENTSTACK_PYTHON": sys.executable, "AGENTSTACK_GEMINI_BIN": "agy-fixture",
         "AGENTSTACK_GEMINI_MODEL": "gemini-fixture", "AGENTSTACK_GEMINI_EFFORT": "high",
         **extra,

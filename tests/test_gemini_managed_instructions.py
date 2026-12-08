@@ -12,6 +12,8 @@ import sys
 
 import pytest
 
+from service_teardown import TEST_LABEL_PREFIX
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SETUP = ROOT / "bin" / "agentstack-gemini-setup"
@@ -47,6 +49,7 @@ def _env(tmp_path: pathlib.Path, home: pathlib.Path) -> dict[str, str]:
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path / "userhome"),
+        "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX,
         "AGENTSTACK_HOME": str(home),
         "AGENTSTACK_PROJECT_KEY": PROJECT,
         "AGENTSTACK_PYTHON": sys.executable,
@@ -241,7 +244,8 @@ def test_child_uses_the_global_file_and_writes_no_duplicate_rules(tmp_path):
     worktree.mkdir()
     result = subprocess.run(
         [sys.executable, str(INTERACTIVE), "tool-refusal-rule", str(worktree)],
-        cwd=ROOT, env={**env, "AGENTSTACK_HOME": str(ROOT)}, text=True,
+        cwd=ROOT, env={**env, "AGENTSTACK_HOME": str(ROOT),
+                        "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX}, text=True,
         capture_output=True, check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -626,7 +630,8 @@ def _run_core_uninstall(tmp_path, *, present):
     }), encoding="utf-8")
     log = tmp_path / "uninstall.log"
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"),
-           "AGENTSTACK_HOME": str(install), "UNINSTALL_LOG": str(log)}
+           "AGENTSTACK_HOME": str(install), "UNINSTALL_LOG": str(log),
+           "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX}
     result = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "uninstall.sh"),
                              "--install-dir", str(install)],
                             env=env, text=True, capture_output=True, check=False)
