@@ -524,7 +524,7 @@ def prepare(args):
         screen_generation=args.generation,
         parent_agent=args.parent_agent or None,
         # Only the launcher's explicit flag may widen this launch.
-        standalone=args.standalone == "1",
+        standalone=getattr(args, "standalone", None) == "1",
         product_root=str(ROOT), runtime_dir=str(runtime),
         state_dir=str(state_dir), mcp_config=str(Path(args.mcp_config).resolve()),
         prompt_file=str(prompt), instructions_file=str(instructions),
@@ -544,7 +544,7 @@ def prepare(args):
     generate_plan(document, runner)
     state.update(harness=args.harness, harness_backend=args.backend,
                  harness_backend_kind=kind, harness_state_dir=str(state_dir),
-                 standalone=args.standalone == "1")
+                 standalone=getattr(args, "standalone", None) == "1")
     save(child_file, state)
     return state_dir
 
