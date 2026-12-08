@@ -92,6 +92,8 @@ async def verify() -> None:
         if name == "fetch_inbox":
             # The offline namespace candidate has its own versioned schema.
             current.pop("since_id")
+        if name in {"send_message", "reply_message"}:
+            current.pop("wake")
         if properties != current:
             raise SystemExit("installed wheel candidate argument mismatch: " + name)
     # Pin the additive #140 recovery guard separately from the frozen surface.

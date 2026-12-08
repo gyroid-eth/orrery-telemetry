@@ -117,6 +117,11 @@ def published_input_schema(tool: str, legacy_schema: dict) -> dict:
             ],
             "default": None,
         }
+    if tool in {"send_message", "reply_message"}:
+        schema["properties"]["wake"] = {
+            "anyOf": [{"type": "string"}, {"type": "null"}],
+            "default": None,
+        }
     return schema
 
 LOCAL_ONLY_TOOLS = frozenset(

@@ -1173,6 +1173,41 @@ def test_e2e_remote_rejects_attachments_and_bcc_and_preserves_cc(
     assert inbox_b[0]["kind"] == "cc"
 
 
+def test_e2e_remote_wake_modes(mtls_pair: tuple[_NodeHandle, _NodeHandle]) -> None:
+    node_a, node_b = mtls_pair
+    node_a.register("WakeSenderA", program="claude-code")
+    node_b.register("WakeToB", program="claude-code")
+    node_b.register("WakeCcB", program="claude-code")
+
+    base_args = {
+        "project_key": node_a.project_key,
+        "sender_name": "WakeSenderA",
+        "to": ["WakeToB@peer-b"],
+        "cc": ["WakeCcB@peer-b"],
+        "body_md": "Cross-machine wake test",
+    }
+
+    # Default (wake omitted): wakes both 'to' and 'cc' peer recipients.
+    res_default = node_a.call("send_message", {**base_args, "subject": "Default wake"})
+    assert res_default["count"] == 2
+    assert len(node_b.signals_for("WakeToB")) == 1
+    assert len(node_b.signals_for("WakeCcB")) == 1
+
+    # wake="to": wakes 'to' peer recipient only, not 'cc'.
+    res_to = node_a.call("send_message", {**base_args, "subject": "Wake to", "wake": "to"})
+    assert res_to["count"] == 2
+    assert len(node_b.signals_for("WakeToB")) == 2
+    assert len(node_b.signals_for("WakeCcB")) == 1
+
+    # wake="none": suppresses signals on both 'to' and 'cc' while still delivering to inboxes.
+    res_none = node_a.call("send_message", {**base_args, "subject": "Wake none", "wake": "none"})
+    assert res_none["count"] == 2
+    assert len(node_b.signals_for("WakeToB")) == 2
+    assert len(node_b.signals_for("WakeCcB")) == 1
+    assert len(node_b.call("fetch_inbox", {"project_key": node_b.project_key, "agent_name": "WakeToB"})) == 3
+    assert len(node_b.call("fetch_inbox", {"project_key": node_b.project_key, "agent_name": "WakeCcB"})) == 3
+
+
 def test_e2e_ambiguous_inbound_recipient_across_projects_returns_409(
     mtls_pair: tuple[_NodeHandle, _NodeHandle],
 ) -> None:

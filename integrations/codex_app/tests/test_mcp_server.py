@@ -591,6 +591,55 @@ def test_show_files_description_says_when_to_use_it():
     assert tool["inputSchema"]["properties"]["paths"]["maxItems"] == 8
 
 
+def test_send_message_forwards_wake_and_rejects_invalid_values(tmp_path):
+    from agentstack_codex_app.agent_mail_client import AgentMailClient
+
+    proxy, mail = _proxy(tmp_path)
+    proxy.bootstrap("session-example")
+
+    for mode in ("to", "none", "all"):
+        _dispatch(
+            proxy,
+            "send_message",
+            {"to": ["Quiet-Curie"], "subject": "Hi", "body_md": "Body", "wake": mode},
+        )
+        assert mail.calls[-1] == ("send_message", {**mail.calls[-1][1], "wake": mode})
+
+    with pytest.raises(ProxyError, match="wake must be all, to, or none"):
+        _dispatch(
+            proxy,
+            "send_message",
+            {"to": ["Quiet-Curie"], "subject": "Hi", "body_md": "Body", "wake": "quiet"},
+        )
+
+    sent_payloads = []
+
+    def transport(payload):
+        sent_payloads.append(payload)
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {"structuredContent": {"count": 1}}}
+
+    client = AgentMailClient(transport)
+    client.send_message(
+        project_key="/workspace/example",
+        agent_name="Calm-Noether",
+        registration_token="owner-secret",
+        to=["Quiet-Curie"],
+        subject="Hi",
+        body_md="Body",
+        wake="to",
+    )
+    assert sent_payloads[-1]["params"]["arguments"]["wake"] == "to"
+    client.send_message(
+        project_key="/workspace/example",
+        agent_name="Calm-Noether",
+        registration_token="owner-secret",
+        to=["Quiet-Curie"],
+        subject="Hi",
+        body_md="Body",
+    )
+    assert "wake" not in sent_payloads[-1]["params"]["arguments"]
+
+
 def test_reply_message_injects_binding_and_supports_peer_recipients(tmp_path):
     proxy, mail = _proxy(tmp_path)
     proxy.bootstrap("session-example")
