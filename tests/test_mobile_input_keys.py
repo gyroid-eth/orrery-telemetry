@@ -1,4 +1,4 @@
-"""The reader accepts only fixed terminal keys and validates their receipt."""
+"""The reader validates named keys, literal characters, and their receipts."""
 import json
 
 import pytest
@@ -16,6 +16,15 @@ def test_keys_request_shape_and_whitelist():
     assert mobile.request_fields('keys', {'epoch': epoch, 'choice': choice, 'revision': revision, 'key': 'up'})
     assert not mobile.request_fields('keys', {'epoch': epoch, 'choice': choice, 'revision': revision, 'key': 'C-c'})
     assert not mobile.request_fields('keys', {'epoch': epoch, 'choice': choice, 'revision': revision})
+
+
+@pytest.mark.parametrize(('key', 'valid'), [
+    ('2', True), ('日', True), (';', True), ('tab', True), ('backspace', True), ('ctrl-c', True),
+    ('Enter', False), ('\x1b', False), ('\n', False), ('\u202e', False), (['enter'], False),
+])
+def test_keys_distinguishes_literal_characters_from_terminal_key_names(key, valid):
+    assert mobile.request_fields('keys', dict(epoch='c' * 32, choice='a' * 64,
+                                              revision='b' * 64, key=key)) is valid
 
 
 def test_keys_response_is_bound_to_target_and_key():
