@@ -7090,6 +7090,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 servers[tools.SCREEN_SERVER] = screen
             mcp_config = _write_claude_resume_mcp_config(
                 session, registration, parent=child_state.get("parent_agent"),
+                standalone=child_state.get("standalone") is True,
                 servers=servers)
             tool_flags = tools_plan["flags"] if tools_plan is not None else tools.claude_native_screen_flags()
             if child_state.get("parent_agent"):
@@ -8056,6 +8057,7 @@ def _claude_resume_proxy_runner() -> str:
 
 
 def _write_claude_resume_mcp_config(session: str, registration: dict, *, parent=None,
+                                    standalone: bool = False,
                                     servers: dict | None = None) -> str:
     """Regenerate the same child-owned proxy routing used on fresh spawn.
 
@@ -8079,6 +8081,8 @@ def _write_claude_resume_mcp_config(session: str, registration: dict, *, parent=
     }}
     if parent:
         proxy["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] = parent
+    elif standalone:
+        proxy["env"]["AGENTSTACK_PROXY_STANDALONE"] = "1"
     if os.environ.get("AGENTSTACK_PYTHON", "").strip():
         proxy["env"]["AGENTSTACK_PYTHON"] = os.environ["AGENTSTACK_PYTHON"]
     config = _child_tools_module().claude_config(
@@ -8991,7 +8995,8 @@ def _resume_unavailable(capability: str) -> dict:
 
 
 def _rebuild_codex_child_home(
-    session: str, registration: dict, child_home: str, mcp_profile: str, work_dir: str = ""
+    session: str, registration: dict, child_home: str, mcp_profile: str,
+    work_dir: str = "", *, standalone: bool = False,
 ) -> None:
     """Recreate the isolated home from current user config, never a snapshot."""
 
@@ -9049,6 +9054,8 @@ def _rebuild_codex_child_home(
         "--screen-generation",
         secrets.token_hex(16),
     ]
+    if standalone:
+        command.append("--standalone")
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=30, check=False,
@@ -9220,7 +9227,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                         launch_tools, RUNTIME_DIR, provider="codex", sandbox=shlex.split(launch_flags)[1],
                         standalone=codex_standalone, managed_resume=True)
             _rebuild_codex_child_home(
-                session, registration, child_home, child_profile, cwd or ""
+                session, registration, child_home, child_profile, cwd or "",
+                standalone=codex_standalone,
             )
         elif launch_origin == "standalone":
             _validate_codex_standalone_credential(session)

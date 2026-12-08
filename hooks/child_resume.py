@@ -49,6 +49,20 @@ AGY_PROGRAMS = {"antigravity"}
 MCP_PROFILES = {"inherit", "orrery-only"}
 MAX_STATE_BYTES = 65536
 MAX_TOKEN_BYTES = 4096
+CHILD_PROXY_TOOLS = (
+    "bootstrap", "fetch_inbox", "send_message", "reply_message",
+    "acknowledge_message", "reserve_files", "renew_reservations",
+    "release_reservations", "runtime_status", "show_files", "whois",
+)
+# Added only for a standalone (no-parent) binding; children keep exactly
+# CHILD_PROXY_TOOLS.
+PARENTLESS_PROXY_TOOLS = CHILD_PROXY_TOOLS + (
+    "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
+    "fetch_topic", "health_check", "list_contacts", "macro_contact_handshake",
+    "macro_file_reservation_cycle", "mark_message_read", "request_contact",
+    "respond_contact", "retire_agent", "search_messages", "set_contact_policy",
+    "summarize_thread", "unretire_agent",
+)
 CODEX_USER_HOOK_COPIES = ".orrery-user-hook-copies.json"
 # Allow launch setup to reach tmux before a child can be treated as stopped.
 CHILD_STARTUP_GRACE = timedelta(seconds=60)
@@ -615,6 +629,11 @@ def prepare_active_state(
             state["parent_agent"] = parent_agent
         elif parent_agent is not None:
             state.pop("parent_agent", None)
+        # The launcher passes "" only for an explicit standalone launch.  It is
+        # persisted so a later resume can state "no parent" instead of reading
+        # an absent variable as permission to widen the tool surface.
+        if parent_agent is not None:
+            state["standalone"] = parent_agent == ""
         if gemini_launch is not None:
             if state["provider"] != "antigravity":
                 raise ResumeStateError("identity_mismatch", "Invalid Antigravity launch state")
@@ -2862,19 +2881,7 @@ def _build_home_unlocked(
                     "enabled = false",
                 ]
             )
-        proxy_tools = (
-            "bootstrap",
-            "fetch_inbox",
-            "send_message",
-            "reply_message",
-            "acknowledge_message",
-            "reserve_files",
-            "renew_reservations",
-            "release_reservations",
-            "runtime_status",
-            "show_files",
-            "whois",
-        )
+        proxy_tools = PARENTLESS_PROXY_TOOLS if standalone else CHILD_PROXY_TOOLS
         for name in claimed:
             key = "mcp_servers." + _toml_string(name)
             lines.extend(
@@ -2898,6 +2905,8 @@ def _build_home_unlocked(
             # The proxy reports this as lineage.parent_agent (standalone: none).
             if parent_agent:
                 lines.append("AGENTSTACK_PROXY_PARENT_AGENT = " + _toml_string(parent_agent))
+            if standalone:
+                lines.append('AGENTSTACK_PROXY_STANDALONE = "1"')
             if python_bin:
                 lines.append("AGENTSTACK_PYTHON = " + _toml_string(python_bin))
             lines.append(

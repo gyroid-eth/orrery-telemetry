@@ -14,7 +14,7 @@ import re
 import stat
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -84,6 +84,10 @@ class ProxyConfig:
     # direct binding can only call itself a root, which a child told "your
     # parent is X" reads as an identity mismatch (WSL2 report, 2026-10-01).
     parent_agent: str | None = None
+    # An explicit launcher statement that this direct binding has no parent.
+    # Absence of a parent variable is never enough: a legacy or misconfigured
+    # child would otherwise gain the wider surface.  Undecidable stays narrow.
+    standalone: bool = False
 
     @property
     def is_direct(self) -> bool:
@@ -116,6 +120,27 @@ class ProxyConfig:
                 raise ValueError(
                     "AGENTSTACK_PROXY_PARENT_AGENT is not a valid agent name"
                 )
+        standalone_value = (env.get("AGENTSTACK_PROXY_STANDALONE") or "").strip()
+        if standalone_value not in {"", "0", "1"}:
+            raise ValueError(
+                "AGENTSTACK_PROXY_STANDALONE must be 0 or 1"
+            )
+        direct_standalone = standalone_value == "1"
+        if direct_standalone:
+            if not direct_agent:
+                raise ValueError(
+                    "AGENTSTACK_PROXY_STANDALONE requires AGENTSTACK_PROXY_AGENT_NAME"
+                )
+            if direct_parent is not None:
+                raise ValueError(
+                    "AGENTSTACK_PROXY_STANDALONE conflicts with "
+                    "AGENTSTACK_PROXY_PARENT_AGENT"
+                )
+        # A parent's shell mark wins over an inherited standalone marker: the
+        # wrapper may not pass AGENTSTACK_PROXY_PARENT_AGENT through, and this
+        # process must still start as the narrow child, not widen to 28.
+        if (env.get("PARENT_AGENT") or "").strip():
+            direct_standalone = False
         wait_value = (env.get("AGENTSTACK_CODEX_APP_BOOTSTRAP_WAIT") or "1").strip()
         try:
             wait_seconds = float(wait_value)
@@ -137,6 +162,7 @@ class ProxyConfig:
             token_file=direct_token_file,
             program=direct_program,
             parent_agent=direct_parent,
+            standalone=direct_standalone,
         )
 
 
@@ -161,6 +187,7 @@ class AgentStackProxy:
         self.sleeper = sleeper
         self._binding: dict[str, Any] | None = None
         self._owner_token: str | None = None
+        self._tool_definitions_cache: list[dict[str, Any]] | None = None
 
     def candidate_reservations(
         self,
@@ -496,6 +523,7 @@ class AgentStackProxy:
         owner_token: str,
         program: str = "claude-code",
         parent_agent: str | None = None,
+        standalone: bool = False,
     ) -> dict[str, Any]:
         """Bind this process to an agent the launcher already registered.
 
@@ -510,6 +538,8 @@ class AgentStackProxy:
             raise ProxyError("direct binding needs agent_name, project_key and token")
         if parent_agent is not None and _PARENT_AGENT.fullmatch(parent_agent) is None:
             raise ProxyError("direct binding parent is not a valid agent name")
+        if standalone and parent_agent is not None:
+            raise ProxyError("a standalone binding cannot also have a parent")
         # external_id_for rejects colons, so the synthetic id uses a dash.
         session_id = f"direct-{agent_name}"
         self._binding = {
@@ -523,6 +553,7 @@ class AgentStackProxy:
             "program": program,
             "last_seen_at": None,
             "parent_agent": parent_agent,
+            "standalone": bool(standalone),
         }
         self._owner_token = owner_token
         return dict(self._binding)
@@ -534,6 +565,70 @@ class AgentStackProxy:
     @property
     def bound_binding(self) -> dict[str, Any] | None:
         return None if self._binding is None else dict(self._binding)
+
+    @property
+    def parentless(self) -> bool:
+        """True only when the launcher explicitly said there is no parent.
+
+        Bridge mode is narrow: before ``bootstrap`` the process cannot tell a
+        root from a subagent, so choosing the wide surface would expose it to
+        children.  A direct binding states the answer, and an old or partial
+        environment never counts as "standalone".
+        """
+
+        binding = self._binding
+        return bool(
+            binding is not None
+            and binding.get("surface") == "direct"
+            and binding.get("standalone") is True
+            and not binding.get("parent_agent")
+        )
+
+    def tool_definitions(self) -> list[dict[str, Any]]:
+        """The tools this binding exposes: eleven, or the parentless surface."""
+
+        if not self.parentless:
+            return TOOL_DEFINITIONS
+        if self._tool_definitions_cache is None:
+            try:
+                self._tool_definitions_cache = _full_tool_definitions(
+                    self.agent_mail.tool_schemas()
+                )
+            except Exception:
+                # No upstream schema means no reliable wider surface.  Keep the
+                # narrow one rather than inventing signatures or retrying.
+                self._tool_definitions_cache = TOOL_DEFINITIONS
+        return self._tool_definitions_cache
+
+    def call_upstream(
+        self, spec: "ToolSpec", arguments: dict[str, Any]
+    ) -> Any:
+        """Inject this binding's identity into a table row and call upstream."""
+
+        if self._binding is None or self._owner_token is None:
+            raise ProxyError("call bootstrap before using coordination tools")
+        values = {
+            "$self": self._binding["agent_name"],
+            "$project": self._binding["project_key"],
+            "$token": self._owner_token,
+        }
+        for field, source in spec.fixed.items():
+            expected = values[source]
+            if field in arguments:
+                supplied = arguments.pop(field)
+                if supplied is not None and str(supplied) != str(expected):
+                    raise ProxyError(
+                        f"{field} does not match this connection's binding: "
+                        f"this process serves {self._binding['agent_name']!r}"
+                    )
+            arguments[field] = expected
+        for field in spec.denied:
+            if field in arguments:
+                raise ProxyError(
+                    f"{field} is not available on a bound connection; the "
+                    "proxy supplies the caller's identity"
+                )
+        return self.agent_mail.call_tool(spec.upstream, arguments)
 
     def _resolve(
         self, session_id: str, agent_id: str | None
@@ -600,7 +695,7 @@ class StdioMcpServer:
         if method == "ping":
             return _rpc_result(request_id, {})
         if method == "tools/list":
-            return _rpc_result(request_id, {"tools": TOOL_DEFINITIONS})
+            return _rpc_result(request_id, {"tools": self.proxy.tool_definitions()})
         if method == "tools/call":
             params = request.get("params")
             if not isinstance(params, dict):
@@ -627,6 +722,7 @@ class StdioMcpServer:
                 "content": [{"type": "text", "text": "internal proxy error"}],
                 "isError": True,
             }
+        result = _redact_secrets(result)
         structured = result if isinstance(result, dict) else {"result": result}
         return {
             "content": [
@@ -662,8 +758,15 @@ def _dispatch(
         "whois": proxy.whois,
     }
     handler = handlers.get(name)
+    spec = TOOL_TABLE.get(name)
     if handler is None:
-        raise ProxyError("tool is not allowlisted")
+        # The wider surface exists only for an explicitly parentless direct
+        # binding.  A child that asks for one of these names is refused exactly
+        # as before.
+        if spec is None or not proxy.parentless:
+            raise ProxyError("tool is not allowlisted")
+        if spec.local is not None:
+            raise ProxyError("tool is not allowlisted")
     call_arguments = dict(arguments)
     # A conversation first run against raw ORRERY Mail keeps calling these
     # tools the way raw Mail takes them after it is resumed on this proxy
@@ -680,8 +783,9 @@ def _dispatch(
     if name == "whois":
         for option in _RAW_WHOIS_OPTIONS:
             call_arguments.pop(option, None)
-    for credential in _MODEL_SUPPLIED_CREDENTIALS:
-        call_arguments.pop(credential, None)
+    if handler is not None:
+        for credential in _MODEL_SUPPLIED_CREDENTIALS:
+            call_arguments.pop(credential, None)
     if name != "bootstrap" and proxy.bound_session_id is None:
         raise ProxyError(
             "call bootstrap before using coordination tools; runtime identity "
@@ -775,7 +879,12 @@ def _dispatch(
             )
     # Anything else the schema does not list would reach the handler as
     # "unexpected keyword argument", which names neither the cause nor the fix.
-    accepted = _accepted_arguments(name)
+    accepted = _accepted_arguments(name, proxy)
+    if handler is None and spec is not None:
+        # The advertised schema hides the binding arguments, but a caller that
+        # repeats them still gets the table's check (below) rather than an
+        # "unknown argument" that hides the real reason.
+        accepted = accepted | set(spec.fixed) | set(spec.denied)
     unknown = sorted(set(call_arguments) - accepted - {"session_id", "agent_id"})
     if unknown:
         raise ProxyError(
@@ -783,7 +892,37 @@ def _dispatch(
             f"{', '.join(unknown)}; it accepts: "
             f"{', '.join(sorted(accepted)) or '(no arguments)'}"
         )
+    if handler is None:
+        # The table supplies the caller's name, project and token; the caller
+        # only supplies the rest of the upstream signature.
+        forwarded = {
+            key: value
+            for key, value in call_arguments.items()
+            if key not in {"session_id", "agent_id"}
+        }
+        assert spec is not None
+        return proxy.call_upstream(spec, forwarded)
     return handler(**call_arguments)
+
+
+_SECRET_FIELDS = frozenset({
+    "registration_token", "sender_token", "agent_token", "owner_token",
+})
+
+
+def _redact_secrets(value: Any) -> Any:
+    """Never echo credentials, including from register_agent or a macro row."""
+
+    if isinstance(value, Mapping):
+        return {
+            key: ("[redacted]" if key in _SECRET_FIELDS else _redact_secrets(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_secrets(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_secrets(item) for item in value)
+    return value
 
 
 # Raw ORRERY Mail arguments with no meaning on a bound connection.
@@ -791,8 +930,8 @@ _MODEL_SUPPLIED_CREDENTIALS = ("registration_token", "sender_token")
 _RAW_WHOIS_OPTIONS = ("include_recent_commits", "commit_limit", "format")
 
 
-def _accepted_arguments(name: str) -> set[str]:
-    for tool in TOOL_DEFINITIONS:
+def _accepted_arguments(name: str, proxy: AgentStackProxy) -> set[str]:
+    for tool in proxy.tool_definitions():
         if tool["name"] == name:
             return set(tool["inputSchema"]["properties"])
     return set()
@@ -989,6 +1128,195 @@ def _schema(
         "properties": dict(properties),
         "required": required,
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """One row of the proxy surface.
+
+    ``fixed`` maps an upstream argument to a binding value (``$self``,
+    ``$project``, ``$token``).  The same row drives the advertised schema (the
+    argument is removed) and dispatch (it is checked or injected).  ``local``
+    names the existing narrow handler; the other rows use ``upstream``.
+    """
+
+    name: str
+    upstream: str
+    fixed: Mapping[str, str] = field(default_factory=dict)
+    denied: tuple[str, ...] = ()
+    local: str | None = None
+    self_arg: str | None = None
+
+
+NARROW_TOOL_NAMES = frozenset({
+    "bootstrap",
+    "fetch_inbox",
+    "send_message",
+    "reply_message",
+    "acknowledge_message",
+    "reserve_files",
+    "renew_reservations",
+    "release_reservations",
+    "runtime_status",
+    "show_files",
+    "whois",
+})
+
+# Keep the eleven entries first so the existing catalog and approvals stay
+# byte-for-byte equivalent for children.  The rest are parentless additions.
+TOOL_TABLE: dict[str, ToolSpec] = {
+    "bootstrap": ToolSpec("bootstrap", "", local="bootstrap"),
+    "fetch_inbox": ToolSpec(
+        "fetch_inbox", "fetch_inbox",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        local="fetch_inbox", self_arg="agent_name",
+    ),
+    "send_message": ToolSpec(
+        "send_message", "send_message",
+        {"project_key": "$project", "sender_name": "$self", "sender_token": "$token"},
+        local="send_message", self_arg="sender_name",
+    ),
+    "reply_message": ToolSpec(
+        "reply_message", "reply_message",
+        {"project_key": "$project", "sender_name": "$self", "registration_token": "$token"},
+        local="reply_message", self_arg="sender_name",
+    ),
+    "acknowledge_message": ToolSpec(
+        "acknowledge_message", "acknowledge_message",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        local="acknowledge_message", self_arg="agent_name",
+    ),
+    "reserve_files": ToolSpec(
+        "reserve_files", "file_reservation_paths",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        local="reserve_files", self_arg="agent_name",
+    ),
+    "renew_reservations": ToolSpec(
+        "renew_reservations", "renew_file_reservations",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        local="renew_reservations", self_arg="agent_name",
+    ),
+    "release_reservations": ToolSpec(
+        "release_reservations", "release_file_reservations",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        local="release_reservations", self_arg="agent_name",
+    ),
+    "runtime_status": ToolSpec("runtime_status", "", local="runtime_status"),
+    "show_files": ToolSpec("show_files", "", local="show_files"),
+    # whois names its target in agent_name; only project and token are fixed.
+    "whois": ToolSpec(
+        "whois", "whois",
+        {"project_key": "$project", "registration_token": "$token"},
+        local="whois",
+    ),
+    "ensure_project": ToolSpec(
+        "ensure_project", "ensure_project", {"human_key": "$project"},
+    ),
+    "register_agent": ToolSpec(
+        "register_agent", "register_agent",
+        {"project_key": "$project", "name": "$self", "registration_token": "$token"},
+        denied=("existing_agent_id",), self_arg="name",
+    ),
+    "macro_start_session": ToolSpec(
+        "macro_start_session", "macro_start_session",
+        {"human_key": "$project", "agent_name": "$self"}, self_arg="agent_name",
+    ),
+    "fetch_summary": ToolSpec(
+        "fetch_summary", "fetch_summary", {"project_key": "$project"},
+    ),
+    "fetch_topic": ToolSpec(
+        "fetch_topic", "fetch_topic", {"project_key": "$project"},
+    ),
+    "health_check": ToolSpec("health_check", "health_check"),
+    "list_contacts": ToolSpec(
+        "list_contacts", "list_contacts",
+        {"project_key": "$project", "agent_name": "$self"}, self_arg="agent_name",
+    ),
+    "macro_contact_handshake": ToolSpec(
+        "macro_contact_handshake", "macro_contact_handshake",
+        {"project_key": "$project", "requester": "$self", "agent_name": "$self"},
+        self_arg="requester",
+    ),
+    "macro_file_reservation_cycle": ToolSpec(
+        "macro_file_reservation_cycle", "macro_file_reservation_cycle",
+        {"project_key": "$project", "agent_name": "$self"}, self_arg="agent_name",
+    ),
+    "mark_message_read": ToolSpec(
+        "mark_message_read", "mark_message_read",
+        {"project_key": "$project", "agent_name": "$self"}, self_arg="agent_name",
+    ),
+    "request_contact": ToolSpec(
+        "request_contact", "request_contact",
+        {"project_key": "$project", "from_agent": "$self"}, self_arg="from_agent",
+    ),
+    "respond_contact": ToolSpec(
+        "respond_contact", "respond_contact",
+        {"project_key": "$project", "to_agent": "$self"}, self_arg="to_agent",
+    ),
+    "retire_agent": ToolSpec(
+        "retire_agent", "retire_agent",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        self_arg="agent_name",
+    ),
+    "search_messages": ToolSpec(
+        "search_messages", "search_messages", {"project_key": "$project"},
+    ),
+    "set_contact_policy": ToolSpec(
+        "set_contact_policy", "set_contact_policy",
+        {"project_key": "$project", "agent_name": "$self"}, self_arg="agent_name",
+    ),
+    "summarize_thread": ToolSpec(
+        "summarize_thread", "summarize_thread", {"project_key": "$project"},
+    ),
+    "unretire_agent": ToolSpec(
+        "unretire_agent", "unretire_agent",
+        {"project_key": "$project", "agent_name": "$self", "registration_token": "$token"},
+        self_arg="agent_name",
+    ),
+}
+
+
+def _full_tool_definitions(schemas: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The parentless catalog: local rows unchanged, upstream rows stripped.
+
+    Fixed arguments are removed from both ``properties`` and ``required``
+    because the proxy supplies them.  Upstream tools absent from the table are
+    never published, and a table row whose schema is missing is omitted rather
+    than guessed.
+    """
+
+    narrow = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
+    definitions: list[dict[str, Any]] = []
+    for name, spec in TOOL_TABLE.items():
+        if spec.local is not None:
+            definitions.append(narrow[name])
+            continue
+        upstream = schemas.get(spec.upstream)
+        if not isinstance(upstream, Mapping):
+            continue
+        schema = upstream.get("inputSchema")
+        if not isinstance(schema, Mapping):
+            continue
+        hidden = set(spec.fixed) | set(spec.denied)
+        properties = {
+            key: value
+            for key, value in (schema.get("properties") or {}).items()
+            if key not in hidden
+        }
+        required = [
+            key for key in (schema.get("required") or []) if key not in hidden
+        ]
+        definitions.append({
+            "name": name,
+            "description": upstream.get("description") or name,
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": properties,
+                "required": required,
+            },
+        })
+    return definitions
 
 
 TOOL_DEFINITIONS = [
@@ -1198,6 +1526,7 @@ def serve() -> None:
             owner_token=load_direct_owner_token(config),
             program=config.program,
             parent_agent=config.parent_agent,
+            standalone=config.standalone,
         )
     StdioMcpServer(proxy).serve_forever()
 
