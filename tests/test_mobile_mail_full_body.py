@@ -306,6 +306,14 @@ let conversationEvents = [
     }],
   },
   {
+    id: 'ev-unavailable', kind: 'mail', role: 'user', text: '', ts: iso(nowSec - 95), truncated: false,
+    mail: [{
+      direction: 'received', sender: 'SenderAlpha', recipients: ['LocalReader'],
+      subject: 'Fetch only note', importance: 'normal', coverage: 'unavailable', truncated: false,
+      body: 'Please call the ORRERY Mail fetch_inbox tool to read it.',
+    }],
+  },
+  {
     id: 'ev-cross-recv', kind: 'mail', role: 'user', text: '', ts: iso(nowSec - 90), truncated: false,
     mail: [{
       direction: 'received', sender: 'RemoteSender@host-b', recipients: ['LocalReader'],
@@ -475,6 +483,17 @@ const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve()
     note: completeRow.querySelector('.conversation-mail-note').textContent,
   };
 
+  // 2. Empty preview (fetch-only notification): no full-Mail button, because
+  // there is nothing to match the target against.
+  const unavailableRow = root.querySelector('[data-id="ev-unavailable"]');
+  unavailableRow.querySelector('.conversation-mail-toggle').click();
+  const unavailableResult = {
+    body: unavailableRow.querySelector('.conversation-text').textContent,
+    hasButton: unavailableRow.querySelector('.conversation-mail-full') !== null,
+    hasActions: unavailableRow.querySelector('.conversation-mail-actions') !== null,
+    note: unavailableRow.querySelector('.conversation-mail-note').textContent,
+  };
+
   // 2. Preview Mail: background abort restores button -> fail -> retry -> succeed -> cached across collapse/reopen.
   const previewRow = root.querySelector('[data-id="ev-preview"]');
   const previewClosedNote = previewRow.querySelector('.conversation-mail-note').textContent;
@@ -584,6 +603,7 @@ const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve()
   console.log(JSON.stringify({
     buttonsBeforeOpen,
     completeResult,
+    unavailableResult,
     previewClosedNote,
     previewButtonMeta,
     previewAfterBgAbort,
@@ -605,6 +625,12 @@ const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve()
         "hasButton": False,
         "hasActions": False,
         "note": "Recorded body · tap to hide",
+    }
+    assert got["unavailableResult"] == {
+        "body": "",
+        "hasButton": False,
+        "hasActions": False,
+        "note": "Body not in the record · tap to hide",
     }
     assert got["previewClosedNote"] == "Recorded preview only"
     assert got["previewButtonMeta"] == {
@@ -633,6 +659,9 @@ const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve()
     assert got["previewSuccessState"]["fetchesUsed"] == [
         "/view/mail?window=day&a=SenderAlpha&b=LocalReader&direction=forward",
         f"/view/message?window=day&event={'1' * 32}",
+        # The other nearby event is checked by subject only, so a second body
+        # that also matches the preview cannot be mistaken for this card's Mail.
+        f"/view/message?window=day&event={'2' * 32}&mode=subject",
     ]
     assert got["previewReopened"]["extraFetches"] == 0
     assert got["previewReopened"]["buttonStillAbsent"] is True
@@ -726,3 +755,220 @@ def test_mobile_relay_pair_lookup_warms_unpolled_window_for_full_mail() -> None:
         assert status == 200
         msg = json.loads(raw)
         assert msg["body"] == "Full cross-machine body retrieved via unwarmed relay."
+
+
+def test_full_mail_lookup_never_substitutes_a_nearby_mail() -> None:
+    got = _node(
+        r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const pages = [];
+const messages = {};
+const nowSec = Math.floor(Date.now() / 1000);
+const iso = sec => new Date(sec * 1000).toISOString();
+const kOther = 'a'.repeat(32), kReal = 'b'.repeat(32);
+const kFar = 'c'.repeat(32), kFail = 'd'.repeat(32);
+const kA = 'e'.repeat(32), kB = 'f'.repeat(32);
+const setPage = (events, next_cursor = null) => { pages.length = 0; pages.push({window: 'day', events, next_cursor}); };
+let messageRequests = 0, mailRequests = 0;
+
+const window = {
+  addEventListener: () => {},
+  OrreryMobileProfile: {
+    forName: () => null,
+    localMachine: () => ({slug: 'host-a', name: 'host-a'}),
+    target: () => null,
+  },
+};
+const sandbox = {
+  window, globalThis: null,
+  document: {hidden: false, addEventListener: () => {}},
+  URLSearchParams, AbortController, Date, Math, JSON, Error, RegExp, Promise,
+  Object, Array, Map, Set, String, Number, Boolean, WeakMap,
+  setTimeout: () => 0, clearTimeout: () => {},
+  fetch: async url => {
+    const query = new URL(url, 'https://x').searchParams;
+    const ok = data => ({ok: true, status: 200, json: async () => data});
+    if (url.startsWith('/view/mail?')) {
+      mailRequests++;
+      const page = pages.find(p => p.window === query.get('window'));
+      return ok({window: query.get('window'), events: page ? page.events : [],
+        next_cursor: page ? page.next_cursor : null});
+    }
+    if (url.startsWith('/view/message?')) {
+      messageRequests++;
+      const message = messages[query.get('event')];
+      if (!message) return {ok: false, status: 410, json: async () => ({error: 'mail_event_or_cursor_expired'})};
+      return ok({event: {key: query.get('event')}, subject: message.subject || 'Same subject',
+        body: message.body, body_truncated: message.body_truncated === true});
+    }
+    return {ok: false, status: 404, json: async () => ({error: 'not_found'})};
+  },
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+let source = fs.readFileSync('dashboard/mobile/conversation.js', 'utf8');
+source = source.replace(
+  'window.OrreryMobileConversation={',
+  'window.__fullMailTest={fetchFullMail,setBase:v=>{baseName=v;name=v;}};window.OrreryMobileConversation={'
+);
+vm.runInContext(source, sandbox, {filename: 'conversation.js'});
+sandbox.window.__fullMailTest.setBase('LocalReader');
+
+const card = (ts, body, subject = 'Same subject') => ({
+  direction: 'received', sender: 'Sender', recipients: ['LocalReader'],
+  subject, importance: 'normal', coverage: body ? 'preview' : 'complete',
+  body, truncated: false,
+});
+const attempt = async (ts, body, subject) => {
+  try {
+    const value = await sandbox.window.__fullMailTest.fetchFullMail(card(ts, body, subject), ts, new AbortController().signal);
+    return {ok: true, body: value.body};
+  } catch (error) {
+    return {ok: false, error: error.message};
+  }
+};
+
+(async () => {
+  // (1) Only a different Mail exists 15 seconds before the card, same subject,
+  // empty preview: it must not be shown as this card's full Mail.
+  const ts = iso(nowSec);
+  setPage([{key: kOther, event_at: nowSec - 15}]);
+  messages[kOther] = {body: 'Body of the other Mail.'};
+  const nearbyOnly = await attempt(ts, '');
+
+  // (2) Another Mail is at the card's time (T) and the intended one is 20
+  // seconds before, with an empty preview: this cannot be disambiguated.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 20},
+  ]);
+  messages[kReal] = {body: 'Body of the real Mail.'};
+  const sameTime = await attempt(ts, '');
+
+  // (3) With a preview, the matching Mail is selected even when a different
+  // Mail with the same subject is closer in time.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 20},
+  ]);
+  messages[kOther] = {body: 'A different full body.'};
+  messages[kReal] = {body: 'Real preview text and the rest of the body.'};
+  const previewPicksReal = await attempt(ts, 'Real preview text');
+
+  // (4) Two same-subject Mails both start with the preview: do not pick one.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 10},
+  ]);
+  messages[kOther] = {body: 'Ambiguous preview from one Mail.'};
+  messages[kReal] = {body: 'Ambiguous preview from another Mail.'};
+  const ambiguousPreview = await attempt(ts, 'Ambiguous preview');
+
+  // (5) An identical resend is the same Mail, not a second candidate.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 10},
+  ]);
+  messages[kOther] = {body: 'Identical resend body.', body_truncated: true};
+  messages[kReal] = {body: 'Identical resend body.', body_truncated: true};
+  const identicalResend = await attempt(ts, 'Identical resend body.');
+
+  // (6) No timestamp: this cannot be resolved, even with a preview.
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: 'No timestamp preview body.'};
+  const noTimestamp = await attempt('', 'No timestamp preview');
+
+  // (7) A similar Mail outside 600 seconds must not be used.
+  setPage([{key: kFar, event_at: nowSec - 900}]);
+  messages[kFar] = {body: 'Far preview body.'};
+  const farAway = await attempt(ts, 'Far preview');
+
+  // (8) The target's message read fails after another matching Mail was read.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kFail, event_at: nowSec - 10},
+  ]);
+  messages[kOther] = {body: 'Target preview and another body.'};
+  delete messages[kFail];
+  const readFailure = await attempt(ts, 'Target preview');
+
+  // (9) The intended Mail is the 6th candidate within 600 seconds. The first
+  // candidate matches the preview too, so all six must be checked.
+  setPage([
+    {key: kOther, event_at: nowSec},
+    {key: kFar, event_at: nowSec - 1},
+    {key: kFail, event_at: nowSec - 2},
+    {key: kA, event_at: nowSec - 3},
+    {key: kB, event_at: nowSec - 4},
+    {key: kReal, event_at: nowSec - 5},
+  ]);
+  messages[kOther] = {subject: 'Status', body: 'Shared preview WRONG'};
+  messages[kFar] = {subject: 'Other 1', body: 'Other one'};
+  messages[kFail] = {subject: 'Other 2', body: 'Other two'};
+  messages[kA] = {subject: 'Other 3', body: 'Other three'};
+  messages[kB] = {subject: 'Other 4', body: 'Other four'};
+  messages[kReal] = {subject: 'Status', body: 'Shared preview INTENDED'};
+  const sixthCandidate = await attempt(ts, 'Shared preview', 'Status');
+
+  // (10) More than 20 candidates within 600 seconds: refuse without asking
+  // about each message.
+  const manyKeys = Array.from({length: 21}, (_, i) => i.toString(16).padStart(2, '0').repeat(16));
+  setPage(manyKeys.map((key, i) => ({key, event_at: nowSec - i})));
+  mailRequests = 0;
+  messageRequests = 0;
+  const tooMany = await attempt(ts, 'Shared preview');
+  const tooManyRequests = {mail: mailRequests, message: messageRequests};
+
+  // (11) The page has a next cursor and its oldest event is still inside the
+  // 600-second window, so unseen candidates may be in the next page.
+  setPage([{key: kOther, event_at: nowSec - 100}], 'page-cursor');
+  messages[kOther] = {body: 'Shared preview boundary'};
+  mailRequests = 0;
+  messageRequests = 0;
+  const pageBoundary = await attempt(ts, 'Shared preview');
+  const pageBoundaryRequests = {mail: mailRequests, message: messageRequests};
+
+  // (12) Only the first 80 characters match; the rest of the preview differs.
+  const longPreview = 'A'.repeat(80) + 'B'.repeat(20);
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: 'A'.repeat(80) + 'C'.repeat(20)};
+  const differsAfter80 = await attempt(ts, longPreview);
+
+  // (13) The preview is the beginning of the body, cut short: it still matches.
+  const fullBody = 'The body starts here and continues after the preview cut.';
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: fullBody};
+  const cutPrefix = await attempt(ts, fullBody.slice(0, 30));
+
+  // (14) The preview appears later in the body, not at its start: no match.
+  const shortPreview = 'done';
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: 'Unrelated preface ' + shortPreview};
+  const laterFragment = await attempt(ts, shortPreview);
+
+  console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal, ambiguousPreview,
+    identicalResend, noTimestamp, farAway, readFailure, sixthCandidate, tooMany,
+    tooManyRequests, pageBoundary, pageBoundaryRequests, differsAfter80, cutPrefix,
+    laterFragment}));
+})();
+"""
+    )
+
+    assert got["nearbyOnly"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["sameTime"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["previewPicksReal"] == {"ok": True, "body": "Real preview text and the rest of the body."}
+    assert got["ambiguousPreview"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["identicalResend"] == {"ok": True, "body": "Identical resend body."}
+    assert got["noTimestamp"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["farAway"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["readFailure"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["sixthCandidate"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["tooMany"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["tooManyRequests"] == {"mail": 1, "message": 0}
+    assert got["pageBoundary"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["pageBoundaryRequests"] == {"mail": 1, "message": 0}
+    assert got["differsAfter80"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["cutPrefix"] == {"ok": True, "body": "The body starts here and continues after the preview cut."}
+    assert got["laterFragment"] == {"ok": False, "error": "Full Mail unavailable."}
