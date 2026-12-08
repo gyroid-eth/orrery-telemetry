@@ -905,7 +905,8 @@ async function fetchFullMail(m,ts,signal){
  const route=mailLookupRoute(m);
  if(!route)throw Error('Full Mail unavailable.');
  const tsSec=typeof ts==='string'&&ts?Date.parse(ts)/1000:NaN;
- const windows=Number.isFinite(tsSec)&&(Date.now()/1000-tsSec>82800)?['all']:['day','all'];
+ if(!Number.isFinite(tsSec))throw Error('Full Mail unavailable.');
+ const windows=(Date.now()/1000-tsSec>82800)?['all']:['day','all'];
  const readJson=async url=>{
   const response=await fetch(url,{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal});
   let data=null;
@@ -925,18 +926,17 @@ async function fetchFullMail(m,ts,signal){
   if(listed.status===404&&win==='day'&&windows.length>1)continue;
   if(!listed.ok||!Array.isArray(listed.data?.events))throw Error(route.prefix?'Other machine unavailable.':'Full Mail unavailable.');
   let candidates=listed.data.events.filter(ev=>ev&&typeof ev.key==='string');
-  if(Number.isFinite(tsSec)){
-   candidates=candidates.slice().sort((x,y)=>{
-    const dx=Math.abs((x.event_at||0)-tsSec),dy=Math.abs((y.event_at||0)-tsSec);
-    if(dx!==dy)return dx-dy;
-    const xPrior=(x.event_at||0)<=tsSec+60?0:1,yPrior=(y.event_at||0)<=tsSec+60?0:1;
-    return xPrior-yPrior;
-   });
-  }
+  candidates=candidates.slice().sort((x,y)=>{
+   const dx=Math.abs((x.event_at||0)-tsSec),dy=Math.abs((y.event_at||0)-tsSec);
+   if(dx!==dy)return dx-dy;
+   const xPrior=(x.event_at||0)<=tsSec+60?0:1,yPrior=(y.event_at||0)<=tsSec+60?0:1;
+   return xPrior-yPrior;
+  });
   candidates=candidates.slice(0,5);
   let matched=null;
   for(let i=0;i<candidates.length;i++){
    const ev=candidates[i];
+   if(Math.abs((ev.event_at||0)-tsSec)>600)continue;
    if(i>0&&m.subject&&m.subject!=='(no subject)'){
     const subQuery=new URLSearchParams({window:win,event:ev.key,mode:'subject'});
     const sub=await readJson(route.prefix+'/view/message?'+subQuery);
@@ -944,10 +944,13 @@ async function fetchFullMail(m,ts,signal){
    }
    const msgQuery=new URLSearchParams({window:win,event:ev.key});
    const msg=await readJson(route.prefix+'/view/message?'+msgQuery);
-   if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string')continue;
+   if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string')throw Error('Full Mail unavailable.');
    if(mailSubjectMatches(m.subject,msg.data.subject)&&bodyMatches(msg.data.body)){
-    if(matched)throw Error('Full Mail unavailable.');
-    matched={subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
+    if(matched){
+     const same=matched.subject===msg.data.subject&&matched.body===msg.data.body
+      &&matched.body_truncated===(msg.data.body_truncated===true);
+     if(!same)throw Error('Full Mail unavailable.');
+    }else matched={subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
    }
   }
   if(matched)return matched;
@@ -984,7 +987,7 @@ function mailCard(raw,ts,images){
  let closedNote=note.textContent,fullState=null,fullLoading=false,bodyNode=null,actions=null;
  const openNote=()=>fullState?(fullState.body_truncated?'Full Mail (shortened) · tap to hide':'Full Mail · tap to hide'):(m.coverage==='preview'?'Recorded preview · tap to hide':m.coverage==='unavailable'?'Body not in the record · tap to hide':'Recorded body · tap to hide');
  function attachFullAction(){
-  if(!m.incomplete||fullState||actions)return;
+  if(!m.incomplete||fullState||actions||!normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim())return;
   actions=make('div','conversation-mail-actions');
   const fullBtn=make('button','icon-button conversation-mail-full');
   fullBtn.type='button';fullBtn.title='Show full Mail';fullBtn.setAttribute('aria-label','Show full Mail');
