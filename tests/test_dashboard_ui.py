@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX = ROOT / "dashboard" / "index.html"
+GRAPH_CSS = ROOT / "dashboard" / "network_graph.css"
 
 
 def _live_bubble_cases() -> dict:
@@ -88,7 +89,11 @@ def test_live_question_and_approval_bubbles_render_and_clear():
 
 def test_live_state_bubbles_follow_dense_and_replay_visibility_contracts():
     html = INDEX.read_text(encoding="utf-8")
-    assert "#net.dense .askbub,#net.dense .qbub{display:none}" in html
+    # The graph rules live in the shared stylesheet since the PC/Mobile/
+    # Cockpit extraction; dense mode has to hide the bubbles there.
+    css = GRAPH_CSS.read_text(encoding="utf-8")
+    dense = re.search(r"\.dense :is\(([^)]*)\)\s*\{\s*display: none;", css)
+    assert dense and ".askbub" in dense.group(1) and ".qbub" in dense.group(1)
     assert "body.replay-on .node .askbub,\n  body.replay-on .node .qbub{display:none}" in html
     assert "window.OrreryNetworkNode.render(name,g," in html
     assert "renderLiveStateBubble(grp,g.actState);" in (ROOT / "dashboard/network_node.js").read_text()
@@ -213,7 +218,10 @@ process.stdout.write(JSON.stringify({
 
 def test_network_growth_refits_and_reel_murmurs_have_an_english_table():
     html = INDEX.read_text(encoding="utf-8")
-    assert "if(mapWasCleared||gmap.size!==previousNodeCount)fitPending=true;" in html
+    assert (
+        "if(mapWasCleared||gmap.size!==previousNodeCount"
+        "||currentMachineCount!==previousMachineCount)fitPending=true;"
+    ) in html
     core = (ROOT / "dashboard/network_core.js").read_text(encoding="utf-8")
     assert "g.x=Math.max(76,Math.min(w-76,g.x));" in core
     assert "g.y=Math.max(36,Math.min(h-66,g.y));" in core

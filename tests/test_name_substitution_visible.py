@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVER = ROOT / "dashboard" / "server.py"
 REGISTER_LIB = ROOT / "bin" / "lib" / "agentstack-register.sh"
 INDEX = ROOT / "dashboard" / "index.html"
+GRAPH_CSS = ROOT / "dashboard" / "network_graph.css"
 
 
 def _load_server(runtime_dir: pathlib.Path):
@@ -172,7 +173,9 @@ def test_the_ui_states_the_requested_name_in_both_views():
     graph = (INDEX.parent / "network_node.js").read_text(encoding="utf-8")
     assert "window.OrreryNetworkNode.render(name,g," in markup
     assert "g.requested_name" in graph, "the graph node never mentions it"
-    assert "nlab-subst" in markup and ".node .nlab-subst" in markup
+    assert "nlab-subst" in graph, "the graph node never marks the label"
+    graph_css = GRAPH_CSS.read_text(encoding="utf-8")
+    assert ".node .nlab-subst" in graph_css, "the substitution mark has no style"
     assert "subst-note" in markup and ".subst-note{" in markup
 
 
