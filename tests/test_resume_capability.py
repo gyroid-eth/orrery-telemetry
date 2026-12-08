@@ -531,9 +531,12 @@ assert.equal(detail(local.name),'LOCAL RECORD');
 assert.equal(detail(registered.name),'○ SHELL');
 assert.match(bay(local,0),/<s>LOCAL RECORD<\/s>/);
 assert.match(bay(registered,0),/<s>○ SHELL<\/s>/);
+assert.match(bay({...registered,running:true,effort_unavailable:'unsupported'},0),/This model has no selectable effort\./);
+assert.match(bay({...registered,running:true,effort_unavailable:'unreported'},0),/Effort choices are unavailable for this model\./);
 """
-    subprocess.run(["node", "-e", "\n".join(functions) + "\n" + harness],
-                   capture_output=True, text=True, check=True, timeout=10)
+    result = subprocess.run(["node", "-e", "\n".join(functions) + "\n" + harness],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
 
 
 def test_deck_and_detail_render_fixed_capability_reason():

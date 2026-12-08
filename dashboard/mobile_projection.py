@@ -88,7 +88,7 @@ def effort_levels(harness, model, efforts=None):
 def effort_scale(harness, model, effort, efforts=None):
     """The stop the recorded effort sits on, and how many stops there are."""
     ladder = effort_levels(harness, model, efforts)
-    if effort in ('none', 'default'):
+    if effort == 'default' or (effort == 'none' and effort not in ladder):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
     if effort not in ladder:
@@ -219,6 +219,7 @@ def project_agent(row, *, retain_decode_at=False):
                 if isinstance(declared, list) else [])
     if declared:
         result['efforts'] = declared
+        result['effort_count'] = len(declared)
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
@@ -234,6 +235,8 @@ def project_agent(row, *, retain_decode_at=False):
             result['effort_index'] = index
     if running is True and row.get('effort_live') is True:
         result['effort_live'] = True
+    if running is True and row.get('effort_unavailable') in ('unsupported', 'unreported'):
+        result['effort_unavailable'] = row['effort_unavailable']
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.
     display = row.get('model_display') or row.get('model')

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from dashboard import server
+from dashboard import managed_catalog, server
+from hooks import native_server_models, opencode_go_models
+from test_dashboard_help_map import demo_page  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -126,3 +128,63 @@ def test_mobile_projection_carries_the_live_flag():
            "effort": "high", "efforts": ["low", "high"], "effort_live": True}
     assert project_agent(row)["effort_live"] is True
     assert "effort_live" not in project_agent(dict(row, running=False))
+    neutral = project_agent(dict(row, effort=None))
+    assert neutral['effort_count'] == 2 and 'effort_index' not in neutral
+
+
+@pytest.mark.parametrize(('harness', 'expected'), [
+    ('dsh', ['off', 'low', 'high', 'max']), ('hermes', ['none', 'low', 'high', 'max']),
+])
+def test_deepseek_effort_without_manual_declarations(harness, expected):
+    for model in ('deepseek-flash', 'deepseek-v4-pro'):
+        launch = {'program': harness, 'backend_id': 'deepseek', 'model': model}
+        assert managed_catalog.native_live_efforts(None, launch)[0] == expected
+
+
+def test_discovered_effort_is_intersected_with_the_native_wire():
+    discovered = {'data': [{'id': 'm1', 'type': 'chat', 'capabilities': {'reasoning': {
+        'supported': True, 'toggle': True, 'effort': ['low', 'medium', 'xhigh']}}},
+        {'id': 'm2', 'type': 'chat', 'capabilities': {'reasoning': {'supported': False}}}]}
+    go = opencode_go_models.parse_models(discovered)
+    local = native_server_models.parse_models(discovered)
+    assert local[0]['efforts'] == go['m1']['efforts'] == ['none', 'low', 'medium', 'xhigh']
+    assert local[1]['efforts'] == go['m2']['efforts'] == []
+    launch = {'backend_id': 'opencode-go', 'model': 'm1', 'server_efforts': go['m1']['efforts']}
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='dsh'))[0] == ['off', 'low']
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='hermes'))[0] == go['m1']['efforts']
+    launch = dict(launch, program='dsh', backend_id='local', server_efforts=None)
+    manifest = {'backends': {'local': {'kind': 'strata', 'model_source': 'server',
+                                     'model_efforts': {'m1': ['off', 'low', 'high']}}}}
+    assert managed_catalog.native_live_efforts(manifest, launch)[0] == ['off', 'low', 'high']
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, server_efforts=[]))[0] == []
+    assert managed_catalog.native_live_efforts(None, launch) == (None, None)
+
+
+def test_bundled_strata_model_uses_the_documented_server_levels():
+    model = 'qwen3.8-flash-next-iq3_xxs'
+    manifest = {'backends': {'strata': {'model': model}}}
+    launch = {'backend_id': 'strata', 'model': model}
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, program='dsh'))[0] == ['off', 'low', 'high']
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, program='hermes'))[0] == ['none', 'low', 'medium', 'high']
+
+
+@pytest.mark.parametrize(('levels', 'status'), [([], 'unsupported'), (None, 'unreported')])
+def test_no_selectable_effort_is_projected(monkeypatch, levels, status):
+    from dashboard.mobile_projection import project_agent
+
+    monkeypatch.setattr(managed_catalog, 'native_live_efforts', lambda *_: (levels, None))
+    effort, fields = server._native_effort_card({'program': 'hermes'}, {}, None, True)
+    row = {'name': 'Worker', 'program': 'hermes', 'running': True, 'effort': effort, **fields}
+    assert row['effort_unavailable'] == project_agent(row)['effort_unavailable'] == status
+    assert 'effort_live' not in row
+
+
+def test_desktop_card_explains_unselectable_effort(demo_page):
+    _, evaluate, _, open_page = demo_page
+    open_page()
+    assert evaluate('''(() => {
+      const row = {...lastData.find(a => a.running), effort_unavailable: 'unsupported'};
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = bay(row, 0);
+      return wrapper.querySelector('.kv').textContent.includes('This model has no selectable effort.');
+    })()''')

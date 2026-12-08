@@ -57,7 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 73
+API_GENERATION = 74
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -2913,9 +2913,8 @@ def _effort_timestamp(value):
 def _effort_evidence(state: dict) -> dict:
     """The newer of pending and applied, with the plugin's confirmation.
 
-    Pending has no clock: an idle child may take minutes to make its next
-    request. Applied is evidence only while it is fresh; a stale record from a
-    previous launch must not describe the current one.
+    An idle child may take minutes to make its next request. A matching
+    acknowledgment stays current for the lifetime of that override.
     """
     applied = _effort_record(state, "effort-applied.json")
     pending = _effort_record(state, "effort-pending.json")
@@ -2928,10 +2927,12 @@ def _effort_evidence(state: dict) -> dict:
     pending_value, pending_ok = _effort_value(pending)
     pending_revision = pending.get("revision") if isinstance(pending.get("revision"), int) else 0
     pending_at = _effort_timestamp(pending.get("at")) if pending_ok else None
-    if (pending_at is not None and pending_revision > 0
-            and (not fresh_applied or applied_revision < pending_revision)):
-        return {"live": live, "kind": "pending", "value": pending_value,
-                "at": pending_at}
+    if pending_at is not None and pending_revision > 0:
+        if (applied_at is not None and applied_revision == pending_revision
+                and applied_value == pending_value):
+            return {"live": live, "kind": "applied", "value": applied_value, "at": applied_at}
+        if applied_at is None or applied_revision <= pending_revision:
+            return {"live": live, "kind": "pending", "value": pending_value, "at": pending_at}
     if fresh_applied:
         return {"live": live, "kind": "applied", "value": applied_value,
                 "at": applied_at}
@@ -2943,19 +2944,23 @@ def _effort_manifest(path, version):
     return _standard_catalog_module().CONNECTIONS["read_manifest"](path)
 
 
-def _agent_effort_meta(state: dict, backend_id, model):
-    """Declared levels for this model plus the plugin's evidence."""
-    levels = default = None
+def _native_effort_levels(launch, *, live=True):
+    manifest = None
     path = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
-    if path and isinstance(backend_id, str) and isinstance(model, str) and model:
+    if path:
         try:
             version = file_version(path, follow_symlinks=True)
             manifest = _effort_manifest(path, version) if version is not None else None
-            _, spec = _standard_catalog_module().CONNECTIONS["resolve_connection"](manifest, backend_id)
-            levels, default = _standard_catalog_module().declared_efforts(spec, model)
         except (OSError, ValueError, KeyError, TypeError):
-            levels = default = None
-    return levels, default, _effort_evidence(state)
+            pass
+    catalog = _standard_catalog_module()
+    if live:
+        return catalog.native_live_efforts(manifest, launch)
+    try:
+        _, connection = catalog.CONNECTIONS["resolve_connection"](manifest, launch.get("backend_id"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    return catalog.declared_efforts(connection, launch.get("model"))
 
 
 @functools.lru_cache(maxsize=2048)
@@ -3269,6 +3274,8 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     model = effort = computer = browser = spec = None
     managed_screen = adoption = False
     effort_extra = {}
+    if kind in harness_runtime.HARNESSES and row.get("running") is True:
+        effort_extra["effort_unavailable"] = "unreported"
     decode = None
     provenance = {}
     state = None
@@ -3366,28 +3373,20 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             try:
                 resume = _child_resume_module()
                 launch = resume.native_resume_input(Path(RUNTIME_DIR), state)
-                selection = resume.native_tools_selection(Path(RUNTIME_DIR), state, launch)
-                spec = _child_tools_module().normalize(selection.get("base"), selection.get("tools"))
             except (OSError, ValueError, TypeError):
                 launch = {}
             if launch.get("resume_session_id") == row.get("history_session_id") and launch:
                 cwd = cwd or agent_card.absolute_cwd(launch.get("cwd"))
                 model = agent_card.native_model_id(launch.get("model") or registration.get("model"))
-                levels, default, evidence = _agent_effort_meta(
-                    state, launch.get("backend_id"), model)
-                if levels:
-                    effort_extra = {"efforts": levels, "effort_default": default,
-                                    "effort_source": "observed" if effort else "config"}
-                if evidence.get("kind"):
-                    # Pending means the file is written but no request has used
-                    # it yet. Applied is the plugin's proof of the value it sent.
-                    effort = evidence.get("value")
-                    effort_extra.update({"effort_source": evidence["kind"],
-                                         "effort_sent_at": evidence["at"]})
-                if kind == "dsh" and levels and evidence.get("live"):
-                    effort_extra["effort_live"] = True
+                effort, effort_extra = _native_effort_card(launch, state, effort, row.get("running"))
                 if kind == "dsh":
                     decode = _decode_dsh(state, row.get("history_session_id"))
+                try:
+                    selection = resume.native_tools_selection(Path(RUNTIME_DIR), state, launch)
+                    spec = _child_tools_module().normalize(selection.get("base"), selection.get("tools"))
+                except (OSError, ValueError, TypeError):
+                    launch = {}
+            if launch.get("resume_session_id") == row.get("history_session_id") and launch:
                 if launch.get("parent_agent", state_parent) == state_parent and (not parent or parent == state_parent):
                     parent = state_parent
                     parent_state = "child" if parent else "top"
@@ -12060,14 +12059,8 @@ def _write_effort_state(directory: str, value, revision: int) -> dict:
 _LIVE_EFFORT_HARNESSES = {
     "claude": "claude", "claude-code": "claude",
     "codex": "codex", "codex-cli": "codex",
-    "antigravity": "antigravity",
+    "antigravity": "antigravity", "dsh": "dsh", "hermes": "hermes",
 }
-
-
-def _live_effort_kind(program):
-    if program == "dsh":
-        return "dsh"
-    return _LIVE_EFFORT_HARNESSES.get(program)
 
 
 def _live_effort_levels(kind, model=None):
@@ -12086,7 +12079,29 @@ def _live_effort_levels(kind, model=None):
 
 
 def _live_effort_command(kind, value):
-    return f"/model --reasoning={value}" if kind == "codex" else f"/effort {value}"
+    if kind == "codex":
+        return f"/model --reasoning={value}"
+    return f"/reasoning {value}" if kind == "hermes" else f"/effort {value}"
+
+
+def _native_effort_card(launch, state, effort, running):
+    live = running is True
+    levels, default = _native_effort_levels(launch, live=live)
+    fields = {}
+    if levels is not None:
+        fields.update(efforts=levels, effort_default=default)
+    if live and len(levels or ()) < 2:
+        fields["effort_unavailable"] = "unreported" if levels is None else "unsupported"
+    evidence = _effort_evidence(state) if launch["program"] == "dsh" else {}
+    if evidence.get("kind") and (not live or evidence["value"] is None or evidence["value"] in (levels or ())):
+        effort = evidence["value"]
+        fields.update(effort_source=evidence["kind"], effort_sent_at=evidence["at"])
+    elif levels:
+        fields["effort_source"] = "observed" if effort else "config"
+    if (live and not (FRESH_MODE or GLOBAL_MODE) and len(levels or ()) > 1
+            and (launch["program"] == "hermes" or evidence.get("live"))):
+        fields["effort_live"] = True
+    return effort, fields
 
 
 def _apply_live_effort_text(session, kind, program, value, expected):
@@ -12138,24 +12153,37 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     if not row:
         return {"ok": False, "error": "agent not found", "error_code": "effort_not_live"}
     program = row.get("program") or ""
-    kind = _live_effort_kind(program)
+    kind = _LIVE_EFFORT_HARNESSES.get(program)
     if row.get("running") is not True or kind is None:
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This harness applies effort at launch"}
-    if kind != "dsh":
-        declared = row.get("efforts")
-        levels = (tuple(level for level in declared if isinstance(level, str))
-                  if isinstance(declared, list) and declared
-                  else _live_effort_levels(kind, row.get("model")))
-        if value is None:
-            return {"ok": False, "error_code": "effort_not_declared",
-                    "error": "Choose a specific effort level"}
-        if value not in levels:
-            return {"ok": False, "error_code": "effort_not_declared",
-                    "error": "effort not supported for model"}
-        return _apply_live_effort_text(session, kind, program, value, expected)
+    if kind in harness_runtime.HARNESSES:
+        if FRESH_MODE or GLOBAL_MODE:
+            return {"ok": False, "error_code": "effort_not_live",
+                    "error": "Effort changes require a legacy CLI agent"}
+        if kind == "dsh":
+            try:
+                with _child_resume_module().tools_change_lock(Path(RUNTIME_DIR), session):
+                    return _apply_native_effort(session, kind, value, expected)
+            except (OSError, ValueError):
+                return {"ok": False, "error": "Could not save the effort change"}
+        return _apply_native_effort(session, kind, value, expected)
+    declared = row.get("efforts")
+    levels = (tuple(level for level in declared if isinstance(level, str))
+              if isinstance(declared, list) and declared
+              else _live_effort_levels(kind, row.get("model")))
+    if value is None:
+        return {"ok": False, "error_code": "effort_not_declared",
+                "error": "Choose a specific effort level"}
+    if value not in levels:
+        return {"ok": False, "error_code": "effort_not_declared",
+                "error": "effort not supported for model"}
+    return _apply_live_effort_text(session, kind, program, value, expected)
+
+
+def _apply_native_effort(session, kind, value, expected):
     state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{session}.json")
-    if (state.get("agent_name") != session or state.get("program") != "dsh"
+    if (state.get("agent_name") != session or state.get("program") != kind
             or state.get("launch_origin") != "child"):
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This harness applies effort at launch"}
@@ -12163,42 +12191,45 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     if not isinstance(directory, str):
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This agent has no saved native configuration"}
-    if _effort_record({"harness_state_dir": directory}, "effort-capability.json").get("version") != 1:
-        return {"ok": False, "error_code": "effort_not_live",
-                "error": "This agent was launched before live effort support"}
     owned = Path(RUNTIME_DIR) / "child-agents" / (session + ".harness")
-    if (not isinstance(directory, str) or not os.path.isabs(directory)
-            or not os.path.isdir(directory) or Path(directory).is_symlink()
+    if (not os.path.isabs(directory) or not os.path.isdir(directory) or Path(directory).is_symlink()
             or owned.is_symlink() or not (Path(directory) == owned or Path(directory).parent == owned)):
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This agent has no saved native configuration"}
-    try:
-        document = json.loads(_read_private_regular(os.path.join(directory, "input.json"),
-                                                   "native input", 256 * 1024))
-    except (OSError, ValueError, RecursionError):
+    document = _card_private_mapping(Path(directory) / "input.json", limit=256 * 1024)
+    if not document or document.get("program", kind) != kind or document.get("agent_name", session) != session:
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This agent has no saved native configuration"}
-    levels, _default = _standard_catalog_module().declared_efforts_for(
-        os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"),
-        document.get("backend_id"), document.get("model"))
+    levels, _default = _native_effort_levels({**document, "program": kind})
+    if kind == "dsh" and value == "none":
+        value = "off"
+    elif kind == "hermes" and value == "off":
+        value = "none"
+    if len(levels or ()) < 2 or value is not None and value not in levels:
+        return {"ok": False, "error_code": "effort_not_declared",
+                "error": "effort not supported for model"}
+    if kind == "hermes":
+        if value is None:
+            return {"ok": False, "error_code": "effort_not_declared",
+                    "error": "Choose a specific effort level"}
+        return _apply_live_effort_text(session, kind, kind, value, expected)
+    if _effort_record(state, "effort-capability.json").get("version") != 1:
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "This agent was launched before live effort support"}
     reset = value is None
     if reset:
         # "Reset" means the effort this child was launched with. Only a child
         # launched without one falls through to the adapter default.
-        launch_effort = document.get("effort")
-        value = launch_effort if isinstance(launch_effort, str) and launch_effort in (levels or ()) else None
-    if value is not None and value not in (levels or ()):
-        return {"ok": False, "error_code": "effort_not_declared",
-                "error": "effort not supported for model"}
-    try:
-        previous = json.loads(_read_private_regular(os.path.join(directory, "effort.json"),
-                                                   "effort state", 4096))
-        revision = int(previous.get("revision", 0)) + 1
-    except (OSError, ValueError, TypeError, RecursionError):
-        revision = 1
+        value = document.get("effort")
+        if value == "none":
+            value = "off"
+        if value not in levels:
+            value = None
+    previous = _effort_record(state, "effort.json").get("revision")
+    revision = previous + 1 if type(previous) is int and previous > 0 else 1
     # The roster's revision is derived from the pane and process incarnation.
     # Recompute it on the current launch after reading the effort records.
-    if not _expected_action_launch(session, expected, row["program"]):
+    if not _expected_action_launch(session, expected, kind):
         return {"ok": False, "error": "The agent changed. Refresh to continue"}
     try:
         written = _write_effort_state(directory, value, revision)

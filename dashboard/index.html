@@ -32524,6 +32524,8 @@ function bay(a,i){
 
   const task=a.task
     ?`<div class="kv"><b>ord</b><span title="${esc(a.annot?.task?'Edited · registered: '+(a.registered_task||'—'):'')}">${esc(a.task)}</span></div>`:'';
+  const effortNote=a.effort_unavailable==='unsupported'?'This model has no selectable effort.':
+    a.effort_unavailable==='unreported'?'Effort choices are unavailable for this model.':'';
   let instr='';
   if(a.instruction){
     const im=(a.instruction.importance||'').toLowerCase();
@@ -32566,7 +32568,7 @@ function bay(a,i){
         <div class="chips">${chips.join('')}</div>
       </div>
     </div>
-    ${ctxline}${live}${task}${instr}
+    ${ctxline}${effortNote?`<div class="kv"><b>effort</b><span>${effortNote}</span></div>`:''}${live}${task}${instr}
     <div class="foot">
       <div class="foot-left">
         <s>${a.display_only===true?'LOCAL RECORD':a.running?'● ONLINE':'○ SHELL'}</s>
@@ -35620,8 +35622,12 @@ function renderPanelSummary(name, a, g){
     if(actState) rows.push(`<div class="ts-row"><b>state</b><span>${STL[actState]||'—'}${tm}</span></div>`);
   }
   const efforts=Array.isArray(a.efforts)?a.efforts:[];
-  const effortLive=(a.running===true||g.running===true)&&a.effort_live===true&&efforts.length>1;
+  const running=a.running===true||g.running===true;
+  const effortLive=running&&a.effort_live===true&&efforts.length>1;
+  const effortNote=effortUnavailable(a);
   if(effortLive) rows.push('<div class="ts-row ts-effort"><b>effort</b><span id="tm-effort"></span></div>');
+  else if(effortNote) rows.push(`<div class="ts-row"><b>effort</b><span class="ts-empty">${effortNote}</span></div>`);
+  else if(running&&efforts.length>1) rows.push('<div class="ts-row"><b>effort</b><span class="ts-empty">This harness uses its launch effort only.</span></div>');
   const taskHtml=task?esc(task):'<span class="ts-empty">(no task recorded)</span>';
   rows.push(`<div class="ts-row"><b>task</b><span>${taskHtml}</span></div>`);
   if(live) rows.push(`<div class="ts-row"><b>live</b><span class="ts-live">${esc(live)}</span></div>`);
@@ -35636,6 +35642,11 @@ function renderPanelSummary(name, a, g){
       onCommit:value=>changeLiveEffort(name,value,a.session_action_revision)});
   }
   box.setAttribute('aria-hidden', rows.length?'false':'true');
+}
+function effortUnavailable(agent){
+  if(agent.effort_unavailable==='unsupported')return 'This model has no selectable effort.';
+  if(agent.effort_unavailable==='unreported')return 'Effort choices are unavailable for this model.';
+  return '';
 }
 async function changeLiveEffort(name,value,expected){
   try{
