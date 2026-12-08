@@ -11,16 +11,20 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Coalesce queued runs with identical inputs and let running jobs finish.
-  # Keep each daily run and use the classification step's shadow mode.
+  # A new push to a PR replaces that PR's previous run, running or queued.
+  # Other events keep the queue key: identical inputs coalesce and distinct
+  # revisions do not cancel each other. Keep each daily run and use the
+  # classification step's shadow mode.
   group: >-
-    ${{ format('{0}-ubuntu-latest-windows-latest-macos-latest-{1}-{2}-{3}-{4}-{5}-{6}-{7}',
-      github.workflow, github.event_name, github.ref, github.sha,
-      github.event.pull_request.base.sha || github.event.before || 'full-history',
-      github.event.pull_request.head.sha || 'checkout',
-      github.event_name == 'schedule' && github.run_id || 'same-request',
-      vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow') }}
-  cancel-in-progress: false
+    ${{ github.event_name == 'pull_request'
+      && format('{0}-{1}-{2}-pull-request', github.workflow, github.event_name, github.event.pull_request.number)
+      || format('{0}-ubuntu-latest-windows-latest-macos-latest-{1}-{2}-{3}-{4}-{5}-{6}-{7}',
+        github.workflow, github.event_name, github.ref, github.sha,
+        github.event.pull_request.base.sha || github.event.before || 'full-history',
+        github.event.pull_request.head.sha || 'checkout',
+        github.event_name == 'schedule' && github.run_id || 'same-request',
+        vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docs:
