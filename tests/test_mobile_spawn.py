@@ -645,5 +645,6 @@ def test_peer_relay_allows_only_the_spawn_family_and_keeps_its_timeout(monkeypat
 
         # A path outside the allowlist never reaches the forwarder.
         assert request(port, 'GET', '/view/peer-relay/beta/view/push')[0] == 404
-        assert request(port, 'POST', '/view/peer-relay/beta/view/terminal/session', {'action':'view'})[0] == 404
+        # Session control is relayed by POST only; a GET to it stays outside.
+        assert request(port, 'GET', '/view/peer-relay/beta/view/terminal/session')[0] == 404
         assert len(seen) == 6
