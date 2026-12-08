@@ -35,6 +35,18 @@ BRIDGE_CONTRACT = "orrery-mail-notification-reply-v1"
 DOCS = "https://github.com/gyroid-eth/orrery/blob/master/docs/persistent-agents.md"
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 SENSITIVE_ENV = re.compile(r"(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY)", re.I)
+# A persistent profile is parentless, but five tools stay prompt-only because
+# a Claude top-level is prompted for them too.  Keep this identical to
+# hooks/child_resume.py:PARENTLESS_APPROVED_TOOLS.
+PARENTLESS_APPROVED_TOOLS = (
+    "bootstrap", "runtime_status", "fetch_inbox", "whois", "send_message",
+    "reply_message", "acknowledge_message", "reserve_files",
+    "renew_reservations", "release_reservations", "show_files",
+    "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
+    "fetch_topic", "health_check", "list_contacts",
+    "macro_file_reservation_cycle", "mark_message_read", "request_contact",
+    "respond_contact", "set_contact_policy",
+)
 CLAUDE_MAIL_NAMES = frozenset(
     {"agentmail", "mcpagentmail", "agentstackmail", "orrerymail", "agentstack"}
 )
@@ -1217,38 +1229,7 @@ def _write_codex_home(
                 plugin.setdefault("mcp_servers", {})["agentstack"] = {"enabled": False}
     tools = {
         name: {"approval_mode": "approve"}
-        for name in (
-            "bootstrap",
-            "runtime_status",
-            "fetch_inbox",
-            "whois",
-            "send_message",
-            "reply_message",
-            "acknowledge_message",
-            "reserve_files",
-            "renew_reservations",
-            "release_reservations",
-            "show_files",
-            # This profile is parentless, so it gets the same surface as a
-            # standalone direct proxy.
-            "ensure_project",
-            "register_agent",
-            "macro_start_session",
-            "fetch_summary",
-            "fetch_topic",
-            "health_check",
-            "list_contacts",
-            "macro_contact_handshake",
-            "macro_file_reservation_cycle",
-            "mark_message_read",
-            "request_contact",
-            "respond_contact",
-            "retire_agent",
-            "search_messages",
-            "set_contact_policy",
-            "summarize_thread",
-            "unretire_agent",
-        )
+        for name in PARENTLESS_APPROVED_TOOLS
     }
     codex_proxy_env = dict(proxy_env)
     codex_proxy_env["AGENTSTACK_CODEX_APP_RUNTIME_DIR"] = str(target / "proxy-runtime")

@@ -536,8 +536,8 @@ def prepare(args):
         model=args.model, project_key=args.project_key, cwd=str(Path(args.cwd).resolve()),
         screen_generation=args.generation,
         parent_agent=args.parent_agent or None,
-        # spawn_child passes "" only for an explicit standalone launch.
-        standalone=not bool(args.parent_agent),
+        # Only the launcher's explicit flag may widen this launch.
+        standalone=getattr(args, "standalone", None) == "1",
         product_root=str(ROOT), runtime_dir=str(runtime),
         state_dir=str(state_dir), mcp_config=str(Path(args.mcp_config).resolve()),
         prompt_file=str(prompt), instructions_file=str(instructions),
@@ -557,7 +557,7 @@ def prepare(args):
     generate_plan(document, runner)
     state.update(harness=args.harness, harness_backend=args.backend,
                  harness_backend_kind=kind, harness_state_dir=str(state_dir),
-                 standalone=not bool(args.parent_agent))
+                 standalone=getattr(args, "standalone", None) == "1")
     save(child_file, state)
     return state_dir
 
@@ -664,7 +664,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('validate', 'prepare', 'command', 'resume-prepare', 'resume'))
     for key in ('harness', 'backend', 'model', 'effort', 'manifest', 'runtime-dir', 'agent-name',
-                'project-key', 'generation', 'cwd', 'parent-agent', 'mcp-config', 'prompt-file', 'state', 'helper-model', 'url-key'):
+                'project-key', 'generation', 'cwd', 'parent-agent', 'standalone', 'mcp-config', 'prompt-file', 'state', 'helper-model', 'url-key'):
         parser.add_argument('--' + key)
     parser.add_argument('--tools', default='{"base":"default","tools":{}}')
     parser.add_argument('--url-index', type=int)

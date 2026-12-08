@@ -206,6 +206,31 @@ def test_parented_child_keeps_exactly_the_eleven_tools(tmp_path):
         _dispatch(proxy, "register_agent", {"program": "codex", "model": "gpt"})
 
 
+def test_a_failed_schema_fetch_is_retried_on_the_next_list(tmp_path):
+    class FlakyMail(FullMail):
+        def __init__(self):
+            super().__init__()
+            self.failed = False
+
+        def tool_schemas(self):
+            if not self.failed:
+                self.failed = True
+                raise RuntimeError("Mail is restarting")
+            return super().tool_schemas()
+
+    mail = FlakyMail()
+    proxy = AgentStackProxy(
+        IdentityStore(tmp_path / "identity"),
+        SnapshotStore(tmp_path / "snapshot.json"),
+        mail,
+    )
+    proxy.bind_direct(
+        agent_name=SELF, project_key=PROJECT, owner_token=TOKEN, standalone=True,
+    )
+    assert len(proxy.tool_definitions()) == 11
+    assert len(proxy.tool_definitions()) == 28
+
+
 def test_standalone_flag_without_a_direct_binding_does_not_widen(tmp_path):
     proxy = AgentStackProxy(
         IdentityStore(tmp_path / "identity"),

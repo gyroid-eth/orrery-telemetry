@@ -75,6 +75,8 @@ PARENTLESS_MAIL_TOOLS = MAIL_TOOLS + (
     "respond_contact", "retire_agent", "search_messages", "set_contact_policy",
     "summarize_thread", "unretire_agent",
 )
+# The same approval set as Codex/Claude: five stay exposed but prompt.
+PARENTLESS_MAIL_APPROVED_TOOLS = child_resume.PARENTLESS_APPROVED_TOOLS
 
 
 def _home():
@@ -649,7 +651,7 @@ def _browser_tool_names(selection, name, definition):
 def _eager_managed_servers(config, selection, screen_mode, *, standalone=False):
     """Register tools we own up front, keeping provider permission rules separate."""
     servers = config["mcpServers"]
-    tools = PARENTLESS_MAIL_TOOLS if standalone else MAIL_TOOLS
+    tools = PARENTLESS_MAIL_APPROVED_TOOLS if standalone else MAIL_TOOLS
     servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], tools)
     if chrome := servers.get("chrome-devtools"):
         names = _browser_tool_names(selection, "chrome-devtools", chrome)
@@ -799,7 +801,7 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         screen_policy = child_tools._screen_state()
         screen_tools = screen_policy["VIEW_TOOLS"] if screen_mode == "view" else screen_policy["TOOLS"]
         screen_permissions = [f"mcp({child_tools.SCREEN_SERVER}/{tool})" for tool in screen_tools]
-    mail_tools = PARENTLESS_MAIL_TOOLS if standalone else MAIL_TOOLS
+    mail_tools = PARENTLESS_MAIL_APPROVED_TOOLS if standalone else MAIL_TOOLS
     mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in mail_tools]
                   if _matches_managed_mcp(home, cwd, config_dir, "orrery-mail", _mail_server(), mail_tools) else [])
     if plan.get("worktree") is False and not mail_rules:
