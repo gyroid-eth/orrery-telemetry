@@ -124,6 +124,15 @@ def _label(value, limit=160):
     return ''.join(c for c in text if c >= ' ' and c != '\x7f')
 
 
+_MAIL_PREVIEW_PREFIX = re.compile(r'^\s*Body preview:\s*')
+_MAIL_PREVIEW_TRAILER = re.compile(
+    r'\s*(?:(?:\.{3}|…)\s*)?(?:Call the ORRERY Mail fetch_inbox tool to read the rest\.|Fetch inbox to read the rest\.)\s*\Z'
+)
+_MAIL_FETCH_ONLY = re.compile(
+    r'^\s*(?:Please call the ORRERY Mail fetch_inbox tool to read it\.|Please call fetch_inbox to read it\.)\s*\Z'
+)
+
+
 def project_mail(item, body_limit=MAX_MAIL_BODY):
     if not isinstance(item, dict) or item.get('direction') not in {'received', 'sent'}:
         return None
@@ -131,10 +140,24 @@ def project_mail(item, body_limit=MAX_MAIL_BODY):
     recipients = item.get('recipients') if isinstance(item.get('recipients'), list) else []
     importance = item.get('importance') if item.get('importance') in {'low', 'normal', 'high', 'urgent'} else 'normal'
     coverage = item.get('coverage') if item.get('coverage') in {'complete', 'preview', 'unavailable', 'request'} else 'unavailable'
+    truncated = cut or item.get('truncated') is True or item.get('body_truncated') is True
+    if _MAIL_FETCH_ONLY.match(body):
+        body = ''
+        coverage = 'unavailable'
+    else:
+        preview_hit = False
+        if _MAIL_PREVIEW_PREFIX.match(body):
+            body = _MAIL_PREVIEW_PREFIX.sub('', body, count=1)
+            preview_hit = True
+        if _MAIL_PREVIEW_TRAILER.search(body):
+            body = _MAIL_PREVIEW_TRAILER.sub('', body)
+            preview_hit = True
+        if preview_hit or (item.get('body_truncated') is True and coverage == 'complete'):
+            coverage = 'preview'
     return {'direction': item['direction'], 'sender': _label(item.get('sender')),
             'recipients': [_label(r) for r in recipients[:24] if isinstance(r, str) and r][:24],
             'subject': _label(item.get('subject'), 512), 'importance': importance, 'coverage': coverage,
-            'body': body, 'truncated': cut or item.get('truncated') is True}
+            'body': body, 'truncated': truncated}
 
 
 def _step_time(value):
