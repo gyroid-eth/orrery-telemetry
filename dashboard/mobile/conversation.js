@@ -917,8 +917,9 @@ async function fetchFullMail(m,ts,signal){
  const previewNorm=normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim();
  if(!previewNorm)throw Error('Full Mail unavailable.');
  // Notifications cut raw body text (2000, then 480/240/120/60 chars) and do
- // not remove Markdown; both sides therefore share the same normalization.
- const bodyMatches=fullText=>normMailText(fullText).includes(previewNorm);
+ // not remove Markdown; after the same normalization the preview is the body's
+ // prefix, never a later fragment.
+ const bodyMatches=fullText=>normMailText(fullText).startsWith(previewNorm);
  for(const win of windows){
   const query=new URLSearchParams({window:win,a:route.a,b:route.b,direction:route.direction});
   const listed=await readJson(route.prefix+'/view/mail?'+query);

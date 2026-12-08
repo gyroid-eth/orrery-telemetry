@@ -942,9 +942,16 @@ const attempt = async (ts, body, subject) => {
   messages[kOther] = {body: fullBody};
   const cutPrefix = await attempt(ts, fullBody.slice(0, 30));
 
+  // (14) The preview appears later in the body, not at its start: no match.
+  const shortPreview = 'done';
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: 'Unrelated preface ' + shortPreview};
+  const laterFragment = await attempt(ts, shortPreview);
+
   console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal, ambiguousPreview,
     identicalResend, noTimestamp, farAway, readFailure, sixthCandidate, tooMany,
-    tooManyRequests, pageBoundary, pageBoundaryRequests, differsAfter80, cutPrefix}));
+    tooManyRequests, pageBoundary, pageBoundaryRequests, differsAfter80, cutPrefix,
+    laterFragment}));
 })();
 """
     )
@@ -964,3 +971,4 @@ const attempt = async (ts, body, subject) => {
     assert got["pageBoundaryRequests"] == {"mail": 1, "message": 0}
     assert got["differsAfter80"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["cutPrefix"] == {"ok": True, "body": "The body starts here and continues after the preview cut."}
+    assert got["laterFragment"] == {"ok": False, "error": "Full Mail unavailable."}
