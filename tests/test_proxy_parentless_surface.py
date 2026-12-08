@@ -70,12 +70,19 @@ def test_proxy_config_reads_only_an_explicit_standalone_marker(tmp_path):
             "AGENTSTACK_MCP_URL": "http://127.0.0.1:9/mcp",
             "AGENTSTACK_PROXY_STANDALONE": "1",
         })
-    with pytest.raises(ValueError):
-        ProxyConfig.from_env({
-            **base,
-            "AGENTSTACK_PROXY_STANDALONE": "1",
-            "AGENTSTACK_PROXY_PARENT_AGENT": "Blue-Lake",
-        })
+    # A child's own config always carries the proxy parent.  The inherited
+    # marker must start it narrow instead of raising before serve().
+    assert ProxyConfig.from_env({
+        **base,
+        "AGENTSTACK_PROXY_STANDALONE": "1",
+        "AGENTSTACK_PROXY_PARENT_AGENT": "Blue-Lake",
+    }).standalone is False
+    assert ProxyConfig.from_env({
+        **base,
+        "AGENTSTACK_PROXY_STANDALONE": "1",
+        "AGENTSTACK_PROXY_PARENT_AGENT": "Blue-Lake",
+        "PARENT_AGENT": "Blue-Lake",
+    }).standalone is False
 
 
 def test_claude_child_config_writes_the_marker_only_for_standalone(tmp_path):
@@ -152,7 +159,12 @@ def test_codex_home_config_marks_standalone_and_keeps_child_approvals(tmp_path, 
     assert standalone["env"]["AGENTSTACK_PROXY_STANDALONE"] == "1"
     tools = standalone["tools"]
     assert "ensure_project" in tools and "register_agent" in tools
-    assert len(tools) == 28
+    assert len(tools) == 23
+    # Exposed by the proxy but prompt-only, as for a Claude top-level.
+    assert not {
+        "macro_contact_handshake", "search_messages", "summarize_thread",
+        "retire_agent", "unretire_agent",
+    } & set(tools)
 
     child = build(False)["mcp_servers"]["orrery-mail"]
     assert "AGENTSTACK_PROXY_STANDALONE" not in child["env"]
@@ -185,10 +197,42 @@ def test_harness_resume_uses_parent_then_explicit_standalone(tmp_path):
     assert env["AGENTSTACK_PROXY_STANDALONE"] == "1"
 
 
+def test_resume_state_needs_an_explicit_standalone_flag(tmp_path, monkeypatch):
+    child_resume = _load("child_resume", HOOKS / "child_resume.py")
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "isolated-home"))
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    name = "Calm-Noether"
+    _private(runtime / "child-agents" / f"{name}.json", json.dumps({
+        "agent_id": 73, "agent_name": name, "project_key": "/p",
+        "program": "claude-code", "registration_token": "owner-secret",
+    }))
+    _private(runtime / f"agent_token_{name}", "owner-secret")
+
+    state = child_resume.prepare_active_state(
+        runtime, name, project_key="/p", program="claude-code",
+        parent_agent="", standalone=None,
+    )
+    assert "standalone" not in state
+
+    state = child_resume.prepare_active_state(
+        runtime, name, project_key="/p", program="claude-code",
+        parent_agent="", standalone=False,
+    )
+    assert state["standalone"] is False
+
+    state = child_resume.prepare_active_state(
+        runtime, name, project_key="/p", program="claude-code",
+        parent_agent="", standalone=True,
+    )
+    assert state["standalone"] is True
+
+
 def test_gemini_standalone_approval_list_is_wider_than_a_childs(tmp_path):
     gemini = _load("gemini_interactive", HOOKS / "gemini_interactive.py")
     assert len(gemini.MAIL_TOOLS) == 11
     assert len(gemini.PARENTLESS_MAIL_TOOLS) == 28
+    assert len(gemini.PARENTLESS_MAIL_APPROVED_TOOLS) == 23
     assert set(gemini.MAIL_TOOLS) < set(gemini.PARENTLESS_MAIL_TOOLS)
 
     base = {"mcpServers": {"orrery-mail": {"command": "x", "args": []}}}
@@ -197,11 +241,14 @@ def test_gemini_standalone_approval_list_is_wider_than_a_childs(tmp_path):
     assert len(child["mcpServers"]["orrery-mail"]["tools"]) == 11
     wide = json.loads(json.dumps(base))
     gemini._eager_managed_servers(wide, {}, "off", standalone=True)
-    assert len(wide["mcpServers"]["orrery-mail"]["tools"]) == 28
+    assert len(wide["mcpServers"]["orrery-mail"]["tools"]) == 23
 
 
 def test_persistent_proxy_is_explicitly_parentless(tmp_path, monkeypatch):
     persistent = _load("agentstack_persistent", ROOT / "bin" / "agentstack-persistent")
+    assert len(persistent.PARENTLESS_APPROVED_TOOLS) == 23
+    assert "retire_agent" not in persistent.PARENTLESS_APPROVED_TOOLS
+    assert "macro_contact_handshake" not in persistent.PARENTLESS_APPROVED_TOOLS
     runner = _runner(tmp_path)
     monkeypatch.setenv("AGENTSTACK_MCP_PROXY", str(runner))
     profile = {"name": "Calm-Noether", "provider": "claude-code", "project_key": "/workspace/example"}

@@ -8996,7 +8996,7 @@ def _resume_unavailable(capability: str) -> dict:
 
 def _rebuild_codex_child_home(
     session: str, registration: dict, child_home: str, mcp_profile: str,
-    work_dir: str = "", *, standalone: bool = False,
+    work_dir: str = "",
 ) -> None:
     """Recreate the isolated home from current user config, never a snapshot."""
 
@@ -9054,8 +9054,6 @@ def _rebuild_codex_child_home(
         "--screen-generation",
         secrets.token_hex(16),
     ]
-    if standalone:
-        command.append("--standalone")
     try:
         result = subprocess.run(
             command, capture_output=True, text=True, timeout=30, check=False,
@@ -9227,8 +9225,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                         launch_tools, RUNTIME_DIR, provider="codex", sandbox=shlex.split(launch_flags)[1],
                         standalone=codex_standalone, managed_resume=True)
             _rebuild_codex_child_home(
-                session, registration, child_home, child_profile, cwd or "",
-                standalone=codex_standalone,
+                session, registration, child_home, child_profile, cwd or ""
             )
         elif launch_origin == "standalone":
             _validate_codex_standalone_credential(session)

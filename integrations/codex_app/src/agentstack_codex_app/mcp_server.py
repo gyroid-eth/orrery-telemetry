@@ -126,20 +126,13 @@ class ProxyConfig:
                 "AGENTSTACK_PROXY_STANDALONE must be 0 or 1"
             )
         direct_standalone = standalone_value == "1"
-        if direct_standalone:
-            if not direct_agent:
-                raise ValueError(
-                    "AGENTSTACK_PROXY_STANDALONE requires AGENTSTACK_PROXY_AGENT_NAME"
-                )
-            if direct_parent is not None:
-                raise ValueError(
-                    "AGENTSTACK_PROXY_STANDALONE conflicts with "
-                    "AGENTSTACK_PROXY_PARENT_AGENT"
-                )
-        # A parent's shell mark wins over an inherited standalone marker: the
-        # wrapper may not pass AGENTSTACK_PROXY_PARENT_AGENT through, and this
-        # process must still start as the narrow child, not widen to 28.
-        if (env.get("PARENT_AGENT") or "").strip():
+        if direct_standalone and not direct_agent:
+            raise ValueError(
+                "AGENTSTACK_PROXY_STANDALONE requires AGENTSTACK_PROXY_AGENT_NAME"
+            )
+        # Either parent form wins over a marker carried in from a parent shell:
+        # start the child narrow instead of failing to start its Mail proxy.
+        if direct_parent is not None or (env.get("PARENT_AGENT") or "").strip():
             direct_standalone = False
         wait_value = (env.get("AGENTSTACK_CODEX_APP_BOOTSTRAP_WAIT") or "1").strip()
         try:
@@ -595,9 +588,10 @@ class AgentStackProxy:
                     self.agent_mail.tool_schemas()
                 )
             except Exception:
-                # No upstream schema means no reliable wider surface.  Keep the
-                # narrow one rather than inventing signatures or retrying.
-                self._tool_definitions_cache = TOOL_DEFINITIONS
+                # No upstream schema means no reliable wider surface right now.
+                # Do not cache the narrow fallback: Mail may be restarting, and
+                # the next tools/list may succeed and expose the full surface.
+                return TOOL_DEFINITIONS
         return self._tool_definitions_cache
 
     def call_upstream(

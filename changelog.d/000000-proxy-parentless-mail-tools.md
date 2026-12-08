@@ -12,8 +12,12 @@ ORRERY Mail の道具を出すようにしました。親のある子は今の 1
   token を渡す呼び方を拒否します。`register_agent` などの返り値からは
   `registration_token` 系を redact します。
 - `retire_agent` / `unretire_agent` は自分だけ、contact 系は自分の側だけを固定します。
-- standalone の Claude/Codex/Antigravity/永続 profile では、足した道具も既存の
-  11 個と同じ承認（approve/eager）にします。親のある子の承認一覧は変えません。
+- standalone の Claude/Codex/Antigravity/永続 profile では 28 個を出したまま、
+  `macro_contact_handshake`・`search_messages`・`summarize_thread`・
+  `retire_agent`・`unretire_agent` の 5 つだけ自動承認から外します（Claude
+  トップレベルと同じく確認を出します）。承認一覧は
+  `hooks/child_resume.py` の `PARENTLESS_APPROVED_TOOLS` 1 つが正本です。
+  親のある子の承認一覧は変えません。
 
 固定引数の表の全行、別名の拒否、秘密の非表示、起動経路ごとの standalone 判定を
 試験で固定しました。Codex App bridge は bootstrap 前には root と child を区別
