@@ -59,7 +59,9 @@ dshの報告はsource=harnessで、Strataのserver報告ではありません。
 
 Hermes の公開既定は `default_effort=null` です。未指定や「Use default」は `--reasoning` を送らず、保存済みの全体・model 別設定や harness の既定に任せます。一定の段を推測表示しません。Chat の `none` と違い、manual 経路の `none` は明示的な thinking 無効化にならないため選択肢にしません。
 
-旧manifestやprivate backendに残る試行low/highは利用者設定の移行対象です。installerはprivate設定を無断書換せず、標準起動の未指定 effort 経路はこれらをハーネス既定として投影しません。dshの子では、起動後に`session-action`の`effort`（同じ会話のまま、次のリクエストから）で子の状態の`effort.json`を書き換えられます。pluginが`llm/stream`で`reasoningEffort`を差し替え、送った値を`effort-applied.json`に残します。実行中のClaude Code・Codex・Antigravityも同じactionを受け、ネイティブの`/effort`（Claude・Antigravity）または`/model --reasoning=`（Codex）を送って次のリクエストから適用します。ClaudeとAntigravityは利用者の既定も書き換えます。Hermesは起動時の値のままで、表示だけです。
+旧manifestやprivate backendに残る試行low/highは利用者設定の移行対象です。installerはprivate設定を無断書換せず、標準起動の未指定 effort 経路はこれらをハーネス既定として投影しません。
+
+旧運用のダッシュボードから、実行中のdshとHermesの子のeffortを同じ会話で変更できます。対象モデルの経路とハーネスの両方で使える段を、APIで段が公開されているモデルの正式ID、OpenCode GoまたはLocalの起動時に取得した能力、接続設定の宣言から決めます。dshは子の`effort.json`に変更を書き、`agent/request`で次のリクエストに適用し、`llm/stream`で採用された値を記録します。Hermesはペインの入力ガード経由で、会話内に適用される`/reasoning`を送ります。effortを選択できない場合はカードに理由を表示します。Claude CodeとAntigravityは`/effort`、Codexは`/model --reasoning=`を使います。Claude CodeとAntigravityは利用者の既定も更新します。
 
 ## native の web_search
 

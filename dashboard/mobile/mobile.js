@@ -1884,6 +1884,9 @@ function wireRuntime(runtime,detail,toast){
  };
  const effortRow=agentRow=>{
   const effort=value(agentRow.effort);
+  if(agentRow.effort_unavailable==='unsupported'||agentRow.effort_unavailable==='unreported')
+   return make('span','reader-detail-word',agentRow.effort_unavailable==='unsupported'
+    ?'This model has no selectable effort.':'Effort choices are unavailable for this model.');
   const count=Number.isInteger(agentRow.effort_count)&&agentRow.effort_count>1?agentRow.effort_count:null;
   const index=Number.isInteger(agentRow.effort_index)&&agentRow.effort_index>=0?agentRow.effort_index:null;
   const box=make('span','reader-effort');
@@ -1994,7 +1997,8 @@ function wireRuntime(runtime,detail,toast){
    rows.append(row('file','Model id',id));
   }
   if(harness)rows.append(row('terminal','Harness',make('span','reader-detail-value',harness)));
-  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_step))rows.append(row('tune','Effort',effortRow(agentRow)));
+  if(value(agentRow.effort)||Number.isInteger(agentRow.effort_count)||agentRow.effort_unavailable)
+   rows.append(row('tune','Effort',effortRow(agentRow)));
   const context=contextRow(agentRow);if(context)rows.append(row('activity','Context',context));
   const decode=decodeRow(agentRow);if(decode)rows.append(decode);
   if(agentRow.running===true||agentRow.computer_use_reason||agentRow.browser_use_reason){

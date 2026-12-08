@@ -559,6 +559,9 @@ def dynamic_prelaunch(source):
             if model.get('output') is not None:
                 source['server_output'] = model['output']
             source['server_input_modalities'] = ['text', 'image'] if model['vision'] else ['text']
+            source.pop('server_efforts', None)
+            if 'efforts' in model:
+                source['server_efforts'] = model['efforts']
             return runner
     if 'url_index' in source:
         manifest = native_connections.read_manifest(source['manifest_file'])
@@ -575,6 +578,9 @@ def dynamic_prelaunch(source):
         row = native_server_models.require_model(route['server_url'], source['model'], key)
         source['server_context'] = row.get('meta', {})
         source['server_input_modalities'] = row.get('architecture', {}).get('input_modalities')
+        source.pop('server_efforts', None)
+        if 'efforts' in row:
+            source['server_efforts'] = row['efforts']
         return runner
     return None
 

@@ -231,17 +231,18 @@ def test_apply_effort_change_writes_the_next_request_file(tmp_path, monkeypatch)
     monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(path))
     monkeypatch.setattr(server, 'RUNTIME_DIR', str(tmp_path))
     child = tmp_path / 'child-agents'
+    child.mkdir(mode=0o700)
     state_dir = child / 'Worker.harness' / ('a' * 32)
     state_dir.mkdir(parents=True)
     (child / 'Worker.harness').mkdir(exist_ok=True)
     state = {'agent_name': 'Worker', 'program': 'dsh', 'launch_origin': 'child',
              'harness_state_dir': str(state_dir), 'project_key': 'p', 'agent_id': 1}
     (child / 'Worker.json').write_text(json.dumps(state))
+    os.chmod(child / 'Worker.json', 0o600)
     (state_dir / 'input.json').write_text(json.dumps({'backend_id': 'maya', 'model': 'm1'}))
     os.chmod(state_dir / 'input.json', 0o600)
     (state_dir / 'effort-capability.json').write_text(json.dumps({'version': 1}))
     os.chmod(state_dir / 'effort-capability.json', 0o600)
-    monkeypatch.setattr(server, '_card_private_mapping', lambda p: state if Path(p).name == 'Worker.json' else {})
     monkeypatch.setattr(server, '_has_session', lambda name: True)
     row = {'name': 'Worker', 'program': 'dsh', 'running': True}
     pane = {'session_id': '$4', 'server_pid': '52', 'created': 1200, 'pane_pid': 82}
@@ -257,7 +258,7 @@ def test_apply_effort_change_writes_the_next_request_file(tmp_path, monkeypatch)
     proof = server._action_launch_revision(fields, births)
 
     result = server.apply_effort_change('Worker', 'high', proof)
-    assert result['ok'] and result['pending'] is True
+    assert result['ok'] and result['pending'] is True, result
     after_write = (state_dir / 'effort.json').read_bytes()
     assert json.loads(after_write)['value'] == 'high'
     assert server.apply_effort_change('Worker', 'max', proof)['error_code'] == 'effort_not_declared'
@@ -310,6 +311,8 @@ def test_evidence_requires_a_fresh_record_and_ignores_broken_shapes(tmp_path, mo
     (tmp_path / 'effort-applied.json').write_text(json.dumps(
         {'value': 'max', 'at': server.time.time(), 'revision': 3}))
     os.chmod(tmp_path / 'effort-applied.json', 0o600)
+    assert server._effort_evidence(state)['kind'] == 'applied'
+    monkeypatch.setattr(server.time, 'time', lambda: pending['at'] + 600)
     assert server._effort_evidence(state)['kind'] == 'applied'
 
 
