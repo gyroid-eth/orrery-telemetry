@@ -770,7 +770,8 @@ const iso = sec => new Date(sec * 1000).toISOString();
 const kOther = 'a'.repeat(32), kReal = 'b'.repeat(32);
 const kFar = 'c'.repeat(32), kFail = 'd'.repeat(32);
 const kA = 'e'.repeat(32), kB = 'f'.repeat(32);
-const setPage = events => { pages.length = 0; pages.push({window: 'day', events}); };
+const setPage = (events, next_cursor = null) => { pages.length = 0; pages.push({window: 'day', events, next_cursor}); };
+let messageRequests = 0, mailRequests = 0;
 
 const window = {
   addEventListener: () => {},
@@ -790,10 +791,13 @@ const sandbox = {
     const query = new URL(url, 'https://x').searchParams;
     const ok = data => ({ok: true, status: 200, json: async () => data});
     if (url.startsWith('/view/mail?')) {
+      mailRequests++;
       const page = pages.find(p => p.window === query.get('window'));
-      return ok({window: query.get('window'), events: page ? page.events : []});
+      return ok({window: query.get('window'), events: page ? page.events : [],
+        next_cursor: page ? page.next_cursor : null});
     }
     if (url.startsWith('/view/message?')) {
+      messageRequests++;
       const message = messages[query.get('event')];
       if (!message) return {ok: false, status: 410, json: async () => ({error: 'mail_event_or_cursor_expired'})};
       return ok({event: {key: query.get('event')}, subject: message.subject || 'Same subject',
@@ -908,8 +912,27 @@ const attempt = async (ts, body, subject) => {
   messages[kReal] = {subject: 'Status', body: 'Shared preview INTENDED'};
   const sixthCandidate = await attempt(ts, 'Shared preview', 'Status');
 
+  // (10) More than 20 candidates within 600 seconds: refuse without asking
+  // about each message.
+  const manyKeys = Array.from({length: 21}, (_, i) => i.toString(16).padStart(2, '0').repeat(16));
+  setPage(manyKeys.map((key, i) => ({key, event_at: nowSec - i})));
+  mailRequests = 0;
+  messageRequests = 0;
+  const tooMany = await attempt(ts, 'Shared preview');
+  const tooManyRequests = {mail: mailRequests, message: messageRequests};
+
+  // (11) The page has a next cursor and its oldest event is still inside the
+  // 600-second window, so unseen candidates may be in the next page.
+  setPage([{key: kOther, event_at: nowSec - 100}], 'page-cursor');
+  messages[kOther] = {body: 'Shared preview boundary'};
+  mailRequests = 0;
+  messageRequests = 0;
+  const pageBoundary = await attempt(ts, 'Shared preview');
+  const pageBoundaryRequests = {mail: mailRequests, message: messageRequests};
+
   console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal, ambiguousPreview,
-    identicalResend, noTimestamp, farAway, readFailure, sixthCandidate}));
+    identicalResend, noTimestamp, farAway, readFailure, sixthCandidate, tooMany,
+    tooManyRequests, pageBoundary, pageBoundaryRequests}));
 })();
 """
     )
@@ -923,3 +946,7 @@ const attempt = async (ts, body, subject) => {
     assert got["farAway"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["readFailure"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["sixthCandidate"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["tooMany"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["tooManyRequests"] == {"mail": 1, "message": 0}
+    assert got["pageBoundary"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["pageBoundaryRequests"] == {"mail": 1, "message": 0}

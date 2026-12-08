@@ -925,8 +925,16 @@ async function fetchFullMail(m,ts,signal){
   const listed=await readJson(route.prefix+'/view/mail?'+query);
   if(listed.status===404&&win==='day'&&windows.length>1)continue;
   if(!listed.ok||!Array.isArray(listed.data?.events))throw Error(route.prefix?'Other machine unavailable.':'Full Mail unavailable.');
+  if(listed.data.next_cursor){
+   const oldest=listed.data.events.reduce((min,ev)=>{
+    const at=Number(ev?.event_at);
+    return Number.isFinite(at)&&(min===null||at<min)?at:min;
+   },null);
+   if(oldest!==null&&oldest>=tsSec-600)throw Error('Full Mail unavailable.');
+  }
   let candidates=listed.data.events.filter(ev=>ev&&typeof ev.key==='string'
    &&Math.abs((ev.event_at||0)-tsSec)<=600);
+  if(candidates.length>20)throw Error('Full Mail unavailable.');
   candidates=candidates.slice().sort((x,y)=>{
    const dx=Math.abs((x.event_at||0)-tsSec),dy=Math.abs((y.event_at||0)-tsSec);
    if(dx!==dy)return dx-dy;
@@ -953,6 +961,7 @@ async function fetchFullMail(m,ts,signal){
    }
   }
   if(matched)return matched;
+  if(win==='day'&&windows.length>1)break;
  }
  throw Error('Full Mail unavailable.');
 }
