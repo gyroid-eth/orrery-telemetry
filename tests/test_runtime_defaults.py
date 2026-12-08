@@ -333,7 +333,7 @@ def test_runtime_code_has_no_legacy_claude_fallback():
                         offenders.append(str(path.relative_to(ROOT)))
                 else:
                     assert set(item) == base_fields
-                    assert item["renderer_id"] in {"legacy-sed-v1", "literal-v2"}
+                    assert item["renderer_id"] in {"legacy-sed-v1", "literal-v2", "literal-v3"}
             continue
         if path.is_file() and path.suffix not in {".png", ".pyc"}:
             try:
@@ -509,7 +509,7 @@ def test_noninteractive_assume_yes_is_explicit_audited_approval(tmp_path):
         assert "non-interactive shell; skipping Tier1 user-settings merge" in (
             without_approval.stderr
         )
-        assert "non-interactive shell; skipping Claude MCP user-config merge" in (
+        assert "non-interactive shell; skipping Claude and Gemini MCP user-config merge" in (
             without_approval.stderr
         )
         assert "agentstack-merge-claude-mcp" in without_approval.stderr

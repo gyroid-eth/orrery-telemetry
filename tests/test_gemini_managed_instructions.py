@@ -73,6 +73,7 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     config.write_bytes(b"")  # the reported 0-byte file
     assert _run(home, env).returncode == 0
 
+    assert config.read_bytes().endswith(b"}\n") and not config.read_bytes().endswith(b"}\n\n")
     servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
     assert servers["orrery-mail"] == {"command": str(home / "bin" / "agentstack-gemini-mcp"), "args": []}
     # agentstack-gemini-bootstrap gates a parentless launch on this check.
@@ -108,6 +109,27 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     assert after == {"mcpServers": {"keep-me": {"serverUrl": "https://example.invalid/mcp"}},
                      "other": {"preserved": True}}
     assert "managed: agentstack-gemini-setup" not in target.read_text(encoding="utf-8")
+
+
+def test_check_mcp_rejects_missing_empty_and_foreign_entries(tmp_path):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    config = tmp_path / "userhome" / ".gemini" / "config" / "mcp_config.json"
+    assert _run(home, env, "--check-mcp").returncode != 0
+
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    assert _run(home, env, "--check-mcp").returncode != 0
+
+    config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
+        "serverUrl": "https://other.invalid/mcp",
+        "headers": {"Authorization": "Bearer other"},
+    }}}), encoding="utf-8")
+    assert _run(home, env, "--check-mcp").returncode != 0
+
+    config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
+        "command": str(home / "bin" / "agentstack-gemini-mcp"), "args": []}}}), encoding="utf-8")
+    assert _run(home, env, "--check-mcp").returncode == 0
 
 
 def test_mcp_and_instruction_updates_are_separate(tmp_path):
