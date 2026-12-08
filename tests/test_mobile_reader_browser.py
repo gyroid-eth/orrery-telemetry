@@ -502,7 +502,7 @@ def test_open_mail_thread_tracks_sender_and_body_end(phone,theme):
     value=geometry()
     assert value['x']<=1 and value['end']<=1 and value['width']==1 and 0<=value['top']<=4,value
     assert value['decorative'] and value['empty'] and value['right'],value
-    assert js("threadCard.querySelector('.conversation-mail-sender .initials')!==null&&threadCard.querySelector('.conversation-mail-recipients').dataset.mode==='icons'")
+    assert js("threadCard.querySelector('.conversation-mail-sender .initials')!==null&&threadCard.querySelector('.conversation-mail-recipients').dataset.mode==='wrap'")
     client.call('Emulation.setDeviceMetricsOverride',width=280,height=844,deviceScaleFactor=1,mobile=True)
     wait("innerWidth===280")
     js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
@@ -623,11 +623,13 @@ def test_reader_mail_route_keeps_recipient_count_and_unknown_peer_has_no_logo(ph
         direction='sent',sender='SampleAgent',recipients=recipients,importance='high',subject='Long subject '+('確認 '*25),
         body='Recorded body',coverage='request',truncated=False)]))
     wait("document.querySelector('[data-id=route]')!==null",8)
-    assert js("document.querySelector('[data-id=route] .conversation-mail-more')?.textContent==='+12'")
-    assert js("document.querySelectorAll('[data-id=route] .conversation-mail-peer')[1].querySelector('.conversation-avatar')===null")
-    assert js("document.querySelectorAll('[data-id=route] .conversation-mail-peer')[0].querySelector('.conversation-avatar')!==null")
+    assert js("document.querySelector('[data-id=route] .conversation-mail-more')===null")
+    assert js("document.querySelectorAll('[data-id=route] .conversation-mail-recipients .conversation-mail-peer').length===12")
+    assert js("document.querySelector('[data-id=route] .conversation-mail-recipients').dataset.mode==='wrap'")
+    assert js("document.querySelector('[data-id=route] .conversation-mail-sender .conversation-avatar')!==null")
+    assert js("[...document.querySelectorAll('[data-id=route] .conversation-mail-recipients .conversation-mail-peer')].every(p=>p.querySelector('.conversation-avatar')===null)")
     assert js("document.querySelector('[data-id=route] [data-importance=high]')?.getAttribute('aria-label')==='High importance'")
-    assert js("(()=>{const c=document.querySelector('[data-id=route]'),n=c.querySelector('.conversation-mail-more'),r=n.getBoundingClientRect(),p=c.getBoundingClientRect();return n.clientWidth>=n.scrollWidth&&r.left>=p.left&&r.right<=p.right&&c.scrollWidth<=c.clientWidth+1})()")
+    assert js("(()=>{const c=document.querySelector('[data-id=route]'),p=c.getBoundingClientRect(),names=[...c.querySelectorAll('.conversation-mail-recipients .conversation-mail-peer')];return c.scrollWidth<=c.clientWidth+1&&names.every(n=>{const r=n.getBoundingClientRect();return getComputedStyle(n.querySelector('.conversation-mail-peer-name')).display!=='none'&&r.left>=p.left-1&&r.right<=p.right+1})})()")
     js("document.querySelector('[data-id=route] .conversation-mail').click()")
     assert js("document.querySelector('[data-id=route] .conversation-mail').getAttribute('aria-expanded')==='true'&&document.querySelector('[data-id=route] .conversation-mail-body').hidden===false")
 
@@ -693,21 +695,75 @@ def test_mail_recipients_adapt_to_width_and_preserve_sender(phone):
     assert js("document.querySelector('[data-id=adaptive-3] .conversation-mail-recipients')!==null")
     for width in [1200,600,360,1200]:
         client.call('Emulation.setDeviceMetricsOverride',width=width,height=844,deviceScaleFactor=2,mobile=True)
-        mode = 'icons' if width==360 else 'names'
+        mode = 'wrap' if width==360 else 'names'
         wait("document.querySelector('[data-id=adaptive-3] .conversation-mail-recipients').dataset.mode==='"+mode+"'")
         assert js("document.querySelector('[data-id=adaptive-1] .conversation-mail-recipients').dataset.mode==='single'")
+        if width!=360:
+            assert js("(()=>{const c=document.querySelector('[data-id=adaptive-3]'),r=c.querySelector('.conversation-mail-recipients').getBoundingClientRect(),s=c.querySelector('.conversation-mail-route').getBoundingClientRect();return Math.abs(r.top-s.top)<8})()")
         assert js("""[...document.querySelectorAll('[data-id^=adaptive-] .conversation-mail')].every(card=>{
           const label=card.querySelector('.conversation-mail-sender .conversation-mail-peer-name');
           return card.scrollWidth<=card.clientWidth+1&&label.scrollWidth<=label.clientWidth+1;
         })""")
         assert js("document.querySelector('[data-id=adaptive-8] .conversation-mail-recipients').getAttribute('aria-label').includes('UnregisteredPeer')")
         assert js("document.querySelector('[data-id=adaptive-8] .conversation-mail-recipients').title.includes('RecipientAlpha')")
+        assert js("""[...document.querySelectorAll('[data-id^=adaptive-] .conversation-mail-recipients .conversation-mail-peer-name')].every(name=>getComputedStyle(name).display!=='none')""")
         if width==360:
-            assert js("""(()=>{const r=document.querySelector('[data-id=adaptive-8] .conversation-mail-recipients'),
-              peers=[...r.querySelectorAll('.conversation-mail-peer')].filter(p=>!p.hidden),
-              extra=Number(r.querySelector('.conversation-mail-more').textContent.slice(1));
-              return peers.length>0&&peers.length+extra===8&&peers.every(p=>p.querySelector('.conversation-avatar'))&&
-                !peers.some(p=>p.title==='UnregisteredPeer')&&peers.every(p=>getComputedStyle(p.querySelector('.conversation-mail-peer-name')).display==='none');})()""")
+            assert js("""(()=>{const c=document.querySelector('[data-id=adaptive-8]'),r=c.querySelector('.conversation-mail-recipients'),
+              peers=[...r.querySelectorAll('.conversation-mail-peer')],box=c.getBoundingClientRect();
+              return r.dataset.mode==='wrap'&&peers.length===8&&c.querySelector('.conversation-mail-more')===null&&
+                peers.every(p=>{const b=p.getBoundingClientRect();return b.left>=box.left-1&&b.right<=box.right+1})&&
+                r.getBoundingClientRect().top>=c.querySelector('.conversation-mail-route').getBoundingClientRect().bottom-1;})()""")
+
+
+def test_mail_recipient_names_wrap_at_narrow_width_and_large_text(phone):
+    client, js, wait, state = phone
+    names=['RecipientWithAnUnusuallyLongNameAlpha','RecipientWithAnUnusuallyLongNameBeta','RecipientWithAnUnusuallyLongNameGamma']
+    pair=['RecipientAlpha','RecipientBeta']
+    state['snapshot']['agents'].extend(dict(name=n,provider='anthropic',model='claude-opus-5-5') for n in names+pair)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileProfile.forName('RecipientWithAnUnusuallyLongNameGamma')!==null&&OrreryMobileProfile.forName('RecipientBeta')!==null")
+    client.call('Emulation.setDeviceMetricsOverride',width=360,height=844,deviceScaleFactor=2,mobile=True)
+    def add(prefix):
+        for count in [2,3]:
+            state['events'].append(dict(id=prefix+'-'+str(count),kind='mail',role='assistant',text='',ts='2026-01-01T08:45:00Z',mail=[dict(
+                direction='sent',sender='SampleAgent',recipients=names[:count],importance='normal',
+                subject='Recipients '+str(count),body='Recorded body',coverage='request',truncated=False)]))
+    def check(prefix,allow_ellipsis):
+        for count in [2,3]:
+            value=js("""(()=>{const c=document.querySelector('[data-id=PREFIX-COUNT]'),r=c.querySelector('.conversation-mail-recipients'),
+              peers=[...r.querySelectorAll('.conversation-mail-peer')],box=c.getBoundingClientRect(),time=c.querySelector('.conversation-mail-time');
+              const names=peers.map(p=>p.querySelector('.conversation-mail-peer-name'));
+              return {mode:r.dataset.mode,text:names.map(n=>n.textContent),
+                visible:peers.every(p=>getComputedStyle(p.querySelector('.conversation-mail-peer-name')).display!=='none'),
+                whole:names.every(n=>n.scrollWidth<=n.clientWidth+1),
+                ellipsis:names.every((n,i)=>n.scrollWidth<=n.clientWidth+1||(getComputedStyle(n).textOverflow==='ellipsis'&&peers[i].title===n.textContent)),
+                truncated:names.some(n=>n.scrollWidth>n.clientWidth+1),
+                contained:peers.every(p=>{const b=p.getBoundingClientRect();return b.left>=box.left-1&&b.right<=box.right+1})&&c.scrollWidth<=c.clientWidth+1,
+                wrapped:r.getBoundingClientRect().top>=c.querySelector('.conversation-mail-route').getBoundingClientRect().bottom-1,
+                timeOnSenderLine:!time||time.getBoundingClientRect().top<r.getBoundingClientRect().top};})()""".replace('PREFIX',prefix).replace('COUNT',str(count)))
+            assert value['mode']=='wrap',value
+            assert value['text']==names[:count],value
+            assert value['visible'] and value['contained'] and value['wrapped'] and value['timeOnSenderLine'],value
+            assert value['ellipsis'] and (allow_ellipsis or not value['truncated']),value
+    add('long-names')
+    wait("document.querySelector('[data-id=long-names-3]')!==null",8)
+    wait("document.querySelector('[data-id=long-names-3] .conversation-mail-recipients').dataset.mode==='wrap'")
+    check('long-names',False)
+    state['events'].append(dict(id='wrapped-pair',kind='mail',role='assistant',text='',ts='2026-01-01T08:45:00Z',mail=[dict(
+        direction='sent',sender='SampleAgent',recipients=pair,importance='normal',
+        subject='Two recipients on one wrapped row',body='Recorded body',coverage='request',truncated=False)]))
+    wait("document.querySelector('[data-id=wrapped-pair]')!==null",8)
+    wait("document.querySelector('[data-id=wrapped-pair] .conversation-mail-recipients').dataset.mode==='wrap'")
+    assert js("(()=>{const c=document.querySelector('[data-id=wrapped-pair]'),r=c.querySelector('.conversation-mail-recipients'),peers=[...r.querySelectorAll('.conversation-mail-peer')],top=peers[0].getBoundingClientRect().top;return peers.length===2&&peers.every(p=>Math.abs(p.getBoundingClientRect().top-top)<1)&&r.getBoundingClientRect().top>=c.querySelector('.conversation-mail-route').getBoundingClientRect().bottom-1})()")
+    # A larger browser text setting scales the mail type without widening the phone.
+    js("""(()=>{const css=document.createElement('style');
+      css.textContent='.conversation-mail-head,.conversation-mail-peer{font-size:14.3px}.conversation-mail-peer.is-counterpart{font-size:16.9px}.conversation-mail-time{font-size:11.7px}.conversation-mail-arrow,.conversation-mail-chevron{font-size:13px}';
+      document.head.append(css);})()""")
+    add('large-text')
+    wait("document.querySelector('[data-id=large-text-3]')!==null",8)
+    wait("document.querySelector('[data-id=large-text-3] .conversation-mail-recipients').dataset.mode==='wrap'")
+    check('large-text',True)
+    assert js("""(()=>{const c=document.querySelector('[data-id=large-text-3]'),ns=[...c.querySelectorAll('.conversation-mail-peer-name')];return ns.some(n=>n.scrollWidth>n.clientWidth+1)})()""")
 
 
 def test_compact_record_stays_a_short_activity_line(phone):
