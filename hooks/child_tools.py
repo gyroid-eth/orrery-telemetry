@@ -655,8 +655,11 @@ def ego_launch_environment(env, shim=None, *, keep_interop=False):
 def ego_shell_environment(spec=None, *, keep_interop=False):
     # The login shell starts after tmux supplies its global environment.
     helper = shlex.quote(str(Path(__file__).with_name("ego_launch_environment.sh").resolve()))
+    bin_dir = shlex.quote(str(Path(__file__).resolve().parents[1] / "bin"))
     mode = " interop" if keep_interop or needs_windows_interop(spec) else ""
-    return f". {helper} && ags_ego_launch_environment{mode} || exit 1; "
+    # Put the installed commands in front of the pane's own PATH. The ego
+    # prefix runs later and prepends its shim, so the shim stays first.
+    return f'export PATH={bin_dir}:"$PATH"; . {helper} && ags_ego_launch_environment{mode} || exit 1; '
 
 
 @contextmanager

@@ -637,11 +637,8 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
     plan = read(Path(state_dir) / 'launch.json')
     validate_plan(plan, source['cwd'])
     env = dict(plan.get('env', {}))
-    # Claude and Codex children reach the installed ORRERY commands through the
-    # launcher PATH. dsh and Hermes get the same entry here so commands such as
-    # `agentstack-protected-roots` are not "command not found" only in their
-    # sessions (reported 2026-12-08).
-    env['PATH'] = str(ROOT / 'bin') + os.pathsep + env.get('PATH', os.environ.get('PATH', os.defpath))
+    # PATH stays in the pane's shell (ego_shell_environment), never in `env`:
+    # an env PATH would overwrite the WSL ego shim and the pane's login PATH.
     invocation = shlex.join(['env', *[k+'='+v for k,v in env.items()], *plan['argv']])
     cleanup = shlex.join(['/bin/bash', str(ROOT / 'hooks/cleanup-child-agent.sh'), name])
     # Same lifetime and exit cleanup as native Codex; no ORRERY runtime wrapper.

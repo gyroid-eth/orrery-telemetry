@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Start, spawn or delegate to a child Claude, Codex, dsh, Hermes or Antigravity agent and talk to it. Use this whenever the user asks for a child, sub or helper agent, or to have one do something (a task, review, research, or a game), instead of the harness's built-in subagent tool (Claude Code's Agent or Task tool, or an equivalent); talk to the child only over ORRERY Mail send_message, not a built-in SendMessage. Prepares risk-aware instructions, spawns the child, annotates it in the dashboard, monitors progress, and verifies completion.
+description: Start, spawn or delegate to a child Claude, Codex, dsh, Hermes or Antigravity agent and talk to it. Use this whenever the user asks for a child, sub or helper agent, or to have one do something (a task, review, research, or a game), instead of the harness's built-in subagent tool (Claude Code's Agent or Task tool, agent teams, or an equivalent); talk to the child only over ORRERY Mail send_message, not a built-in SendMessage. Prepares risk-aware instructions, spawns the child, annotates it in the dashboard, monitors progress, and verifies completion.
 allowed-tools: Bash, CronCreate, CronDelete, CronList, Read, Grep, Glob, mcp__orrery-mail__send_message, mcp__orrery-mail__fetch_inbox, mcp__orrery-mail__set_contact_policy, mcp__orrery-mail__macro_contact_handshake, mcp__orrery-mail__respond_contact, mcp__orrery-mail__file_reservation_paths, mcp__orrery-mail__release_file_reservations, mcp__orrery-mail__renew_file_reservations
 user-invocable: true
 ---
