@@ -99,6 +99,46 @@ Service helper/controller と copy/verify/rollback-assess の migration
 command は実装済みです。Installer は既定でこの provider を、固定された
 `orrery-mail` の client key で provision します。
 
+### 直接接続と bound proxy の tool 対応表
+
+loopback の直接接続（Claude の top-level 直接接続など）は、互換 25 個＋`show_files` の **26 個**を公開します。一方、bound proxy（`run-mcp.sh` → `mcp_server.py`）は binding に応じて **11 個**または **28 個**（直接接続 26 個相当＋proxy local の `bootstrap` / `runtime_status`）を公開します。
+
+- **親なし standalone の direct binding**（`AGENTSTACK_PROXY_STANDALONE=1` かつ親なし）: **28 個**を公開します。うち自動承認対象は `PARENTLESS_APPROVED_TOOLS` の **23 個**で、`macro_contact_handshake` / `search_messages` / `summarize_thread` / `retire_agent` / `unretire_agent` の **5 個**は自動承認から外します。予約 tool は `reserve_files` 系の名前を維持し、上流の `file_reservation_paths` 等は二重に出しません。
+- **親のある子**（`AGENTSTACK_PROXY_PARENT_AGENT` または継承された `PARENT_AGENT` あり、あるいは未明示）と **Codex App bridge**（root・child とも）: 下表の **11 個**に固定します。親の指定があれば standalone 印があっても起動を止めず 11 個で立ち上がります。
+- **binding 引数の固定と秘密保護**: 下表で固定する引数（`$project` / `$self` / `$token`）は上流 schema から隠し、固定値と異なる値や `register_agent` の `existing_agent_id` は `ProxyError` で拒否します。応答中の `registration_token` 系は再帰的に `[redacted]` に伏せます。
+- **初回 `tools/list` 失敗時の扱い**: 最初の上流 schema 取得に失敗した場合、proxy 自体は 11 個を cache せず次の `tools/list` で再試行しますが、最初の道具の一覧に失敗した client は `/mcp` でつなぎ直すまで 11 個のままです。
+
+| 直接接続（26 個） | bound proxy（28 個） | 公開範囲 | 自動承認（28 面） | proxy が固定する引数・制約 |
+| --- | --- | --- | --- | --- |
+| — | `bootstrap` | 11 / 28 | 自動承認 | proxy local |
+| `fetch_inbox` | `fetch_inbox` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
+| `send_message` | `send_message` | 11 / 28 | 自動承認 | `project_key`, `sender_name`, `sender_token` |
+| `reply_message` | `reply_message` | 11 / 28 | 自動承認 | `project_key`, `sender_name`, `registration_token` |
+| `acknowledge_message` | `acknowledge_message` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
+| `file_reservation_paths` | `reserve_files` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
+| `renew_file_reservations` | `renew_reservations` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
+| `release_file_reservations` | `release_reservations` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
+| — | `runtime_status` | 11 / 28 | 自動承認 | proxy local |
+| `show_files` | `show_files` | 11 / 28 | 自動承認 | proxy local（直接接続は loopback local） |
+| `whois` | `whois` | 11 / 28 | 自動承認 | `project_key`, `registration_token`（対象 `name` は選択可） |
+| `ensure_project` | `ensure_project` | 親なし 28 のみ | 自動承認 | `human_key` |
+| `register_agent` | `register_agent` | 親なし 28 のみ | 自動承認 | `project_key`, `name`, `registration_token`（`existing_agent_id` は拒否） |
+| `macro_start_session` | `macro_start_session` | 親なし 28 のみ | 自動承認 | `human_key`, `agent_name` |
+| `fetch_summary` | `fetch_summary` | 親なし 28 のみ | 自動承認 | `project_key` |
+| `fetch_topic` | `fetch_topic` | 親なし 28 のみ | 自動承認 | `project_key` |
+| `health_check` | `health_check` | 親なし 28 のみ | 自動承認 | なし |
+| `list_contacts` | `list_contacts` | 親なし 28 のみ | 自動承認 | `project_key`, `agent_name` |
+| `macro_contact_handshake` | `macro_contact_handshake` | 親なし 28 のみ | 自動承認外 | `project_key`, `requester`, `agent_name`（相手選択可） |
+| `macro_file_reservation_cycle` | `macro_file_reservation_cycle` | 親なし 28 のみ | 自動承認 | `project_key`, `agent_name` |
+| `mark_message_read` | `mark_message_read` | 親なし 28 のみ | 自動承認 | `project_key`, `agent_name` |
+| `request_contact` | `request_contact` | 親なし 28 のみ | 自動承認 | `project_key`, `from_agent`（`to_agent` は相手） |
+| `respond_contact` | `respond_contact` | 親なし 28 のみ | 自動承認 | `project_key`, `to_agent`（`from_agent` は相手） |
+| `retire_agent` | `retire_agent` | 親なし 28 のみ | 自動承認外 | `project_key`, `agent_name`, `registration_token`（自分のみ） |
+| `search_messages` | `search_messages` | 親なし 28 のみ | 自動承認外 | `project_key` |
+| `set_contact_policy` | `set_contact_policy` | 親なし 28 のみ | 自動承認 | `project_key`, `agent_name` |
+| `summarize_thread` | `summarize_thread` | 親なし 28 のみ | 自動承認外 | `project_key` |
+| `unretire_agent` | `unretire_agent` | 親なし 28 のみ | 自動承認外 | `project_key`, `agent_name`, `registration_token`（自分のみ） |
+
 ### Mail のスコープ（instance scope と旧 project scope）
 
 ORRERY Mail は **instance scope**（新しい方式）を本線とします。新規 install では、installer が空の Mail DB を初期化する時点で単一の canonical project と `namespace_metadata.scope_mode=instance` を書き込み、最初から **instance scope** で始まります（切り替え作業は不要です）。

@@ -122,7 +122,7 @@ ChatGPT の読み取りアダプターは、通常（standard）の API 37–50�
 | `GET /api/agents?days=&scope=live` | `{mail_instance_id,agents:[…]}`。有限の現役台帳（retired も含む、最大5000）。各行に `mail_instance_id/mail_agent_id/name/program/provider/model/retired/state/running/last_active`。days/scope は旧caller互換で受けるが、旧履歴DBの探索はしない |
 | `GET /api/spawn-names` | 既存 names/adjectives/dirs/providers/models と Local の URL index/key、harness、model を維持。folder 既定は設定済み SPAWN_DIRS または home。project key を使わない。未接続の機能は capabilities=false |
 | `GET /api/name-status?name=`・`GET /api/suggest-name?scientist=` | 旧形 `{name,status}`／`{name}`。retired を含む新台帳で占有を判定。portrait は装飾だけ |
-| `POST /api/spawn` | 既存 task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async、optional resources と dsh 専用の `dsh_approval_mode` を受ける。親なしは `standalone:true`、親付きは `parent` または `parent_ref:{mail_instance_id,mail_agent_id}` |
+| `POST /api/spawn` | 既存 task/dir/name/provider/model/harness/effort/helper_model/url_index/url_key/async、optional resources と dsh 専用の `dsh_approval_mode` を受ける（`hermes_permission` は fresh では `FRESH_SPAWN_FIELDS_INVALID` で拒否）。親なしは `standalone:true`、親付きは `parent` または `parent_ref:{mail_instance_id,mail_agent_id}` |
 | `GET /api/spawn-status?name=` | `{ok,name,state,age,error,detail,result,job_id,mail_instance_id,mail_agent_id}`。optional I/A query selector。照会では再起動しない |
 
 親の名前は全台帳・retired 込みで一意の場合だけ解決し、曖昧なら候補 ID を添えて拒否します。最新行・最大 ID・folder で選びません。明示 I/A は active な対象だけを選べます。対象に対応する保護 client が欠落・曖昧・失効なら停止します。standalone の技術的な準備元 client は、task の論理上の親／報告先にはなりません。登録・prepare・handoff は共通 fresh child 経路で、Claude/Codex/dsh/Hermes/Local の選択を引き継ぎます。Hermes の HTTPS 要件は維持します。
@@ -946,6 +946,13 @@ API 71 では、New Agent または `POST /api/spawn` で `harness: "dsh"` を�
 
 managed resume では保存した起動モードを復元します。Auto review は native 履歴に Auto が記録されていればそのセッションで復元し、それ以外は Workspace から開始します。新しいセッションでは改めて `/permission auto` を実行します。
 
+`harness: "hermes"` では任意フィールド `hermes_permission` を指定できます。値は次の 2 つです。省略時は `AGENTSTACK_CHILD_SANDBOX` の設定に従います（既定は off = ローカル端末、New Agent の表示は「Use setting」）。ほかのハーネスでの指定や、`null` を含む不正な値は起動前に `invalid_hermes_permission` で拒否します。
+
+- `workspace-write` は `child_sandbox=true`（Hermes の workspace terminal backend）で起動します。
+- `danger-full-access` は `child_sandbox=false`、`terminal.backend=local`、`TERMINAL_ENV=local` で起動します。
+
+managed resume でも保存した `hermes_permission` を環境変数なしで維持します。fresh モードでは現状 `hermes_permission` を `FRESH_SPAWN_FIELDS_INVALID` で拒否し、`GET /api/spawn-names` の `supports_hermes_permission` は `false` を返します（UI でも Fresh では選択肢を隠します）。
+
 `dir` には子が実際に変更するファイルを含むフォルダを選ぶと、作業フォルダ外への拡張要求を減らせます。子がリポジトリ全体を変更するなら、そのリポジトリのルートを指定します。
 
 parent ありの Claude child:
@@ -1007,6 +1014,8 @@ request:
 | `claude_chrome` | Claude only | boolean。`true` で child に `--chrome` を付ける。省略・`false` は inherit（利用者の Claude 設定に従う）。launcher の env 既定は使わない。[Claude in Chrome](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#claude-child-とブラウザ操作claude-in-chrome) |
 | `claude_chrome_device` | Claude only | 使うブラウザの deviceId（`[A-Za-z0-9._:-]{1,128}`）。指定すると `claude_chrome: true` と同じ。`claude_chrome: false` との併用は拒否 |
 | `base` | Claude / Codex / dsh / Hermes | `"default"`（明示すると installer の道具の既定を適用しない）または `"mail-only"`（ORRERY Mail と `tools` で選んだものだけ）。api 7 から |
+| `dsh_approval_mode` | dsh only | `"workspace-write"`（既定）、`"auto-review"`、または `"danger-full-access"`。他ハーネスや不正値は拒否 |
+| `hermes_permission` | Hermes only | `"workspace-write"` または `"danger-full-access"`。省略時は `AGENTSTACK_CHILD_SANDBOX` に従う。他ハーネスや不正値は `invalid_hermes_permission`、fresh モードでは `FRESH_SPAWN_FIELDS_INVALID` で拒否 |
 | `tools` | Claude / Codex / dsh / Hermes | object。`browser`（`true` は Claude/Codex、`{"device": "<deviceId>"}` の deviceId は Claude only）、`screen`（`"read"` / `"operate"` または `{"access": ..., "server": "<name>"}`。macOS で server を省くと `orrery-screen`）、`mcp`（server 名の配列。tool は承認しない）、`approve_all`（`mcp` のうち全 tool を承認する server。表に無い版は拒否）。`claude_chrome_device` と deviceId が食い違えば拒否。api 7 から。[子に渡す道具を選ぶ](https://github.com/gyroid-eth/orrery/blob/master/docs/delegation.md#子に渡す道具を選ぶ--base----tools) |
 
 OpenCode Go も native 接続です。`provider` に `opencode-go` を送り、`harness`（`dsh` / `hermes`）と `model` を必須にします。model は接続先が返す一覧の有料の会話 model から選び、無料の model と会話用でない model は選べません。

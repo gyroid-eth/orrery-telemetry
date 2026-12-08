@@ -53,11 +53,14 @@ The tier1 installer runs `agentstack-gemini-setup` to configure the `orrery-mail
 entry in `~/.gemini/config/mcp_config.json`, the user hooks, and the managed
 block in `~/.gemini/config/AGENTS.md`. No separate `--configure-mcp` is needed.
 When both Claude and Gemini are new, one Claude MCP approval covers both; when
-only Gemini is new, it asks for Gemini. A configured Gemini is updated without
+only Gemini is new, it asks for Gemini. The pre-consent preview (`--print-entry`)
+shows only the managed `orrery-mail` entry and kept server names without
+exposing existing server URLs or credentials. A configured Gemini is updated without
 another approval, and the instruction block uses the same managed-setup review
 as Claude and Codex. An empty
 `mcp_config.json`, other servers, and other top-level keys are preserved;
-`agentstack-gemini-setup --uninstall` removes only what the installer manages.
+`agentstack-gemini-setup --uninstall` removes only the entry, hooks, and block
+owned by this install and leaves another install's configuration intact.
 
 The block is the same common instruction Claude and Codex receive. It is
 written in both project and instance scope, and Antigravity reads it for every
@@ -99,6 +102,17 @@ setting in `env.sh` and the Dashboard service environment. It persists through
 reinstalls, updates, and `agentctl.sh restart`.
 Both launch and resume use the Dashboard process environment first and fall
 back to the literal `export` settings in `env.sh` when the variables are empty or unset.
+
+Top-level shell launches through `agent-start-gemini` also default to `inherit`.
+Even on a plain launch, `agent-start-gemini` passes `--settings` containing only
+the managed Mail tool allowlist and `statusLine` (it does not pass
+`~/.gemini/antigravity-cli/settings.json` wholesale, and omits `--mode` so user
+mode settings are inherited). It adds `--sandbox` alone (without `--mode`) when
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on`, and adds `--mode accept-edits` plus
+`command(*)` in `permissions.allow` only when
+`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off`. It never passes
+`--dangerously-skip-permissions`. Unlike Dashboard standalone launches,
+top-level `agent-start-gemini` does not read `AGENTSTACK_CHILD_SANDBOX`.
 
 This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https://github.com/gyroid-eth/orrery/blob/master/docs/en/antigravity.md).
 

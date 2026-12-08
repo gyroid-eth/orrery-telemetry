@@ -95,6 +95,46 @@ The service helper/controller and copy/verify/rollback-assess migration
 commands are implemented. The installer provisions this provider by default
 with the fixed `orrery-mail` client key.
 
+### Direct connection and bound proxy tool mapping
+
+Direct loopback connections (such as top-level Claude Code connected directly to ORRERY Mail) publish **26 tools**: the 25 compatibility tools plus `show_files`. The bound proxy (`run-mcp.sh` → `mcp_server.py`) exposes either **11 tools** or **28 tools** (the 26 direct Mail equivalents plus proxy-local `bootstrap` and `runtime_status`) depending on the binding:
+
+- **Parentless standalone direct bindings** (`AGENTSTACK_PROXY_STANDALONE=1` with no parent): expose **28 tools**. `PARENTLESS_APPROVED_TOOLS` auto-approves **23** of them, while **5** (`macro_contact_handshake`, `search_messages`, `summarize_thread`, `retire_agent`, and `unretire_agent`) remain outside automatic approval. Reservation tools keep the `reserve_files` family of names and never duplicate upstream `file_reservation_paths` names.
+- **Parented children** (non-empty `AGENTSTACK_PROXY_PARENT_AGENT` or inherited `PARENT_AGENT`, or unmarked) and **Codex App bridge** (both root and child): stay fixed at the **11** narrow tools below. Any parent marker overrides a standalone marker and starts the proxy narrow (11 tools) without failing startup.
+- **Pinned arguments and secret redaction**: the proxy hides pinned arguments (`$project`, `$self`, `$token`) from upstream schemas, rejects mismatched values and `register_agent(existing_agent_id=...)` with `ProxyError`, and recursively redacts `registration_token` fields in responses as `[redacted]`.
+- **Initial `tools/list` failure**: if the initial upstream schema fetch fails, the proxy returns the 11 narrow tools without caching the fallback and retries on the next `tools/list`; however, a client whose initial tool listing fails stays at 11 tools until reconnected with `/mcp`.
+
+| Direct connection (26) | Bound proxy (28) | Exposure | Auto-approval (28 surface) | Proxy-pinned arguments / constraints |
+| --- | --- | --- | --- | --- |
+| — | `bootstrap` | 11 / 28 | Auto-approved | Proxy-local |
+| `fetch_inbox` | `fetch_inbox` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
+| `send_message` | `send_message` | 11 / 28 | Auto-approved | `project_key`, `sender_name`, `sender_token` |
+| `reply_message` | `reply_message` | 11 / 28 | Auto-approved | `project_key`, `sender_name`, `registration_token` |
+| `acknowledge_message` | `acknowledge_message` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
+| `file_reservation_paths` | `reserve_files` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
+| `renew_file_reservations` | `renew_reservations` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
+| `release_file_reservations` | `release_reservations` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
+| — | `runtime_status` | 11 / 28 | Auto-approved | Proxy-local |
+| `show_files` | `show_files` | 11 / 28 | Auto-approved | Proxy-local (loopback-local on direct) |
+| `whois` | `whois` | 11 / 28 | Auto-approved | `project_key`, `registration_token` (target `name` selectable) |
+| `ensure_project` | `ensure_project` | Parentless 28 only | Auto-approved | `human_key` |
+| `register_agent` | `register_agent` | Parentless 28 only | Auto-approved | `project_key`, `name`, `registration_token` (`existing_agent_id` rejected) |
+| `macro_start_session` | `macro_start_session` | Parentless 28 only | Auto-approved | `human_key`, `agent_name` |
+| `fetch_summary` | `fetch_summary` | Parentless 28 only | Auto-approved | `project_key` |
+| `fetch_topic` | `fetch_topic` | Parentless 28 only | Auto-approved | `project_key` |
+| `health_check` | `health_check` | Parentless 28 only | Auto-approved | None |
+| `list_contacts` | `list_contacts` | Parentless 28 only | Auto-approved | `project_key`, `agent_name` |
+| `macro_contact_handshake` | `macro_contact_handshake` | Parentless 28 only | Prompted | `project_key`, `requester`, `agent_name` (target selectable) |
+| `macro_file_reservation_cycle` | `macro_file_reservation_cycle` | Parentless 28 only | Auto-approved | `project_key`, `agent_name` |
+| `mark_message_read` | `mark_message_read` | Parentless 28 only | Auto-approved | `project_key`, `agent_name` |
+| `request_contact` | `request_contact` | Parentless 28 only | Auto-approved | `project_key`, `from_agent` (`to_agent` selectable) |
+| `respond_contact` | `respond_contact` | Parentless 28 only | Auto-approved | `project_key`, `to_agent` (`from_agent` selectable) |
+| `retire_agent` | `retire_agent` | Parentless 28 only | Prompted | `project_key`, `agent_name`, `registration_token` (self only) |
+| `search_messages` | `search_messages` | Parentless 28 only | Prompted | `project_key` |
+| `set_contact_policy` | `set_contact_policy` | Parentless 28 only | Auto-approved | `project_key`, `agent_name` |
+| `summarize_thread` | `summarize_thread` | Parentless 28 only | Prompted | `project_key` |
+| `unretire_agent` | `unretire_agent` | Parentless 28 only | Prompted | `project_key`, `agent_name`, `registration_token` (self only) |
+
 ### Mail scope (`instance scope` and legacy `project scope`)
 
 **instance scope** (new) is the standard mode for ORRERY Mail. New installations start in **instance scope**: when the installer initializes an empty Mail database it writes one canonical project and `namespace_metadata.scope_mode=instance`, so no cutover is needed.

@@ -30,3 +30,7 @@ WSL2 では次の legacy 管理起動で利用できます。管理外・fresh�
 ## Codex の予約 hook
 
 管理された Codex CLI 起動では、optional ORRERY plugin が native `apply_patch` と対応する shell 書き込みの前にファイル予約を確認します。core と plugin を更新したら、人が Codex の `/hooks` で更新後の定義を確認して承認し、Codex を起動し直してください。[対象となる shell 操作と予約の扱い](hooks.md#管理された-codex-cli-の-shell-書き込み)を参照してください。
+
+## `agent-start-gemini` の起動引数
+
+`agent-start-gemini` は素の起動でも、管理対象の Mail ツール許可と `statusLine` を含む `--settings` を渡します（`~/.gemini/antigravity-cli/settings.json` を丸ごとは渡しません）。既定（`inherit`）では `--mode` を付けずに利用者の mode と端末 sandbox 設定を継承します。`--mode` を付けるのは `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off` を選んだときだけ（`--mode accept-edits` と `permissions.allow` の `command(*)`）で、`on` では `--sandbox` のみを渡します。`--dangerously-skip-permissions` は使わず、top-level の `agent-start-gemini` は `AGENTSTACK_CHILD_SANDBOX` を参照しません。[Antigravity の親なし起動権限](antigravity.md#dashboard-new-agent)も参照してください。

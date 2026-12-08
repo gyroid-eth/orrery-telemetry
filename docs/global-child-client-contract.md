@@ -29,6 +29,13 @@
 | claude/CLAUDE.md / codex/AGENTS.md / embedded prompt | raw project/name tools と proxy route の案内 | mode-aware helper / global owner context / stable peer IDs |
 | scripts/canary-embed-task.sh / dashboard spawn registration writer | 旧 preregister / send / retire / registration SELECT | 共通 preregister/lifecycle adapter |
 
+### bound proxy の公開 tool 面（11 個 / 28 個）
+
+- **親のある子**（`AGENTSTACK_PROXY_PARENT_AGENT` または継承された `PARENT_AGENT` が非空、または `standalone` 未明示）は、従来の **11 個**（`bootstrap` / `fetch_inbox` / `send_message` / `reply_message` / `acknowledge_message` / `reserve_files` / `renew_reservations` / `release_reservations` / `runtime_status` / `show_files` / `whois`）のままです。親の指定があれば `AGENTSTACK_PROXY_STANDALONE=1` が継承されても起動を止めず 11 個で立ち上がります。
+- **親なし standalone の direct binding**（`AGENTSTACK_PROXY_STANDALONE=1` かつ親なし）は **28 個**（直接接続の Mail 26 個相当＋proxy local の `bootstrap` / `runtime_status`）を公開します。予約 tool 名は `reserve_files` / `renew_reservations` / `release_reservations` を維持し、上流名（`file_reservation_paths` 等）は二重に出しません。28 個のうち自動承認対象は `PARENTLESS_APPROVED_TOOLS` の 23 個で、`macro_contact_handshake` / `search_messages` / `summarize_thread` / `retire_agent` / `unretire_agent` の 5 個は自動承認から外します。対応表は [agentstack-mail.md](agentstack-mail.md#直接接続と-bound-proxy-の-tool-対応表)を参照してください。
+- **Codex App bridge** は root・child とも **11 個のまま**です（`bootstrap` 前は root と child を静的に区別できないため、狭い面に倒しています）。
+- 最初の上流 schema 取得に失敗しても proxy 自体は 11 個を cache せず次の `tools/list` で再試行しますが、最初の道具の一覧に失敗した client は `/mcp` でつなぎ直すまで 11 個のままです。
+
 ## 中断と再開
 
 | ID | 元の状態 | 操作 | 次の状態 | 戻り方 |
