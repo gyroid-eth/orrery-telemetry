@@ -17117,8 +17117,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, b'{"ok":false,"error":"peer_relay_unavailable"}', "application/json; charset=utf-8")
             return
 
-        if method == "POST":
-            invalidate_display_reuse()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         length_val = head_len if (method == "HEAD" and head_len is not None) else str(len(raw_resp))
@@ -17382,7 +17380,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str):
-        if self.command == "POST":
+        if self.command == "POST" and not self.path.startswith(_PEER_RELAY_PREFIX):
             # Before the client can see the answer: its next GET must not be
             # served a roster computed before the operation.
             invalidate_display_reuse()
@@ -17842,8 +17840,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_post()
         finally:
-            # Again after the operation, for replies not written by _send.
-            invalidate_display_reuse()
+            if not self.path.startswith(_PEER_RELAY_PREFIX):
+                # Local operations can reply without using _send.
+                invalidate_display_reuse()
 
     def _do_post(self):
         path = urlparse(self.path).path

@@ -9,7 +9,7 @@ import sqlite3
 import ssl
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -314,6 +314,39 @@ def _teardown_bridge_stack(stack: dict[str, Any]) -> None:
     stack["rt_b"].stop()
     stack["mock_relay"].shutdown()
     stack["mock_relay"].server_close()
+
+
+@pytest.mark.parametrize(
+    ("peer", "upstream_available", "expected_status"),
+    [("node-b", True, 200), ("node-b", False, 503), ("unknown", True, 404)],
+)
+def test_peer_relay_post_preserves_local_display_cache(
+    monkeypatch: pytest.MonkeyPatch, peer: str, upstream_available: bool, expected_status: int,
+) -> None:
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": {}}})
+
+    def relay(*_args):
+        if not upstream_available:
+            raise OSError("upstream unavailable")
+        return 200, "application/json", b'{"ok":true}', [], None
+
+    monkeypatch.setattr(server, "_mtls_peer_relay", relay)
+    invalidations = []
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: invalidations.append(True))
+
+    with HTTPServer(("127.0.0.1", 0), server.Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = _http_req(
+                httpd.server_port, "POST", f"/api/peer-relay/{peer}/view/terminal/preview", body=b"{}",
+            )
+        finally:
+            httpd.shutdown()
+            thread.join()
+
+    assert status == expected_status
+    assert invalidations == []
 
 
 def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
