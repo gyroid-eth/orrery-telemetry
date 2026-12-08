@@ -2768,6 +2768,15 @@ OFF = legacy snapshot+comet mode">
               </select>
               <div class="spm-hint" id="spm-dsh-approval-hint" aria-live="polite"></div>
             </div>
+            <div id="spm-hermes-permission-field" hidden>
+              <label class="spm-lab" for="spm-hermes-permission">Hermes permissions</label>
+              <select id="spm-hermes-permission" aria-describedby="spm-hermes-permission-hint" disabled>
+                <option value="">Use setting (default)</option>
+                <option value="workspace-write">Workspace</option>
+                <option value="danger-full-access">Full access (local terminal)</option>
+              </select>
+              <div class="spm-hint" id="spm-hermes-permission-hint" aria-live="polite"></div>
+            </div>
             <div id="spm-helper-field" hidden><label for="spm-helper">Helper model</label>
               <select id="spm-helper"><option value="same">Same as main</option></select>
               <p>Default: Same as main</p></div>
@@ -37716,6 +37725,27 @@ function renderSpawnDshApproval(harness){
     : select.value==='auto-review'
       ? 'Run /permission auto in dsh to start review. Review adds model requests, and approved tools run without the dsh sandbox.'
       : 'Ask before granting access beyond the workspace.';
+  const hermesField=SPM('spm-hermes-permission-field'),hermesSelect=SPM('spm-hermes-permission');
+  const hermesHint=SPM('spm-hermes-permission-hint');
+  if(hermesSelect&&hermesSelect.options){
+    const hermes=harness==='hermes';
+    hermesField.hidden=!hermes;
+    hermesSelect.disabled=!hermes;
+    if(!hermes){
+      hermesSelect.value='';
+      hermesHint.classList.remove('spm-approval-warning');
+      hermesHint.textContent='';
+    }else if(!hermesSelect.value){
+      hermesHint.classList.remove('spm-approval-warning');
+      hermesHint.textContent='Follow AGENTSTACK_CHILD_SANDBOX: on keeps the workspace backend, off uses the local terminal.';
+    }else{
+      const fullHermes=hermesSelect.value==='danger-full-access';
+      hermesHint.classList.toggle('spm-approval-warning',fullHermes);
+      hermesHint.textContent=fullHermes
+        ? 'Full access uses Hermes’s local terminal instead of the workspace backend. Tools run with your OS user permissions.'
+        : 'Keep Hermes’s workspace terminal backend and its normal approval flow.';
+    }
+  }
 }
 function spawnEffortInfo(provider){
   const model=spawnSelectedModel(provider),harness=spawnSelectedHarness(provider);
@@ -37936,6 +37966,10 @@ document.addEventListener('change',e=>{
     renderSpawnDshApproval(spmSelectedHarness);
     updateSpawnButton();
   }
+  if(e.target&&e.target.id==='spm-hermes-permission'){
+    renderSpawnDshApproval(spmSelectedHarness);
+    updateSpawnButton();
+  }
   if(e.target&&e.target.id==='spm-chrome'){
     SPM('spm-chrome-opts').classList.toggle('on',e.target.checked);
     if(e.target.checked)SPM('spm-browser-mode').value='';
@@ -37973,6 +38007,10 @@ function buildSpawnPayload(){
   if(provider&&(['deepseek','strata'].includes(provider.kind)||
      ['deepseek','strata'].includes(provider.id)))payload.harness=spmSelectedHarness;
   if(payload.harness==='dsh')payload.dsh_approval_mode=SPM('spm-dsh-approval-mode').value;
+  if(payload.harness==='hermes'){
+    const hermesPermission=SPM('spm-hermes-permission');
+    if(hermesPermission&&hermesPermission.value)payload.hermes_permission=hermesPermission.value;
+  }
   const helper=SPM('spm-helper');
   if(helper&&!helper.disabled&&helper.value!=='same')payload.helper_model=helper.value;
   const effort=spawnEffectiveEffort(provider);

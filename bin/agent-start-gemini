@@ -33,6 +33,12 @@ GEMINI_BIN="${AGENTSTACK_GEMINI_BIN:-agy}"
 GEMINI_MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high}"
 GEMINI_EFFORT="${AGENTSTACK_GEMINI_EFFORT:-high}"
 BOOTSTRAP="$BIN_DIR/agentstack-gemini-bootstrap"
+HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-$BIN_DIR/../hooks}"
+GEMINI_HELPER="$HOOKS_DIR/gemini_interactive.py"
+GEMINI_INTERACTIVE=0
+if [[ -f "$GEMINI_HELPER" ]]; then
+  GEMINI_INTERACTIVE=1
+fi
 DRY_RUN=false
 
 if [[ "${1:-}" == "--dry-run" ]]; then
@@ -47,6 +53,11 @@ esac
 
 build_gemini_cmd() {
   local out
+  if [[ -f "$GEMINI_HELPER" ]]; then
+    "${AGENTSTACK_PYTHON:-python3}" "$GEMINI_HELPER" top-level --binary "$GEMINI_BIN" --cwd "$DIR" \
+      --model "$GEMINI_MODEL" --effort "$GEMINI_EFFORT"
+    return
+  fi
   out="$(printf '%q' "$GEMINI_BIN") --model $(printf '%q' "$GEMINI_MODEL") --effort $(printf '%q' "$GEMINI_EFFORT")"
   printf '%s' "$out"
 }
@@ -80,6 +91,7 @@ SESSION="gemini-pending-$$"
 if [[ -n "${TMUX:-}" ]]; then
   cd "$DIR"
   export AGENTSTACK_GEMINI_MODEL="$GEMINI_MODEL"
+  export AGENTSTACK_GEMINI_INTERACTIVE="$GEMINI_INTERACTIVE"
   # shellcheck disable=SC1090
   source "$BOOTSTRAP" "$DIR"
   GEMINI_CMD="$(build_gemini_cmd)"
@@ -104,6 +116,7 @@ $(printf '%q' "$TMUX_BIN") new-session -s $(printf '%q' "$SESSION") -c $(printf 
   -e $(printf '%q' "AGENTSTACK_GLOBAL_SERVER_CONFIG=${AGENTSTACK_GLOBAL_SERVER_CONFIG:-}") \
   -e $(printf '%q' "AGENTSTACK_CLIENT_CONFIG=${AGENTSTACK_CLIENT_CONFIG:-}") \
   -e $(printf '%q' "AGENTSTACK_GEMINI_MODEL=$GEMINI_MODEL") \
+  -e $(printf '%q' "AGENTSTACK_GEMINI_INTERACTIVE=$GEMINI_INTERACTIVE") \
   "$TMUX_RESTORE_WORKSPACE_COMMAND unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; $TMUX_CLEAR_GIT_COMMAND || exit 1; source $(printf '%q' "$BOOTSTRAP") $(printf '%q' "$DIR") && $GEMINI_CMD; exec \"\$SHELL\" -l"
 rm -f -- "\$0"
 exec "\$SHELL" -l

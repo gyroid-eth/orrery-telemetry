@@ -327,6 +327,12 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None):
     if document.get('parent_agent') and document['program'] != 'dsh':
         effective_sandbox = os.environ.get('AGENTSTACK_CHILD_SANDBOX') if child_sandbox is None else child_sandbox
         document['child_sandbox'] = effective_sandbox == 'on'
+    if document['program'] == 'hermes':
+        # The New Agent permission choice for Hermes. Absence keeps the saved
+        # launch value (or the native default), so an ordinary launch is unchanged.
+        permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION')
+        if permission in ('workspace-write', 'danger-full-access'):
+            document['child_sandbox'] = permission == 'workspace-write'
     managed_ego = bool(document.get('project_key'))
     if managed_ego and tools['tools'].get('browser_mode') == 'ego' and child_tools.ego_on_wsl():
         managed_resume = bool(document.get('resume_session_id'))
@@ -604,7 +610,13 @@ def command(state_dir, name, *, tools=None, runtime_dir=None):
         generate_plan(source, runner, tools=tools)
     plan = read(Path(state_dir) / 'launch.json')
     validate_plan(plan, source['cwd'])
-    invocation = shlex.join(['env', *[k+'='+v for k,v in plan.get('env', {}).items()], *plan['argv']])
+    env = dict(plan.get('env', {}))
+    # Claude and Codex children reach the installed ORRERY commands through the
+    # launcher PATH. dsh and Hermes get the same entry here so commands such as
+    # `agentstack-protected-roots` are not "command not found" only in their
+    # sessions (reported 2026-12-08).
+    env['PATH'] = str(ROOT / 'bin') + os.pathsep + env.get('PATH', os.environ.get('PATH', os.defpath))
+    invocation = shlex.join(['env', *[k+'='+v for k,v in env.items()], *plan['argv']])
     cleanup = shlex.join(['/bin/bash', str(ROOT / 'hooks/cleanup-child-agent.sh'), name])
     # Same lifetime and exit cleanup as native Codex; no ORRERY runtime wrapper.
     # Record native termination before slow/unreachable Mail cleanup can keep

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -116,6 +118,77 @@ def test_top_level_launcher_preserves_shell_after_interactive_exit() -> None:
     # is therefore live agy -> shell husk (`finished`), not an implicit child-
     # style cleanup/session teardown.
     assert '; exec \\"\\$SHELL\\" -l"' in text
+
+
+def _top_level_dry_run(home: pathlib.Path, *, cwd: pathlib.Path | None = None, **extra: str):
+    work = cwd or (home / "work")
+    work.mkdir(parents=True, exist_ok=True)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("AGENTSTACK_") and key not in {"TMUX", "TMUX_PANE"}}
+    env.update({
+        "HOME": str(home), "AGENTSTACK_HOME": str(home / ".agentstack"),
+        "AGENTSTACK_PYTHON": sys.executable, "AGENTSTACK_GEMINI_BIN": "agy-fixture",
+        "AGENTSTACK_GEMINI_MODEL": "gemini-fixture", "AGENTSTACK_GEMINI_EFFORT": "high",
+        **extra,
+    })
+    result = subprocess.run(["bash", str(_LAUNCHER), "--dry-run", str(work)],
+                            cwd=home, env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    line = result.stdout.strip().splitlines()[-1]
+    return shlex.split(line), result.stdout
+
+
+def test_top_level_default_keeps_the_master_inherit_policy(tmp_path) -> None:
+    native = tmp_path / ".gemini/antigravity-cli/settings.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({
+        "theme": "fixture-theme", "trustedWorkspaces": ["/fixture/other"],
+        "permissions": {"allow": ["read_file(.)"]},
+    }))
+    argv, _ = _top_level_dry_run(tmp_path)
+    assert "--mode" not in argv
+    assert "--dangerously-skip-permissions" not in argv
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["statusLine"]["type"] == "command"
+    assert settings["permissions"]["allow"] == ["read_file(.)"]
+    assert "command(*)" not in settings["permissions"]["allow"]
+    # Only the managed keys go in argv; the native file stays authoritative.
+    assert "theme" not in settings and "trustedWorkspaces" not in settings
+    assert argv[-4:] == ["--model", "gemini-fixture", "--effort", "high"]
+
+
+def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
+    argv, _ = _top_level_dry_run(tmp_path, AGENTSTACK_GEMINI_STANDALONE_SANDBOX="on")
+    assert argv[argv.index("--mode") + 1] == "auto"
+    assert "--sandbox" in argv
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["enableTerminalSandbox"] is True
+
+    disabled, _ = _top_level_dry_run(tmp_path / "off",
+                                     AGENTSTACK_GEMINI_STANDALONE_SANDBOX="off")
+    assert disabled[disabled.index("--mode") + 1] == "accept-edits"
+    settings = json.loads(disabled[disabled.index("--settings") + 1])
+    assert "command(*)" in settings["permissions"]["allow"]
+
+    inherited, _ = _top_level_dry_run(tmp_path / "inherit",
+                                      AGENTSTACK_GEMINI_STANDALONE_SANDBOX="inherit")
+    assert "--mode" not in inherited
+    assert "--settings" in inherited
+
+
+def test_top_level_approves_the_same_managed_mail_tools_as_a_child(tmp_path) -> None:
+    config = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
+        "command": str(_ROOT / "bin" / "agentstack-gemini-mcp"), "args": []}}}))
+    argv, _ = _top_level_dry_run(tmp_path)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    for tool in (
+        "bootstrap", "fetch_inbox", "send_message", "reply_message",
+        "acknowledge_message", "reserve_files", "renew_reservations",
+        "release_reservations", "runtime_status", "show_files", "whois",
+    ):
+        assert f"mcp(orrery-mail/{tool})" in settings["permissions"]["allow"]
 
 
 def test_bootstrap_registers_antigravity_runtime_and_model() -> None:

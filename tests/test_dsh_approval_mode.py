@@ -57,6 +57,40 @@ def test_dsh_spawn_preview_passes_only_the_requested_approval_mode(
         assert argv[argv.index('--dsh-approval-mode') + 1] == mode
 
 
+@pytest.mark.parametrize('mode', ['workspace-write', 'danger-full-access'])
+def test_hermes_permission_choice_is_a_launcher_environment_value(
+        spawn_http, dsh_catalog, dsh_runtime, mode):
+    payload = dict(standalone=True, dir=str(dsh_catalog), task='Fixture', dry_run=True,
+                   provider='strata', model=dsh_runtime.doc['model'], harness='hermes',
+                   hermes_permission=mode)
+    status, result = spawn_http(payload)
+    assert status == 200 and result['ok'], result
+    assert result['launcher_env']['AGENTSTACK_HERMES_PERMISSION'] == mode
+    assert '--hermes-permission' not in result['argv']
+
+
+@pytest.mark.parametrize('harness', ['dsh', 'claude', None])
+def test_hermes_permission_rejects_other_harnesses(spawn_http, dsh_catalog, dsh_runtime, harness):
+    payload = dict(standalone=True, dir=str(dsh_catalog), task='Fixture', dry_run=True,
+                   provider='strata', model=dsh_runtime.doc['model'],
+                   hermes_permission='workspace-write')
+    if harness is not None:
+        payload['harness'] = harness
+    status, result = spawn_http(payload)
+    assert status == 400
+    assert result['error_code'] == 'invalid_hermes_permission'
+
+
+@pytest.mark.parametrize('mode', ['', None, 'never', {}, True])
+def test_hermes_permission_rejects_unknown_values(spawn_http, dsh_catalog, dsh_runtime, mode):
+    payload = dict(standalone=True, dir=str(dsh_catalog), task='Fixture', dry_run=True,
+                   provider='strata', model=dsh_runtime.doc['model'], harness='hermes',
+                   hermes_permission=mode)
+    status, result = spawn_http(payload)
+    assert status == 400
+    assert result['error_code'] == 'invalid_hermes_permission'
+
+
 @pytest.mark.parametrize(('harness', 'mode'), [
     ('dsh', ''), ('dsh', None), ('dsh', 'never'), ('dsh', {}), ('dsh', True),
     ('hermes', DEFAULT), ('hermes', 'danger-full-access'),
