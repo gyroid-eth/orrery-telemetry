@@ -189,7 +189,7 @@ def test_standalone_terminal_policy(
     child_resume._atomic_json(config_dir / ".agents/mcp_config.json", {"mcpServers": {
         "orrery-mail": agy._mail_server(), "chrome-devtools": browser,
     }})
-    mail_rules = [f"mcp(orrery-mail/{tool})" for tool in agy.MAIL_TOOLS]
+    mail_rules = [f"mcp(orrery-mail/{tool})" for tool in agy.PARENTLESS_MAIL_APPROVED_TOOLS]
     screen_rules = [f"mcp(orrery-screen/{tool})" for tool in screen_state.VIEW_TOOLS]
     browser_rules = [f"mcp(chrome-devtools/{tool})" for tool in
                      agy._browser_tool_names(selection, "chrome-devtools", browser)]
@@ -510,25 +510,31 @@ def test_user_hook_suppression_requires_both_launch_and_managed_hooks(
     assert not agy._managed_hook_is_loaded(runtime, NAME, cwd)
 
 
-def test_user_instructions_are_instance_only_and_preserve_existing_bytes(tmp_path, monkeypatch):
+def test_user_instructions_follow_the_shared_scope_and_preserve_existing_bytes(tmp_path, monkeypatch):
     install = tmp_path / "install"
     descriptor = install / "connections/local.json"
     descriptor.parent.mkdir(parents=True)
     monkeypatch.setenv("AGENTSTACK_HOME", str(install))
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", "/work/project-a")
     config = tmp_path / "gemini/AGENTS.md"
     config.parent.mkdir()
     outside = b"User notes\r\nLeave these lines as written.\r\n"
     config.write_bytes(outside)
-    agy.configure_user_instructions(config, "install")
-    assert config.read_bytes() == outside
-    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "expected_server_instance_id": "fixture-mail",
-                                           "canonical_project_key": str(tmp_path / "project")})
+    config.chmod(0o600)
+    # Project scope is the default, exactly like the Codex and Claude blocks.
     agy.configure_user_instructions(config, "install")
     generated = config.read_bytes()
     assert generated.startswith(outside)
-    assert b"# Applicability" in generated and b"project_key" not in generated
+    assert b"# Applicability" in generated and b"/work/project-a" in generated
     agy.configure_user_instructions(config, "install")
     assert config.read_bytes() == generated
+    # A cutover to instance scope replaces the known project block.
+    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "expected_server_instance_id": "fixture-mail",
+                                           "canonical_project_key": str(tmp_path / "project")})
+    agy.configure_user_instructions(config, "install")
+    instance_block = config.read_bytes()
+    assert instance_block.startswith(outside)
+    assert b"# Applicability" in instance_block and b"/work/project-a" not in instance_block
     agy.configure_user_instructions(config, "uninstall")
     assert config.read_bytes() == outside
 
@@ -1122,7 +1128,7 @@ def test_standalone_runs_and_rebuilds_configuration_without_touching_selected_fo
         assert Path.cwd() == cwd.resolve()
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["trustedWorkspaces"] == [str(cwd.resolve()), str(added)]
-        assert settings["permissions"]["allow"] == [f"mcp(orrery-mail/{tool})" for tool in agy.MAIL_TOOLS]
+        assert settings["permissions"]["allow"] == [f"mcp(orrery-mail/{tool})" for tool in agy.PARENTLESS_MAIL_APPROVED_TOOLS]
         assert settings["queuedMessages"] == "queue" and settings["editorMode"] == "default"
         ready = Path(env["AGENTSTACK_GEMINI_STEER_READY"])
         assert ready.parent.parent == runtime and ready.parent.is_dir() and not ready.exists()
@@ -1175,6 +1181,9 @@ def test_standalone_resume_rotates_the_screen_binding_and_keeps_a_lower_operator
     monkeypatch.chdir(cwd)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(agy.child_tools, "sys", SimpleNamespace(platform="darwin"))
+    # The dashboard loads its own copy of hooks/child_tools.py; use the patched
+    # module so this Linux test exercises the macOS selection it describes.
+    monkeypatch.setattr(server, "_child_tools_module", lambda: agy.child_tools)
     monkeypatch.setattr(agy.child_tools, "_screen_state", lambda: vars(screen_state))
     monkeypatch.setattr(screen_state, "_python", lambda *args, **kwargs: sys.executable)
     monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)

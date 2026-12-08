@@ -7090,6 +7090,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
                 servers[tools.SCREEN_SERVER] = screen
             mcp_config = _write_claude_resume_mcp_config(
                 session, registration, parent=child_state.get("parent_agent"),
+                standalone=child_state.get("standalone") is True,
                 servers=servers)
             tool_flags = tools_plan["flags"] if tools_plan is not None else tools.claude_native_screen_flags()
             if child_state.get("parent_agent"):
@@ -8056,6 +8057,7 @@ def _claude_resume_proxy_runner() -> str:
 
 
 def _write_claude_resume_mcp_config(session: str, registration: dict, *, parent=None,
+                                    standalone: bool = False,
                                     servers: dict | None = None) -> str:
     """Regenerate the same child-owned proxy routing used on fresh spawn.
 
@@ -8079,6 +8081,8 @@ def _write_claude_resume_mcp_config(session: str, registration: dict, *, parent=
     }}
     if parent:
         proxy["env"]["AGENTSTACK_PROXY_PARENT_AGENT"] = parent
+    elif standalone:
+        proxy["env"]["AGENTSTACK_PROXY_STANDALONE"] = "1"
     if os.environ.get("AGENTSTACK_PYTHON", "").strip():
         proxy["env"]["AGENTSTACK_PYTHON"] = os.environ["AGENTSTACK_PYTHON"]
     config = _child_tools_module().claude_config(
@@ -8991,7 +8995,8 @@ def _resume_unavailable(capability: str) -> dict:
 
 
 def _rebuild_codex_child_home(
-    session: str, registration: dict, child_home: str, mcp_profile: str, work_dir: str = ""
+    session: str, registration: dict, child_home: str, mcp_profile: str,
+    work_dir: str = "",
 ) -> None:
     """Recreate the isolated home from current user config, never a snapshot."""
 
@@ -14058,6 +14063,7 @@ def spawn_names_payload() -> dict:
         "native_browser_dirs": _native_browser_directories(dirs) if local_catalog and not FRESH_MODE else [],
         "api": API_GENERATION,
         "supports_browser_off": not FRESH_MODE,
+        "supports_hermes_permission": not FRESH_MODE,
         "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
         **(_spawn_browser_catalog() if not FRESH_MODE else {}),
         "models": list(claude_models),
@@ -14706,7 +14712,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root", "dsh_approval_mode",
+        "require_spawn_root", "dsh_approval_mode", "hermes_permission",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -14915,6 +14921,7 @@ def do_spawn(payload: dict) -> dict:
         return {"ok": False, "error": "spawn payload must be an object"}
     harness = payload.get("harness")
     dsh_approval_mode = None
+    hermes_permission = None
     if "dsh_approval_mode" in payload:
         if harness != "dsh":
             return {"ok": False, "error": "dsh_approval_mode requires the dsh harness",
@@ -14925,6 +14932,14 @@ def do_spawn(payload: dict) -> dict:
         except ValueError:
             return {"ok": False, "error": "Choose workspace-write, auto-review, or danger-full-access",
                     "error_code": "invalid_dsh_approval_mode"}
+    if "hermes_permission" in payload:
+        if harness != "hermes":
+            return {"ok": False, "error": "hermes_permission requires the hermes harness",
+                    "error_code": "invalid_hermes_permission"}
+        if payload["hermes_permission"] not in ("workspace-write", "danger-full-access"):
+            return {"ok": False, "error": "Choose workspace-write or danger-full-access",
+                    "error_code": "invalid_hermes_permission"}
+        hermes_permission = payload["hermes_permission"]
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
             return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
@@ -15137,6 +15152,8 @@ def do_spawn(payload: dict) -> dict:
                 + (('--web-search', web_search) if web_search else ())
                 + (('--dsh-approval-mode', dsh_approval_mode) if dsh_approval_mode else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
+            launcher_env=((("AGENTSTACK_HERMES_PERMISSION", hermes_permission),)
+                          if hermes_permission else ()),
         )
     else:
         return {"ok": False, "error": f"provider not allowed: {provider}"}

@@ -89,6 +89,27 @@ def test_setup_output_is_current(tmp_path, install):
     assert "matches the installed template" in result.stdout
 
 
+def test_the_previous_codex_template_stays_legacy_until_replaced(tmp_path, install):
+    lib = install / "bin/lib"
+    renderer = runpy.run_path(str(lib / "instruction_blocks.py"))
+    catalog = json.loads((lib / "instruction_templates.json").read_bytes())
+    old = next(item for item in catalog
+               if item["provider"] == "codex"
+               and item["template_id"] == "5a2ce521961c9bdc941136f10cf58d733a6d0f015ab9267577f9a317c1b1ac0d")
+    env = _env(tmp_path, install)
+    old_block = renderer["render"]("codex", old["template"].encode(), str(install), PROJECT)
+    target = _write_codex(tmp_path, "Personal note\n" + old_block.decode())
+
+    checked = _run(install, "agentstack-codex-setup", env, "--check", "--json")
+    assert checked.returncode == 1
+    findings = json.loads(checked.stdout.strip().splitlines()[-1])["findings"]
+    assert next(f for f in findings if f["source_path"] == str(target))["kind"] == "legacy"
+
+    assert _run(install, "agentstack-codex-setup", env).returncode == 0
+    assert "Personal note" in target.read_text(encoding="utf-8")
+    assert _run(install, "agentstack-codex-setup", env, "--check").returncode == 0
+
+
 @pytest.mark.parametrize("provider,filename", [("claude", "CLAUDE.md"), ("codex", "AGENTS.md")])
 @pytest.mark.parametrize("scope", ["project", "instance"])
 @pytest.mark.parametrize("archive_renderer", ["literal-v2", "literal-v3", "before-notice-tool"])

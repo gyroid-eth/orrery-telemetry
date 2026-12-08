@@ -131,15 +131,21 @@ class AgentMailClient:
         self.transport = transport
         self._request_id = 0
         self._tool_params: dict[str, frozenset[str]] | None = None
+        self._tool_schemas: dict[str, dict[str, Any]] | None = None
         self._instance_lock = threading.Lock()
         self._instance_id: str | None = None
         self._instance_at: float | None = None
         self._instance_cache_seconds = INSTANCE_CACHE_SECONDS
 
-    def _advertised_parameters(self, tool_name: str) -> frozenset[str]:
-        """Parameters the answering server says this tool accepts."""
+    def tool_schemas(self) -> dict[str, dict[str, Any]]:
+        """The upstream tool definitions, fetched once per client.
 
-        if self._tool_params is None:
+        The parentless proxy derives its wider catalog from this rather than
+        copying signatures by hand.  A caller that cannot answer tools/list
+        fails closed; the proxy then keeps the narrow surface.
+        """
+
+        if self._tool_schemas is None:
             self._request_id += 1
             response = self.transport(
                 {
@@ -155,6 +161,7 @@ class AgentMailClient:
             tools = result.get("tools") if isinstance(result, dict) else None
             if not isinstance(tools, list):
                 raise AgentMailError("ORRERY Mail tool schema discovery failed")
+            definitions: dict[str, dict[str, Any]] = {}
             params: dict[str, frozenset[str]] = {}
             for tool in tools:
                 if not isinstance(tool, dict):
@@ -163,9 +170,28 @@ class AgentMailClient:
                 schema = tool.get("inputSchema")
                 properties = schema.get("properties") if isinstance(schema, dict) else None
                 if isinstance(name, str) and isinstance(properties, dict):
+                    definitions[name] = dict(tool)
                     params[name] = frozenset(properties)
+            self._tool_schemas = definitions
             self._tool_params = params
+        return self._tool_schemas
+
+    def _advertised_parameters(self, tool_name: str) -> frozenset[str]:
+        """Parameters the answering server says this tool accepts."""
+
+        self.tool_schemas()
+        assert self._tool_params is not None
         return self._tool_params.get(tool_name, frozenset())
+
+    def call_tool(self, tool_name: str, arguments: Mapping[str, Any]) -> Any:
+        """Call one upstream tool whose caller arguments are already fixed.
+
+        The proxy's response boundary redacts credentials, so this method only
+        transports the result.  It exists so the proxy's table, not one
+        hand-written method per tool, drives the wider surface.
+        """
+
+        return self._call_tool(tool_name, arguments)
 
     def _with_owner_token(
         self, tool_name: str, arguments: dict[str, Any], token: str | None

@@ -17,7 +17,7 @@ fi
 #
 # Usage:
 #   spawn_gemini_child.sh --resources "src/**,tests/**" "<task>" [WORKDIR]
-#   spawn_gemini_child.sh --model gemini-3.8-flash-high --effort high \
+#   spawn_gemini_child.sh --model gemini-4-neon-high --effort high \
 #     --resources "docs/**" "<task>" [WORKDIR]
 #
 # Delegated Gemini children default to a worktree. This keeps the child-specific
@@ -51,7 +51,7 @@ MANAGED_FILE="${AGENTSTACK_MANAGED_AGENTS_FILE:-$RUNTIME_DIR/managed_agents.txt}
 PYTHON_BIN="${AGENTSTACK_PYTHON:-python3}"
 GEMINI_BIN="${AGENTSTACK_GEMINI_BIN:-agy}"
 INTERACTIVE_HELPER="$HOOKS_DIR/gemini_interactive.py"
-MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high}"
+MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
 EFFORT="${AGENTSTACK_GEMINI_EFFORT:-high}"
 PRINT_TIMEOUT="${AGENTSTACK_GEMINI_PRINT_TIMEOUT:-30m}"
 RESOURCE_TTL="${AGENTSTACK_GEMINI_RESOURCE_TTL:-14400}"
@@ -73,7 +73,7 @@ usage() {
 Usage: spawn_gemini_child.sh [options] --resources "path1,path2" "<task>" [WORKDIR]
 
 Options:
-  --model MODEL           Antigravity model slug (default gemini-3.8-flash-high)
+  --model MODEL           Antigravity model slug (default gemini-4-neon-high)
   --tools SPEC            macOS Computer use (screen, screen:read, or mcp:orrery-screen)
   --effort LEVEL          low, medium, or high (default high)
   --resources CSV         resources to reserve before launch (required)

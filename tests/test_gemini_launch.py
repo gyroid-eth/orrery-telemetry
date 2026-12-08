@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
 from dashboard import gemini_provider_runtime
+
+from service_teardown import TEST_LABEL_PREFIX
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _LAUNCHER = _ROOT / "bin" / "agent-start-gemini"
@@ -94,7 +98,7 @@ def test_gemini_entrypoints_are_executable() -> None:
 def test_launcher_uses_current_antigravity_cli_contract() -> None:
     text = _LAUNCHER.read_text(encoding="utf-8")
     assert 'AGENTSTACK_GEMINI_BIN:-agy' in text
-    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high' in text
+    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high' in text
     assert 'AGENTSTACK_GEMINI_EFFORT:-high' in text
     assert '--model $(printf \'%q\' "$GEMINI_MODEL")' in text
     assert '--effort $(printf \'%q\' "$GEMINI_EFFORT")' in text
@@ -118,10 +122,91 @@ def test_top_level_launcher_preserves_shell_after_interactive_exit() -> None:
     assert '; exec \\"\\$SHELL\\" -l"' in text
 
 
+def _top_level_dry_run(home: pathlib.Path, *, cwd: pathlib.Path | None = None, **extra: str):
+    work = cwd or (home / "work")
+    work.mkdir(parents=True, exist_ok=True)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("AGENTSTACK_") and key not in {"TMUX", "TMUX_PANE"}}
+    env.update({
+        "HOME": str(home), "AGENTSTACK_HOME": str(home / ".agentstack"),
+        "AGENTSTACK_LABEL_PREFIX": TEST_LABEL_PREFIX,
+        "AGENTSTACK_PYTHON": sys.executable, "AGENTSTACK_GEMINI_BIN": "agy-fixture",
+        "AGENTSTACK_GEMINI_MODEL": "gemini-fixture", "AGENTSTACK_GEMINI_EFFORT": "high",
+        **extra,
+    })
+    result = subprocess.run(["bash", str(_LAUNCHER), "--dry-run", str(work)],
+                            cwd=home, env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    line = result.stdout.strip().splitlines()[-1]
+    return shlex.split(line), result.stdout
+
+
+def test_top_level_default_keeps_the_master_inherit_policy(tmp_path) -> None:
+    native = tmp_path / ".gemini/antigravity-cli/settings.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({
+        "theme": "fixture-theme", "trustedWorkspaces": ["/fixture/other"],
+        "permissions": {"allow": ["read_file(.)"]},
+    }))
+    argv, _ = _top_level_dry_run(tmp_path)
+    assert "--mode" not in argv
+    assert "--dangerously-skip-permissions" not in argv
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["statusLine"]["type"] == "command"
+    assert settings["permissions"]["allow"] == ["read_file(.)"]
+    assert "command(*)" not in settings["permissions"]["allow"]
+    # Only the managed keys go in argv; the native file stays authoritative.
+    assert "theme" not in settings and "trustedWorkspaces" not in settings
+    assert argv[-4:] == ["--model", "gemini-fixture", "--effort", "high"]
+
+
+def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
+    argv, _ = _top_level_dry_run(tmp_path, AGENTSTACK_GEMINI_STANDALONE_SANDBOX="on")
+    assert "--mode" not in argv
+    assert "--sandbox" in argv
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["enableTerminalSandbox"] is True
+
+    disabled, _ = _top_level_dry_run(tmp_path / "off",
+                                     AGENTSTACK_GEMINI_STANDALONE_SANDBOX="off")
+    assert disabled[disabled.index("--mode") + 1] == "accept-edits"
+    assert "--sandbox" not in disabled
+    settings = json.loads(disabled[disabled.index("--settings") + 1])
+    assert "command(*)" in settings["permissions"]["allow"]
+
+    inherited, _ = _top_level_dry_run(tmp_path / "inherit",
+                                      AGENTSTACK_GEMINI_STANDALONE_SANDBOX="inherit")
+    assert "--mode" not in inherited
+    assert "--settings" in inherited
+
+    child_only, _ = _top_level_dry_run(tmp_path / "child", AGENTSTACK_CHILD_SANDBOX="on")
+    assert "--mode" not in child_only and "--sandbox" not in child_only
+
+
+def test_top_level_approves_the_parentless_mail_tools(tmp_path) -> None:
+    config = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
+        "command": str(_ROOT / "bin" / "agentstack-gemini-mcp"), "args": []}}}))
+    argv, _ = _top_level_dry_run(tmp_path)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    for tool in (
+        "bootstrap", "fetch_inbox", "send_message", "reply_message",
+        "acknowledge_message", "reserve_files", "renew_reservations",
+        "release_reservations", "runtime_status", "show_files", "whois",
+        "mark_message_read", "request_contact",
+    ):
+        assert f"mcp(orrery-mail/{tool})" in settings["permissions"]["allow"]
+    # These ask first, as they do for a Claude top-level.
+    for tool in ("macro_contact_handshake", "search_messages", "summarize_thread",
+                 "retire_agent", "unretire_agent"):
+        assert f"mcp(orrery-mail/{tool})" not in settings["permissions"]["allow"]
+
+
 def test_bootstrap_registers_antigravity_runtime_and_model() -> None:
     text = _BOOTSTRAP.read_text(encoding="utf-8")
     assert 'ags_register_session "$PROJECT_KEY" "antigravity" "$GEMINI_MODEL" "agy"' in text
-    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high' in text
+    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high' in text
     assert 'agentstack-gemini-setup" --check' in text
 
 
@@ -241,6 +326,28 @@ def test_mcp_setup_preserves_unrelated_servers() -> None:
         assert rendered["mcpServers"]["orrery-mail"] == _expected_session_bound_entry(config)
 
 
+def test_mcp_setup_accepts_an_empty_config_and_uninstall_keeps_other_servers(tmp_path):
+    config = tmp_path / "mcp_config.json"
+    config.write_bytes(b"")
+    command = pathlib.Path(_expected_session_bound_entry(config)["command"])
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\nexit 0\n")
+    command.chmod(0o700)
+    keep = {"serverUrl": "https://example.invalid/mcp"}
+    result = _run_setup(config)
+    assert result.returncode == 0, result.stderr
+    rendered = json.loads(config.read_text(encoding="utf-8"))
+    assert rendered["mcpServers"]["orrery-mail"] == _expected_session_bound_entry(config)
+
+    rendered["mcpServers"]["keep-me"] = keep
+    rendered["other"] = {"preserved": True}
+    config.write_text(json.dumps(rendered), encoding="utf-8")
+    uninstalled = _run_setup(config, "--uninstall")
+    assert uninstalled.returncode == 0, uninstalled.stderr
+    after = json.loads(config.read_text(encoding="utf-8"))
+    assert after == {"mcpServers": {"keep-me": keep}, "other": {"preserved": True}}
+
+
 def test_mcp_setup_check_reports_availability_without_writing(tmp_path):
     config = tmp_path / 'mcp_config.json'
     entry = _expected_session_bound_entry(config)
@@ -250,8 +357,9 @@ def test_mcp_setup_check_reports_availability_without_writing(tmp_path):
     command.chmod(0o700)
     missing = _run_setup(config, '--check')
     assert missing.returncode != 0
-    assert 'scripts/install-gemini-provider.sh --dry-run --configure-mcp' in missing.stderr
+    assert 'Re-run the ORRERY installer (tier1)' in missing.stderr
     assert 'scripts/install-gemini-provider.sh --configure-mcp' in missing.stderr
+    assert '--dry-run --configure-mcp' not in missing.stderr
     assert not config.exists()
 
     config.write_text(json.dumps({'mcpServers': {'orrery-mail': dict(entry, disabled=True)}}))
@@ -283,14 +391,14 @@ def test_mcp_setup_never_persists_mail_bearer_or_owner_token() -> None:
         assert "Authorization" not in result.stdout
 
 
-def test_mcp_setup_uninstall_removes_only_orrery_entry() -> None:
+def test_mcp_setup_uninstall_removes_only_owned_orrery_entry() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         config = pathlib.Path(tmp) / "mcp_config.json"
         config.write_text(
             json.dumps(
                 {
                     "mcpServers": {
-                        "orrery-mail": {"command": "/old/runner", "args": []},
+                        "orrery-mail": _expected_session_bound_entry(config),
                         "keep-me": {"serverUrl": "https://example.invalid/mcp"},
                     }
                 }

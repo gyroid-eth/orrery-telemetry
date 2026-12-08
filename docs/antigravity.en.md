@@ -46,6 +46,23 @@ verifies each recorded link's identity before removing it, including links at
 earlier destinations. It leaves links from older manifests that lack identity
 information in place.
 
+<a id="mail-mcp-and-instructions"></a>
+## Mail MCP and managed instructions
+
+The tier1 installer runs `agentstack-gemini-setup` to configure the `orrery-mail`
+entry in `~/.gemini/config/mcp_config.json`, the user hooks, and the managed
+block in `~/.gemini/config/AGENTS.md`. No separate `--configure-mcp` is needed.
+When both Claude and Gemini are new, one Claude MCP approval covers both; when
+only Gemini is new, it asks for Gemini. A configured Gemini is updated without
+another approval, and the instruction block uses the same managed-setup review
+as Claude and Codex. An empty
+`mcp_config.json`, other servers, and other top-level keys are preserved;
+`agentstack-gemini-setup --uninstall` removes only what the installer manages.
+
+The block is the same common instruction Claude and Codex receive. It is
+written in both project and instance scope, and Antigravity reads it for every
+session, including children, so the workspace does not carry a second copy.
+
 Explicit CLI defaults in `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` are persisted in env.sh by the core installer and retained on reinstall.
 The shared effort default can be `low`, `medium`, or `high`. If you already saved `xhigh`, rerun the installer with a supported value or with `AGENTSTACK_GEMINI_EFFORT=` to clear just this setting. An empty value lets the ordinary CLI use its default of `high`. `--reset-settings` clears saved defaults together.
 A supported value set on the launch command takes precedence over the saved value. The preregistered adapter still accepts an explicit `xhigh` for a compatible model.

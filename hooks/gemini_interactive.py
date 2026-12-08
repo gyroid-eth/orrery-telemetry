@@ -67,6 +67,16 @@ CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
               "acknowledge_message", "reserve_files", "renew_reservations",
               "release_reservations", "runtime_status", "show_files", "whois")
+# Parentless launches get the wider Mail surface; children keep MAIL_TOOLS.
+PARENTLESS_MAIL_TOOLS = MAIL_TOOLS + (
+    "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
+    "fetch_topic", "health_check", "list_contacts", "macro_contact_handshake",
+    "macro_file_reservation_cycle", "mark_message_read", "request_contact",
+    "respond_contact", "retire_agent", "search_messages", "set_contact_policy",
+    "summarize_thread", "unretire_agent",
+)
+# The same approval set as Codex/Claude: five stay exposed but prompt.
+PARENTLESS_MAIL_APPROVED_TOOLS = child_resume.PARENTLESS_APPROVED_TOOLS
 
 
 def _home():
@@ -638,10 +648,11 @@ def _browser_tool_names(selection, name, definition):
     return tools
 
 
-def _eager_managed_servers(config, selection, screen_mode):
+def _eager_managed_servers(config, selection, screen_mode, *, standalone=False):
     """Register tools we own up front, keeping provider permission rules separate."""
     servers = config["mcpServers"]
-    servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], MAIL_TOOLS)
+    tools = PARENTLESS_MAIL_APPROVED_TOOLS if standalone else MAIL_TOOLS
+    servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], tools)
     if chrome := servers.get("chrome-devtools"):
         names = _browser_tool_names(selection, "chrome-devtools", chrome)
         if names:
@@ -711,9 +722,13 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
 def terminal_settings(home, sandbox: bool | None):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
-    except FileNotFoundError:
+    except (OSError, ValueError):
+        configured = {}
+    if not isinstance(configured, dict):
         configured = {}
     permissions = configured.get("permissions") or {}
+    if not isinstance(permissions, dict):
+        permissions = {}
     if sandbox is False:
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
@@ -739,6 +754,20 @@ def _terminal_sandbox(standalone):
     if standalone and not sandbox:
         sandbox = {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
     return sandbox
+
+
+def top_level_sandbox():
+    """The top-level only reads its own standalone setting, never a child one."""
+    return {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
+
+
+def top_level_mode():
+    setting = os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX")
+    if setting == "off":
+        return ["--mode", "accept-edits"]
+    if setting == "on":
+        return ["--sandbox"]
+    return []
 
 
 def ego_sandbox(standalone):
@@ -772,8 +801,9 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         screen_policy = child_tools._screen_state()
         screen_tools = screen_policy["VIEW_TOOLS"] if screen_mode == "view" else screen_policy["TOOLS"]
         screen_permissions = [f"mcp({child_tools.SCREEN_SERVER}/{tool})" for tool in screen_tools]
-    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in MAIL_TOOLS]
-                  if _matches_managed_mcp(home, cwd, config_dir, "orrery-mail", _mail_server(), MAIL_TOOLS) else [])
+    mail_tools = PARENTLESS_MAIL_APPROVED_TOOLS if standalone else MAIL_TOOLS
+    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in mail_tools]
+                  if _matches_managed_mcp(home, cwd, config_dir, "orrery-mail", _mail_server(), mail_tools) else [])
     if plan.get("worktree") is False and not mail_rules:
         raise ValueError("The shared Antigravity workspace has a conflicting orrery-mail MCP server")
     explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
@@ -799,6 +829,41 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     return [plan["binary"], *terminal_mode(sandbox), *extra, "--settings",
             json.dumps(settings, separators=(",", ":")), *model, *effort,
             *(["--conversation", conversation] if conversation else ["-i", prompt])]
+
+
+def top_level_argv(binary, cwd, model, effort):
+    """The argv for a parentless Antigravity session launched from a shell.
+
+    It always passes the same managed Mail approvals and status line as the
+    Dashboard's parentless launch. Only the standalone ``off`` selection adds
+    ``--mode accept-edits`` (and ``command(*)``); ``on`` adds ``--sandbox``
+    without a mode. It never reads a child sandbox setting and does not add
+    trustedWorkspaces.
+    """
+    sandbox = top_level_sandbox()
+    home = Path.home()
+    settings = terminal_settings(home, sandbox)
+    settings["statusLine"] = {
+        "type": "command",
+        "command": shlex.join([sys.executable, str(Path(__file__).resolve()), "status"]),
+    }
+    permissions = settings["permissions"]
+    if not isinstance(permissions, dict):
+        permissions = {}
+    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in PARENTLESS_MAIL_APPROVED_TOOLS]
+                  if _matches_managed_mcp(home, cwd, None, "orrery-mail", _mail_server(),
+                                          PARENTLESS_MAIL_APPROVED_TOOLS) else [])
+    explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
+    settings["permissions"] = {**permissions, "allow": list(dict.fromkeys([
+        *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit),
+    ]))}
+    arguments = [binary, *top_level_mode(), "--settings",
+                 json.dumps(settings, separators=(",", ":"))]
+    if model:
+        arguments += ["--model", model]
+    if effort:
+        arguments += ["--effort", effort]
+    return arguments
 
 
 def _mcp_menu(rows):
@@ -1038,9 +1103,14 @@ def run(runtime, name, task_file=None, conversation=None):
     parent = launch_parent(state)
     if parent:
         env["PARENT_AGENT"] = parent
+        env.pop("AGENTSTACK_PROXY_STANDALONE", None)
     else:
         env.pop("PARENT_AGENT", None)
         env.pop("AGENTSTACK_PROXY_PARENT_AGENT", None)
+        if plan.get("standalone") is True:
+            env["AGENTSTACK_PROXY_STANDALONE"] = "1"
+        else:
+            env.pop("AGENTSTACK_PROXY_STANDALONE", None)
     private_config = uses_launch_config(plan)
     if conversation and not private_config:
         excludes = runtime / f"gemini-git-excludes-{name}"
@@ -1086,7 +1156,7 @@ def run(runtime, name, task_file=None, conversation=None):
                 generation=generation, cwd=cwd if private_config else None,
                 resume_from=(plan.get("screen_generation") or "") if conversation and not change_screen else None,
             )
-            _eager_managed_servers(mcp, spec, screen_mode)
+            _eager_managed_servers(mcp, spec, screen_mode, standalone=standalone)
             if private_config:
                 directory = path.with_suffix(".agy-config")
                 _configure_launch_directory(directory, plan, mcp,
@@ -1302,6 +1372,30 @@ def _managed_hook_is_loaded(runtime, name, cwd):
         return False
 
 
+def _guard_uses_this_install(entry):
+    """An older managed command from this install may be upgraded in place."""
+    if not isinstance(entry, dict):
+        return False
+    own = Path(__file__).resolve()
+    for matchers in entry.values():
+        if not isinstance(matchers, list):
+            continue
+        for matcher in matchers:
+            if not isinstance(matcher, dict):
+                continue
+            for hook in matcher.get("hooks", ()):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str):
+                    continue
+                for token in shlex.split(command):
+                    try:
+                        if Path(token).resolve() == own:
+                            return True
+                    except (OSError, ValueError):
+                        continue
+    return False
+
+
 def configure_user_hooks(path, mode):
     if mode == "install" and not _instance_active():
         return
@@ -1312,33 +1406,114 @@ def configure_user_hooks(path, mode):
         data = history["_read"](path)
     except FileNotFoundError:
         data = {}
-    if key in data and data[key] != expected:
-        raise ValueError("existing ORRERY user guard differs from the managed declaration")
-    if mode == "install" and key not in data:
+    if mode == "install" and key in data and data[key] != expected:
+        if not _guard_uses_this_install(data[key]):
+            raise ValueError("existing ORRERY user guard differs from the managed declaration")
+    if mode == "install" and data.get(key) != expected:
         path.parent.mkdir(parents=True, exist_ok=True)
         data[key] = expected
         child_resume._atomic_json(path, data)
-    elif mode == "uninstall" and key in data:
+    elif mode == "uninstall" and key in data and _guard_uses_this_install(data[key]):
         del data[key]
         child_resume._atomic_json(path, data)
 
 
-def configure_user_instructions(path, mode):
-    if mode == "install" and not _instance_active():
-        return
-    if mode == "uninstall" and not path.is_file():
-        return
+def _user_instruction_source():
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
     renderer = runpy.run_path(str(_home() / "bin/lib/instruction_blocks.py"))
     shared = (_home() / "codex/AGENTS.md").read_bytes()
-    block = renderer["render"]("gemini", shared, str(install), "", instance=True)
+    return install, renderer, shared
+
+
+def user_instructions_block():
+    """The same managed instructions that Claude and Codex receive.
+
+    Antigravity reads ~/.gemini/config/AGENTS.md for every session, including
+    children, so this global file is the single delivery channel; no second
+    copy is written into a child workspace.
+    """
+    install, renderer, shared = _user_instruction_source()
+    instance = _instance_active()
+    project = "" if instance else os.environ.get("AGENTSTACK_PROJECT_KEY", "")
+    return renderer, renderer["render"]("gemini", shared, str(install), project, instance=instance)
+
+
+def _user_instruction_alternatives():
+    """Blocks this installer wrote before, so a scope switch or template update can be replaced."""
+    install, renderer, shared = _user_instruction_source()
+    projects = {os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
+                os.environ.get("AGENTSTACK_LEGACY_PROJECT_KEY", "")}
+    sources = {shared}
+    try:
+        catalog = json.loads((_home() / "bin/lib/instruction_templates.json").read_bytes())
+    except (OSError, ValueError):
+        catalog = []
+    for item in catalog:
+        if item.get("provider") == "codex" and isinstance(item.get("template"), str):
+            sources.add(item["template"].encode())
+    blocks = set()
+    for template in sources:
+        for instance in (False, True):
+            for project in projects:
+                try:
+                    blocks.add(renderer["render"]("gemini", template, str(install),
+                                                  "" if instance else project, instance=instance))
+                except Exception:
+                    continue
+    return blocks
+
+
+def user_instructions_state(path):
+    renderer, block = user_instructions_block()
+    try:
+        _, original = renderer["snapshot"](path)
+    except FileNotFoundError:
+        return "missing"
+    except Exception:
+        return "differs"
+    data = original or b""
+    try:
+        span = renderer["parse"](data)
+    except Exception:
+        return "differs"
+    if not span:
+        return "missing"
+    if span[2] != "gemini":
+        return "differs"
+    return "current" if data[span[0]:span[1]] == block else "differs"
+
+
+def check_user_instructions(path):
+    try:
+        state = user_instructions_state(path)
+    except Exception as exc:
+        print(f"warn: Gemini AGENTS.md managed block could not be checked: {exc}")
+        return 1
+    if state == "current":
+        print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
+        return 0
+    if state == "missing":
+        print(f"warn: Gemini AGENTS.md managed block not found in {path}; add it with: "
+              f"AGENTSTACK_HOME={shlex.quote(str(_home()))} "
+              f"{(Path(__file__).resolve().parents[1] / 'bin/agentstack-gemini-setup').as_posix()}")
+    else:
+        print(f"warn: Gemini AGENTS.md managed block in {path} differs from the installed template; "
+              "update it with the same agentstack-gemini-setup command")
+    return 1
+
+
+def configure_user_instructions(path, mode):
+    if mode == "uninstall" and not path.is_file():
+        return
+    renderer, block = user_instructions_block()
     entry, original = renderer["snapshot"](path)
     original_bytes = original or b""
     span = renderer["parse"](original_bytes)
     if mode == "uninstall" and (not span or span[2] != "gemini"):
         return
     if span and original_bytes[span[0]:span[1]] != block:
-        raise ValueError("existing Antigravity instruction block differs from the managed declaration")
+        if original_bytes[span[0]:span[1]] not in _user_instruction_alternatives():
+            raise ValueError("existing Antigravity instruction block differs from the managed declaration")
     if mode == "install":
         updated = renderer["replace_block"](original_bytes, block)
     elif span:
@@ -1471,12 +1646,22 @@ def main():
     actions.add_parser("user-guard")
     post = actions.add_parser("post-guard")
     post.add_argument("--user", action="store_true")
-    user_hooks = actions.add_parser("configure-user-hooks")
-    user_hooks.add_argument("mode", choices=("install", "uninstall"))
-    user_hooks.add_argument("path", type=Path)
+    for name in ("configure-user-hooks", "configure-user-instructions",
+                 "configure-user-hooks-only"):
+        user_hooks = actions.add_parser(name)
+        user_hooks.add_argument("mode", choices=("install", "uninstall"))
+        user_hooks.add_argument("path", type=Path)
+    actions.add_parser("print-user-instructions")
+    check_instructions = actions.add_parser("check-user-instructions")
+    check_instructions.add_argument("path", type=Path)
     headless = actions.add_parser("exec-headless")
     headless.add_argument("binary")
     headless.add_argument("arguments", nargs=argparse.REMAINDER)
+    top = actions.add_parser("top-level")
+    top.add_argument("--binary", required=True)
+    top.add_argument("--cwd", type=Path, required=True)
+    top.add_argument("--model", default="")
+    top.add_argument("--effort", default="")
     consent = actions.add_parser("consent-hook")
     consent.add_argument("cwd", type=Path)
     rule = actions.add_parser("tool-refusal-rule")
@@ -1486,16 +1671,31 @@ def main():
         ready.add_argument("name")
         ready.add_argument("identity")
     args = parser.parse_args()
-    if args.action == "configure-user-hooks":
+    if args.action in ("configure-user-hooks", "configure-user-instructions",
+                       "configure-user-hooks-only"):
         path = args.path.expanduser().absolute()
-        configure_user_instructions(path.with_name("AGENTS.md"), args.mode)
-        configure_user_hooks(path, args.mode)
+        try:
+            if args.action != "configure-user-hooks-only":
+                configure_user_instructions(path.with_name("AGENTS.md"), args.mode)
+            if args.action != "configure-user-instructions":
+                configure_user_hooks(path, args.mode)
+        except Exception as exc:
+            print(f"agentstack-gemini-setup: {exc}", file=sys.stderr)
+            return 2
         return 0
+    if args.action == "print-user-instructions":
+        sys.stdout.buffer.write(user_instructions_block()[1])
+        return 0
+    if args.action == "check-user-instructions":
+        return check_user_instructions(args.path.expanduser().absolute())
     if args.action == "consent-hook":
         write_headless_consent_hook(args.cwd.resolve(strict=True))
         return 0
     if args.action == "tool-refusal-rule":
         write_tool_refusal_rule(args.cwd.resolve(strict=True))
+        return 0
+    if args.action == "top-level":
+        print(shlex.join(top_level_argv(args.binary, args.cwd, args.model, args.effort)))
         return 0
     if args.action == "exec-headless":
         sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"

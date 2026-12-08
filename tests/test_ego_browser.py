@@ -797,6 +797,33 @@ def test_wsl_native_resume_uses_saved_policy_in_launch_command(wsl_ego, tmp_path
                               + "(fixture-shim; env /fixture/native-cli --resume fixture); ")
 
 
+@pytest.mark.parametrize(("program", "settings"), [
+    ("dsh", {"dsh_approval_mode": "danger-full-access"}),
+    ("hermes", {"child_sandbox": False}),
+])
+def test_wsl_ego_prefix_keeps_shim_before_install_bin(tmp_path, monkeypatch, program, settings):
+    spec = _ego_spec()
+    (tmp_path / "input.json").write_text(json.dumps({
+        "agent_name": "Fixture", "program": program, "cwd": str(tmp_path),
+        "runtime_dir": str(tmp_path), "tools": spec, "resume_session_id": "fixture",
+        **settings,
+    }))
+    (tmp_path / "launch.json").write_text(json.dumps({
+        "argv": ["/bin/sh", "-c", 'printf %s "$PATH"'], "cwd": str(tmp_path),
+    }))
+    monkeypatch.setattr(harness_child.child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(harness_child.child_tools, "ego_shell_prefix",
+                        lambda *args, **kwargs: 'export PATH="/SHIMDIR:$PATH"; ')
+    command = harness_child.command(tmp_path, "Fixture")
+    prefix = command.split("; native_rc=$?", 1)[0]
+    result = subprocess.run(["/bin/bash", "-c", prefix], capture_output=True, text=True,
+                            env={**os.environ, "PATH": "/usr/bin:/bin"}, timeout=10)
+    assert result.returncode == 0, result.stderr
+    entries = result.stdout.split(os.pathsep)
+    assert entries[0] == "/SHIMDIR"
+    assert str(Path(harness_child.ROOT) / "bin") in entries
+
+
 def test_switching_browser_off_removes_the_saved_ego_profile():
     tools = {**_ego_spec()["tools"], "browser_auth": "login"}
     selected = child_tools.change_permission(tools, {"browser_mode": "off"}, {})

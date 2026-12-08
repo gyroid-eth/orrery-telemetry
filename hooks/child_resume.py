@@ -49,6 +49,29 @@ AGY_PROGRAMS = {"antigravity"}
 MCP_PROFILES = {"inherit", "orrery-only"}
 MAX_STATE_BYTES = 65536
 MAX_TOKEN_BYTES = 4096
+CHILD_PROXY_TOOLS = (
+    "bootstrap", "fetch_inbox", "send_message", "reply_message",
+    "acknowledge_message", "reserve_files", "renew_reservations",
+    "release_reservations", "runtime_status", "show_files", "whois",
+)
+# Added only for a standalone (no-parent) binding; children keep exactly
+# CHILD_PROXY_TOOLS.
+PARENTLESS_PROXY_TOOLS = CHILD_PROXY_TOOLS + (
+    "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
+    "fetch_topic", "health_check", "list_contacts", "macro_contact_handshake",
+    "macro_file_reservation_cycle", "mark_message_read", "request_contact",
+    "respond_contact", "retire_agent", "search_messages", "set_contact_policy",
+    "summarize_thread", "unretire_agent",
+)
+# These stay exposed to a parentless session but are not pre-approved: a Claude
+# top-level is prompted for them too.  One list drives every approval surface.
+PROMPTED_PARENTLESS_TOOLS = frozenset({
+    "macro_contact_handshake", "search_messages", "summarize_thread",
+    "retire_agent", "unretire_agent",
+})
+PARENTLESS_APPROVED_TOOLS = tuple(
+    name for name in PARENTLESS_PROXY_TOOLS if name not in PROMPTED_PARENTLESS_TOOLS
+)
 CODEX_USER_HOOK_COPIES = ".orrery-user-hook-copies.json"
 # Allow launch setup to reach tmux before a child can be treated as stopped.
 CHILD_STARTUP_GRACE = timedelta(seconds=60)
@@ -557,6 +580,7 @@ def prepare_active_state(
     runtime_dir: Path, agent_name: str, *, project_key: str, mcp_profile: str = "inherit",
     program: str | None = None, generation: str | None = None, parent_agent: str | None = None,
     codex_standalone: bool = False, gemini_launch: dict | None = None,
+    standalone: bool | None = None,
 ) -> dict[str, Any]:
     """Mark the child active. ``parent_agent`` records the launcher's parent
     (``""`` for a standalone launch clears it; ``None`` leaves it as is) so a
@@ -615,6 +639,11 @@ def prepare_active_state(
             state["parent_agent"] = parent_agent
         elif parent_agent is not None:
             state.pop("parent_agent", None)
+        # Only the launcher's explicit flag may widen a later resume.  An empty
+        # parent name is not enough: spawn prints "" for a parent the proxy
+        # rejects too, so inferring there would make a resume look standalone.
+        if standalone is not None:
+            state["standalone"] = bool(standalone)
         if gemini_launch is not None:
             if state["provider"] != "antigravity":
                 raise ResumeStateError("identity_mismatch", "Invalid Antigravity launch state")
@@ -2708,6 +2737,17 @@ def _adopt_archived_sessions(home: Path, source: Path) -> None:
             ) from exc
 
 
+def _state_marks_standalone(runtime_dir: Path, child: str) -> bool:
+    """The explicit flag spawn persisted before building this child's home."""
+
+    path = runtime_dir / "child-agents" / f"{child}.json"
+    try:
+        state = json.loads(_read_private(path, "child state", MAX_STATE_BYTES))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(state, dict) and state.get("standalone") is True
+
+
 def _build_home_unlocked(
     *,
     home: Path,
@@ -2733,6 +2773,9 @@ def _build_home_unlocked(
         raise ValueError("invalid child identity or MCP profile")
     if parent_agent and not PROXY_PARENT_AGENT.fullmatch(parent_agent):
         raise ValueError("the parent agent name cannot be given to the Mail proxy")
+    # A spawn's explicit standalone flag is in its child state; reading it does
+    # not turn this into a top-level build (which has no child state).
+    standalone_binding = standalone or _state_marks_standalone(runtime_dir, child)
     # Child launches must apply the selected tools on both spawn and resume.
     # Standalone launches keep the user's tool settings.
     tools = None if standalone else _child_tools()
@@ -2862,19 +2905,7 @@ def _build_home_unlocked(
                     "enabled = false",
                 ]
             )
-        proxy_tools = (
-            "bootstrap",
-            "fetch_inbox",
-            "send_message",
-            "reply_message",
-            "acknowledge_message",
-            "reserve_files",
-            "renew_reservations",
-            "release_reservations",
-            "runtime_status",
-            "show_files",
-            "whois",
-        )
+        proxy_tools = PARENTLESS_APPROVED_TOOLS if standalone_binding else CHILD_PROXY_TOOLS
         for name in claimed:
             key = "mcp_servers." + _toml_string(name)
             lines.extend(
@@ -2898,6 +2929,8 @@ def _build_home_unlocked(
             # The proxy reports this as lineage.parent_agent (standalone: none).
             if parent_agent:
                 lines.append("AGENTSTACK_PROXY_PARENT_AGENT = " + _toml_string(parent_agent))
+            if standalone_binding:
+                lines.append('AGENTSTACK_PROXY_STANDALONE = "1"')
             if python_bin:
                 lines.append("AGENTSTACK_PYTHON = " + _toml_string(python_bin))
             lines.append(
@@ -3118,6 +3151,7 @@ def main() -> int:
     active.add_argument("--program", choices=sorted(CODEX_PROGRAMS | CLAUDE_PROGRAMS | HARNESS_PROGRAMS))
     active.add_argument("--generation")
     active.add_argument("--parent-agent")
+    active.add_argument("--standalone", choices=("0", "1"))
     stage = sub.add_parser("stage-registration")
     stage.add_argument("--runtime-dir", required=True)
     stage.add_argument("--agent-name", required=True)
@@ -3214,6 +3248,7 @@ def main() -> int:
                 program=args.program, generation=args.generation,
                 parent_agent=args.parent_agent,
                 codex_standalone=args.codex_standalone == "true",
+                standalone=None if args.standalone is None else args.standalone == "1",
             )
         elif args.command == "stage-registration":
             if bool(args.source) != bool(args.binding):

@@ -16,7 +16,7 @@
 WORK_DIR="${1:-.}"
 if [ -n "${BASH_SOURCE:-}" ]; then _ags_bootstrap_src="${BASH_SOURCE[0]}"; else _ags_bootstrap_src="$0"; fi
 SCRIPT_DIR="$(cd "$(dirname "$_ags_bootstrap_src")" && pwd)"
-unset AGENTSTACK_AGY_HISTORY_LAUNCH AGENTSTACK_GEMINI_DECODE_MODE AGENTSTACK_GEMINI_TMUX_IDENTITY
+unset AGENTSTACK_AGY_HISTORY_LAUNCH AGENTSTACK_GEMINI_DECODE_MODE AGENTSTACK_GEMINI_TMUX_IDENTITY AGENTSTACK_PROXY_STANDALONE
 . "$SCRIPT_DIR/lib/global-client-loader.sh" || { return 2 2>/dev/null || exit 2; }
 ags_client_bootstrap "$SCRIPT_DIR/../env.sh" --continue "$@" || { return 2 2>/dev/null || exit 2; }
 ags_client_select "$@" && _ags_selected_rc=0 || _ags_selected_rc=$?
@@ -31,8 +31,8 @@ if [[ "$_ags_selected_rc" == 0 ]]; then
 fi
 
 if [[ -x "$SCRIPT_DIR/agentstack-gemini-setup" ]] &&
-    ! "$SCRIPT_DIR/agentstack-gemini-setup" --check >/dev/null 2>&1; then
-  echo "ORRERY Mail MCP: the managed global entry is unavailable. For top-level Mail, ask the operator to install with --configure-mcp or verify a workspace entry in /mcp." >&2
+    ! "$SCRIPT_DIR/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; then
+  echo "ORRERY Mail MCP: the managed global entry is unavailable. Re-run scripts/install.sh (tier1) or run agentstack-gemini-setup, then verify a workspace entry in /mcp." >&2
 fi
 
 PROJECT_KEY="${AGENTSTACK_PROJECT_KEY:-}"
@@ -40,7 +40,7 @@ MCP_URL="${AGENTSTACK_MCP_URL:-http://127.0.0.1:18765/mcp}"
 MAIL_ENV="${AGENTSTACK_MAIL_ENV:-}"
 MANAGED_FILE="${AGENTSTACK_MANAGED_AGENTS_FILE:-}"
 HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-}"
-GEMINI_MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high}"
+GEMINI_MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
 RESERVED_IDENTITY="${AGENTSTACK_RESERVED_IDENTITY:-}"
 REQUESTED_AGENT_NAME=""
 if [[ "$RESERVED_IDENTITY" == "1" && -n "${AGENT_NAME:-}" ]]; then
@@ -171,6 +171,12 @@ else
 fi
 if [[ -n "${TMUX:-}" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" != "1" ]]; then
   return 1 2>/dev/null || exit 1
+fi
+
+# This top-level path has no parent.  A reserved child identity keeps the
+# narrow child surface, so only state it when this launch was not reserved.
+if [[ "$RESERVED_IDENTITY" != "1" ]]; then
+  export AGENTSTACK_PROXY_STANDALONE=1
 fi
 
 # Only a verified registration in this tmux session can issue a Reader receipt.

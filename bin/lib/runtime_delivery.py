@@ -1056,7 +1056,7 @@ class RuntimeDelivery(RuntimeFiles):
             self.save(self.launch_path,row,'launch_intent')
             env=dict(os.environ)
             env.pop('NO_COLOR',None)
-            for key in ('AGENTSTACK_PROJECT_KEY','PROJECT_KEY','PARENT_AGENT','CHILD_REGISTRATION_TOKEN','MCP_AGENT_MAIL_TOKEN','AGENTSTACK_PROXY_TOKEN_FILE','AGENTSTACK_PROXY_AGENT_NAME'):
+            for key in ('AGENTSTACK_PROJECT_KEY','PROJECT_KEY','PARENT_AGENT','CHILD_REGISTRATION_TOKEN','MCP_AGENT_MAIL_TOKEN','AGENTSTACK_PROXY_TOKEN_FILE','AGENTSTACK_PROXY_AGENT_NAME','AGENTSTACK_PROXY_STANDALONE'):
                 env.pop(key,None)
             home=str(c.runtime_dir/'provider-home'/row['provider'])
             env.update(AGENTSTACK_CLIENT_CONFIG=str(c.path),AGENTSTACK_RUNTIME_MODE='global',

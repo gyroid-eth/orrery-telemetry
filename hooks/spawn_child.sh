@@ -2,6 +2,8 @@
 
 # Do not seed a new tmux server with the caller's color preference.
 unset NO_COLOR
+# A parent's standalone marker must not leak into this child's MCP config.
+unset AGENTSTACK_PROXY_STANDALONE
 
 # A child can launch another managed child. Its private browser directory
 # must not follow the launcher into a new tmux session.
@@ -983,6 +985,7 @@ prepare_codex_child_resume_state() {
         --agent-name "$agent_name" \
         --project-key "$PROJECT_KEY" \
         --codex-standalone "$STANDALONE" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" \
         --mcp-profile "$mcp_profile" --program codex --parent-agent "$(recordable_parent_name)" ${generation_args[@]+"${generation_args[@]}"}
 }
 
@@ -1007,7 +1010,8 @@ prepare_claude_child_resume_state() {
     fi
     "${AGENTSTACK_PYTHON:-python3}" "$helper" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" \
-        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" ${generation_args[@]+"${generation_args[@]}"}
+        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" ${generation_args[@]+"${generation_args[@]}"}
 }
 
 # Start one launch expectation from a registration receipt. Output is
@@ -2805,7 +2809,8 @@ write_child_mcp_config() {
         --mcp-url "$MCP_URL" --mail-env "$MAIL_ENV" --runtime-dir "$RUNTIME_DIR" \
         --claude-json "${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}" \
         --bearer-mode "$HTTP_BEARER_MODE" --python-bin "${AGENTSTACK_PYTHON:-}" \
-        --parent-agent "${PARENT_NAME:-}" || return 0
+        --parent-agent "${PARENT_NAME:-}" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" || return 0
     printf '%s\n' "$config_path"
 }
 
@@ -3439,6 +3444,7 @@ prepare_harness_child_state() {
     "${AGENTSTACK_PYTHON:-python3}" "${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$CHILD_NAME" --project-key "$PROJECT_KEY" \
         --program "$HARNESS" --parent-agent "$(recordable_parent_name)" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" \
         ${generation_args[@]+"${generation_args[@]}"}
 }
 
@@ -3473,6 +3479,7 @@ start_harness_child() {
         --runtime-dir "$RUNTIME_DIR" --agent-name "$CHILD_NAME" --project-key "$PROJECT_KEY" \
         --harness "$HARNESS" --backend "$HARNESS_BACKEND" --model "$CHILD_MODEL" \
         --generation "$CHILD_REGISTRATION_GENERATION" --cwd "$WORK_DIR" --parent-agent "${PARENT_NAME:-}" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" \
         --mcp-config "$CHILD_MCP_CONFIG" --manifest "${AGENTSTACK_MANAGED_SPAWN_CONFIG:-}" \
         --prompt-file "$prompt_file" --tools "$tools_spec" ${native_args[@]+"${native_args[@]}"})" || return 1
     rm -f "$prompt_file"

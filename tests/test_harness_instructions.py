@@ -160,6 +160,15 @@ def test_archived_program_output_matches_scope_adjusted_baseline(provider, diges
     assert hashlib.sha256(output).hexdigest() == digest
 
 
+def test_shared_skills_section_names_every_harness_and_keeps_codex_syntax_local():
+    text = (ROOT / 'codex/AGENTS.md').read_text(encoding='utf-8')
+    assert 'child Claude/Codex agent' not in text
+    assert 'child agent on any supported harness' in text
+    shared, codex_only = text.split('## Skills', 1)[1].split('### Codex', 1)
+    assert '$delegate' not in shared and '$log' not in shared
+    assert '$delegate' in codex_only and '$log' in codex_only
+
+
 @pytest.mark.parametrize('provider,name', [('claude', 'CLAUDE.md'), ('codex', 'AGENTS.md')])
 def test_raw_registration_guidance_requires_the_provided_token_argument(provider, name):
     template = (ROOT / provider / name).read_bytes()

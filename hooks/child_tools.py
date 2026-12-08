@@ -655,8 +655,11 @@ def ego_launch_environment(env, shim=None, *, keep_interop=False):
 def ego_shell_environment(spec=None, *, keep_interop=False):
     # The login shell starts after tmux supplies its global environment.
     helper = shlex.quote(str(Path(__file__).with_name("ego_launch_environment.sh").resolve()))
+    bin_dir = shlex.quote(str(Path(__file__).resolve().parents[1] / "bin"))
     mode = " interop" if keep_interop or needs_windows_interop(spec) else ""
-    return f". {helper} && ags_ego_launch_environment{mode} || exit 1; "
+    # Put the installed commands in front of the pane's own PATH. The ego
+    # prefix runs later and prepends its shim, so the shim stays first.
+    return f'export PATH={bin_dir}:"$PATH"; . {helper} && ags_ego_launch_environment{mode} || exit 1; '
 
 
 @contextmanager
@@ -2506,6 +2509,7 @@ def main(argv: list[str]) -> int:
         cfg.add_argument(name, required=True)
     cfg.add_argument("--python-bin", default="")
     cfg.add_argument("--parent-agent", default="")
+    cfg.add_argument("--standalone", choices=("0", "1"), default="0")
     cfg.add_argument("--screen-generation", default="")
     cfg.add_argument("--program", default="claude-code", choices=("claude-code","dsh","hermes"))
     cfg.add_argument("--ego-legacy-spawn", action="store_true")
@@ -2633,6 +2637,10 @@ def main(argv: list[str]) -> int:
             # The proxy reports this as lineage.parent_agent (standalone: none).
             if args.parent_agent:
                 env["AGENTSTACK_PROXY_PARENT_AGENT"] = args.parent_agent
+            if args.standalone == "1":
+                if args.parent_agent:
+                    raise ToolsError("a standalone child cannot also name a parent")
+                env["AGENTSTACK_PROXY_STANDALONE"] = "1"
             proxy = dict(command=args.runner, args=[], env=env)
             write_private_json(args.out, claude_config(
                 proxy, claude_json=args.claude_json, servers=servers))
