@@ -33190,11 +33190,7 @@ function closeDrawer(){
 }
 function renderDrawerError(msg){
   edrawer.querySelector('.ed-cnt').textContent='!';
-  const notConfigured=/AGENTSTACK_(?:PROJECT_KEY|VAULT).*not configured/i.test(msg);
-  document.getElementById('ed-list').innerHTML=notConfigured
-    ? `<div class="ed-config"><b>NOT CONFIGURED</b>`+
-      `<span>Set AGENTSTACK_PROJECT_KEY to enable ORRERY Mail thread history.</span></div>`
-    : `<div class="ed-empty">✕ ${esc(msg)}</div>`;
+  document.getElementById('ed-list').innerHTML=`<div class="ed-empty">✕ ${esc(msg)}</div>`;
 }
 function fmtEdgeTs(m){
   const unix=Number(m.ts_unix||0);
