@@ -221,7 +221,7 @@ def test_send_message_works_from_a_real_session_id(tmp_path):
     ("@Sturdy-Koch@lab.remote_1", True),
     ("@Sturdy-Koch@" + "a" * 64, True),
     ("@Sturdy-Koch@" + "a" * 65, False),
-    ("@Sturdy-Koch@lab..remote", False),
+    ("@Sturdy-Koch@lab..remote_1", False),
     ("Sturdy-Koch@" + "a" * 65, True),  # A legacy project qualifier.
 ])
 def test_peer_machine_labels_are_checked_before_sending(tmp_path, address, valid):
