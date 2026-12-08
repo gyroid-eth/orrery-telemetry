@@ -398,3 +398,72 @@ def test_agent_mail_tool_errors_never_echo_credential_values():
     assert transport.payloads[0]["method"] == "tools/list"
     assert transport.payloads[1]["method"] == "tools/call"
     assert owner_token not in str(failure.value)
+
+
+def _health(instance="first", **overrides):
+    value = {
+        "status": "ok",
+        "scope_mode": "instance",
+        "server_instance_id": instance,
+        "capabilities": {"single_scope_v1": True},
+    }
+    value.update(overrides)
+    return {"result": {"structuredContent": value}}
+
+
+def test_active_instance_id_is_reused_for_a_bounded_window(monkeypatch):
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: clock[0])
+
+    class HealthTransport:
+        def __init__(self):
+            self.payloads = []
+            self.value = _health()
+
+        def __call__(self, payload):
+            self.payloads.append(payload)
+            assert payload["params"]["name"] == "health_check"
+            return self.value
+
+    transport = HealthTransport()
+    client = AgentMailClient(transport)
+    for _ in range(100):
+        assert client.active_instance_id() == "first"
+    assert len(transport.payloads) == 1
+
+    clock[0] += client_module.INSTANCE_CACHE_SECONDS + 0.01
+    transport.value = _health("second")
+    assert client.active_instance_id() == "second"
+    assert len(transport.payloads) == 2
+    assert client.active_instance_id() == "second"
+    assert len(transport.payloads) == 2
+
+    client.forget_active_instance()
+    assert client.active_instance_id() == "second"
+    assert len(transport.payloads) == 3
+
+
+def test_active_instance_id_caches_only_a_successful_scope_check(monkeypatch):
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: clock[0])
+
+    class SequenceTransport:
+        def __init__(self):
+            self.payloads = []
+            self.values = [_health(scope_mode="project"), _health()]
+
+        def __call__(self, payload):
+            self.payloads.append(payload)
+            return self.values.pop(0)
+
+    transport = SequenceTransport()
+    client = AgentMailClient(transport)
+    with pytest.raises(AgentMailError, match="not in active instance scope"):
+        client.active_instance_id()
+    assert client.active_instance_id() == "first"
+    assert client.active_instance_id() == "first"
+    assert len(transport.payloads) == 2

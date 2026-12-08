@@ -130,9 +130,9 @@ hint は ID と binding だけです。owner の pending-only・exact-ID fetch �
 | channel | 再試行 |
 | --- | --- |
 | tmux / standalone hook / persistent / daemon | 旧 watcher の同じ定義から読む30秒 cooldown、回数上限なし。unknown は timeout＋30秒の lease と backoff の両方を待つ |
-| Codex App | poll 0.25秒、coalesce 2秒、1時間12 wake、lease 900秒、backoff 2..300秒、最大5 attempt（既定値。`AGENTSTACK_CODEX_APP_WAKE_*` を旧と同じ reader で適用） |
+| Codex App | poll 1秒、coalesce 2秒、1時間12 wake、lease 900秒、backoff 2..300秒、最大5 attempt（既定値。`AGENTSTACK_CODEX_APP_WAKE_*` を旧と同じ reader で適用） |
 
-bare shell・capture timeout・session 不在・Mail disabled・未確定 route は handoff 前なので attempt を増やしません。App の rate 超過と5回上限は blocked とし、dead_letter にはしません。global watcher は server の signal directory がまだ無ければ作らず2秒 poll で待ち、存在後は directory の event で動き、event reader が無ければ旧と同じ2秒 poll、event の取りこぼしは既存 scan 間隔で救済します。待機期限・blocked は通信前に判定します。importance 未満は同 intent の BELOW_MIN_IMPORTANCE とし、下限設定が変わった時だけ再評価します。BELOW_MIN_IMPORTANCE と SELF_MESSAGE は operator 対応待ちではなく、doctor の警告には数えません。read/ack 等で hint が消えたら、既存の reconcile が同 intent を片付けます。
+bare shell・capture timeout・session 不在・Mail disabled・未確定 route は handoff 前なので attempt を増やしません。App の rate 超過と5回上限は blocked とし、dead_letter にはしません。Codex App の delivery は active instance の health_check を最大5秒（`INSTANCE_CACHE_SECONDS`）再利用し、その間の scope 変更は次の更新で検出します。失敗した照合は覚えず、次回必ず問い合わせます。global watcher は server の signal directory がまだ無ければ作らず2秒 poll で待ち、存在後は directory の event で動き、event reader が無ければ旧と同じ2秒 poll、event の取りこぼしは既存 scan 間隔で救済します。待機期限・blocked は通信前に判定します。importance 未満は同 intent の BELOW_MIN_IMPORTANCE とし、下限設定が変わった時だけ再評価します。BELOW_MIN_IMPORTANCE と SELF_MESSAGE は operator 対応待ちではなく、doctor の警告には数えません。read/ack 等で hint が消えたら、既存の reconcile が同 intent を片付けます。
 
 数値互換の対象は、先頭0のない10進と試験した5境界（0・1・300・301・非数字）です。先頭0の timeout は旧 watcher の算術が8進、global は10進で、旧 watcher 本体は変更していません。
 

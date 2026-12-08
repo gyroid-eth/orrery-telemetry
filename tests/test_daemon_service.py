@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,10 @@ from agentstack_codex_app.agent_mail_client import (
     _decode_tool_response,
 )
 from agentstack_codex_app.mcp_server import AgentStackProxy
+from agentstack_codex_app.delivery import DeliveryManager, DeliveryScope
+from agentstack_codex_app.identity_store import IdentityStore, build_binding
+from agentstack_codex_app.snapshot import SnapshotStore
+from agentstack_codex_app.wake import WakeCoordinator
 from agentstack_mail import enrollment_cli as enroll
 
 
@@ -395,3 +400,129 @@ def test_native_not_found_contract_and_changed_text_is_an_outage(native_peer_loo
         assert str(exc.value) == "daemon-operation-failed"
     finally:
         runtime.close()
+
+
+def counting_transport(transport):
+    """Count JSON-RPC tool calls immediately above the real HTTP transport."""
+    counts = {}
+    lock = threading.Lock()
+
+    def counted(payload):
+        if payload.get("method") == "tools/call":
+            name = payload["params"]["name"]
+            with lock:
+                counts[name] = counts.get(name, 0) + 1
+        return transport(payload)
+
+    return counted, counts
+
+
+def test_native_repeated_calls_share_one_health_check(native):
+    """100 isolated-Mail calls: one health_check/proof before, one after."""
+    runtime = DaemonRuntime.open(native["path"])
+    try:
+        counted, counts = counting_transport(runtime.client.transport)
+        runtime.client.transport = counted
+        calls = lambda: [
+            runtime.call("fetch_inbox", {"limit": 1, "since_id": 0}) for _ in range(100)
+        ]
+
+        runtime._verify_interval = 0.0
+        runtime._drop_proof()
+        assert calls() == [[] for _ in range(100)]
+        assert counts.get("health_check") == 100
+        assert counts.get("whois") == 100
+
+        counts.clear()
+        runtime._verify_interval = 5.0
+        runtime._drop_proof()
+        assert calls() == [[] for _ in range(100)]
+        assert counts.get("health_check") == 1
+        assert counts.get("whois") == 1
+    finally:
+        runtime.close()
+
+
+def test_native_runtime_status_polling_does_not_touch_mail(native):
+    runtime = DaemonRuntime.open(native["path"])
+    try:
+        counted, counts = counting_transport(runtime.client.transport)
+        runtime.client.transport = counted
+        for _ in range(100):
+            status = runtime.call("runtime_status", {})
+            assert status["agent_id"] == native["receipt"]["agent_id"]
+        assert counts == {}
+    finally:
+        runtime.close()
+
+
+def test_native_wake_ticks_for_six_sessions_keep_health_under_one_per_second(
+    native, monkeypatch
+):
+    """The wake loop's per-binding scope checks must not be HTTP checks."""
+    import agentstack_codex_app.agent_mail_client as client_module
+
+    x = native
+    project = x["profile"]["project_key"]
+    instance = x["connection"]["expected_server_instance_id"]
+    root = x["root"] / "wake-six"
+    signals = root / "signals/projects/fixture/agents"
+    signals.mkdir(parents=True)
+    identities = IdentityStore(root / "identity")
+    for index in range(6):
+        identities.save(
+            build_binding(
+                session_id=f"wake-session-{index}",
+                agent_id=None,
+                agent_name=f"Agent-{index}",
+                project_key=project,
+            )
+        )
+    # The wake scope guard reads instance-scope Mail, and the native fixture is
+    # otherwise project-scope. This isolated database is test-owned.
+    with sqlite3.connect(x["root"] / "mail.sqlite") as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS namespace_metadata "
+            "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO namespace_metadata VALUES ('scope_mode', 'instance')"
+        )
+    assert x["client"].active_instance_id() == instance
+    delivery = DeliveryManager(
+        root / "delivery.sqlite3",
+        scope=DeliveryScope(project, frozenset({project}), instance),
+        mail_instance=x["client"].active_instance_id,
+    )
+    coordinator = WakeCoordinator(
+        delivery,
+        identities,
+        SnapshotStore(root / "snapshot.json"),
+        adapter=None,
+        signals_dir=root / "signals",
+        project_slug=lambda _: "fixture",
+    )
+    counted, counts = counting_transport(x["client"].transport)
+    x["client"].transport = counted
+    bindings = identities.list_bindings()
+    assert len(bindings) == 6
+    clock = [1000.0]
+    monkeypatch.setattr(client_module.time, "monotonic", lambda: clock[0])
+
+    # 20 ticks of 0.25 seconds are five seconds of the former 4 Hz wake loop.
+    x["client"]._instance_cache_seconds = 0.0
+    x["client"].forget_active_instance()
+    for _ in range(20):
+        clock[0] += 0.25
+        coordinator.tick(bindings)
+    assert counts["health_check"] == 240
+
+    counts.clear()
+    clock[0] += 0.01
+    x["client"]._instance_cache_seconds = 5.0
+    x["client"].forget_active_instance()
+    for _ in range(20):
+        clock[0] += 0.25
+        coordinator.tick(bindings)
+    assert counts["health_check"] == 1
+    assert counts["health_check"] / 5.0 < 1.0

@@ -90,7 +90,10 @@ class WakePolicy:
     max_attempts: int = 5
     wakes_per_hour: int = 12
     process_timeout_seconds: float = 900.0
-    poll_seconds: float = 0.25
+    # One scan per second is enough for the two-second coalescing window; the
+    # old 0.25s tick multiplied the signal scan and delivery DB connections by
+    # every bound session for no wake-latency benefit.
+    poll_seconds: float = 1.0
 
 
 @dataclass(slots=True)
