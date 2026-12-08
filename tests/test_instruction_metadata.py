@@ -353,3 +353,53 @@ def test_provenance_resume_after_atomic_target_write(env, monkeypatch, tampered)
         assert e.resume(receipt['plan_id'])['stage'] == 'complete'
         assert m.block_bytes(source.read_bytes()) is None
         assert e.target.read_bytes().startswith(b'Personal legacy notes\n')
+
+
+@pytest.mark.parametrize("changed", ["xattrs", "acl"])
+def test_atomic_refuses_copy_metadata_inconsistent_with_plan(tmp_path, monkeypatch, changed):
+    """A transient copy-time observation must never discard recorded metadata."""
+    from types import SimpleNamespace
+
+    target = tmp_path.resolve() / "instructions"
+    target.write_bytes(b"original")
+    old_inode = target.stat().st_ino
+    old_attrs = {"user.note": "YQ=="} if changed == "xattrs" else {}
+    old_acl = b"recorded acl" if changed == "acl" else b""
+    reads = {"xattrs": 0, "acl": 0}
+
+    def observed(path, field, original, transient, replacement):
+        if Path(path) != target:
+            return replacement
+        reads[field] += 1
+        return transient if field == changed and reads[field] == 2 else original
+
+    monkeypatch.setattr(m, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(m, "attrs", lambda path: observed(
+        path, "xattrs", old_attrs, {}, {"com.apple.provenance": "Yg=="}))
+    monkeypatch.setattr(m, "acl", lambda path: observed(
+        path, "acl", old_acl, b"", b""))
+    entry, data = m.snapshot(target)
+    entry["before_sha256"] = m.sha(data)
+    reads.update(xattrs=0, acl=0)
+
+    with pytest.raises(m.Refused, match="INSTRUCTION_PLAN_CHANGED"):
+        m.atomic(target, b"replacement", entry=entry)
+    assert target.stat().st_ino == old_inode
+    assert target.read_bytes() == b"original"
+    assert m.attrs(target) == old_attrs
+    assert m.acl(target) == old_acl
+
+
+def test_completed_verify_refuses_inconsistent_provenance_observations(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    target = tmp_path.resolve() / "instructions"
+    target.write_bytes(b"original")
+    monkeypatch.setattr(m, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(m, "acl", lambda path: b"")
+    monkeypatch.setattr(m, "attrs", lambda path: {})
+    entry, data = m.snapshot(target)
+    observations = iter([{}, {"com.apple.provenance": "Yg=="}])
+    monkeypatch.setattr(m, "attrs", lambda path: next(observations))
+    with pytest.raises(m.Refused, match="INSTRUCTION_PLAN_CHANGED"):
+        m.verify(entry, m.sha(data), completed=True)

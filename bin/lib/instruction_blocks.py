@@ -442,6 +442,13 @@ def atomic(path, data, *, entry=None, backup=None):
             return
         old_acl = acl(path) if old is not None else b''
         old_attrs = attrs(path) if old is not None else {}
+        if old is not None and (
+            sha(canonical(old_attrs)) != entry['metadata']['xattr_sha256']
+            or sha(old_acl) != entry['metadata']['acl_sha256']
+        ):
+            # Bind the metadata used for copying to the recorded source, not
+            # to a potentially inconsistent observation between verifications.
+            raise Refused('INSTRUCTION_PLAN_CHANGED', entry['requested_path'])
         mode = entry['metadata']['mode'] if old is not None else 0o600
     else:
         private_dir(path.parent); old_acl, old_attrs, mode = b'', {}, 0o600
@@ -457,7 +464,8 @@ def atomic(path, data, *, entry=None, backup=None):
         if old_acl:
             subprocess.run(['/bin/chmod', '-E', str(tmp)], input=old_acl + b'\n', check=True, capture_output=True)
         if entry and old is not None and (
-            not attrs_match_recorded(sha(canonical(old_attrs)), attrs(tmp)) or acl(tmp) != old_acl
+            not attrs_match_recorded(entry['metadata']['xattr_sha256'], attrs(tmp))
+            or sha(acl(tmp)) != entry['metadata']['acl_sha256']
         ):
             raise Refused('INSTRUCTION_PATH_UNSAFE', 'metadata transfer failed')
         sync_fd=os.open(tmp,os.O_RDONLY)
