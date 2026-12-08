@@ -906,18 +906,18 @@ async function fetchFullMail(m,ts,signal){
  if(!route)throw Error('Full Mail unavailable.');
  const tsSec=typeof ts==='string'&&ts?Date.parse(ts)/1000:NaN;
  const windows=Number.isFinite(tsSec)&&(Date.now()/1000-tsSec>82800)?['all']:['day','all'];
- const previewNorm=normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim();
- const bodyMatches=fullText=>{
-  if(!previewNorm)return true;
-  const fullNorm=normMailText(fullText);
-  return fullNorm.startsWith(previewNorm)||(previewNorm.length>=24&&fullNorm.includes(previewNorm.slice(0,80)));
- };
  const readJson=async url=>{
   const response=await fetch(url,{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal});
   let data=null;
   try{data=await response.json();}catch(_){}
   if(response.status===503&&data?.error==='peer_relay_unavailable')throw Error('Other machine unavailable.');
   return {status:response.status,ok:response.ok,data};
+ };
+ const previewNorm=normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim();
+ if(!previewNorm)throw Error('Full Mail unavailable.');
+ const bodyMatches=fullText=>{
+  const fullNorm=normMailText(fullText);
+  return fullNorm.startsWith(previewNorm)||(previewNorm.length>=24&&fullNorm.includes(previewNorm.slice(0,80)));
  };
  for(const win of windows){
   const query=new URLSearchParams({window:win,a:route.a,b:route.b,direction:route.direction});
@@ -934,9 +934,9 @@ async function fetchFullMail(m,ts,signal){
    });
   }
   candidates=candidates.slice(0,5);
+  let matched=null;
   for(let i=0;i<candidates.length;i++){
    const ev=candidates[i];
-   if(!previewNorm&&Number.isFinite(tsSec)&&Math.abs((ev.event_at||0)-tsSec)>600)continue;
    if(i>0&&m.subject&&m.subject!=='(no subject)'){
     const subQuery=new URLSearchParams({window:win,event:ev.key,mode:'subject'});
     const sub=await readJson(route.prefix+'/view/message?'+subQuery);
@@ -946,9 +946,11 @@ async function fetchFullMail(m,ts,signal){
    const msg=await readJson(route.prefix+'/view/message?'+msgQuery);
    if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string')continue;
    if(mailSubjectMatches(m.subject,msg.data.subject)&&bodyMatches(msg.data.body)){
-    return {subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
+    if(matched)throw Error('Full Mail unavailable.');
+    matched={subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
    }
   }
+  if(matched)return matched;
  }
  throw Error('Full Mail unavailable.');
 }

@@ -633,6 +633,9 @@ const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve()
     assert got["previewSuccessState"]["fetchesUsed"] == [
         "/view/mail?window=day&a=SenderAlpha&b=LocalReader&direction=forward",
         f"/view/message?window=day&event={'1' * 32}",
+        # The other nearby event is checked by subject only, so a second body
+        # that also matches the preview cannot be mistaken for this card's Mail.
+        f"/view/message?window=day&event={'2' * 32}&mode=subject",
     ]
     assert got["previewReopened"]["extraFetches"] == 0
     assert got["previewReopened"]["buttonStillAbsent"] is True
@@ -726,3 +729,109 @@ def test_mobile_relay_pair_lookup_warms_unpolled_window_for_full_mail() -> None:
         assert status == 200
         msg = json.loads(raw)
         assert msg["body"] == "Full cross-machine body retrieved via unwarmed relay."
+
+
+def test_full_mail_lookup_never_substitutes_a_nearby_mail() -> None:
+    got = _node(
+        r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const pages = [];
+const messages = {};
+const nowSec = Math.floor(Date.now() / 1000);
+const iso = sec => new Date(sec * 1000).toISOString();
+const kOther = 'a'.repeat(32), kReal = 'b'.repeat(32);
+
+const window = {
+  addEventListener: () => {},
+  OrreryMobileProfile: {
+    forName: () => null,
+    localMachine: () => ({slug: 'host-a', name: 'host-a'}),
+    target: () => null,
+  },
+};
+const sandbox = {
+  window, globalThis: null,
+  document: {hidden: false, addEventListener: () => {}},
+  URLSearchParams, AbortController, Date, Math, JSON, Error, RegExp, Promise,
+  Object, Array, Map, Set, String, Number, Boolean, WeakMap,
+  setTimeout: () => 0, clearTimeout: () => {},
+  fetch: async url => {
+    const query = new URL(url, 'https://x').searchParams;
+    const ok = data => ({ok: true, status: 200, json: async () => data});
+    if (url.startsWith('/view/mail?')) {
+      const page = pages.find(p => p.window === query.get('window'));
+      return ok({window: query.get('window'), events: page ? page.events : []});
+    }
+    if (url.startsWith('/view/message?')) {
+      const body = messages[query.get('event')];
+      if (body === undefined) return {ok: false, status: 410, json: async () => ({error: 'mail_event_or_cursor_expired'})};
+      return ok({event: {key: query.get('event')}, subject: 'Same subject', body, body_truncated: false});
+    }
+    return {ok: false, status: 404, json: async () => ({error: 'not_found'})};
+  },
+};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+let source = fs.readFileSync('dashboard/mobile/conversation.js', 'utf8');
+source = source.replace(
+  'window.OrreryMobileConversation={',
+  'window.__fullMailTest={fetchFullMail,setBase:v=>{baseName=v;name=v;}};window.OrreryMobileConversation={'
+);
+vm.runInContext(source, sandbox, {filename: 'conversation.js'});
+sandbox.window.__fullMailTest.setBase('LocalReader');
+
+const card = (ts, body) => ({
+  direction: 'received', sender: 'Sender', recipients: ['LocalReader'],
+  subject: 'Same subject', importance: 'normal', coverage: body ? 'preview' : 'complete',
+  body, truncated: false,
+});
+const attempt = async (ts, body) => {
+  try {
+    const value = await sandbox.window.__fullMailTest.fetchFullMail(card(ts, body), ts, new AbortController().signal);
+    return {ok: true, body: value.body};
+  } catch (error) {
+    return {ok: false, error: error.message};
+  }
+};
+
+(async () => {
+  // (1) Only a different Mail exists 15 seconds before the card, same subject,
+  // empty preview: it must not be shown as this card's full Mail.
+  const ts1 = iso(nowSec - 30);
+  pages.push({window: 'day', events: [{key: kOther, event_at: nowSec - 15}]});
+  messages[kOther] = 'Body of the other Mail.';
+  const nearbyOnly = await attempt(ts1, '');
+
+  // (2) Another Mail is at the same time and the real one is 20 seconds
+  // before, with an empty preview: this cannot be disambiguated.
+  const ts2 = iso(nowSec - 30);
+  pages.length = 0;
+  pages.push({window: 'day', events: [
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 20},
+  ]});
+  messages[kReal] = 'Body of the real Mail.';
+  const sameTime = await attempt(ts2, '');
+
+  // (3) With a preview, the matching Mail is selected even when a different
+  // Mail with the same subject is closer in time.
+  const ts3 = iso(nowSec - 30);
+  pages.length = 0;
+  pages.push({window: 'day', events: [
+    {key: kOther, event_at: nowSec},
+    {key: kReal, event_at: nowSec - 20},
+  ]});
+  messages[kOther] = 'A different full body.';
+  messages[kReal] = 'Real preview text and the rest of the body.';
+  const previewPicksReal = await attempt(ts3, 'Real preview text');
+
+  console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal}));
+})();
+"""
+    )
+
+    assert got["nearbyOnly"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["sameTime"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["previewPicksReal"] == {"ok": True, "body": "Real preview text and the rest of the body."}
