@@ -25,8 +25,27 @@ _DEEPSEEK_EFFORTS = ('none', 'low', 'high', 'max')
 _GO_EFFORTS = {'deepseek-v4.1-flash': ('low', 'high', 'max'),
                'deepseek-v4-pro': ('high', 'max')}
 _STRATA_QWEN_EFFORTS = ('none', 'low', 'medium', 'high')
+# YASAKANI v0.7.1 Qwen4. The native alias table folds medium/max into these
+# four wire levels; `off` disables thinking, and omitted effort means high.
+# dsh's Anthropic Messages route carries output_config.effort including xhigh;
+# Hermes' native vocabulary spells the disabled level `none`.
+_QWEN4_MODEL = 'yasakani-qwen4-35b-a3b'
+_QWEN4_EFFORTS = ('off', 'low', 'high', 'xhigh')
+_QWEN4_DEFAULT = 'high'
+_QWEN4_DSH_WIRE = ('off', 'low', 'high', 'xhigh')
 _NATIVE_WIRE_EFFORTS = {'dsh': ('off', 'low', 'high', 'max'),
                         'hermes': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
+
+
+def known_model_efforts(model):
+    """Reviewed effort levels for a model whose endpoint reports none.
+
+    Only models with a checked native declaration belong here. Returning
+    (None, None) means unreported, never "no effort".
+    """
+    if model == _QWEN4_MODEL:
+        return list(_QWEN4_EFFORTS), _QWEN4_DEFAULT
+    return None, None
 
 
 def native_live_efforts(manifest, launch):
@@ -36,7 +55,7 @@ def native_live_efforts(manifest, launch):
     levels. Discovery is performed at launch, never while building the roster.
     """
     harness, backend, model = (launch.get(key) for key in ('program', 'backend_id', 'model'))
-    wire = _NATIVE_WIRE_EFFORTS[harness]
+    wire = _QWEN4_DSH_WIRE if harness == 'dsh' and model == _QWEN4_MODEL else _NATIVE_WIRE_EFFORTS[harness]
     try:
         kind, spec = CONNECTIONS['resolve_connection'](manifest, backend)
     except (ValueError, TypeError, KeyError):
@@ -44,7 +63,12 @@ def native_live_efforts(manifest, launch):
     declared, default = declared_efforts(spec, model)
     reported = launch.get('server_efforts')
     if reported is None:
-        if spec.get('model_source') == GO_MODEL_SOURCE:
+        known_levels, known_default = known_model_efforts(model)
+        if known_levels:
+            reported = known_levels
+            if declared is None and default is None:
+                default = known_default
+        elif spec.get('model_source') == GO_MODEL_SOURCE:
             reported = _GO_EFFORTS.get(model)
         elif backend == 'deepseek' and model in ('deepseek-flash', 'deepseek-v4-pro'):
             reported = _DEEPSEEK_EFFORTS
@@ -235,12 +259,16 @@ def standard_catalog(config_file, *, mode):
         # A declared list fills only what the harness did not report.
         for row in provider['models']:
             levels, default_effort = declared_efforts(backends[backend], row['id'])
+            source = 'config'
+            if not levels:
+                levels, default_effort = known_model_efforts(row['id'])
+                source = 'harness'
             if not levels:
                 continue
             for harness in row['harnesses']:
                 if harness.get('efforts') is None:
                     harness.update({'efforts': levels, 'default_effort': default_effort,
-                                    'effort_source': 'config'})
+                                    'effort_source': source})
     result = [provider for provider in providers if provider['models']]
     for backend, kind, spec in CONNECTIONS['declared_connections'](manifest):
         source = spec.get('model_source')
@@ -301,9 +329,14 @@ def _go_catalog(provider, config, config_file, *, mode):
                'context_source': 'server' if model['context'] else 'unreported',
                'vision': model['vision'], 'harnesses': harnesses}
         levels, default_effort = declared_efforts(config, model['id'])
+        if not levels:
+            levels, default_effort = known_model_efforts(model['id'])
+            source = 'harness'
+        else:
+            source = 'config'
         if levels:
             row.update({'efforts': levels, 'default_effort': default_effort,
-                        'effort_source': 'config'})
+                        'effort_source': source})
         models.append(row)
     return {**provider, 'models': models, 'model_error': None}
 
@@ -370,9 +403,14 @@ def discover_catalog(providers, config_file, *, mode):
                         'model_state': model['model_state'], 'context': context,
                         'context_source': source, 'harnesses': harnesses}
                     levels, default_effort = declared_efforts(config, model['id'])
+                    if not levels:
+                        levels, default_effort = known_model_efforts(model['id'])
+                        source = 'harness'
+                    else:
+                        source = 'config'
                     if levels:
                         row.update({'efforts': levels, 'default_effort': default_effort,
-                                    'effort_source': 'config'})
+                                    'effort_source': source})
                     public['models'].append(row)
             public['model_error'] = None if public['models'] else 'model_discovery_failed'
         except (ValueError, OSError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as error:
