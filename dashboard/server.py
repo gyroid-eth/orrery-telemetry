@@ -57,7 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 74
+API_GENERATION = 75
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -13704,7 +13704,9 @@ def spawn_names_payload() -> dict:
         "naming": "adjective-scientist",
         "dirs": dirs,
         "native_browser_dirs": _native_browser_directories(dirs) if local_catalog and not FRESH_MODE else [],
+        "api": API_GENERATION,
         "supports_browser_off": not FRESH_MODE,
+        "supports_efficient_file_io": not (FRESH_MODE or GLOBAL_MODE),
         **(_spawn_browser_catalog() if not FRESH_MODE else {}),
         "models": list(claude_models),
         "default_model": claude_default,
@@ -14510,6 +14512,9 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
         args += ["--tools", "no-browser"]
     if "browser_mode" in tools:
         args += ["--tools", "browser-mode:" + tools["browser_mode"]]
+    if "efficient_file_io" in tools:
+        mode = "on" if tools["efficient_file_io"] else "off"
+        args += ["--tools", "efficient-file-io:" + mode]
     if "personal_browser" in tools:
         args += ["--tools", "browser-personal:" + tools["personal_browser"]]
     if "browser_profile" in tools:
@@ -15323,7 +15328,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     env.pop("AGENTSTACK_CLAUDE_CHILD_CHROME_DEVICE", None)
     # The standard launcher resolves defaults in the final working directory.
     # Explicit base or tools already take precedence via _spawn_tools_args.
-    if spec.provider not in ("claude", "codex") and spec.program not in harness_runtime.HARNESSES:
+    if spec.provider not in ("claude", "codex", "gemini") and spec.program not in harness_runtime.HARNESSES:
         env.pop("AGENTSTACK_CHILD_DEFAULT_TOOLS", None)
     if spec.provider == "codex" and not env.get("AGENTSTACK_PYTHON", "").strip():
         # Direct development servers need the same interpreter as the API;

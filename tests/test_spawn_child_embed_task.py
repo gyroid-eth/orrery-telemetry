@@ -484,8 +484,9 @@ def test_unreadable_task_file_fails_clearly(tmp_path: pathlib.Path) -> None:
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("file_io", [None, "off", "on"])
 def test_task_file_is_embedded_literally_for_both_launch_paths(
-    tmp_path: pathlib.Path, codex: bool,
+    tmp_path: pathlib.Path, codex: bool, file_io: str | None,
 ) -> None:
     env, workdir = _fake_launch_env(tmp_path, codex=codex)
     task_file = tmp_path / "task.md"
@@ -516,6 +517,8 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
         "--child-token-file", str(handoff),
         "--embed-task", "--task-file", str(task_file),
     ]
+    if file_io:
+        args.extend(["--tools", f"efficient-file-io:{file_io}"])
     if codex:
         args.append("--codex")
         # A positional TASK remains accepted for compatibility but loses to the
@@ -560,6 +563,7 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
     assert "project_key は /shared/project" in injected
     assert "ORRERY Mail の send_message（Claude Code の SendMessage ではない）で ParentAgent に報告してください" in injected
     assert "Capability notice:" not in injected
+    assert ("reserve every target before running a script" in injected) == (file_io == "on")
     assert "launch prompt is canonical; do not send task mail" in result.stderr
     assert not backtick_marker.exists()
     assert not dollar_marker.exists()
