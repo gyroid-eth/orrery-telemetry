@@ -1,6 +1,8 @@
 """Live effort on the native slash command, after the launch the user saw."""
+import json
 import os
 import runpy
+import time
 from pathlib import Path
 
 import pytest
@@ -188,3 +190,99 @@ def test_desktop_card_explains_unselectable_effort(demo_page):
       wrapper.innerHTML = bay(row, 0);
       return wrapper.querySelector('.kv').textContent.includes('This model has no selectable effort.');
     })()''')
+
+def _private_json(path, payload):
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    os.chmod(path, 0o600)
+
+
+def test_qwen4_declares_four_levels_and_high_default():
+    launch = {'backend_id': 'strata', 'model': 'yasakani-qwen4-35b-a3b'}
+    assert managed_catalog.known_model_efforts('yasakani-qwen4-35b-a3b') == (
+        ['off', 'low', 'high', 'xhigh'], 'high')
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='dsh')) == (
+        ['off', 'low', 'high', 'xhigh'], 'high')
+    # Hermes' native vocabulary spells the disabled level `none`; xhigh is
+    # supported, medium/max are aliases and are not separate slider steps.
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='hermes')) == (
+        ['none', 'low', 'high', 'xhigh'], 'high')
+
+
+def test_qwen4_manifest_declaration_is_still_intersected_with_the_wire():
+    manifest = {'backends': {'strata': {
+        'kind': 'strata', 'efforts': ['off', 'low', 'high', 'xhigh'],
+        'default_effort': 'low'}}}
+    launch = {'backend_id': 'strata', 'model': 'yasakani-qwen4-35b-a3b'}
+    assert managed_catalog.native_live_efforts(
+        manifest, dict(launch, program='dsh')) == (['off', 'low', 'high', 'xhigh'], 'low')
+    # A declared level outside the native wire is not offered.
+    manifest['backends']['strata']['efforts'] = ['off', 'low', 'medium', 'max']
+    assert managed_catalog.native_live_efforts(
+        manifest, dict(launch, program='dsh')) == (['off', 'low'], 'low')
+
+
+def _dsh_card(monkeypatch, tmp_path, *, launch=None, levels=('low', 'high', 'max'), default=None):
+    monkeypatch.setattr(server, '_native_effort_levels',
+                        lambda _launch, live=True: (tuple(levels), default))
+    state = {'harness_state_dir': str(tmp_path)}
+    return server._native_effort_card(
+        {'program': 'dsh', 'model': 'deepseek-v4.1-flash', **(launch or {})},
+        state, None, True)
+
+
+def test_dsh_card_uses_launch_effort_when_footer_is_missing(monkeypatch, tmp_path):
+    effort, fields = _dsh_card(monkeypatch, tmp_path, launch={'effort': 'low'})
+    assert effort == 'low'
+    assert fields['effort_source'] == 'config'
+
+
+def test_dsh_card_uses_the_adapter_default_when_launch_omits_effort(monkeypatch, tmp_path):
+    # dsh-llm-deepseek defaults to high unless the connection overrides it.
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert effort == 'high'
+    assert fields['effort_source'] == 'default'
+
+
+def test_dsh_card_prefers_slider_evidence_and_tracks_pending_then_applied(monkeypatch, tmp_path):
+    _private_json(tmp_path / 'effort-capability.json', {'version': 1})
+    # The slider's real write: pending first, then the override the plugin reads.
+    server._write_effort_state(str(tmp_path), 'max', 2)
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert (effort, fields['effort_source']) == ('max', 'pending')
+    assert fields['effort_live'] is True
+    _private_json(tmp_path / 'effort-applied.json',
+                  {'value': 'max', 'at': time.time(), 'revision': 2})
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert (effort, fields['effort_source']) == ('max', 'applied')
+
+
+def test_dsh_card_reads_the_tui_effort_file_when_the_footer_is_blank(monkeypatch, tmp_path):
+    (tmp_path / 'tui').mkdir()
+    # dsh-tui writes this file itself with ordinary permissions, not 0600.
+    (tmp_path / 'tui' / 'effort.json').write_text(json.dumps({'effort': 'low'}))
+    os.chmod(tmp_path / 'tui' / 'effort.json', 0o644)
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert (effort, fields['effort_source']) == ('low', 'observed')
+
+
+def test_dsh_card_dashboard_override_beats_the_tui_effort_file(monkeypatch, tmp_path):
+    (tmp_path / 'tui').mkdir()
+    _private_json(tmp_path / 'tui' / 'effort.json', {'effort': 'low'})
+    _private_json(tmp_path / 'effort-capability.json', {'version': 1})
+    server._write_effort_state(str(tmp_path), 'max', 2)
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert (effort, fields['effort_source']) == ('max', 'pending')
+    # Reset removes the dashboard override; the TUI /effort value is current.
+    server._write_effort_state(str(tmp_path), None, 3)
+    effort, fields = _dsh_card(monkeypatch, tmp_path)
+    assert effort == 'low' and fields['effort_source'] == 'observed'
+
+
+def test_dsh_card_does_not_show_a_level_outside_the_slider(monkeypatch, tmp_path):
+    effort, fields = _dsh_card(monkeypatch, tmp_path, launch={'effort': 'ultra'},
+                               levels=('low', 'high'), default=None)
+    assert effort == 'high'
+    assert fields['effort_source'] == 'default'
+    effort, fields = _dsh_card(monkeypatch, tmp_path, launch={'effort': 'ultra'},
+                               levels=('low', 'max'), default=None)
+    assert effort is None and 'effort_source' not in fields
