@@ -335,6 +335,7 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 ("/view/terminal/approve", {}),
                 ("/view/terminal/answer", {}),
                 ("/view/terminal/escape", {}),
+                ("/view/terminal/session", {}),
             ):
                 st, _, raw = _mobile_req(
                     port,
@@ -409,7 +410,6 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
                 ("GET", "/view/peer-relay/host-b/view/push", None),
                 ("POST", "/view/peer-relay/host-b/view/push/save", b"{}"),
                 ("GET", "/view/peer-relay/host-b/view/terminal/session", None),
-                ("POST", "/view/peer-relay/host-b/view/terminal/session", b"{}"),
                 ("GET", "/view/peer-relay/host-b/api/agents", None),
                 ("POST", "/view/peer-relay/host-b/api/spawn", b"{}"),
                 ("GET", "/view/peer-relay/host-b/view/terminal/commit", None),
@@ -497,6 +497,27 @@ def test_peer_relay_read_allowlists_include_mail_and_edge_routes_only() -> None:
 # ---------------------------------------------------------------------------
 # 3. Mobile UI wiring tests (count strip, grouped headers, remote Reader)
 # ---------------------------------------------------------------------------
+
+
+def test_peer_relay_allows_scoped_session_controls_for_remote_exit() -> None:
+    """A peer may view and exit its own session through the scoped ticket path.
+
+    The desktop loader posts /view/terminal/session to the peer relay. Every
+    proxy layer must pass that one allowlisted tail through; the mobile input
+    contract still decides whether the session can be exited.
+    """
+    from dashboard import mobile_relay, server
+    package_src = ROOT / "packages" / "agentstack_mail" / "src"
+    if str(package_src) not in sys.path:
+        sys.path.insert(0, str(package_src))
+    from agentstack_mail import peer_mail
+
+    for paths in (
+        mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS,
+        server._PEER_RELAY_ALLOWED_POST_PATHS,
+        peer_mail.RELAY_ALLOWED_POST_PATHS,
+    ):
+        assert "/view/terminal/session" in paths
 
 
 def test_mobile_ui_count_strip_grouped_headers_and_remote_reader_wiring() -> None:
