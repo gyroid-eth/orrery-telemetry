@@ -2760,7 +2760,7 @@ def _cached_binding_json(path: str, *, fs=None) -> dict:
 
 
 def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index,
-                             mail_db_version, transcript_path: str | None, fs=None) -> tuple:
+                             transcript_path: str | None, fs=None) -> tuple:
     fv = fs.file_version if fs is not None else file_version
     di = fs.directory_identity if fs is not None else directory_identity
     rp = fs.realpath if fs is not None else os.path.realpath
@@ -2769,7 +2769,7 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
         index_ver = getattr(claude_index, "version", None)
         rec = claude_index.records.get(aid) if claude_index is not None else None
         tpath = transcript_path or (rec.get("transcript_path") if isinstance(rec, dict) else None)
-        return (mail_db_version, index_ver, CLAUDE_PROJECTS, fv(tpath) if isinstance(tpath, str) else None)
+        return (index_ver, CLAUDE_PROJECTS, fv(tpath) if isinstance(tpath, str) else None)
     if program in {"codex", "codex-cli"}:
         launch_path = os.path.join(CODEX_LAUNCH_DIR, f"{aid}.json")
         index_path = os.path.join(SESSION_INDEX_DIR, f"{aid}.json")
@@ -2779,7 +2779,7 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
             rec = _cached_binding_json(index_path, fs=fs)
             if isinstance(rec.get("transcript_path"), str):
                 tpath = rec["transcript_path"]
-        return (mail_db_version, fv(launch_path), index_ver, fv(tpath) if tpath else None)
+        return (fv(launch_path), index_ver, fv(tpath) if tpath else None)
     install = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
     local_conn = fv(os.path.join(install, "connections", "local.json"))
     if program == "dsh":
@@ -2797,7 +2797,7 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
                 tpath = claim["transcript_path"]
         lock = fv(os.path.join(state_dir, f"dsh-history-{launch_id}.lock")) if (state_dir and launch_id) else None
         conflict = fv(os.path.join(state_dir, f"dsh-history-{launch_id}.conflict")) if (state_dir and launch_id) else None
-        return (mail_db_version, di(RUNTIME_DIR), local_conn, index_ver, receipt, lock, conflict,
+        return (di(RUNTIME_DIR), local_conn, index_ver, receipt, lock, conflict,
                 fv(tpath) if tpath else None)
     if program == "hermes":
         children = os.path.join(RUNTIME_DIR, "child-agents")
@@ -2816,7 +2816,7 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
         db_vers = (fv(db_path), fv(db_path + "-wal"), fv(db_path + "-journal")) if db_path else ()
         pending = (fv(os.path.join(children, f".{name}.registration-pending.json")),
                    fv(os.path.join(children, f".{name}.legacy-migration.json")))
-        return (mail_db_version, di(RUNTIME_DIR), local_conn,
+        return (di(RUNTIME_DIR), local_conn,
                 os.environ.get("AGENTSTACK_TOOLS_CHANGE_GENERATION", ""),
                 state_ver, pending, native_dir, native_vers, db_vers)
     if program in agy_history.PROGRAMS:
@@ -2835,16 +2835,16 @@ def _stopped_binding_version(program: str, name: str, reg: dict, *, claude_index
                 claim = _cached_binding_json(active, fs=fs)
                 if isinstance(claim.get("transcript_path"), str):
                     tpath = claim["transcript_path"]
-        return (mail_db_version, di(RUNTIME_DIR), local_conn, index_ver, receipt, proof,
+        return (di(RUNTIME_DIR), local_conn, index_ver, receipt, proof,
                 fv(tpath) if tpath else None)
-    return (mail_db_version,)
+    return ()
 
 
 def _history_binding_fields(row: dict, *, now: float, claude_index=None, session_state=None,
                             reuse_stopped: bool = False, include_activity: bool = False,
                             include_decode: bool = False, cache_files: bool = False,
                             versioned_stopped: bool = False, registration: dict | None = None,
-                            mail_db_version=None, fs=None) -> dict:
+                            fs=None) -> dict:
     """The conversation-record binding fields of one roster row.
 
     The single place build_agents() and history_binding_row() take them from,
@@ -2866,7 +2866,7 @@ def _history_binding_fields(row: dict, *, now: float, claude_index=None, session
             key,
             lambda tpath, cur_fs: _stopped_binding_version(
                 program, row["name"], registration, claude_index=claude_index,
-                mail_db_version=mail_db_version, transcript_path=tpath, fs=cur_fs),
+                transcript_path=tpath, fs=cur_fs),
             lambda: _history_binding_fields(
                 row, now=now, claude_index=claude_index, session_state=None,
                 reuse_stopped=False, include_activity=False, include_decode=False,
@@ -4349,7 +4349,6 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     physical_db = os.path.realpath(DB_PATH) if DB_PATH else None
     physical_children = os.path.join(os.path.realpath(RUNTIME_DIR), "child-agents")
     poll_fs = _PollFsCache()
-    mail_db_ver = (poll_fs.file_version(physical_db), poll_fs.file_version(physical_db + "-wal")) if physical_db else None
     cache_scope = (DB_PATH, physical_db, poll_fs.directory_identity(physical_db) if physical_db else None, project_key,
                    getattr(_INSTANCE_SCOPE, "mail_instance_id", None),
                    getattr(_INSTANCE_SCOPE, "internal_keys", None),
@@ -4531,7 +4530,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
                                               session_state=session, reuse_stopped=not deferred and owner is None,
                                               versioned_stopped=bool(owner and registration and not deferred),
-                                              registration=registration, mail_db_version=mail_db_ver, fs=poll_fs,
+                                              registration=registration, fs=poll_fs,
                                               include_activity=live_tmux, include_decode=live_tmux,
                                               cache_files=True)
         if live_tmux:

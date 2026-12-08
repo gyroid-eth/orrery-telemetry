@@ -1673,3 +1673,53 @@ def test_remember_exact_claude_transcript_skips_redundant_invalidation(monkeypat
     assert invalidated == ["WorkerA"]
     server._remember_exact_claude_transcript("WorkerA", "/tmp/b.jsonl", gen)
     assert invalidated == ["WorkerA", "WorkerA"]
+
+
+def test_stopped_bindings_survive_unrelated_mail_write_and_reflect_stop_resume(mixed_roster, http, monkeypatch):
+    """Unrelated Mail DB writes do not invalidate stopped bindings; stop/resume reflects next poll."""
+    db, _, _, sessions, names = mixed_roster(
+        {"claude-code": 1, "codex-cli": 1, "dsh": 1, "hermes": 1, "antigravity": 1}, running=1)
+    live_name = next(iter(sessions))
+    stopped_name = names["claude-code"][0]
+
+    initial = named_rows(http())
+    assert initial[live_name]["running"] is True
+    assert initial[stopped_name]["running"] is False
+
+    calls = []
+    for mod, attr in (
+        (server.dsh_history, "binding"),
+        (server.hermes_history, "history_binding"),
+        (server.agy_history, "binding"),
+        (server, "_claude_history_binding"),
+        (server, "_codex_history_binding"),
+    ):
+        real = getattr(mod, attr)
+
+        def wrap(fn, label):
+            def inner(*args, **kwargs):
+                calls.append(label)
+                return fn(*args, **kwargs)
+            return inner
+
+        monkeypatch.setattr(mod, attr, wrap(real, attr))
+
+    # 1. Unrelated Mail write (modifies mail.sqlite3-wal) must NOT re-bind any stopped provider.
+    with sqlite3.connect(db) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("INSERT INTO messages VALUES (9001, 1, 1, 'Ping', 'Body', '2026-12-08T00:00:00+00:00', 'normal')")
+        con.commit()
+    assert named_rows(http()) == initial
+    assert calls == ["_claude_history_binding"]
+
+    # 2. Running agent stops -> immediately appears stopped on the next poll.
+    saved_session = sessions.pop(live_name)
+    after_stop = named_rows(http())
+    assert after_stop[live_name]["running"] is False
+    assert after_stop[live_name]["category"] == "gone"
+
+    # 3. Stopped agent resumes -> immediately appears running on the next poll.
+    sessions[stopped_name] = dict(saved_session)
+    after_resume = named_rows(http())
+    assert after_resume[stopped_name]["running"] is True
+    assert after_resume[stopped_name]["category"] == "agent"
