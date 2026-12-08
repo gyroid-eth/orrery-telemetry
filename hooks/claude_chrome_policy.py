@@ -45,6 +45,7 @@ Usage:
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import glob
 import importlib.util
 import json
@@ -68,13 +69,23 @@ class RecordError(ValueError):
 
 
 def _child_tools():
-    """hooks/child_tools.py next to this file (the dashboard loads us by path)."""
+    """Use the current sibling helper to validate a saved tools selection."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "child_tools.py")
+    info = os.stat(path)
+    version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return _load_child_tools(path, version)
+
+
+@lru_cache(maxsize=4)
+def _load_child_tools(path, version):
     spec = importlib.util.spec_from_file_location("agentstack_child_tools", path)
     if spec is None or spec.loader is None:
         raise RecordError("child_tools.py is unavailable")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # A same-size replacement can preserve mtime. Read current source when the
+    # file version changes instead of accepting timestamp-based bytecode.
+    source = spec.loader.get_data(path)
+    exec(compile(source, path, "exec", dont_inherit=True), module.__dict__)
     return module
 
 

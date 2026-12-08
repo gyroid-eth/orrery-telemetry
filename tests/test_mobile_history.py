@@ -466,7 +466,7 @@ def test_conversation_source_has_no_html_sinks():
     media = source.split('function nativeDocumentMedia(value,label,page){', 1)[1].split('\nfunction ', 1)[0]
     assert "REF=/^[a-f0-9]{32}$/" in source
     assert "if(!REF.test(value.media_ref??''))return null;" in media
-    assert "const url='/view/conversation/document-media?name='+encodeURIComponent(name)+'&ref='+value.media_ref;" in media
+    assert "const url=relayPrefix+'/view/conversation/document-media?name='+encodeURIComponent(baseName)+'&ref='+value.media_ref;" in media
     assert "if(value.kind==='video'&&/^video\\/(?:mp4|quicktime|webm)$/.test(value.mime))" in media
     assert "if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;" in media
     assert "const destination=url+(/^[1-9]\\d{0,8}$/.test(page??'')?'#page='+page:'');" in media
@@ -1092,3 +1092,20 @@ def test_relay_path_route_probes_and_previews_a_known_agent():
             assert request({'name': 'Vega', 'texts': []})[0] == 400
             status, value = request({'name': 'Vega', 'texts': ['/' + 'x' * 1000] * 20})
             assert status == 200 and value['paths'] == [None] * 20
+
+
+def test_phone_prefers_the_conversation_machine_and_opens_local_machine_names_locally():
+    run(r'''
+      const known=['Beta','Beta@host-b','Beta@host-a'];
+      context.OrreryMobileProfile={forName:n=>known.includes(n)?{name:n}:null,target:()=>null,
+        localMachine:()=>({slug:'host-a',name:'host-a'})};
+      const mail={direction:'received',sender:'Beta',recipients:['Beta@host-a'],subject:'Peer',
+        importance:'normal',coverage:'complete',body:'Body'};
+      reply=async()=>({body:{ok:true,agent:'RemoteBeta',older:null,limited:false,
+        events:[{id:'m1',kind:'mail',role:'assistant',text:'',ts:'',mail:[mail]}]}});
+      const root=C.mount('RemoteBeta',{machineSlug:'host-b'});body.append(root);await settle();
+      const names=root.querySelectorAll('.conversation-mail-peer')
+        .map(b=>b.querySelector('.conversation-mail-mark').dataset.peerName);
+      assert.deepEqual(names,['Beta@host-b','Beta']);
+      C.unmount();
+    ''')

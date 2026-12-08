@@ -1,4 +1,4 @@
-"""Reference composition and pasted line endings share one validation note."""
+"""Reference composition keeps body line breaks and removes only trailing ones."""
 import pytest
 
 from mobile_reader_browser import phone
@@ -28,7 +28,29 @@ def test_reference_reply_strips_trailing_newlines_before_one_send(phone):
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
-@pytest.mark.parametrize('text,reason',[(COMMAND+'\nsecond command','Line breaks cannot be sent'),('x'*4097,'4096 bytes')])
+def test_reference_reply_keeps_internal_line_breaks_in_one_payload(phone):
+    client,js,wait,state=setup(phone)
+    stage(client,js,wait)
+    draft(js,'first command\r\nsecond command\nthird command')
+    assert js("!document.querySelector('#terminal-review').disabled")
+    assert js("document.querySelector('#terminal-input-error').hidden")
+    capture(client,'combined-reference-multiline-ready')
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')!==null")
+    payload=js("document.querySelector('.terminal-exact').textContent")
+    assert payload.startswith('Reference: SampleAgent · assistant · ')
+    assert 'Recorded message: reference' in payload
+    assert payload.endswith(' | Reply: first command\nsecond command\nthird command')
+    assert '\r' not in payload
+    capture(client,'combined-reference-multiline-review')
+    assert [body['text'] for op,body in state['calls'] if op=='prepare']==[payload]
+    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    assert state['draft']==payload
+    assert sum(op=='commit' for op,_ in state['calls'])==1
+
+
+@pytest.mark.parametrize('text,reason',[('x'*4097,'4096 bytes')])
 def test_reference_input_has_one_shared_validation_note(phone,text,reason):
     client,js,wait,state=setup(phone)
     stage(client,js,wait);draft(js,text)
@@ -37,7 +59,6 @@ def test_reference_input_has_one_shared_validation_note(phone,text,reason):
     assert reason in js("document.querySelector('#terminal-input-error').textContent")
     assert js("document.querySelector('.reader-reference-card .terminal-input-error')===null")
     assert js("document.querySelector('.reader-reference-error')===null")
-    if '\n' in text:capture(client,'combined-reference-internal-newline')
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
 
 

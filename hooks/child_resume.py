@@ -38,6 +38,10 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 # The Mail proxy's agent-name rule (mcp_server._AGENT_NAME); it refuses to
 # start with any other parent name.
 PROXY_AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
+PROXY_PARENT_AGENT = re.compile(
+    rf"(?:{PROXY_AGENT_NAME.pattern}|[A-Za-z][A-Za-z0-9_-]{{0,127}}@"
+    r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63})"
+)
 CODEX_PROGRAMS = {"codex", "codex-cli"}
 CLAUDE_PROGRAMS = {"claude", "claude-code"}
 HARNESS_PROGRAMS = {"dsh", "hermes"}
@@ -560,7 +564,7 @@ def prepare_active_state(
     state_path, token_path, _home, _mcp, lock_path = _paths(runtime_dir, agent_name)
     if mcp_profile not in MCP_PROFILES:
         raise ResumeStateError("config_unrestorable", "invalid Codex MCP profile")
-    if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
+    if parent_agent and not PROXY_PARENT_AGENT.fullmatch(parent_agent):
         raise ResumeStateError("invalid_identity", "The parent name cannot be given to the Mail proxy")
     with _AgentLock(lock_path, exclusive=True):
         if _legacy_pending(state_path).exists() or _legacy_pending(state_path).is_symlink():
@@ -1042,6 +1046,25 @@ def cancel_resume(
         _atomic_json(state_path, state)
 
 
+def _native_connection_rules():
+    path = Path(__file__).with_name("native_connections.py")
+    info = path.stat()
+    version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return _load_native_connection_rules(str(path), version)
+
+
+@lru_cache(maxsize=4)
+def _load_native_connection_rules(path, version):
+    spec = importlib.util.spec_from_file_location("_resume_connection_rules", path)
+    if spec is None or spec.loader is None:
+        raise OSError("native_connections.py is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    # The file version can change while timestamp-based bytecode stays valid.
+    source = spec.loader.get_data(path)
+    exec(compile(source, path, "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
 def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Read this child's own native ID and configuration, never a latest ID.
 
@@ -1050,9 +1073,7 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
     """
     name, harness = state.get('agent_name'), state.get('program')
     try:
-        spec = importlib.util.spec_from_file_location('_resume_connection_rules', Path(__file__).with_name('native_connections.py'))
-        connections = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(connections)
+        connections = _native_connection_rules()
         kind_args = {'kind': state['harness_backend_kind']} if 'harness_backend_kind' in state else {}
         kind = connections.connection_kind(state.get('harness_backend'), **kind_args)
     except ValueError:
@@ -2710,7 +2731,7 @@ def _build_home_unlocked(
 ) -> Path:
     if not SAFE_NAME.fullmatch(child) or mcp_profile not in MCP_PROFILES:
         raise ValueError("invalid child identity or MCP profile")
-    if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
+    if parent_agent and not PROXY_PARENT_AGENT.fullmatch(parent_agent):
         raise ValueError("the parent agent name cannot be given to the Mail proxy")
     # Child launches must apply the selected tools on both spawn and resume.
     # Standalone launches keep the user's tool settings.
@@ -2845,6 +2866,7 @@ def _build_home_unlocked(
             "bootstrap",
             "fetch_inbox",
             "send_message",
+            "reply_message",
             "acknowledge_message",
             "reserve_files",
             "renew_reservations",
@@ -2998,7 +3020,7 @@ def _recorded_parent(state_path: Path) -> str:
     parent = state.get("parent_agent")
     if parent is None:
         return ""
-    if not isinstance(parent, str) or not PROXY_AGENT_NAME.fullmatch(parent):
+    if not isinstance(parent, str) or not PROXY_PARENT_AGENT.fullmatch(parent):
         raise ValueError("the recorded parent name cannot be given to the Mail proxy")
     return parent
 

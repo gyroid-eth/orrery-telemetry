@@ -1,5 +1,9 @@
 """Mobile launch form and failure copy against a private browser fixture."""
+import base64
 import json
+import os
+from pathlib import Path
+
 import pytest
 
 from dashboard.mobile_spawn import MobileSpawn
@@ -518,3 +522,108 @@ def test_five_harnesses_offer_the_three_computer_use_modes(phone, provider, harn
     wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
     [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
     assert posted['computer'] == 'view' and posted['browser_mode'] == 'temporary'
+
+
+@pytest.mark.parametrize('phone', [(412, 860)], indirect=True)
+def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
+    client, js, wait, state = phone
+    local = dict(MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True),
+                 folder_picker=True)
+    remote_source = {
+        'providers':[{'id':'beta-gpu', 'label':'Beta connection', 'locality':'local',
+                      'models':[{'id':'remote-mini', 'url_index':0, 'url_key':'b' * 64}],
+                      'harnesses':[{'id':'hermes', 'label':'Hermes', 'available':True, 'default':True}]}],
+        'dirs':[{'path':'/remote/work', 'label':'Remote work'}],
+    }
+    remote = dict(MobileSpawn(lambda: remote_source, None, None).catalog('fixture', configurable=True),
+                  folder_picker=True)
+    root = dict(index=0, path='/remote/work', label='Remote work')
+    child = dict(index=1, path='/remote/work/projects', label='projects')
+    state['spawn_catalog'] = local
+    state['peer_snapshot'] = {
+        'configured':True, 'version':1, 'agents':[], 'messages':[],
+        'machines':[
+            {'id':'peer-alpha', 'name':'Alpha', 'slug':'alpha', 'isLocal':True, 'shareable':True,
+             'glyph':'◆', 'glyph_id':'diamond', 'color':'#f2b65a',
+             'connection':{'state':'connected', 'label':'Connected'}},
+            {'id':'peer-beta', 'name':'Beta', 'slug':'beta', 'isLocal':False, 'shareable':True,
+             'glyph':'▲', 'glyph_id':'triangle', 'color':'#68b6d6',
+             'connection':{'state':'connected', 'label':'Connected'}},
+            {'id':'peer-gamma', 'name':'Gamma', 'slug':'gamma', 'isLocal':False, 'shareable':True,
+             'glyph':'⚙', 'glyph_id':'emoji', 'emoji':'⚙', 'color':'#b48ef0',
+             'connection':{'state':'offline', 'label':'Offline'}},
+        ],
+    }
+    state['peer_relay'] = {'beta':{
+        'catalog':remote,
+        'dirs':{0:dict(roots=[root], breadcrumbs=[root], directories=[child], truncated=False)},
+        'search':{(0, 'proj'):dict(directories=[child], truncated=False)},
+        'status':{'state':'ready', 'name':'FixtureCurie'},
+        'receipt':{'state':'launching', 'name':'FixtureCurie'},
+    }}
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    wait("document.querySelectorAll('#spawn-machines .spawn-machine').length===3")
+
+    # The default stays on this machine: the local catalog is used and no
+    # peer-relay URL is touched until another machine is chosen.
+    assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=\"\"]').getAttribute('aria-checked')") == 'true'
+    assert js("document.querySelector('#spawn-model-name').textContent") == 'inkling-2-mini (URL 1)'
+    assert not [call for call in state['get_calls'] if call.startswith('/view/peer-relay/')]
+    assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=gamma]').getAttribute('aria-disabled')") == 'true'
+    assert 'Offline' in js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=gamma]').title")
+    assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').getAttribute('aria-label')") == 'Beta'
+    # The row is name plus colour only: no shape glyphs. A chosen emoji stays.
+    assert js("document.querySelectorAll('#spawn-machines .spawn-machine svg').length") == 0
+    assert js("[...document.querySelectorAll('#spawn-machines .spawn-machine')]"
+              ".some(button => ['◆','▲','●','■','⬢'].some(glyph => button.textContent.includes(glyph)))") is False
+    assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=gamma]').textContent.includes('⚙')") is True
+
+    js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').click()")
+    wait("document.querySelector('#spawn-model-name').textContent === 'remote-mini (URL 1)'")
+    wait("document.querySelector('#spawn-folder-name').textContent === 'work'")
+    assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').getAttribute('aria-checked')") == 'true'
+    shot = os.environ.get('ORRERY_SPAWN_SHOT')
+    if shot:
+        Path(shot).parent.mkdir(parents=True, exist_ok=True)
+        captured = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        Path(shot).write_bytes(base64.b64decode(captured['data']))
+
+    js("document.querySelector('#spawn-folder-chip').click()")
+    wait("document.querySelector('#spawn-folder-list').children.length===1")
+    js("""const search=document.querySelector('#spawn-folder-search');
+        search.value='proj';search.dispatchEvent(new Event('input'));""")
+    wait("document.querySelector('#spawn-folder-list').textContent.includes('projects')")
+    js("""document.querySelector('#spawn-folder-use').click();
+        const task=document.querySelector('#spawn-task');
+        task.value='Check the remote workspace.';
+        task.dispatchEvent(new Event('input'));
+        document.querySelector('#spawn-editor').requestSubmit();""")
+    wait("!document.querySelector('#spawn-review').hidden")
+    assert js("document.querySelector('#spawn-summary .spawn-summary-machine').textContent") == 'Beta'
+    assert js("document.querySelectorAll('#spawn-summary .spawn-summary-machine svg').length") == 0
+
+    js("document.querySelector('#spawn-confirm').click()")
+    wait("document.querySelector('#spawn-notice').textContent.includes('FixtureCurie is ready on Beta.')", timeout=10)
+    peer_gets = [call for call in state['get_calls'] if call.startswith('/view/peer-relay/beta/view/spawn')]
+    assert any(call == '/view/peer-relay/beta/view/spawn' for call in peer_gets), peer_gets
+    assert any(call.startswith('/view/peer-relay/beta/view/spawn/dirs?') for call in peer_gets), peer_gets
+    assert any(call.startswith('/view/peer-relay/beta/view/spawn/dir-search?') for call in peer_gets), peer_gets
+    assert any(call.startswith('/view/peer-relay/beta/view/spawn/status?receipt=') for call in peer_gets), peer_gets
+    [(path, posted)] = state['peer_posts']
+    assert path == '/view/peer-relay/beta/view/spawn'
+    assert remote['models'][posted['model']]['model'] == 'remote-mini'
+    assert remote['directories'][posted['directory']]['path'] == '/remote/work'
+
+    # The result opens that machine's reader with the qualified name.
+    wait("Boolean(OrreryMobileProfile.target('FixtureCurie@beta'))", timeout=16)
+    labels = js("[...document.querySelectorAll('#spawn-result button')].map(button=>button.textContent)")
+    assert labels == ['Open conversation', 'Open terminal', 'Done']
+    js("window.__opened=[];OrreryMobileTerminal.open=(...args)=>window.__opened.push(args)")
+    js("document.querySelector('#spawn-result button:nth-of-type(2)').click()")
+    wait("window.__opened.length===1")
+    assert js("window.__opened[0][0]") == 'FixtureCurie@beta'
+    assert js("window.__opened[0][2]") == 'terminal'
+    assert js("OrreryMobileProfile.target('FixtureCurie@beta')?.relayPrefix") == '/view/peer-relay/beta'
+    # Remote agents carry no local Mail identity; the qualified name is the target.
+    assert js("window.__opened[0][1]") is None

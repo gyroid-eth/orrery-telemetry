@@ -172,3 +172,69 @@ for(const [size,kind] of [[0,'small'],[8,'small'],[1023,'threshold'],
 console.log(JSON.stringify(steps));
 """)
     assert result == 24
+
+
+def test_collision_resolution_uses_the_name_width_when_labels_are_known():
+    """A wide name needs more room than the portrait radius alone provides."""
+    got=node("""
+const map=new Map([
+ ['A',{x:100,y:100,_labelWidth:160}],
+ ['B',{x:120,y:100,_labelWidth:160}],
+]);
+c.separateNodes(map,40);
+const [a,b]=[...map.values()];
+console.log(JSON.stringify({dx:Math.abs(a.x-b.x),dy:Math.abs(a.y-b.y)}));
+""")
+    # Either axis may resolve the overlap, but the boxes must no longer overlap:
+    # names are 160 wide and the label band is ~54 tall.
+    assert got['dx'] >= 159.9 or got['dy'] >= 53.9
+
+
+def test_names_are_lifted_above_medallions_and_follow_the_node():
+    """The label layer must be after every medallion but below attention glyphs."""
+    got=node("""
+class El{
+ constructor(tag,attrs={}){this.tag=tag;this.attrs={...attrs};this.children=[];this.parent=null;}
+ setAttribute(k,v){this.attrs[k]=String(v);}
+ getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null;}
+ appendChild(e){if(e.parent)e.parent.children=e.parent.children.filter(x=>x!==e);this.children.push(e);e.parent=this;return e;}
+ insertBefore(e,before){if(e.parent)e.parent.children=e.parent.children.filter(x=>x!==e);const i=this.children.indexOf(before);this.children.splice(i<0?this.children.length:i,0,e);e.parent=this;return e;}
+ removeChild(e){this.children=this.children.filter(x=>x!==e);if(e.parent===this)e.parent=null;return e;}
+ remove(){if(this.parent)this.parent.removeChild(this);}
+ get firstChild(){return this.children[0]||null;}
+ get lastElementChild(){return this.children[this.children.length-1]||null;}
+ get nextSibling(){if(!this.parent)return null;const i=this.parent.children.indexOf(this);return this.parent.children[i+1]||null;}
+ addEventListener(){}
+ querySelectorAll(){return [];}
+ querySelector(){return null;}
+}
+global.document={createElementNS:(_,t)=>new El(t)};
+function render(name,g){
+ const grp=new El('g',{class:'node '+(g.state||'run')});
+ const text=new El('text',{x:'0',y:'29','text-anchor':'middle'});
+ text.__orreryName=true;text.textContent=name;grp.appendChild(text);
+ return grp;
+}
+const svg=new El('svg');
+const map=new Map([
+ ['A',{x:100,y:100,state:'finished'}],
+ ['B',{x:240,y:100,state:'run',running:true,actState:'question'}],
+]);
+const els=c.buildElements(svg,map,[],[],{widthMultiplier:1,render,events:{}});
+c.paint(map,els,13);
+const order=svg.children.map(el=>el.attrs.class||el.tag);
+const layer=els.labelLayer;
+console.log(JSON.stringify({
+ order,
+ labels:layer.children.length,
+ boxes:layer.children.map(box=>[box.attrs['data-label-for'],box.getAttribute('transform'),box.children[0].textContent]),
+ attention:svg.children.findIndex(el=>el.__orreryAttention),
+ layerAt:svg.children.indexOf(layer),
+}));
+""")
+    assert got['labels']==2
+    assert got['order'][0]=='node finished'
+    assert got['layerAt']<got['attention']
+    assert [box[0] for box in got['boxes']]==['A','B']
+    assert got['boxes'][0][1]=='translate(100.0 100.0)'
+    assert [box[2] for box in got['boxes']]==['A','B']

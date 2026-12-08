@@ -21,7 +21,7 @@ installer が `settings.template.json` を `~/.claude/settings.json` へ merge �
 | `SessionStart` | [`session-start-reminder.sh`](../hooks/session-start-reminder.sh) | 同上。title helper の後 | ORRERY Mail health と既存 identity を確認し、embedded task・bound proxy・raw/direct の優先順位に沿う案内を session context へ出力 |
 | `PreToolUse` / `Edit|Write` | [`check-file-reservation.sh`](../hooks/check-file-reservation.sh) | Claude Code が file edit を実行する直前 | protected root 内の既存 exact path reservation を renew-only で確認。0件は1回だけ再確認し、なお0件なら exit 2 で block |
 | `PreToolUse` / `Edit|Write|Bash` | [`check-agent-registered.sh`](../hooks/check-agent-registered.sh) | edit、write、shell command の直前 | 現在の Claude session が `register_agent` 済みか session flag で検査。未登録なら exit 2 で block |
-| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | shell実行の直前 | model定義の鍵参照と一致する値の取出しを拒否 |
+| `PreToolUse` / `Bash` | [`deny-llm-key-read.sh`](../hooks/deny-llm-key-read.sh) | shell実行の直前 | model定義の鍵参照と一致する値の取出しと、socket を明示しない `tmux kill-server` を拒否 |
 | `PreToolUse` / reservation tools | [`invalidate-release-debounce.sh`](../hooks/invalidate-release-debounce.sh) | file reservation の取得・renew 直前 | 同じ agent/path に対する古い release worker の token を無効化し、新しい reservation が直後に消される競合を防止 |
 | `PostToolUse` / `Edit|Write` | [`release-file-reservation.sh`](../hooks/release-file-reservation.sh) | 成功した file edit の直後 | 既定90秒の grace 後に、guard と同じ project・identity・相対/絶対 path で reservation を release |
 | `PostToolUse` / `register_agent` | [`mark-agent-registered.sh`](../hooks/mark-agent-registered.sh) | `mcp__orrery-mail__register_agent` または互換 tool の応答直後 | 応答を検証し、明示した要求名との完全一致後だけ session flag、session index、pane / tmux metadata を更新 |
@@ -76,6 +76,18 @@ legacy の Claude 子はインストール済みの Bash hook を継承します
 **instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。再開でも使う管理指示は `~/.gemini/config/AGENTS.md` に置きます。
 
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
+
+### tmux server の誤停止防止
+
+管理起動のシェルツールは、`-L` または `-S` を指定しない `tmux kill-server` を実行前に拒否します。子のシェルが `TMUX` を継承している場合、`TMUX_TMPDIR` を設定しても共有 server が選ばれることがあります。隔離した server の作成と停止には、同じ `tmux -L <名前>` を使ってください。シェルで連結したコマンドも判定し、検索語や commit message 内の文字列は通します。
+
+| Harness | 共通判定を呼ぶ経路 |
+| --- | --- |
+| Claude Code | インストール済みの Bash hook、または隔離起動が生成する Bash hook |
+| Codex | ORRERY plugin のシェル鍵読取 hook。plugin を有効にし、人が `/hooks` で承認した状態で新しい Codex process を起動 |
+| Antigravity/Gemini | 対話型の `guard`、または headless の `run_command` hook。headless の子 worktree に追跡済みの `.agents/hooks.json` がある場合は起動を停止 |
+| dsh | ORRERY adapter の `tools/pre-execute` |
+| Hermes | ORRERY plugin の `pre_tool_call` |
 
 ### `check-agent-registered.sh`
 

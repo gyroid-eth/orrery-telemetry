@@ -16,6 +16,7 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="icon" type="image/svg+xml" href="/assets/orbit.svg">
 <link rel="stylesheet" href="/network.css">
+<link rel="stylesheet" href="/network_graph.css">
 <link rel="stylesheet" href="/mobile.css">
 <link rel="stylesheet" href="/mobile-session-controls.css">
 <link rel="stylesheet" href="/reader_reply_motion.css">
@@ -116,6 +117,7 @@
     <p id="graph-reader-status" class="quiet" role="status" hidden></p>
     <div id="net">
       <svg id="gsvg" role="group" aria-label="Agent relationships. Focus: tap a peer to focus, tap the center to read. All: tap an agent to read. Pinch to zoom. Drag an agent to move it, or drag the background to pan."></svg>
+      <p id="net-loading" class="net-loading" role="status">ACQUIRING TELEMETRY — connecting… 0s</p>
       <div class="graph-status icon-group">
         <div id="summary">
           <span id="graph-count-label" class="sr-only" role="status">No observations yet</span>
@@ -130,7 +132,7 @@
         </div>
         <details id="observation-notice" class="observation-note">
           <summary class="icon-button" title="Graph details" aria-label="Graph details"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-info"/></svg><span id="health-label" class="sr-only" role="status"></span></summary>
-          <div class="observation-content"><p id="health" hidden></p><p id="snapshot-period-note"></p><p id="netinfo">Graph unavailable</p><p><span id="zoom-label"></span> <time id="observed"></time></p></div>
+          <div class="observation-content"><p id="health" hidden></p><p id="snapshot-period-note"></p><p id="netinfo">ACQUIRING TELEMETRY — connecting… 0s</p><div id="peer-machines-legend" class="peer-machines-legend" hidden></div><p><span id="zoom-label"></span> <time id="observed"></time></p></div>
         </details>
       </div>
       <div class="graph-footer">
@@ -171,7 +173,7 @@
         </details>
       </div>
       <button id="agent-filter" type="button" hidden></button>
-      <div id="events"><p class="empty">Waiting for observations</p></div>
+      <div id="events"><p class="empty" id="events-loading">ACQUIRING TELEMETRY — waiting for observations… 0s</p></div>
       <nav class="mail-paging" aria-label="Mail pages"><button id="mail-newer" type="button" disabled>Newer</button><span id="mail-page-label">Latest Mail</span><button id="mail-older" type="button" disabled>Older</button></nav>
       <p id="mail-page-error" class="quiet" role="status"></p>
     </section>
@@ -217,6 +219,7 @@
   <p id="spawn-notice" role="status" hidden></p>
   <form id="spawn-editor" class="spawn-body" hidden>
     <textarea id="spawn-task" rows="4" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
+    <div id="spawn-machines" class="spawn-machines" role="radiogroup" aria-label="Machine" hidden></div>
     <div class="spawn-folder-area">
       <div class="spawn-context">
         <button class="spawn-model-chip" id="spawn-model-chip" type="button" aria-controls="spawn-settings" aria-expanded="false" aria-haspopup="dialog" aria-label="Model settings">

@@ -261,7 +261,7 @@ def test_sync_working_rings_preserves_custom_phase_during_a_restack(phone):
     pytest.param("delete snapshot.agents[0].decode_tps; snapshot.agents[2].act_state='question';",
                  2800, False, False, id='fallback-and-restack'),
     pytest.param('Object.assign(snapshot.agents[0], {decode_tps:50, ctx_used:41});',
-                 2110, True, True, id='speed-and-context-redraw'),
+                 2110, False, True, id='speed-and-context-in-place'),
     pytest.param("snapshot.graph.edges.push({source:'Agent0',target:'Agent1',kind:'to',count:1});",
                  740, True, True, id='edge-rebuild'),
 ])

@@ -114,30 +114,100 @@ from .storage import (
     write_file_reservation_records,
     write_message_bundle,
 )
-from .peer_mail_service import (
-    MAIL_CAPABILITY_PEER_V1,
-    PeerMailService,
-    PeerMailServiceError,
-    parse_peer_address,
+from .peer_mail import (
+    AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
+    VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
+    PeerMailDeliveryError,
+    PeerMailRuntime,
 )
-from .peer_mail_store import PeerMailStoreError, verify_peer_mail_db_binding
-from .tool_descriptions import PEER_MAIL_TOOL_DESCRIPTIONS
 
 
-class PeerOpaqueRef(BaseModel):
-    """Strict versioned opaque reference object {'v': 1, 'ref': '<opaque>'} for Peer-Mail v1."""
+class _PeerNullContext:
+    """Lightweight Context stand-in for inbound Peer Mail deliveries."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    async def info(self, message: str, *args: Any, **kwargs: Any) -> None:
+        return None
 
-    v: Literal[1]
-    ref: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]{16,128}$")
+    async def warning(self, message: str, *args: Any, **kwargs: Any) -> None:
+        return None
 
-    @field_validator("v", mode="before")
-    @classmethod
-    def _validate_strict_version(cls, value: Any) -> int:
-        if type(value) is not int or value != 1:
-            raise ValueError("v must be integer 1")
-        return value
+    async def error(self, message: str, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class _PeerDuplicateDeliveryError(Exception):
+    """Raised when an atomic peer_deliveries PK insert detects a concurrent duplicate."""
+
+    def __init__(self, peer_label: str, delivery_id: str) -> None:
+        super().__init__(f"duplicate peer delivery ({peer_label}, {delivery_id})")
+        self.peer_label = peer_label
+        self.delivery_id = delivery_id
+
+
+async def _resolve_peer_recipient(name: str) -> tuple[Agent, Project]:
+    """Resolve the active, unambiguous Mail identity for inbound peer delivery."""
+    await ensure_schema()
+    async with get_session() as session:
+        candidates = (await session.execute(select(Agent).where(
+            cast(Any, func.lower(Agent.name)) == name.lower(),
+            cast(Any, func.coalesce(Agent.program, "")) != "peer-mail",
+        ))).scalars().all()
+        active = [agent for agent in candidates if agent.retired_at is None]
+        if not active:
+            if candidates:
+                raise PeerMailDeliveryError("AGENT_RETIRED", f"Recipient '{name}' is retired.", status=410)
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' not found.", status=404)
+        matches = [agent for agent in active if agent.name == name] or active
+        if len(matches) > 1:
+            raise PeerMailDeliveryError(
+                "AMBIGUOUS_RECIPIENT", f"Recipient '{name}' is ambiguous across multiple projects.", status=409,
+            )
+        agent = matches[0]
+        project = await session.get(Project, agent.project_id)
+        if project is None:
+            raise PeerMailDeliveryError("RECIPIENT_NOT_FOUND", f"Recipient '{name}' project not found.", status=404)
+    return agent, project
+
+
+async def _peer_recipient_lookup(name: str) -> tuple[int, dict[str, Any]]:
+    try:
+        agent, _ = await _resolve_peer_recipient(name)
+    except PeerMailDeliveryError as exc:
+        return exc.status, {"error": exc.code, "message": str(exc)}
+    return 200, {"name": agent.name}
+
+
+def _partition_peer_recipients(
+    runtime: PeerMailRuntime,
+    to_list: Sequence[str],
+    cc_list: Sequence[str],
+    bcc_list: Sequence[str],
+) -> tuple[list[str], list[str], list[str], list[tuple[str, str, str]]]:
+    """Split recipient lists into local addresses and unique remote (name, peer_label, kind) targets."""
+    for addr in bcc_list:
+        if runtime.parse_address(addr) is not None:
+            raise ToolExecutionError(
+                "INVALID_ARGUMENT",
+                "Remote peer delivery does not support bcc recipients.",
+                recoverable=True,
+            )
+    local_to: list[str] = []
+    local_cc: list[str] = []
+    remote: list[tuple[str, str, str]] = []
+    seen_remote: set[tuple[str, str]] = set()
+    for kind, src, dst in (("to", to_list, local_to), ("cc", cc_list, local_cc)):
+        for addr in src:
+            parsed = runtime.parse_address(addr)
+            if parsed is not None:
+                key = (parsed[0].lower(), parsed[1].lower())
+                if key not in seen_remote:
+                    seen_remote.add(key)
+                    remote.append((parsed[0], parsed[1], kind))
+            else:
+                dst.append(addr)
+    return local_to, local_cc, list(bcc_list), remote
+
+
 from .utils import (
     generate_agent_name,
     sanitize_agent_name,
@@ -835,7 +905,12 @@ def _capabilities_for(agent: Optional[str], project: Optional[str]) -> list[str]
     return sorted(caps)
 
 
-def _lifespan_factory(settings: Settings) -> Callable[[FastMCP], AsyncContextManager[None]]:
+def _lifespan_factory(
+    settings: Settings,
+    *,
+    peer_mail_runtime: PeerMailRuntime | None = None,
+    peer_handler_ref: list[Any] | None = None,
+) -> Callable[[FastMCP], AsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: FastMCP) -> AsyncIterator[None]:
         init_engine(settings)
@@ -865,6 +940,29 @@ def _lifespan_factory(settings: Settings) -> Callable[[FastMCP], AsyncContextMan
                 },
             )
         await ensure_schema(settings)
+        started_peer_runtime = False
+        if peer_mail_runtime is not None:
+            async with get_session() as _peer_slug_session:
+                existing_slugs = [
+                    row[0]
+                    for row in (await _peer_slug_session.execute(select(Project.slug))).all()
+                    if isinstance(row[0], str)
+                ]
+            slug_by_lower = {slug.lower(): slug for slug in existing_slugs}
+            for label in sorted(peer_mail_runtime.known_labels):
+                colliding_slug = slug_by_lower.get(label.lower())
+                if colliding_slug is not None:
+                    raise RuntimeError(
+                        f"Peer label {label!r} collides with existing local project slug {colliding_slug!r}"
+                    )
+            handler_fn = peer_handler_ref[0] if peer_handler_ref else None
+            if handler_fn is not None:
+                peer_mail_runtime.attach_inbound_handler(
+                    asyncio.get_running_loop(), handler_fn, recipient_lookup=_peer_recipient_lookup,
+                )
+            if not peer_mail_runtime.is_running:
+                peer_mail_runtime.start()
+                started_peer_runtime = True
         enrollment_control: EnrollmentControlServer | None = None
         management_socket = getattr(settings, "management_socket_path", "").strip()
         if management_socket:
@@ -882,6 +980,10 @@ def _lifespan_factory(settings: Settings) -> Callable[[FastMCP], AsyncContextMan
             # that the scope cancels directly, so use the matching AnyIO
             # shield and finish aiosqlite worker shutdown before loop close.
             with anyio.CancelScope(shield=True):
+                if peer_mail_runtime is not None:
+                    peer_mail_runtime.detach_inbound_handler()
+                    if started_peer_runtime:
+                        peer_mail_runtime.stop()
                 if maintenance_task is not None:
                     maintenance_task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -3708,6 +3810,9 @@ async def _find_origin_agent(project: Project, name: str, origin: dict[str, int]
 
 def _split_qualified_recipient(name: str) -> tuple[str | None, str]:
     name = name.strip()
+    if name.startswith("@") and name.count("@") == 2:
+        # A configured peer consumes @Name@machine before local resolution.
+        raise ToolExecutionError("PEER_UNREACHABLE", "The addressed Peer Mail machine is not configured.")
     if name.startswith("project:"):
         key, separator, agent = name.removeprefix("project:").partition("#")
         if not separator:
@@ -4165,6 +4270,7 @@ async def _create_message(
     thread_id: Optional[str],
     attachments: Sequence[dict[str, Any]],
     topic: Optional[str] = None,
+    peer_delivery: tuple[str, str] | None = None,
 ) -> Message:
     if project.id is None:
         raise ValueError("Project must have an id before creating messages.")
@@ -4191,7 +4297,27 @@ async def _create_message(
             session.add(entry)
         sender.last_active_ts = _aware_utc()
         session.add(sender)
-        await session.commit()
+        if peer_delivery is not None:
+            peer_label, delivery_id = peer_delivery
+            try:
+                await session.execute(
+                    text(
+                        "INSERT INTO peer_deliveries (peer_label, delivery_id, local_message_id, created_at) "
+                        "VALUES (:peer_label, :delivery_id, :local_message_id, :created_at)"
+                    ),
+                    {
+                        "peer_label": peer_label,
+                        "delivery_id": delivery_id,
+                        "local_message_id": int(message.id or 0),
+                        "created_at": _iso(_aware_utc()),
+                    },
+                )
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise _PeerDuplicateDeliveryError(peer_label, delivery_id) from exc
+        else:
+            await session.commit()
         await session.refresh(message)
     return message
 
@@ -5328,10 +5454,15 @@ async def _update_recipient_timestamp(
     return now
 
 
-def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMCP:
+def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMCP:
     """Create and configure the FastMCP server instance."""
     settings: Settings = get_settings()
-    lifespan = _lifespan_factory(settings)
+    peer_handler_ref: list[Any] = [None]
+    lifespan = _lifespan_factory(
+        settings,
+        peer_mail_runtime=peer_mail_runtime,
+        peer_handler_ref=peer_handler_ref,
+    )
 
     instructions = (
         f"You are the {SERVICE_IDENTITY['display_name']} coordination server. "
@@ -5339,11 +5470,6 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         "Outputs are JSON by default; pass format='toon' (or set AGENTSTACK_MAIL_OUTPUT_FORMAT=toon) to receive "
         "{format:'toon', data:'<TOON>'}."
     )
-    if peer_mail_service is not None:
-        instructions += (
-            ' For new remote peer messages use to: ["Name@machine"] with mail_capability="peer_mail_v1" and request_uuid; '
-            "reply_message with peer_message_ref automatically returns to the original remote sender and machine."
-        )
 
     mcp = CompatibilityFastMCP(
         name=SERVICE_IDENTITY["display_name"], instructions=instructions, lifespan=lifespan
@@ -5380,6 +5506,7 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         thread_id: Optional[str],
         topic: Optional[str] = None,
         recipient_map: dict[str, Agent] | None = None,
+        peer_delivery: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         # Re-fetch settings at call time so tests that mutate env + clear cache take effect
         settings = get_settings()
@@ -5525,6 +5652,7 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                 thread_id,
                 attachments_meta,
                 topic=topic,
+                peer_delivery=peer_delivery,
             )
             frontmatter = _message_frontmatter(
                 message,
@@ -5624,6 +5752,229 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
             payload["body_omitted"] = True
         return payload
 
+    async def _deliver_peer_targets(
+        runtime: PeerMailRuntime,
+        *,
+        sender_name_val: str,
+        targets: Sequence[tuple[str, str, str]],
+        subject_val: str,
+        body_val: str,
+        importance_val: str,
+        ack_required_val: bool,
+        thread_id_val: str | None,
+        topic_val: str | None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], PeerMailDeliveryError | None]:
+        delivered: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        first_exc: PeerMailDeliveryError | None = None
+        for rcpt_name, peer_label, rcpt_kind in targets:
+            try:
+                remote_resp = await asyncio.to_thread(
+                    runtime.send_to_peer,
+                    peer_label=peer_label,
+                    sender_name=sender_name_val,
+                    recipient_name=rcpt_name,
+                    recipient_kind=rcpt_kind,
+                    subject=subject_val,
+                    body_md=body_val,
+                    importance=importance_val,
+                    ack_required=ack_required_val,
+                    thread_id=thread_id_val,
+                    topic=topic_val,
+                )
+            except PeerMailDeliveryError as exc:
+                if first_exc is None:
+                    first_exc = exc
+                err_msg = str(exc)
+                if not err_msg.startswith(f"{exc.code}:"):
+                    err_msg = f"{exc.code}: {err_msg}"
+                errors.append(
+                    {
+                        "project": f"peer:{peer_label}",
+                        "recipient": f"{rcpt_name}@{peer_label}",
+                        "kind": rcpt_kind,
+                        "error": exc.code,
+                        "message": err_msg,
+                        "recoverable": exc.code == "PEER_UNREACHABLE",
+                    }
+                )
+                continue
+            payload_entry: dict[str, Any] = {
+                **remote_resp,
+                "peer_label": peer_label,
+                "from": sender_name_val,
+                "to": [f"{rcpt_name}@{peer_label}"] if rcpt_kind == "to" else [],
+                "cc": [f"{rcpt_name}@{peer_label}"] if rcpt_kind == "cc" else [],
+                "subject": subject_val,
+            }
+            if thread_id_val is not None:
+                payload_entry.setdefault("thread_id", thread_id_val)
+            delivered.append({"project": f"peer:{peer_label}", "payload": payload_entry})
+        return delivered, errors, first_exc
+
+    if peer_mail_runtime is not None:
+        async def _handle_peer_deliver(
+            peer_label: str,
+            payload: dict[str, Any],
+        ) -> tuple[int, dict[str, Any]]:
+            delivery_id = payload.get("delivery_id")
+            if not isinstance(delivery_id, str) or not delivery_id.strip() or len(delivery_id.strip()) > 128:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "delivery_id must be a non-empty string (<=128 chars)."}
+            delivery_id = delivery_id.strip()
+
+            sender_name = payload.get("sender_name")
+            if not isinstance(sender_name, str) or not _PEER_AGENT_NAME_PATTERN.fullmatch(sender_name.strip()):
+                return 400, {"error": "INVALID_ARGUMENT", "message": "sender_name is invalid."}
+            sender_name = sender_name.strip()
+
+            recipient_name = payload.get("recipient_name")
+            if not isinstance(recipient_name, str) or not _PEER_AGENT_NAME_PATTERN.fullmatch(recipient_name.strip()):
+                return 400, {"error": "INVALID_ARGUMENT", "message": "recipient_name is invalid."}
+            recipient_name = recipient_name.strip()
+
+            recipient_kind = payload.get("recipient_kind", "to")
+            if not isinstance(recipient_kind, str) or recipient_kind not in {"to", "cc"}:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "recipient_kind must be 'to' or 'cc'."}
+
+            shadow_name = f"{sender_name}@{peer_label}"
+            if len(shadow_name) > 128:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "Combined sender_name@peer_label exceeds 128 chars."}
+
+            subject = payload.get("subject")
+            if not isinstance(subject, str) or not subject.strip() or len(subject) > 500:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "subject must be a non-empty string (<=500 chars)."}
+
+            body_md = payload.get("body_md")
+            if not isinstance(body_md, str) or len(body_md) > 100_000:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "body_md must be a string (<=100000 chars)."}
+
+            importance = payload.get("importance", "normal")
+            if not isinstance(importance, str) or importance not in _PEER_VALID_IMPORTANCE:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "importance must be low, normal, high, or urgent."}
+
+            ack_required = payload.get("ack_required", False)
+            if type(ack_required) is not bool:
+                return 400, {"error": "INVALID_ARGUMENT", "message": "ack_required must be a boolean."}
+
+            raw_thread_id = payload.get("thread_id")
+            thread_id: str | None = None
+            if raw_thread_id is not None:
+                if not isinstance(raw_thread_id, str) or not raw_thread_id.strip() or len(raw_thread_id.strip()) > 128:
+                    return 400, {"error": "INVALID_ARGUMENT", "message": "thread_id must be a non-empty string (<=128 chars)."}
+                try:
+                    thread_id = _validate_thread_id(raw_thread_id.strip())
+                except Exception as exc:
+                    return 400, {"error": "INVALID_ARGUMENT", "message": str(exc)}
+
+            raw_topic = payload.get("topic")
+            topic: str | None = None
+            if raw_topic is not None:
+                if not isinstance(raw_topic, str):
+                    return 400, {"error": "INVALID_ARGUMENT", "message": "topic must be a string."}
+                topic = raw_topic.strip()
+                if not topic or len(topic) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", topic):
+                    return 400, {"error": "INVALID_ARGUMENT", "message": "topic must be 1-64 alphanumeric/hyphen/underscore chars."}
+
+            existing_id = await asyncio.to_thread(
+                peer_mail_runtime.delivery_store.get,
+                peer_label,
+                delivery_id,
+            )
+            if existing_id is not None:
+                return 200, {"status": "Delivered", "id": existing_id, "duplicate": True}
+
+            try:
+                target_agent, target_project = await _resolve_peer_recipient(recipient_name)
+            except PeerMailDeliveryError as exc:
+                return exc.status, {"error": exc.code, "message": str(exc)}
+
+            now_ts = _aware_utc()
+            async with get_session() as session:
+                shadow_query = select(Agent).where(
+                    cast(Any, Agent.project_id) == target_project.id,
+                    cast(Any, Agent.name) == shadow_name,
+                )
+                shadow_sender = (await session.execute(shadow_query)).scalars().first()
+                if shadow_sender is None:
+                    shadow_sender = Agent(
+                        project_id=int(target_project.id or 0),
+                        name=shadow_name,
+                        program="peer-mail",
+                        model=f"peer:{peer_label}",
+                        task_description=f"Remote peer agent ({peer_label})",
+                        inception_ts=now_ts,
+                        last_active_ts=now_ts,
+                        attachments_policy="auto",
+                        contact_policy="block_all",
+                        retired_at=None,
+                    )
+                    session.add(shadow_sender)
+                    try:
+                        await session.commit()
+                        await session.refresh(shadow_sender)
+                    except IntegrityError:
+                        await session.rollback()
+                        shadow_sender = (await session.execute(shadow_query)).scalars().first()
+                        if shadow_sender is None:
+                            raise
+                else:
+                    shadow_sender.program = "peer-mail"
+                    shadow_sender.model = f"peer:{peer_label}"
+                    shadow_sender.contact_policy = "block_all"
+                    shadow_sender.retired_at = None
+                    shadow_sender.last_active_ts = now_ts
+                    session.add(shadow_sender)
+                    await session.commit()
+                    await session.refresh(shadow_sender)
+
+            to_list_local = [target_agent.name] if recipient_kind == "to" else []
+            cc_list_local = [target_agent.name] if recipient_kind == "cc" else []
+            try:
+                payload_result = await _deliver_message(
+                    cast(Any, _PeerNullContext()),
+                    "send_message",
+                    target_project,
+                    shadow_sender,
+                    to_list_local,
+                    cc_list_local,
+                    [],
+                    subject,
+                    body_md,
+                    None,
+                    None,
+                    importance,
+                    ack_required,
+                    thread_id,
+                    topic=topic,
+                    recipient_map={target_agent.name: target_agent},
+                    peer_delivery=(peer_label, delivery_id),
+                )
+            except _PeerDuplicateDeliveryError:
+                existing_id = await asyncio.to_thread(
+                    peer_mail_runtime.delivery_store.get,
+                    peer_label,
+                    delivery_id,
+                )
+                return 200, {"status": "Delivered", "id": existing_id, "duplicate": True}
+
+            if isinstance(payload_result.get("error"), dict):
+                err = payload_result["error"]
+                return 409, {
+                    "error": str(err.get("type") or "DELIVERY_FAILED"),
+                    "message": str(err.get("message") or "Local delivery failed."),
+                }
+            msg_id = int(payload_result["id"])
+            return 200, {
+                "status": "Delivered",
+                "id": msg_id,
+                "from": shadow_sender.name,
+                "to": target_agent.name,
+                "recipient_kind": recipient_kind,
+                "thread_id": payload_result.get("thread_id"),
+            }
+
+        peer_handler_ref[0] = _handle_peer_deliver
+
     @mcp.tool(name="health_check", description="Return basic readiness information for the Agent Mail server.")
     @_instrument_tool("health_check", cluster=CLUSTER_SETUP, capabilities={"infrastructure"}, complexity="low")
     async def health_check(ctx: Context, format: Optional[str] = None) -> dict[str, Any]:
@@ -5682,9 +6033,6 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
             "http_port": settings.http.port,
             "database_url": settings.database.url,
         }
-        if peer_mail_service is not None and scope is not None:
-            capabilities[MAIL_CAPABILITY_PEER_V1] = True
-            payload["mail_capability"] = MAIL_CAPABILITY_PEER_V1
         return payload
 
     @mcp.tool(name="ensure_project")
@@ -7025,7 +7373,15 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
             for address in addresses:
                 if not isinstance(address, str):
                     continue
-                _, agent_name = _split_qualified_recipient(address)
+                parsed_peer = (
+                    peer_mail_runtime.parse_address(address)
+                    if peer_mail_runtime is not None
+                    else None
+                )
+                if parsed_peer is not None:
+                    agent_name = parsed_peer[0]
+                else:
+                    _, agent_name = _split_qualified_recipient(address)
                 _reject_placeholder_agent_name(agent_name)
 
         # Validate topic format if provided
@@ -7073,6 +7429,7 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
             to = [
                 row[1] for row in _bcast_rows
                 if row[1].lower() != sender_lower
+                and "@" not in row[1]
                 and (row[2] or "auto").lower() != "block_all"
                 and row[3] is None  # skip retired agents
             ]
@@ -7190,6 +7547,43 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                 raise ValueError(f"sender_token does not match registered token for agent '{sender_name}'")
         external: dict[int, dict[str, Any]] = {}
         explicit_agent_ids: dict[tuple[int | None, str], int | None] = {}
+        remote_peer_targets: list[tuple[str, str, str]] = []
+        if peer_mail_runtime is not None and not broadcast:
+            to, cc, bcc, remote_peer_targets = _partition_peer_recipients(
+                peer_mail_runtime, to, cc or [], bcc or []
+            )
+            if remote_peer_targets and attachment_paths:
+                raise ToolExecutionError(
+                    "INVALID_ARGUMENT",
+                    "Remote peer delivery does not support attachment_paths.",
+                    recoverable=True,
+                )
+            if remote_peer_targets and not (to or cc or bcc):
+                peer_deliveries, peer_errors, first_peer_exc = await _deliver_peer_targets(
+                    peer_mail_runtime,
+                    sender_name_val=sender.name,
+                    targets=remote_peer_targets,
+                    subject_val=subject,
+                    body_val=body_md,
+                    importance_val=importance,
+                    ack_required_val=ack_required,
+                    thread_id_val=thread_id,
+                    topic_val=topic,
+                )
+                if peer_errors and not peer_deliveries and first_peer_exc is not None:
+                    raise ToolExecutionError(
+                        first_peer_exc.code,
+                        peer_errors[0]["message"],
+                        recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
+                    ) from first_peer_exc
+                result_peer: dict[str, Any] = {
+                    "deliveries": peer_deliveries,
+                    "count": len(peer_deliveries),
+                    "verified_sender": verified_sender,
+                }
+                if peer_errors:
+                    result_peer["errors"] = peer_errors
+                return result_peer
         if instance_scope is not None:
             if not broadcast:
                 to = await _instance_recipients(project, to)
@@ -7762,12 +8156,35 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
                 logger.exception("Failed to deliver message to external project %r", p.human_key)
                 continue
 
+        peer_errors: list[dict[str, Any]] = []
+        if peer_mail_runtime is not None and remote_peer_targets:
+            peer_deliveries, peer_errors, first_peer_exc = await _deliver_peer_targets(
+                peer_mail_runtime,
+                sender_name_val=sender.name,
+                targets=remote_peer_targets,
+                subject_val=subject,
+                body_val=body_md,
+                importance_val=importance,
+                ack_required_val=ack_required,
+                thread_id_val=thread_id,
+                topic_val=topic,
+            )
+            deliveries.extend(peer_deliveries)
+            if peer_errors and not deliveries and first_peer_exc is not None:
+                raise ToolExecutionError(
+                    first_peer_exc.code,
+                    peer_errors[0]["message"],
+                    recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
+                ) from first_peer_exc
+
         # If a single delivery returned a structured error payload, bubble it up to top-level
-        if len(deliveries) == 1:
+        if len(deliveries) == 1 and not peer_errors:
             maybe_payload = deliveries[0].get("payload")
             if isinstance(maybe_payload, dict) and isinstance(maybe_payload.get("error"), dict):
                 return {"error": maybe_payload["error"]}
         result: dict[str, Any] = {"deliveries": deliveries, "count": len(deliveries), "verified_sender": verified_sender}
+        if peer_errors:
+            result["errors"] = peer_errors
         # Back-compat: expose top-level attachments when a single local delivery exists
         if len(deliveries) == 1:
             payload = deliveries[0].get("payload") or {}
@@ -7927,8 +8344,47 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         cc_list = cc or []
         bcc_list = bcc or []
         for address in (to or []) + (cc or []) + (bcc or []):
-            _, agent_name = _split_qualified_recipient(address)
+            parsed_peer = (
+                peer_mail_runtime.parse_address(address)
+                if peer_mail_runtime is not None
+                else None
+            )
+            if parsed_peer is not None:
+                agent_name = parsed_peer[0]
+            else:
+                _, agent_name = _split_qualified_recipient(address)
             _reject_placeholder_agent_name(agent_name)
+        remote_peer_targets: list[tuple[str, str, str]] = []
+        if peer_mail_runtime is not None:
+            to_names, cc_list, bcc_list, remote_peer_targets = _partition_peer_recipients(
+                peer_mail_runtime, to_names, cc_list, bcc_list
+            )
+            if remote_peer_targets and not (to_names or cc_list or bcc_list):
+                peer_deliveries, peer_errors, first_peer_exc = await _deliver_peer_targets(
+                    peer_mail_runtime,
+                    sender_name_val=sender.name,
+                    targets=remote_peer_targets,
+                    subject_val=reply_subject,
+                    body_val=body_md,
+                    importance_val=original.importance,
+                    ack_required_val=original.ack_required,
+                    thread_id_val=thread_key,
+                    topic_val=original.topic,
+                )
+                if peer_errors and not peer_deliveries and first_peer_exc is not None:
+                    raise ToolExecutionError(
+                        first_peer_exc.code,
+                        peer_errors[0]["message"],
+                        recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
+                    ) from first_peer_exc
+                primary_payload = dict(peer_deliveries[0]["payload"])
+                primary_payload.setdefault("thread_id", thread_key)
+                primary_payload["reply_to"] = message_id
+                primary_payload["deliveries"] = peer_deliveries
+                primary_payload["count"] = len(peer_deliveries)
+                if peer_errors:
+                    primary_payload["errors"] = peer_errors
+                return primary_payload
         if getattr(project, "_instance_scope", None) is not None:
             if to:
                 to_names = await _instance_recipients(project, to_names)
@@ -8096,6 +8552,27 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
             except Exception:
                 continue
 
+        peer_reply_errors: list[dict[str, Any]] = []
+        if peer_mail_runtime is not None and remote_peer_targets:
+            peer_deliveries, peer_reply_errors, first_peer_exc = await _deliver_peer_targets(
+                peer_mail_runtime,
+                sender_name_val=sender.name,
+                targets=remote_peer_targets,
+                subject_val=reply_subject,
+                body_val=body_md,
+                importance_val=original.importance,
+                ack_required_val=original.ack_required,
+                thread_id_val=thread_key,
+                topic_val=original.topic,
+            )
+            deliveries.extend(peer_deliveries)
+            if peer_reply_errors and not deliveries and first_peer_exc is not None:
+                raise ToolExecutionError(
+                    first_peer_exc.code,
+                    peer_reply_errors[0]["message"],
+                    recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
+                ) from first_peer_exc
+
         if not deliveries:
             return {
                 "thread_id": thread_key,
@@ -8110,6 +8587,8 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         primary_payload["reply_to"] = message_id
         primary_payload["deliveries"] = deliveries
         primary_payload["count"] = len(deliveries)
+        if peer_reply_errors:
+            primary_payload["errors"] = peer_reply_errors
         if len(deliveries) == 1:
             attachments = base_payload.get("attachments") if isinstance(base_payload, dict) else None
             if attachments is not None:
@@ -12812,487 +13291,6 @@ def build_mcp_server(peer_mail_service: PeerMailService | None = None) -> FastMC
         )
 
     # No explicit output-schema transform; the tool returns ToolResult with {"result": ...}
-
-    if peer_mail_service is not None:
-        # Enforce mandatory instance-scope + isolated-DB + peer-table/trigger gate
-        # AND exact DB/instance_id binding with normal Mail settings BEFORE exposing any remote schema!
-        peer_mail_service.store.verify_ready()
-        verify_peer_mail_db_binding(settings.database.url, peer_mail_service.store)
-
-        _local_whois = whois
-        _local_send_message = send_message
-        _local_reply_message = reply_message
-        _local_fetch_inbox = fetch_inbox
-
-        async def _require_peer_instance_scope() -> InstanceScope:
-            scope = await _current_instance_scope()
-            if scope is None:
-                raise ToolExecutionError(
-                    "PREFLIGHT_FAILED",
-                    "PREFLIGHT_FAILED: Peer-Mail v1 requires instance scope on both endpoints "
-                    "(local scope_mode='project'). Verify health_check.scope_mode == 'instance' "
-                    "on both Mail servers before using remote peer mail.",
-                    recoverable=True,
-                )
-            return scope
-
-        def _validate_mail_capability(value: Optional[str]) -> bool:
-            if value is None:
-                return False
-            if value != MAIL_CAPABILITY_PEER_V1:
-                raise ToolExecutionError(
-                    "PEER_MAIL_UNSUPPORTED",
-                    f"PEER_MAIL_UNSUPPORTED: Unsupported mail_capability {value!r}; expected {MAIL_CAPABILITY_PEER_V1!r}.",
-                    recoverable=True,
-                )
-            return True
-
-        def _require_explicit_peer_capability(wants_peer: bool, *, tool_name: str) -> None:
-            if not wants_peer:
-                raise ToolExecutionError(
-                    "PEER_MAIL_UNSUPPORTED",
-                    f"PEER_MAIL_UNSUPPORTED: Remote peer {tool_name} requires explicit mail_capability='{MAIL_CAPABILITY_PEER_V1}'.",
-                    recoverable=True,
-                )
-
-        def _require_authenticated_owner(agent_obj: Agent, token: Optional[str], *, tool_name: str) -> None:
-            if token is None:
-                return
-            if not agent_obj.registration_token:
-                raise ToolExecutionError(
-                    "NOT_AUTHORIZED",
-                    f"NOT_AUTHORIZED: Remote {tool_name} requires agent '{agent_obj.name}' to have a persisted owner token.",
-                    recoverable=False,
-                )
-            if not isinstance(token, str) or not token or not hmac.compare_digest(token, agent_obj.registration_token):
-                raise ToolExecutionError(
-                    "NOT_AUTHORIZED",
-                    f"NOT_AUTHORIZED: Remote {tool_name} requires a valid sender_token for agent '{agent_obj.name}'.",
-                    recoverable=False,
-                )
-
-        def _is_peer_recipient(address: str, project_obj: Project) -> bool:
-            parsed = parse_peer_address(address)
-            if parsed is None:
-                return False
-            _, label = parsed
-            if peer_mail_service.is_remote_address(address):
-                return True
-            inst = getattr(project_obj, "_instance_scope", None)
-            if inst is not None and label not in inst.legacy_agents and label != project_obj.slug:
-                return True
-            return False
-
-        mcp.remove_tool("whois")
-
-        @mcp.tool(name="whois")
-        @_instrument_tool("whois", cluster=CLUSTER_IDENTITY, capabilities={"identity", "audit"}, project_arg="project_key", agent_arg="agent_name")
-        async def whois_peer_v1(
-            ctx: Context,
-            *,
-            project_key: PublishedScopeArgument = None,
-            agent_name: str,
-            include_recent_commits: bool = True,
-            commit_limit: int = 5,
-            format: Optional[str] = None,
-            caller_agent_name: Optional[str] = None,
-            sender_token: Optional[str] = None,
-            mail_capability: Optional[str] = None,
-        ) -> dict[str, Any]:
-            wants_peer = _validate_mail_capability(mail_capability)
-            parsed = parse_peer_address(agent_name)
-            project = await _get_project_by_identifier(project_key) if (wants_peer or parsed is not None or caller_agent_name is not None) else None
-            is_remote_target = parsed is not None and project is not None and _is_peer_recipient(agent_name, project)
-            has_remote_indicator = is_remote_target or (caller_agent_name is not None)
-            if has_remote_indicator and not wants_peer:
-                _require_explicit_peer_capability(False, tool_name="whois")
-            if wants_peer:
-                await _require_peer_instance_scope()
-                if parsed is None:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        f"INVALID_ARGUMENT: Remote whois expects '@Name@machine' or 'Name@machine', got {agent_name!r}.",
-                        recoverable=True,
-                    )
-                if not caller_agent_name:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: caller_agent_name is required for remote peer whois on a direct server.",
-                        recoverable=True,
-                    )
-                assert project is not None
-                caller = await _get_agent(project, caller_agent_name)
-                _require_authenticated_owner(caller, sender_token, tool_name="whois")
-                if caller.id is None:
-                    raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Caller agent has no persistent id.")
-                try:
-                    return peer_mail_service.remote_whois(
-                        caller_agent_id=int(caller.id),
-                        address=agent_name,
-                    )
-                except (PeerMailServiceError, PeerMailStoreError) as exc:
-                    raise ToolExecutionError(exc.code, f"{exc.code}: {exc}", recoverable=True) from exc
-            return await _local_whois.fn(
-                ctx,
-                project_key=project_key,
-                agent_name=agent_name,
-                include_recent_commits=include_recent_commits,
-                commit_limit=commit_limit,
-                format=format,
-            )
-
-        mcp.remove_tool("send_message")
-
-        @mcp.tool(name="send_message")
-        @_instrument_tool(
-            "send_message",
-            cluster=CLUSTER_MESSAGING,
-            capabilities={"messaging", "write"},
-            project_arg="project_key",
-            agent_arg="sender_name",
-        )
-        async def send_message_peer_v1(
-            ctx: Context,
-            *,
-            project_key: PublishedScopeArgument = None,
-            sender_name: Optional[str] = None,
-            to: Optional[list[str]] = None,
-            subject: str,
-            body_md: str,
-            cc: Optional[list[str]] = None,
-            bcc: Optional[list[str]] = None,
-            attachment_paths: Optional[list[str]] = None,
-            convert_images: Optional[bool] = None,
-            importance: str = "normal",
-            ack_required: bool = False,
-            thread_id: Optional[str] = None,
-            broadcast: bool = False,
-            topic: Optional[str] = None,
-            auto_contact_if_blocked: bool = False,
-            sender_token: Optional[str] = None,
-            format: Optional[str] = None,
-            caller_agent_name: Optional[str] = None,
-            peer_recipient_ref: Optional[PeerOpaqueRef] = None,
-            request_uuid: Optional[str] = None,
-            mail_capability: Optional[str] = None,
-        ) -> dict[str, Any]:
-            wants_peer = _validate_mail_capability(mail_capability)
-            project = await _get_project_by_identifier(project_key)
-            to_list = to if isinstance(to, list) else []
-            all_addrs = [
-                addr
-                for group in (to_list, cc or [], bcc or [])
-                if isinstance(group, list)
-                for addr in group
-                if isinstance(addr, str)
-            ]
-            has_remote_indicator = (
-                (peer_recipient_ref is not None)
-                or (request_uuid is not None)
-                or (caller_agent_name is not None)
-                or any(_is_peer_recipient(addr, project) for addr in all_addrs)
-            )
-            if has_remote_indicator and not wants_peer:
-                _require_explicit_peer_capability(False, tool_name="send_message")
-            if wants_peer:
-                await _require_peer_instance_scope()
-                if broadcast:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: peer_mail_v1 does not allow broadcast with remote recipients.",
-                        recoverable=True,
-                    )
-                if topic is not None:
-                    topic = topic.strip()
-                    if not topic or len(topic) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", topic):
-                        raise ToolExecutionError(
-                            "INVALID_TOPIC",
-                            f"INVALID_TOPIC: Topic must be 1-64 alphanumeric/hyphen/underscore characters. Got: {topic!r}",
-                            recoverable=True,
-                        )
-                effective_caller = caller_agent_name or sender_name
-                if not effective_caller:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: caller_agent_name or sender_name is required for remote send_message on a direct server.",
-                        recoverable=True,
-                    )
-                if caller_agent_name is not None and sender_name is not None and sender_name != caller_agent_name:
-                    raise ToolExecutionError(
-                        "NOT_AUTHORIZED",
-                        "NOT_AUTHORIZED: sender_name must match caller_agent_name for remote send_message.",
-                        recoverable=False,
-                    )
-                sender = await _get_agent(project, effective_caller)
-                _require_authenticated_owner(sender, sender_token, tool_name="send_message")
-                if sender.id is None:
-                    raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Sender agent has no persistent id.")
-                try:
-                    return peer_mail_service.send_remote_message(
-                        sender_agent_id=int(sender.id),
-                        to=to,
-                        peer_recipient_ref=(
-                            peer_recipient_ref.model_dump()
-                            if isinstance(peer_recipient_ref, PeerOpaqueRef)
-                            else peer_recipient_ref
-                        ),
-                        subject=subject,
-                        body_md=body_md,
-                        cc=cc,
-                        bcc=bcc,
-                        attachment_paths=attachment_paths,
-                        thread_id=thread_id,
-                        importance=importance,
-                        ack_required=ack_required,
-                        topic=topic,
-                        request_uuid=request_uuid,
-                    )
-                except (PeerMailServiceError, PeerMailStoreError) as exc:
-                    raise ToolExecutionError(exc.code, f"{exc.code}: {exc}", recoverable=True) from exc
-            if not sender_name:
-                raise ToolExecutionError("INVALID_ARGUMENT", "INVALID_ARGUMENT: sender_name is required for local send_message.", recoverable=True)
-            if to is None:
-                raise ToolExecutionError("INVALID_ARGUMENT", "INVALID_ARGUMENT: to is required for local send_message.", recoverable=True)
-            return await _local_send_message.fn(
-                ctx,
-                project_key=project_key,
-                sender_name=sender_name,
-                to=to,
-                subject=subject,
-                body_md=body_md,
-                cc=cc,
-                bcc=bcc,
-                attachment_paths=attachment_paths,
-                convert_images=convert_images,
-                importance=importance,
-                ack_required=ack_required,
-                thread_id=thread_id,
-                broadcast=broadcast,
-                topic=topic,
-                auto_contact_if_blocked=auto_contact_if_blocked,
-                sender_token=sender_token,
-                format=format,
-            )
-
-        mcp.remove_tool("reply_message")
-
-        @mcp.tool(name="reply_message")
-        @_instrument_tool(
-            "reply_message",
-            cluster=CLUSTER_MESSAGING,
-            capabilities={"messaging", "write"},
-            project_arg="project_key",
-            agent_arg="sender_name",
-        )
-        async def reply_message_peer_v1(
-            ctx: Context,
-            *,
-            project_key: PublishedScopeArgument = None,
-            message_id: Optional[int] = None,
-            sender_name: Optional[str] = None,
-            body_md: str,
-            to: Optional[list[str]] = None,
-            cc: Optional[list[str]] = None,
-            bcc: Optional[list[str]] = None,
-            subject_prefix: str = "Re:",
-            format: Optional[str] = None,
-            caller_agent_name: Optional[str] = None,
-            sender_token: Optional[str] = None,
-            peer_message_ref: Optional[PeerOpaqueRef] = None,
-            request_uuid: Optional[str] = None,
-            mail_capability: Optional[str] = None,
-        ) -> dict[str, Any]:
-            wants_peer = _validate_mail_capability(mail_capability)
-            has_remote_indicator = (
-                (peer_message_ref is not None)
-                or (request_uuid is not None)
-                or (caller_agent_name is not None)
-            )
-            if has_remote_indicator and not wants_peer:
-                _require_explicit_peer_capability(False, tool_name="reply_message")
-            if message_id is not None and (peer_message_ref is not None or wants_peer):
-                raise ToolExecutionError(
-                    "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: Specify either a local message_id or a remote peer_message_ref, not both.",
-                    recoverable=True,
-                )
-            if wants_peer:
-                await _require_peer_instance_scope()
-                if peer_message_ref is None:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: Remote reply_message requires peer_message_ref.",
-                        recoverable=True,
-                    )
-                effective_caller = caller_agent_name or sender_name
-                if not effective_caller:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: caller_agent_name or sender_name is required for remote reply_message on a direct server.",
-                        recoverable=True,
-                    )
-                if caller_agent_name is not None and sender_name is not None and sender_name != caller_agent_name:
-                    raise ToolExecutionError(
-                        "NOT_AUTHORIZED",
-                        "NOT_AUTHORIZED: sender_name must match caller_agent_name for remote reply_message.",
-                        recoverable=False,
-                    )
-                project = await _get_project_by_identifier(project_key)
-                sender = await _get_agent(project, effective_caller)
-                _require_authenticated_owner(sender, sender_token, tool_name="reply_message")
-                if sender.id is None:
-                    raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Sender agent has no persistent id.")
-                try:
-                    return peer_mail_service.reply_remote_message(
-                        sender_agent_id=int(sender.id),
-                        peer_message_ref=(
-                            peer_message_ref.model_dump()
-                            if isinstance(peer_message_ref, PeerOpaqueRef)
-                            else peer_message_ref
-                        ),
-                        body_md=body_md,
-                        to=to,
-                        cc=cc,
-                        bcc=bcc,
-                        subject_prefix=subject_prefix,
-                        request_uuid=request_uuid,
-                    )
-                except (PeerMailServiceError, PeerMailStoreError) as exc:
-                    raise ToolExecutionError(exc.code, f"{exc.code}: {exc}", recoverable=True) from exc
-            if not sender_name:
-                raise ToolExecutionError("INVALID_ARGUMENT", "INVALID_ARGUMENT: sender_name is required for local reply_message.", recoverable=True)
-            if message_id is None:
-                raise ToolExecutionError(
-                    "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: reply_message requires message_id (local) or peer_message_ref (remote).",
-                    recoverable=True,
-                )
-            return await _local_reply_message.fn(
-                ctx,
-                project_key=project_key,
-                message_id=message_id,
-                sender_name=sender_name,
-                body_md=body_md,
-                to=to,
-                cc=cc,
-                bcc=bcc,
-                subject_prefix=subject_prefix,
-                format=format,
-            )
-
-        mcp.remove_tool("fetch_inbox")
-
-        @mcp.tool(name="fetch_inbox")
-        @_instrument_tool(
-            "fetch_inbox",
-            cluster=CLUSTER_MESSAGING,
-            capabilities={"messaging", "read"},
-            project_arg="project_key",
-            agent_arg="agent_name",
-        )
-        async def fetch_inbox_peer_v1(
-            ctx: Context,
-            *,
-            project_key: PublishedScopeArgument = None,
-            agent_name: Optional[str] = None,
-            limit: int = 20,
-            urgent_only: bool = False,
-            include_bodies: bool = False,
-            since_ts: Optional[str] = None,
-            topic: Optional[str] = None,
-            format: Optional[str] = None,
-            since_id: Optional[InboxCursor] = None,
-            caller_agent_name: Optional[str] = None,
-            sender_token: Optional[str] = None,
-            peer_cursor: Optional[str] = None,
-            peer_message_ref: Optional[PeerOpaqueRef] = None,
-            mail_capability: Optional[str] = None,
-        ) -> list[dict[str, Any]] | dict[str, Any]:
-            wants_peer = _validate_mail_capability(mail_capability)
-            has_remote_indicator = (
-                (peer_cursor is not None)
-                or (peer_message_ref is not None)
-                or (caller_agent_name is not None)
-            )
-            if has_remote_indicator and not wants_peer:
-                _require_explicit_peer_capability(False, tool_name="fetch_inbox")
-            if not wants_peer:
-                if not agent_name:
-                    raise ToolExecutionError("INVALID_ARGUMENT", "INVALID_ARGUMENT: agent_name is required for local fetch_inbox.", recoverable=True)
-                return await _local_fetch_inbox.fn(
-                    ctx,
-                    project_key=project_key,
-                    agent_name=agent_name,
-                    limit=limit,
-                    urgent_only=urgent_only,
-                    include_bodies=include_bodies,
-                    since_ts=since_ts,
-                    topic=topic,
-                    format=format,
-                    since_id=since_id,
-                )
-            await _require_peer_instance_scope()
-            if since_id is not None or since_ts is not None or urgent_only or topic is not None:
-                raise ToolExecutionError(
-                    "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: Remote fetch_inbox cannot be combined with since_id, since_ts, urgent_only, or topic.",
-                    recoverable=True,
-                )
-            if peer_cursor is not None and peer_message_ref is not None:
-                raise ToolExecutionError(
-                    "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: peer_cursor and peer_message_ref are mutually exclusive.",
-                    recoverable=True,
-                )
-            effective_caller = caller_agent_name or agent_name
-            if not effective_caller:
-                raise ToolExecutionError(
-                    "INVALID_ARGUMENT",
-                    "INVALID_ARGUMENT: caller_agent_name or agent_name is required for remote fetch_inbox on a direct server.",
-                    recoverable=True,
-                )
-            if caller_agent_name is not None and agent_name is not None and agent_name != caller_agent_name:
-                raise ToolExecutionError(
-                    "NOT_AUTHORIZED",
-                    "NOT_AUTHORIZED: agent_name must match caller_agent_name for remote fetch_inbox.",
-                    recoverable=False,
-                )
-            project = await _get_project_by_identifier(project_key)
-            agent = await _get_agent(project, effective_caller)
-            _require_authenticated_owner(agent, sender_token, tool_name="fetch_inbox")
-            if agent.id is None:
-                raise ToolExecutionError("NOT_AUTHORIZED", "NOT_AUTHORIZED: Agent has no persistent id.")
-            try:
-                if peer_message_ref is not None:
-                    return peer_mail_service.read_remote_message(
-                        target_agent_id=int(agent.id),
-                        peer_message_ref=(
-                            peer_message_ref.model_dump()
-                            if isinstance(peer_message_ref, PeerOpaqueRef)
-                            else peer_message_ref
-                        ),
-                        include_bodies=include_bodies,
-                    )
-                if type(limit) is not int or not 1 <= limit <= 100:
-                    raise ToolExecutionError(
-                        "INVALID_ARGUMENT",
-                        "INVALID_ARGUMENT: Remote fetch_inbox limit must be between 1 and 100.",
-                        recoverable=True,
-                    )
-                return peer_mail_service.fetch_remote_inbox(
-                    target_agent_id=int(agent.id),
-                    peer_cursor=peer_cursor,
-                    limit=limit,
-                    include_bodies=include_bodies,
-                )
-            except (PeerMailServiceError, PeerMailStoreError) as exc:
-                raise ToolExecutionError(exc.code, f"{exc.code}: {exc}", recoverable=True) from exc
-
-        registry = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
-        if isinstance(registry, dict):
-            for tool_name, desc in PEER_MAIL_TOOL_DESCRIPTIONS.items():
-                if tool_name in registry:
-                    registry[tool_name].description = desc
 
     # -------------------------------------------------------------------------------------------------
     # Tool Filtering: Remove tools that shouldn't be exposed based on settings

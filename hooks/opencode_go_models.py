@@ -61,7 +61,8 @@ def parse_models(payload):
         models[identity] = {'id': identity, 'name': name, 'type': row.get('type'),
                             'context': context, 'output': output, 'vision': vision,
                             'free': _free_chat(row),
-                            'tools': tools.get('supported') if isinstance(tools, dict) else None}
+                            'tools': tools.get('supported') if isinstance(tools, dict) else None,
+                            **({'efforts': levels} if (levels := native_server_models.model_efforts(row)) is not None else {})}
     return models
 
 

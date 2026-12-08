@@ -48,35 +48,58 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--peer-mail-config",
         metavar="FILE",
-        help="opt-in isolated Peer-Mail v1 runtime configuration JSON",
+        help="Peer Mail mTLS runtime configuration JSON (overrides auto-discovery)",
     )
     return parser
 
 
-def _build_mcp_server(*, peer_mail_service: Any = None) -> Any:
+def _build_mcp_server(*, peer_mail_runtime: Any = None) -> Any:
     # Keep the FastMCP/application import behind argument parsing so --help is
     # fast, warning-free, and unable to initialize runtime state.
     from .app import build_mcp_server
 
-    if peer_mail_service is None:
+    if peer_mail_runtime is None:
         return build_mcp_server()
-    return build_mcp_server(peer_mail_service=peer_mail_service)
+    return build_mcp_server(peer_mail_runtime=peer_mail_runtime)
 
 
-def _resolve_peer_mail_config(cli_value: str | None) -> str | None:
+_PEER_CONFIG_DISABLE_VALUES = frozenset({"0", "false", "off"})
+
+
+def _resolve_peer_mail_config(
+    cli_value: str | None,
+    database_url: str | None = None,
+) -> str | None:
     if cli_value is not None:
         return cli_value.strip() or None
-    raw = _build_decouple_config()("AGENTSTACK_MAIL_PEER_CONFIG", default="")
-    return str(raw).strip() or None
+    raw = str(_build_decouple_config()("AGENTSTACK_MAIL_PEER_CONFIG", default="")).strip()
+    if raw:
+        if raw.lower() in _PEER_CONFIG_DISABLE_VALUES:
+            return None
+        return raw
+    if database_url:
+        from .peer_mail import discover_default_peer_config
+
+        discovered = discover_default_peer_config(database_url)
+        if discovered is not None:
+            return str(discovered)
+    return None
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the exact contract MCP boundary on its isolated HTTP endpoint."""
     args = _parser().parse_args(argv)
-    peer_mail_config = _resolve_peer_mail_config(args.peer_mail_config)
-    if args.global_config is not None and peer_mail_config is not None:
+    explicit_peer_config = _resolve_peer_mail_config(args.peer_mail_config, database_url=None)
+    if args.global_config is not None and explicit_peer_config is not None:
         raise RuntimeError("--global-config and --peer-mail-config cannot be combined")
     settings = get_settings()
+    database_obj = getattr(settings, "database", None)
+    database_url = getattr(database_obj, "url", None) if database_obj is not None else None
+    peer_mail_config = (
+        None
+        if args.global_config is not None
+        else _resolve_peer_mail_config(args.peer_mail_config, database_url=database_url)
+    )
     host = (
         args.host if args.host is not None else settings.http.host
     ).strip()
@@ -111,24 +134,20 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         )
 
-    peer_stack = None
+    peer_runtime = None
     if peer_mail_config is not None:
-        from .peer_mail_cli import build_peer_mail_runtime_stack, load_peer_mail_config
+        from .peer_mail import PeerMailRuntime, load_peer_mail_config
 
         cfg = load_peer_mail_config(peer_mail_config)
-        if cfg.get("enabled", True) is False:
+        if not cfg.enabled:
             server = _build_mcp_server()
         else:
-            peer_stack = build_peer_mail_runtime_stack(
-                peer_mail_config,
-                normal_database_url=settings.database.url,
-                run_preflight=True,
-            )
-            peer_stack.start()
+            peer_runtime = PeerMailRuntime(cfg, database_url=database_url)
+            peer_runtime.start()
             try:
-                server = _build_mcp_server(peer_mail_service=peer_stack.service)
+                server = _build_mcp_server(peer_mail_runtime=peer_runtime)
             except Exception:
-                peer_stack.stop()
+                peer_runtime.stop()
                 raise
     elif args.global_config is None:
         server = _build_mcp_server()
@@ -157,8 +176,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             },
         )
     finally:
-        if peer_stack is not None:
-            peer_stack.stop()
+        if peer_runtime is not None:
+            peer_runtime.stop()
 
 
 if __name__ == "__main__":

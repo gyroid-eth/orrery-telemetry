@@ -1100,6 +1100,27 @@ say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# ssh の非 login shell では uv が PATH に無いことがある。preflight と
+# provisioning の両方がこの 1 つの解決結果を使う。
+UV_BIN=""
+find_uv() {
+  [[ -n "$UV_BIN" ]] && return 0
+  local found
+  found="$(command -v uv 2>/dev/null || true)"
+  if [[ -z "$found" ]]; then
+    local candidate
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv"; do
+      if [[ -x "$candidate" ]]; then
+        found="$candidate"
+        say "uv: $found (not on PATH)"
+        break
+      fi
+    done
+  fi
+  [[ -n "$found" ]] || return 1
+  UV_BIN="$found"
+}
+
 # Show actual changes only for these documented, non-secret settings. Never
 # dump arbitrary saved settings: other values may contain credentials.
 report_setting_changes() {
@@ -2449,7 +2470,7 @@ check_agent_mail_provisioning_dependencies() {
      [[ -n "$NATIVE_MAIL_VENV_EXPLICIT" ]]; then
     return 0
   fi
-  if ! command -v uv >/dev/null 2>&1; then
+  if ! find_uv; then
     PREFLIGHT_ERRORS=()
     preflight_error "uv is required to provision ORRERY Mail. Install it from https://docs.astral.sh/uv/getting-started/installation/ and re-run install.sh."
     preflight_finish
@@ -3564,8 +3585,8 @@ ensure_native_mail_candidate() {
       die "bundled ORRERY Mail package is dirty; build a candidate from an exact clean commit"
   fi
   local uv_bin
-  uv_bin="$(command -v uv 2>/dev/null || true)"
-  [[ -n "$uv_bin" ]] || die "uv is required to install ORRERY Mail"
+  find_uv || die "uv is required to install ORRERY Mail"
+  uv_bin="$UV_BIN"
   mkdir -p "$(dirname "$NATIVE_MAIL_VENV")"
   if ! "$uv_bin" venv --python "$PYTHON_BIN" "$NATIVE_MAIL_VENV"; then
     die "failed to create ORRERY Mail candidate venv: $NATIVE_MAIL_VENV"
@@ -5931,13 +5952,13 @@ stop_supervised_background() {
 }
 
 verify_dashboard_service() {
-  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/agents"
+  plan "verify dashboard API responds at http://127.0.0.1:$PORT/api/version"
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
   if "$PYTHON_BIN" "$REPO_ROOT/dashboard/systemd_dashboard.py" ready "$PORT"; then
     SERVICE_HEALTHY=true
-    say "dashboard healthy: http://127.0.0.1:$PORT/api/agents"
+    say "dashboard healthy: http://127.0.0.1:$PORT/api/version"
   else
     SERVICE_HEALTHY=false
     warn "dashboard service did not become healthy; install files and managed blocks were still completed"
@@ -6415,6 +6436,80 @@ protection_restart_guidance() {
   warn "Protection cutover: finish work or release active reservations before changing roots; restart affected coordinated sessions together because relative reservation names can change."
 }
 
+ensure_peer_mail_created_at_file() {
+  local cfg_path="$1"
+  [[ -n "$cfg_path" && -f "$cfg_path" && ! -L "$cfg_path" ]] || return 0
+  local mode="apply"
+  if [[ "${DRY_RUN:-false}" == true ]]; then
+    mode="dry-run"
+  fi
+  local rc=0
+  "$PYTHON_BIN" - "$cfg_path" "$mode" <<'PY' || rc=$?
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+
+cfg_path = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+try:
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit(0)
+existing = data.get("created_at")
+if type(existing) is int and existing >= 0:
+    sys.exit(0)
+if mode == "dry-run":
+    sys.exit(10)
+data["created_at"] = int(time.time())
+try:
+    file_mode = cfg_path.stat().st_mode & 0o777
+except OSError:
+    file_mode = 0o600
+payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=f".{cfg_path.name}.", suffix=".tmp")
+try:
+    try:
+        os.fchmod(fd, file_mode)
+    except AttributeError:
+        os.chmod(tmp_name, file_mode)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp_name, cfg_path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+  if [[ "$rc" -eq 10 ]]; then
+    plan "record created_at timestamp in $cfg_path"
+    return 0
+  fi
+  return "$rc"
+}
+
+ensure_peer_mail_created_at() {
+  local explicit_cfg="${AGENTSTACK_MAIL_PEER_CONFIG:-}"
+  local default_cfg=""
+  if [[ -n "$explicit_cfg" ]]; then
+    ensure_peer_mail_created_at_file "$explicit_cfg"
+  fi
+  if [[ -n "${MAIL_DB:-}" ]]; then
+    default_cfg="$(dirname "$MAIL_DB")/peer-mail.json"
+    if [[ "$default_cfg" != "$explicit_cfg" ]]; then
+      ensure_peer_mail_created_at_file "$default_cfg"
+    fi
+  fi
+}
+
 main() {
   validate_repo_assets
   # Select once before installer probes or lifecycle actions. Live/global
@@ -6524,6 +6619,7 @@ PY
   install_gemini_skill_links
   render_installed_templates
   ensure_native_agentstack_mail
+  ensure_peer_mail_created_at
   say "ORRERY Mail requested-name handling: honored (passthrough)"
   write_enrollment_connection_profile
   write_env_file

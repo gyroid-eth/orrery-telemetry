@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -17,6 +19,11 @@ from typing import Any, Mapping, Protocol
 
 INBOX_CURSOR_MAX = 2**63 - 1
 INBOX_CURSOR_ERROR = f"since_id must be an integer between 0 and {INBOX_CURSOR_MAX}"
+# Delivery opens a short-lived connection for each observe/status/acquire and
+# re-checks the active Mail instance before every one.  The wake loop does that
+# several times per binding per tick, so reusing one successful health_check for
+# a few seconds removes the HTTP storm without removing the scope guard.
+INSTANCE_CACHE_SECONDS = 5.0
 
 
 def valid_inbox_cursor(value: int | None) -> bool:
@@ -124,6 +131,10 @@ class AgentMailClient:
         self.transport = transport
         self._request_id = 0
         self._tool_params: dict[str, frozenset[str]] | None = None
+        self._instance_lock = threading.Lock()
+        self._instance_id: str | None = None
+        self._instance_at: float | None = None
+        self._instance_cache_seconds = INSTANCE_CACHE_SECONDS
 
     def _advertised_parameters(self, tool_name: str) -> frozenset[str]:
         """Parameters the answering server says this tool accepts."""
@@ -217,13 +228,9 @@ class AgentMailClient:
         since_ts: str | None = None,
         topic: str | None = None,
         since_id: int | None = None,
-        peer_cursor: str | None = None,
-        peer_message_ref: dict[str, Any] | None = None,
-        mail_capability: str | None = None,
-    ) -> list[dict[str, Any]] | dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         if not valid_inbox_cursor(since_id):
             raise AgentMailError(INBOX_CURSOR_ERROR)
-        is_remote = peer_cursor is not None or peer_message_ref is not None or mail_capability is not None
         arguments: dict[str, Any] = {
             "project_key": project_key,
             "agent_name": agent_name,
@@ -231,25 +238,11 @@ class AgentMailClient:
             "urgent_only": urgent_only,
             "include_bodies": include_bodies,
         }
-        if is_remote:
-            arguments["caller_agent_name"] = agent_name
-            if registration_token:
-                arguments["sender_token"] = registration_token
-        else:
-            self._with_owner_token("fetch_inbox", arguments, registration_token)
+        self._with_owner_token("fetch_inbox", arguments, registration_token)
         _put_optional(arguments, "since_ts", since_ts)
         _put_optional(arguments, "topic", topic)
         _put_optional(arguments, "since_id", since_id)
-        _put_optional(arguments, "peer_cursor", peer_cursor)
-        _put_optional(arguments, "peer_message_ref", peer_message_ref)
-        _put_optional(arguments, "mail_capability", mail_capability)
         value = self._call_tool("fetch_inbox", arguments)
-        if is_remote:
-            if isinstance(value, dict) and set(value) == {"result"} and isinstance(value["result"], dict):
-                value = value["result"]
-            if not isinstance(value, dict) or not isinstance(value.get("items"), list):
-                raise AgentMailError("remote fetch_inbox returned an unexpected result")
-            return dict(value)
         if isinstance(value, dict) and set(value) == {"result"}:
             value = value["result"]
         if not isinstance(value, list) or not all(
@@ -264,7 +257,7 @@ class AgentMailClient:
         project_key: str,
         agent_name: str,
         registration_token: str,
-        to: list[str] | None,
+        to: list[str],
         subject: str,
         body_md: str,
         cc: list[str] | None = None,
@@ -273,31 +266,21 @@ class AgentMailClient:
         ack_required: bool = False,
         thread_id: str | None = None,
         topic: str | None = None,
-        peer_recipient_ref: dict[str, Any] | None = None,
-        request_uuid: str | None = None,
-        mail_capability: str | None = None,
     ) -> dict[str, Any]:
-        is_remote = peer_recipient_ref is not None or request_uuid is not None or mail_capability is not None
         arguments: dict[str, Any] = {
             "project_key": project_key,
             "sender_name": agent_name,
             "sender_token": registration_token,
+            "to": to,
             "subject": subject,
             "body_md": body_md,
             "importance": importance,
             "ack_required": ack_required,
         }
-        if is_remote:
-            arguments["caller_agent_name"] = agent_name
-        if to is not None:
-            arguments["to"] = to
         _put_optional(arguments, "cc", cc)
         _put_optional(arguments, "bcc", bcc)
         _put_optional(arguments, "thread_id", thread_id)
         _put_optional(arguments, "topic", topic)
-        _put_optional(arguments, "peer_recipient_ref", peer_recipient_ref)
-        _put_optional(arguments, "request_uuid", request_uuid)
-        _put_optional(arguments, "mail_capability", mail_capability)
         return self._call_tool_object("send_message", arguments)
 
     def reply_message(
@@ -305,36 +288,25 @@ class AgentMailClient:
         *,
         project_key: str,
         agent_name: str,
-        registration_token: str,
+        message_id: int,
         body_md: str,
-        message_id: int | None = None,
-        peer_message_ref: dict[str, Any] | None = None,
+        registration_token: str | None = None,
         to: list[str] | None = None,
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
         subject_prefix: str = "Re:",
-        request_uuid: str | None = None,
-        mail_capability: str | None = None,
     ) -> dict[str, Any]:
-        is_remote = peer_message_ref is not None or request_uuid is not None or mail_capability is not None
         arguments: dict[str, Any] = {
             "project_key": project_key,
             "sender_name": agent_name,
+            "message_id": message_id,
             "body_md": body_md,
             "subject_prefix": subject_prefix,
         }
-        if is_remote:
-            arguments["caller_agent_name"] = agent_name
-            arguments["sender_token"] = registration_token
-        else:
-            self._with_owner_token("reply_message", arguments, registration_token)
-        _put_optional(arguments, "message_id", message_id)
-        _put_optional(arguments, "peer_message_ref", peer_message_ref)
+        self._with_owner_token("reply_message", arguments, registration_token)
         _put_optional(arguments, "to", to)
         _put_optional(arguments, "cc", cc)
         _put_optional(arguments, "bcc", bcc)
-        _put_optional(arguments, "request_uuid", request_uuid)
-        _put_optional(arguments, "mail_capability", mail_capability)
         return self._call_tool_object("reply_message", arguments)
 
     def acknowledge_message(
@@ -441,26 +413,17 @@ class AgentMailClient:
         project_key: str,
         agent_name: str,
         registration_token: str | None = None,
-        caller_agent_name: str | None = None,
-        mail_capability: str | None = None,
     ) -> dict[str, Any]:
         """Read one agent profile without archive commit history."""
 
         if not project_key or not agent_name:
             raise ValueError("project_key and agent_name are required")
-        is_remote = caller_agent_name is not None or mail_capability is not None
         arguments: dict[str, Any] = {
             "project_key": project_key,
             "agent_name": agent_name,
             "include_recent_commits": False,
         }
-        if is_remote:
-            if registration_token:
-                arguments["sender_token"] = registration_token
-        else:
-            self._with_owner_token("whois", arguments, registration_token)
-        _put_optional(arguments, "caller_agent_name", caller_agent_name)
-        _put_optional(arguments, "mail_capability", mail_capability)
+        self._with_owner_token("whois", arguments, registration_token)
         response = self._request_tool("whois", arguments)
         if _agent_not_found(response, agent_name):
             # Same redacted Mail line as any tool error, so callers keep the
@@ -470,37 +433,9 @@ class AgentMailClient:
         if not isinstance(profile, dict):
             raise AgentMailError("whois returned a non-object result")
         returned_name = profile.get("name")
-        is_remote = caller_agent_name is not None or mail_capability == "peer_mail_v1"
-        if is_remote:
-            if (
-                profile.get("scope") != "remote"
-                or profile.get("mail_capability") != "peer_mail_v1"
-                or agent_name
-                not in {
-                    returned_name,
-                    profile.get("address"),
-                    profile.get("requested_address"),
-                }
-            ):
-                raise AgentMailError("whois returned a mismatched remote peer identity")
-        elif returned_name != agent_name:
+        if returned_name != agent_name:
             raise AgentMailError("whois returned a mismatched agent identity")
         return profile
-
-    def supports_peer_mail_v1(self) -> bool:
-        """Verify via health_check that the connected Mail server is in instance scope with peer_mail_v1."""
-        try:
-            health = self._call_tool_object("health_check", {})
-        except Exception:
-            return False
-        capabilities = health.get("capabilities")
-        return (
-            health.get("status") == "ok"
-            and health.get("scope_mode") == "instance"
-            and health.get("mail_capability") == "peer_mail_v1"
-            and isinstance(capabilities, dict)
-            and capabilities.get("peer_mail_v1") is True
-        )
 
     def _call_tool_object(
         self, tool_name: str, arguments: Mapping[str, Any]
@@ -511,14 +446,31 @@ class AgentMailClient:
         return dict(value)
 
     def active_instance_id(self) -> str:
-        health = self._call_tool_object("health_check", {})
-        value = health.get("server_instance_id")
-        capabilities = health.get("capabilities")
-        if (health.get("status") != "ok" or health.get("scope_mode") != "instance"
-                or not isinstance(capabilities, dict) or capabilities.get("single_scope_v1") is not True
-                or not isinstance(value, str) or not value):
-            raise AgentMailError("ORRERY Mail is not in active instance scope")
-        return value
+        now = time.monotonic()
+        with self._instance_lock:
+            if (
+                self._instance_cache_seconds > 0
+                and self._instance_id is not None
+                and self._instance_at is not None
+                and now - self._instance_at < self._instance_cache_seconds
+            ):
+                return self._instance_id
+            health = self._call_tool_object("health_check", {})
+            value = health.get("server_instance_id")
+            capabilities = health.get("capabilities")
+            if (health.get("status") != "ok" or health.get("scope_mode") != "instance"
+                    or not isinstance(capabilities, dict) or capabilities.get("single_scope_v1") is not True
+                    or not isinstance(value, str) or not value):
+                raise AgentMailError("ORRERY Mail is not in active instance scope")
+            self._instance_id = value
+            self._instance_at = time.monotonic()
+            return value
+
+    def forget_active_instance(self) -> None:
+        """Drop the cached success so the next check asks Mail again."""
+        with self._instance_lock:
+            self._instance_id = None
+            self._instance_at = None
 
     def _call_tool(
         self, tool_name: str, arguments: Mapping[str, Any]

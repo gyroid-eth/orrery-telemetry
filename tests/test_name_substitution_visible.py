@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVER = ROOT / "dashboard" / "server.py"
 REGISTER_LIB = ROOT / "bin" / "lib" / "agentstack-register.sh"
 INDEX = ROOT / "dashboard" / "index.html"
+GRAPH_CSS = ROOT / "dashboard" / "network_graph.css"
 
 
 def _load_server(runtime_dir: pathlib.Path):
@@ -77,6 +78,27 @@ def test_a_name_that_was_granted_is_not_marked():
         server._record_name_substitution("Zesty-Einstein", "Zesty-Einstein")
         assert server._name_substitutions() == {}
         assert not (runtime / "name-substitutions.json").exists()
+
+
+def test_a_separator_or_case_only_difference_is_not_a_substitution():
+    """`Aaa-Bbb` granted as `AaaBbb` is the same identity, not a new one."""
+    with tempfile.TemporaryDirectory() as directory:
+        runtime = pathlib.Path(directory)
+        server = _load_server(runtime)
+        server._record_name_substitution("AaaBbb", "Aaa-Bbb")
+        server._record_name_substitution("AaaBbb", "aaa bbb")
+        assert server._name_substitutions() == {}
+        assert not (runtime / "name-substitutions.json").exists()
+
+
+def test_an_old_separator_only_record_is_ignored():
+    """Records written before the normalization existed must not paint amber."""
+    with tempfile.TemporaryDirectory() as directory:
+        runtime = pathlib.Path(directory)
+        (runtime / "name-substitutions.json").write_text(
+            '{"AaaBbb": {"requested": "Aaa-Bbb"}}', encoding="utf-8")
+        server = _load_server(runtime)
+        assert server._name_substitutions() == {}
 
 
 def test_a_corrupt_store_marks_nobody_rather_than_crashing():
@@ -151,7 +173,9 @@ def test_the_ui_states_the_requested_name_in_both_views():
     graph = (INDEX.parent / "network_node.js").read_text(encoding="utf-8")
     assert "window.OrreryNetworkNode.render(name,g," in markup
     assert "g.requested_name" in graph, "the graph node never mentions it"
-    assert "nlab-subst" in markup and ".node .nlab-subst" in markup
+    assert "nlab-subst" in graph, "the graph node never marks the label"
+    graph_css = GRAPH_CSS.read_text(encoding="utf-8")
+    assert ".node .nlab-subst" in graph_css, "the substitution mark has no style"
     assert "subst-note" in markup and ".subst-note{" in markup
 
 

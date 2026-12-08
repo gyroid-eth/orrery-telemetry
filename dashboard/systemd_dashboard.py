@@ -50,18 +50,21 @@ def dashboard_main_pid(unit: Path, runner: Path, interpreters: list[str]) -> int
 
 
 def wait_dashboard_ready(port: int) -> bool:
-    url = f"http://127.0.0.1:{port}/api/agents"
+    # The legacy version route checks the Mail instance scope as well as HTTP.
+    url = f"http://127.0.0.1:{port}/api/version"
     deadline = time.monotonic() + 15
     last_error = "no response"
-    while time.monotonic() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            with urllib.request.urlopen(url, timeout=1) as response:
+            with urllib.request.urlopen(url, timeout=min(5, remaining)) as response:
                 if response.status == 200:
                     return True
                 last_error = f"HTTP {response.status}"
         except OSError as exc:
             last_error = str(exc)
-        time.sleep(0.25)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.25, remaining))
     print(f"dashboard health check failed: {last_error}", file=sys.stderr)
     return False
 

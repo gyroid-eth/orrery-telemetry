@@ -88,7 +88,7 @@ def effort_levels(harness, model, efforts=None):
 def effort_scale(harness, model, effort, efforts=None):
     """The stop the recorded effort sits on, and how many stops there are."""
     ladder = effort_levels(harness, model, efforts)
-    if effort in ('none', 'default'):
+    if effort == 'default' or (effort == 'none' and effort not in ladder):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
     if effort not in ladder:
@@ -141,6 +141,35 @@ def name(value):
     return value
 
 
+_SHADOW_MACHINE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z')
+
+
+def _is_peer_shadow_name(value):
+    """Return True only for well-formed Name@machine peer-mail shadow identifiers."""
+    if not isinstance(value, str) or value.count('@') != 1:
+        return False
+    agent_part, machine_part = value.split('@', 1)
+    return bool(NAME.fullmatch(agent_part) and _SHADOW_MACHINE.fullmatch(machine_part))
+
+
+def _is_peer_shadow_agent(row):
+    if row.get('program') == 'peer-mail':
+        raw_name = row.get('name')
+        return isinstance(raw_name, str) and (NAME.fullmatch(raw_name) is not None or _is_peer_shadow_name(raw_name))
+    return _is_peer_shadow_name(row.get('name'))
+
+
+def _has_shadow_endpoint(row):
+    return _is_peer_shadow_name(row.get('source')) or _is_peer_shadow_name(row.get('target'))
+
+
+def endpoint(value, *, shadow=False):
+    """A public local name, or one well-formed peer-mail name for a shadow read."""
+    if shadow and _is_peer_shadow_name(value):
+        return value
+    return name(value)
+
+
 def rows(raw, field, limit):
     if not isinstance(raw, dict) or raw.get('error') or not isinstance(raw.get(field), list):
         raise ValueError('upstream_schema')
@@ -190,6 +219,7 @@ def project_agent(row, *, retain_decode_at=False):
                 if isinstance(declared, list) else [])
     if declared:
         result['efforts'] = declared
+        result['effort_count'] = len(declared)
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
@@ -205,6 +235,8 @@ def project_agent(row, *, retain_decode_at=False):
             result['effort_index'] = index
     if running is True and row.get('effort_live') is True:
         result['effort_live'] = True
+    if running is True and row.get('effort_unavailable') in ('unsupported', 'unreported'):
+        result['effort_unavailable'] = row['effort_unavailable']
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.
     display = row.get('model_display') or row.get('model')
@@ -347,6 +379,8 @@ def project_graph(raw, *, retain_decode_at=False):
         raise ValueError('invalid_mail_identity')
     nodes = []
     for x in node_rows:
+        if _is_peer_shadow_agent(x):
+            continue
         node = project_agent(x, retain_decode_at=retain_decode_at)
         if instance is not None and 'mail_instance_id' in node and node['mail_instance_id'] != instance:
             node.pop('mail_instance_id', None)
@@ -355,13 +389,15 @@ def project_graph(raw, *, retain_decode_at=False):
     _quarantine_duplicate_mail_ids(nodes)
     spawn = []
     for row in rows(raw, 'spawn', 10000):
+        if _has_shadow_endpoint(row):
+            continue
         spawn.append({'source': name(row.get('source')), 'target': name(row.get('target')),
                       **delivery_identity(row, instance, optional=instance_scoped)})
     return {'nodes': nodes, 'spawn': spawn, 'degraded': raw.get('degraded') is True,
             **({'mail_instance_id': instance} if instance is not None else {})}
 
 
-def project_mail(raw, window):
+def project_mail(raw, window, *, skip_shadow=True):
     if not isinstance(raw, dict) or raw.get('status') != 'available' or raw.get('window') != window:
         raise ValueError('mail_unavailable')
     if any(type(raw.get(k)) is not bool for k in ('events_truncated','edges_truncated','degraded')):
@@ -377,7 +413,9 @@ def project_mail(raw, window):
         ts = number(row.get('last_ts'))
         if row.get('kind') not in {'to', 'cc'} or count is None or ts is None or int(count) != count:
             raise ValueError('mail_schema')
-        edges.append({'source': name(row.get('source')), 'target': name(row.get('target')),
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
+        edges.append({'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                       'count': int(count), 'last_ts': ts, 'kind': row['kind'],
                       **delivery_identity(row, instance, optional=instance_scoped)})
     events = {}
@@ -386,7 +424,9 @@ def project_mail(raw, window):
         ts = number(row.get('event_at'))
         if not isinstance(key, str) or not EVENT_KEY.fullmatch(key) or ts is None or row.get('kind') not in {'to','cc'} or row.get('count') != 1:
             raise ValueError('mail_event_schema')
-        event = {'key': key, 'source': name(row.get('source')), 'target': name(row.get('target')),
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
+        event = {'key': key, 'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                  'kind': row['kind'], 'count': 1, 'event_at': ts,
                  **delivery_identity(row, instance, optional=instance_scoped)}
         if key in events and events[key] != event:
@@ -820,7 +860,7 @@ def mail_events(raw):
     window=raw.get('window')
     if window not in WINDOWS:raise ValueError('invalid_window')
     return project_mail({**raw,'edges':[],'events_truncated':False,
-                         'edges_truncated':False,'degraded':False},window)
+                         'edges_truncated':False,'degraded':False},window,skip_shadow=False)
 
 
 def checked_content(raw, *, content=True):
@@ -938,10 +978,10 @@ class MobileMailStore:
         return self._register(value['scope'],snapshot['window'],value['events'],
                               instance=expected_instance,generation=generation)
 
-    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None):
+    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None,include_shadow=False):
         with self._lock:
             expected=self._instance if expected_instance is _UNSET else expected_instance
-        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction)
+        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
         _check_mail_instance(raw,expected)
         value=mail_events(raw)
         if raw.get('pair')!=(list(pair) if pair else None) or raw.get('direction')!=direction:raise ValueError('page_context')
@@ -989,8 +1029,13 @@ class MobileMailStore:
     def message(self,window,key,*,expected_instance=_UNSET):
         expected,scope,generation,stored_instance=self._issued_event(window,key)
         expected_inst=stored_instance if expected_instance is _UNSET else expected_instance
+        shadow=next((n for n in (expected.get('source'),expected.get('target'))
+                     if isinstance(n,str) and _is_peer_shadow_name(n)),None)
+        def read_mode(mode):
+            return (self.upstream.message(window,key,mode,shadow=shadow)
+                    if shadow is not None else self.upstream.message(window,key,mode))
         try:
-            rev_raw=self.upstream.message(window,key,'revision')
+            rev_raw=read_mode('revision')
             _check_mail_instance(rev_raw,expected_inst)
             revision=checked_content(rev_raw,content=False)
             if revision['scope']!=scope:
@@ -1003,7 +1048,7 @@ class MobileMailStore:
                 item=deepcopy(cached[2]) if cached and cached[2]['revision']==revision['revision'] else None
                 if item is not None:self._cache.move_to_end(revision['fingerprint'])
             if item is None:
-                content_raw=self.upstream.message(window,key,'content')
+                content_raw=read_mode('content')
                 _check_mail_instance(content_raw,expected_inst)
                 item=checked_content(content_raw)
                 if any(item[k]!=revision[k] for k in ('scope','event','fingerprint','revision')):raise LookupError('message_changed_during_read')

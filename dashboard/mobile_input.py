@@ -23,6 +23,8 @@ except ImportError:
 
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
+RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
+RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
 MAX_JSON_BYTES=16384
 MAX_IMAGE_BYTES=10*1024*1024
@@ -47,10 +49,17 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
             'session':{'epoch','action'}}
-KEYS={'up','down','left','right','enter','esc'}
+KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c'}
+KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy','input_disabled',
+    'input_choice_unavailable','input_target_changed','input_epoch_changed'})
+RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'},'effort':{'ticket','value'}}
+
+def valid_key(value):
+    return isinstance(value,str) and (value in KEYS or
+        len(value)==1 and category(value) not in {'Cc','Cf','Cs','Zl','Zp'})
 
 def plain_steer_text(value):
     return (isinstance(value,str) and bool(value) and value==value.strip()
@@ -99,7 +108,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
         if payload.get(operation) is None or not isinstance(payload['label'],str) or not 1<=len(payload['label'])<=256:
             return False
         fields.add('label')
-    if operation=='keys' and payload.get('key') not in KEYS:return False
+    if operation=='keys' and not valid_key(payload.get('key')):return False
     if operation=='prepare' and 'question' in payload:
         question=payload['question']
         if (not isinstance(question,dict) or set(question)!={'token','choice'}
@@ -174,6 +183,9 @@ def _checked_approval(value):
 def attachment_error(operation,reason):
     return (operation in ATTACHMENT_JSON_LIMITS and isinstance(reason,str)
             and re.fullmatch(operation+r'_[a-z_]+',reason) is not None)
+
+def key_error(operation,reason):
+    return operation=='keys' and isinstance(reason,str) and reason in KEY_ERRORS
 
 
 class InputUnavailable(ValueError):
@@ -404,9 +416,12 @@ class InputClient:
             expected|={'confirmation','expires_in','text'}
             if value.get('mode')!=payload.get('mode'):raise InputUnavailable('input_response_invalid')
         if 'mode' in value and steer and value['mode']=='steer':expected.add('mode')
+        if (operation!='prepare' and value.get('state') in ('refused','drafted','unknown')
+                and _matches(RECEIPT_ERROR,value.get('error'))):
+            expected.add('error')
         if set(value)!=expected:raise InputUnavailable('input_response_invalid')
         value['target']=_public_target(value['target'],fresh=fresh)
-        if (not _matches(HEX,value['intent']) or value['state'] not in {'prepared','pending','accepted','refused','unknown','cancelled','expired'}
+        if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
                 or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
         if operation=='prepare':
             if (value['text']!=payload['text'] or value['target']['choice']!=payload['choice']
@@ -430,6 +445,7 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
@@ -439,7 +455,7 @@ class InputClient:
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',
                 'X-ORRERY-Mobile-Contract':CONTRACT,'Content-Type':'application/json','Connection':'close',**headers})
             response=connection.getresponse(); lengths=response.headers.get_all('Content-Length',[])
-            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS or operation=='preview' else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
+            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS or operation in {'preview','keys'} else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
                     or response.headers.get_all('Transfer-Encoding',[]) or response.headers.get_all('Content-Encoding',[])
                     or response.getheader('Cache-Control')!='no-store' or len(lengths)!=1
                     or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=body_limit):
@@ -450,7 +466,7 @@ class InputClient:
             value=decode_json(body,max_bytes=body_limit)
             if response.status!=200:
                 reason=value.get('error')
-                error=InputUnavailable(reason if attachment_error(operation,reason) else 'input_unavailable')
+                error=InputUnavailable(reason if attachment_error(operation,reason) or key_error(operation,reason) else 'input_unavailable')
                 error.status=response.status
                 error.code=reason if isinstance(reason,str) else None
                 raise error

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 
 
 _WORD_PART = r"""'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|[^ \t\n'"\\;&|()<>\x00]+"""
@@ -185,9 +186,11 @@ _INPUT_REDIRECTS = ("<", "<&", "<<<", *_HEREDOC)
 
 
 class _ShellParser:
-    def __init__(self, source: str, targets: list[tuple[str, str]]) -> None:
+    def __init__(self, source: str, command: Callable[[list[str]], None],
+                 redirect: Callable[[str, str], None] | None = None) -> None:
         self.source = source
-        self.targets = targets
+        self.command = command
+        self.redirect = redirect
 
     def _after_line_continuations(self, position: int) -> int:
         while self.source.startswith("\\\n", position):
@@ -216,7 +219,7 @@ class _ShellParser:
         while position < len(source):
             char = source[position]
             if char == _BACKTICK:
-                _ShellParser("".join(inner), self.targets).commands(0, depth + 1)
+                _ShellParser("".join(inner), self.command, self.redirect).commands(0, depth + 1)
                 return position + 1
             if (char == "\\" and position + 1 < len(source)
                     and source[position + 1] in ("\\", "$", _BACKTICK)):
@@ -320,7 +323,7 @@ class _ShellParser:
                 if line and not quoted:
                     body.append(line)
             if body:
-                _ShellParser("\n".join(body), self.targets)._expand_heredoc(depth)
+                _ShellParser("\n".join(body), self.command, self.redirect)._expand_heredoc(depth)
         queue.clear()
         return position
 
@@ -352,8 +355,8 @@ class _ShellParser:
                     if pending in _HEREDOC:
                         quoted = any(char in token.replace("\\\n", "") for char in "'\"\\")
                         heredocs.append((_word(token), pending == "<<-", quoted))
-                    else:
-                        _redirect_path(pending, token, self.targets)
+                    elif self.redirect is not None:
+                        self.redirect(pending, token)
                     pending = None
                     continue
                 if pending not in _INPUT_REDIRECTS or pending in _HEREDOC:
@@ -404,7 +407,7 @@ class _ShellParser:
             elif kind == "word":
                 words.append(token)
             elif kind == "separator":
-                self.targets.extend(_command_targets(words))
+                self.command(words)
                 words = []
                 if phase == "body" and token in _CASE_TERMINATORS:
                     cases[-1] = "pattern"
@@ -430,13 +433,24 @@ class _ShellParser:
             raise ValueError("unterminated shell command substitution")
         if pending is not None and (pending not in _INPUT_REDIRECTS or pending in _HEREDOC):
             raise ValueError("missing shell redirection target")
-        self.targets.extend(_command_targets(words))
+        self.command(words)
         return position
+
+
+def inspect_shell_commands(source: str, inspect: Callable[[list[str]], None]) -> None:
+    """Visit shell command words, including commands inside shell expansions."""
+    def command(words: list[str]) -> None:
+        words = words[_pipeline_start(words, assignments=True):]
+        if words:
+            inspect([_word(word) for word in words])
+
+    _ShellParser(source, command).commands(0)
 
 
 def shell_targets(command: str) -> list[tuple[str, str]]:
     if "\x00" in command:
         raise ValueError("null byte in shell command")
     targets: list[tuple[str, str]] = []
-    _ShellParser(command, targets).commands(0)
+    _ShellParser(command, lambda words: targets.extend(_command_targets(words)),
+                 lambda operator, word: _redirect_path(operator, word, targets)).commands(0)
     return list(dict.fromkeys(targets))

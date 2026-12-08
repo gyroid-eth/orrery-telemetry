@@ -1,0 +1,718 @@
+"""Tests for allowlisted mTLS bridge between dashboard/server.py, peer_mail.py, and local mobile_relay."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import sqlite3
+import ssl
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentstack_mail.peer_mail import (
+    MAX_RELAY_POST_BYTES,
+    PeerMailConfig,
+    PeerMailRuntime,
+)
+from agentstack_mail.peer_mail_https import (
+    PeerEndpoint,
+    generate_self_signed_ip_cert,
+)
+from dashboard import server
+
+SAMPLE_PNG = (
+    b"\x89PNG\r\n\x1a\n"
+    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01\xe2!\xbc3"
+    b"\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _seed_empty_db(db_path: Path) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            "CREATE TABLE agents (id INTEGER PRIMARY KEY, name TEXT, program TEXT, model TEXT, last_active_ts TEXT, retired_at TEXT);"
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, sender_id INTEGER, subject TEXT, body_md TEXT, created_ts TEXT);"
+            "CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER, kind TEXT);"
+        )
+
+
+def _start_mock_mobile_relay(
+    *,
+    expected_host: str,
+    expected_origin: str,
+    expected_login: str,
+) -> tuple[ThreadingHTTPServer, list[dict[str, Any]]]:
+    recorded: list[dict[str, Any]] = []
+
+    class _MockRelayHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _send_bytes(
+            self,
+            status: int,
+            content_type: str,
+            body: bytes,
+            extra: list[tuple[str, str]] | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in extra or ():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _check_admission(self, *, write: bool) -> bool:
+            hosts = self.headers.get_all("Host", [])
+            origins = self.headers.get_all("Origin", [])
+            users = self.headers.get_all("Tailscale-User-Login", [])
+            site = self.headers.get_all("Sec-Fetch-Site", [])
+            if hosts != [expected_host] or origins != [expected_origin] or users != [expected_login]:
+                return False
+            if site != ["same-origin"]:
+                return False
+            if write and self.headers.get_all("Content-Type", []) != ["application/json"]:
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            recorded.append(
+                {
+                    "method": self.command,
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                }
+            )
+            if not self._check_admission(write=False):
+                self._send_bytes(403, "application/json", b'{"ok":false,"error":"admission_failed"}')
+                return
+            path_only, _, _query = self.path.partition("?")
+            if path_only == "/view/portrait":
+                self._send_bytes(200, "image/png", SAMPLE_PNG)
+                return
+            if path_only == "/reader-pane":
+                self._send_bytes(200, "text/html; charset=utf-8", b"<!doctype html><title>Reader</title>")
+                return
+            if path_only == "/view/conversation/document-media":
+                rng = self.headers.get("Range")
+                if rng == "bytes=0-3":
+                    self._send_bytes(
+                        206,
+                        "application/octet-stream",
+                        b"DATA",
+                        extra=[("Accept-Ranges", "bytes"), ("Content-Range", "bytes 0-3/10")],
+                    )
+                    return
+                self._send_bytes(200, "application/octet-stream", b"0123456789", extra=[("Accept-Ranges", "bytes")])
+                return
+            payload = {
+                "ok": True,
+                "path": self.path,
+                "steer": self.headers.get("X-Orrery-Steer"),
+                "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+            }
+            self._send_bytes(200, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8"))
+
+        def do_HEAD(self) -> None:
+            self.do_GET()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length) if length > 0 else b""
+            recorded.append(
+                {
+                    "method": "POST",
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": raw_body,
+                }
+            )
+            if not self._check_admission(write=True):
+                self._send_bytes(403, "application/json", b'{"ok":false,"error":"admission_failed"}')
+                return
+            try:
+                parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            except Exception:
+                self._send_bytes(400, "application/json", b'{"ok":false,"error":"bad_json"}')
+                return
+            reply = {
+                "ok": True,
+                "path": self.path,
+                "echo": parsed,
+                "steer": self.headers.get("X-Orrery-Steer"),
+                "mobile_steer": self.headers.get("X-ORRERY-Mobile-Steer"),
+            }
+            self._send_bytes(200, "application/json; charset=utf-8", json.dumps(reply).encode("utf-8"))
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MockRelayHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, recorded
+
+
+def _http_req(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10.0)
+    try:
+        hdrs = dict(headers or {})
+        if body is not None:
+            hdrs.setdefault("Content-Type", "application/json")
+            hdrs.setdefault("Content-Length", str(len(body)))
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        data = b"" if method == "HEAD" else resp.read()
+        return int(resp.status), resp_headers, data
+    finally:
+        conn.close()
+
+
+def _mtls_req(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    ca_cert: str,
+    client_cert: str,
+    client_key: str,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_verify_locations(cafile=ca_cert)
+    ctx.load_cert_chain(certfile=client_cert, keyfile=client_key)
+    conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=10.0, context=ctx)
+    try:
+        hdrs = dict(headers or {})
+        if body is not None:
+            hdrs.setdefault("Content-Type", "application/json")
+            hdrs.setdefault("Content-Length", str(len(body)))
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        data = b"" if method == "HEAD" else resp.read()
+        return int(resp.status), resp_headers, data
+    finally:
+        conn.close()
+
+
+def _make_bridge_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ca = generate_self_signed_ip_cert(tmp_path / "a.crt", tmp_path / "a.key", bind_ip="127.0.0.1")
+    cb = generate_self_signed_ip_cert(tmp_path / "b.crt", tmp_path / "b.key", bind_ip="127.0.0.1")
+    cu = generate_self_signed_ip_cert(tmp_path / "u.crt", tmp_path / "u.key", bind_ip="127.0.0.1")
+
+    origin = "https://node-b.tail.ts.net:9443"
+    host_authority = "node-b.tail.ts.net:9443"
+    owner_login = "operator@example.test"
+
+    mock_relay, recorded = _start_mock_mobile_relay(
+        expected_host=host_authority,
+        expected_origin=origin,
+        expected_login=owner_login,
+    )
+    mobile_cfg_path = tmp_path / "mobile.json"
+    mobile_cfg_path.write_text(
+        json.dumps(
+            {
+                "access": True,
+                "send": True,
+                "listen_port": mock_relay.server_port,
+                "owner_login": owner_login,
+                "public_origin": origin,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(mobile_cfg_path))
+
+    db_b = tmp_path / "node_b.sqlite3"
+    _seed_empty_db(db_b)
+    cfg_b = PeerMailConfig(
+        enabled=True,
+        self_label="node-b",
+        bind_ip="127.0.0.1",
+        https_port=0,
+        tls_cert_path=Path(cb["cert_path"]),
+        tls_key_path=Path(cb["key_path"]),
+        peers={
+            "node-a": PeerEndpoint(
+                "node-a",
+                f"https://127.0.0.1:{_unused_port()}",
+                ca["cert_path"],
+                ca["cert_sha256"],
+            )
+        },
+    )
+    rt_b = PeerMailRuntime(cfg_b, db_path=db_b)
+    rt_b.start()
+
+    peer_cfg_path = tmp_path / "peer-mail.json"
+    peer_cfg_path.write_text(
+        json.dumps(
+            {
+                "enabled": True,
+                "self_label": "node-a",
+                "bind_ip": "127.0.0.1",
+                "https_port": _unused_port(),
+                "tls_cert_path": ca["cert_path"],
+                "tls_key_path": ca["key_path"],
+                "peers": {
+                    "node-b": {
+                        "base_url": f"https://127.0.0.1:{rt_b.bound_port}",
+                        "ca_cert_path": cb["cert_path"],
+                        "cert_sha256": cb["cert_sha256"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(peer_cfg_path))
+
+    dash_httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=dash_httpd.serve_forever, daemon=True).start()
+
+    return {
+        "ca": ca,
+        "cb": cb,
+        "cu": cu,
+        "mock_relay": mock_relay,
+        "recorded": recorded,
+        "mobile_cfg_path": mobile_cfg_path,
+        "peer_cfg_path": peer_cfg_path,
+        "rt_b": rt_b,
+        "dash_httpd": dash_httpd,
+    }
+
+
+def _teardown_bridge_stack(stack: dict[str, Any]) -> None:
+    stack["dash_httpd"].shutdown()
+    stack["dash_httpd"].server_close()
+    stack["rt_b"].stop()
+    stack["mock_relay"].shutdown()
+    stack["mock_relay"].server_close()
+
+
+@pytest.mark.parametrize(
+    ("peer", "upstream_available", "expected_status"),
+    [("node-b", True, 200), ("node-b", False, 503), ("unknown", True, 404)],
+)
+def test_peer_relay_post_preserves_local_display_cache(
+    monkeypatch: pytest.MonkeyPatch, peer: str, upstream_available: bool, expected_status: int,
+) -> None:
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": {}}})
+
+    def relay(*_args):
+        if not upstream_available:
+            raise OSError("upstream unavailable")
+        return 200, "application/json", b'{"ok":true}', [], None
+
+    monkeypatch.setattr(server, "_mtls_peer_relay", relay)
+    invalidations = []
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: invalidations.append(True))
+
+    with HTTPServer(("127.0.0.1", 0), server.Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = _http_req(
+                httpd.server_port, "POST", f"/api/peer-relay/{peer}/view/terminal/preview", body=b"{}",
+            )
+        finally:
+            httpd.shutdown()
+            thread.join()
+
+    assert status == expected_status
+    assert invalidations == []
+
+
+def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        # Prove dashboard/server.py uses 100% Python stdlib with zero agentstack_mail / cryptography imports.
+        for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
+            monkeypatch.setitem(sys.modules, mod, None)
+
+        dash_port = stack["dash_httpd"].server_port
+
+        # GET /view/conversation
+        st, hdrs, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/conversation?name=LiveWorker")
+        assert st == 200
+        assert "application/json" in hdrs["content-type"]
+        body = json.loads(raw.decode("utf-8"))
+        assert body["ok"] is True and body["path"] == "/view/conversation?name=LiveWorker"
+        last_rec = stack["recorded"][-1]
+        assert last_rec["headers"]["sec-fetch-mode"] == "cors"
+        assert last_rec["headers"]["sec-fetch-dest"] == "empty"
+
+        # Binary PNG GET /view/portrait preserved transparently
+        st, hdrs, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/portrait?name=LiveWorker&window=day")
+        assert st == 200
+        assert hdrs["content-type"] == "image/png"
+        assert raw == SAMPLE_PNG
+
+        # HEAD /view/portrait preserves headers and omits body
+        st, hdrs, raw = _http_req(dash_port, "HEAD", "/api/peer-relay/node-b/view/portrait?name=LiveWorker&window=day")
+        assert st == 200
+        assert hdrs["content-type"] == "image/png"
+        assert int(hdrs["content-length"]) == len(SAMPLE_PNG)
+        assert raw == b""
+
+        # GET /reader-pane sets navigate/document Sec-Fetch headers
+        st, hdrs, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/reader-pane")
+        assert st == 200
+        assert "text/html" in hdrs["content-type"]
+        assert b"<title>Reader</title>" in raw
+        last_rec = stack["recorded"][-1]
+        assert last_rec["headers"]["sec-fetch-mode"] == "navigate"
+        assert last_rec["headers"]["sec-fetch-dest"] == "document"
+
+        # GET /view/conversation/document-media forwards Range and Content-Range
+        st, hdrs, raw = _http_req(
+            dash_port,
+            "GET",
+            "/api/peer-relay/node-b/view/conversation/document-media?name=LiveWorker&ref=abc123",
+            headers={"Range": "bytes=0-3"},
+        )
+        assert st == 206
+        assert hdrs.get("content-range") == "bytes 0-3/10"
+        assert raw == b"DATA"
+
+        # POST allowlisted terminal endpoints including X-Orrery-Steer
+        post_cases = [
+            ("/view/terminal/preview", {"epoch": "a" * 32, "choice": "b" * 64}, {}),
+            ("/view/terminal/commit", {"epoch": "a" * 32, "intent": "c" * 64, "confirmation": "d" * 64}, {}),
+            ("/view/terminal/steer", {"text": "continue"}, {"X-Orrery-Steer": "1", "X-ORRERY-Mobile-Steer": "1"}),
+            ("/view/terminal/file", {"epoch": "a" * 32, "file": {"format": "txt", "data": "YWJj"}}, {}),
+            ("/view/terminal/image", {"epoch": "a" * 32, "image": "YWJj"}, {}),
+        ]
+        for tail, payload, extra_hdrs in post_cases:
+            st, hdrs, raw = _http_req(
+                dash_port,
+                "POST",
+                f"/api/peer-relay/node-b{tail}",
+                body=json.dumps(payload).encode("utf-8"),
+                headers=extra_hdrs,
+            )
+            assert st == 200, f"expected 200 for {tail}, got {st}: {raw!r}"
+            resp_json = json.loads(raw.decode("utf-8"))
+            assert resp_json["ok"] is True
+            assert resp_json["path"] == tail
+            assert resp_json["echo"] == payload
+            if "X-Orrery-Steer" in extra_hdrs:
+                assert resp_json["steer"] == "1"
+                assert resp_json["mobile_steer"] == "1"
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monkeypatch):
+    from dashboard import provider_server as destination_dashboard
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), destination_dashboard.Handler)
+    threading.Thread(target=destination.serve_forever, daemon=True).start()
+    name = "LiveWorker"
+    row = {"name": name, "mail_agent_id": 1, "program": "claude-code", "category": "agent", "running": True}
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "build_agents", lambda *args, **kwargs: [])
+    monkeypatch.setattr(destination_dashboard, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(destination_dashboard, "ANNOT_PATH", str(tmp_path / "annotations.json"))
+    monkeypatch.setattr(destination_dashboard, "LEGACY_ANNOT_PATH", str(tmp_path / "missing-annotations.json"))
+    monkeypatch.setattr(destination_dashboard, "lookup_agent", lambda target: row if target == name else None)
+    monkeypatch.setattr(destination_dashboard, "build_agents", lambda *args, **kwargs: [
+        {**row, "annot": destination_dashboard._annotations().get(name)},
+    ])
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{destination.server_port}")
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(tmp_path / "no-mobile.json"))
+    source_port = stack["dash_httpd"].server_port
+    route = "/api/peer-relay/node-b/api/agent-role"
+
+    def snapshot_role():
+        status, _, raw = _http_req(source_port, "GET", "/api/peer-snapshot")
+        assert status == 200
+        return next(agent["role"] for agent in json.loads(raw)["agents"]
+                    if agent["peer_id"] == "node-b" and agent["name"] == name)
+
+    def post(payload):
+        status, _, raw = _http_req(source_port, "POST", route, body=json.dumps(payload).encode())
+        return status, json.loads(raw)
+
+    try:
+        destination_dashboard._write_annotation(name, role="old", group="team", task="saved task")
+        destination_dashboard.invalidate_display_reuse()
+        server.invalidate_display_reuse()
+        assert snapshot_role() == "old"
+        status, _, _ = _http_req(source_port, "POST", route, body=b"{}", headers={"Origin": "https://example.test"})
+        assert status == 403
+        with monkeypatch.context() as off_host:
+            off_host.setattr(server, "_is_loopback_client", lambda _: False)
+            assert post({"name": name, "role": "ignored"}) == (403, {"ok": False, "error": "loopback_only"})
+        assert snapshot_role() == "old"
+        assert post({"name": name, "role": "ignored", "group": "other"})[0] == 400
+        assert post({"name": "MissingWorker", "role": "ignored"}) == (
+            404, {"ok": False, "error": "agent_not_found"},
+        )
+        invalidations = []
+        invalidate = destination_dashboard.invalidate_display_reuse
+
+        def track_invalidation():
+            invalidations.append(True)
+            invalidate()
+
+        monkeypatch.setattr(destination_dashboard, "invalidate_display_reuse", track_invalidation)
+        status, result = post({"name": name, "role": " reviewer "})
+        assert status == 200 and result["annot"] == {
+            "name": name, "role": "reviewer", "group": "team", "task": "saved task",
+        }
+        assert len(invalidations) == 1
+        assert snapshot_role() == "reviewer"
+        assert set(destination_dashboard._annotations()) == {name}
+        assert post({"name": name, "role": ""})[0] == 200
+        assert len(invalidations) == 2
+        assert snapshot_role() == ""
+        assert destination_dashboard._annotations()[name] == {"role": "", "group": "team", "task": "saved task"}
+        assert stack["recorded"] == []
+    finally:
+        destination.shutdown()
+        destination.server_close()
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        dash_port = stack["dash_httpd"].server_port
+        peer_port = stack["rt_b"].bound_port
+        ca, cb = stack["ca"], stack["cb"]
+
+        disallowed = [
+            ("GET", "/view/push", None),
+            ("POST", "/view/push/save", b"{}"),
+            ("GET", "/view/terminal/session", None),
+            ("POST", "/view/terminal/session", b"{}"),
+            ("GET", "/api/agents", None),
+            ("POST", "/api/annotate", b"{}"),
+            ("GET", "/api/agent-role", None),
+            ("POST", "/api/agent-role?extra=1", b"{}"),
+            ("GET", "/telemetry/demo", None),
+            ("GET", "/../secret", None),
+            ("POST", "/../secret", b"{}"),
+            ("GET", "/%2e%2e/secret", None),
+            ("GET", "//view/history", None),
+            ("GET", "/view/history%00", None),
+            ("POST", "/view/terminal/preview?extra=1", b"{}"),
+            ("POST", "/view/history", b"{}"),
+            ("GET", "/view/terminal/commit", None),
+        ]
+
+        for method, tail, body in disallowed:
+            st_dash, _, _ = _http_req(dash_port, method, f"/api/peer-relay/node-b{tail}", body=body)
+            assert st_dash in (403, 404), f"dashboard allowed {method} {tail}: {st_dash}"
+
+            st_peer, _, _ = _mtls_req(
+                peer_port,
+                method,
+                f"/v1/relay{tail}",
+                ca_cert=cb["cert_path"],
+                client_cert=ca["cert_path"],
+                client_key=ca["key_path"],
+                body=body,
+            )
+            assert st_peer in (403, 404), f"peer_mail allowed {method} {tail}: {st_peer}"
+
+        # None of the disallowed requests may ever reach local mobile_relay.
+        assert stack["recorded"] == []
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_relay_unconfigured_unknown_peer_down_relay_and_untrusted_cert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        dash_port = stack["dash_httpd"].server_port
+        peer_port = stack["rt_b"].bound_port
+        ca, cb, cu = stack["ca"], stack["cb"], stack["cu"]
+
+        # Unknown peer -> 404
+        st, _, _ = _http_req(dash_port, "GET", "/api/peer-relay/node-unknown/view/history")
+        assert st == 404
+
+        # Unconfigured peer-mail -> 404
+        monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(tmp_path / "missing-peer-mail.json"))
+        st, _, _ = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/history")
+        assert st == 404
+        monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(stack["peer_cfg_path"]))
+
+        # Oversized POST (> 12 MiB) rejected on both server.py and peer_mail.py with 413
+        too_big = str(MAX_RELAY_POST_BYTES + 1)
+        st, _, _ = _http_req(
+            dash_port,
+            "POST",
+            "/api/peer-relay/node-b/view/terminal/file",
+            headers={"Content-Type": "application/json", "Content-Length": too_big},
+        )
+        assert st == 413
+        st, _, _ = _mtls_req(
+            peer_port,
+            "POST",
+            "/v1/relay/view/terminal/file",
+            ca_cert=cb["cert_path"],
+            client_cert=ca["cert_path"],
+            client_key=ca["key_path"],
+            headers={"Content-Type": "application/json", "Content-Length": too_big},
+        )
+        assert st == 413
+
+        # Missing mobile.json -> 503 {'ok': False, 'error': 'mobile_relay_unavailable'}
+        monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(tmp_path / "missing-mobile.json"))
+        st, _, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/history")
+        assert st == 503
+        assert json.loads(raw.decode("utf-8")) == {"ok": False, "error": "mobile_relay_unavailable"}
+
+        # Invalid mobile.json -> 503
+        bad_mobile = tmp_path / "bad-mobile.json"
+        bad_mobile.write_text('{"listen_port": "not-an-int"}', encoding="utf-8")
+        monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(bad_mobile))
+        st, _, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/history")
+        assert st == 503
+        assert json.loads(raw.decode("utf-8")) == {"ok": False, "error": "mobile_relay_unavailable"}
+
+        # Down local mobile_relay -> 503
+        down_mobile = tmp_path / "down-mobile.json"
+        down_mobile.write_text(
+            json.dumps(
+                {
+                    "listen_port": _unused_port(),
+                    "owner_login": "operator@example.test",
+                    "public_origin": "https://node-b.tail.ts.net:9443",
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(down_mobile))
+        st, _, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/history")
+        assert st == 503
+        assert json.loads(raw.decode("utf-8")) == {"ok": False, "error": "mobile_relay_unavailable"}
+
+        # Restore valid mobile config and verify untrusted client cert is rejected by mTLS
+        monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(stack["mobile_cfg_path"]))
+        with pytest.raises((ssl.SSLError, OSError, http.client.HTTPException)):
+            _mtls_req(
+                peer_port,
+                "GET",
+                "/v1/relay/view/history",
+                ca_cert=cb["cert_path"],
+                client_cert=cu["cert_path"],
+                client_key=cu["key_path"],
+            )
+
+        # Pin mismatch (valid TLS CA but unpinned SHA-256) returns 403 NOT_AUTHORIZED
+        orig_pins = list(stack["rt_b"].server._peer_pins)
+        try:
+            stack["rt_b"].server._peer_pins = [("0" * 64, "node-a")]
+            st, _, raw = _mtls_req(
+                peer_port,
+                "GET",
+                "/v1/relay/view/history",
+                ca_cert=cb["cert_path"],
+                client_cert=ca["cert_path"],
+                client_key=ca["key_path"],
+            )
+            assert st == 403
+            assert json.loads(raw.decode("utf-8"))["error"] == "NOT_AUTHORIZED"
+        finally:
+            stack["rt_b"].server._peer_pins = orig_pins
+
+        # Peer mTLS server down -> 503 JSON from dashboard/server.py
+        stack["rt_b"].stop()
+        st, hdrs, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/history")
+        assert st == 503
+        assert "application/json" in hdrs["content-type"]
+        assert json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+def test_peer_relay_spawn_family_is_allowed_and_uses_the_longer_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    seen: list[tuple[str, float]] = []
+    real = server._mtls_peer_relay
+
+    def record_timeout(cfg, peer, method, target, relay_path, req_headers, body_bytes, timeout):
+        seen.append((relay_path, timeout))
+        return real(cfg, peer, method, target, relay_path, req_headers, body_bytes, timeout)
+
+    monkeypatch.setattr(server, "_mtls_peer_relay", record_timeout)
+    try:
+        dash_port = stack["dash_httpd"].server_port
+        token = "a" * 32
+        for tail in (
+            "/view/spawn",
+            f"/view/spawn/dirs?catalog={token}&directory=0",
+            f"/view/spawn/dir-search?catalog={token}&directory=0&q=proj",
+            f"/view/spawn/status?receipt={token}",
+        ):
+            st, _, raw = _http_req(dash_port, "GET", "/api/peer-relay/node-b" + tail)
+            assert st == 200, (tail, st, raw)
+            assert json.loads(raw.decode("utf-8"))["path"] == tail
+
+        st, _, raw = _http_req(
+            dash_port,
+            "POST",
+            "/api/peer-relay/node-b/view/spawn",
+            body=json.dumps({"task": "Check the build."}).encode("utf-8"),
+        )
+        assert st == 200
+        assert json.loads(raw.decode("utf-8"))["path"] == "/view/spawn"
+        assert [timeout for path, timeout in seen if path in server._PEER_RELAY_SPAWN_PATHS] == [
+            server._PEER_RELAY_SPAWN_TIMEOUT
+        ] * 5
+
+        st, _, _ = _http_req(dash_port, "GET", "/api/peer-relay/node-b/view/portrait?name=LiveWorker")
+        assert st == 200
+        assert seen[-1] == ("/view/portrait", server._PEER_RELAY_TIMEOUT)
+        assert server._PEER_RELAY_SPAWN_TIMEOUT > server._PEER_RELAY_TIMEOUT
+
+        # The peer Mail relay accepts the same family over mTLS.
+        cb = stack["cb"]
+        st, _, raw = _mtls_req(
+            stack["rt_b"].bound_port,
+            "POST",
+            "/v1/relay/view/spawn",
+            ca_cert=cb["cert_path"],
+            client_cert=stack["ca"]["cert_path"],
+            client_key=stack["ca"]["key_path"],
+            body=b'{"task":"Check the build."}',
+        )
+        assert st == 200, (st, raw)
+        assert json.loads(raw.decode("utf-8"))["path"] == "/view/spawn"
+    finally:
+        _teardown_bridge_stack(stack)

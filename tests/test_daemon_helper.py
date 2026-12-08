@@ -228,6 +228,111 @@ def test_runtime_cannot_mutate_binding_or_supply_credentials(binding, method, ar
     assert binding["calls"] == []
 
 
+def test_repeated_operations_reuse_one_http_proof(binding):
+    """100 calls must not become 100 health_check/whois pairs."""
+    b = binding
+    runtime = b["runtime"]
+    for _ in range(100):
+        assert runtime.call("fetch_inbox", {"limit": 1, "since_id": 301}) == []
+    assert [name for name, _ in b["calls"]].count("health_check") == 1
+    assert [name for name, _ in b["calls"]].count("whois") == 1
+    # The reuse is bounded: after the window the HTTP proof is checked again.
+    runtime._proof_at -= runtime._verify_interval + 0.001
+    runtime.call("fetch_inbox", {"limit": 1, "since_id": 301})
+    assert [name for name, _ in b["calls"]].count("health_check") == 2
+
+
+def test_runtime_status_needs_no_mail_while_the_proof_is_fresh(binding):
+    b = binding
+    runtime = b["runtime"]
+    runtime.call("runtime_status", {})
+    before = len(b["calls"])
+    for _ in range(100):
+        assert runtime.call("runtime_status", {})["agent_id"] == 1
+    assert b["calls"][before:] == []
+    # A stale proof is re-established before the status is reported again.
+    runtime._proof_at -= runtime._verify_interval + 0.001
+    runtime.call("runtime_status", {})
+    assert [name for name, _ in b["calls"][before:]] == ["health_check", "whois"]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("server_instance_id", "different"),
+        ("project_key", "/other"),
+        ("agent_id", 4),
+        ("name", "OtherLake"),
+        ("retired", True),
+        ("credential_fingerprint", "wrong"),
+        ("credential_generation", 1),
+    ],
+)
+def test_cached_proof_does_not_hide_a_binding_change(binding, key, value):
+    b = binding
+    runtime = b["runtime"]
+    runtime.call("runtime_status", {})
+    b["inspect"][key] = value
+    with pytest.raises(DaemonError):
+        runtime.call("fetch_inbox", {"include_bodies": True})
+    assert not any(name == "fetch_inbox" for name, _ in b["calls"])
+
+
+def test_stale_runtime_status_rechecks_before_reporting(binding):
+    b = binding
+    runtime = b["runtime"]
+    runtime.call("runtime_status", {})
+    b["inspect"]["retired"] = True
+    runtime._proof_at -= runtime._verify_interval + 0.001
+    with pytest.raises(DaemonError, match="binding-mismatch"):
+        runtime.call("runtime_status", {})
+
+
+def test_http_instance_change_is_caught_when_the_proof_expires(binding):
+    b = binding
+    runtime = b["runtime"]
+    runtime.call("runtime_status", {})
+    b["faults"]["health_check"] = lambda: {
+        "status": "ok",
+        "server_instance_id": "other",
+    }
+    runtime._proof_at -= runtime._verify_interval + 0.001
+    with pytest.raises(DaemonError, match="http-instance-mismatch"):
+        runtime.call("runtime_status", {})
+
+
+def test_failed_verification_drops_the_cached_proof(binding):
+    b = binding
+    runtime = b["runtime"]
+    runtime.call("runtime_status", {})
+    assert runtime._proof_at is not None
+    b["inspect"]["credential_generation"] = 1
+    with pytest.raises(DaemonError, match="credential-mismatch"):
+        runtime.call("fetch_inbox", {})
+    assert runtime._proof_at is None and runtime._project_id is None
+    # With the memo gone, the next attempt sees an HTTP instance change at once.
+    b["inspect"]["credential_generation"] = 0
+    b["faults"]["health_check"] = lambda: {
+        "status": "ok",
+        "server_instance_id": "other",
+    }
+    with pytest.raises(DaemonError, match="http-instance-mismatch"):
+        runtime.call("fetch_inbox", {})
+
+
+def test_verify_interval_must_be_a_non_negative_number(binding):
+    b = binding
+    for value in (-0.1, True, "5"):
+        with pytest.raises(DaemonError, match="verify-interval-invalid"):
+            DaemonRuntime(
+                b["profile"],
+                b["connection"],
+                TOKEN,
+                client=b["client"],
+                verify_interval=value,
+            )
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

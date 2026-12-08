@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Network label harness · shared parts</title>
+<link rel="stylesheet" href="../../dashboard/network_graph.css">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; padding: 0; background: #0d0f12; color: #ece5d6;
+    font: 12px/1.5 "IBM Plex Mono", monospace; }
+  .toolbar { display: flex; gap: 8px; align-items: center; padding: 10px 12px;
+    border-bottom: 1px solid #2a2d33; }
+  .toolbar button { background: #171a1f; color: #ece5d6; border: 1px solid #3a3f47;
+    padding: 4px 10px; font: inherit; cursor: pointer; }
+  .toolbar button.on { border-color: #f2b65a; color: #f2b65a; }
+  #net { position: relative; width: 1280px; height: 800px; margin: 12px;
+    background: radial-gradient(circle at 50% 45%, #12151a 0, #0d0f12 70%);
+    border: 1px solid #23262c; overflow: hidden; }
+  #net.phone { width: 412px; height: 860px; }
+  #gsvg { width: 100%; height: 100%; display: block; }
+  #result { margin: 0 12px 20px; white-space: pre-wrap; }
+  .pass { color: #63c98a; } .fail { color: #ff6a5d; }
+</style>
+</head>
+<body data-view="net">
+<div class="toolbar">
+  <strong>NETWORK LABEL HARNESS</strong>
+  <button id="desktop" class="on">Desktop 1280×800</button>
+  <button id="phone">Phone 412×860</button>
+  <span>2 machines · 14 agents on MachineA · 1 on MachineB</span>
+</div>
+<div id="net" class="miniorrery telemetry-physics"><svg id="gsvg" xmlns="http://www.w3.org/2000/svg"></svg></div>
+<pre id="result">running…</pre>
+<script src="../../dashboard/local_model_makers.js"></script>
+<script src="../../dashboard/network_node.js"></script>
+<script src="../../dashboard/network_core.js"></script>
+<script>
+(function(){
+'use strict';
+const core=window.OrreryNetworkCore;
+const svg=document.getElementById('gsvg');
+const net=document.getElementById('net');
+const out=document.getElementById('result');
+const NSIZE=13, NR=13;
+
+// Fictional, generic identities only: no person, machine or local path.
+const MACHINES={
+  m1:{id:'m1',name:'MachineA',tone:'local',isRemote:false},
+  m2:{id:'m2',name:'MachineB',tone:'peer-a',isRemote:true},
+};
+const LOCAL_NAMES=[
+  'WorkerAlpha','WorkerBravo','WorkerCharlie','WorkerDelta',
+  'WorkerEcho','WorkerFoxtrot','WorkerGolf','WorkerHotel',
+  'WorkerIndia','WorkerJuliet','WorkerKilo','WorkerLima',
+  'WorkerMike','WorkerNovember',
+];
+const ROLE='NETWORK-LABEL-REVIEW';
+
+function agent(name,machine,index){
+  const local=machine.id==='m1';
+  return {
+    name, displayName:name,
+    machineId:machine.id, machineName:machine.name,
+    machineTone:machine.tone, isRemote:machine.isRemote,
+    state:'run', running:local, present:true,
+    role:index%3===0?'parent':index%3===1?'child':'none',
+    actState:index%4===0?'question':'work',
+    ctxUsed:20+(index*7)%70,
+    annot:{role:ROLE},
+    // A hyphen-only difference is the same identity and must stay ink.
+    requested_name:index===1?'Worker-Bravo':index===13?'WorkerNovemberRenamed':'',
+  };
+}
+
+function build(){
+  const map=new Map(), agents=[];
+  const w=net.clientWidth, h=net.clientHeight;
+  // Two visible clouds. The local cloud is deliberately tight; the label-aware
+  // separator is what has to make room for 14 long names and role pills.
+  LOCAL_NAMES.forEach((name,index)=>{
+    const col=index%4, row=Math.floor(index/4);
+    const a=agent(name,MACHINES.m1,index);
+    agents.push(a);
+    map.set(name,{
+      x:w*0.32+(col-1.5)*76+(row%2)*18,
+      y:h*0.50+(row-1.5)*74,
+      vx:0,vy:0,fixed:false,
+      ...a,
+    });
+  });
+  const remote=agent('WorkerOscar',MACHINES.m2,14);
+  agents.push(remote);
+  map.set(remote.name,{x:w*0.74,y:h*0.50,vx:0,vy:0,fixed:false,...remote});
+  return {map,agents};
+}
+
+function measure(rects){
+  // getBoundingClientRect is screen-space, so transforms and scaling are
+  // already in the numbers the eye sees.
+  const hit=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
+  const labels=[...svg.querySelectorAll('.node-labels-layer > g')];
+  const nodes=[...svg.children].filter(el=>el.tagName==='g'&&el.classList.contains('node'));
+  const problems=[];
+  const nameRects=labels.map(box=>{
+    const text=box.querySelector('text:not([class])')||box.querySelector('.nlab-subst');
+    return {box,text,rect:text&&text.getBoundingClientRect()};
+  }).filter(x=>x.rect&&x.rect.width>0);
+
+  // A name must not sit on another name, another node's medallion, or another
+  // node's role pill.
+  for(let i=0;i<nameRects.length;i++){
+    const a=nameRects[i];
+    for(let j=i+1;j<nameRects.length;j++){
+      const b=nameRects[j];
+      if(hit(a.rect,b.rect))problems.push('name/name '+a.text.textContent+' × '+b.text.textContent);
+    }
+    for(const node of nodes){
+      const ring=node.querySelector('.ring');
+      if(!ring)continue;
+      if(hit(a.rect,ring.getBoundingClientRect()))
+        problems.push('name/node '+a.text.textContent+' × '+(node.getAttribute('data-label-for')||'node'));
+    }
+    const own=nodes.find(n=>n.getAttribute('data-label-for')===a.box.getAttribute('data-label-for'));
+    const annot=own&&own.querySelector('.annot-lab');
+    if(annot){
+      const ar=annot.getBoundingClientRect();
+      for(const b of nameRects){
+        if(b===a)continue;
+        if(hit(ar,b.rect))problems.push('role/name '+annot.textContent+' × '+b.text.textContent);
+      }
+    }
+  }
+
+  const order=[...svg.children];
+  const layer=svg.querySelector('.node-labels-layer');
+  const attn=[...svg.children].filter(el=>el.__orreryAttention);
+  const layerIndex=layer?order.indexOf(layer):-1;
+  const firstAttn=attn.length?order.indexOf(attn[0]):-1;
+  if(layerIndex<0)problems.push('missing .node-labels-layer');
+  if(layer&&firstAttn>=0&&layerIndex>firstAttn)problems.push('label layer is below an attention glyph');
+  for(const node of nodes){
+    if(layerIndex>=0&&order.indexOf(node)>layerIndex&&!node.__orreryAttention)
+      problems.push('node group is above the label layer: '+(node.getAttribute('data-label-for')||'node'));
+  }
+
+  const amber=[...svg.querySelectorAll('.nlab-subst')].map(el=>el.textContent);
+  if(amber.length!==1||amber[0]!=='WorkerNovember')
+    problems.push('amber marks should be exactly [WorkerNovember], got '+JSON.stringify(amber));
+  if(labels.length!==15)problems.push('expected 15 label boxes, got '+labels.length);
+
+  return {problems,labels:nameRects.length,amber};
+}
+
+function draw(){
+  const {map}=build();
+  const gEls=core.buildElements(svg,map,[],[],{
+    widthMultiplier:1,
+    render:(name,g)=>{
+      const grp=window.OrreryNetworkNode.render(name,g,{avatar:()=>null});
+      grp.setAttribute('data-label-for',name);
+      return grp;
+    },
+    events:{},
+  });
+  // buildElements seeds each model with the measured font's label width.
+  for(let i=0;i<80;i++)core.separateNodes(map,42);
+  core.paint(map,gEls,NSIZE);
+  const {problems}=measure();
+  out.replaceChildren();
+  const head=document.createElement('span');
+  head.className=problems.length?'fail':'pass';
+  head.textContent=problems.length?('FAIL · '+problems.length+'\n'):'PASS · names, role pills and medallions do not overlap\n';
+  out.appendChild(head);
+  if(problems.length){
+    const pre=document.createElement('span');
+    pre.textContent=problems.slice(0,20).join('\n')+'\n';
+    out.appendChild(pre);
+  }
+  // Keep a machine-readable verdict for a headless check.
+  document.body.dataset.verdict=problems.length?'fail':'pass';
+  document.body.dataset.problems=JSON.stringify(problems.slice(0,20));
+}
+
+function setSize(phone){
+  net.classList.toggle('phone',phone);
+  document.getElementById('desktop').classList.toggle('on',!phone);
+  document.getElementById('phone').classList.toggle('on',phone);
+  // A short delay lets layout settle so clientWidth/Height and getBBox are
+  // final; it also runs when headless Chromium never paints a frame.
+  setTimeout(draw,50);
+}
+
+document.getElementById('desktop').addEventListener('click',()=>setSize(false));
+document.getElementById('phone').addEventListener('click',()=>setSize(true));
+window.addEventListener('resize',()=>setSize(net.classList.contains('phone')));
+setSize(new URLSearchParams(location.search).get('phone')==='1');
+})();
+</script>
+</body>
+</html>
