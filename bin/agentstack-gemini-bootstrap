@@ -31,8 +31,8 @@ if [[ "$_ags_selected_rc" == 0 ]]; then
 fi
 
 if [[ -x "$SCRIPT_DIR/agentstack-gemini-setup" ]] &&
-    ! "$SCRIPT_DIR/agentstack-gemini-setup" --check >/dev/null 2>&1; then
-  echo "ORRERY Mail MCP: the managed global entry is unavailable. For top-level Mail, ask the operator to install with --configure-mcp or verify a workspace entry in /mcp." >&2
+    ! "$SCRIPT_DIR/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; then
+  echo "ORRERY Mail MCP: the managed global entry is unavailable. Re-run scripts/install.sh (tier1) or run agentstack-gemini-setup, then verify a workspace entry in /mcp." >&2
 fi
 
 PROJECT_KEY="${AGENTSTACK_PROJECT_KEY:-}"

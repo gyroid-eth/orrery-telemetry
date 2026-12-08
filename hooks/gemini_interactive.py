@@ -1302,6 +1302,30 @@ def _managed_hook_is_loaded(runtime, name, cwd):
         return False
 
 
+def _guard_uses_this_install(entry):
+    """An older managed command from this install may be upgraded in place."""
+    if not isinstance(entry, dict):
+        return False
+    own = Path(__file__).resolve()
+    for matchers in entry.values():
+        if not isinstance(matchers, list):
+            continue
+        for matcher in matchers:
+            if not isinstance(matcher, dict):
+                continue
+            for hook in matcher.get("hooks", ()):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str):
+                    continue
+                for token in shlex.split(command):
+                    try:
+                        if Path(token).resolve() == own:
+                            return True
+                    except (OSError, ValueError):
+                        continue
+    return False
+
+
 def configure_user_hooks(path, mode):
     if mode == "install" and not _instance_active():
         return
@@ -1312,9 +1336,10 @@ def configure_user_hooks(path, mode):
         data = history["_read"](path)
     except FileNotFoundError:
         data = {}
-    if key in data and data[key] != expected:
-        raise ValueError("existing ORRERY user guard differs from the managed declaration")
-    if mode == "install" and key not in data:
+    if mode == "install" and key in data and data[key] != expected:
+        if not _guard_uses_this_install(data[key]):
+            raise ValueError("existing ORRERY user guard differs from the managed declaration")
+    if mode == "install" and data.get(key) != expected:
         path.parent.mkdir(parents=True, exist_ok=True)
         data[key] = expected
         child_resume._atomic_json(path, data)
@@ -1323,22 +1348,102 @@ def configure_user_hooks(path, mode):
         child_resume._atomic_json(path, data)
 
 
-def configure_user_instructions(path, mode):
-    if mode == "install" and not _instance_active():
-        return
-    if mode == "uninstall" and not path.is_file():
-        return
+def _user_instruction_source():
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
     renderer = runpy.run_path(str(_home() / "bin/lib/instruction_blocks.py"))
     shared = (_home() / "codex/AGENTS.md").read_bytes()
-    block = renderer["render"]("gemini", shared, str(install), "", instance=True)
+    return install, renderer, shared
+
+
+def user_instructions_block():
+    """The same managed instructions that Claude and Codex receive.
+
+    Antigravity reads ~/.gemini/config/AGENTS.md for every session, including
+    children, so this global file is the single delivery channel; no second
+    copy is written into a child workspace.
+    """
+    install, renderer, shared = _user_instruction_source()
+    instance = _instance_active()
+    project = "" if instance else os.environ.get("AGENTSTACK_PROJECT_KEY", "")
+    return renderer, renderer["render"]("gemini", shared, str(install), project, instance=instance)
+
+
+def _user_instruction_alternatives():
+    """Blocks this installer wrote before, so a scope switch or template update can be replaced."""
+    install, renderer, shared = _user_instruction_source()
+    projects = {os.environ.get("AGENTSTACK_PROJECT_KEY", ""),
+                os.environ.get("AGENTSTACK_LEGACY_PROJECT_KEY", "")}
+    sources = {shared}
+    try:
+        catalog = json.loads((_home() / "bin/lib/instruction_templates.json").read_bytes())
+    except (OSError, ValueError):
+        catalog = []
+    for item in catalog:
+        if item.get("provider") == "codex" and isinstance(item.get("template"), str):
+            sources.add(item["template"].encode())
+    blocks = set()
+    for template in sources:
+        for instance in (False, True):
+            for project in projects:
+                try:
+                    blocks.add(renderer["render"]("gemini", template, str(install),
+                                                  "" if instance else project, instance=instance))
+                except Exception:
+                    continue
+    return blocks
+
+
+def user_instructions_state(path):
+    renderer, block = user_instructions_block()
+    try:
+        _, original = renderer["snapshot"](path)
+    except FileNotFoundError:
+        return "missing"
+    except Exception:
+        return "differs"
+    data = original or b""
+    try:
+        span = renderer["parse"](data)
+    except Exception:
+        return "differs"
+    if not span:
+        return "missing"
+    if span[2] != "gemini":
+        return "differs"
+    return "current" if data[span[0]:span[1]] == block else "differs"
+
+
+def check_user_instructions(path):
+    try:
+        state = user_instructions_state(path)
+    except Exception as exc:
+        print(f"warn: Gemini AGENTS.md managed block could not be checked: {exc}")
+        return 1
+    if state == "current":
+        print(f"ok: Gemini AGENTS.md managed block in {path}; matches the installed template")
+        return 0
+    if state == "missing":
+        print(f"warn: Gemini AGENTS.md managed block not found in {path}; add it with: "
+              f"AGENTSTACK_HOME={shlex.quote(str(_home()))} "
+              f"{(Path(__file__).resolve().parents[1] / 'bin/agentstack-gemini-setup').as_posix()}")
+    else:
+        print(f"warn: Gemini AGENTS.md managed block in {path} differs from the installed template; "
+              "update it with the same agentstack-gemini-setup command")
+    return 1
+
+
+def configure_user_instructions(path, mode):
+    if mode == "uninstall" and not path.is_file():
+        return
+    renderer, block = user_instructions_block()
     entry, original = renderer["snapshot"](path)
     original_bytes = original or b""
     span = renderer["parse"](original_bytes)
     if mode == "uninstall" and (not span or span[2] != "gemini"):
         return
     if span and original_bytes[span[0]:span[1]] != block:
-        raise ValueError("existing Antigravity instruction block differs from the managed declaration")
+        if original_bytes[span[0]:span[1]] not in _user_instruction_alternatives():
+            raise ValueError("existing Antigravity instruction block differs from the managed declaration")
     if mode == "install":
         updated = renderer["replace_block"](original_bytes, block)
     elif span:
@@ -1471,9 +1576,14 @@ def main():
     actions.add_parser("user-guard")
     post = actions.add_parser("post-guard")
     post.add_argument("--user", action="store_true")
-    user_hooks = actions.add_parser("configure-user-hooks")
-    user_hooks.add_argument("mode", choices=("install", "uninstall"))
-    user_hooks.add_argument("path", type=Path)
+    for name in ("configure-user-hooks", "configure-user-instructions",
+                 "configure-user-hooks-only"):
+        user_hooks = actions.add_parser(name)
+        user_hooks.add_argument("mode", choices=("install", "uninstall"))
+        user_hooks.add_argument("path", type=Path)
+    actions.add_parser("print-user-instructions")
+    check_instructions = actions.add_parser("check-user-instructions")
+    check_instructions.add_argument("path", type=Path)
     headless = actions.add_parser("exec-headless")
     headless.add_argument("binary")
     headless.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -1486,11 +1596,23 @@ def main():
         ready.add_argument("name")
         ready.add_argument("identity")
     args = parser.parse_args()
-    if args.action == "configure-user-hooks":
+    if args.action in ("configure-user-hooks", "configure-user-instructions",
+                       "configure-user-hooks-only"):
         path = args.path.expanduser().absolute()
-        configure_user_instructions(path.with_name("AGENTS.md"), args.mode)
-        configure_user_hooks(path, args.mode)
+        try:
+            if args.action != "configure-user-hooks-only":
+                configure_user_instructions(path.with_name("AGENTS.md"), args.mode)
+            if args.action != "configure-user-instructions":
+                configure_user_hooks(path, args.mode)
+        except Exception as exc:
+            print(f"agentstack-gemini-setup: {exc}", file=sys.stderr)
+            return 2
         return 0
+    if args.action == "print-user-instructions":
+        sys.stdout.buffer.write(user_instructions_block()[1])
+        return 0
+    if args.action == "check-user-instructions":
+        return check_user_instructions(args.path.expanduser().absolute())
     if args.action == "consent-hook":
         write_headless_consent_hook(args.cwd.resolve(strict=True))
         return 0

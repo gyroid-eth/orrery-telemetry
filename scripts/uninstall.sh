@@ -182,6 +182,43 @@ def remove_claude_mcp():
         argv.append("--dry-run")
     subprocess.run(argv, check=True)
 
+def remove_gemini():
+    install_dir = pathlib.Path(data.get("install_dir", "")).expanduser()
+    setup = install_dir / "bin" / "agentstack-gemini-setup"
+    if not setup.is_file():
+        return
+    config = pathlib.Path(os.environ.get("AGENTSTACK_GEMINI_MCP_CONFIG")
+                          or pathlib.Path.home() / ".gemini/config/mcp_config.json")
+    hooks = config.with_name("hooks.json")
+    agents = config.with_name("AGENTS.md")
+    present = False
+    try:
+        present = "orrery-mail" in json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not present:
+        try:
+            text = hooks.read_text(encoding="utf-8")
+            present = "orrery-user-guard" in text or "orrery-reader" in text
+        except OSError:
+            pass
+    if not present:
+        try:
+            present = "managed: agentstack-gemini-setup" in agents.read_text(encoding="utf-8")
+        except OSError:
+            pass
+    if not present:
+        return
+    if dry_run:
+        print(f"DRY-RUN would run: {setup} --uninstall")
+        return
+    result = subprocess.run([str(setup), "--uninstall"],
+                            env={**os.environ, "AGENTSTACK_HOME": str(install_dir)},
+                            check=False)
+    if result.returncode:
+        print(f"warning: Gemini setup cleanup failed ({result.returncode}); run {setup} --uninstall",
+              file=sys.stderr)
+
 # Before removing services/files, validate and remove only recorded marker spans.
 # Older installs without receipts retain the old manual-cleanup notice.
 instruction_refs = data.get("instruction_receipts", [])
@@ -319,6 +356,7 @@ if sys.platform == "linux":
 
 remove_claude_mcp()
 settings_result = remove_claude_settings()
+remove_gemini()
 
 # Examples have separate content ownership. Run before the library itself is
 # removed with the ordinary bin payload; never recursively purge this subtree.

@@ -241,6 +241,28 @@ def test_mcp_setup_preserves_unrelated_servers() -> None:
         assert rendered["mcpServers"]["orrery-mail"] == _expected_session_bound_entry(config)
 
 
+def test_mcp_setup_accepts_an_empty_config_and_uninstall_keeps_other_servers(tmp_path):
+    config = tmp_path / "mcp_config.json"
+    config.write_bytes(b"")
+    command = pathlib.Path(_expected_session_bound_entry(config)["command"])
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\nexit 0\n")
+    command.chmod(0o700)
+    keep = {"serverUrl": "https://example.invalid/mcp"}
+    result = _run_setup(config)
+    assert result.returncode == 0, result.stderr
+    rendered = json.loads(config.read_text(encoding="utf-8"))
+    assert rendered["mcpServers"]["orrery-mail"] == _expected_session_bound_entry(config)
+
+    rendered["mcpServers"]["keep-me"] = keep
+    rendered["other"] = {"preserved": True}
+    config.write_text(json.dumps(rendered), encoding="utf-8")
+    uninstalled = _run_setup(config, "--uninstall")
+    assert uninstalled.returncode == 0, uninstalled.stderr
+    after = json.loads(config.read_text(encoding="utf-8"))
+    assert after == {"mcpServers": {"keep-me": keep}, "other": {"preserved": True}}
+
+
 def test_mcp_setup_check_reports_availability_without_writing(tmp_path):
     config = tmp_path / 'mcp_config.json'
     entry = _expected_session_bound_entry(config)
@@ -250,8 +272,9 @@ def test_mcp_setup_check_reports_availability_without_writing(tmp_path):
     command.chmod(0o700)
     missing = _run_setup(config, '--check')
     assert missing.returncode != 0
-    assert 'scripts/install-gemini-provider.sh --dry-run --configure-mcp' in missing.stderr
+    assert 'Re-run the ORRERY installer (tier1)' in missing.stderr
     assert 'scripts/install-gemini-provider.sh --configure-mcp' in missing.stderr
+    assert '--dry-run --configure-mcp' not in missing.stderr
     assert not config.exists()
 
     config.write_text(json.dumps({'mcpServers': {'orrery-mail': dict(entry, disabled=True)}}))

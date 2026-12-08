@@ -51,7 +51,7 @@ The installer distributes the endpoint and transport credential selector in the 
 
 In **instance scope** (new, default for fresh installs), the regular runtime reads `$AGENTSTACK_HOME/protected-roots.json` immediately before an edit. A valid empty ledger requires no reservations. Inside a protected folder, use the physical absolute path reported by `agentstack-protected-roots status --json --check-path <file>` to acquire, verify, renew, and release the lease. A missing, invalid, or migrating ledger blocks the edit with `PROTECTED_ROOTS_STATE_INVALID`. Tools with a release hook release the lease IDs checked before the edit, even if the ledger changed. Codex CLI `apply_patch` continues to use manual release.
 
-In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. Antigravity reads the managed instructions for both new and resumed sessions from `~/.gemini/config/AGENTS.md`.
+In **instance scope**, Antigravity CLI uses user-level hooks for direct launches. For an interactive managed launch, the user hooks verify the launch record and the managed hooks before deferring the check and release to those hooks. The same common block that Claude and Codex receive is written to `~/.gemini/config/AGENTS.md` in both project and instance scope, and every session, including children, reads it there. The workspace does not carry a second copy.
 
 In **project scope** (legacy, pre-cutover installations), the legacy protected-folder and `project_key` rules below apply:
 

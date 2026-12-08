@@ -25,8 +25,9 @@ Options:
   -h, --help           show this help
 
 This installer does not install Antigravity CLI, does not require `agy` for a
-dry run, and never changes Antigravity permission settings. Managed MCP and
-Reader hook configuration changes only when --configure-mcp is explicit.
+dry run, and never changes Antigravity permission settings. This payload
+installer configures MCP only with --configure-mcp; the tier1 core installer
+runs agentstack-gemini-setup under the Claude MCP approval instead.
 EOF
 }
 
@@ -519,7 +520,7 @@ if [[ "$CONFIGURE_MCP" == true ]]; then
       "$INSTALL_DIR/bin/agentstack-gemini-setup"
   fi
 else
-  echo "$PROG: top-level Mail requires the ORRERY Mail MCP entry. To set up the managed entry, rerun with --configure-mcp after operator approval."
+  echo "$PROG: the tier1 installer configures the ORRERY Mail MCP entry and hooks with the Gemini/Claude approval, and AGENTS.md through the managed-setup prompt. To configure them directly, rerun with --configure-mcp after operator approval."
 fi
 
 if command -v agy >/dev/null 2>&1; then

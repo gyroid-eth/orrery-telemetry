@@ -281,17 +281,21 @@ read the file into your context.
 
 ## Skills
 
-In Codex, invoke these installed skills with `$delegate` or `$log` (or select them with `/skills`).
+These installed skills are Markdown workflows. When a request matches, open the
+file and follow it:
 
-These workflows live as Markdown. When a request matches, open the file and
-follow it:
-
-- **delegate** — spawn and supervise a child Claude/Codex agent
+- **delegate** — spawn and supervise a child agent on any supported harness
+  (Claude, Codex, dsh, Hermes or Antigravity)
   (`__AGENTSTACK_HOME__/skills/delegate/SKILL.md`). Triggers: "delegate",
   "委任", "spawn a child agent", "run this in parallel". The canonical launcher
   is `__AGENTSTACK_HOME__/hooks/spawn_child.sh`; do not invent a parallel flow.
 - **log** — write a structured session log
   (`__AGENTSTACK_HOME__/skills/log/SKILL.md`). Triggers: "log this", "ログ残して".
+
+### Codex
+
+In Codex, invoke these skills with `$delegate` or `$log` (or select them with
+`/skills`).
 
 ## Deterministic daemon development
 

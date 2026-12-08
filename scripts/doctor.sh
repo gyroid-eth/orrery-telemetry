@@ -562,13 +562,14 @@ fi
 # summary uses). A begin marker alone no longer counts as ok: an old block kept
 # agents on superseded instructions while doctor reported it healthy.
 check_managed_block() {
-  local label="$1" script="$INSTALL_DIR/bin/$2"
-  shift 2
+  local label="$1" name="$2" flag script
+  script="$INSTALL_DIR/bin/$name"
+  if [[ "${3:-}" == --* ]]; then flag="$3"; shift 3; else flag="--check"; shift 2; fi
   if [[ ! -x "$script" ]]; then
     echo "warn: cannot check $label managed block: $script is missing; re-run scripts/install.sh"
     return 0
   fi
-  env "$@" AGENTSTACK_HOME="$INSTALL_DIR" "$script" --check || true
+  env "$@" AGENTSTACK_HOME="$INSTALL_DIR" "$script" "$flag" || true
 }
 
 # Use the launcher's library and login-shell execution context, including nvm.
@@ -781,6 +782,13 @@ CLAUDE_SCOPE="${AGENTSTACK_CLAUDE_MD_SCOPE:-global}"
 check_managed_block "Claude CLAUDE.md" agentstack-claude-setup \
   AGENTSTACK_CLAUDE_MD_SCOPE="$CLAUDE_SCOPE" \
   AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
+if command -v agy >/dev/null 2>&1 || \
+   { [[ -x "$INSTALL_DIR/bin/agentstack-gemini-setup" ]] && \
+     AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="$PYTHON_BIN" \
+       "$INSTALL_DIR/bin/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; }; then
+  check_managed_block "Gemini AGENTS.md" agentstack-gemini-setup --check-instructions \
+    AGENTSTACK_PROJECT_KEY="$PROJECT_KEY"
+fi
 
 report_orphan_worktrees() {
   local root="$WORKTREE_ROOT" registered_names worktree name orphan_count=0

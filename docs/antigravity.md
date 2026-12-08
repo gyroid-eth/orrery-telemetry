@@ -43,6 +43,22 @@ installer は既存の同名ファイルやディレクトリを保持します�
 同一の同梱 skill への symlink を削除します。再インストール前の配置先も対象です。
 旧形式の manifest にある、リンクの同一性を確認できない項目は保持します。
 
+<a id="mail-mcp-and-instructions"></a>
+## Mail の MCP と管理指示
+
+tier1 の install は `agentstack-gemini-setup` で `~/.gemini/config/mcp_config.json` の
+`orrery-mail`、利用者 hook、`~/.gemini/config/AGENTS.md` の管理指示を設定します。
+別の `--configure-mcp` は要りません。Claude と Gemini の両方が未設定なら
+Claude の MCP 登録の 1 回の承認で両方に適用し、Gemini だけ未設定なら Gemini の
+承認を求めます。設定済みの Gemini は承認なしで更新し、指示 block は
+Claude・Codex と同じ managed setup の確認経路で書きます。既存の `mcp_config.json` が空でも、他の
+server や top-level key があっても、管理する `orrery-mail` だけを更新します。
+`agentstack-gemini-setup --uninstall` は管理分だけを消します。
+
+管理指示は Claude・Codex と同じ共通 block で、project scope でも instance scope でも
+`~/.gemini/config/AGENTS.md` に書きます。Antigravity は子を含む全 session でこの
+全体 file を読むため、workspace の rule には同じ指示を重ねません。
+
 CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で明示すると、core installer が env.sh に保存し、再インストールでも引き継ぎます。
 共有の effort に保存できるのは `low`、`medium`、`high` です。従来の `xhigh` が保存されている場合は、有効な値を指定するか、installer を `AGENTSTACK_GEMINI_EFFORT=` 付きで再実行してこの設定だけをクリアできます。空欄なら通常の CLI は既定の `high` を使います。`--reset-settings` は保存済みの既定値をまとめて初期化します。
 起動コマンドで指定した有効な値は保存値より優先します。対応モデルで事前登録済み adapter に明示的に渡す `xhigh` は利用できます。
