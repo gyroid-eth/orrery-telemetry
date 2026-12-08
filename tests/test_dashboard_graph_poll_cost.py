@@ -337,9 +337,18 @@ const gmap=new Map(),gEls={node:new Map()};
 let gWin='all',gWinLabel='',graphStateAt,gedges=[],gspawn=[],netSignalLost=false;
 let netTicker={settled:false,running:false,start(){},settle(){},stop(){},setStage(){}};
 let netRenderKey=JSON.stringify([[],[],[]]);
+let netSuspended=false,fitPending=false,viewUserAdjusted=false;
+const LWMUL=1,NSIZE=13;
 const netDims=()=>({w:800,h:600}),refreshPanelButtons=()=>{};
 const renderCrew=()=>{},syncPeerLegend=()=>{},syncMultiMachineControls=()=>{};
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+// The incremental NETWORK path (2026-12-08) uses these helpers. The harness
+// only exercises the error/degraded branch, so the DOM patching is inert.
+const netComputeRoles=()=>{},netRebuildNode=()=>{},netPatchNode=()=>{};
+const netPairSet=()=>new Set(),netSamePairSet=()=>true,netEdgeOrderStable=()=>true;
+const netNodeShapeKey=()=>'',netNodePaintKey=()=>'',fitAnnotPills=()=>{};
+const buildEls=()=>{},runSim=()=>{},fitView=()=>{},scheduleFit=()=>{};
+window.OrreryNetworkCore={collectMachines:()=>[],paintMailCounts:()=>{}};
 let payload={nodes:[],edges:[],spawn:[],degraded:true,error:'Project <missing> not found'};
 const fetch=async()=>({status:200,ok:true,json:async()=>payload});
 """

@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from dashboard import server as dashboard_server
 from dashboard.server import _render_dashboard_index
 
 
@@ -51,19 +52,25 @@ def _route_cases() -> list[dict]:
 
 
 def test_dashboard_route_parameters_are_allowlisted_and_composable():
-    assert _route_cases() == [
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "ja", "murmurEnabled": True},
-        {"view": "net", "history": "live", "embed": False, "networkWindow": "all", "language": "en", "murmurEnabled": True},
-        {"view": "deck", "history": "30d", "embed": True, "networkWindow": "1", "language": "ja", "murmurEnabled": True},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "ja", "murmurEnabled": True},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": True},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "ja", "murmurEnabled": False},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "ja", "murmurEnabled": False},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": True},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": False},
-        {"view": "deck", "history": "all", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": True},
-        {"view": "deck", "history": "7d", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": True},
-        {"view": "deck", "history": "live", "embed": False, "networkWindow": "1", "language": "en", "murmurEnabled": True},
+    cases = _route_cases()
+    # NETWORK is the only view now. Legacy ?view=deck bookmarks still load the
+    # page without error and land on NETWORK.
+    assert {case["view"] for case in cases} == {"net"}
+    assert [case["history"] for case in cases] == [
+        "live", "live", "30d", "live", "live", "live",
+        "live", "live", "live", "all", "7d", "live",
+    ]
+    assert [case["networkWindow"] for case in cases] == [
+        "1", "all", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1",
+    ]
+    assert [case["language"] for case in cases] == [
+        "ja", "en", "ja", "ja", "en", "ja", "ja", "en", "en", "en", "en", "en",
+    ]
+    assert [case["embed"] for case in cases] == [
+        False, False, True, False, False, False, False, False, False, False, False, False,
+    ]
+    assert [case["murmurEnabled"] for case in cases] == [
+        True, True, True, True, True, False, False, True, False, True, True, True,
     ]
 
 
@@ -74,13 +81,29 @@ def test_dashboard_applies_route_without_changing_default_initialization():
     assert "let historyRange=INITIAL_ROUTE.history;" in html
     assert 'let gWin=INITIAL_ROUTE.networkWindow' in html
     assert "if(gWin==='all'){\n    gWinLabel='ALL';lbl.textContent='ALL';btn.classList.add('on');" in html
-    assert "if(INITIAL_ROUTE.view==='net')setView('net');\ntick();" in html
-    assert '<body data-view="deck">' in html
+    # The deck-startup tick is gone; NETWORK boots directly and there is no
+    # view toggle left to send a user back to the card grid.
+    assert "setView('net');\n" in html
+    assert '<body data-view="net">' in html
+    assert 'id="v-deck"' not in html
+    assert 'id="v-net"' not in html
+    assert 'class="viewtog"' not in html
+    assert "onclick=\"setView('deck')\"" not in html
+
+
+def _server_defaults(language, murmur):
+    config = {"language": language, "murmur": murmur}
+    if dashboard_server._dsh_enabled():
+        config["dshEnabled"] = True
+    if not dashboard_server.GLOBAL_MODE and dashboard_server._is_wsl():
+        config["mobileServe"] = True
+    return ("const AGENTSTACK_SERVER_DEFAULTS="
+            + json.dumps(config, ensure_ascii=True, separators=(",", ":")) + ";").encode()
 
 
 def test_dashboard_server_injects_only_allowlisted_murmur_defaults():
     source = INDEX.read_bytes()
     rendered = _render_dashboard_index(source, "en", "off")
-    assert b'const AGENTSTACK_SERVER_DEFAULTS={"language":"en","murmur":"off"};' in rendered
+    assert _server_defaults("en", "off") in rendered
     ignored = _render_dashboard_index(source, "javascript:alert(1)", "on")
-    assert b'const AGENTSTACK_SERVER_DEFAULTS={"language":null,"murmur":null};' in ignored
+    assert _server_defaults(None, None) in ignored

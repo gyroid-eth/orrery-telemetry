@@ -48,9 +48,14 @@
   .fx.scan{
     background:repeating-linear-gradient(0deg,
       rgba(0,0,0,.22) 0 1px, transparent 1px 3px);
-    mix-blend-mode:multiply;opacity:.55}
+    /* These overlays are full-screen. A blend mode forces the compositor to
+       re-blend the whole viewport on every frame of the network animation
+       (Chromium measured 22 fps with it, 60 fps without). Black multiply and a
+       normal black layer are the same result for the scanlines; the grain is
+       a 5% overlay either way. */
+    opacity:.55}
   .fx.grain{
-    opacity:.05;mix-blend-mode:overlay;
+    opacity:.05;
     background-image:url("data:image/svg+xml;utf8,\
 <svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'>\
 <filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2'/>\
@@ -892,10 +897,15 @@
 
   body[data-view="net"] main#wrap{display:none}
   body[data-view="net"] .controls{display:none}
-  body[data-view="deck"] #net{display:none}
 
   /* ── network view ────────────────────────────────────────── */
   #net{position:relative;height:calc(100vh - 60px);overflow:hidden}
+  /* net-pause must stop the visual motion too, not only the pollers. */
+  body.net-paused #net *,
+  body.net-paused #net *::before,
+  body.net-paused #net *::after{
+    animation-play-state:paused!important;
+    transition:none!important}
   #net svg{position:absolute;inset:0;width:100%;height:100%;
     cursor:grab;display:block}
   #net svg:active{cursor:grabbing}
@@ -2122,9 +2132,6 @@
   .settings-btn:hover,.settings-btn[aria-expanded="true"]{
     color:var(--ink);border-color:color-mix(in srgb,var(--amber) 42%,transparent)}
   .settings-btn:focus-visible{outline:1px solid var(--amber);outline-offset:2px}
-  /* The entry lives in NETWORK only: the deck header is already full, and the
-     drawer's contents (tuning, murmur, theme) are about the graph. */
-  body[data-view="deck"] .settings-btn{display:none}
   #settings{
     position:fixed;z-index:80;top:68px;right:0;bottom:14px;
     width:min(390px,calc(100vw - 18px));
@@ -2387,7 +2394,7 @@
 <script src="demo/demo_api.js"></script>
 <script src="demo/demo_tour.js" defer></script>
 </head>
-<body data-view="deck">
+<body data-view="net">
 <div class="fx scan"></div>
 <div class="fx grain"></div>
 <div class="fx vignette"></div>
@@ -2401,18 +2408,14 @@
       <span>tmux × ORRERY Mail</span>
     </div>
   </div>
-  <div class="viewtog">
-    <button id="v-deck" class="on" onclick="setView('deck')">▤ Deck</button>
-    <button id="v-net" onclick="setView('net')">⊹ Network</button>
-  </div>
   <!-- Crew state. NEED YOU exists only while an agent waits on a human
        (approval or a question); clicking it narrows the deck to those agents.
        The quiet pill counts turns in progress and agents free for work. -->
   <div class="gauges">
-    <button class="need-chip" id="need-chip" type="button" hidden aria-pressed="false"
-            title="agents waiting on you · click to show only them">
+    <span class="need-chip" id="need-chip" hidden
+          title="agents waiting on you">
       <span class="dot" aria-hidden="true"></span><b id="g-need">0</b>need you
-    </button>
+    </span>
     <span class="crew-row" title="turns in progress · agents free for work">
       <span class="w"><b id="g-work">0</b> working</span><span class="sep">·</span>
       <span><b id="g-wait">0</b> waiting</span>
@@ -2575,7 +2578,7 @@
   </div>
 </aside>
 
-<main id="wrap"><div class="state" id="deck-loading">ACQUIRING TELEMETRY<span class="caret"></span><span class="hint" id="deck-loading-stage">connecting… 0s</span></div></main>
+<main id="wrap" hidden></main>
 
 <section id="net">
   <div class="nettool">
@@ -30540,14 +30543,13 @@ function themeAxisEffectError(effect){
 }
 function initialDashboardRoute(search,serverDefaults={},browserLanguages=[]){
   const params=new URLSearchParams(search);
-  const requestedView=params.get('view');
   const requestedLanguage=params.get('lang');
   const requestedMurmur=params.get('murmur');
   const environmentLanguage=serverDefaults&&serverDefaults.language;
   const browserJapanese=browserLanguages.some(language=>
     typeof language==='string'&&/^ja(?:-|$)/i.test(language));
   return {
-    view:(requestedView==='deck'||requestedView==='net')?requestedView:'deck',
+    view:'net',
     history:['live','7d','30d','all'].includes(params.get('history'))
       ?params.get('history')
       :(params.get('showAll')==='1'?'30d':'live'),  // showAll=1 was the old "30 days" switch
@@ -31636,6 +31638,30 @@ window.AGENTSTACK_THEME_AXIS_STATE=()=>({
   mutation:activeThemeAxisMutation,effect:activeThemeAxisEffect
 });
 let netSuspended=false;
+function netPause(){
+  if(netSuspended)return;
+  netSuspended=true;
+  netStopSim();
+  mailPulseStop();
+  disposeMailAnimations();
+  document.body.classList.add('net-paused');
+  for(const el of document.querySelectorAll('#net .murmur'))el.remove();
+  if(typeof gMurmurs!=='undefined')gMurmurs.clear();
+  if(typeof netTicker!=='undefined'&&netTicker)netTicker.stop();
+}
+function netResume(){
+  const wasSuspended=netSuspended;
+  netSuspended=false;
+  document.body.classList.remove('net-paused');
+  if(view==='net'){
+    if(wasSuspended){
+      mailPulseStart();
+      simHot=Math.max(simHot,60);
+      runSim();
+    }
+    netTick();
+  }
+}
 const netLegend=document.getElementById('net-legend');
 if(netLegend)netLegend.addEventListener('beforetoggle',event=>{
   document.body.classList.toggle('legend-open',event.newState==='open');
@@ -31653,12 +31679,8 @@ window.addEventListener('message',e=>{
     }
     return;
   }
-  if(d.type==='net-pause')netSuspended=true;
-  if(d.type==='net-resume'){
-    netSuspended=false;
-    if(view==='net'){netTick();mailPulseTick?.();}
-    else tick();
-  }
+  if(d.type==='net-pause'){netPause();return;}
+  if(d.type==='net-resume'){netResume();return;}
 });
 function notifyThemeBridgeReady(){
   if(!EMBED_MODE)return false;
@@ -32592,7 +32614,6 @@ function renderDeck(){
   const wrap=document.getElementById('wrap');
   const data=lastData.filter(a=>{
     if(live && !SHOW_DEFAULT.has(a.category)) return false;
-    if(needOnly && !agentNeedsYou(a)) return false;
     if(q){
       const hay=(a.name+' '+a.task+' '+a.live+' '+
         (a.instruction?a.instruction.subject+' '+a.instruction.sender:'')).toLowerCase();
@@ -32646,7 +32667,6 @@ function renderDeck(){
    cards read): work = a turn in progress, wait = at the prompt and free for
    work, ask / question = waiting on a human. Agents whose process has
    stopped fall in none of these; the card says ○ SHELL. */
-let needOnly=false;
 let lastLocalGraphNodes=[], hasDeckAgents=false;
 function agentNeedsYou(a){ return a.act_state==='ask'||a.act_state==='question'; }
 function renderCrew(agents, peerSnap=lastPeerSnap){
@@ -32666,20 +32686,8 @@ function renderCrew(agents, peerSnap=lastPeerSnap){
   const set=(id,v)=>{ const el=document.getElementById(id); if(el) el.textContent=v; };
   set('g-work',work); set('g-wait',wait); set('g-need',need);
   const chip=document.getElementById('need-chip');
-  if(chip){
-    chip.hidden=!need;
-    if(!need&&needOnly){ needOnly=false; chip.setAttribute('aria-pressed','false'); render(); }
-  }
+  if(chip)chip.hidden=!need;
 }
-(function(){
-  const chip=document.getElementById('need-chip');
-  if(!chip) return;
-  chip.addEventListener('click',()=>{
-    needOnly=!needOnly;
-    chip.setAttribute('aria-pressed',needOnly?'true':'false');
-    render();
-  });
-})();
 
 /* How far back /api/agents reaches for gone / retired agents. `live` needs no
    history (those rows come from tmux), so it fetches the same 30-day slice as
@@ -32871,6 +32879,7 @@ const netTicker=createTelemetryLoadingTicker((stage,secs)=>{
 addEventListener('pagehide',()=>{deckTicker.stop();netTicker.stop();});
 
 async function netTick(){
+  if(netSuspended)return;
   if(!netSignalLost&&!netTicker.settled&&!netTicker.running)
     netTicker.start('loading network graph…');
   try{
@@ -32882,6 +32891,7 @@ async function netTick(){
       fetch('/api/graph?'+qs),
       fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
     ]);
+    if(netSuspended)return;
     if(r.status===503){
       if(!netSignalLost&&!netTicker.settled)
         netTicker.setStage('retrying after 503 busy…');
@@ -32973,6 +32983,7 @@ async function netTick(){
     syncMultiMachineControls(peerSnap);
     graphStateAt=Date.now();
     refreshPanelButtons();
+    const previousEdges=gedges, previousSpawn=gspawn;
     gedges=peerMerged.edges.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
     gspawn=peerMerged.spawn.filter(e=>gmap.has(e.source)&&gmap.has(e.target));
     for(const e of gedges){const a=gmap.get(e.source),b=gmap.get(e.target);
@@ -32986,33 +32997,55 @@ async function netTick(){
       `<b>${peerActive?gmap.size:(j.shown??gmap.size)}</b> nodes · ${gedges.length} links · `+
       `${gspawn.length} spawn ${gWin==="all"?"":"· "+gWinLabel+" window"}`+
       ` / total ${j.total??'?'}`;
-    // DOM に影響する状態だけを安定順に並べ、変化のない poll は再構築しない。
-    // task/live/rel 等は tooltip が最新 gmap を都度読むため fingerprint 不要。
-    const nodeKey=[...gmap].map(([name,g])=>[
-      name,g.state,g.running,g.present,g.retired,g.actState,
-      g.resumeCapability,g.mail_status,g.mail_reason,
-      g.provider_stall?.kind||'',g.provider_stall?.notification_status||'',
-      typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):null,
-      g.model||'',g.provider||'',providerKeyFor(g),g.deg,
-      g.annot&&g.annot.role||'',
-      g.machineId||'',g.machineName||'',g.machineSlug||'',g.machineGlyph||'',g.machineGlyphId||'',
-      g.machineEmoji||'',g.machineColor||'',g.machineTone||'',g.displayName||'',g.isRemote?1:0
-    ]).sort((a,b)=>a[0].localeCompare(b[0]));
-    const edgeKey=gedges.map(e=>[e.source,e.target,+e.count||0])
-      .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    const spawnKey=gspawn.map(e=>[e.source,e.target,+e.count||0])
-      .sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    const nextRenderKey=JSON.stringify([nodeKey,edgeKey,spawnKey]);
+    // 5 秒ごとの poll で 600 ノード・4,000 本の DOM を作り直すと、WebKit では
+    // 1 回の描き直しに秒単位かかり、その間 animation が止まる。ここでは変化を
+    // 「形（DOM の作り直しが要る）」「見た目（属性だけで直せる）」「辺の本数」
+    // に分け、6 体の ctx 更新なら 6 ノードの属性だけを書く。
+    netComputeRoles();
+    const nextPairSet=netPairSet(gedges), previousPairSet=netPairSet(previousEdges);
+    const nextSpawnSet=netPairSet(gspawn), previousSpawnSet=netPairSet(previousSpawn);
+    const edgesChanged=!netSamePairSet(previousPairSet,nextPairSet)||
+      !netEdgeOrderStable(previousEdges,gedges);
+    const spawnChanged=!netSamePairSet(previousSpawnSet,nextSpawnSet)||
+      previousSpawn.length!==gspawn.length;
+    let nodeSetChanged=gEls.node.size!==gmap.size;
+    if(!nodeSetChanged){
+      for(const name of gmap.keys()){
+        if(!gEls.node.has(name)){nodeSetChanged=true;break;}
+      }
+    }
+    const shapeChanged=new Set(),paintChanged=new Set();
+    for(const [name,g] of gmap){
+      if(g._shapeKey!==netNodeShapeKey(g))shapeChanged.add(name);
+      if(g._paintKey!==netNodePaintKey(g))paintChanged.add(name);
+    }
     const currentMachineCount=netCore&&netCore.collectMachines?netCore.collectMachines(gmap).length:0;
-    if(mapWasCleared||nextRenderKey!==netRenderKey){
+    // 形が大きく変わったときだけ全体を作り直す。通常の poll はここに入らない。
+    const fullRebuild=mapWasCleared||nodeSetChanged||edgesChanged||spawnChanged||
+      shapeChanged.size>80;
+    if(fullRebuild){
       // 増殖・retire・window 切替のどれでも画角を追従させる。ユーザーが
       // zoom/pan 済みなら既存の viewUserAdjusted 契約で自動 fit は抑制される。
       if(mapWasCleared||gmap.size!==previousNodeCount||currentMachineCount!==previousMachineCount)fitPending=true;
-      buildEls(); netRenderKey=nextRenderKey; simHot=120; runSim();
+      buildEls(); netRenderKey=gmap.size+':'+gedges.length+':'+gspawn.length;
+      simHot=120; runSim();
       if(fitPending){
         if(!viewUserAdjusted)fitView();
         scheduleFit();
       }
+    }else{
+      // 変化したノードだけを差し替える／属性を更新する。位置は変わらないので
+      // 力学シミュレーションは起こさない（動かす必要があるのは topology 変更時だけ）。
+      let rebuilt=false;
+      for(const name of shapeChanged){netRebuildNode(name);rebuilt=true;}
+      for(const name of paintChanged){
+        if(!shapeChanged.has(name))netPatchNode(name);
+      }
+      if(previousEdges.length===gedges.length&&netEdgeOrderStable(previousEdges,gedges)){
+        window.OrreryNetworkCore.paintMailCounts(gEls,previousEdges,gedges,LWMUL);
+      }
+      netRenderKey=gmap.size+':'+gedges.length+':'+gspawn.length;
+      if(rebuilt)fitAnnotPills(shapeChanged);
     }
   }catch(e){
     netTicker.stop();
@@ -33041,21 +33074,164 @@ function syncPeerLegend(){
   list.replaceChildren(...machines.map(m=>core.machineBadgeNode(m,m.isLocal)));
 }
 
+function netNodeRole(name){
+  return gmap.get(name)?.role||'none';
+}
+function netNodeClass(name,g){
+  const st=g.retired?'retired':(g.state||(g.running?'run':g.present?'finished':'gone'));
+  return `node ${st} sp-${g.role||'none'}`+
+    (selectedSet.has(name)?' selnode':'')+
+    (g.isRemote?' remote-node':'')+
+    (st==='run'&&g.actState?' act-'+g.actState:'');
+}
+function netRenderNode(name,g){
+  return window.OrreryNetworkNode.render(name,g,{
+    selected:selectedSet.has(name),
+    avatar:n=>avatarKeyOf(n)||String(n||'').split('@')[0]||null
+  });
+}
+function netNodeEvents(){
+  return {
+    mouseenter:(ev,name)=>{if(!drag){focusNode(name);tipShow(name,ev);}},
+    mousemove:ev=>{if(!drag)tipMove(ev);},
+    mouseleave:()=>{if(!drag){clearFocus();tipHide();}},
+    pointerdown:(ev,name)=>onDown(ev,name)
+  };
+}
+function netBindNodeEvents(name,grp){
+  for(const [event,callback] of Object.entries(netNodeEvents()))
+    grp.addEventListener(event,ev=>callback(ev,name));
+}
+function netPlaceNode(name,o){
+  const g=gmap.get(name);if(!g||!o)return;
+  const nsc=NSIZE/NR;
+  const transform=`translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
+    +(nsc!==1?` scale(${nsc.toFixed(3)})`:'');
+  o.grp.setAttribute('transform',transform);
+  if(o.lbl){
+    const cls=o.grp.getAttribute('class')||'node';
+    if(o.lbl.getAttribute('class')!==cls)o.lbl.setAttribute('class',cls);
+    o.lbl.setAttribute('transform',transform);
+  }
+}
+function netRefreshNodeKeys(){
+  for(const [name,g] of gmap){
+    g._shapeKey=netNodeShapeKey(g);
+    g._paintKey=netNodePaintKey(g);
+  }
+}
+function netComputeRoles(){
+  const PAR=new Set(gspawn.map(s=>s.source));
+  const CHI=new Set(gspawn.map(s=>s.target));
+  for(const [name,g] of gmap)
+    g.role=PAR.has(name)&&CHI.has(name)?'both':
+      PAR.has(name)?'parent':CHI.has(name)?'child':'none';
+}
+function netNodeShapeKey(g){
+  return [
+    providerKeyFor(g)||'', g.requested_name||'',
+    g.annot&&g.annot.role||'',
+    g.mail_status||'', g.mail_reason||'', g.mail_message||'',
+    g.provider_stall?.kind||'', g.provider_stall?.notification_status||'',
+    g.machineId||'', g.machineName||'', g.machineSlug||'', g.machineGlyph||'',
+    g.machineGlyphId||'', g.machineEmoji||'', g.machineColor||'',
+    g.machineTone||'', g.displayName||'', g.isRemote?1:0,
+    typeof g.ctxUsed==='number'?'ctx':'noctx'
+  ].join('\u0000');
+}
+function netNodePaintKey(g){
+  return [
+    g.state||'', g.running?1:0, g.present?1:0, g.retired?1:0,
+    g.actState||'', typeof g.ctxUsed==='number'?Math.round(g.ctxUsed):'',
+    +g.deg||0, g.role||'none'
+  ].join('\u0000');
+}
+function netRebuildNode(name){
+  const old=gEls.node.get(name);
+  if(old){
+    if(old.lbl&&old.lbl.parentNode)old.lbl.remove();
+    if(old.grp.parentNode)old.grp.remove();
+  }
+  const g=gmap.get(name);if(!g)return null;
+  const grp=netRenderNode(name,g);
+  netBindNodeEvents(name,grp);
+  gsvg.appendChild(grp);
+  const o={grp};
+  gEls.node.set(name,o);
+  if(gEls.labelLayer){
+    const box=window.OrreryNetworkCore.detachNodeLabels(grp,gEls.labelLayer,name);
+    if(box)o.lbl=box;
+    window.OrreryNetworkCore.raiseLabelLayer(gEls.labelLayer);
+  }
+  netPlaceNode(name,o);
+  fitAnnotPills(new Set([name]));
+  g._shapeKey=netNodeShapeKey(g);
+  g._paintKey=netNodePaintKey(g);
+  return o;
+}
+function netPatchNode(name){
+  const o=gEls.node.get(name),g=gmap.get(name);
+  if(!o||!g)return false;
+  const grp=o.grp;
+  grp.setAttribute('class',netNodeClass(name,g));
+  const dot=grp.querySelector('.dot');
+  if(dot)dot.setAttribute('r',g.running?8:g.deg>3?7:6);
+  const hasCtx=typeof g.ctxUsed==='number';
+  const arc=grp.querySelector('.ctx-arc');
+  if(hasCtx!==!!arc)return !!netRebuildNode(name);
+  if(hasCtx){
+    const CTXR=NR+5,C=2*Math.PI*CTXR,maxArc=C*.75;
+    const rem=Math.max(0,Math.min(1,(100-g.ctxUsed)/100));
+    const dash=`${(maxArc*rem).toFixed(2)} ${(C-maxArc*rem).toFixed(2)}`;
+    const track=grp.querySelector('.ctx-track');
+    if(track)track.setAttribute('stroke-dasharray',
+      `${maxArc.toFixed(2)} ${(C-maxArc).toFixed(2)}`);
+    for(const el of grp.querySelectorAll('.ctx-arc,.ctx-arc-glow')){
+      el.setAttribute('stroke-dasharray',dash);
+      el.setAttribute('data-remaining',Math.round(rem*100));
+      el.classList.toggle('ctx-low',rem<.2);
+    }
+  }
+  g._paintKey=netNodePaintKey(g);
+  return true;
+}
+function netPairKey(a,b){return a<b?a+'\u0000'+b:b+'\u0000'+a;}
+function netPairTotals(edges){
+  const totals=new Map();
+  for(const e of edges){
+    const k=netPairKey(e.source,e.target);
+    totals.set(k,(totals.get(k)||0)+(+e.count||0));
+  }
+  return totals;
+}
+function netPairSet(edges){
+  const set=new Set();
+  for(const e of edges)set.add(netPairKey(e.source,e.target));
+  return set;
+}
+function netSamePairSet(a,b){
+  if(a.size!==b.size)return false;
+  for(const k of a)if(!b.has(k))return false;
+  return true;
+}
+function netEdgeOrderStable(a,b){
+  if(a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++)
+    if(a[i].source!==b[i].source||a[i].target!==b[i].target)return false;
+  return true;
+}
+
 function buildEls(){
   document.getElementById('net').classList.toggle('dense',gmap.size>300);
   gEls=window.OrreryNetworkCore.buildElements(gsvg,gmap,gedges,gspawn,{
     widthMultiplier:LWMUL,
-    render:(name,g)=>window.OrreryNetworkNode.render(name,g,{selected:selectedSet.has(name),avatar:n=>avatarKeyOf(n)||String(n||'').split('@')[0]||null}),
+    render:netRenderNode,
     onEdgeClick:edgeClick,
-    events:{
-      mouseenter:(ev,name)=>{if(!drag){focusNode(name);tipShow(name,ev);}},
-      mousemove:ev=>{if(!drag)tipMove(ev);},
-      mouseleave:()=>{if(!drag){clearFocus();tipHide();}},
-      pointerdown:(ev,name)=>onDown(ev,name)
-    }
+    events:netNodeEvents()
   });
   window.OrreryNetworkCore.paint(gmap,gEls,NSIZE);
   fitAnnotPills();
+  netRefreshNodeKeys();
   reattachMurmurs();
 }
 
@@ -33071,9 +33247,10 @@ function buildEls(){
 // そして webfont が来る前に測ると、答えは別のフォントについてのものになる。
 // 一度きりの計測は「いつ測ったか」を黙って結果に混ぜるので、フォント確定後に
 // もう一度あてる。
-function fitAnnotPills(){
+function fitAnnotPills(only){
   const padX=5;
-  for(const o of gEls.node.values()){
+  for(const [name,o] of gEls.node){
+    if(only&&!only.has(name))continue;
     const at=o.grp.querySelector('.annot-lab'),pill=o.grp.querySelector('.annot-pill');
     if(!at||!pill)continue;
     let tw=0;
@@ -33631,10 +33808,15 @@ const REDUCED=matchMedia('(prefers-reduced-motion:reduce)').matches;
 /* Two-stage cooling lowers force-driven terminal velocity before the
    five-frame settle gate. Unchanged DOM and sub-pixel motion skip paint. */
 const SIM_SETTLE_MOVE=.45, SIM_SETTLE_FRAMES=5, SIM_PAINT_MOVE=.01;
+function netStopSim(){
+  if(simRAF){cancelAnimationFrame(simRAF);simRAF=0;}
+  simHot=0;
+}
 function runSim(){
-  if(simRAF)return;
+  if(netSuspended||simRAF)return;
   let settledFrames=0,firstFrame=true;
   const loop=()=>{
+    if(netSuspended){simRAF=0;return;}
     const iter=REDUCED?6:1;
     simCool=drag?1:(simHot<30?.70:simHot<60?.90:1);
     let maxMove=0;
@@ -33913,26 +34095,17 @@ initNetCtl();
 })();
 
 /* ════════════════ VIEW CONTROL ════════════════ */
-let view='deck';
-function setView(v){
-  view=v;
-  document.body.dataset.view=v;
-  document.getElementById('v-deck').classList.toggle('on',v==='deck');
-  document.getElementById('v-net').classList.toggle('on',v==='net');
-  if(v==='net'){
-    if(!gsvg.querySelector('defs')){defs();applyView();}
-    if(!netBooted){netBooted=true;netTick();}
-    else{simHot=80;runSim();}
-    mailPulseStart();
-  }else{
-    mailPulseStop();
-    // replay 中なら停止 (network 専用機能)
-    if(typeof stopReplay==='function' && window._replayMode) stopReplay();
-    // network 以外に切り替えたら選択モードを終了
-    if(typeof setSelMode==='function')setSelMode(false);
-    // settings drawer は NETWORK の道具なので、deck へ移るときは閉じる
-    if(typeof closeSettings==='function')closeSettings();
-  }
+/* NETWORK is the only view. `setView()` stays as a no-argument-compatible
+   entry point for bookmarks/tests; a legacy ?view=deck or setView('deck')
+   lands on NETWORK instead of a card grid that no longer exists. */
+let view='net';
+function setView(){
+  view='net';
+  document.body.dataset.view='net';
+  if(!gsvg.querySelector('defs')){defs();applyView();}
+  if(!netBooted){netBooted=true;netTick();}
+  else{simHot=80;runSim();}
+  mailPulseStart();
 }
 (function(){
   const LN_MIN=Math.log(1/24),LN_MAX=Math.log(30);
@@ -33970,7 +34143,7 @@ function setView(v){
     gmap.clear();netTick();
   });
 })();
-addEventListener('resize',()=>{if(view==='net'){simHot=60;runSim();}});
+addEventListener('resize',()=>{netViewportRect=null;if(view==='net'){simHot=60;runSim();}});
 
 /* ════════════════ MAIL COMET (ORRERY Mail 通信の可視化) ════════════════
    /api/messages-since を 4 秒ポーリング。新しい message ごとに
@@ -33978,6 +34151,7 @@ addEventListener('resize',()=>{if(view==='net'){simHot=60;runSim();}});
    subject + 本文先頭を一瞬だけ表示する。reduced-motion を尊重。
 */
 let mailLastTs=0, mailPollTm=0, mailQueue=[], mailActive=0, mailRetryTm=0;
+const mailRafIds=new Set();       // in-flight comet frames, so net-pause can cancel them
 const mailShownGroups=new Set();  // broadcast: 既に card を出した group key (= id + timestamp)
 const mailSeenKeys=new Set(), mailSeenOrder=[];
 const MAIL_MAX_ACTIVE=4;       // 同時飛行 packet 数の上限
@@ -34002,9 +34176,17 @@ function unregisterMailCard(card){
   if(index>=0)mailVisibleCards.splice(index,1);
 }
 
+let netViewportRect=null;
+function netSvgRect(){
+  // The mail cards follow a comet at 60 fps. Reading the SVG rect on every
+  // frame forced a layout pass over the whole graph (600 nodes / 4,000
+  // lines), which is what made WebKit drop frames while mail was in flight.
+  if(!netViewportRect)netViewportRect=gsvg.getBoundingClientRect();
+  return netViewportRect;
+}
 function worldToScreen(wx,wy){
   // viewBox 変換を逆引きして HTML レイヤーの絶対座標に変換
-  const r=gsvg.getBoundingClientRect();
+  const r=netSvgRect();
   return {x:r.left+(wx-gView.vx)*gView.k,
           y:r.top +(wy-gView.vy)*gView.k};
 }
@@ -34163,6 +34345,10 @@ function runMessageAnim(m){
   }
   // 4) ルート上を edge "fire"（あれば）
   fireEdgeFor(m.sender,m.recipient);
+  // Measure the card once. Reading offsetWidth/offsetHeight inside the 60 fps
+  // frame forced layout every frame.
+  const cardW=card?(card.offsetWidth||240):240;
+  const cardH=card?(card.offsetHeight||64):64;
   const t0=performance.now();
   const REDUCED=matchMedia('(prefers-reduced-motion:reduce)').matches;
   const baseDur=(typeof m.travel_ms==='number' && m.travel_ms>0)
@@ -34198,7 +34384,6 @@ function runMessageAnim(m){
     if(card&&!card._mailRemoved){
       const midX=(sa.x+sb.x)/2, midY=(sa.y+sb.y)/2;
       const scr=worldToScreen(midX,midY);
-      const cardW=card.offsetWidth||240, cardH=card.offsetHeight||64;
       const vw=window.innerWidth, vh=window.innerHeight;
       let lx=scr.x-cardW/2;
       let ly=scr.y-cardH-22 - slot*(cardH+10);
@@ -34212,8 +34397,9 @@ function runMessageAnim(m){
         card.classList.add('on'); cardShown=true;
       }
     }
-    if(tn<1){ requestAnimationFrame(frame); }
-    else { arrive(); }
+    if(tn<1){
+      rafId=requestAnimationFrame(frame); mailRafIds.add(rafId);
+    }else{ arrive(); }
   }
   function arrive(){
     spawnNodePulse(m.recipient,'arr');
@@ -34241,7 +34427,8 @@ function runMessageAnim(m){
     removeCard(false);
     mailActive--; mailDrain();
   }
-  requestAnimationFrame(frame);
+  let rafId=requestAnimationFrame(frame);
+  mailRafIds.add(rafId);
   return true;
 }
 
@@ -34334,6 +34521,23 @@ function mailPulseStart(){
 }
 function mailPulseStop(){
   if(mailPollTm){ clearInterval(mailPollTm); mailPollTm=0; }
+}
+// net-pause is a real stop: no queued comet may keep asking for frames while
+// the cockpit has the pane hidden. Drop in-flight comets/cards and the queue.
+function disposeMailAnimations(){
+  for(const id of mailRafIds)cancelAnimationFrame(id);
+  mailRafIds.clear();
+  for(const el of document.querySelectorAll('.mail-comet'))el.remove();
+  for(const card of mailVisibleCards.slice()){
+    card._mailRemoved=true;
+    if(card.parentNode)card.remove();
+  }
+  mailVisibleCards.length=0;
+  mailCardSlots.fill(false);
+  mailQueue.length=0;
+  mailActive=0;
+  mailShownGroups.clear();
+  if(mailRetryTm){clearTimeout(mailRetryTm);mailRetryTm=0;}
 }
 
 /* ════════════════ DIGEST REPLAY (Task G) ════════════════════════════════════
@@ -36003,9 +36207,7 @@ document.getElementById('wrap').addEventListener('click',e=>{
   const a=e.target.closest('.state a[data-history]');if(a)setHistoryRange(a.dataset.history);
 });
 loadCustomPortraits();
-if(INITIAL_ROUTE.view==='net')setView('net');
-tick();
-setInterval(()=>{ if(document.hidden||netSuspended)return; if(view==='deck') tick(); },3000);
+setView('net');
 
 async function mailHealthTick(){
   try{
@@ -37127,7 +37329,7 @@ async function watchSpawnLaunch(name,dir,limitMs=SPAWN_WATCH_DEFAULT_MS,wslWarni
       clearSpawnTaskDraft(dir);
       toast(wslWarning?'▸ SPAWNED · WSL NOT KEPT':'▸ SPAWNED',
         '> '+name+' :: tmux session ready'+wslWarning,!!wslWarning,wslWarning?10000:undefined);
-      setTimeout(()=>{ if(view==='deck') tick(); else netTick(); },300);
+      setTimeout(()=>{ netTick(); },300);
     }else{
       toast('✕ SPAWN FAILED','> '+name+' :: '+(j.error||'launcher failed')+' · task draft saved',true);
     }
@@ -37913,7 +38115,7 @@ async function submitSpawn(){
       closeSpawnModal();
     },1200);
     // 次回ポーリングまで待たず即時 tick で新エージェントを拾いに行く
-    setTimeout(()=>{ if(view==='deck') tick(); else netTick(); }, 1800);
+    setTimeout(()=>{ netTick(); }, 1800);
   }catch(e){
     spmBusy=false;
     btn.classList.remove('busy');
@@ -37935,7 +38137,6 @@ setInterval(()=>{
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden||netSuspended)return;
   if(view==='net'&&!window._replayMode){netTick();mailPulseTick();}
-  else if(view==='deck')tick();
 });
 // Tier A: 1.5s ハートビート。各エージェントは個別の `_nextSpeakTs` 持ち、
 // 発話時刻が独立にランダム化されるため出現タイミングが散らばる。
