@@ -38,6 +38,10 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 # The Mail proxy's agent-name rule (mcp_server._AGENT_NAME); it refuses to
 # start with any other parent name.
 PROXY_AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
+PROXY_PARENT_AGENT = re.compile(
+    rf"(?:{PROXY_AGENT_NAME.pattern}|[A-Za-z][A-Za-z0-9_-]{{0,127}}@"
+    r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63})"
+)
 CODEX_PROGRAMS = {"codex", "codex-cli"}
 CLAUDE_PROGRAMS = {"claude", "claude-code"}
 HARNESS_PROGRAMS = {"dsh", "hermes"}
@@ -560,7 +564,7 @@ def prepare_active_state(
     state_path, token_path, _home, _mcp, lock_path = _paths(runtime_dir, agent_name)
     if mcp_profile not in MCP_PROFILES:
         raise ResumeStateError("config_unrestorable", "invalid Codex MCP profile")
-    if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
+    if parent_agent and not PROXY_PARENT_AGENT.fullmatch(parent_agent):
         raise ResumeStateError("invalid_identity", "The parent name cannot be given to the Mail proxy")
     with _AgentLock(lock_path, exclusive=True):
         if _legacy_pending(state_path).exists() or _legacy_pending(state_path).is_symlink():
@@ -2710,7 +2714,7 @@ def _build_home_unlocked(
 ) -> Path:
     if not SAFE_NAME.fullmatch(child) or mcp_profile not in MCP_PROFILES:
         raise ValueError("invalid child identity or MCP profile")
-    if parent_agent and not PROXY_AGENT_NAME.fullmatch(parent_agent):
+    if parent_agent and not PROXY_PARENT_AGENT.fullmatch(parent_agent):
         raise ValueError("the parent agent name cannot be given to the Mail proxy")
     # Child launches must apply the selected tools on both spawn and resume.
     # Standalone launches keep the user's tool settings.
@@ -2999,7 +3003,7 @@ def _recorded_parent(state_path: Path) -> str:
     parent = state.get("parent_agent")
     if parent is None:
         return ""
-    if not isinstance(parent, str) or not PROXY_AGENT_NAME.fullmatch(parent):
+    if not isinstance(parent, str) or not PROXY_PARENT_AGENT.fullmatch(parent):
         raise ValueError("the recorded parent name cannot be given to the Mail proxy")
     return parent
 

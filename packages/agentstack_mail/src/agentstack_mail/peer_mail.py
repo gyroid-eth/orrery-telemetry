@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .peer_mail_https import (
     AGENTS_PATH,
@@ -38,6 +38,8 @@ from .peer_mail_https import (
 
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
+AGENT_ROLE_PATH = "/api/agent-role"
+RECIPIENT_PATH = "/v1/recipient"
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
     ("◆", "diamond", "solid", "local", "#f2b65a"),
@@ -84,6 +86,7 @@ RELAY_ALLOWED_GET_PATHS = frozenset(
 )
 RELAY_ALLOWED_POST_PATHS = frozenset(
     {
+        AGENT_ROLE_PATH,
         "/view/conversation/document",
     "/view/conversation/path",
         "/view/terminal/targets",
@@ -397,6 +400,7 @@ def _strip_secret_keys(value: Any) -> Any:
     return value
 
 InboundHandler = Callable[[str, dict[str, Any]], Awaitable[tuple[int, dict[str, Any]]]]
+RecipientLookup = Callable[[str], Awaitable[tuple[int, dict[str, Any]]]]
 
 
 def validate_peer_label(value: Any, *, field: str = "label") -> str:
@@ -772,11 +776,13 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
         self,
         *,
         on_relay: RelayHandler | None = None,
+        on_recipient: Callable[[str], tuple[int, dict[str, Any]]] | None = None,
         max_relay_body_bytes: int = MAX_RELAY_POST_BYTES,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._on_relay = on_relay
+        self._on_recipient = on_recipient
         self.max_relay_body_bytes = int(max_relay_body_bytes)
 
     def start(self) -> None:
@@ -823,6 +829,8 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
 
             def _is_known_path(self) -> bool:
                 if self.path == DELIVER_PATH:
+                    return True
+                if owner._on_recipient is not None and self.path.partition("?")[0] == RECIPIENT_PATH:
                     return True
                 return owner._on_agents is not None and self.path == AGENTS_PATH
 
@@ -902,6 +910,26 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                 self._send_raw(status, content_type, resp_bytes, filtered_extra, head_content_length=head_len)
 
             def do_GET(self) -> None:
+                path, _, query = self.path.partition("?")
+                if path == RECIPIENT_PATH and owner._on_recipient is not None:
+                    if owner._identify_peer_label(self.connection) is None:
+                        self._send_json(403, {"error": "NOT_AUTHORIZED"})
+                        return
+                    try:
+                        params = parse_qs(query, strict_parsing=True, max_num_fields=1)
+                    except ValueError:
+                        params = {}
+                    name = params.get("name", [""])[0]
+                    if not AGENT_NAME_PATTERN.fullmatch(name):
+                        self._send_json(400, {"error": "INVALID_ARGUMENT"})
+                        return
+                    try:
+                        status, result = owner._on_recipient(name)
+                    except Exception:
+                        self._send_json(500, {"error": "INTERNAL_ERROR"})
+                        return
+                    self._send_json(status, result)
+                    return
                 if self.path == AGENTS_PATH and owner._on_agents is not None:
                     peer_label = owner._identify_peer_label(self.connection)
                     if peer_label is None:
@@ -938,7 +966,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                     self._handle_relay("POST")
                     return
                 if self.path != DELIVER_PATH:
-                    if owner._on_agents is not None and self.path == AGENTS_PATH:
+                    if self._is_known_path():
                         self._send_json(405, {"error": "METHOD_NOT_ALLOWED", "message": "Method not allowed."})
                         return
                     self._send_json(404, {"error": "NOT_FOUND", "message": "Not found."})
@@ -1068,6 +1096,7 @@ class PeerMailRuntime:
         self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any], int | None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inbound_handler: InboundHandler | None = None
+        self._recipient_lookup: RecipientLookup | None = None
         self._started = False
         self.server = _PeerMailRelayHttpsServer(
             bind_ip=config.bind_ip,
@@ -1078,6 +1107,7 @@ class PeerMailRuntime:
             on_deliver=self._dispatch_inbound,
             on_agents=self._handle_agents,
             on_relay=self._handle_relay,
+            on_recipient=self._dispatch_recipient,
             handshake_timeout=config.handshake_timeout_seconds,
             request_timeout=config.request_timeout_seconds,
         )
@@ -1093,23 +1123,35 @@ class PeerMailRuntime:
     def parse_address(self, raw: str) -> tuple[str, str] | None:
         return parse_peer_address(raw, self.known_labels)
 
-    def attach_inbound_handler(self, loop: asyncio.AbstractEventLoop, coro_fn: InboundHandler) -> None:
+    def attach_inbound_handler(self, loop: asyncio.AbstractEventLoop, coro_fn: InboundHandler, *,
+                               recipient_lookup: RecipientLookup | None = None) -> None:
         with self._handler_lock:
             self._loop = loop
             self._inbound_handler = coro_fn
+            self._recipient_lookup = recipient_lookup
 
     def detach_inbound_handler(self) -> None:
         with self._handler_lock:
             self._loop = None
             self._inbound_handler = None
+            self._recipient_lookup = None
 
     def _dispatch_inbound(self, peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._handler_lock:
             loop = self._loop
             handler = self._inbound_handler
+        return self._run_inbound(loop, handler, peer_label, payload)
+
+    def _dispatch_recipient(self, name: str) -> tuple[int, dict[str, Any]]:
+        with self._handler_lock:
+            loop = self._loop
+            handler = self._recipient_lookup
+        return self._run_inbound(loop, handler, name)
+
+    def _run_inbound(self, loop, handler, *args) -> tuple[int, dict[str, Any]]:
         if loop is None or handler is None or loop.is_closed():
             return 503, {"error": "SERVICE_UNAVAILABLE", "message": "Mail server is still starting"}
-        fut = asyncio.run_coroutine_threadsafe(handler(peer_label, payload), loop)
+        fut = asyncio.run_coroutine_threadsafe(handler(*args), loop)
         try:
             return fut.result(timeout=self.config.request_timeout_seconds)
         except TimeoutError:
@@ -1165,6 +1207,15 @@ class PeerMailRuntime:
             if program == "peer-mail":
                 continue
             cleaned = _strip_secret_keys(item)
+            cleaned.pop("parent_party", None)
+            parent = item.get("parent_agent")
+            if isinstance(parent, str):
+                remote_parent = parse_peer_address(parent, self.known_labels)
+                if remote_parent is None and AGENT_NAME_PATTERN.fullmatch(parent) and parent != name:
+                    remote_parent = (parent, self.config.self_label)
+                if remote_parent:
+                    parent_name, parent_label = remote_parent
+                    cleaned["parent_party"] = {"name": parent_name, "machine_id": f"peer-{parent_label}"}
             running = bool(item.get("running"))
             raw_id = item.get("mail_agent_id")
             if raw_id is None or raw_id == "":
@@ -1297,6 +1348,30 @@ class PeerMailRuntime:
     def _handle_agents(self, _peer_label: str) -> tuple[int, dict[str, Any]]:
         return 200, self.collect_local_roster()
 
+    def _relay_agent_role(self, body: bytes) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+        unavailable = (503, "application/json", b'{"ok":false,"error":"dashboard_unavailable"}', [])
+        try:
+            dashboard = urlparse(self._dashboard_agents_url())
+            if dashboard.scheme != "http" or dashboard.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                return unavailable
+            with closing(http.client.HTTPConnection(dashboard.hostname, dashboard.port or 80,
+                                                    timeout=_RELAY_UPSTREAM_TIMEOUT)) as conn:
+                conn.request("POST", AGENT_ROLE_PATH, body=body,
+                             headers={"Content-Type": "application/json", "Connection": "close"})
+                response = conn.getresponse()
+                if response.headers.get_content_type() != "application/json":
+                    return unavailable
+                status = response.status
+                raw = response.read(MAX_RELAY_RESPONSE_BYTES + 1)
+        except (OSError, ValueError, http.client.HTTPException):
+            return unavailable
+        if len(raw) > MAX_RELAY_RESPONSE_BYTES:
+            return unavailable
+        if status == 200:
+            with self._roster_cache_lock:
+                self._roster_cache = None
+        return status, "application/json", raw, []
+
     def _handle_relay(
         self,
         _peer_label: str,
@@ -1314,6 +1389,8 @@ class PeerMailRuntime:
                 [],
             )
         relay_path, target = validated
+        if relay_path == AGENT_ROLE_PATH:
+            return self._relay_agent_role(body_bytes or b"")
         mobile_cfg = _load_local_mobile_relay_config()
         if mobile_cfg is None:
             return (

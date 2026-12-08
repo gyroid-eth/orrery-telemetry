@@ -96,6 +96,8 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
                 w = by_name["LiveWorker"]
                 assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
                 assert w["parent_agent"] == "RootLead" and w["ctx_used"] == 42000 and w["ctx_window"] == 200000 and w["work_disp"] == "1m 20s" and w["effort"] == "high"
+                assert w["parent_party"] == {"name": "RootLead", "machine_id": "peer-node-b"}
+                assert "parent_party" not in by_name["ResidentBot"]
                 assert w["annot"] == {"role": "reviewer"} and "registration_token" not in w and "env" not in w
             else:
                 assert res["agents"] == []
@@ -139,7 +141,8 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
             bind_ip="127.0.0.1", port=0, cert_path=cr["cert_path"], key_path=cr["key_path"],
             peers=[PeerEndpoint("node-local", f"https://127.0.0.1:{_unused_port()}", cl["cert_path"], cl["cert_sha256"])],
             on_deliver=lambda _p, _b: (200, {"ok": True}),
-            on_agents=lambda _p: (200, {"machine_label": "node-peer", "observed_at": 1765000000, "agents": [
+            on_agents=lambda _p: (200, {"machine_label": "node-peer", "observed_at": 1765000000,
+                                       "roster_observed": True, "roster_stale": False, "agents": [
                 {"id": "99", "name": "RemoteCoder", "category": "bot", "program": "claude-code", "provider": "anthropic",
                  "model": "claude-sonnet", "effort": "medium", "running": True, "act_state": "wait", "presence_observed": True,
                  "parent_agent": "PeerLead", "ctx_used": 9000, "ctx_window": 200000, "work_disp": "2m", "last_disp": "5s", "role": "coder", "secret_key": "nope"},
@@ -159,6 +162,12 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
             for mod in ("agentstack_mail", "agentstack_mail.peer_mail", "agentstack_mail.peer_mail_https", "cryptography"):
                 monkeypatch.setitem(sys.modules, mod, None)
             snap = json.loads(opener.open(url, timeout=10.0).read())
+            # This older mTLS server has a current roster and no recipient endpoint.
+            parent, error = server._resolve_peer_spawn_parent("RemoteCoder", "node-peer")
+            assert parent is None
+            failure = server.spawn_failure.describe({"ok": False, "error": error})
+            assert failure["code"] == "remote_parent_upgrade_required"
+            assert "Update ORRERY Mail" in failure["text"]
         by_m, by_a, by_msg = {m["peer_id"]: m for m in snap["machines"]}, {a["name"]: a for a in snap["agents"]}, {m["subject"]: m for m in snap["messages"]}
         assert snap["configured"] is True and snap["version"] == 1 and snap["synthetic"] is False
         assert by_m["node-local"]["isLocal"] is True and by_m["node-peer"]["connection"]["state"] == "connected" and by_m["node-down"]["connection"]["state"] == "offline"
@@ -173,6 +182,8 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
         assert by_a["LocalLead"]["party_key"] == "v1:peer-node-local:7" and by_a["LocalLead"]["ctx_used"] == 12000 and "registration_token" not in by_a["LocalLead"]
         rc = by_a["RemoteCoder"]
         assert rc["party_key"] == "v1:peer-node-peer:99" and rc["parent_agent"] == "PeerLead" and rc["ctx_used"] == 9000 and "secret_key" not in rc
+        assert rc["parent_party"] == {"name": "PeerLead", "machine_id": "peer-node-peer"}
+        assert by_a["LocalLead"]["parent_party"] == {"name": "Root", "machine_id": "peer-node-local"}
         assert set(by_msg) == {"Inbound reply", "Outbound task"}
         inb = by_msg["Inbound reply"]
         assert inb["delivery_state"] == "delivered" and inb["shareable"] is True and inb["synthetic"] is False
@@ -180,6 +191,25 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
         assert by_msg["Outbound task"]["sender_party"]["party_key"] == "v1:peer-node-local:7" and by_msg["Outbound task"]["recipients"][0]["party_key"] == "v1:peer-node-peer:99"
     finally:
         httpd.shutdown(); httpd.server_close()
+
+
+@pytest.mark.parametrize("roster_fields", [
+    {"roster_observed": True, "roster_stale": True},
+    {"roster_observed": False, "roster_stale": False},
+    {"roster_observed": True, "roster_stale": False, "machine_label": "wrong-peer"},
+    {"roster_observed": True},
+    {"roster_stale": False},
+])
+def test_spawn_rejects_unverified_peer_roster(monkeypatch, roster_fields):
+    peer = {"label": "node-b"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"node-b": peer}})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+        "machine_label": "node-b", "agents": [{"name": "RemoteLead"}], **roster_fields,
+    })
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args:
+                        pytest.fail("invalid roster reached the Mail recipient check"))
+    parent, error = server._resolve_peer_spawn_parent("RemoteLead", "node-b")
+    assert parent is None and "roster unavailable" in error
 
 
 def test_roster_cold_start_never_dumps_sqlite_and_cache_survives_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

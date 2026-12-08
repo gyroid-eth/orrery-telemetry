@@ -429,6 +429,79 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
         _teardown_bridge_stack(stack)
 
 
+def test_peer_role_edit_updates_destination_annotation_and_roster(tmp_path, monkeypatch):
+    from dashboard import provider_server as destination_dashboard
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    destination = ThreadingHTTPServer(("127.0.0.1", 0), destination_dashboard.Handler)
+    threading.Thread(target=destination.serve_forever, daemon=True).start()
+    name = "LiveWorker"
+    row = {"name": name, "mail_agent_id": 1, "program": "claude-code", "category": "agent", "running": True}
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "build_agents", lambda *args, **kwargs: [])
+    monkeypatch.setattr(destination_dashboard, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(destination_dashboard, "ANNOT_PATH", str(tmp_path / "annotations.json"))
+    monkeypatch.setattr(destination_dashboard, "LEGACY_ANNOT_PATH", str(tmp_path / "missing-annotations.json"))
+    monkeypatch.setattr(destination_dashboard, "lookup_agent", lambda target: row if target == name else None)
+    monkeypatch.setattr(destination_dashboard, "build_agents", lambda *args, **kwargs: [
+        {**row, "annot": destination_dashboard._annotations().get(name)},
+    ])
+    monkeypatch.setenv("AGENTSTACK_DASHBOARD_URL", f"http://127.0.0.1:{destination.server_port}")
+    monkeypatch.setenv("AGENTSTACK_MOBILE_CONFIG", str(tmp_path / "no-mobile.json"))
+    source_port = stack["dash_httpd"].server_port
+    route = "/api/peer-relay/node-b/api/agent-role"
+
+    def snapshot_role():
+        status, _, raw = _http_req(source_port, "GET", "/api/peer-snapshot")
+        assert status == 200
+        return next(agent["role"] for agent in json.loads(raw)["agents"]
+                    if agent["peer_id"] == "node-b" and agent["name"] == name)
+
+    def post(payload):
+        status, _, raw = _http_req(source_port, "POST", route, body=json.dumps(payload).encode())
+        return status, json.loads(raw)
+
+    try:
+        destination_dashboard._write_annotation(name, role="old", group="team", task="saved task")
+        destination_dashboard.invalidate_display_reuse()
+        server.invalidate_display_reuse()
+        assert snapshot_role() == "old"
+        status, _, _ = _http_req(source_port, "POST", route, body=b"{}", headers={"Origin": "https://example.test"})
+        assert status == 403
+        with monkeypatch.context() as off_host:
+            off_host.setattr(server, "_is_loopback_client", lambda _: False)
+            assert post({"name": name, "role": "ignored"}) == (403, {"ok": False, "error": "loopback_only"})
+        assert snapshot_role() == "old"
+        assert post({"name": name, "role": "ignored", "group": "other"})[0] == 400
+        assert post({"name": "MissingWorker", "role": "ignored"}) == (
+            404, {"ok": False, "error": "agent_not_found"},
+        )
+        invalidations = []
+        invalidate = destination_dashboard.invalidate_display_reuse
+
+        def track_invalidation():
+            invalidations.append(True)
+            invalidate()
+
+        monkeypatch.setattr(destination_dashboard, "invalidate_display_reuse", track_invalidation)
+        status, result = post({"name": name, "role": " reviewer "})
+        assert status == 200 and result["annot"] == {
+            "name": name, "role": "reviewer", "group": "team", "task": "saved task",
+        }
+        assert len(invalidations) == 1
+        assert snapshot_role() == "reviewer"
+        assert set(destination_dashboard._annotations()) == {name}
+        assert post({"name": name, "role": ""})[0] == 200
+        assert len(invalidations) == 2
+        assert snapshot_role() == ""
+        assert destination_dashboard._annotations()[name] == {"role": "", "group": "team", "task": "saved task"}
+        assert stack["recorded"] == []
+    finally:
+        destination.shutdown()
+        destination.server_close()
+        _teardown_bridge_stack(stack)
+
+
 def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stack = _make_bridge_stack(tmp_path, monkeypatch)
     try:
@@ -442,6 +515,9 @@ def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, mon
             ("GET", "/view/terminal/session", None),
             ("POST", "/view/terminal/session", b"{}"),
             ("GET", "/api/agents", None),
+            ("POST", "/api/annotate", b"{}"),
+            ("GET", "/api/agent-role", None),
+            ("POST", "/api/agent-role?extra=1", b"{}"),
             ("GET", "/telemetry/demo", None),
             ("GET", "/../secret", None),
             ("POST", "/../secret", b"{}"),

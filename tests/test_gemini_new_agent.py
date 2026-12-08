@@ -1019,8 +1019,18 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
 # --------------------------------------------------------------------------- #
 # Dispatch contract, identity, and task authority
 # --------------------------------------------------------------------------- #
-def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env):
-    result = server.do_spawn(_gemini_payload(gemini_env))
+@pytest.mark.parametrize("parent", ["Parent", "Lead@peer-b"])
+def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monkeypatch, parent):
+    if "@" in parent:
+        monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {
+            "peers": {"peer-b": {"label": "peer-b"}},
+        })
+        monkeypatch.setattr(server, "_mtls_get_peer_agents", lambda *args: {
+            "machine_label": "peer-b", "agents": [{"name": "Lead"}],
+            "roster_observed": True, "roster_stale": False,
+        })
+        monkeypatch.setattr(server, "_mtls_get_peer_recipient", lambda *args: {"name": "Lead"})
+    result = server.do_spawn(_gemini_payload(gemini_env, parent=parent))
 
     assert result["ok"] is True
     assert result["provider"] == "gemini"
@@ -1042,7 +1052,7 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env):
     assert args[5:] == ["--model", "gemini-3.8-flash-medium", "--worktree",
                         "implement the requested change", str(gemini_env.repo)]
     env = kwargs["env"]
-    assert env["PARENT_AGENT"] == "Parent"
+    assert env["PARENT_AGENT"] == parent
     assert env["AGENTSTACK_GEMINI_MODEL"] == "gemini-3.8-flash-medium"
     assert env["AGENTSTACK_GEMINI_EFFORT"] == "medium"
     assert env["AGENTSTACK_GEMINI_RESOURCES"] == "src/**,tests/**"

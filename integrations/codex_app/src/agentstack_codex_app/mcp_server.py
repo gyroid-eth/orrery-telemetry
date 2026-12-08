@@ -52,7 +52,12 @@ SERVER_NAME = "agentstack"
 SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 _AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
-_PEER_ADDRESS = re.compile(r"@?[A-Za-z][A-Za-z0-9_-]{0,127}@[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_QUALIFIED_NAME = r"[A-Za-z][A-Za-z0-9_-]{0,127}@"
+_PEER_MACHINE = r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+_PEER_ADDRESS = re.compile(rf"@{_QUALIFIED_NAME}{_PEER_MACHINE}")
+# An address without the leading @ may use a legacy project qualifier.
+_QUALIFIED_ADDRESS = re.compile(rf"{_QUALIFIED_NAME}[A-Za-z0-9][A-Za-z0-9_.-]{{0,127}}")
+_PARENT_AGENT = re.compile(rf"(?:{_AGENT_NAME.pattern}|{_QUALIFIED_NAME}{_PEER_MACHINE})")
 _IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 
 
@@ -106,7 +111,7 @@ class ProxyConfig:
                 raise ValueError(
                     "AGENTSTACK_PROXY_PARENT_AGENT requires AGENTSTACK_PROXY_AGENT_NAME"
                 )
-            if _AGENT_NAME.fullmatch(direct_parent) is None:
+            if _PARENT_AGENT.fullmatch(direct_parent) is None:
                 raise ValueError(
                     "AGENTSTACK_PROXY_PARENT_AGENT is not a valid agent name"
                 )
@@ -498,7 +503,7 @@ class AgentStackProxy:
 
         if not agent_name or not project_key or not owner_token:
             raise ProxyError("direct binding needs agent_name, project_key and token")
-        if parent_agent is not None and _AGENT_NAME.fullmatch(parent_agent) is None:
+        if parent_agent is not None and _PARENT_AGENT.fullmatch(parent_agent) is None:
             raise ProxyError("direct binding parent is not a valid agent name")
         # external_id_for rejects colons, so the synthetic id uses a dash.
         session_id = f"direct-{agent_name}"
@@ -817,9 +822,8 @@ def _agent_names(
     for value in values:
         if not isinstance(value, str):
             raise ProxyError(f"{field} contains an invalid agent name")
-        valid_local = _AGENT_NAME.fullmatch(value) is not None
-        valid_peer = _PEER_ADDRESS.fullmatch(value) is not None
-        if not (valid_local or valid_peer):
+        if not (_AGENT_NAME.fullmatch(value) or _QUALIFIED_ADDRESS.fullmatch(value)
+                or _PEER_ADDRESS.fullmatch(value)):
             raise ProxyError(f"{field} contains an invalid agent name")
         normalized.append(value)
     return normalized

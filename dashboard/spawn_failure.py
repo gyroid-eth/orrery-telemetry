@@ -39,6 +39,11 @@ TEXTS = {
     "codex_hook_status": ("settings", "ORRERY could not verify Codex hook approval. "
                                       "Check the current hooks in Codex /hooks, then retry."),
     "request_rejected": ("settings", "The launch request was not accepted."),
+    "remote_parent_peer": ("settings", "Configure Peer Mail for the parent's machine before launching."),
+    "remote_parent_roster": ("settings", "The parent's machine could not provide a current agent list."),
+    "remote_parent_upgrade_required": ("settings", "Update ORRERY Mail on the parent's machine before launching."),
+    "remote_parent_missing": ("settings", "The selected parent is missing from the peer's agent list or active Mail registrations."),
+    "remote_parent_conflict": ("settings", "The selected parent's Mail name matches multiple registrations on the peer."),
     "registration": ("registration", "The agent could not be registered with ORRERY Mail."),
     "checkout": ("checkout", "The worktree checkout did not finish."),
     "cd_failed": ("workspace", "The agent's shell could not enter the working folder."),
@@ -79,6 +84,11 @@ _PERSONAL_BROWSER_ERRORS = tuple(
 
 # Fixed prefixes of dashboard and launcher errors (never their free text).
 _ERROR_CODES = (
+    (("remote parent requires", "remote parent machine "), "remote_parent_peer"),
+    (("remote parent roster unavailable", "remote parent Mail lookup unavailable"), "remote_parent_roster"),
+    (("remote parent Mail upgrade required",), "remote_parent_upgrade_required"),
+    (("remote parent Mail recipient ",), "remote_parent_conflict"),
+    (("remote parent '",), "remote_parent_missing"),
     (("dir must ", "dir does not exist:", "working directory ", "work_dir ",
       "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS",
       "This connection is available only in its configured workspaces."), "launch_folder"),

@@ -1357,18 +1357,15 @@ def test_killed_cleanup_keeps_handoff_when_owner_path_is_not_ours_to_replace(mon
     handoff, = token_dir.glob("*.token")
     assert handoff.read_text() == _OWNER_TOKEN
     assert result["recovery_credential"] == str(handoff)
-    expected_files = {handoff}
-    # Managed Antigravity on macOS needs the matching registration receipt.
-    if sys.platform == "darwin":
-        binding = handoff.with_name(handoff.name + ".binding.json")
-        assert json.loads(binding.read_text(encoding="utf-8")) == {
-            "agent_id": 73,
-            "agent_name": "QuietCurie",
-            "project_key": "/project",
-            "program": "antigravity",
-        }
-        expected_files.add(binding)
-    assert set(token_dir.iterdir()) == expected_files
+    # This spec enables managed Antigravity, which needs the matching receipt.
+    binding = handoff.with_name(handoff.name + ".binding.json")
+    assert json.loads(binding.read_text(encoding="utf-8")) == {
+        "agent_id": 73,
+        "agent_name": "QuietCurie",
+        "project_key": "/project",
+        "program": "antigravity",
+    }
+    assert set(token_dir.iterdir()) == {handoff, binding}
     assert result["cleanup_child_agent_can_recover"] is False
     assert f"unconsumed one-shot handoff kept at {handoff}" in result["error"]
     assert "cannot retire this child" in result["error"]

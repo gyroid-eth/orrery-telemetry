@@ -23,6 +23,7 @@ AGY_LAUNCH_UNRECORDED = "Antigravity launch settings were not recorded"
 AGY_BROWSER_UNRECORDED = "Antigravity browser mode was not recorded"
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}")
 _PARENT = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}")
+_PEER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _CLAUDE_TAIL_CHUNK = 16 * 1024
 _CLAUDE_TAIL_LIMIT = 256 * 1024
 
@@ -33,8 +34,17 @@ def absolute_cwd(value):
     return None
 
 
+def peer_parent_address(value):
+    if isinstance(value, str):
+        name, _, label = value.partition("@")
+        if _PARENT.fullmatch(name) and _PEER_LABEL.fullmatch(label) and ".." not in label:
+            return name, label
+    return None
+
+
 def parent_name(value, name):
-    if isinstance(value, str) and value != name and _PARENT.fullmatch(value):
+    if (isinstance(value, str) and value != name
+            and (_PARENT.fullmatch(value) or peer_parent_address(value))):
         return value
     return None
 

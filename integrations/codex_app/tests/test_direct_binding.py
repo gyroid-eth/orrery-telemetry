@@ -217,6 +217,26 @@ def test_send_message_works_from_a_real_session_id(tmp_path):
     assert arguments["sender_token"] == TOKEN
 
 
+@pytest.mark.parametrize(("address", "valid"), [
+    ("@Sturdy-Koch@lab.remote_1", True),
+    ("@Sturdy-Koch@" + "a" * 64, True),
+    ("@Sturdy-Koch@" + "a" * 65, False),
+    ("@Sturdy-Koch@lab..remote", False),
+    ("Sturdy-Koch@" + "a" * 65, True),  # A legacy project qualifier.
+])
+def test_peer_machine_labels_are_checked_before_sending(tmp_path, address, valid):
+    proxy, transport = _proxy(tmp_path)
+    payload = {"session_id": CODEX_THREAD_ID, "to": [address], "subject": "done", "body_md": "finished"}
+    if valid:
+        _dispatch(proxy, "send_message", payload)
+        tool, args = transport.calls[-1]
+        assert tool == "send_message" and args["to"] == [address]
+    else:
+        with pytest.raises(ProxyError, match="invalid agent name"):
+            _dispatch(proxy, "send_message", payload)
+        assert not transport.calls
+
+
 def test_token_path_defaults_to_the_shared_runtime_layout(tmp_path):
     config = ProxyConfig.from_env({
         "AGENTSTACK_MCP_URL": "http://127.0.0.1:8765/mcp",

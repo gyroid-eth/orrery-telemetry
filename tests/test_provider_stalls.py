@@ -271,7 +271,8 @@ def test_isolated_real_tmux_capture(tmp_path):
         pytest.skip("tmux unavailable")
     import os
     import tempfile
-    directory = tempfile.TemporaryDirectory(prefix="stall-tmux-", dir="/private/tmp")
+    temp_root = "/private/tmp" if os.path.isdir("/private/tmp") else None
+    directory = tempfile.TemporaryDirectory(prefix="stall-tmux-", dir=temp_root)
     socket = directory.name + "/s"
     env = {**os.environ, "HOME": str(tmp_path), "TMUX": ""}
     def tmux(*args):

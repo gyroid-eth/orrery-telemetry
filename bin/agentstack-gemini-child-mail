@@ -257,11 +257,13 @@ def main() -> int:
         f"{response or '(no textual response)'}"
     )
     subject_state = "complete" if status == "SUCCESS" else "incomplete"
+    parent = args.parent
+    recipient = f"@{parent}" if "@" in parent and not parent.startswith("@") else parent
     client.send_message(
         project_key=args.project_key,
         agent_name=args.agent_name,
         registration_token=token,
-        to=[args.parent],
+        to=[recipient],
         subject=f"Gemini child {subject_state}: {args.agent_name}",
         body_md=body,
         importance="normal" if status == "SUCCESS" else "high",
