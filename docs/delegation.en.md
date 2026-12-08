@@ -14,15 +14,17 @@ Delegating to a Gemini child is supported by calling the unmodified Antigravity 
 
 ## Permission matrix across the five harnesses
 
-| Selection | Claude top-level | Codex top-level | dsh | Hermes | Gemini top-level / New agent |
+| Selection | Claude top-level | Codex top-level | dsh | Hermes | Gemini parentless (top-level / New agent) |
 | --- | --- | --- | --- | --- | --- |
-| Default (nothing selected) | `claude` (no extra flags; uses `~/.claude` settings) | `--sandbox workspace-write --ask-for-approval on-request` | `workspace-write` (default) | Follows `AGENTSTACK_CHILD_SANDBOX` (default off = local terminal); UI shows **Use setting** | `agy --settings` (managed Mail allowlist and `statusLine` only; no `--mode`, inherits mode from `settings.json`, does not forward `settings.json` wholesale) |
+| Default (nothing selected) | `claude` (no extra flags; uses `~/.claude` settings) | `--sandbox workspace-write --ask-for-approval on-request` | `workspace-write` (default) | Follows `AGENTSTACK_CHILD_SANDBOX` (default off = local terminal); UI shows **Use setting** | `agy --settings` (your `permissions` and `enableTerminalSandbox` plus the managed Mail and related allow rules and `statusLine`; no `--mode`, inherits mode from `settings.json`, the rest of `settings.json` is not passed) |
 | Workspace / with approval | child: `--settings {"sandbox":{"enabled":true}}`; top-level follows user settings | Same as default | `workspace-write` | `hermes_permission=workspace-write` → `child_sandbox=true` (Hermes workspace terminal backend); preserved on resume | top-level: `--sandbox` only (`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on`, no `--mode`); Dashboard standalone: `auto` mode with `--sandbox` |
 | Sandbox off (existing choice) | child: sandbox disabled; top-level follows user settings | `--sandbox danger-full-access --ask-for-approval never` (child off) | `danger-full-access` | `hermes_permission=danger-full-access` → `child_sandbox=false`, `terminal.backend=local`, `TERMINAL_ENV=local` | `--mode accept-edits` + `command(*)` in `permissions.allow` (`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off`); `--dangerously-skip-permissions` is never used |
 | Browser off / temporary / personal | `--chrome` / `--no-chrome` / selected MCP | `chrome-devtools` MCP | `tools` selection | `tools` selection | `browser_mode` + `mcp(chrome-devtools/...)` approvals |
 | Computer use off / view / control | `orrery-screen` (cua-driver on macOS) | `orrery-screen` | `orrery-screen` | `orrery-screen` | `orrery-screen` |
 
 - For a standalone Gemini launch from Dashboard New Agent, `AGENTSTACK_CHILD_SANDBOX=on` takes precedence over `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off`. Top-level shell launches via `agent-start-gemini` do not read `AGENTSTACK_CHILD_SANDBOX`.
+- The Gemini column describes parentless launches. A Gemini child starts with `--mode accept-edits` and `command(*)` when `AGENTSTACK_CHILD_SANDBOX` is off (the default), and with `--mode auto --sandbox` when it is on.
+- Antigravity (`agy`) lists every tool even when the tool set is narrowed: ORRERY can only add allow rules, not hide tools. The five tools that are not auto-approved stay visible, and calling them follows agy's own permission check. Claude hides tools with `--disallowed-tools` and Codex with `enabled_tools`.
 - In **fresh** mode, `hermes_permission` is rejected with `FRESH_SPAWN_FIELDS_INVALID` and the UI hides the selector.
 
 ## `PATH` for Hermes and dsh children

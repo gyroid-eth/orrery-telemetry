@@ -120,7 +120,7 @@ loopback の直接接続（Claude の top-level 直接接続など）は、互�
 | `release_file_reservations` | `release_reservations` | 11 / 28 | 自動承認 | `project_key`, `agent_name`, `registration_token` |
 | — | `runtime_status` | 11 / 28 | 自動承認 | proxy local |
 | `show_files` | `show_files` | 11 / 28 | 自動承認 | proxy local（直接接続は loopback local） |
-| `whois` | `whois` | 11 / 28 | 自動承認 | `project_key`, `registration_token`（対象 `name` は選択可） |
+| `whois` | `whois` | 11 / 28 | 自動承認 | `project_key`, `registration_token`（対象 `agent_name` は選択可） |
 | `ensure_project` | `ensure_project` | 親なし 28 のみ | 自動承認 | `human_key` |
 | `register_agent` | `register_agent` | 親なし 28 のみ | 自動承認 | `project_key`, `name`, `registration_token`（`existing_agent_id` は拒否） |
 | `macro_start_session` | `macro_start_session` | 親なし 28 のみ | 自動承認 | `human_key`, `agent_name` |

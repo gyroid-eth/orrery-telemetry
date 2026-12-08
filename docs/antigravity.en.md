@@ -104,10 +104,10 @@ Both launch and resume use the Dashboard process environment first and fall
 back to the literal `export` settings in `env.sh` when the variables are empty or unset.
 
 Top-level shell launches through `agent-start-gemini` also default to `inherit`.
-Even on a plain launch, `agent-start-gemini` passes `--settings` containing only
-the managed Mail tool allowlist and `statusLine` (it does not pass
-`~/.gemini/antigravity-cli/settings.json` wholesale, and omits `--mode` so user
-mode settings are inherited). It adds `--sandbox` alone (without `--mode`) when
+Even on a plain launch, `agent-start-gemini` passes `--settings` carrying your
+`permissions` and `enableTerminalSandbox` plus the managed Mail allow rules and
+`statusLine` (the rest of `~/.gemini/antigravity-cli/settings.json` is not
+passed, and `--mode` is omitted so user mode settings are inherited). It adds `--sandbox` alone (without `--mode`) when
 `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on`, and adds `--mode accept-edits` plus
 `command(*)` in `permissions.allow` only when
 `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off`. It never passes

@@ -116,7 +116,7 @@ Direct loopback connections (such as top-level Claude Code connected directly to
 | `release_file_reservations` | `release_reservations` | 11 / 28 | Auto-approved | `project_key`, `agent_name`, `registration_token` |
 | — | `runtime_status` | 11 / 28 | Auto-approved | Proxy-local |
 | `show_files` | `show_files` | 11 / 28 | Auto-approved | Proxy-local (loopback-local on direct) |
-| `whois` | `whois` | 11 / 28 | Auto-approved | `project_key`, `registration_token` (target `name` selectable) |
+| `whois` | `whois` | 11 / 28 | Auto-approved | `project_key`, `registration_token` (target `agent_name` selectable) |
 | `ensure_project` | `ensure_project` | Parentless 28 only | Auto-approved | `human_key` |
 | `register_agent` | `register_agent` | Parentless 28 only | Auto-approved | `project_key`, `name`, `registration_token` (`existing_agent_id` rejected) |
 | `macro_start_session` | `macro_start_session` | Parentless 28 only | Auto-approved | `human_key`, `agent_name` |

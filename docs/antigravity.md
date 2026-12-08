@@ -96,7 +96,7 @@ installer はオプション、実行時の `AGENTSTACK_GEMINI_STANDALONE_SANDBO
 起動と再開の両方で、Dashboard プロセスの環境変数が優先され、空または
 未設定の場合はインストール先の `env.sh` の `export` 設定を参照します。
 
-シェルの `agent-start-gemini`（親なし top-level 起動）も既定は `inherit` で、素の起動でも管理対象の Mail ツール許可と `statusLine` だけを入れた `--settings` を渡します（`~/.gemini/antigravity-cli/settings.json` を丸ごとは渡さず、`--mode` も付けずに利用者の mode 設定を継承します）。`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` のときは `--sandbox` だけを付け（`--mode` は付けない）、`off` のときだけ `--mode accept-edits` と `permissions.allow` への `command(*)` を追加します。`--dangerously-skip-permissions` は使いません。Dashboard の親なし起動とは異なり、top-level の `agent-start-gemini` は `AGENTSTACK_CHILD_SANDBOX` を参照しません。
+シェルの `agent-start-gemini`（親なし top-level 起動）も既定は `inherit` で、素の起動でも、利用者の `permissions` と `enableTerminalSandbox` に管理対象の Mail ツール許可と `statusLine` を足した `--settings` を渡します（`~/.gemini/antigravity-cli/settings.json` の残りは渡さず、`--mode` も付けずに利用者の mode 設定を継承します）。`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` のときは `--sandbox` だけを付け（`--mode` は付けない）、`off` のときだけ `--mode accept-edits` と `permissions.allow` への `command(*)` を追加します。`--dangerously-skip-permissions` は使いません。Dashboard の親なし起動とは異なり、top-level の `agent-start-gemini` は `AGENTSTACK_CHILD_SANDBOX` を参照しません。
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 
