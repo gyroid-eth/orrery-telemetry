@@ -12,6 +12,22 @@ const spawnKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind||'',source_agent_id??null,target_agent_id??null]);
 const ringAgentKey=agent=>agent.mail_agent_id?`${agent.mail_instance_id}:${agent.mail_agent_id}`:agent.name;
 const NAME_WIDTH=154,NAME_HEIGHT=22;
+// At 9px this leaves room for ten full-width characters and an ellipsis.
+const ROLE_PILL_WIDTH=110,ROLE_PILL_PAD=5;
+const roleSegmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
+function shortenRole(label,full){
+ const letters=roleSegmenter?Array.from(roleSegmenter.segment(full),part=>part.segment):Array.from(full);
+ let lo=0,hi=letters.length-1,shown='…';
+ while(lo<=hi){
+  const mid=Math.floor((lo+hi)/2);
+  const candidate=letters.slice(0,mid).join('').trimEnd()+'…';
+  label.textContent=candidate;
+  if(label.getBBox().width<=ROLE_PILL_WIDTH-2*ROLE_PILL_PAD){shown=candidate;lo=mid+1;}
+  else hi=mid-1;
+ }
+ label.textContent=shown;
+ return label.getBBox();
+}
 const mobileDefaults=()=>{
  const out={...core.defaults};
  for(const[k,p]of Object.entries(core.parameters)){
@@ -35,6 +51,10 @@ class NetworkView{
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{this.rect=null;}).observe(this.svg);
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
   this.focusNames=new Map();
+  this.rolePillText=new WeakMap();this.rolePillFrame=0;this.rolePillFonts=0;this.rolePillZoom=null;
+  const refitRoles=()=>{this.rolePillFonts++;this.scheduleRolePills();};
+  document.fonts?.ready.then(refitRoles);
+  document.fonts?.addEventListener('loadingdone',refitRoles);
   try{
    const saved=JSON.parse(localStorage.getItem('orrery.mobile.network')||'{}');
    for(const[k,p]of Object.entries(core.parameters))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,saved[k]));
@@ -211,7 +231,7 @@ class NetworkView{
   delete old.__orreryLabelsDetached;
   old.__orreryAttention=g.actState==='ask'||g.actState==='question';
   if(portraits.length){
-   const first=portraits[0],last=portraits[portraits.length-1];
+   const first=portraits[0];
    const children=Array.from(fresh.children);
    const afterStart=children.findIndex(el=>{
     const cls=el.getAttribute?.('class')||'',tag=el.tagName.toLowerCase();
@@ -221,7 +241,9 @@ class NetworkView{
    const after=afterStart<0?[]:children.slice(afterStart);
    for(const el of Array.from(old.children))if(!portraits.includes(el))el.remove();
    for(const el of before)old.insertBefore(el,first);
-   for(const el of after)old.insertBefore(el,last.nextSibling);
+   // Keep the fresh paint order. Inserting at the portrait's next sibling
+   // on every iteration put the opaque role pill on top of its own text.
+   old.append(...after);
   }else{
    old.replaceChildren(...fresh.children);
   }
@@ -265,6 +287,7 @@ class NetworkView{
    this.svg.append(...running,...attention);
   }
   if(painted||restack||labels)core.paint(this.map,this.elements,this.params.NSIZE);
+  if(painted)this.scheduleRolePills();
   if(restack||workingRedrawn)this.syncWorkingRings(priorPhases);
   if(labels){this.nameKey='';this.syncFocusNames();}
   if(this.highlighted)this.highlightLinks(this.highlighted);
@@ -282,8 +305,37 @@ class NetworkView{
   return this.mode==='focus'&&(this.view.k<.75||
    this.crowdedFocus()&&this.portraitSpacing()*this.view.k<60);
  }
+ scheduleRolePills(){
+  if(this.rolePillFrame)return;
+  this.rolePillFrame=requestAnimationFrame(()=>{
+   this.rolePillFrame=0;
+   this.fitRolePills();
+  });
+ }
+ fitRolePills(){
+  if(document.getElementById('graph-panel').hidden||this.net.classList.contains('overview')||this.net.classList.contains('compact-focus')){
+   this.rolePillZoom=null;
+   return;
+  }
+  this.rolePillZoom=this.view.k;
+  for(const {grp} of this.elements.node.values()){
+   const label=grp.querySelector('.annot-lab'),pill=grp.querySelector('.annot-pill');
+   if(!label||!pill)continue;
+   const current=label.textContent,prior=this.rolePillText.get(label);
+   const full=prior?.shown===current?prior.full:current;
+   if(prior?.fonts!==this.rolePillFonts&&current!==full)label.textContent=full;
+   let box=label.getBBox();
+   if(box.width<=0)continue;
+   if(box.width>ROLE_PILL_WIDTH-2*ROLE_PILL_PAD)box=shortenRole(label,full);
+   this.rolePillText.set(label,{full,shown:label.textContent,fonts:this.rolePillFonts});
+   const x=String(box.x-ROLE_PILL_PAD),width=String(box.width+2*ROLE_PILL_PAD);
+   if(pill.getAttribute('x')!==x)pill.setAttribute('x',x);
+   if(pill.getAttribute('width')!==width)pill.setAttribute('width',width);
+  }
+ }
  syncFocusNames(){
   const compact=this.compactFocus();
+  if(this.net.classList.contains('compact-focus')!==compact)this.scheduleRolePills();
   this.net.classList.toggle('compact-focus',compact);
   const names=compact
    ?[...new Set([this.selected,this.highlighted])].filter(name=>this.map.has(name)):[];
@@ -433,6 +485,7 @@ class NetworkView{
   this.svg.appendChild(this.nameLayer);
   this.comets.placeCaptions();
   this.syncFocusNames();
+  this.scheduleRolePills();
  }
  syncMachineLegend(){
   const el=document.getElementById('peer-machines-legend');
@@ -545,7 +598,10 @@ class NetworkView{
   const zoom=Math.round(v.k*100)+'%';
   const label=document.getElementById('zoom-label');
   if(label.textContent!==zoom)label.textContent=zoom;
-  this.net.classList.toggle('overview',v.k<.75);
+  const overview=v.k<.75;
+  this.net.classList.toggle('overview',overview);
+  if(overview)this.rolePillZoom=null;
+  else if(this.rolePillZoom!==v.k&&!this.compactFocus())this.scheduleRolePills();
  }
  zoom(factor){
   const d=this.dimensions(),v=this.view,cx=v.vx+d.w/v.k/2,cy=v.vy+d.h/v.k/2;

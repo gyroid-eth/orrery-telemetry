@@ -1151,6 +1151,7 @@ html[data-demo="on"] .reader-bar::after{
 .reader-detail-icon{flex:none;width:15px;height:15px;color:var(--ink-dim);stroke-width:1.5}
 .reader-detail:focus{outline:none}
 .reader-detail-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:13px/1.35 var(--reader-sans);color:var(--ink)}
+.reader-detail-role{white-space:normal;overflow-wrap:anywhere}
 .reader-detail-value.mono{font:11px/1.35 var(--mono);color:var(--ink-dim);white-space:normal;overflow-wrap:anywhere}
 .reader-detail-value.dim{color:var(--ink-faint)}
 .reader-detail-effort{display:flex;align-items:center;gap:8px}

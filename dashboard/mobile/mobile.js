@@ -237,7 +237,7 @@ const BROWSER_LABELS={off:'Off',temporary:'Temporary Chrome',personal:'My Browse
 // The same harness names the desktop card uses, so the phone adds no vocabulary.
 const HARNESS_LABELS={claude:'Claude Code',codex:'Codex CLI',antigravity:'Antigravity',dsh:'dsh',hermes:'Hermes'};
 // The bar's summary is one pressable line: model name, harness, effort steps.
-// Everything else (raw id, context, permissions) lives behind the press.
+// Everything else (role, raw id, context, permissions) lives behind the press.
 function paintRuntime(box){
  const a=findAgentEntry(box.dataset.agent)?.agent||{};
  box.refreshDecode?.(a);
@@ -245,7 +245,8 @@ function paintRuntime(box){
  const harness=HARNESS_LABELS[a.harness]||'';
  const step=Number.isInteger(a.effort_step)&&a.effort_step>=0&&a.effort_step<=5?a.effort_step:null;
  const effort=typeof a.effort==='string'?a.effort:'';
- const signature=JSON.stringify([display,harness,step,effort]);
+ const hasRole=Boolean(a.role||a.annot?.role);
+ const signature=JSON.stringify([display,harness,step,effort,hasRole]);
  if(box.dataset.signature===signature)return;box.dataset.signature=signature;
  const parts=[];
  if(display)parts.push(node('span','reader-model',display));
@@ -256,13 +257,14 @@ function paintRuntime(box){
   for(let i=0;i<5;i++){const bar=node('i');if(i<step)bar.className='on';ticks.append(bar);}
   parts.push(ticks);
  }
+ const hasSummary=parts.length>0;
+ if(!hasSummary&&hasRole)parts.push(node('span','reader-model','Agent details'));
  const chev=node('span','reader-chev','⌄');chev.setAttribute('aria-hidden','true');
- // A harness without a recorded effort shows none; three empty facts hide the line.
  box.replaceChildren(...parts,chev);
  box.hidden=!parts.length;
  // The bar loses its second line entirely when there is nothing to say.
  const host=box.closest('dialog');if(host)host.toggleAttribute('data-runtime',Boolean(parts.length));
- if(parts.length)box.setAttribute('aria-label','Agent details. '+[display,harness,effort].filter(Boolean).join('. '));
+ if(hasSummary)box.setAttribute('aria-label','Agent details. '+[display,harness,effort].filter(Boolean).join('. '));
  else box.setAttribute('aria-label','Agent details');
 }
 function contextRemaining(agent){
@@ -2483,12 +2485,14 @@ function wireRuntime(runtime,detail,toast){
   const display=value(agentRow.model_display)||value(agentRow.model);
   const raw=value(agentRow.model);
   const harness=profile?.harness?.(agentRow.harness)||'';
+  const role=value(agentRow.role)||value(agentRow.annot?.role);
   detail.replaceChildren();
   const head=make('div','reader-detail-head');
   const closeButton=make('button','reader-detail-close','×');closeButton.type='button';
   closeButton.setAttribute('aria-label','Close agent details');closeButton.onclick=()=>closeDetail(true);
   head.append(make('strong','',name),closeButton);detail.append(head);
   const rows=make('div','reader-detail-rows');
+  if(role)rows.append(row('agents','Role',make('span','reader-detail-value reader-detail-role',role)));
   if(display)rows.append(row('launch-model','Model',make('span','reader-detail-value',display)));
   if(raw&&raw!==display){
    const id=make('span','reader-detail-value mono',raw);id.title=raw;
