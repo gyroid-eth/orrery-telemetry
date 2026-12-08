@@ -50,10 +50,11 @@ tier1 の install は `agentstack-gemini-setup` で `~/.gemini/config/mcp_config
 `orrery-mail`、利用者 hook、`~/.gemini/config/AGENTS.md` の管理指示を設定します。
 別の `--configure-mcp` は要りません。Claude と Gemini の両方が未設定なら
 Claude の MCP 登録の 1 回の承認で両方に適用し、Gemini だけ未設定なら Gemini の
-承認を求めます。設定済みの Gemini は承認なしで更新し、指示 block は
+承認を求めます。同意前の表示（`--print-entry`）は管理する `orrery-mail` と保持する
+server の名前だけを出し、既存 server の URL や認証情報は出しません。設定済みの Gemini は承認なしで更新し、指示 block は
 Claude・Codex と同じ managed setup の確認経路で書きます。既存の `mcp_config.json` が空でも、他の
 server や top-level key があっても、管理する `orrery-mail` だけを更新します。
-`agentstack-gemini-setup --uninstall` は管理分だけを消します。
+`agentstack-gemini-setup --uninstall` はこの install が管理する entry・hook・block だけを消し、別 install の設定は残します。
 
 管理指示は Claude・Codex と同じ共通 block で、project scope でも instance scope でも
 `~/.gemini/config/AGENTS.md` に書きます。Antigravity は子を含む全 session でこの
@@ -94,6 +95,8 @@ installer はオプション、実行時の `AGENTSTACK_GEMINI_STANDALONE_SANDBO
 更新、`agentctl.sh restart` で引き継がれます。
 起動と再開の両方で、Dashboard プロセスの環境変数が優先され、空または
 未設定の場合はインストール先の `env.sh` の `export` 設定を参照します。
+
+シェルの `agent-start-gemini`（親なし top-level 起動）も既定は `inherit` で、素の起動でも、利用者の `permissions` と `enableTerminalSandbox` に管理対象の Mail ツール許可と `statusLine` を足した `--settings` を渡します（`~/.gemini/antigravity-cli/settings.json` の残りは渡さず、`--mode` も付けずに利用者の mode 設定を継承します）。`AGENTSTACK_GEMINI_STANDALONE_SANDBOX=on` のときは `--sandbox` だけを付け（`--mode` は付けない）、`off` のときだけ `--mode accept-edits` と `permissions.allow` への `command(*)` を追加します。`--dangerously-skip-permissions` は使いません。Dashboard の親なし起動とは異なり、top-level の `agent-start-gemini` は `AGENTSTACK_CHILD_SANDBOX` を参照しません。
 
 このページは ORRERY の文書に移りました。[ORRERY でこのガイドを読む](https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md)。
 

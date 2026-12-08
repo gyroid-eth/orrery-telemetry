@@ -295,7 +295,7 @@ AGENTSTACK_PYTHON="$orrery_python" AGENTSTACK_RUNTIME_MODE=fresh \
   "$orrery_install/bin/agent-start" "$orrery_workdir"
 ```
 
-Codexは上の `agent-start` を `agent-start-codex` に置き換えます。起動したmodelはbound proxyの `runtime_status` で本人を確認し、schemaにないproject／資格／本人IDを追加しません。予約pathは実際の作業folderから絶対化されます。fresh contextの欠落・破損・資格失効を旧登録へのfallbackで回避しません。
+Codexは上の `agent-start` を `agent-start-codex` に置き換えます。起動したmodelはbound proxyの `runtime_status` で本人を確認し、schemaにないproject／資格／本人IDを追加しません。bound proxy では事前登録済みの identity を使うため手動の登録手順は不要ですが、親なし standalone の direct binding（`AGENTSTACK_PROXY_STANDALONE=1`、親なし）だけは `register_agent`・`macro_start_session`・`ensure_project` 等を含む 28 個の tool 面を公開します（親のある子と Codex App bridge は 11 個のまま）。これらの tool でも `project_key` / `human_key`・自分の agent 名・`registration_token` は proxy が固定し、`existing_agent_id` や固定値と異なる引数は拒否されるため binding は書き換えられません。最初の道具の一覧に失敗した client は `/mcp` でつなぎ直すまで 11 個のままです。予約pathは実際の作業folderから絶対化されます。fresh contextの欠落・破損・資格失効を旧登録へのfallbackで回避しません。
 
 Fresh の Codex 起動・再開では、承認済み Codex のリンク先、次に選択した実行ファイルの隣に実行可能な `node` があるかを確認します。見つかったディレクトリが nvm のバージョン配下（`$NVM_DIR/versions/node`、未指定時は `$HOME/.nvm/versions/node`）にある場合は、その `node` を継承した `PATH` 上のものより優先します。それ以外のディレクトリは、継承した `PATH` に実行可能な `node` がない場合に限り末尾に追加します。`#!/usr/bin/env node` を使う Codex で実行可能な `node` が見つからない場合は、app-server による設定確認の前に `FRESH_CODEX_NODE_UNAVAILABLE` で停止します。上記の手動準備で npm 版の Codex を使う場合は、先に `PATH` から Node.js を実行できるようにしてください。
 

@@ -30,3 +30,7 @@ The selected child runs `ego-browser` from a private launch directory. When a sc
 ## Codex reservation hooks
 
 Managed Codex CLI launches use the optional ORRERY plugin to check reservations before native `apply_patch` and supported shell writes. After updating the core and refreshing the plugin, have a human review and approve the updated definitions in Codex `/hooks`, then start a new Codex process. See [supported shell operations and reservation behavior](hooks.en.md#managed-codex-cli-shell-writes).
+
+## `agent-start-gemini` launch flags
+
+Even on a plain launch, `agent-start-gemini` passes `--settings` containing the managed Mail tool allowlist and `statusLine` (without forwarding `~/.gemini/antigravity-cli/settings.json` wholesale). Under the default `inherit` policy, it omits `--mode` so the user's mode and terminal sandbox settings apply. It passes `--mode` only when `AGENTSTACK_GEMINI_STANDALONE_SANDBOX=off` is selected (`--mode accept-edits` plus `command(*)` in `permissions.allow`), and passes `--sandbox` alone (without `--mode`) when `on` is selected. It never uses `--dangerously-skip-permissions`, and top-level `agent-start-gemini` ignores `AGENTSTACK_CHILD_SANDBOX`. See also [Antigravity standalone permissions](antigravity.en.md#dashboard-new-agent).
