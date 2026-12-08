@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from mobile_reader_browser import phone
+from mobile_reader_browser import ROOT, phone
 from test_mobile_graph_updates import graph
 
 
@@ -66,6 +66,70 @@ def test_large_all_view_uses_the_same_mobile_zoom_boundary(phone):
     assert js("[...document.querySelectorAll('#gsvg>.node>.annot-lab')].filter(n=>getComputedStyle(n).display!=='none').length")==301
     js('testNetwork.view.k=.749;testNetwork.applyView()')
     assert js("[...document.querySelectorAll('#gsvg .node-labels-layer .node>text:not([class]),#gsvg>.node>.annot-lab,#gsvg>.node>.annot-pill')].every(n=>getComputedStyle(n).display==='none')")
+
+
+def test_role_pills_fit_after_zoom_and_fonts_load(phone):
+    _,js,wait,state=phone
+    graph(js,wait,state)
+    roles=['日本語の役割札','Build tests','Goo メニューを見た目そのまま軽くする']
+    peer_role='スマホで途中の改行を送れるように調整する'
+    for agent,role in zip(state['snapshot']['agents'],roles):
+        agent['role']=role
+    state['peer_snapshot']=dict(
+        configured=True,
+        machines=[dict(id='local',name='Local',slug='local',isLocal=True),
+                  dict(id='remote',name='Remote',slug='remote',isLocal=False)],
+        agents=[dict(name='PeerCurie',machine_id='remote',isLocal=False,running=True,role=peer_role)],
+        messages=[],
+    )
+    js("""testNetwork.view.k=.5;testNetwork.applyView();testNetwork.pollPeerSnapshot(true);
+      document.dispatchEvent(new Event('visibilitychange'))""")
+    wait("testNetwork.map.get('Agent2')?.roleLabel==="+json.dumps(roles[2])
+         +"&&testNetwork.map.has('PeerCurie@remote')",12)
+    assert js("[...document.querySelectorAll('.annot-lab,.annot-pill')].every(el=>getComputedStyle(el).display==='none')")
+    js('''window.rolePills=()=>Object.fromEntries([...testNetwork.elements.node].map(([name,{grp}])=>{
+      const text=grp.querySelector('.annot-lab'),pill=grp.querySelector('.annot-pill');
+      const label=text.getBBox(),frame=pill.getBBox();
+      return [name,{text:text.textContent,aria:grp.getAttribute('aria-label'),width:frame.width,
+        fits:label.width>0&&frame.x<label.x&&frame.x+frame.width>label.x+label.width}];
+    }));testNetwork.zoom(2)''')
+    wait("Object.values(rolePills()).every(pill=>pill.fits&&pill.width<=110.01)&&rolePills().Agent2.text.endsWith('…')")
+    pills=js('rolePills()')
+    assert [pills['Agent0']['text'],pills['Agent1']['text']]==roles[:2]
+    for name in ('Agent2','PeerCurie@remote'):
+        assert pills[name]['text'].endswith('…')
+    assert pills['Agent2']['aria'].endswith(roles[2])
+    assert pills['PeerCurie@remote']['aria'].endswith(peer_role)
+
+    # A zoom that stays out of overview also refits the visible rectangles.
+    js("""testNetwork.elements.node.get('Agent0').grp.querySelector('.annot-pill').setAttribute('width','1');
+      testNetwork.zoom(1.15)""")
+    wait('rolePills().Agent0.fits')
+
+    # A narrower loaded font can make the original text fit again.
+    js("""document.querySelector('#gsvg .node[data-name=Agent2] .annot-lab').style.fontSize='4px';
+      document.fonts.dispatchEvent(new Event('loadingdone'))""")
+    wait('rolePills().Agent2.text==='+json.dumps(roles[2])+'&&rolePills().Agent2.fits')
+
+    js("testNetwork.activateNode('Agent2')")
+    wait("document.querySelector('.reader-summary:not([hidden]) .reader-model')?.textContent==='Agent details'")
+    js("document.querySelector('.reader-summary').click()")
+    assert js("document.querySelector('.reader-detail-role').textContent")==roles[2]
+
+
+def test_role_text_stays_above_its_pill_when_metadata_reuses_the_portrait(phone):
+    _,js,wait,state=phone
+    state['portrait']=(ROOT/'dashboard/portraits_64/Curie.png').read_bytes()
+    named_graph(js,wait,state)
+    js('''window.roleNode=testNetwork.elements.node.get('Agent0').grp;
+      window.rolePortrait=roleNode.querySelector('.pimg');
+      const changed=structuredClone(testNetwork.snapshot);
+      changed.agents[0].role='Updated role after rendering';
+      testNetwork.update(changed);
+    ''')
+    assert js("rolePortrait!==null&&roleNode.querySelector('.pimg')===rolePortrait")
+    assert js("roleNode.querySelector('.annot-pill').nextElementSibling===roleNode.querySelector('.annot-lab')")
+    wait("roleNode.querySelector('.annot-lab').textContent.endsWith('…')")
 
 
 @pytest.mark.parametrize('scope',['focus','all'])
