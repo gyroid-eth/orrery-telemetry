@@ -1351,11 +1351,15 @@ def _stable_single_slash(before, view, text):
 
 
 def _stable_exit_selection(before, view, text):
-    """An unchanged picker already selects /exit; the caret need not sit at its end."""
+    """An unchanged picker selects /exit, but without output generation the
+    legacy key state (cursor, size, mode) cannot prove which row is active.
+    Only a single visible candidate makes the selection certain.
+    """
+    menu = view.command_menu
     return (before == view and view.key_state is not None
             and selected_exit_picker(view, text)
-            and view.command_menu.complete and view.allows_paste(text))
-
+            and menu is not None and menu.candidates == ('/exit',)
+            and menu.complete and view.allows_paste(text))
 
 
 def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picker_text=None):

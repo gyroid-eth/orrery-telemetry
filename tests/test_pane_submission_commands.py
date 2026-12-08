@@ -2341,3 +2341,17 @@ def test_agy_exit_picker_does_not_confirm_another_candidate(monkeypatch, tmp_pat
         monkeypatch, tmp_path, generation='10', col=2, after=_AGY_EXIT_EMPTY, before=menu)
     assert error is not None
     assert not state['pasted'] and not state['entered']
+
+
+def test_agy_exit_picker_without_generation_needs_a_single_candidate(monkeypatch, tmp_path):
+    menu = [
+        _AGY_EXIT_BORDER, '> /exit', _AGY_EXIT_BORDER,
+        '> /exit     Exit the CLI',
+        '  /exitall  Exit without saving',
+        '  ↑/↓ Navigate · enter Select · tab Complete',
+        _AGY_EXIT_FOOTER,
+    ]
+    error, _interrupted, state, _reasons = _agy_exit_terminal(
+        monkeypatch, tmp_path, generation='', col=2, after=_AGY_EXIT_EMPTY, before=menu)
+    assert error is not None
+    assert not state['pasted'] and not state['entered']
