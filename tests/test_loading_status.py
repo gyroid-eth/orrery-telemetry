@@ -384,7 +384,6 @@ def _chromium_page(url: str, *, mobile: bool = False, init_script: str = ""):
             chrome,
             "--headless=new",
             "--no-sandbox",
-            "--single-process",
             "--disable-gpu",
             "--password-store=basic",
             f"--remote-debugging-port={cdp_port}",

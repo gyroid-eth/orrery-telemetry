@@ -673,7 +673,6 @@ def _mobile_chromium_page(origin: str, width: int = 412, height: int = 860):
             chrome,
             "--headless=new",
             "--no-sandbox",
-            "--single-process",
             "--disable-gpu",
             "--password-store=basic",
             f"--remote-debugging-port={cdp_port}",
