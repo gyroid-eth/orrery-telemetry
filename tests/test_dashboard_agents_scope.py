@@ -104,7 +104,7 @@ def test_retired_follows_the_history_window(roster, http):
 
 @pytest.mark.parametrize("order", [("live", "full", "live"), ("full", "live", "full")])
 def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order, monkeypatch):
-    """Both followers share the next capture and retain their own scopes."""
+    """Live and full do not block each other; same-scope followers still coalesce."""
     _, calls = roster
     entered, gate = threading.Event(), threading.Event()
     real_build = server.build_agents
@@ -138,11 +138,13 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
         threads[0].start()
         started.append(threads[0])
         assert entered.wait(10)  # the first computation is running
-        for thread in threads[1:]:
-            thread.start()
-            started.append(thread)
-        for _ in threads[1:]:
-            assert joined.acquire(timeout=10)
+        threads[1].start()
+        started.append(threads[1])
+        threads[1].join(10)
+        assert not threads[1].is_alive(), "the other scope should not wait behind the blocked scope"
+        threads[2].start()
+        started.append(threads[2])
+        assert joined.acquire(timeout=10)  # same-scope follower waits for the next capture
     finally:
         # Even when a wait above fails, no request is left behind.
         gate.set()
@@ -155,7 +157,7 @@ def test_live_and_full_waiting_together_each_get_their_shape(roster, http, order
             assert payload["scope"] == "live" and [r["name"] for r in payload["agents"]] == LIVE
         else:
             assert "scope" not in payload and payload["agents"] == ROWS
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_different_windows_do_not_share(roster, http):

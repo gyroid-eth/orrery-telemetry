@@ -92,7 +92,11 @@ def test_workflow_queue_and_classifier_share_shadow_mode():
     concurrency, jobs = workflow.split("\njobs:\n", 1)
     mode, = re.findall(r"CI_MODE: \$\{\{ (.*?) \}\}", jobs)
     assert mode == "vars.ORRERY_CI_SHADOW == 'off' && 'selected' || 'shadow'"
-    assert f"{mode}) }}}}" in concurrency
+    block = concurrency.split("group: >-\n", 1)[1].split("  cancel-in-progress:", 1)[0]
+    pr_group, non_pr_group = block.split("|| format(", 1)
+    # A new PR push cancels the old run regardless of the shadow setting.
+    assert mode not in pr_group
+    assert f"{mode}) }}}}" in non_pr_group
 
 
 @pytest.fixture

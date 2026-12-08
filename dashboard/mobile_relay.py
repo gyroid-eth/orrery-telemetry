@@ -94,6 +94,7 @@ PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     '/view/terminal/approve',
     '/view/terminal/answer',
     '/view/terminal/escape',
+    '/view/terminal/session',
     '/view/spawn',
 })
 PEER_RELAY_HISTORY_GET_PATHS = frozenset({
@@ -214,6 +215,9 @@ class Upstream:
     def __call__(self, key, *, timeout=None):
         if key == 'agents':
             return json.loads(self._read('/api/agents', 'application/json', MAX_UPSTREAM_BYTES,
+                                         timeout=AGENTS_TIMEOUT if timeout is None else timeout))
+        if key == 'agents:live':
+            return json.loads(self._read('/api/agents?scope=live', 'application/json', MAX_UPSTREAM_BYTES,
                                          timeout=AGENTS_TIMEOUT if timeout is None else timeout))
         if key == 'graph':
             path = '/api/graph?all=1'
@@ -1416,7 +1420,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(
         push_root,config.owner_login,config.public_origin,
         lambda:mobile_push.project_roster(upstream('agents',timeout=PUSH_AGENTS_TIMEOUT)),
-        lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled)
+        lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled,
+        live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
     server.mobile_push.start()
     return server
 

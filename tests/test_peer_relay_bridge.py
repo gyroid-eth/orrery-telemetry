@@ -513,7 +513,6 @@ def test_peer_relay_disallowed_paths_fail_closed_both_layers(tmp_path: Path, mon
             ("GET", "/view/push", None),
             ("POST", "/view/push/save", b"{}"),
             ("GET", "/view/terminal/session", None),
-            ("POST", "/view/terminal/session", b"{}"),
             ("GET", "/api/agents", None),
             ("POST", "/api/annotate", b"{}"),
             ("GET", "/api/agent-role", None),

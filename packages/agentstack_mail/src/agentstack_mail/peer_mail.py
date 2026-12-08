@@ -103,6 +103,7 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/terminal/approve",
         "/view/terminal/answer",
         "/view/terminal/escape",
+        "/view/terminal/session",
         "/view/spawn",
     }
 )
