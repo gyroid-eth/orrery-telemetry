@@ -71,7 +71,12 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     js(f"{TOGGLE}.click()")
     for text, reason, queue_enabled in (
         ('  \t ', 'Type a message first.', False),
-        ('First line\nSecond line', 'Use a single line for the current turn.', False),
+        ('First line\nSecond line', 'Use a single line for the current turn.', True),
+        ('First line\r\nSecond line', 'Use a single line for the current turn.', True),
+        ('First line\rSecond line', 'Use a single line for the current turn.', True),
+        ('First line\u2028Second line', 'Use a single line for the current turn.', True),
+        ('First line\u2029Second line', 'Use a single line for the current turn.', True),
+        ('First line\u0085Second line', 'Use a single line for the current turn.', True),
         ('First line\n', 'Use a single line for the current turn.', True),
         (' /status ', 'Send commands using Queue.', True),
         (' !pwd ', 'Send commands using Queue.', True),
