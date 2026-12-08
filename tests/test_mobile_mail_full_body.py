@@ -930,9 +930,21 @@ const attempt = async (ts, body, subject) => {
   const pageBoundary = await attempt(ts, 'Shared preview');
   const pageBoundaryRequests = {mail: mailRequests, message: messageRequests};
 
+  // (12) Only the first 80 characters match; the rest of the preview differs.
+  const longPreview = 'A'.repeat(80) + 'B'.repeat(20);
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: 'A'.repeat(80) + 'C'.repeat(20)};
+  const differsAfter80 = await attempt(ts, longPreview);
+
+  // (13) The preview is the beginning of the body, cut short: it still matches.
+  const fullBody = 'The body starts here and continues after the preview cut.';
+  setPage([{key: kOther, event_at: nowSec}]);
+  messages[kOther] = {body: fullBody};
+  const cutPrefix = await attempt(ts, fullBody.slice(0, 30));
+
   console.log(JSON.stringify({nearbyOnly, sameTime, previewPicksReal, ambiguousPreview,
     identicalResend, noTimestamp, farAway, readFailure, sixthCandidate, tooMany,
-    tooManyRequests, pageBoundary, pageBoundaryRequests}));
+    tooManyRequests, pageBoundary, pageBoundaryRequests, differsAfter80, cutPrefix}));
 })();
 """
     )
@@ -950,3 +962,5 @@ const attempt = async (ts, body, subject) => {
     assert got["tooManyRequests"] == {"mail": 1, "message": 0}
     assert got["pageBoundary"] == {"ok": False, "error": "Full Mail unavailable."}
     assert got["pageBoundaryRequests"] == {"mail": 1, "message": 0}
+    assert got["differsAfter80"] == {"ok": False, "error": "Full Mail unavailable."}
+    assert got["cutPrefix"] == {"ok": True, "body": "The body starts here and continues after the preview cut."}
