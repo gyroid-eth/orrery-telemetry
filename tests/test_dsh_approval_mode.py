@@ -81,11 +81,12 @@ def test_hermes_permission_rejects_other_harnesses(spawn_http, dsh_catalog, dsh_
     assert result['error_code'] == 'invalid_hermes_permission'
 
 
-def test_fresh_backend_accepts_hermes_permission(tmp_path):
+def test_fresh_backend_rejects_hermes_permission(tmp_path):
     from dashboard.fresh_backend import Backend
     payload = dict(standalone=True, task='Fixture', dir=str(tmp_path), provider='strata',
                    harness='hermes', hermes_permission='danger-full-access')
-    assert Backend.validate(payload, [str(tmp_path)])['cwd'] == str(tmp_path)
+    with pytest.raises(Exception, match='FRESH_SPAWN_FIELDS_INVALID'):
+        Backend.validate(payload, [str(tmp_path)])
 
 
 @pytest.mark.parametrize('mode', ['', None, 'never', {}, True])

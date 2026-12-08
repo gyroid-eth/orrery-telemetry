@@ -38,6 +38,9 @@ controls['spm-task']={value:'Fixture task'};controls['spm-dir']={value:'/fixture
 controls['spm-helper']={value:'same',disabled:true};
 controls['spm-dsh-approval-mode']={value:'workspace-write',disabled:true};
 controls['spm-dsh-approval-hint']={classList:{toggle(name,on){this[name]=on;}}};
+controls['spm-hermes-permission-field']={hidden:true};
+controls['spm-hermes-permission']={value:'',disabled:true,options:[{value:''}]};
+controls['spm-hermes-permission-hint']={textContent:'',classList:{toggle(name,on){this[name]=on;},remove(name){this[name]=false;}}};
 let spmProviders=normalizeSpawnProviders({providers:[{id:'deepseek',models:[{id:'fixture',harnesses:[
 {id:'hermes',available:true,default:true,efforts:['none','high'],default_effort:'high',helper_models:[{id:'same'},{id:'small'}]}]}]}]});
 """
@@ -237,6 +240,18 @@ console.log(JSON.stringify({payload:buildSpawnPayload(),keys:SpawnPicker.entries
     assert result['payload']['url_key']=='2'*64
     assert 'effort' not in result['payload']
     assert len(set(result['keys']))==3 and result['selected']['display_name']=='Readable model'
+
+
+def test_fresh_hides_the_hermes_permission_choice():
+    result = run('''
+spmBrowserCatalog={supports_hermes_permission:false};
+renderSpawnDshApproval('hermes');
+const hidden=SPM('spm-hermes-permission-field').hidden;
+const payload=buildSpawnPayload();
+console.log(JSON.stringify([hidden,payload]));
+''')
+    assert result[0] is True
+    assert 'hermes_permission' not in result[1]
 
 
 def test_required_effort_needs_explicit_selection_even_with_default():
