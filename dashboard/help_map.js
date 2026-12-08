@@ -7,13 +7,12 @@
  * in two columns around an empty stage, while this page has no empty stage,
  * so each note searches the free space around its own control.
  *
- * The notes cover what is on screen now: the deck, the network, or the agent
+ * The notes cover what is on screen now: the network, or the agent
  * panel when it is open. A note whose control is not showing is left out.
  */
 (function(root){
 'use strict';
 const NOTES=Object.freeze([
-  {id:'view',label:'Deck and Network',target:['.viewtog'],copy:'Switch between the agent cards and the network of who talks to whom.'},
   {id:'crew',label:'Working and waiting',target:['header .crew-row'],copy:'How many of your running agents are working right now, and how many are waiting for their next instruction.'},
   // Same words as the cockpit's help map, which annotates the same LEFT.
   {id:'usage',label:'Usage left',target:['#usage-pill'],copy:'LEFT shows how much account allowance remains for Claude and Codex. Open it to see each window and when it resets.'},
@@ -256,7 +255,7 @@ function mount(){
     if(open){lastKey='';place(true);return;}
     open=true;previousFocus=opener&&opener.isConnected?opener:doc.activeElement;map.hidden=false;buttons.forEach(b=>b.setAttribute('aria-pressed','true'));
     lastKey='';place(true);map.querySelector('.help-map-close').focus();
-    // The network settles and the deck streams in; follow the controls while open.
+    // The network settles; follow the controls while open.
     clearInterval(watch);watch=setInterval(()=>place(false),700);
   }
   function hide(){

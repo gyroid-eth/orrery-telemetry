@@ -76,7 +76,7 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 - 色相は spawn の系統（誰が誰を起動したか）に予約します。新しい機能に新しい色を足しません。現状の例外は body の背景に敷いた local 色 4.5% の淡い grade だけです
 - amber は「いま見てほしい所」にだけ使います。選択中の tab、focus、WORK 中のカード、注意の帯。画面の 1 割を超えたら使いすぎです
 - working / waiting / idle を色だけで区別しません。動き、形、文字を併用します
-- 例外は残量（context remaining）の計器です。DECK の細線は残量が減るにつれ ink → amber に変わり、NETWORK の弧は amber、20% 未満で alert になります。系統色と同じ輪には載せません
+- 例外は残量（context remaining）の計器です。NETWORK の弧は amber、20% 未満で alert になります。系統色と同じ輪には載せません
 - もう 1 つの例外は header の LEFT（アカウントの利用枠の残り）です。50% 超を `--ln-local`、50% 以下を amber、20% 以下を alert で塗ります。`--ln-local` は系統色ですが、LEFT は agent を表す輪ではなく header の計器なので、systematic に混同されません。§5 の header を参照
 - portrait の色に UI の状態を依存させません。portrait は grayscale で、状態は portrait の外側（ring、LED、chip）に出します
 - 現状: NETWORK の介入グリフだけは `!` を赤、`?` を cyan の literal で描いています。2 つの意味を見分けるための意図した例外で、他に広げません
@@ -85,50 +85,23 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 
 画面の情報階層は上から順に決まっています。新しい要素は、必ずどの階層に入るかを宣言してから作ります。
 
-1. header（wordmark、DECK / NETWORK 切替、crew の状態（NEED YOU の chip と `12 WORKING · 15 WAITING` の pill）、MAIL の健全性、LEFT の pill、検索、履歴範囲、NEW AGENT、NETWORK では SETTINGS）
-2. sector 見出し（`ACTIVE AGENTS [ 27 ]` のような mono 大文字の行と、右へ消える罫線）
-3. bay（agent card）
-4. 補助の帯（履歴の sparkline など。agent card より弱く、折りたためる）
-5. overlay（NEW AGENT modal、agent detail、edge thread drawer、settings drawer、LEFT の popover）
+1. header（wordmark、crew の状態（NEED YOU の chip と `12 WORKING · 15 WAITING` の pill）、MAIL の健全性、LEFT の pill、NEW AGENT、SETTINGS）
+2. NETWORK canvas（force graph、上部の toolbar、選択時の下部 action bar）
+3. 補助の帯（履歴の sparkline など。グラフ本体より弱く、折りたためる）
+4. overlay（NEW AGENT modal、agent detail、edge thread drawer、settings drawer、LEFT の popover）
 
-### header と grid
+### header とレイアウト
 
-- header は sticky、最小 58px、padding 9px 22px、要素間 22px。DECK / NETWORK の切替、crew の pill、MAIL、LEFT は pill（角丸 999px、hairline。地は切替が `--panel` 74%、それ以外が 62%）。検索は幅 226px。NEW AGENT は amber 22% の地に amber 32% の枠、角丸 7px、amber の文字
-- crew の状態は card と同じ `act_state` の集計です。`12 WORKING · 15 WAITING` の pill（数字は 13px の serif、WORKING の数字だけ amber）が「turn 進行中」と「prompt で待っていて仕事を渡せる」の数。人を待っている agent（承認待ち `ask`、選択肢を聞いている `question`）がいるときだけ、その左に alert 色の `2 NEED YOU` chip が現れます（alert 14% の地に 55% の枠、7px の点が 1 秒で明滅。reduce では止まる）。0 のときは沈めるのではなく chip ごと無くします。クリックで DECK をその agent だけに絞り、もう一度で戻ります。登録数は sector 見出しの `[ 29 ]` に任せ、header では数えません。process が止まって shell に戻った agent はどの数にも入らず、card の `○ SHELL` で読みます
-- LEFT の pill は provider ごとの残量を「logo → 数字%」で並べます。logo は agent card と同じ 16px の provider asset、数字は 12px の mono。数字の色は残量の 3 段（§4: 50% 超は `--ln-local`、50% 以下は amber、20% 以下は alert）で、provider が返した通常枠のうち残りが最も少ない window の値です。どの provider を出すかは settings drawer の USAGE で切り替えられ（この browser だけ）、隠した provider は pill にも popover にも出ません。クリックで popover（§8）が開き、provider ごとに 20px の logo と名前、window ごとの dial（64px、輪の太さ 7、中央に 18px の serif の数字、下に window 名と reset 時刻）、名前付きの追加枠は `additional limit · 名前` の小見出しの下に分け、すべて 100% なら 1 行に畳みます。取得できていない provider は `WAITING FOR UPDATE` と理由を文字で出し、古い値は `stale` と観測時刻を添えて dial を ink-dim に沈めます。5h / 7d の枠は仮定せず、provider が返した window だけを描きます
-- main は padding 22px 22px 0、`repeat(auto-fill, minmax(440px, 1fr))`、間隔 10px。760px 以下は 1 列で左右 13px、統計を隠す
-- sector 見出しは margin 16px 2px 4px、9px / .22em、`--ink-dim`、左に 7px の amber 菱形、右へ `--hair` の罫線が消えていく
+- header は sticky、最小 58px、padding 9px 22px、要素間 22px。crew の pill、MAIL、LEFT は pill（角丸 999px、hairline、地は `--panel` 62%）。NEW AGENT は amber 22% の地に amber 32% の枠、角丸 7px、amber の文字
+- crew の状態は各 agent の `act_state` の集計です。`12 WORKING · 15 WAITING` の pill（数字は 13px の serif、WORKING の数字だけ amber）が「turn 進行中」と「prompt で待っていて仕事を渡せる」の数。人を待っている agent（承認待ち `ask`、選択肢を聞いている `question`）がいるときだけ、その左に alert 色の `2 NEED YOU` chip が現れます（alert 14% の地に 55% の枠、7px の点が 1 秒で明滅。reduce では止まる）。0 のときは沈めるのではなく chip ごと無くします。process が止まって shell に戻った agent はどの数にも入りません
+- LEFT の pill は provider ごとの残量を「logo → 数字%」で並べます。logo は 16px の provider asset、数字は 12px の mono。数字の色は残量の 3 段（§4: 50% 超は `--ln-local`、50% 以下は amber、20% 以下は alert）で、provider が返した通常枠のうち残りが最も少ない window の値です。どの provider を出すかは settings drawer の USAGE で切り替えられ（この browser だけ）、隠した provider は pill にも popover にも出ません。クリックで popover（§8）が開き、provider ごとに 20px の logo と名前、window ごとの dial（64px、輪の太さ 7、中央に 18px の serif の数字、下に window 名と reset 時刻）、名前付きの追加枠は `additional limit · 名前` の小見出しの下に分け、すべて 100% なら 1 行に畳みます。取得できていない provider は `WAITING FOR UPDATE` と理由を文字で出し、古い値は `stale` と観測時刻を添えて dial を ink-dim に沈めます。5h / 7d の枠は仮定せず、provider が返した window だけを描きます
 - cockpit に埋め込まれたとき（`body.embed`）は header が 44px になり、wordmark、統計、MAIL、LEFT を隠す。cockpit 側が持つ情報を二重に出さない
-
-### bay（agent card）の解剖
-
-```text
-┌ portrait 56px ┐  ✳ AgentName            LAST 1M41S
-│ grayscale     │  ↯ asked for Agent-Name
-└───────────────┘  [ GPT 6 ] [ ● LINKED ] [ ● ATTACHED ]
-──────────────────────────────────────── ctxline（残量の細線）
-│ 現在の行（左に amber の縦罫）
-ORD  親からの依頼の要約
-RX   直近に受け取った mail の 1 行
-──────────────────────────────────────── foot
-● ONLINE  LAST EVENT 1D 前  ZSH                      [ ↵ EXIT ]
-```
-
-- 面は `--panel` に上端だけ白 2.5% の grade、罫線は `--hair`、角丸 9px、影は `0 10px 32px rgba(0,0,0,.12)`。padding 14px 17px 13px、行間 9px。古い層の切り欠き（clip-path）と角の amber は出しません
-- 上段は横並びで間隔 13px。portrait は 56px、9px の切り欠き、grayscale に contrast 1.06、無いときは名前の頭 2 文字。右の identity 列は 名前 → 要求名の注記（登録名が違うときだけ）→ chip の順で間隔 8px。provider の logo は名前の左 13px、止まっているときは opacity .55
-- chip は 9.5px、字間 1.5px、padding 2px 7px、間隔 6px で折り返す。原則は中立色で、分類（category）が amber、重要度（importance）が alert。現状: `LINKED` `ATTACHED` と context window の chip は amber の文字に cyan 由来の枠と glow、delivery の chip も amber で、古い層の名残です。新しい chip はこれを真似ません
-- 「現在の行」は左に 2px の amber 縦罫を持ちます。padding 7px 11px、1 行で省略。ここが agent の「いま」です。表示用の要約が無いときは（作業・待機の判定とは独立に） `— NO LIVE SUMMARY —` を italic の hairline で出します。amber の縦罫はこの行の印で、他の要素に使いません（現状: sparkline の tooltip と detail の tool 吹き出しにも同じ縦罫があります）
-- key-value（ORD / RX）のキーは amber の 9.5px 大文字、幅 34px 固定、値との間隔 10px。値は dark で `#c8c2b1`、light では `--ink-dim`。データがあるときだけ行を出します
-- ctxline は稼働中で残量が取れているときだけ、高さ 2px、幅が残量%。50% 以上は ink-dim → ink、20〜50% は ink-dim → amber、20% 未満は amber
-- foot は上に `--hair-2`、padding-top 9px、10px / 字間 1.5px。左に `● ONLINE`（止まっていれば `○ SHELL`）と `LAST EVENT`（最後に記録されたイベントの古さ。作業中も古いままの場合がある）と shell 名。右に高さ 17px の EXIT（稼働中）か KILL（finished / gone で attach されていないとき）。どちらも 2 段階（arm → confirm、5 秒で解除）
-- 状態による沈め方: idle / infra / warmup は card 全体を opacity .5、hover で .85。finished / gone / retired は card は沈めず、provider の logo を .4 / .4 / .28 にします。消しません
-- hover で 2px 浮き、`--panel-2` に amber 28% の内枠。クリックで detail を開きます。DECK に「選択」の状態はありません（選択 ring は NETWORK だけ）
 
 ### 補助の帯
 
-agent card の上や間に入る帯（履歴、通知）は、agent card より弱い階層です。ここは原則だけで、帯として実装されたものはまだありません。寸法を実装値として扱わないでください。
+グラフの上や端に入る帯（履歴、通知）は、グラフ本体より弱い階層です。ここは原則だけで、帯として実装されたものはまだありません。寸法を実装値として扱わないでください。
 
-- 高さは agent card の 1 段目を押し下げない範囲に収め、折りたためるようにします。折りたたんだ状態でも要点の数字は header の脇に残します
+- 高さはグラフの視界を押し下げない範囲に収め、折りたためるようにします。折りたたんだ状態でも要点の数字は header の脇に残します
 - 古い値を最新値のように見せません。取得時刻を必ず併記し、取れていない provider は `WAITING FOR UPDATE` のように、いつの値かを文字で言います
 - provider が返した window だけを出します。5h / 7d のような枠を ORRERY 側で仮定して空欄を補完しません
 
@@ -136,19 +109,19 @@ agent card の上や間に入る帯（履歴、通知）は、agent card より�
 
 ## 6. 状態と動き
 
-| 状態 / 出来事 | DECK（bay） | NETWORK（node） |
-| --- | --- | --- |
-| running | provider logo が amber に灯り 2.8s で呼吸（opacity .7 ↔ .57）。WORK 中は card に 135° の amber tint（5.5% → 1.8%）。既存の provider 報告・観測状態が work なら、所要時間・残量の有無によらず右上に 9px 角の LED（1s の点滅）と所要時間、時間が無ければ `WORKING` | portrait、縁、dot が 1.2 倍。WORK 中は残量の弧の外を motion ring（dash 30 / 70）が 1.5s で周回 |
-| waiting（入力待ち） | 前の turn の所要時間が取れているときだけ右上に `LAST` と時間。`--ink-dim`、opacity .55 で静止。取れなければ何も出さない | 走査なし。弧は残量の値だけ。1.2 倍のまま |
-| ask（要対応） | 右上 `APPROVAL` が赤で 1s、LED は .6s。枠が赤、影が 1.6s で脈動 | 赤い実線の環に italic の `!`。文字が 1.25s で bounce |
-| question | 右上 `?` が amber で .9s の点滅 | cyan の実線の環に italic の `?`。文字が 1.6s で bounce |
-| finished / gone / retired | logo を .4 / .4 / .28（§5） | 全体 .4 / .42 / .28。portrait を .78 / .72 倍に縮め、陰を .54 / .54 / .66 |
-| mail が届いた | RX 行が更新 | 辺の上を comet が走り、受信 node に弧が広がる |
-| 選択 | なし（クリックで detail） | ring が amber |
+| 状態 / 出来事 | NETWORK（node） |
+| --- | --- |
+| running | portrait、縁、dot が 1.2 倍。WORK 中は残量の弧の外を motion ring（dash 30 / 70）が 1.5s で周回 |
+| waiting（入力待ち） | 走査なし。弧は残量の値だけ。1.2 倍のまま |
+| ask（要対応） | 赤い実線の環に italic の `!`。文字が 1.25s で bounce |
+| question | cyan の実線の環に italic の `?`。文字が 1.6s で bounce |
+| finished / gone / retired | 全体 .4 / .42 / .28。portrait を .78 / .72 倍に縮め、陰を .54 / .54 / .66 |
+| mail が届いた | 辺の上を comet が走り、受信 node に弧が広がる |
+| 選択 | ring が amber |
 
 - 動きは活動と注意を示すために使います。running や ask の間は定常でも動き続けますが、飾りとしての motion は入れません
-- 周期は要素ごとに決まっていて、1s 未満のものは点滅の LED（.6s〜1s）、question（.9s）、確認の arm（.8s）、送信中の SPAWN の矢印（.7s）です。現在の行の caret は 1.05s。新しい要素に 1s 未満の周期を足さない
-- `prefers-reduced-motion` は CSS 6 か所と JS 2 か所で見ています。現状で止まらないものが 2 種類あります。DECK の logo の呼吸と question の表示は reduce 側の指定そのものが無く、状態 LED と `APPROVAL` は reduce 側の指定より詳細度の高い規則が勝っています。新しい動きは必ず reduce で止め、止めても文字と形で状態が読めるようにします
+- 周期は要素ごとに決まっていて、1s 未満のものは点滅の LED（.6s〜1s）、question（.9s）、確認の arm（.8s）、送信中の SPAWN の矢印（.7s）です。新しい要素に 1s 未満の周期を足さない
+- `prefers-reduced-motion` は CSS と JS の両方で見ています。新しい動きは必ず reduce で止め、止めても文字と形で状態が読めるようにします
 
 ## 7. NETWORK view
 
@@ -179,7 +152,7 @@ telemetry には dark と light の 2 つの theme があります。light は w
 light の palette と適用処理は telemetry に同梱されています。`dashboard/theme_core.js` が OKLCH の seed から palette を導出し、`dashboard/theme_controller.js` が `html[data-color-theme="light"]` と token の値を書き込み、`dashboard/theme_light.css` が light 専用の補正を当てます。既定は dark で、切替経路は 2 つです:
 
 - cockpit（`orrery`）に埋め込まれたとき: host が same-origin の `postMessage` で theme を通知し、controller が適用します。この browser の保存値は読みません
-- 単体で開いたとき: NETWORK 表示の header 右端にある `SETTINGS`（DECK では出しません。header が既に埋まっていて、drawer の中身も graph のものだからです）で開く drawer の APPEARANCE で `dark` / `light` / `system` を選びます。選択は `localStorage`（`agentdash.colorTheme`）に保存され、`system` は OS の `prefers-color-scheme` に追随します。埋め込み時は同じ control を操作不可にし、`SET BY THE COCKPIT` と文字で言います
+- 単体で開いたとき: header 右端にある `SETTINGS` で開く drawer の APPEARANCE で `dark` / `light` / `system` を選びます。選択は `localStorage`（`agentdash.colorTheme`）に保存され、`system` は OS の `prefers-color-scheme` に追随します。埋め込み時は同じ control を操作不可にし、`SET BY THE COCKPIT` と文字で言います
 
 settings drawer は edge thread drawer と同じ材質・配置・寸法（§8、右端固定、角丸は左だけ、幅 `min(390px, 100vw - 18px)`）で、chrome も揃えています: bar は padding 11px 14px に amber の見出し、右に chip、角丸なしの 26px の ×。節は 14px の左右余白と hairline で区切り、見出しは amber 10px、右端に dim の副題。APPEARANCE の下に NETWORK の slider（旧 Tune パネル）、DISPLAY（murmur の switch）、USAGE（`/api/quotas` に答えた provider ごとの switch。LEFT の pill に何を出すかを決める）を置き、この browser が覚える設定の置き場にします。開発者 console からは今までどおり `window.AgentStackColorTheme.apply({preference: 'light', resolved: 'light'})` で切り替えられます（保存はしません。保存するのは `setPreference('light')`）。
 

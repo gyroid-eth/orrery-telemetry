@@ -1183,7 +1183,7 @@ function summarizeAgentCounts(localAgents,peerSnapshot){
   return {multiMachine:groups.length>1,totalWorking,totalWaiting,groups};
 }
 
-const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,step,paint,separateNodes,fit};
+const api={defaults,parameters,tuning,svgEl,createDefs,PEER_TONE_COLOR,PEER_TONE_RGB,EMOJI_FONT_STACK,normalizeHexColor,hexToRgbString,resolveToneToken,resolveMachineColor,resolveMachineStyle,machineShapeEl,machineBadgeHtml,machineBadgeNode,mergePeerSnapshot,collectMachines,summarizeAgentCounts,buildElements,paintMailCounts,mailPairKey,mailTotals,mailStroke,detachNodeLabels,syncNodeLabel,raiseLabelLayer,step,paint,separateNodes,fit};
 root.OrreryNetworkCore=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);
