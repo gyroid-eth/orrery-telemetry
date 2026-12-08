@@ -686,23 +686,13 @@ function layoutMailThread(card){
 function layoutMailRoutes(){
  if(!list?.isConnected)return;
  for(const route of list.querySelectorAll('.conversation-mail-route')){
-  const recipients=route.querySelector('.conversation-mail-recipients'),peers=[...recipients.querySelectorAll('.conversation-mail-peer')],more=recipients.querySelector('.conversation-mail-more');
-  recipients.dataset.mode=peers.length===1?'single':'names';peers.forEach(p=>p.hidden=false);more.hidden=true;more.style.marginLeft='0';
+  const head=route.parentElement,recipients=head.querySelector('.conversation-mail-recipients'),peers=[...recipients.querySelectorAll('.conversation-mail-peer')];
+  recipients.dataset.mode=peers.length===1?'single':'names';peers.forEach(p=>p.hidden=false);
   if(peers.length<=1)continue;
-  const sender=route.querySelector('.conversation-mail-sender'),fixed=peerWidth(sender)+route.querySelector('.conversation-mail-chevron').getBoundingClientRect().width+route.querySelector('.conversation-mail-arrow').getBoundingClientRect().width+18;
-  const available=route.clientWidth-fixed,needed=peers.reduce((sum,p)=>sum+peerWidth(p),0)+(peers.length-1)*6;
-  if(needed<=available)continue;
-  recipients.dataset.mode='icons';
-  const known=peers.filter(p=>!p.querySelector('.conversation-mail-mark').hidden),budget=Math.max(0,available);
-  let visible=known.length;
-  // Keep the sender's full name before spending width on more recipient icons.
-  for(;;){
-   const omitted=peers.length-visible;more.textContent=omitted?'+'+omitted:'';more.hidden=!omitted;
-   const width=(visible?18+(visible-1)*14:0)+(omitted?(visible?6:0)+more.scrollWidth:0);
-   if(width<=budget||visible===0)break;visible--;
-  }
-  const shown=new Set(known.slice(0,visible));peers.forEach(p=>p.hidden=!shown.has(p));
-  more.style.marginLeft=visible?'6px':'0';
+  const sender=route.querySelector('.conversation-mail-sender'),chevron=route.querySelector('.conversation-mail-chevron').getBoundingClientRect().width,arrow=route.querySelector('.conversation-mail-arrow').getBoundingClientRect().width,time=head.querySelector('.conversation-mail-time'),gap=parseFloat(getComputedStyle(head).columnGap)||0;
+  const needed=peers.reduce((sum,p)=>sum+peerWidth(p),0)+(peers.length-1)*6;
+  const inline=peerWidth(sender)+chevron+arrow+12+needed+(time?2:1)*gap+(time?time.getBoundingClientRect().width:0);
+  if(inline>head.clientWidth)recipients.dataset.mode='wrap';
  }
  for(const card of list.querySelectorAll('.conversation-mail'))layoutMailThread(card);
 }
@@ -852,9 +842,8 @@ function mailCard(m,ts,images){
  const targets=m.recipients.length?m.recipients:[m.direction==='received'?name:'recorded recipient unavailable'];
  const recipients=make('span','conversation-mail-recipients');recipients.title=targets.join(', ');recipients.setAttribute('role','group');recipients.setAttribute('aria-label','Recipients: '+targets.join(', '));
  for(const recipient of targets)recipients.append(peer(recipient,m.direction==='sent'));
- const more=make('span','conversation-mail-more');more.hidden=true;recipients.append(more);
- route.append(make('span','conversation-mail-chevron','▸'),sender,make('span','conversation-mail-arrow','→'),recipients);
- head.append(route);const at=clock(ts);if(at){const time=make('time','conversation-mail-time',at);time.dateTime=ts;head.append(time);}
+ route.append(make('span','conversation-mail-chevron','▸'),sender,make('span','conversation-mail-arrow','→'));
+ head.append(route,recipients);const at=clock(ts);if(at){const time=make('time','conversation-mail-time',at);time.dateTime=ts;head.append(time);}
  const subject=make('span','conversation-mail-subject-row');
  if(['high','urgent'].includes(m.importance)){const dot=make('span','conversation-mail-importance');dot.dataset.importance=m.importance;dot.title=dot.ariaLabel=m.importance==='high'?'High importance':'Urgent importance';dot.setAttribute('role','img');subject.append(dot);}
  subject.append(make('strong','conversation-mail-subject',m.subject||'(no subject)'));

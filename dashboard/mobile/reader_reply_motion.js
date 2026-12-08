@@ -298,7 +298,7 @@
       rise(row.querySelector('.conversation-mail-sender'),0,250);
       animate(row.querySelector('.conversation-mail-arrow'),[190,19,450],
         value=>({transform:'translateX('+(-8*(1-value))+'px)',opacity:clamp(value)}),85);
-      for(const recipient of row.querySelectorAll('.conversation-mail-recipients :is(.conversation-mail-peer,.conversation-mail-more)'))
+      for(const recipient of row.querySelectorAll('.conversation-mail-recipients .conversation-mail-peer'))
         rise(recipient,4,330,170);
       const subject=row.querySelector('.conversation-mail-subject');
       const {cues,tails}=tokenize(subject,'reader-mail-word',4);
