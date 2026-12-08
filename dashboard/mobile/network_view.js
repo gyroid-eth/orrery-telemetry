@@ -69,8 +69,15 @@ class NetworkView{
  pollPeerSnapshot(force=false){
   if(this.peerPending||(!force&&Date.now()-this.peerFetchedAt<5000)||typeof fetch!=='function')return;
   this.peerPending=true;this.peerFetchedAt=Date.now();
-  fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'}).then(r=>r.ok?r.json():undefined).catch(()=>undefined).then(snap=>{
-   this.peerPending=false;
+  // A peer answer can stall without ever rejecting (one machine's roster is
+  // slow while the page is busy). Without a deadline the pending flag would
+  // stop every later poll, so the other machines never appear again.
+  const controller=typeof AbortController==='function'?new AbortController():null;
+  const timer=controller?setTimeout(()=>controller.abort(),9000):null;
+  const settle=()=>{if(timer)clearTimeout(timer);this.peerPending=false;this.peerFetchedAt=Date.now();};
+  fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer',
+   signal:controller?controller.signal:undefined}).then(r=>r.ok?r.json():undefined).catch(()=>undefined).then(snap=>{
+   settle();
    if(snap===undefined){this.peerFetchedAt=0;return;}
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
    this.peerSnap=next;
