@@ -1046,6 +1046,25 @@ def cancel_resume(
         _atomic_json(state_path, state)
 
 
+def _native_connection_rules():
+    path = Path(__file__).with_name("native_connections.py")
+    info = path.stat()
+    version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return _load_native_connection_rules(str(path), version)
+
+
+@lru_cache(maxsize=4)
+def _load_native_connection_rules(path, version):
+    spec = importlib.util.spec_from_file_location("_resume_connection_rules", path)
+    if spec is None or spec.loader is None:
+        raise OSError("native_connections.py is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    # The file version can change while timestamp-based bytecode stays valid.
+    source = spec.loader.get_data(path)
+    exec(compile(source, path, "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
 def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Read this child's own native ID and configuration, never a latest ID.
 
@@ -1054,9 +1073,7 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any]) -> dict[str, A
     """
     name, harness = state.get('agent_name'), state.get('program')
     try:
-        spec = importlib.util.spec_from_file_location('_resume_connection_rules', Path(__file__).with_name('native_connections.py'))
-        connections = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(connections)
+        connections = _native_connection_rules()
         kind_args = {'kind': state['harness_backend_kind']} if 'harness_backend_kind' in state else {}
         kind = connections.connection_kind(state.get('harness_backend'), **kind_args)
     except ValueError:

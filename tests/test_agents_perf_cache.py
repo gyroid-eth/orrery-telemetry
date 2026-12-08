@@ -1015,21 +1015,54 @@ def test_stopped_legacy_claude_refreshes_mail_ownership_and_schema(mixed_roster,
     assert row()["resume_capability"] == "credential_missing"
 
 
-@pytest.mark.parametrize("instance", [False, True])
-def test_warm_roster_matches_uncached_through_resume_and_name_reuse(roster_world, http, monkeypatch, instance):
-    db, runtime, transcripts, sessions = roster_world(3, running=1)
-    install_codex_history(db, runtime, transcripts / "rollout.jsonl")
-    if instance:
-        project = server._project_key()
-        with sqlite3.connect(db) as con:
-            con.executescript("""
+def enable_instance_scope(db, monkeypatch):
+    project = server._project_key()
+    with sqlite3.connect(db) as con:
+        con.executescript("""
                 CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT);
                 INSERT INTO mail_instances VALUES (1, 'synthetic-instance');
                 CREATE TABLE namespace_metadata (key TEXT, value TEXT);
                 INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance');
             """)
-        monkeypatch.setattr(server, "_INSTANCE_SCOPE", SimpleNamespace(
-            canonical_project_key=project, mail_instance_id="synthetic-instance", project_matches=lambda a, b: a == b))
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._SCOPE_API["InstanceScope"](
+        project, frozenset(), "synthetic-instance"))
+
+
+def test_instance_live_poll_defers_history_without_losing_full_card_fields(roster_world, http, monkeypatch):
+    db, runtime, transcripts, _ = roster_world(2, running=1)
+    rollout = transcripts / "rollout.jsonl"
+    install_codex_history(db, runtime, rollout)
+    enable_instance_scope(db, monkeypatch)
+    real_binding = server._history_binding_fields
+    checked = []
+
+    def record_binding(row, **options):
+        checked.append(row["name"])
+        return real_binding(row, **options)
+
+    monkeypatch.setattr(server, "_history_binding_fields", record_binding)
+    live = http("/api/agents?scope=live")
+    assert checked == ["Worker0002"]
+    assert list(named_rows(live)) == ["Worker0002"]
+    assert live["retired"] == ["Worker0000"]
+    assert "project_key" not in live["agents"][0]
+
+    # A full follower can still enrich a snapshot captured for a live poll.
+    answer = server._AgentsAnswer(server.HISTORY_DAYS_DEFAULT, live_first=True)
+    full = json.loads(answer.body(""))
+    stopped = named_rows(full)["Worker0001"]
+    assert stopped["transcript_path"] == str(rollout)
+    assert stopped["parent_state"] == "top"
+    assert stopped["cwd"] == str(runtime.parent)
+    assert all("project_key" not in row for row in full["agents"])
+
+
+@pytest.mark.parametrize("instance", [False, True])
+def test_warm_roster_matches_uncached_through_resume_and_name_reuse(roster_world, http, monkeypatch, instance):
+    db, runtime, transcripts, sessions = roster_world(3, running=1)
+    install_codex_history(db, runtime, transcripts / "rollout.jsonl")
+    if instance:
+        enable_instance_scope(db, monkeypatch)
 
     def compare():
         rows = server.build_agents()
