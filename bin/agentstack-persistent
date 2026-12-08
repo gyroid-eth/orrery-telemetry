@@ -361,6 +361,8 @@ def _proxy_env(
         "AGENTSTACK_PROXY_AGENT_NAME": profile["name"],
         "AGENTSTACK_PROXY_TOKEN_FILE": str(token_file),
         "AGENTSTACK_PROXY_PROGRAM": "claude-code" if profile["provider"] == "claude" else "codex",
+        # A persistent profile is always parentless by construction.
+        "AGENTSTACK_PROXY_STANDALONE": "1",
         "AGENTSTACK_PROJECT_KEY": profile["project_key"],
         "AGENTSTACK_MCP_URL": connection["mcp_url"],
         "AGENTSTACK_MAIL_ENV": connection["mail_env"],
@@ -1221,11 +1223,31 @@ def _write_codex_home(
             "fetch_inbox",
             "whois",
             "send_message",
+            "reply_message",
             "acknowledge_message",
             "reserve_files",
             "renew_reservations",
             "release_reservations",
             "show_files",
+            # This profile is parentless, so it gets the same surface as a
+            # standalone direct proxy.
+            "ensure_project",
+            "register_agent",
+            "macro_start_session",
+            "fetch_summary",
+            "fetch_topic",
+            "health_check",
+            "list_contacts",
+            "macro_contact_handshake",
+            "macro_file_reservation_cycle",
+            "mark_message_read",
+            "request_contact",
+            "respond_contact",
+            "retire_agent",
+            "search_messages",
+            "set_contact_policy",
+            "summarize_thread",
+            "unretire_agent",
         )
     }
     codex_proxy_env = dict(proxy_env)
@@ -1411,6 +1433,7 @@ def _run(profile_path: Path) -> NoReturn:
         "AGENTSTACK_PROXY_AGENT_NAME",
         "AGENTSTACK_PROXY_TOKEN_FILE",
         "AGENTSTACK_PROXY_PROGRAM",
+        "AGENTSTACK_PROXY_STANDALONE",
         "AGENTSTACK_CODEX_APP_RUNTIME_DIR",
     ):
         environment.pop(key, None)

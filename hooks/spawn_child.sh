@@ -2805,7 +2805,8 @@ write_child_mcp_config() {
         --mcp-url "$MCP_URL" --mail-env "$MAIL_ENV" --runtime-dir "$RUNTIME_DIR" \
         --claude-json "${AGENTSTACK_CLAUDE_JSON:-$HOME/.claude.json}" \
         --bearer-mode "$HTTP_BEARER_MODE" --python-bin "${AGENTSTACK_PYTHON:-}" \
-        --parent-agent "${PARENT_NAME:-}" || return 0
+        --parent-agent "${PARENT_NAME:-}" \
+        --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" || return 0
     printf '%s\n' "$config_path"
 }
 
@@ -2858,6 +2859,7 @@ write_child_codex_home() {
         --screen-generation "${CHILD_REGISTRATION_GENERATION:-}" \
         --mcp-profile "$mcp_profile" \
         --parent-agent "${PARENT_NAME:-}" \
+        $( [[ "${STANDALONE:-false}" == true ]] && printf '%s' '--standalone' ) \
         --work-dir "$WORK_DIR" \
         --overlay "${AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY:-}" || return 0
 }

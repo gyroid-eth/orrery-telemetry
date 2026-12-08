@@ -2506,6 +2506,7 @@ def main(argv: list[str]) -> int:
         cfg.add_argument(name, required=True)
     cfg.add_argument("--python-bin", default="")
     cfg.add_argument("--parent-agent", default="")
+    cfg.add_argument("--standalone", choices=("0", "1"), default="0")
     cfg.add_argument("--screen-generation", default="")
     cfg.add_argument("--program", default="claude-code", choices=("claude-code","dsh","hermes"))
     cfg.add_argument("--ego-legacy-spawn", action="store_true")
@@ -2633,6 +2634,10 @@ def main(argv: list[str]) -> int:
             # The proxy reports this as lineage.parent_agent (standalone: none).
             if args.parent_agent:
                 env["AGENTSTACK_PROXY_PARENT_AGENT"] = args.parent_agent
+            if args.standalone == "1":
+                if args.parent_agent:
+                    raise ToolsError("a standalone child cannot also name a parent")
+                env["AGENTSTACK_PROXY_STANDALONE"] = "1"
             proxy = dict(command=args.runner, args=[], env=env)
             write_private_json(args.out, claude_config(
                 proxy, claude_json=args.claude_json, servers=servers))

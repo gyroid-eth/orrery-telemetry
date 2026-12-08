@@ -67,6 +67,14 @@ CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
               "acknowledge_message", "reserve_files", "renew_reservations",
               "release_reservations", "runtime_status", "show_files", "whois")
+# Parentless launches get the wider Mail surface; children keep MAIL_TOOLS.
+PARENTLESS_MAIL_TOOLS = MAIL_TOOLS + (
+    "ensure_project", "register_agent", "macro_start_session", "fetch_summary",
+    "fetch_topic", "health_check", "list_contacts", "macro_contact_handshake",
+    "macro_file_reservation_cycle", "mark_message_read", "request_contact",
+    "respond_contact", "retire_agent", "search_messages", "set_contact_policy",
+    "summarize_thread", "unretire_agent",
+)
 
 
 def _home():
@@ -638,10 +646,11 @@ def _browser_tool_names(selection, name, definition):
     return tools
 
 
-def _eager_managed_servers(config, selection, screen_mode):
+def _eager_managed_servers(config, selection, screen_mode, *, standalone=False):
     """Register tools we own up front, keeping provider permission rules separate."""
     servers = config["mcpServers"]
-    servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], MAIL_TOOLS)
+    tools = PARENTLESS_MAIL_TOOLS if standalone else MAIL_TOOLS
+    servers["orrery-mail"] = _eager_tools(servers["orrery-mail"], tools)
     if chrome := servers.get("chrome-devtools"):
         names = _browser_tool_names(selection, "chrome-devtools", chrome)
         if names:
@@ -772,8 +781,9 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         screen_policy = child_tools._screen_state()
         screen_tools = screen_policy["VIEW_TOOLS"] if screen_mode == "view" else screen_policy["TOOLS"]
         screen_permissions = [f"mcp({child_tools.SCREEN_SERVER}/{tool})" for tool in screen_tools]
-    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in MAIL_TOOLS]
-                  if _matches_managed_mcp(home, cwd, config_dir, "orrery-mail", _mail_server(), MAIL_TOOLS) else [])
+    mail_tools = PARENTLESS_MAIL_TOOLS if standalone else MAIL_TOOLS
+    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in mail_tools]
+                  if _matches_managed_mcp(home, cwd, config_dir, "orrery-mail", _mail_server(), mail_tools) else [])
     if plan.get("worktree") is False and not mail_rules:
         raise ValueError("The shared Antigravity workspace has a conflicting orrery-mail MCP server")
     explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
@@ -1038,9 +1048,14 @@ def run(runtime, name, task_file=None, conversation=None):
     parent = launch_parent(state)
     if parent:
         env["PARENT_AGENT"] = parent
+        env.pop("AGENTSTACK_PROXY_STANDALONE", None)
     else:
         env.pop("PARENT_AGENT", None)
         env.pop("AGENTSTACK_PROXY_PARENT_AGENT", None)
+        if plan.get("standalone") is True:
+            env["AGENTSTACK_PROXY_STANDALONE"] = "1"
+        else:
+            env.pop("AGENTSTACK_PROXY_STANDALONE", None)
     private_config = uses_launch_config(plan)
     if conversation and not private_config:
         excludes = runtime / f"gemini-git-excludes-{name}"
@@ -1086,7 +1101,7 @@ def run(runtime, name, task_file=None, conversation=None):
                 generation=generation, cwd=cwd if private_config else None,
                 resume_from=(plan.get("screen_generation") or "") if conversation and not change_screen else None,
             )
-            _eager_managed_servers(mcp, spec, screen_mode)
+            _eager_managed_servers(mcp, spec, screen_mode, standalone=standalone)
             if private_config:
                 directory = path.with_suffix(".agy-config")
                 _configure_launch_directory(directory, plan, mcp,

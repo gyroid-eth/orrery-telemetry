@@ -373,6 +373,32 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None):
     return state_dir
 
 
+def proxy_environment(runtime, name, state):
+    """The proxy env for a resumed dsh/Hermes child.
+
+    Parent lineage wins.  The wider Mail surface is enabled only when the
+    launcher recorded an explicit standalone launch; a state without that
+    field stays narrow.
+    """
+
+    parent = state.get('parent_agent')
+    if parent and not child_resume.PROXY_PARENT_AGENT.fullmatch(parent):
+        raise ValueError('invalid_parent_identity')
+    proxy_env = dict(AGENTSTACK_PROXY_AGENT_NAME=name,
+        AGENTSTACK_PROXY_TOKEN_FILE=str(runtime / ('agent_token_' + name)),
+        AGENTSTACK_PROXY_PROGRAM=state['program'], AGENTSTACK_PROJECT_KEY=state['project_key'],
+        AGENTSTACK_RUNTIME_DIR=str(runtime),
+        AGENTSTACK_MCP_URL=os.environ.get('AGENTSTACK_MCP_URL', 'http://127.0.0.1:18765/mcp'),
+        AGENTSTACK_MAIL_ENV=os.environ.get('AGENTSTACK_MAIL_ENV', str(Path.home()/'.agentstack/mail/.env')),
+        AGENTSTACK_MAIL_HTTP_BEARER_MODE=os.environ.get('AGENTSTACK_MAIL_HTTP_BEARER_MODE','auto'),
+        AGENTSTACK_PYTHON=os.environ.get('AGENTSTACK_PYTHON') or sys.executable)
+    if parent:
+        proxy_env['AGENTSTACK_PROXY_PARENT_AGENT'] = parent
+    elif state.get('standalone') is True:
+        proxy_env['AGENTSTACK_PROXY_STANDALONE'] = '1'
+    return not parent and state.get('standalone') is True, proxy_env
+
+
 def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
     if not isinstance(name, str) or not child_resume.SAFE_NAME.fullmatch(name):
         raise ValueError('invalid_agent_name')
@@ -409,18 +435,7 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
     prompt = state_dir / 'resume-prompt.txt'
     child_resume._atomic_bytes(prompt, b'')
     parent = state.get('parent_agent')
-    if parent and not child_resume.PROXY_PARENT_AGENT.fullmatch(parent):
-        raise ValueError('invalid_parent_identity')
-    proxy_env = dict(AGENTSTACK_PROXY_AGENT_NAME=name,
-        AGENTSTACK_PROXY_TOKEN_FILE=str(runtime / ('agent_token_' + name)),
-        AGENTSTACK_PROXY_PROGRAM=state['program'], AGENTSTACK_PROJECT_KEY=state['project_key'],
-        AGENTSTACK_RUNTIME_DIR=str(runtime),
-        AGENTSTACK_MCP_URL=os.environ.get('AGENTSTACK_MCP_URL', 'http://127.0.0.1:18765/mcp'),
-        AGENTSTACK_MAIL_ENV=os.environ.get('AGENTSTACK_MAIL_ENV', str(Path.home()/'.agentstack/mail/.env')),
-        AGENTSTACK_MAIL_HTTP_BEARER_MODE=os.environ.get('AGENTSTACK_MAIL_HTTP_BEARER_MODE','auto'),
-        AGENTSTACK_PYTHON=os.environ.get('AGENTSTACK_PYTHON') or sys.executable)
-    if parent:
-        proxy_env['AGENTSTACK_PROXY_PARENT_AGENT'] = parent
+    standalone, proxy_env = proxy_environment(runtime, name, state)
     proxy = dict(command=os.environ.get('AGENTSTACK_MCP_PROXY') or str(
         ROOT / 'integrations/codex_app/plugin/scripts/run-mcp.sh'), args=[], env=proxy_env)
     mcp = state_dir / 'resume-mail.json'
@@ -428,8 +443,8 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
         'AGENTSTACK_CLAUDE_JSON', str(Path.home()/'.claude.json'))))
     document['env'].update(AGENT_NAME=name, AGENTSTACK_HOME=str(ROOT),
         AGENTSTACK_RUNTIME_DIR=str(runtime), AGENTSTACK_PROJECT_KEY=state['project_key'])
-    document.update(product_root=str(ROOT), parent_agent=parent, mcp_config=str(mcp),
-                    mcp_base_config=str(mcp),
+    document.update(product_root=str(ROOT), parent_agent=parent, standalone=standalone,
+                    mcp_config=str(mcp), mcp_base_config=str(mcp),
                     prompt_file=str(prompt), instructions_file=str(write_instructions(state_dir,state['project_key'])),
                     screen_generation=uuid.uuid4().hex,
                     resume_attempt_at=state['resume_in_progress_at'])
@@ -507,7 +522,10 @@ def prepare(args):
         backend_kind=kind,
         model=args.model, project_key=args.project_key, cwd=str(Path(args.cwd).resolve()),
         screen_generation=args.generation,
-        parent_agent=args.parent_agent or None, product_root=str(ROOT), runtime_dir=str(runtime),
+        parent_agent=args.parent_agent or None,
+        # spawn_child passes "" only for an explicit standalone launch.
+        standalone=not bool(args.parent_agent),
+        product_root=str(ROOT), runtime_dir=str(runtime),
         state_dir=str(state_dir), mcp_config=str(Path(args.mcp_config).resolve()),
         prompt_file=str(prompt), instructions_file=str(instructions),
         manifest_file=str(Path(args.manifest).resolve()), tools=json.loads(args.tools),
@@ -525,7 +543,8 @@ def prepare(args):
     prepare_dsh_history(document, state)
     generate_plan(document, runner)
     state.update(harness=args.harness, harness_backend=args.backend,
-                 harness_backend_kind=kind, harness_state_dir=str(state_dir))
+                 harness_backend_kind=kind, harness_state_dir=str(state_dir),
+                 standalone=not bool(args.parent_agent))
     save(child_file, state)
     return state_dir
 
