@@ -9,7 +9,8 @@ class ExitPane:
 
     def __init__(self, submission, *, pane="%41", pane_pid=400, socket_path="/tmp/fixture-tmux",
                  editor="codex", pane_command=None, screen=None, after_paste=None,
-                 after_interrupt=None, pid=19, legacy_metadata=False, fail_capture=False):
+                 after_interrupt=None, pid=19, legacy_metadata=False, fail_capture=False,
+                 empty_generation_after=None, generation_missing_before=None, version="3.8"):
         self.pane = pane
         self.pane_pid = pane_pid
         self.socket_path = socket_path
@@ -22,12 +23,24 @@ class ExitPane:
         self.pid = pid
         self.legacy_metadata = legacy_metadata
         self.fail_capture = fail_capture
+        self.empty_generation_after = empty_generation_after
+        self.generation_missing_before = generation_missing_before
+        self.version = version
+        self.capture_count = 0
         self.mutations = []
         self.loaded = None
         self.metadata = submission["METADATA"]
         self.key_state = submission["KEY_STATE"]
         self.key_refused = submission["KEY_REFUSED"]
         self.generation = 1
+
+    def current_generation(self):
+        if (self.generation_missing_before is not None
+                and self.capture_count <= self.generation_missing_before):
+            return ""
+        if self.empty_generation_after is not None and self.capture_count > self.empty_generation_after:
+            return ""
+        return self.generation
 
     def render(self):
         if self.screen is not None:
@@ -50,7 +63,8 @@ class ExitPane:
             "pane_pid": self.pane_pid, "cursor_y": row, "pane_in_mode": 0, "cursor_x": col,
             "bracket_paste_flag": 1, "pane_current_command": self.pane_command,
             "@orrery-agy-mcp-preparing": "", "pane_width": 80, "pane_height": 24,
-            "pane_output_generation": self.generation, "pane_dead": 0, "alternate_on": 0,
+            "version": self.version,
+            "pane_output_generation": self.current_generation(), "pane_dead": 0, "alternate_on": 0,
         }
         return re.sub(r"#\{([^{}]+)\}", lambda match: str(values[match[1]]), template)
 
@@ -59,6 +73,7 @@ class ExitPane:
         if args[0] == "display-message" and len(args) > 4 and args[4] == self.metadata:
             if self.fail_capture:
                 return subprocess.CompletedProcess(args, 1, "", "")
+            self.capture_count += 1
             screen, row, col = self.render()
             template = self.metadata
             if self.legacy_metadata:
@@ -122,6 +137,8 @@ class ExitTerminal(ExitPane):
             stdout = self.pane_command
         elif args[-1] == "#{pane_pid}":
             stdout = str(self.pane_pid)
+        elif args[-1] == "#{version}":
+            stdout = self.version
         else:
             stdout = f"{self.name}|{self.created}|{self.pid}|{self.pane}"
         return subprocess.CompletedProcess(args, 0, stdout, "")

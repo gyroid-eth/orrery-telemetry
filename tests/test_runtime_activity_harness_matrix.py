@@ -1,6 +1,8 @@
 """Current pane activity and real tmux captures for the five native layouts."""
+import json
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -100,6 +102,28 @@ def test_current_idle_input_ignores_historical_output(program, history):
         "interrupt-prose": 'The documentation mentions "esc to interrupt".',
     }[history]
     assert activity(program, prefix + "\n\n" + wait_screen(program)) == "wait"
+
+
+@pytest.mark.parametrize("program,state", [
+    ("claude", "work"), ("claude", "wait"),
+    ("codex", "work"), ("codex", "wait"),
+    ("dsh", "work"), ("dsh", "wait"), ("dsh", "ask"),
+    ("hermes", "work"), ("hermes", "wait"),
+    ("agy", "work"), ("agy", "wait"),
+])
+def test_five_harness_activity_table(program, state):
+    if program == "dsh" and state == "ask":
+        cases = json.loads(
+            (Path(__file__).parent / "fixtures/native_activity/approval-captures.json")
+            .read_text(encoding="utf-8")
+        )["cases"]
+        screen = next(
+            case["active"] for case in cases
+            if case["id"] == "dsh-narrow-approval-clipped-options"
+        )
+    else:
+        screen = work_screen(program) if state == "work" else wait_screen(program)
+    assert activity(program, screen) == state
 
 
 def test_claude_ship_warning_keeps_elapsed_and_footer_interrupt():

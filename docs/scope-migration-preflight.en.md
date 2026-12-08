@@ -1,10 +1,12 @@
-# Inspect the project → instance scope migration
+# Preflight and low-level scope migration reference
 
-The preflight reads the legacy Mail installation and checks whether it can
-consolidate several project namespaces into a single instance. It prints a
-human summary or JSON. The ordinary updater preserves the installed scope.
-An isolated runner exercises the backup, conversion, candidate activation,
-and recovery with fixture-owned writers.
+> 日本語版: [scope-migration-preflight.md](scope-migration-preflight.md)
+>
+> **For normal cutovers, use the [`agentstack-cutover` guide (`instance-scope-cutover.en.md`)](instance-scope-cutover.en.md).** This document is the low-level reference for `agentstack-scope-migrate plan` and direct manual `agentstack-scope-migrate apply`.
+
+The preflight reads a legacy **project scope** Mail installation and checks whether it can consolidate several project namespaces into a single **instance scope** (new). It prints a human summary or JSON. The ordinary updater preserves the installed scope. An isolated runner exercises the backup, conversion, candidate activation, and recovery with fixture-owned writers.
+
+A new installation starts in **instance scope** (new): when the installer initializes an empty Mail database it writes one canonical project and `namespace_metadata.scope_mode=instance`, so no cutover is needed (the plan reports `ready` / `not-needed`). Existing **project scope** (legacy) installations are left unchanged. To switch one, run `agentstack-cutover` as described in [Switch from project scope to instance scope](instance-scope-cutover.en.md).
 
 The installed `~/.agentstack/bin/agentstack-scope-migrate` never sources
 `env.sh`. It reads `AGENTSTACK_PYTHON` as literal data and falls back to
@@ -212,12 +214,14 @@ may cover other paths. The conversion is deferred with
 wait for it to expire before retrying. Production updates preserve the
 installed scope.
 
-## Apply during a maintenance window
+## Low-level manual apply (`agentstack-scope-migrate apply`)
+
+For standard installations, use [`agentstack-cutover`](instance-scope-cutover.en.md) (which stops and restarts managed services automatically; once Mail is running again, `agentstack-cutover` cannot roll back). The manual `apply` / `rollback` commands below are for custom supervision where the operator keeps all writers stopped by hand.
 
 Run the command from the matching Telemetry checkout with its development
 virtual environment (including the ORRERY Mail package). The lightweight
 installed executable continues to provide `plan`. Update the installed Mail,
-Dashboard, launchers and optional Codex App bridge to scope-aware builds before
+Dashboard, launchers and optional Codex App bridge to instance-scope builds before
 the maintenance window.
 
 1. Run the strict preflight while managed Mail is up. Review the planned

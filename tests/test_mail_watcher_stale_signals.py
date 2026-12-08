@@ -32,7 +32,7 @@ def watcher(tmp_path):
     agents=install/'mail/signals/projects/fixture/agents';agents.mkdir(parents=True)
     copy_client_library(install)
     runner=install/'hooks/watch-once.sh'
-    runner.write_text(SOURCE[:SOURCE.index('if command -v fswatch &>/dev/null; then')]
+    runner.write_text(SOURCE[:SOURCE.index('watch_backend=""')]
                       +'\nprocess_existing_signals\nwait\n')
     commands=tmp_path/'bin';commands.mkdir();failure=tmp_path/'failure'
     wrapper=commands/'tmux'

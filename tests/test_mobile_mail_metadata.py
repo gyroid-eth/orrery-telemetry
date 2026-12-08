@@ -1,6 +1,7 @@
 """Metadata-only Mail reads: real SQLite, mixed timestamps, no mailbox writes."""
 from datetime import datetime, timezone
 import sqlite3
+import time
 
 import pytest
 
@@ -291,6 +292,9 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
         assert status==200 and detail['body']=='NEVER-BODY' and headers['Cache-Control']=='no-store'
         assert get('/api/mobile-message?event='+event['key']+'&mode=invalid')[0]==400
         assert get('/api/mobile-message?event='+'f'*32)[0]==410
+        assert get('/api/mobile-mail-page?window=all&shadow=0')[0]==400
+        status,_,mixed=get('/api/mobile-mail-page?window=all&shadow=1')
+        assert status==200 and 'shadow' not in json.dumps(mixed)
         status,_,page=get('/api/mobile-mail-page?window=all&a=Alpha&b=Beta&direction=both')
         assert status==200 and all(e['target']=='Beta' for e in page['events']) and 'NEVER' not in json.dumps(page)
         status,_,batch=get('/api/mobile-cache-page');assert status==200 and len(batch['items'])<=32
@@ -300,3 +304,290 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
             assert status==501 and value['error']=='mobile_global_unsupported'
         assert con.execute('SELECT count(*) FROM message_recipients WHERE read_ts IS NOT NULL OR ack_ts IS NOT NULL').fetchone()[0]==0
     finally:httpd.shutdown();httpd.server_close();worker.join(3);assert not worker.is_alive()
+
+
+def test_instance_scoped_server_graph_and_mobile_mail_emit_db_verified_mail_instance_id(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from dashboard import mobile_projection, server
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str = '4ae7652e8db94382888ba2b966981be8'
+    project_key = '/workspace/instance-fixture'
+    now = int(datetime.now(timezone.utc).timestamp())
+    db_path = tmp_path / 'instance-mail.sqlite3'
+    with sqlite3.connect(db_path) as con:
+        con.executescript('''
+            CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT);
+            CREATE TABLE namespace_metadata(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,
+                                program TEXT, model TEXT, task_description TEXT,
+                                last_active_ts, inception_ts, retired_at);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                                  created_ts, subject TEXT, body_md TEXT,
+                                  importance TEXT DEFAULT 'normal');
+            CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT,
+                                            read_ts, ack_ts, PRIMARY KEY(message_id, agent_id));
+        ''')
+        con.execute('INSERT INTO mail_instances VALUES(1, ?)', (uuid_str,))
+        con.execute("INSERT INTO namespace_metadata VALUES('scope_mode', 'instance')")
+        con.execute('INSERT INTO projects VALUES(1, ?)', (project_key,))
+        con.executemany(
+            'INSERT INTO agents VALUES(?, 1, ?, ?, ?, ?, ?, ?, NULL)',
+            [
+                (1, 'Alpha', 'codex', 'gpt-fixture', '', (now - 10) * 1_000_000, (now - 20) * 1_000_000),
+                (2, 'Beta', 'codex', 'gpt-fixture', '', (now - 10) * 1_000_000, (now - 20) * 1_000_000),
+            ],
+        )
+        con.execute("INSERT INTO messages VALUES(1, 1, 1, ?, ?, ?, 'normal')",
+                    ((now - 5) * 1_000_000, 'Subject', 'Body'))
+        con.execute("INSERT INTO message_recipients VALUES(1, 2, 'to', NULL, NULL)")
+
+    scope = SimpleNamespace(
+        mail_instance_id=uuid_str,
+        canonical_project_key=project_key,
+        internal_keys=frozenset({project_key}),
+        legacy_deliverable_roots=(),
+        project_matches=lambda a, b: a == b,
+    )
+    monkeypatch.setitem(sys.modules, 'graph_data', graph_data)
+    monkeypatch.setattr(graph_data, 'DB_PATH', str(db_path))
+    monkeypatch.setattr(graph_data, 'PROJECT_HUMAN_KEY', project_key)
+    monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
+    monkeypatch.setattr(server, 'DB_PATH', str(db_path))
+    monkeypatch.setattr(server, 'GLOBAL_MODE', False)
+    monkeypatch.setattr(server, 'FRESH_MODE', False)
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', scope)
+    monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
+    monkeypatch.setattr(server, 'tmux_state', lambda: {})
+    monkeypatch.setattr(server, '_codex_app_runtimes', lambda: {})
+    monkeypatch.setattr(server, '_persistent_profiles', lambda: {})
+    monkeypatch.setattr(server, '_deliverables_index', lambda: {})
+    monkeypatch.setattr(server, '_annotations', lambda: {})
+    monkeypatch.setattr(server, '_name_substitutions', lambda: {})
+    monkeypatch.setattr(server, '_unregistered_legacy_children', lambda *_: [])
+
+    graph_full = server.graph_payload(30, True)
+    graph_spawn = server.graph_spawn_payload(30, True)
+    mail_status, mail_body = server.mobile_mail_payload('day')
+    assert graph_full['scope_mode'] == 'instance' and graph_full['mail_instance_id'] == uuid_str
+    assert graph_spawn['scope_mode'] == 'instance' and graph_spawn['mail_instance_id'] == uuid_str
+    assert mail_status == 200 and mail_body['scope_mode'] == 'instance' and mail_body['mail_instance_id'] == uuid_str
+
+    event_key = mail_body['events'][0]['key']
+    msg_status, msg_body = server.mobile_mail_content_payload('message', {'window': ['day'], 'event': [event_key]})
+    page_status, page_body = server.mobile_mail_content_payload('page', {'window': ['day']})
+    cache_status, cache_body = server.mobile_mail_content_payload('cache', {})
+    for status, body in ((msg_status, msg_body), (page_status, page_body), (cache_status, cache_body)):
+        assert status == 200 and body['scope_mode'] == 'instance' and body['mail_instance_id'] == uuid_str
+
+    projected_graph = mobile_projection.project_graph(graph_full)
+    projected_mail = mobile_projection.project_mail(mail_body, 'day')
+    assert projected_graph['mail_instance_id'] == hex_str
+    assert projected_mail['mail_instance_id'] == hex_str
+
+    # Pure project mode keeps existing shape without mail_instance_id.
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', None)
+    monkeypatch.setattr(server, '_GRAPH_CACHE', {'ts': 0, 'data': None, 'mail': None})
+    assert 'mail_instance_id' not in server.graph_payload(30, True)
+    proj_status, proj_mail = server.mobile_mail_payload('day')
+    assert proj_status == 200 and 'mail_instance_id' not in proj_mail
+
+
+def test_peer_mail_shadow_rows_are_excluded_from_graph_and_mobile_mail(monkeypatch):
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    now = 1792915200
+    us = now * 1_000_000
+    try:
+        con.executescript('''
+            CREATE TABLE agents(
+                id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT, program TEXT,
+                model TEXT, task_description TEXT, retired_at TEXT,
+                last_active_ts INTEGER, inception_ts INTEGER
+            );
+            CREATE TABLE messages(
+                id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                created_ts INTEGER, importance TEXT, subject TEXT, body_md TEXT
+            );
+            CREATE TABLE message_recipients(
+                message_id INTEGER, agent_id INTEGER, kind TEXT,
+                read_ts INTEGER, ack_ts INTEGER, PRIMARY KEY(message_id, agent_id)
+            );
+        ''')
+        con.executemany(
+            'INSERT INTO agents VALUES(?,1,?,?,?,\"\",NULL,?,?)',
+            [
+                (1, 'Alpha', 'claude-code', 'claude-opus', us, us - 100_000_000),
+                (2, 'Beta', 'antigravity', 'gemini', us, us - 50_000_000),
+                (3, 'Gamma', 'claude-code', 'claude-sonnet', us, us - 50_000_000),
+                (4, 'RemoteOne@host-b', 'peer-mail', 'none', us, us - 80_000_000),
+                (5, 'ShadowRelay', 'peer-mail', 'none', us, us - 80_000_000),
+            ],
+        )
+        con.executemany(
+            'INSERT INTO messages VALUES(?,1,?,?,\"normal\",\"sub\",\"body\")',
+            [
+                (1, 1, us - 120_000_000),
+                (2, 1, us - 90_000_000),
+                (3, 4, us - 60_000_000),
+                (4, 1, us - 30_000_000),
+            ],
+        )
+        con.executemany(
+            'INSERT INTO message_recipients VALUES(?,?,\"to\",NULL,NULL)',
+            [(1, 2), (2, 3), (3, 1), (4, 5)],
+        )
+        monkeypatch.setattr(graph_data, 'PROJECT_HUMAN_KEY', '')
+        monkeypatch.setattr(graph_data, 'PROJECT_ID', 1)
+
+        built = graph_data.build_graph(connection=con)
+        assert [n['name'] for n in built['nodes']] == ['Alpha', 'Beta', 'Gamma']
+        assert {(e['source'], e['target']) for e in built['edges']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        meta = graph_data.mobile_mail_metadata(con, 1, 'day', now=now)
+        assert meta['status'] == 'available'
+        assert {(e['source'], e['target']) for e in meta['edges']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+        assert {(e['source'], e['target']) for e in meta['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        page = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert {(e['source'], e['target']) for e in page['events']} == {('Alpha', 'Beta'), ('Alpha', 'Gamma')}
+
+        # A mixed local/peer pair reads the inbound shadow row on demand; the
+        # plain page above still keeps that row outside ordinary local reads.
+        mixed = graph_data.mobile_mail_page(
+            con, 1, 'day', now=now, pair=('Alpha', 'RemoteOne@host-b'), direction='both')
+        assert [(e['source'], e['target']) for e in mixed['events']] == [
+            ('RemoteOne@host-b', 'Alpha')]
+    finally:
+        con.close()
+
+
+def test_metadata_edges_start_from_messages_without_analyze_stats():
+    """A historical roster must not make the edge aggregate rescan messages."""
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    now = 1792915200
+    us = now * 1_000_000
+    try:
+        con.executescript("""
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,
+                program TEXT, model TEXT, task_description TEXT, inception_ts INTEGER,
+                last_active_ts INTEGER, retired_at TEXT);
+            CREATE UNIQUE INDEX uq_agent_project_name ON agents(project_id,name);
+            CREATE INDEX ix_agents_project_id ON agents(project_id);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER,
+                thread_id TEXT, subject TEXT, body_md TEXT, importance TEXT,
+                ack_required INTEGER, created_ts INTEGER, attachments TEXT);
+            CREATE INDEX idx_messages_project_created ON messages(project_id, created_ts);
+            CREATE INDEX idx_messages_project_sender_created ON messages(project_id, sender_id, created_ts);
+            CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT,
+                read_ts INTEGER, ack_ts INTEGER, PRIMARY KEY(message_id, agent_id));
+            CREATE INDEX idx_message_recipients_agent ON message_recipients(agent_id);
+            CREATE INDEX idx_message_recipients_agent_message ON message_recipients(agent_id, message_id);
+            INSERT INTO projects VALUES(1, '/project');
+        """)
+        con.executemany(
+            'INSERT INTO agents VALUES(?,1,?,?,?,?,?,?,?)',
+            [(i, f'Agent{i:04d}', 'claude-code', 'claude-opus', '', us, us, None)
+             for i in range(1, 651)] +
+            [(1000 + i, f'Old{i:04d}', 'claude-code', 'claude-opus', '', us, us, '2025-01-01')
+             for i in range(1, 2001)])
+        count = 5000
+        con.executemany(
+            'INSERT INTO messages VALUES(?,1,?,?,?,?,?,0,?,\'[]\')',
+            [(i, (i % 650) + 1, None, f'subject {i}', 'body', 'normal',
+              us - (count - i) * 60_000_000) for i in range(1, count + 1)])
+        recipients = {}
+        for i in range(1, count + 1):
+            recipients[(i, ((i * 3) % 650) + 1)] = 'to'
+            if i % 3 == 0:
+                recipients[(i, ((i * 11 + 7) % 650) + 1)] = 'cc'
+        con.executemany('INSERT INTO message_recipients VALUES(?,?,?,NULL,NULL)',
+                        [(mid, aid, kind) for (mid, aid), kind in recipients.items()])
+        con.commit()
+        trace = []
+        con.set_trace_callback(trace.append)
+        started = time.monotonic()
+        try:
+            with graph_data.mobile_mail_read(con):
+                metadata = graph_data.mobile_mail_metadata(con, 1, 'day', now=now)
+        finally:
+            con.set_trace_callback(None)
+        elapsed = time.monotonic() - started
+        assert metadata['status'] == 'available' and len(metadata['events']) == 200
+        assert elapsed < 2.0, elapsed
+        edge_sql = next(sql for sql in trace if sql.lstrip().startswith('WITH delivery'))
+        plan = [row[3] for row in con.execute('EXPLAIN QUERY PLAN ' + edge_sql)]
+        assert plan[0].startswith('SEARCH m '), plan
+        assert not any('SEARCH ra USING INDEX ix_agents_project_id' in step for step in plan), plan
+    finally:
+        con.close()
+
+
+def test_peer_shadow_pair_reads_inbound_rows_and_opens_only_with_its_name():
+    """A paired peer shadow is readable; ordinary reads still exclude it."""
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript('''
+            CREATE TABLE agents(id INTEGER PRIMARY KEY,project_id INTEGER,name TEXT,program TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,project_id INTEGER,sender_id INTEGER,created_ts,
+                                  subject TEXT,body_md TEXT);
+            CREATE TABLE message_recipients(message_id INTEGER,agent_id INTEGER,kind TEXT,read_ts,ack_ts,
+                                           PRIMARY KEY(message_id,agent_id));
+            INSERT INTO agents VALUES(1,1,'Alpha','claude'),(2,1,'Beta@other','peer-mail'),(3,1,'Gamma','claude');
+        ''')
+        now = 1792915200
+        con.execute('INSERT INTO messages VALUES(1,1,2,?,?,?)',
+                    ((now - 60) * 1_000_000, 'remote subject', 'remote body'))
+        con.execute("INSERT INTO message_recipients VALUES(1,1,'to',NULL,NULL)")
+        con.execute('INSERT INTO messages VALUES(2,1,1,?,?,?)',
+                    ((now - 120) * 1_000_000, 'local subject', 'local body'))
+        con.execute("INSERT INTO message_recipients VALUES(2,3,'to',NULL,NULL)")
+        plain = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert all('@' not in e['source'] and '@' not in e['target'] for e in plain['events'])
+        pair = graph_data.mobile_mail_page(con, 1, 'day', now=now,
+                                           pair=('Alpha', 'Beta@other'), direction='both')
+        assert [(e['source'], e['target']) for e in pair['events']] == [('Beta@other', 'Alpha')]
+        event = pair['events'][0]
+        with pytest.raises(LookupError):
+            graph_data.mobile_mail_detail(con, 1, 'day', event['key'], now=now)
+        value = graph_data.mobile_mail_detail(con, 1, 'day', event['key'], now=now,
+                                              shadow='Beta@other')
+        assert value['subject'] == 'remote subject' and value['body'] == 'remote body'
+    finally:
+        con.close()
+
+
+def test_activity_page_includes_peer_shadow_rows_only_when_asked():
+    con = sqlite3.connect(':memory:')
+    con.row_factory = sqlite3.Row
+    try:
+        con.executescript('''
+            CREATE TABLE agents(id INTEGER PRIMARY KEY,project_id INTEGER,name TEXT,program TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY,project_id INTEGER,sender_id INTEGER,created_ts,
+                                  subject TEXT,body_md TEXT);
+            CREATE TABLE message_recipients(message_id INTEGER,agent_id INTEGER,kind TEXT,read_ts,ack_ts,
+                                           PRIMARY KEY(message_id,agent_id));
+            INSERT INTO agents VALUES(1,1,'Alpha','claude'),(2,1,'Beta@other','peer-mail'),(3,1,'Gamma','claude');
+        ''')
+        now = 1792915200
+        con.execute('INSERT INTO messages VALUES(1,1,2,?,?,?)',
+                    ((now - 60) * 1_000_000, 'remote subject', 'remote body'))
+        con.execute("INSERT INTO message_recipients VALUES(1,1,'to',NULL,NULL)")
+        con.execute('INSERT INTO messages VALUES(2,1,1,?,?,?)',
+                    ((now - 120) * 1_000_000, 'local subject', 'local body'))
+        con.execute("INSERT INTO message_recipients VALUES(2,3,'to',NULL,NULL)")
+        plain = graph_data.mobile_mail_page(con, 1, 'day', now=now)
+        assert [(e['source'], e['target']) for e in plain['events']] == [('Alpha', 'Gamma')]
+        mixed = graph_data.mobile_mail_page(con, 1, 'day', now=now, include_shadow=True)
+        assert [(e['source'], e['target']) for e in mixed['events']] == [
+            ('Beta@other', 'Alpha'), ('Alpha', 'Gamma')]
+        event = next(e for e in mixed['events'] if e['source'] == 'Beta@other')
+        assert graph_data.mobile_mail_detail(
+            con, 1, 'day', event['key'], now=now, shadow='Beta@other')['body'] == 'remote body'
+    finally:
+        con.close()

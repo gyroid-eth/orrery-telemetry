@@ -83,11 +83,11 @@ if tool == "register_agent":
     body = {"name": args.get("name") or "StubAgent", "registration_token": "stub-token"}
 elif tool == "ensure_project":
     body = {"id": 1, "human_key": args.get("human_key")}
-elif tool == "check_agent_name_available":
-    body = {"available": True}
+result = {"content": [{"type": "text", "text": json.dumps(body)}]}
+if tool == "whois":
+    result = {"isError": True, "structuredContent": {"error": {"type": "NOT_FOUND"}}}
 
-response = json.dumps({"jsonrpc": "2.0", "id": "1",
-                       "result": {"content": [{"type": "text", "text": json.dumps(body)}]}})
+response = json.dumps({"jsonrpc": "2.0", "id": "1", "result": result})
 argv = sys.argv[1:]
 if "--output" in argv:
     with open(argv[argv.index("--output") + 1], "w", encoding="utf-8") as fh:

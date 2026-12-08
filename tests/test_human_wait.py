@@ -364,3 +364,10 @@ def test_codex_question_uses_fixed_controls_for_notification():
     evidence=human_wait.observe(screen,"codex","question")
     assert evidence.lines==("tab to add notes | enter to submit answer | esc to interrupt",)
     assert human_wait.observe(screen+"\n› New task", "codex", "wait")=="clear"
+
+
+def test_claude_approval_footer_accepts_report_clause_and_rejects_unknown():
+    footer = "Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt"
+    body = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    assert observed(body + footer, "claude") == human_wait.Screen("approval", (footer,))
+    assert observed(body + "Esc to cancel · Tab to amend · unknown clause", "claude") is None

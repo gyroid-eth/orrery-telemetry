@@ -132,7 +132,9 @@ async def _resolve_target(
             if exc.code != "PROJECT_NOT_FOUND":
                 raise
             return None, "project-not-found"
-        if origin is not None and agent_id not in origin.values():
+        # A retained key keeps its own agents from the cutover. Agents registered
+        # since are in no origin list, and every retained key reaches them.
+        if origin is not None and agent_id not in origin.values() and agent_id in scope.cutover_agent_ids:
             return None, "agent-not-found"
     agent = await session.get(Agent, agent_id)
     if agent is None or agent.project_id != project.id:

@@ -567,22 +567,7 @@ fi
 # Tools selection. Parsed here so that an invalid request stops before any
 # registration or tmux work; what can only be checked in the child's final
 # directory (servers, computer use) is checked again just before launch.
-if [[ -n "${AGENTSTACK_CHILD_DEFAULT_TOOLS:-}" ]]; then
-    # Resolve defaults only after the final directory is known. Explicit base
-    # or tools/profile bypass them entirely, including --base default and the
-    # legacy --codex-mcp reduction. Defaults must never widen that reduction.
-    if [[ -z "$CHILD_TOOLS_BASE" && ${#CHILD_TOOLS_ARGS[@]} -eq 0 \
-            && "$CODEX_MCP_PROFILE_CLI" != true ]]; then
-        CHILD_TOOLS_FROM_DEFAULTS=true
-    else
-        CHILD_DEFAULT_TOOLS_NOTICE="Default tools were not applied because an explicit base, tools or MCP profile takes precedence."
-        echo "[spawn_child] Notice: $CHILD_DEFAULT_TOOLS_NOTICE" >&2
-    fi
-fi
 if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
-    if [[ "$CHILD_TOOLS_BASE" == "mail-only" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
-        CHILD_TOOLS_RESTRICTIVE=true
-    fi
     if [[ "$USE_CODEX" == true && "$CHILD_TOOLS_BASE" == "mail-only" ]]; then
         if [[ "$CODEX_MCP_PROFILE_CLI" == true && "$CODEX_MCP_PROFILE" != "orrery-only" ]]; then
             echo "Error: --base mail-only contradicts --codex-mcp $CODEX_MCP_PROFILE" >&2
@@ -597,7 +582,7 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
             --chrome-device "$CLAUDE_CHILD_CHROME_DEVICE")"; then
         exit 1
     fi
-    IFS=$'\t' read -r CHILD_TOOLS_SPEC _tools_chrome _tools_device <<< "$CHILD_TOOLS_PARSED"
+    IFS=$'\t' read -r CHILD_TOOLS_SPEC CHILD_TOOLS_RESTRICTIVE _tools_chrome _tools_device <<< "$CHILD_TOOLS_PARSED"
     if [[ "$CHILD_TOOLS_SPEC" == *'"personal_browser":'* ]] &&
             ! python3 "$HOOKS_DIR/child_tools.py" check-personal-browser --spec "$CHILD_TOOLS_SPEC"; then
         exit 1
@@ -605,6 +590,16 @@ if [[ -n "$CHILD_TOOLS_BASE" || ${#CHILD_TOOLS_ARGS[@]} -gt 0 ]]; then
     if [[ "$USE_CODEX" != true && -z "$HARNESS" && "$_tools_chrome" == 1 ]]; then
         CLAUDE_CHILD_CHROME=true
         CLAUDE_CHILD_CHROME_DEVICE="$_tools_device"
+    fi
+fi
+if [[ -n "${AGENTSTACK_CHILD_DEFAULT_TOOLS:-}" ]]; then
+    # The prompt-only switch can override its own default without changing tool access.
+    if [[ -z "$CHILD_TOOLS_BASE" && "$CHILD_TOOLS_RESTRICTIVE" != true \
+            && "$CODEX_MCP_PROFILE_CLI" != true ]]; then
+        CHILD_TOOLS_FROM_DEFAULTS=true
+    else
+        CHILD_DEFAULT_TOOLS_NOTICE="Default tools were not applied because an explicit base, tools or MCP profile takes precedence."
+        echo "[spawn_child] Notice: $CHILD_DEFAULT_TOOLS_NOTICE" >&2
     fi
 fi
 
@@ -995,8 +990,10 @@ prepare_codex_child_resume_state() {
 # rebuilds. Empty for a standalone child, and for a name the proxy would refuse
 # (a launch that uses the proxy is stopped over such a name before it starts).
 recordable_parent_name() {
-    if [[ "${PARENT_NAME:-}" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]]; then
-        printf '%s' "$PARENT_NAME"
+    local parent="${PARENT_NAME:-}"
+    if [[ "$parent" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]] ||
+       [[ "$parent" =~ ^[A-Za-z][A-Za-z0-9_-]{0,127}@[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ && "$parent" != *..* ]]; then
+        printf '%s' "$parent"
     fi
 }
 
@@ -1596,17 +1593,67 @@ codex_permission_flags() {
 #
 # Order and membership mirror what an unattended child actually touches: the
 # project, every NEW AGENT launch preset and typeahead root, the install dir
-# (runtime state, spool, tokens), the worktree base, the pre-#57 worktree root
-# (remove after that migration window), the user's Claude and Codex homes, the
-# child's own CODEX_HOME, then anything the operator added with
-# AGENTSTACK_CODEX_ADD_DIRS. Missing directories are dropped so codex does not
-# refuse to start on a path that is not there yet.
+# (runtime state, spool, tokens), the worktree base, the shared Git common
+# directory of a linked worktree, the pre-#57 worktree root (remove after that
+# migration window), the user's Claude and Codex homes, the child's own
+# CODEX_HOME, then anything the operator added with AGENTSTACK_CODEX_ADD_DIRS.
+# Missing directories are dropped so codex does not refuse to start on a path
+# that is not there yet.
 codex_child_add_dirs() {
     local child_codex_home="$1" raw entry expanded resolved
+    local worktree_dir="${WORKTREE_DIR:-}" worktree_git_dir="" worktree_git_common=""
+    local home_real="" guard_dir=""
     local -a candidates=() seen=()
     raw="${AGENTSTACK_PROJECT_KEY:-$PROJECT_KEY}"
     raw="$raw:${AGENTSTACK_SPAWN_DIRS:-}:${AGENTSTACK_SPAWN_ROOTS:-}"
     raw="$raw:${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}:$WORKTREE_BASE"
+    # A linked worktree stores its Git metadata in the source checkout's
+    # common directory. Add that one directory so `git add`/`commit` on the
+    # child's own branch need no escalation, without adding the source
+    # checkout or the rest of the repository. An ordinary checkout resolves
+    # both paths to the same directory and adds nothing here.
+    if [[ -n "$worktree_dir" && -d "$worktree_dir" ]]; then
+        worktree_git_dir="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || worktree_git_dir=""
+        worktree_git_common="$(git -C "$worktree_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || worktree_git_common=""
+        if [[ -n "$worktree_git_dir" && -n "$worktree_git_common" ]]; then
+            worktree_git_dir="$(cd "$worktree_git_dir" 2>/dev/null && pwd -P)" || worktree_git_dir=""
+            worktree_git_common="$(cd "$worktree_git_common" 2>/dev/null && pwd -P)" || worktree_git_common=""
+        fi
+        if [[ -z "$worktree_git_dir" || -z "$worktree_git_common" || "$worktree_git_dir" == "$worktree_git_common" ]]; then
+            worktree_git_common=""
+        fi
+        # Only a linked worktree's git dir under <common>/worktrees/ is narrow
+        # enough to grant. A separate git dir or a common dir at HOME or an
+        # ancestor of HOME would expose far more than the worktree.
+        if [[ -n "$worktree_git_common" ]]; then
+            case "$worktree_git_dir/" in
+                "$worktree_git_common"/worktrees/*) ;;
+                *) worktree_git_common="" ;;
+            esac
+        fi
+        if [[ -n "$worktree_git_common" ]]; then
+            home_real="$(cd "$HOME" 2>/dev/null && pwd -P)" || home_real=""
+            # A colon would split the ':'-separated env list; leave it to the
+            # ordinary approval flow instead of corrupting neighbouring roots.
+            if [[ -z "$home_real" || "$worktree_git_common" == *:* ]]; then
+                worktree_git_common=""
+            else
+                # Compare by folder identity, not spelling: a case-insensitive
+                # volume or a symlinked HOME must not hide that common is HOME
+                # or one of its ancestors.
+                guard_dir="$home_real"
+                while :; do
+                    if [[ "$guard_dir" -ef "$worktree_git_common" ]]; then
+                        worktree_git_common=""
+                        break
+                    fi
+                    [[ "$guard_dir" != "/" ]] || break
+                    guard_dir="$(dirname "$guard_dir")"
+                done
+            fi
+        fi
+    fi
+    raw="$raw:${worktree_git_common}"
     raw="$raw:/tmp/cc-worktrees" # #57 migration compatibility; remove later.
     raw="$raw:$HOME/.claude:$HOME/.codex:$child_codex_home"
     raw="$raw:${AGENTSTACK_CODEX_ADD_DIRS:-}"
@@ -2634,7 +2681,9 @@ codex_watch_initial_task() {
 # updating when the launcher gives up is left to finish. Codex children only:
 # nothing else updates itself this way, and the check costs a capture.
 codex_self_update_on_screen() {
-    tmux capture-pane -t "=$1" -p 2>/dev/null | grep -q 'Updating Codex via'
+    # A pane target needs the trailing colon: tmux 3.6+ treats a bare
+    # `=session` as a window target in pane commands and fails to resolve it.
+    tmux capture-pane -t "=$1:" -p 2>/dev/null | grep -q 'Updating Codex via'
 }
 
 # An updating Codex keeps its working directory until this watch confirms
@@ -2658,7 +2707,7 @@ codex_update_watch() {
             break
         fi
         # A capture that fails says nothing about the update: wait.
-        if pane="$(tmux capture-pane -t "=$session" -p 2>/dev/null)" \
+        if pane="$(tmux capture-pane -t "=$session:" -p 2>/dev/null)" \
             && ! printf '%s' "$pane" | grep -q 'Updating Codex via'; then
             if tmux kill-session -t "=$session" >/dev/null 2>&1; then
                 probe_status=0
@@ -2827,9 +2876,13 @@ ensure_child_proxy_parent() {
     local runner="${AGENTSTACK_MCP_PROXY:-${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/integrations/codex_app/plugin/scripts/run-mcp.sh}"
     [[ -n "${PARENT_NAME:-}" ]] || return 0
     if [[ "$phase" == before ]]; then
+        if [[ "$PARENT_NAME" == *@* && ! -x "$runner" ]]; then
+            echo "Error: a remote parent requires the child's ORRERY Mail proxy." >&2
+            return 1
+        fi
         [[ -x "$runner" ]] || return 0
-        if [[ ! "$PARENT_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{0,127}$ ]]; then
-            echo "Error: the parent name '$PARENT_NAME' cannot be given to the child's ORRERY Mail proxy (letters, digits and '-' only)." >&2
+        if [[ -z "$(recordable_parent_name)" ]]; then
+            echo "Error: the parent name '$PARENT_NAME' cannot be given to the child's ORRERY Mail proxy." >&2
             echo "  Set PARENT_AGENT to the parent's ORRERY Mail agent name, or use --standalone for a child with no parent." >&2
             return 1
         fi
@@ -2850,6 +2903,8 @@ def refuse(message):
     raise SystemExit(1)
 
 
+if not path and "@" in parent:
+    refuse("no ORRERY Mail proxy could be prepared for this child with a remote parent")
 if provider == "codex" and not path:
     try:
         config = tomllib.loads((pathlib.Path(source_home) / "config.toml").read_text(encoding="utf-8"))
@@ -3062,7 +3117,7 @@ claude_child_system_prompt() {
             initial_task="The first user message tells you how to fetch the task from ${parent_name}. Fetch the task with include_bodies set to true."
         fi
         printf 'This Claude Code session is the ORRERY child agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine because its parent agent %s delegated a task to it; ORRERY delegation is set up on this machine by the person who runs it. %s Carry out the task using your usual judgment. %s Report to %s with mcp__orrery-mail__send_message, not with any other messaging tool.' \
-            "$child_name" "$parent_name" "$initial_task" "$mail" "$parent_name"
+            "$child_name" "$parent_name" "$initial_task" "$mail" "$(parent_mail_recipient "$parent_name")"
     else
         printf 'This Claude Code session is the standalone ORRERY agent %s. The ORRERY launcher (spawn_child.sh) started it on this machine; ORRERY is set up on this machine by the person who runs it. The first user message is its task. Carry it out, using your usual judgment. %s' \
             "$child_name" "$mail"
@@ -3107,6 +3162,12 @@ claude_watch_initial_task() {
     disown 2>/dev/null || true
 }
 
+parent_mail_recipient() {
+    local name="$1"
+    [[ "$name" != *@* || "$name" == @* ]] || printf '@'
+    printf '%s' "$name"
+}
+
 build_embedded_task_prompt() {
     local child_name="$1"
     local parent_name="$2"
@@ -3115,7 +3176,7 @@ build_embedded_task_prompt() {
     local task_text="$5"
     printf 'あなたは %s（親: %s）。この起動は --embed-task mode です。ORRERY Mail への登録は親が完了済み・儀式不要です。ensure_project・register_agent は実行しないでください。起動時の確認として fetch_inbox を実行する必要はありません。後から届く ORRERY Mail の通知が途中で切れているか本文を含まず、本文を読む必要がある場合は fetch_inbox を使ってください。現在時刻: %s。project_key は %s。以下のタスクが正本です。直ちに開始し、完了したら ORRERY Mail の send_message（Claude Code の SendMessage ではない）で %s に報告してください:\n\n%s' \
         "$child_name" "$parent_name" "$spawned_at" "$project_key" \
-        "$parent_name" "$task_text"
+        "$(parent_mail_recipient "$parent_name")" "$task_text"
 }
 
 # The Claude child's tmux command. Resolve the pinned launch target after the
@@ -3228,6 +3289,7 @@ resolve_child_default_tools() {
     local resolved tools_chrome tools_device
     resolved="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" defaults \
         --selection "$AGENTSTACK_CHILD_DEFAULT_TOOLS" \
+        --requested-spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
         --cwd "$WORK_DIR" \
         --chrome "$([[ "$CLAUDE_CHILD_CHROME" == true ]] && echo 1 || echo 0)" \
@@ -3253,16 +3315,16 @@ warn_windows_screen_session() {
     "${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" windows-session --spec "$CHILD_TOOLS_SPEC" || true
 }
 
-# Appended to the child's first prompt when tools were selected.
+# Appended to the child's first prompt for tool selections or file I/O guidance.
 child_tools_prompt_block() {
     if [[ -n "$CHILD_DEFAULT_TOOLS_NOTICE" ]]; then
         printf '\n\n%s' "$CHILD_DEFAULT_TOOLS_NOTICE"
     fi
-    [[ "$CHILD_TOOLS_RESTRICTIVE" == true ]] || return 0
+    [[ "$CHILD_TOOLS_RESTRICTIVE" == true || "$CHILD_TOOLS_SPEC" == *'"efficient_file_io":true'* ]] || return 0
     local text
     text="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" prompt --spec "$CHILD_TOOLS_SPEC" \
         --provider "${HARNESS:-$([[ "$USE_CODEX" == true ]] && echo codex || echo claude)}" \
-        --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")" || return 1
+        --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)" "$@")" || return 1
     printf '\n\n%s' "$text"
 }
 
@@ -3841,7 +3903,7 @@ ${TASK}"
         fi
         CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
         if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-            CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+            CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
             CODEX_PROMPT+="$CODEX_EGO_PROMPT"
         fi
         if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
@@ -4037,7 +4099,7 @@ ${TASK}"
             exit 1
         fi
         if [[ "$WARM_CLAIMED" == true ]]; then
-            WARM_IDENTITY="$(AGENT_NAME= TMUX_PANE="$(tmux display-message -t "=$CHILD_NAME" -p '#{pane_id}')" bash -c '. "$1"; printf "%s" "$RESOLVED_AGENT"' _ "$HOOKS_DIR/resolve-agent-name.sh")"
+            WARM_IDENTITY="$(AGENT_NAME= TMUX_PANE="$(tmux display-message -t "=$CHILD_NAME:" -p '#{pane_id}')" bash -c '. "$1"; printf "%s" "$RESOLVED_AGENT"' _ "$HOOKS_DIR/resolve-agent-name.sh")"
             [[ "$WARM_IDENTITY" == "$CHILD_NAME" ]] || { echo "LAUNCH_IDENTITY_UNAVAILABLE: warm session identity mismatch" >&2; exit 1; }
             # A warm session is already running: the prompt can only be pasted.
             CLAUDE_LAUNCH_EPOCH="$(date +%s)"
@@ -4253,36 +4315,21 @@ print("")
 '
 }
 
-# Three-valued: available | occupied | unknown. See ags_agent_name_status in
-# bin/lib/agentstack-register.sh — whois reports "not found" through the error
-# channel, so the error text decides, and anything we cannot classify is
-# 'unknown' (never treated as a free name).
+# Three-valued: available | occupied | unknown. The classification is shared
+# with ags_agent_name_status in bin/lib/agentstack-register.sh, so this direct
+# launch path also treats result.isError as an error instead of a free name.
+# Only the transport is local: it carries the token this launcher resolved.
 child_agent_name_status() {
     local agent_name="$1" args_json response
     args_json=$("${AGENTSTACK_PYTHON:-python3}" -c "
 import json, sys
 print(json.dumps({'project_key': sys.argv[1], 'agent_name': sys.argv[2]}))
 " "$PROJECT_KEY" "$agent_name")
-    response="$(call_mcp "whois" "$args_json" 2>/dev/null || true)"
-    if [[ -z "$response" ]]; then
+    if ! response="$(call_mcp "whois" "$args_json" 2>/dev/null)" || [[ -z "$response" ]]; then
         printf 'unknown\n'
         return 0
     fi
-    if printf '%s' "$response" | mcp_response_has_error; then
-        if printf '%s' "$response" | grep -qiE "requires[ _]registration_token|already authenticated"; then
-            printf 'occupied\n'
-        elif printf '%s' "$response" | grep -qiE "not found|does not exist|no such agent|unknown agent"; then
-            printf 'available\n'
-        else
-            printf 'unknown\n'
-        fi
-        return 0
-    fi
-    if [[ -n "$(printf '%s' "$response" | mcp_extract_agent_name)" ]]; then
-        printf 'occupied\n'
-    else
-        printf 'available\n'
-    fi
+    printf '%s\n' "$response" | ags_classify_agent_name_response
 }
 
 child_agent_exists() {
@@ -4754,7 +4801,7 @@ elif [[ "$USE_CODEX" == true ]]; then
     CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
     CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
     if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-        CODEX_EGO_PROMPT="$(child_tools_prompt_block)" || exit 1
+        CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
         CODEX_PROMPT+="$CODEX_EGO_PROMPT"
     fi
     if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from dashboard import server
-from claude_resume_harness import mail, run_resumed
+from claude_resume_harness import StandInMail, mail, run_resumed
 from test_claude_resume_mail import NAME, TOKEN, resume
 
 
@@ -34,6 +35,79 @@ def test_token_only_exit_retires_the_row_resume_unretired(resume, mail, tmp_path
     assert (token.read_bytes(), token.stat().st_mode) == before
     assert not (runtime / "child-agents" / f"{NAME}.json").exists()
     assert TOKEN not in process.stdout + process.stderr + json.dumps(launches)
+
+
+def test_token_only_exit_in_instance_scope_omits_the_canonical_key(resume, mail, tmp_path, monkeypatch):
+    """A resume that started in instance scope must retire in instance scope."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    result = server.do_resume(NAME, open_terminal=False)
+    assert result["ok"], result
+    body = launches[0][-1]
+    assert ("AGENTSTACK_CLEANUP_RETIRE_ONLY=1 AGENTSTACK_CLEANUP_INSTANCE_SCOPE=1 "
+            "AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID=fixture-instance "
+            "AGENTSTACK_CLEANUP_AGENT_ID=73 /bin/bash") in body, body
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
+    assert "retirement unconfirmed" not in process.stderr, process.stderr
+    retires = [arguments for method, arguments in mail if method == "retire_agent"]
+    assert retires == [{"agent_name": NAME, "registration_token": TOKEN}], mail
+
+
+@pytest.mark.parametrize("failure", ["instance", "agent"])
+def test_instance_scope_exit_refuses_an_unverified_target(resume, mail, tmp_path, monkeypatch, failure):
+    """The URL may now serve another instance, or another row for the name."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    assert server.do_resume(NAME, open_terminal=False)["ok"]
+    if failure == "instance":
+        StandInMail.instance_id = "another-instance"
+    else:
+        StandInMail.whois_agent_id = 999
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
+    assert "retire_agent" not in [method for method, _ in mail], mail
+    assert "leaving" in process.stderr, process.stderr
+
+
+@pytest.mark.parametrize("missing", ["instance", "agent", "both"])
+def test_instance_scope_retire_requires_both_ids(resume, mail, tmp_path, monkeypatch, missing):
+    """A keyless retirement stops before Mail when either ID is missing."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    assert server.do_resume(NAME, open_terminal=False)["ok"]
+    body = launches[0][-1]
+    if missing in ("instance", "both"):
+        body = body.replace("AGENTSTACK_CLEANUP_MAIL_INSTANCE_ID=fixture-instance ", "")
+    if missing in ("agent", "both"):
+        body = body.replace("AGENTSTACK_CLEANUP_AGENT_ID=73 ", "")
+    launches[0][-1] = body
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
+    assert "retire_agent" not in [method for method, _ in mail], mail
+    assert "leaving" in process.stderr, process.stderr
+
+
+@pytest.mark.parametrize("read", ["health_check", "whois"])
+def test_instance_scope_exit_retries_a_transient_read(resume, mail, tmp_path, monkeypatch, read):
+    """A read timeout must not leave the row active after a working resume."""
+    _, registration, launches, _ = resume
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE",
+                        SimpleNamespace(canonical_project_key=registration["project_key"],
+                                        mail_instance_id="fixture-instance"))
+    assert server.do_resume(NAME, open_terminal=False)["ok"]
+    StandInMail.read_failures = {read: 1}
+    process = run_resumed(launches, tmp_path, "exit 0\n")
+    assert process.returncode == 0, process.stderr
+    assert "retirement unconfirmed" not in process.stderr, process.stderr
+    retires = [arguments for method, arguments in mail if method == "retire_agent"]
+    assert retires == [{"agent_name": NAME, "registration_token": TOKEN}], mail
 
 
 def test_token_only_exit_leaves_a_row_that_was_active_before_resume(resume, mail, tmp_path):

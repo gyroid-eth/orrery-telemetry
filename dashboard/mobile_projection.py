@@ -25,6 +25,18 @@ WINDOWS = {'all': None, 'day': 86400, '15m': 900,
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 MODEL = re.compile(r'[A-Za-z0-9_.:+-]+(?:/[A-Za-z0-9_.:+-]+)?\Z')
 EVENT_KEY = re.compile(r'[a-f0-9]{32}\Z')
+MAIL_INSTANCE_UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z')
+
+
+def normalize_mail_instance_id(value):
+    """Normalize a 32-char lowercase hex or 36-char hyphenated lowercase UUID to 32-char lowercase hex."""
+    if not isinstance(value, str):
+        return None
+    if EVENT_KEY.fullmatch(value):
+        return value
+    if MAIL_INSTANCE_UUID.fullmatch(value):
+        return value.replace('-', '')
+    return None
 # The desktop card's harness labels are keyed by harness kind, so the phone
 # carries that kind and not a program name. Nothing else may cross.
 HARNESS_ALIASES = {'claude': 'claude', 'claude-code': 'claude',
@@ -76,7 +88,7 @@ def effort_levels(harness, model, efforts=None):
 def effort_scale(harness, model, effort, efforts=None):
     """The stop the recorded effort sits on, and how many stops there are."""
     ladder = effort_levels(harness, model, efforts)
-    if effort in ('none', 'default'):
+    if effort == 'default' or (effort == 'none' and effort not in ladder):
         # A recorded default is not one of the detents: no stop, no fill.
         return None, len(ladder)
     if effort not in ladder:
@@ -129,6 +141,35 @@ def name(value):
     return value
 
 
+_SHADOW_MACHINE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\Z')
+
+
+def _is_peer_shadow_name(value):
+    """Return True only for well-formed Name@machine peer-mail shadow identifiers."""
+    if not isinstance(value, str) or value.count('@') != 1:
+        return False
+    agent_part, machine_part = value.split('@', 1)
+    return bool(NAME.fullmatch(agent_part) and _SHADOW_MACHINE.fullmatch(machine_part))
+
+
+def _is_peer_shadow_agent(row):
+    if row.get('program') == 'peer-mail':
+        raw_name = row.get('name')
+        return isinstance(raw_name, str) and (NAME.fullmatch(raw_name) is not None or _is_peer_shadow_name(raw_name))
+    return _is_peer_shadow_name(row.get('name'))
+
+
+def _has_shadow_endpoint(row):
+    return _is_peer_shadow_name(row.get('source')) or _is_peer_shadow_name(row.get('target'))
+
+
+def endpoint(value, *, shadow=False):
+    """A public local name, or one well-formed peer-mail name for a shadow read."""
+    if shadow and _is_peer_shadow_name(value):
+        return value
+    return name(value)
+
+
 def rows(raw, field, limit):
     if not isinstance(raw, dict) or raw.get('error') or not isinstance(raw.get(field), list):
         raise ValueError('upstream_schema')
@@ -178,6 +219,7 @@ def project_agent(row, *, retain_decode_at=False):
                 if isinstance(declared, list) else [])
     if declared:
         result['efforts'] = declared
+        result['effort_count'] = len(declared)
     effort = row.get('effort')
     if isinstance(effort, str) and EFFORT.fullmatch(effort):
         result['effort'] = effort
@@ -191,6 +233,10 @@ def project_agent(row, *, retain_decode_at=False):
             result['effort_count'] = count
         if index is not None:
             result['effort_index'] = index
+    if running is True and row.get('effort_live') is True:
+        result['effort_live'] = True
+    if running is True and row.get('effort_unavailable') in ('unsupported', 'unreported'):
+        result['effort_unavailable'] = row['effort_unavailable']
     # `model` above is the raw identifier. The name the desktop shows is a
     # second, bounded string; without it the phone falls back to the raw id.
     display = row.get('model_display') or row.get('model')
@@ -259,73 +305,130 @@ def project_agent(row, *, retain_decode_at=False):
             if row.get('decode_estimated') is True:
                 result['decode_estimated'] = True
     if 'mail_instance_id' in row or 'mail_agent_id' in row:
-        instance=row.get('mail_instance_id');agent=row.get('mail_agent_id')
-        # FreshRuntime publishes uuid4().hex. Keep those opaque bytes unchanged;
-        # canonical hyphenated UUIDs were only a development fixture, not a contract.
-        if not isinstance(instance,str) or not re.fullmatch(r'[0-9a-f]{32}',instance) or type(agent) is not int or agent<=0:
-            raise ValueError('invalid_mail_identity')
-        result.update(mail_instance_id=instance,mail_agent_id=agent)
+        instance = normalize_mail_instance_id(row.get('mail_instance_id'))
+        agent = row.get('mail_agent_id')
+        if instance is not None and type(agent) is int and agent > 0:
+            result.update(mail_instance_id=instance, mail_agent_id=agent)
     return result
+
+
+def _quarantine_duplicate_mail_ids(projected_rows):
+    counts = {}
+    for row in projected_rows:
+        if 'mail_instance_id' in row:
+            pair = (row['mail_instance_id'], row['mail_agent_id'])
+            counts[pair] = counts.get(pair, 0) + 1
+    duplicated = {pair for pair, count in counts.items() if count > 1}
+    quarantined = set()
+    if duplicated:
+        for index, row in enumerate(projected_rows):
+            if 'mail_instance_id' in row and (row['mail_instance_id'], row['mail_agent_id']) in duplicated:
+                row.pop('mail_instance_id', None)
+                row.pop('mail_agent_id', None)
+                quarantined.add(index)
+    return quarantined
 
 
 def project_agents(raw, *, retain_decode_at=False):
-    result = [project_agent(x, retain_decode_at=retain_decode_at) for x in rows(raw, 'agents', 5000)]
-    identities=[(x['mail_instance_id'],x['mail_agent_id']) if 'mail_instance_id' in x else x['name'] for x in result]
-    if len(set(identities)) != len(result):
-        raise ValueError('duplicate_public_name')
-    if raw.get('mail_instance_id') is not None and any(a.get('mail_instance_id')!=raw['mail_instance_id'] for a in result):
-        raise ValueError('invalid_mail_identity')
+    raw_rows = rows(raw, 'agents', 5000)
+    raw_has_instance = raw.get('mail_instance_id') is not None
+    raw_instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if raw_has_instance else None
+    result = []
+    mail_tagged = set()
+    for index, row in enumerate(raw_rows):
+        if 'mail_instance_id' in row or 'mail_agent_id' in row:
+            mail_tagged.add(index)
+        projected = project_agent(row, retain_decode_at=retain_decode_at)
+        if 'mail_instance_id' in projected and raw_has_instance:
+            if raw_instance is None or projected['mail_instance_id'] != raw_instance:
+                projected.pop('mail_instance_id', None)
+                projected.pop('mail_agent_id', None)
+        result.append(projected)
+    quarantined = _quarantine_duplicate_mail_ids(result)
+    seen_legacy_names = set()
+    for index, item in enumerate(result):
+        if 'mail_instance_id' not in item and index not in quarantined and index not in mail_tagged:
+            if item['name'] in seen_legacy_names:
+                raise ValueError('duplicate_public_name')
+            seen_legacy_names.add(item['name'])
     return result
 
 
-def delivery_identity(row, instance=None):
-    """Optional fresh endpoints are a complete I/A tuple, never names."""
-    if instance is None and not any(k in row for k in ('mail_instance_id','source_agent_id','target_agent_id')):return {}
-    value=row.get('mail_instance_id')
-    if (not isinstance(value,str) or not EVENT_KEY.fullmatch(value) or
-            instance is not None and value!=instance or
-            any(type(row.get(k)) is not int or row[k]<=0 for k in ('source_agent_id','target_agent_id'))):
+def delivery_identity(row, instance=None, *, optional=False):
+    """Fresh endpoints require a complete I/A tuple; instance-scoped name endpoints omit it."""
+    expected = normalize_mail_instance_id(instance) if instance is not None else None
+    if instance is not None and expected is None:
         raise ValueError('invalid_mail_identity')
-    return {k:row[k] for k in ('mail_instance_id','source_agent_id','target_agent_id')}
+    has_fields = any(k in row for k in ('mail_instance_id', 'source_agent_id', 'target_agent_id'))
+    if not has_fields and (expected is None or optional):
+        return {}
+    value = normalize_mail_instance_id(row.get('mail_instance_id'))
+    if (value is None or
+            expected is not None and value != expected or
+            any(type(row.get(k)) is not int or row[k] <= 0 for k in ('source_agent_id', 'target_agent_id'))):
+        raise ValueError('invalid_mail_identity')
+    return {'mail_instance_id': value, 'source_agent_id': row['source_agent_id'], 'target_agent_id': row['target_agent_id']}
 
 
 def project_graph(raw, *, retain_decode_at=False):
-    nodes = [project_agent(x, retain_decode_at=retain_decode_at) for x in rows(raw, 'nodes', 5000)]
+    node_rows = rows(raw, 'nodes', 5000)
+    instance_scoped = raw.get('scope_mode') == 'instance'
+    raw_has_instance = instance_scoped or raw.get('mail_instance_id') is not None
+    instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if raw_has_instance else None
+    if raw_has_instance and instance is None:
+        raise ValueError('invalid_mail_identity')
+    nodes = []
+    for x in node_rows:
+        if _is_peer_shadow_agent(x):
+            continue
+        node = project_agent(x, retain_decode_at=retain_decode_at)
+        if instance is not None and 'mail_instance_id' in node and node['mail_instance_id'] != instance:
+            node.pop('mail_instance_id', None)
+            node.pop('mail_agent_id', None)
+        nodes.append(node)
+    _quarantine_duplicate_mail_ids(nodes)
     spawn = []
     for row in rows(raw, 'spawn', 10000):
+        if _has_shadow_endpoint(row):
+            continue
         spawn.append({'source': name(row.get('source')), 'target': name(row.get('target')),
-                      **delivery_identity(row,raw.get('mail_instance_id'))})
-    instance=raw.get('mail_instance_id')
-    if instance is not None and (not isinstance(instance,str) or not EVENT_KEY.fullmatch(instance) or
-                                any(n.get('mail_instance_id')!=instance for n in nodes)):
-        raise ValueError('invalid_mail_identity')
+                      **delivery_identity(row, instance, optional=instance_scoped)})
     return {'nodes': nodes, 'spawn': spawn, 'degraded': raw.get('degraded') is True,
-            **({'mail_instance_id':instance} if instance is not None else {})}
+            **({'mail_instance_id': instance} if instance is not None else {})}
 
 
-def project_mail(raw, window):
+def project_mail(raw, window, *, skip_shadow=True):
     if not isinstance(raw, dict) or raw.get('status') != 'available' or raw.get('window') != window:
         raise ValueError('mail_unavailable')
     if any(type(raw.get(k)) is not bool for k in ('events_truncated','edges_truncated','degraded')):
         raise ValueError('mail_quality')
+    instance_scoped = raw.get('scope_mode') == 'instance'
+    raw_has_instance = instance_scoped or raw.get('mail_instance_id') is not None
+    instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if raw_has_instance else None
+    if raw_has_instance and instance is None:
+        raise ValueError('invalid_mail_identity')
     edges = []
     for row in rows(raw, 'edges', 10000):
         count = number(row.get('count'), minimum=1)
         ts = number(row.get('last_ts'))
         if row.get('kind') not in {'to', 'cc'} or count is None or ts is None or int(count) != count:
             raise ValueError('mail_schema')
-        edges.append({'source': name(row.get('source')), 'target': name(row.get('target')),
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
+        edges.append({'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                       'count': int(count), 'last_ts': ts, 'kind': row['kind'],
-                      **delivery_identity(row,raw.get('mail_instance_id'))})
+                      **delivery_identity(row, instance, optional=instance_scoped)})
     events = {}
     for row in rows(raw, 'events', 200):
         key = row.get('key')
         ts = number(row.get('event_at'))
         if not isinstance(key, str) or not EVENT_KEY.fullmatch(key) or ts is None or row.get('kind') not in {'to','cc'} or row.get('count') != 1:
             raise ValueError('mail_event_schema')
-        event = {'key': key, 'source': name(row.get('source')), 'target': name(row.get('target')),
+        if skip_shadow and _has_shadow_endpoint(row):
+            continue
+        event = {'key': key, 'source': endpoint(row.get('source'), shadow=not skip_shadow), 'target': endpoint(row.get('target'), shadow=not skip_shadow),
                  'kind': row['kind'], 'count': 1, 'event_at': ts,
-                 **delivery_identity(row,raw.get('mail_instance_id'))}
+                 **delivery_identity(row, instance, optional=instance_scoped)}
         if key in events and events[key] != event:
             raise ValueError('conflicting_mail_event')
         events[key] = event
@@ -333,7 +436,7 @@ def project_mail(raw, window):
     if not isinstance(scope,str) or not EVENT_KEY.fullmatch(scope) or (cursor is not None and (not isinstance(cursor,str) or not EVENT_KEY.fullmatch(cursor))):
         raise ValueError('mail_scope')
     return {'edges': edges, 'events': list(events.values()), 'scope':scope,'next_cursor':cursor,
-            **({'mail_instance_id':raw['mail_instance_id']} if 'mail_instance_id' in raw else {}),
+            **({'mail_instance_id': instance} if instance is not None else {}),
             'events_truncated': raw.get('events_truncated') is True,
             'edges_truncated': raw.get('edges_truncated') is True,
             'degraded': raw.get('degraded') is True}
@@ -349,15 +452,27 @@ class SnapshotStore:
     def __init__(self, fetch: Callable, *, clock=time.time, refresh_seconds=10):
         self.fetch, self.clock, self.refresh_seconds = fetch, clock, refresh_seconds
         self._lock = threading.Lock()
+        self._publish_lock = threading.Lock()
         self._parts = {}
         self._previous = {}
         self._states = deque(maxlen=200)
         self._state_seq = 0
+        self._state_instance = None
+        self._publish_seq = 0
         self._published = OrderedDict()
+        self._published_records = OrderedDict()
 
     def _refresh_due(self, key, now):
         part = self._parts.get(key, {})
         attempted = part.get('attempted')
+        if key != 'agents' and attempted is not None:
+            agents_part = self._parts.get('agents', {})
+            active_instance = agents_part.get('instance')
+            agents_observed = agents_part.get('observed')
+            if (active_instance is not None
+                    and agents_observed is not None and attempted <= agents_observed
+                    and part.get('instance') != active_instance):
+                return True
         return part.get('retry_on_poll', False) or attempted is None or now - attempted >= self.refresh_seconds
 
     @staticmethod
@@ -379,41 +494,87 @@ class SnapshotStore:
         except BaseException as exc:
             part['error'] = 'upstream_unavailable'
             return exc
-        part.update(value=value, observed=now, error=None, instance=raw.get('mail_instance_id'))
+        raw_instance = normalize_mail_instance_id(raw.get('mail_instance_id')) if isinstance(raw, dict) else None
+        instance_scoped = isinstance(raw, dict) and raw.get('scope_mode') == 'instance'
         if key == 'agents':
-            previous_ids=set(self._previous)
-            fresh_ids={(a.get('mail_instance_id'),a.get('mail_agent_id')) for a in value if 'mail_instance_id' in a}
-            if fresh_ids and fresh_ids!=previous_ids:
-                self._states.clear();self._state_seq=0
+            row_instances = {a['mail_instance_id'] for a in value if 'mail_instance_id' in a}
+            effective_instance = raw_instance or (next(iter(row_instances)) if len(row_instances) == 1 else None)
+            part.update(value=value, observed=now, error=None, instance=effective_instance,
+                        instance_scoped=instance_scoped)
+            current_instances = set(row_instances)
+            if raw_instance is not None:
+                current_instances.add(raw_instance)
+            if self._state_instance is not None:
+                if current_instances and current_instances != {self._state_instance}:
+                    self._states.clear(); self._state_seq = 0; self._previous = {}
+                    self._state_instance = effective_instance
+                elif not current_instances and not instance_scoped and value:
+                    self._states.clear(); self._state_seq = 0; self._previous = {}
+                    self._state_instance = None
+            elif current_instances:
+                if self._previous or self._states:
+                    self._states.clear(); self._state_seq = 0; self._previous = {}
+                self._state_instance = effective_instance
             next_states = {}
             for agent in value:
                 state = agent['act_state'] or agent['state']
                 if state == 'unknown':
                     continue
-                key=(agent['mail_instance_id'],agent['mail_agent_id']) if 'mail_instance_id' in agent else agent['name']
-                next_states[key] = state
-                old = self._previous.get(key)
+                agent_key = (agent['mail_instance_id'], agent['mail_agent_id']) if 'mail_instance_id' in agent else agent['name']
+                next_states[agent_key] = state
+                old = self._previous.get(agent_key)
                 if old is not None and old != state:
                     self._state_seq += 1
-                    event={'key': 'state-' + str(self._state_seq),
-                                             'name': agent['name'], 'from': old, 'to': state,
-                                             'observed_at': now, 'event_at': None}
-                    if 'mail_instance_id' in agent:event.update(mail_instance_id=agent['mail_instance_id'],mail_agent_id=agent['mail_agent_id'])
+                    event = {'key': 'state-' + str(self._state_seq),
+                             'name': agent['name'], 'from': old, 'to': state,
+                             'observed_at': now, 'event_at': None}
+                    if 'mail_instance_id' in agent:
+                        event.update(mail_instance_id=agent['mail_instance_id'], mail_agent_id=agent['mail_agent_id'])
                     self._states.appendleft(event)
             self._previous = next_states
+        else:
+            part.update(value=value, observed=now, error=None,
+                        instance=value.get('mail_instance_id') if isinstance(value, dict) else raw_instance,
+                        instance_scoped=instance_scoped)
+
+    def _compose_instance(self):
+        agents_part = self._parts.get('agents', {})
+        agents = agents_part.get('value') or []
+        instance = agents_part.get('instance')
+        instance_scoped = bool(agents_part.get('instance_scoped'))
+        fresh = not instance_scoped and (instance is not None or any('mail_instance_id' in a for a in agents))
+        if fresh:
+            instance = instance or next((a['mail_instance_id'] for a in agents if 'mail_instance_id' in a), None)
+            return instance if instance is not None else ''
+        if instance_scoped:
+            return instance if instance is not None else ''
+        return None
 
     def _publish(self, window, now, *, shared, completed):
         # Shared observations affect every cached roster and its source metadata.
         # Replace the cache together so concurrent readers see coherent snapshots.
         published = self._published.copy()
+        records = self._published_records.copy()
         if completed:
             published.setdefault(window, None)
             published.move_to_end(window)
+            records.setdefault(window, None)
+            records.move_to_end(window)
         evicted = published.popitem(last=False)[0] if len(published) > 4 else None
+        if evicted is not None:
+            records.pop(evicted, None)
+        current_instance = self._compose_instance()
+        next_seq = self._publish_seq
         for cached_window in published:
             if shared or cached_window == window:
-                published[cached_window] = self._compose(cached_window, now)
-        self._published = published
+                composed = self._compose(cached_window, now)
+                next_seq += 1
+                published[cached_window] = composed
+                records[cached_window] = (composed, current_instance, next_seq)
+        with self._publish_lock:
+            self._publish_seq = next_seq
+            self._published = published
+            self._published_records = records
         if evicted is not None:
             self._parts.pop('mail:' + evicted, None)
 
@@ -429,6 +590,8 @@ class SnapshotStore:
     def _publish_failed_sources(self):
         # Keep the previous payload and its sample times when composition fails.
         published = self._published.copy()
+        records = self._published_records.copy()
+        next_seq = self._publish_seq
         for window, snapshot in self._published.items():
             sources = snapshot['sources'].copy()
             for name, source in sources.items():
@@ -437,8 +600,16 @@ class SnapshotStore:
                 if error is not None:
                     status = 'stale' if source['observed_at'] is not None else 'unavailable'
                     sources[name] = {**source, 'status': status, 'error': error}
-            published[window] = {**snapshot, 'sources': sources}
-        self._published = published
+            updated = {**snapshot, 'sources': sources}
+            published[window] = updated
+            prior_record = records.get(window)
+            prior_inst = prior_record[1] if prior_record is not None else None
+            next_seq += 1
+            records[window] = (updated, prior_inst, next_seq)
+        with self._publish_lock:
+            self._publish_seq = next_seq
+            self._published = published
+            self._published_records = records
 
     def _source(self, key, now):
         part = self._parts.get(key, {})
@@ -451,11 +622,24 @@ class SnapshotStore:
 
     def known_name(self,nm):
         """A name in any published roster; never a path or provider lookup."""
-        return any(any(a['name']==nm for a in p['agents']) for p in list(self._published.values()))
+        with self._publish_lock:
+            records = list(self._published_records.values())
+        return any(any(a['name']==nm for a in r[0]['agents']) for r in records)
 
     def known_agent(self,window,nm):
-        published=self._published.get(window)
-        return bool(published and any(a['name']==nm for a in published['agents']))
+        record=self.published_record(window)
+        return bool(record and any(a['name']==nm for a in record[0]['agents']))
+
+    def published_record(self, window):
+        """Return the atomic (payload, mail_instance, generation) record for window, or None."""
+        with self._publish_lock:
+            return self._published_records.get(window)
+
+    def mail_instance(self, window):
+        record = self.published_record(window)
+        if record is None:
+            return False, None
+        return True, record[1]
 
     def _client_snapshot(self, snapshot):
         result = deepcopy(snapshot)
@@ -469,7 +653,7 @@ class SnapshotStore:
                     agent.pop(field, None)
         return result
 
-    def snapshot(self, window='day'):
+    def snapshot_with_meta(self, window='day'):
         if window not in WINDOWS:
             raise ValueError('invalid_window')
         # Concurrent browser polls share the prior snapshot rather than create
@@ -479,21 +663,22 @@ class SnapshotStore:
             now = self.clock()
             # Only published immutable values are visible to concurrent readers.
             # In particular do not iterate a state deque another refresh writes.
-            cached = self._published.get(window)
-            if cached is None:
-                return {'schema':1, 'observed_at':now, 'window':window, 'refreshing':True,
-                        'period':{'seconds':WINDOWS[window],'activity_unknown':None},
-                        'sources':{k:{'status':'unavailable','observed_at':None,'age_seconds':None,'error':None} for k in ('agents','graph','mail')},
-                        'agents':[], 'graph':{'edges':[],'spawn':[],'degraded':False,'unrepresented_edges':0},
-                        'timeline':{'mail':[],'states':[],'events_truncated':None,'edges_truncated':None,'states_truncated':False},
-                        'quota':{'status':'unavailable'}}
+            record = self.published_record(window)
+            if record is None:
+                return ({'schema':1, 'observed_at':now, 'window':window, 'refreshing':True,
+                         'period':{'seconds':WINDOWS[window],'activity_unknown':None},
+                         'sources':{k:{'status':'unavailable','observed_at':None,'age_seconds':None,'error':None} for k in ('agents','graph','mail')},
+                         'agents':[], 'graph':{'edges':[],'spawn':[],'degraded':False,'unrepresented_edges':0},
+                         'timeline':{'mail':[],'states':[],'events_truncated':None,'edges_truncated':None,'states_truncated':False},
+                         'quota':{'status':'unavailable'}}, _UNSET, None)
+            cached, mail_inst, generation = record
             result = self._client_snapshot(cached)
             result['refreshing'] = True
             for source in result['sources'].values():
                 stamp = source['observed_at']
                 source['age_seconds'] = None if stamp is None else max(0,int(now-stamp))
                 if stamp is not None and now-stamp>30:source['status']='stale'
-            return result
+            return (result, mail_inst, generation)
         try:
             now = self.clock()
             # The roster read overlaps graph and Mail. Only this thread updates
@@ -501,7 +686,7 @@ class SnapshotStore:
             agents_due = self._refresh_due('agents', now)
             shared = agents_due or self._refresh_due('graph', now)
             prior_parts = self._parts.copy()
-            prior_states = (self._previous, self._states.copy(), self._state_seq) if agents_due else None
+            prior_states = (self._previous, self._states.copy(), self._state_seq, self._state_instance) if agents_due else None
             roster_error = None
             with ThreadPoolExecutor(max_workers=1) as worker:
                 agents = worker.submit(self.fetch, 'agents') if agents_due else None
@@ -520,7 +705,7 @@ class SnapshotStore:
             except BaseException:
                 self._discard_unpublished_sources(prior_parts)
                 if prior_states is not None:
-                    self._previous, self._states, self._state_seq = prior_states
+                    self._previous, self._states, self._state_seq, self._state_instance = prior_states
                 self._publish_failed_sources()
                 raise
             finally:
@@ -528,41 +713,105 @@ class SnapshotStore:
                     raise foreground_error from roster_error
                 if error is not None:
                     raise error
-            return self._client_snapshot(self._published[window])
+            record = self.published_record(window)
+            return (self._client_snapshot(record[0]), record[1], record[2])
         finally:
             # An aborted new window does not enter the published LRU.
             if window not in self._published:
                 self._parts.pop('mail:' + window, None)
             self._lock.release()
 
+    def snapshot(self, window='day'):
+        return self.snapshot_with_meta(window)[0]
+
     def _compose(self, window, now):
-        value = lambda key: self._parts.get(key, {}).get('value')
-        graph = value('graph') or {'nodes': [], 'spawn': [], 'degraded': False}
-        mail = value('mail:' + window)
+        graph_part = self._parts.get('graph', {})
+        mail_part = self._parts.get('mail:' + window, {})
+        graph = graph_part.get('value') or {'nodes': [], 'spawn': [], 'degraded': False}
+        mail = mail_part.get('value')
         roster,activity={},{}
         # Both sources obey one wall-clock cutoff. State fields prefer agents,
         # but an absent/older timestamp cannot erase the graph observation.
         # Running alone is not recent activity; HTTP time is not activity time.
-        agents=value('agents') or []
-        instance=self._parts.get('agents',{}).get('instance')
-        fresh=instance is not None or any('mail_instance_id' in a for a in agents)
+        agents_part = self._parts.get('agents', {})
+        agents_available = agents_part.get('value') is not None
+        agents = agents_part.get('value') or []
+        instance = agents_part.get('instance')
+        instance_scoped = bool(agents_part.get('instance_scoped'))
+        fresh = not instance_scoped and (instance is not None or any('mail_instance_id' in a for a in agents))
         if fresh:
-            instance=instance or agents[0]['mail_instance_id']
-            if graph.get('mail_instance_id')!=instance:graph={'nodes':[],'spawn':[],'degraded':True}
-            if mail is not None and mail.get('mail_instance_id')!=instance:mail=None
-        for a in [*([] if fresh else graph['nodes']),*agents]:
-            key=(a['mail_instance_id'],a['mail_agent_id']) if 'mail_instance_id' in a else a['name']
-            roster[key]=dict(a)
-            stamp=a['last_active']
-            if stamp is not None and stamp<=now:
-                activity[key]=max(activity.get(key,stamp),stamp)
+            instance = instance or next((a['mail_instance_id'] for a in agents if 'mail_instance_id' in a), None)
+        graph_part_scoped = (bool(graph_part.get('instance_scoped'))
+                             or graph_part.get('instance') is not None
+                             or graph.get('mail_instance_id') is not None)
+        mail_part_scoped = (mail is not None and (bool(mail_part.get('instance_scoped'))
+                            or mail_part.get('instance') is not None
+                            or mail.get('mail_instance_id') is not None))
+        graph_mismatch = False
+        mail_mismatch = False
+        if fresh:
+            if graph.get('mail_instance_id') != instance:
+                graph = {'nodes': [], 'spawn': [], 'degraded': True}
+                graph_mismatch = True
+            if mail is not None and mail.get('mail_instance_id') != instance:
+                mail = None
+                mail_mismatch = True
+        elif instance_scoped:
+            if not (agents_available and instance is not None and graph_part.get('value') is not None
+                    and graph.get('mail_instance_id') == instance):
+                graph = {'nodes': [], 'spawn': [], 'degraded': True}
+                graph_mismatch = True
+            if not (agents_available and instance is not None and mail is not None
+                    and mail.get('mail_instance_id') == instance):
+                mail = None
+                mail_mismatch = True
+        else:
+            if graph_part_scoped:
+                graph = {'nodes': [], 'spawn': [], 'degraded': True}
+                graph_mismatch = True
+            if mail_part_scoped:
+                mail = None
+                mail_mismatch = True
+        from_graph = set()
+        if not fresh:
+            for a in graph['nodes']:
+                key = (a['mail_instance_id'], a['mail_agent_id']) if 'mail_instance_id' in a else a['name']
+                roster[key] = dict(a)
+                if isinstance(key, str):
+                    from_graph.add(key)
+                stamp = a['last_active']
+                if stamp is not None and stamp <= now:
+                    activity[key] = max(activity.get(key, stamp), stamp)
+        for a in agents:
+            key = (a['mail_instance_id'], a['mail_agent_id']) if 'mail_instance_id' in a else a['name']
+            if a['name'] in from_graph:
+                from_graph.discard(a['name'])
+                if key != a['name']:
+                    roster.pop(a['name'], None)
+                    prior = activity.pop(a['name'], None)
+                    if prior is not None:
+                        activity[key] = max(activity.get(key, prior), prior)
+            roster[key] = dict(a)
+            stamp = a['last_active']
+            if stamp is not None and stamp <= now:
+                activity[key] = max(activity.get(key, stamp), stamp)
         if mail is not None:
+            mail_keys_by_name = {}
+            if not fresh:
+                for k, a in roster.items():
+                    if isinstance(k, tuple):
+                        mail_keys_by_name.setdefault(a['name'], []).append(k)
             for edge in mail['edges']:
-                stamp=edge['last_ts']
-                if stamp<=now:
-                    for endpoint in ('source','target'):
-                        nm=(instance,edge[endpoint+'_agent_id']) if fresh else edge[endpoint]
-                        activity[nm]=max(activity.get(nm,stamp),stamp)
+                stamp = edge['last_ts']
+                if stamp <= now:
+                    for endpoint in ('source', 'target'):
+                        if fresh:
+                            targets = ((instance, edge[endpoint + '_agent_id']),)
+                        else:
+                            ename = edge[endpoint]
+                            targets = tuple(mail_keys_by_name.get(ename) or (ename,))
+                        for nm in targets:
+                            activity[nm] = max(activity.get(nm, stamp), stamp)
         unknown=sum(nm not in activity for nm in roster)
         lower=None if WINDOWS[window] is None else now-WINDOWS[window]
         roster={nm:{**a,'last_active':activity.get(nm)} for nm,a in roster.items()
@@ -574,10 +823,18 @@ class SnapshotStore:
         sources = {key: self._source(key if key != 'mail' else 'mail:' + window, now)
                    for key in ('agents','graph','mail')}
         if fresh:
-            for key,available in (('graph',graph.get('mail_instance_id')==instance),('mail',mail is not None)):
-                if available:continue
-                sources[key]={'status':'unavailable','observed_at':None,'age_seconds':None,
-                              'error':'fresh_instance_mismatch'}
+            for key, mismatched in (('graph', graph_mismatch), ('mail', mail_mismatch or mail is None)):
+                if not mismatched:
+                    continue
+                sources[key] = {'status': 'unavailable', 'observed_at': None, 'age_seconds': None,
+                                'error': 'fresh_instance_mismatch'}
+        else:
+            if graph_mismatch:
+                sources['graph'] = {'status': 'unavailable', 'observed_at': None, 'age_seconds': None,
+                                    'error': graph_part.get('error') or 'fresh_instance_mismatch'}
+            if mail_mismatch:
+                sources['mail'] = {'status': 'unavailable', 'observed_at': None, 'age_seconds': None,
+                                   'error': mail_part.get('error') or 'fresh_instance_mismatch'}
         payload = {'schema': 1, 'observed_at': now, 'window': window, 'sources': sources,
                    'period':{'seconds':WINDOWS[window],'activity_unknown':unknown},
                    'agents': list(roster.values()),
@@ -587,8 +844,10 @@ class SnapshotStore:
                    'timeline': {'mail': [] if mail is None else mail['events'],
                                 'scope':None if mail is None else mail['scope'],
                                 'next_cursor':None if mail is None else mail['next_cursor'],
-                                'states': [s for s in self._states if s['name'] in names and
-                                           (lower is None or s['observed_at']>=lower)],
+                                'states': [s for s in self._states
+                                           if (((s['mail_instance_id'], s['mail_agent_id']) in roster)
+                                               if 'mail_instance_id' in s else (s['name'] in roster))
+                                           and (lower is None or s['observed_at']>=lower)],
                                 'states_truncated': self._state_seq > self._states.maxlen,
                                 'events_truncated': None if mail is None else mail['events_truncated'],
                                 'edges_truncated': None if mail is None else mail['edges_truncated']},
@@ -601,7 +860,7 @@ def mail_events(raw):
     window=raw.get('window')
     if window not in WINDOWS:raise ValueError('invalid_window')
     return project_mail({**raw,'edges':[],'events_truncated':False,
-                         'edges_truncated':False,'degraded':False},window)
+                         'edges_truncated':False,'degraded':False},window,skip_shadow=False)
 
 
 def checked_content(raw, *, content=True):
@@ -618,6 +877,25 @@ def checked_content(raw, *, content=True):
     return result
 
 
+_UNSET = object()
+
+
+def _check_mail_instance(raw, expected_instance):
+    if expected_instance is _UNSET:
+        return
+    if not isinstance(raw, dict):
+        raise ValueError('mail_instance_mismatch')
+    raw_scoped = raw.get('scope_mode') == 'instance' or raw.get('mail_instance_id') is not None
+    raw_instance = normalize_mail_instance_id(raw.get('mail_instance_id'))
+    if expected_instance == '':
+        raise ValueError('mail_instance_mismatch')
+    if expected_instance is not None:
+        if raw_instance != expected_instance:
+            raise ValueError('mail_instance_mismatch')
+    elif raw_scoped:
+        raise ValueError('mail_instance_mismatch')
+
+
 class MobileMailStore:
     """Reader-memory-only bodies and issued metadata; neither authorizes a read.
 
@@ -628,7 +906,8 @@ class MobileMailStore:
     def __init__(self,upstream,*,clock=time.time,capacity=2000,budget=32*1024*1024):
         self.upstream,self.clock,self.capacity,self.budget=upstream,clock,capacity,budget
         self._lock=threading.RLock();self._issued=OrderedDict();self._cache=OrderedDict()
-        self._scope=None;self._generation=0;self._bytes=0;self._status='idle';self._reason=None
+        self._scope=None;self._instance=_UNSET;self._generation=0;self._bytes=0;self._status='idle';self._reason=None
+        self._generations={};self._max_generation=0;self._scope_generation=0
         self._stop=threading.Event();self._thread=None;self._next_sweep=0;self._closed=False
 
     def _clear(self):
@@ -641,32 +920,74 @@ class MobileMailStore:
         for key,(expiry,size,_) in list(self._cache.items()):
             if expiry<=now:self._cache.pop(key,None);self._bytes-=size
 
-    def _register(self,scope,window,events):
+    def _register(self,scope,window,events,*,instance=_UNSET,generation=None,allow_same_scope=False):
         with self._lock:
             if self._closed:raise LookupError('reader_stopped')
-            if self._scope!=scope:
+            scope_changed=(
+                self._scope!=scope
+                or instance is not _UNSET and self._instance is not _UNSET and self._instance!=instance
+            )
+            if generation is not None:
+                if allow_same_scope:
+                    if generation<self._scope_generation:
+                        return False
+                    if scope_changed and (self._scope is not None or self._instance is not _UNSET) and generation<=self._max_generation:
+                        return False
+                else:
+                    if generation<self._generations.get(window,0):
+                        return False
+                    if generation<self._max_generation and scope_changed and (self._scope is not None or self._instance is not _UNSET):
+                        return False
+            if scope_changed:
                 self._clear();self._scope=scope;self._status='idle';self._next_sweep=0
+                if generation is not None:
+                    self._scope_generation=generation
+            if instance is not _UNSET:
+                self._instance=instance
+            if generation is not None:
+                self._generations[window]=max(self._generations.get(window,0),generation)
+                self._max_generation=max(self._max_generation,generation)
             self._expire()
             for event in events:
                 self._issued[(window,event['key'])]=(self.clock()+600,dict(event))
                 self._issued.move_to_end((window,event['key']))
             while len(self._issued)>2000:self._issued.popitem(last=False)
+            return True
 
-    def observe(self,snapshot):
-        if snapshot.get('sources',{}).get('mail',{}).get('status')!='available':return
+    def observe(self,snapshot,*,expected_instance=_UNSET,generation=None):
+        if expected_instance is not _UNSET:
+            with self._lock:
+                if (not self._closed
+                        and (generation is None or generation>=self._max_generation)
+                        and self._instance!=expected_instance):
+                    self._clear();self._scope=None;self._instance=expected_instance
+                    self._status='idle';self._next_sweep=0
+                    if generation is not None:
+                        self._scope_generation=generation
+                        self._max_generation=max(self._max_generation,generation)
+                        window=snapshot.get('window')
+                        if window in WINDOWS:
+                            self._generations[window]=max(self._generations.get(window,0),generation)
+        if snapshot.get('sources',{}).get('mail',{}).get('status')!='available':return False
         timeline=snapshot.get('timeline',{})
         try:
             raw={'status':'available','window':snapshot['window'],'scope':timeline.get('scope'),
                  'next_cursor':timeline.get('next_cursor'),'events':timeline.get('mail')}
             value=mail_events(raw)
-        except (ValueError,TypeError,KeyError):return
-        self._register(value['scope'],snapshot['window'],value['events'])
+        except (ValueError,TypeError,KeyError):return False
+        return self._register(value['scope'],snapshot['window'],value['events'],
+                              instance=expected_instance,generation=generation)
 
-    def page(self,window,cursor=None,*,pair=None,direction='both'):
-        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction)
+    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None,include_shadow=False):
+        with self._lock:
+            expected=self._instance if expected_instance is _UNSET else expected_instance
+        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
+        _check_mail_instance(raw,expected)
         value=mail_events(raw)
         if raw.get('pair')!=(list(pair) if pair else None) or raw.get('direction')!=direction:raise ValueError('page_context')
-        self._register(value['scope'],window,value['events'])
+        if not self._register(value['scope'],window,value['events'],
+                              instance=expected,generation=generation,allow_same_scope=True):
+            raise ValueError('mail_instance_mismatch')
         return {'window':window,'events':value['events'],'scope':value['scope'],
                 'next_cursor':value['next_cursor'],'pair':raw['pair'],'direction':direction}
 
@@ -689,11 +1010,13 @@ class MobileMailStore:
         with self._lock:
             self._expire();issued=self._issued.get((window,key))
             if self._closed or issued is None:raise LookupError('event_not_issued_or_expired')
-            return dict(issued[1]),self._scope,self._generation
+            return dict(issued[1]),self._scope,self._generation,self._instance
 
-    def subject(self,window,key):
-        expected,scope,generation=self._issued_event(window,key)
+    def subject(self,window,key,*,expected_instance=_UNSET):
+        expected,scope,generation,stored_instance=self._issued_event(window,key)
+        expected_inst=stored_instance if expected_instance is _UNSET else expected_instance
         raw=self.upstream.message(window,key,'subject')
+        _check_mail_instance(raw,expected_inst)
         if not isinstance(raw,dict) or raw.get('scope')!=scope or raw.get('event')!=expected:
             raise LookupError('event_changed')
         subject=raw.get('subject')
@@ -703,10 +1026,18 @@ class MobileMailStore:
             if self._closed or self._generation!=generation:raise LookupError('reader_generation_changed')
         return {'subject':subject,'importance':importance if importance in ('high','urgent') else 'normal'}
 
-    def message(self,window,key):
-        expected,scope,generation=self._issued_event(window,key)
+    def message(self,window,key,*,expected_instance=_UNSET):
+        expected,scope,generation,stored_instance=self._issued_event(window,key)
+        expected_inst=stored_instance if expected_instance is _UNSET else expected_instance
+        shadow=next((n for n in (expected.get('source'),expected.get('target'))
+                     if isinstance(n,str) and _is_peer_shadow_name(n)),None)
+        def read_mode(mode):
+            return (self.upstream.message(window,key,mode,shadow=shadow)
+                    if shadow is not None else self.upstream.message(window,key,mode))
         try:
-            revision=checked_content(self.upstream.message(window,key,'revision'),content=False)
+            rev_raw=read_mode('revision')
+            _check_mail_instance(rev_raw,expected_inst)
+            revision=checked_content(rev_raw,content=False)
             if revision['scope']!=scope:
                 with self._lock:
                     if generation==self._generation:self._clear();self._scope=None
@@ -717,7 +1048,9 @@ class MobileMailStore:
                 item=deepcopy(cached[2]) if cached and cached[2]['revision']==revision['revision'] else None
                 if item is not None:self._cache.move_to_end(revision['fingerprint'])
             if item is None:
-                item=checked_content(self.upstream.message(window,key,'content'))
+                content_raw=read_mode('content')
+                _check_mail_instance(content_raw,expected_inst)
+                item=checked_content(content_raw)
                 if any(item[k]!=revision[k] for k in ('scope','event','fingerprint','revision')):raise LookupError('message_changed_during_read')
                 # Older metadata events are valid on demand, outside the cache.
                 if item['event']['event_at']>=self.clock()-86400:self._put(item,generation)
@@ -743,10 +1076,10 @@ class MobileMailStore:
             if (self._closed or self._scope is None or self.clock()<self._next_sweep or
                     self._thread is not None and self._thread.is_alive()):return
             self._status='warming';self._reason=None
-            self._thread=threading.Thread(target=self._warm,args=(self._generation,self._scope),daemon=True)
+            self._thread=threading.Thread(target=self._warm,args=(self._generation,self._scope,self._instance),daemon=True)
             self._thread.start()
 
-    def _warm(self,generation,scope):
+    def _warm(self,generation,scope,expected_instance=_UNSET):
         start=time.monotonic();cursor=None;seen=set();complete=False;reason=None
         try:
             for _ in range(63):
@@ -755,6 +1088,7 @@ class MobileMailStore:
                     if generation!=self._generation:return
                 raw=self.upstream.cache_page(cursor)
                 if not isinstance(raw,dict):raise ValueError('cache_scope')
+                _check_mail_instance(raw,expected_instance)
                 if raw.get('scope')!=scope:
                     with self._lock:
                         if generation==self._generation:

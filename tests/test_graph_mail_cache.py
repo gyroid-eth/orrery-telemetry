@@ -246,14 +246,15 @@ process.stdout.write(String(refreshes));})();
 
 def test_an_older_graph_reply_arriving_late_does_not_lower_the_count():
     html = INDEX.read_text(encoding="utf-8")
-    tick = re.search(r"async function netTick\(\)\{\n  try\{\n(.*?)\n    const \{w,h\}=netDims\(\);", html, re.DOTALL)
+    tick = re.search(r"async function netTick\(\)\{\n(?:  [^\n]*\n)*  try\{\n(.*?)\n    const \{w,h\}=netDims\(\);", html, re.DOTALL)
     assert tick
     # netTick の頭（番号・fetch・json・古い応答を捨てる）だけを使い、残りは数を描く代わりに記録する。
     harness = r"""
 let shown=null;const replies=[];
 const gWin=1;
-async function fetch(){let done;const p=new Promise(r=>done=r);replies.push(done);const j=await p;
-  return {status:200,json:async()=>j};}
+async function fetch(url){if(String(url).includes('/api/peer-snapshot'))return {ok:true,status:200,json:async()=>null};
+  let done;const p=new Promise(r=>done=r);replies.push(done);const j=await p;
+  return {ok:true,status:200,json:async()=>j};}
 async function netTick(){
   try{
 """ + tick.group(1) + r"""

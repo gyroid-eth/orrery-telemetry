@@ -1,7 +1,7 @@
-"""Read an agent's computer and browser use from its running process.
+"""Read process evidence for dashboard runtime observations.
 
-Used only when no saved launch settings describe the agent. The argv lists are
-matched in memory and never returned; MCP environment values are not read.
+The headless bridge check compares only its launcher markers. It returns a
+verdict without exposing any process environment values.
 """
 
 from functools import lru_cache
@@ -33,7 +33,7 @@ def _darwin_argv_reader():
     return libc, min(max(argmax.value, 4096), _ARGV_LIMIT)
 
 
-def _darwin_argv(pid):
+def _darwin_process_args(pid):
     reader = _darwin_argv_reader()
     if reader is None:
         return None
@@ -42,8 +42,11 @@ def _darwin_argv(pid):
     buffer = ctypes.create_string_buffer(size.value)
     if libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, buffer, ctypes.byref(size), None, 0):
         return None  # CTL_KERN, KERN_PROCARGS2
-    raw = ctypes.string_at(buffer, size.value)
-    if len(raw) < 4:
+    return ctypes.string_at(buffer, size.value)
+
+
+def _split_darwin_process_args(raw):
+    if raw is None or len(raw) < 4:
         return None
     count = int.from_bytes(raw[:4], sys.byteorder)
     # argc, the executable path, NUL padding, then argv.
@@ -57,9 +60,51 @@ def _darwin_argv(pid):
         end = raw.find(b"\0", index)
         if end < 0:
             return None
-        values.append(raw[index:end].decode("utf-8", "surrogateescape"))
+        values.append(raw[index:end])
         index = end + 1
-    return values
+    return values, raw[index:]
+
+
+def _darwin_argv(pid):
+    parts = _split_darwin_process_args(_darwin_process_args(pid))
+    if parts is not None:
+        return [value.decode("utf-8", "surrogateescape") for value in parts[0]]
+
+
+def same_path(left, right) -> bool:
+    """Compare absolute paths by the filesystem object they designate."""
+    if not os.path.isabs(left) or not os.path.isabs(right):
+        return False
+    try:
+        return os.path.realpath(left) == os.path.realpath(right) or os.path.samefile(left, right)
+    except (OSError, ValueError):
+        return False
+
+
+def environment_matches(pid: int, markers: dict[str, str]) -> bool | None:
+    """Compare inherited path markers. None means the environment was unavailable."""
+    try:
+        if sys.platform == "darwin":
+            parts = _split_darwin_process_args(_darwin_process_args(pid))
+            if parts is None or not parts[1] or parts[1].startswith(b"\0"):
+                return None
+            data = parts[1].split(b"\0\0", 1)[0]
+        elif sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/environ", "rb") as stream:
+                data = stream.read(_ARGV_LIMIT + 1)
+            if len(data) > _ARGV_LIMIT:
+                return None
+        else:
+            return None
+    except (OSError, OverflowError, ValueError):
+        return None
+    expected = {os.fsencode(key): value for key, value in markers.items()}
+    found = {}
+    for entry in data.split(b"\0"):
+        key, _, value = entry.partition(b"=")
+        if key in expected:
+            found[key] = value
+    return all(key in found and same_path(os.fsdecode(found[key]), path) for key, path in expected.items())
 
 
 def _linux_argv(pid):

@@ -144,7 +144,7 @@ def retired_signals(tmp_path, monkeypatch):
     monkeypatch.setenv('AGENTSTACK_PERSISTENT_DELIVER', str(tmp_path / 'no-headless-helper'))
     source = (ROOT / 'hooks/watch_agent_mail_signals.sh').read_text()
     # Execute the real delivery functions once; no service/lock or watch loop.
-    source = source[:source.index('if command -v fswatch &>/dev/null; then')]
+    source = source[:source.index('watch_backend=""')]
     source = source.replace('\nacquire_lock\n', '\n# fixture: no service lock\n')
     install_root = home / '.agentstack'
     copy_client_library(install_root)

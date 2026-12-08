@@ -60,6 +60,10 @@ def _dry_run(tmp: pathlib.Path, platform: str) -> subprocess.CompletedProcess:
     _write_command(fake_bin, "uname", f"#!/bin/sh\nprintf '%s\\n' {'Linux' if platform.startswith('Linux') else platform}\n")
     if platform == "Linux":
         _write_command(fake_bin, "systemctl", "#!/bin/sh\nexit 0\n")
+    elif platform == "Darwin":
+        # A Linux CI host has no macOS launchctl; the dry-run only needs the
+        # capability to be present so it can plan the launchd trigger.
+        _write_command(fake_bin, "launchctl", "#!/bin/sh\nexit 0\n")
     # platform == "LinuxNoSystemd": uname says Linux and no systemctl stub is
     # written, so `command -v systemctl` fails and the autostart has nowhere to
     # register. (An unknown kernel is rejected by preflight before this point.)
@@ -102,6 +106,14 @@ def test_linux_install_plans_a_systemd_autostart_for_mail():
 
 def test_a_host_without_a_service_manager_says_mail_will_not_restart():
     """A missing autostart must be announced, not silently skipped."""
+    if shutil.which("systemctl"):
+        # The dry-run builds PATH from the host, so on a Linux host with a real
+        # systemctl we cannot demonstrate a host that has none.
+        try:
+            import pytest
+        except ImportError:
+            return
+        pytest.skip("host systemctl cannot be hidden from the dry-run PATH")
     with tempfile.TemporaryDirectory() as td:
         r = _dry_run(pathlib.Path(td), "LinuxNoSystemd")
     combined = r.stdout + r.stderr
@@ -561,41 +573,34 @@ def _fake_manager_bin(tmp: pathlib.Path, platform: str, *, fail: bool = False) -
     fake.mkdir()
     log = tmp / "manager.log"
     _write_command(fake, "uname", f"#!/bin/sh\nprintf '%s\\n' {platform}\n")
+    bootstrap_result = "exit 1" if fail else "exit 0"
     _write_command(
         fake,
         "launchctl",
         "#!/bin/sh\n"
         f'printf "launchctl %s\\n" "$*" >> {log}\n'
-        + (
-            "exit 1\n"
-            if fail
-            else f"""case "$1" in
-  enable)
-    touch '{tmp / "launchctl-enabled"}'
-    ;;
-  bootout)
-    touch '{tmp / "launchctl-pending"}'
-    echo 0 > '{tmp / "launchctl-print-count"}'
-    ;;
-  print)
-    if [ -f '{tmp / "launchctl-pending"}' ]; then
-      current=$(cat '{tmp / "launchctl-print-count"}')
-      if [ "$current" -lt 2 ]; then
-        echo $((current + 1)) > '{tmp / "launchctl-print-count"}'
-        exit 0
-      fi
-      rm -f '{tmp / "launchctl-pending"}'
-    fi
-    exit 1
-    ;;
-  bootstrap)
-    [ -f '{tmp / "launchctl-enabled"}' ] || exit 5
-    [ ! -f '{tmp / "launchctl-pending"}' ] || exit 5
-    ;;
-esac
-exit 0
-"""
-        ),
+        "case \"$1\" in\n"
+        f"  enable) touch '{tmp / 'launchctl-enabled'}' ;;\n"
+        f"  bootout) touch '{tmp / 'launchctl-pending'}'; echo 0 > '{tmp / 'launchctl-print-count'}' ;;\n"
+        "  print)\n"
+        "    case \"$2\" in gui/*/*) ;; *) exit 90 ;; esac\n"
+        f"    if [ -f '{tmp / 'launchctl-pending'}' ]; then\n"
+        f"      current=$(cat '{tmp / 'launchctl-print-count'}')\n"
+        "      if [ \"$current\" -lt 2 ]; then\n"
+        f"        echo $((current + 1)) > '{tmp / 'launchctl-print-count'}'\n"
+        "        exit 0\n"
+        "      fi\n"
+        f"      rm -f '{tmp / 'launchctl-pending'}'\n"
+        "    fi\n"
+        '    domain="${2%/*}"\n'
+        """    printf 'Could not find service "%s" in domain for user gui: %s\\n' "${2##*/}" "${domain#gui/}" >&2\n"""
+        "    exit 113 ;;\n"
+        "  bootstrap)\n"
+        f"    [ -f '{tmp / 'launchctl-enabled'}' ] || exit 5\n"
+        f"    [ ! -f '{tmp / 'launchctl-pending'}' ] || exit 5\n"
+        f"    {bootstrap_result} ;;\n"
+        "esac\n"
+        "exit 0\n",
     )
     _write_command(
         fake,
@@ -608,7 +613,7 @@ exit 0
     # only through this directory so nothing else leaks in.
     for name in ("sed", "cat", "mkdir", "rm", "dirname", "basename", "printf",
                  "id", "python3", "awk", "ps", "kill", "mv", "cp", "chmod",
-                 "sleep", "touch", "stat", "head", "tr"):
+                 "sleep", "touch", "stat", "head", "tr", "grep"):
         real = shutil.which(name)
         if real:
             (fake / name).symlink_to(real)
@@ -641,10 +646,14 @@ def _run_enable(tmp: pathlib.Path, platform: str, *, fail: bool = False) -> tupl
         "AGENT_MAIL_AUTOSTART_PATH=\n"
         "say() { printf 'SAY %s\\n' \"$*\"; }\n"
         "warn() { printf 'WARN %s\\n' \"$*\"; }\n"
+        "die() { printf 'DIE %s\\n' \"$*\" >&2; exit 1; }\n"
         "plan() { :; }\n"
+        f". '{ROOT / 'scripts/lib/launchd_helpers.sh'}'\n"
         f"eval \"$(sed -n '/^mail_autostart_environment()/,/^}} # end mail_autostart_environment/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^render_mail_autostart_unit()/,/^}} # end render_mail_autostart_unit/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^wait_for_launchd_unload()/,/^}} # end wait_for_launchd_unload/p' {INSTALLER})\"\n"
+        f"eval \"$(sed -n '/^restore_launchd_plist()/,/^}}$/p' {INSTALLER})\"\n"
+        f"eval \"$(sed -n '/^validate_launchd_plist_backup()/,/^}}$/p' {INSTALLER})\"\n"
         f"eval \"$(sed -n '/^enable_mail_autostart()/,/^}}$/p' {INSTALLER})\"\n"
         "enable_mail_autostart\n"
         'printf "KIND=%s\\nPATH_OUT=%s\\n" "$AGENT_MAIL_AUTOSTART_KIND" "$AGENT_MAIL_AUTOSTART_PATH"\n',

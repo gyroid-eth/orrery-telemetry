@@ -87,6 +87,10 @@ def _is_human_turn(row: dict) -> bool:
     return isinstance(content, str)
 
 
+def parent_mail_recipient(parent: str) -> str:
+    return f"@{parent}" if "@" in parent and not parent.startswith("@") else parent
+
+
 class FirstTurn:
     """The first turn after the launch prompt, fed one transcript row at a time."""
 
@@ -119,7 +123,9 @@ class FirstTurn:
                             and self.parent_agent_id in recipients)
                     else:
                         recipients=data.get("to")
-                        addressed=isinstance(recipients,list) and (not self.parent or self.parent in recipients)
+                        addressed = isinstance(recipients, list) and (
+                            not self.parent or parent_mail_recipient(self.parent) in recipients
+                        )
                     if addressed:self.report_ids.add(str(block.get("id", "")))
         text = _content_text(content)
         if text:
@@ -384,7 +390,7 @@ def send_notice(kind: str, child: str, parent: str, wait: int, text: str) -> str
     if not token:
         return "the child's token is empty"
     subject, body = notice(kind, child, parent, wait, text)
-    arguments = {"project_key": project_key, "sender_name": child, "to": [parent],
+    arguments = {"project_key": project_key, "sender_name": child, "to": [parent_mail_recipient(parent)],
                  "subject": subject, "body_md": body, "sender_token": token,
                  "importance": "normal" if kind in {"started", "thinking"} else "high"}
     parsed = urlparse(url)

@@ -96,3 +96,145 @@ console.log(JSON.stringify({widths:els.edge.slice(0,3).map(e=>e.ln.attrs['stroke
     assert got['counts']==[8,3]
     assert got['nodes']==[{'name':'A','role':'parent'},{'name':'D','role':'none'},
                           {'name':'C','role':'child'},{'name':'B','role':'both'}]
+
+
+def test_grid_repulsion_matches_ordered_all_pairs():
+    """Compare the full simulation step, not just the selected pair set."""
+    result = node("""
+const assert=require('node:assert/strict');
+const params={L:100,KR:35000,GR:.1,KS:.04},dims={w:40000,h:40000};
+function reference(m,edges,spawn,cool){
+  const arr=[...m.values()],{L,KR,GR,KS}=params,{w,h}=dims;
+  for(let i=0;i<arr.length;i++)for(let j=i+1;j<arr.length;j++){
+    const a=arr[i],b=arr[j];
+    const dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy||1;
+    if(d2<90000){
+      const f=KR/d2,d=Math.sqrt(d2),ux=dx/d*f,uy=dy/d*f;
+      if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+      if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+    }
+  }
+  for(const [list,k] of [[edges,KS],[spawn,.026]])for(const e of list){
+    const a=m.get(e.source),b=m.get(e.target);if(!a||!b)continue;
+    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
+    const f=(d-L)*k,ux=dx/d*f,uy=dy/d*f;
+    if(!a.fixed){a.vx+=ux;a.vy+=uy;}
+    if(!b.fixed){b.vx-=ux;b.vy-=uy;}
+  }
+  let move=0;
+  for(const g of arr){
+    if(g.fixed)continue;
+    const ox=g.x,oy=g.y;
+    g.vx+=(w/2-g.x)*GR*0.04;
+    g.vy+=(h/2-g.y)*GR*0.04;
+    g.vx*=.86*cool;g.vy*=.86*cool;
+    g.x+=Math.max(-18,Math.min(18,g.vx));
+    g.y+=Math.max(-18,Math.min(18,g.vy));
+    g.x=Math.max(76,Math.min(w-76,g.x));
+    g.y=Math.max(36,Math.min(h-66,g.y));
+    move=Math.max(move,Math.hypot(g.x-ox,g.y-oy));
+  }
+  return move;
+}
+let seed=42;
+const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+const edges=[{source:'0',target:'2'},{source:'3',target:'0'},{source:'missing',target:'0'}];
+const spawn=[{source:'7',target:'12'}];
+let steps=0;
+for(const [size,kind] of [[0,'small'],[8,'small'],[1023,'threshold'],
+    [1024,'normal'],[1500,'normal'],[1024,'dense'],[1024,'unsafe'],[1024,'nonfinite']]){
+  const points=new Map();
+  for(let i=0;i<size;i++){
+    const spread=kind==='dense'?100:25000;
+    points.set(String(i),{x:rand()*spread-200,y:rand()*spread-200,
+      vx:rand()-.5,vy:rand()-.5,fixed:i%11===0});
+  }
+  // Exact cutoff, just inside/outside, negative and positive cell boundaries,
+  // diagonal neighbors, coincident nodes, and fixed/unfixed pairs.
+  const boundary=[[-512,0],[-512,0],[-212,0],[-212.00001,0],
+    [-211.99999,0],[511.9999,511.9999],[512,512],[812,512],
+    [811.99999,512],[812.00001,512],[-.000001,512],[0,512]];
+  if(kind!=='dense')boundary.slice(0,size).forEach(([x,y],i)=>{
+    Object.assign(points.get(String(i)),{x,y});
+  });
+  if(kind==='unsafe')points.get('0').x=2**45;
+  if(kind==='nonfinite')points.get('1').x=NaN;
+  const expected=new Map([...points].map(([k,v])=>[k,{...v}]));
+  const actual=new Map([...points].map(([k,v])=>[k,{...v}]));
+  for(const cool of [1,.9,.7]){
+    const want=reference(expected,edges,spawn,cool);
+    const got=c.step(actual,edges,spawn,dims,params,cool);
+    assert.deepStrictEqual(got,want,kind+' maxMove');
+    assert.deepStrictEqual(actual,expected,kind+' node state');
+    steps++;
+  }
+}
+console.log(JSON.stringify(steps));
+""")
+    assert result == 24
+
+
+def test_collision_resolution_uses_the_name_width_when_labels_are_known():
+    """A wide name needs more room than the portrait radius alone provides."""
+    got=node("""
+const map=new Map([
+ ['A',{x:100,y:100,_labelWidth:160}],
+ ['B',{x:120,y:100,_labelWidth:160}],
+]);
+c.separateNodes(map,40);
+const [a,b]=[...map.values()];
+console.log(JSON.stringify({dx:Math.abs(a.x-b.x),dy:Math.abs(a.y-b.y)}));
+""")
+    # Either axis may resolve the overlap, but the boxes must no longer overlap:
+    # names are 160 wide and the label band is ~54 tall.
+    assert got['dx'] >= 159.9 or got['dy'] >= 53.9
+
+
+def test_names_are_lifted_above_medallions_and_follow_the_node():
+    """The label layer must be after every medallion but below attention glyphs."""
+    got=node("""
+class El{
+ constructor(tag,attrs={}){this.tag=tag;this.attrs={...attrs};this.children=[];this.parent=null;}
+ setAttribute(k,v){this.attrs[k]=String(v);}
+ getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null;}
+ appendChild(e){if(e.parent)e.parent.children=e.parent.children.filter(x=>x!==e);this.children.push(e);e.parent=this;return e;}
+ insertBefore(e,before){if(e.parent)e.parent.children=e.parent.children.filter(x=>x!==e);const i=this.children.indexOf(before);this.children.splice(i<0?this.children.length:i,0,e);e.parent=this;return e;}
+ removeChild(e){this.children=this.children.filter(x=>x!==e);if(e.parent===this)e.parent=null;return e;}
+ remove(){if(this.parent)this.parent.removeChild(this);}
+ get firstChild(){return this.children[0]||null;}
+ get lastElementChild(){return this.children[this.children.length-1]||null;}
+ get nextSibling(){if(!this.parent)return null;const i=this.parent.children.indexOf(this);return this.parent.children[i+1]||null;}
+ addEventListener(){}
+ querySelectorAll(){return [];}
+ querySelector(){return null;}
+}
+global.document={createElementNS:(_,t)=>new El(t)};
+function render(name,g){
+ const grp=new El('g',{class:'node '+(g.state||'run')});
+ const text=new El('text',{x:'0',y:'29','text-anchor':'middle'});
+ text.__orreryName=true;text.textContent=name;grp.appendChild(text);
+ return grp;
+}
+const svg=new El('svg');
+const map=new Map([
+ ['A',{x:100,y:100,state:'finished'}],
+ ['B',{x:240,y:100,state:'run',running:true,actState:'question'}],
+]);
+const els=c.buildElements(svg,map,[],[],{widthMultiplier:1,render,events:{}});
+c.paint(map,els,13);
+const order=svg.children.map(el=>el.attrs.class||el.tag);
+const layer=els.labelLayer;
+console.log(JSON.stringify({
+ order,
+ labels:layer.children.length,
+ boxes:layer.children.map(box=>[box.attrs['data-label-for'],box.getAttribute('transform'),box.children[0].textContent]),
+ attention:svg.children.findIndex(el=>el.__orreryAttention),
+ layerAt:svg.children.indexOf(layer),
+}));
+""")
+    assert got['labels']==2
+    assert got['order'][0]=='node finished'
+    assert got['layerAt']<got['attention']
+    assert [box[0] for box in got['boxes']]==['A','B']
+    assert got['boxes'][0][1]=='translate(100.0 100.0)'
+    assert [box[2] for box in got['boxes']]==['A','B']

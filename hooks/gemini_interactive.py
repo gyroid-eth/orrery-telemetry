@@ -64,9 +64,9 @@ ACTIVITY = {"idle": "wait", "working": "work", "tool_use": "work",
             "reviewing": "ask"}
 CONVERSATION_UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 # Keep in step with the session-bound proxy exposed to Codex children.
-MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "acknowledge_message",
-              "reserve_files", "renew_reservations", "release_reservations",
-              "runtime_status", "show_files", "whois")
+MAIL_TOOLS = ("bootstrap", "fetch_inbox", "send_message", "reply_message",
+              "acknowledge_message", "reserve_files", "renew_reservations",
+              "release_reservations", "runtime_status", "show_files", "whois")
 
 
 def _home():
@@ -405,8 +405,6 @@ def _guard_config(cwd):
 
 
 def write_headless_consent_hook(cwd):
-    if sys.platform != "darwin":
-        return
     path = _guard_config(cwd)
     if path.exists() or path.is_symlink():
         raise ValueError("The worktree already has .agents/hooks.json")
@@ -475,7 +473,7 @@ def launch_parent(state):
     if state["gemini_launch"].get("standalone") is True and parent is None:
         return ""
     if (not state["gemini_launch"].get("standalone") and isinstance(parent, str)
-            and child_resume.PROXY_AGENT_NAME.fullmatch(parent)):
+            and child_resume.PROXY_PARENT_AGENT.fullmatch(parent)):
         return parent
     raise ValueError("Antigravity launch parent does not match its saved settings")
 
@@ -538,7 +536,23 @@ def validate_launch_config(plan):
     child_tools.agy_validate_selection(_tool_selection(plan), cwd=plan["cwd"])
 
 
-def _configure_launch_directory(directory, plan, mcp):
+def _configure_launch_directory(directory, plan, mcp, *, allow_leftover_dir=False):
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("Antigravity launch configuration is a symlink; refusing to follow it")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Antigravity launch configuration is not a directory")
+        if not allow_leftover_dir:
+            raise FileExistsError(f"Antigravity launch configuration already exists: {directory}")
+        if info.st_uid != os.getuid():
+            raise PermissionError("Antigravity launch configuration is owned by another user")
+        # Only a resume may rebuild a stopped launch's leftover directory; a
+        # first spawn keeps failing on the same name as before.
+        shutil.rmtree(directory)
     directory.mkdir(mode=0o700)
     try:
         child_resume._atomic_json(directory / ".agents" / "mcp_config.json", mcp)
@@ -677,6 +691,8 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
     instructions = []
     if managed_mail:
         recipient = parent or "<recipient agent name>"
+        if "@" in recipient and not recipient.startswith("@"):
+            recipient = f"@{recipient}"
         arguments = json.dumps({"to": [recipient], "subject": "<subject>", "body_md": "<message>"})
         instructions.append(
             "For ORRERY Mail, use the registered `orrery-mail` MCP tool `send_message` "
@@ -1073,7 +1089,8 @@ def run(runtime, name, task_file=None, conversation=None):
             _eager_managed_servers(mcp, spec, screen_mode)
             if private_config:
                 directory = path.with_suffix(".agy-config")
-                _configure_launch_directory(directory, plan, mcp)
+                _configure_launch_directory(directory, plan, mcp,
+                                            allow_leftover_dir=conversation is not None)
                 config_dir = directory
             else:
                 child_resume._atomic_json(mcp_path, mcp)
@@ -1128,6 +1145,8 @@ def run(runtime, name, task_file=None, conversation=None):
             ego_cleanup.close()
             env = child_tools.ego_launch_environment(env)
             status_path.unlink(missing_ok=True)
+            if private_config and config_dir is None:
+                env["AGENTSTACK_PRESERVE_AGY_CONFIG"] = "1"
             subprocess.run(["/bin/bash", str(_home() / "hooks" / "cleanup-child-agent.sh"), name],
                            env=env, check=False)
 
@@ -1362,7 +1381,8 @@ def _run_guard_hooks(checks, payload, cwd, *, overwrite=None):
             return {"decision": "deny", "reason": f"ORRERY hook timed out ({hook})"}
         if result.returncode:
             reason = getattr(result, "stderr", "").strip()
-            if hook == "deny-llm-key-read.py" and reason.startswith("MACOS_CONSENT_DENIED:"):
+            if hook == "deny-llm-key-read.py" and reason.startswith((
+                    "MACOS_CONSENT_DENIED:", "TMUX_KILL_SERVER_DENIED:")):
                 return {"decision": "deny", "reason": reason}
             return {"decision": "deny", "reason": f"ORRERY blocked this action ({hook})"}
     return {"decision": "allow", **({"overwrite": overwrite} if overwrite else {})}

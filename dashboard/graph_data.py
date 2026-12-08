@@ -276,6 +276,31 @@ def _has_column(con: sqlite3.Connection, table: str, column: str) -> bool:
     return any(row[1] == column for row in con.execute(f"PRAGMA table_info({table})"))
 
 
+def _local_agent_filter(con: sqlite3.Connection, alias: str = "") -> str:
+    """SQL predicate excluding peer-mail shadow rows from local graph/mail reads."""
+    prefix = f"{alias}." if alias else ""
+    clause = f"instr({prefix}name, '@') = 0"
+    if _has_column(con, "agents", "program"):
+        clause += f" AND COALESCE({prefix}program, '') != 'peer-mail'"
+    return clause
+
+
+def _mobile_party_filter(con: sqlite3.Connection, alias: str, allowed) -> tuple[str, list]:
+    """Local-party predicate; an explicitly paired peer name is let through."""
+    prefix = f"{alias}."
+    clause = _local_agent_filter(con, alias)
+    values = list(allowed)
+    if values:
+        clause = (f"({clause} OR lower({prefix}name) IN "
+                  f"({','.join('lower(?)' for _ in values)}))")
+    return clause, values
+
+
+def _mobile_match(column: str, value: str) -> str:
+    """Shadow names match case-insensitively; local names keep exact matching."""
+    return f"lower({column})=lower(?)" if "@" in value else f"{column}=?"
+
+
 def _resolve_project_id(con) -> int:
     """明示keyを解決し、未指定の場合だけ既定projectを使う。"""
     verified_id = getattr(con, "mail_project_id", None)
@@ -311,15 +336,16 @@ def mobile_mail_metadata(
     checked = int(time.time() if now is None else now)
     lower = checked - windows[window] if windows[window] is not None else None
     epoch = _sql_epoch('m.created_ts')
+    local_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
     cte = f'''WITH delivery AS (
         SELECT m.id AS message_id, mr.agent_id AS recipient_id,
                sa.name AS source, ra.name AS target, mr.kind AS kind,
                {epoch} AS event_at
         FROM messages m
-        JOIN message_recipients mr ON mr.message_id=m.id
-        JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
-        JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
-        WHERE m.project_id=? AND mr.kind IN ('to','cc')
+        CROSS JOIN message_recipients mr ON mr.message_id=m.id
+        CROSS JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
+        CROSS JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
+        WHERE m.project_id=? AND mr.kind IN ('to','cc') AND {local_filter}
     ) '''
     bounds = 'event_at IS NOT NULL AND event_at<=?'
     args = [project_id, checked]
@@ -412,22 +438,32 @@ def _mobile_scope(con,pid):
     return hashlib.sha256(repr((_MOBILE_NONCE,pid,identity)).encode()).hexdigest()[:32]
 
 
-def _mobile_delivery(con,pid,window,now,pair=None,direction='both'):
-    try:from dashboard.mobile_projection import WINDOWS, name
-    except ModuleNotFoundError:from mobile_projection import WINDOWS, name
+def _mobile_delivery(con,pid,window,now,pair=None,direction='both',shadow=None,include_shadow=False):
+    try:from dashboard.mobile_projection import WINDOWS, endpoint
+    except ModuleNotFoundError:from mobile_projection import WINDOWS, endpoint
     if window not in WINDOWS:raise ValueError('invalid_window')
     if direction not in {'both','forward','reverse'}:raise ValueError('invalid_direction')
-    args=[pid,int(now)]
+    allowed=[n for n in (pair or ()) if '@' in n]
+    if shadow is not None:allowed.append(endpoint(shadow,shadow=True))
+    if include_shadow:
+        # The activity list asks for the other machine's rows as well; this is
+        # not an ordinary local read and never feeds the graph aggregates.
+        local_filter='1=1';filter_args=[]
+    else:
+        sa,sargs=_mobile_party_filter(con,'sa',allowed);ra,rargs=_mobile_party_filter(con,'ra',allowed)
+        local_filter=f'{sa} AND {ra}';filter_args=[*sargs,*rargs]
+    args=[pid,*filter_args,int(now)]
     bounds='event_at IS NOT NULL AND event_at<=?'
     if WINDOWS[window] is not None:
         bounds+=' AND event_at>=?';args.append(int(now)-WINDOWS[window])
     if pair is not None:
         if len(pair)!=2:raise ValueError('invalid_pair')
-        a,b=map(name,pair)
+        a,b=(endpoint(n,shadow=True) for n in pair)
         if a==b and direction!='both':raise ValueError('invalid_direction')
-        if direction=='both':bounds+=' AND ((source=? AND target=?) OR (source=? AND target=?))';args.extend((a,b,b,a))
+        if direction=='both':bounds+=f' AND (({_mobile_match("source",a)} AND {_mobile_match("target",b)}) OR ({_mobile_match("source",b)} AND {_mobile_match("target",a)}))';args.extend((a,b,b,a))
         else:
-            bounds+=' AND source=? AND target=?';args.extend((a,b) if direction=='forward' else (b,a))
+            s,t=(a,b) if direction=='forward' else (b,a)
+            bounds+=f' AND {_mobile_match("source",s)} AND {_mobile_match("target",t)}';args.extend((s,t))
     elif direction!='both':raise ValueError('invalid_pair')
     cte=f'''WITH delivery AS (
         SELECT m.id AS message_id,mr.agent_id AS recipient_id,sa.name AS source,ra.name AS target,
@@ -435,7 +471,7 @@ def _mobile_delivery(con,pid,window,now,pair=None,direction='both'):
         FROM messages m JOIN message_recipients mr ON mr.message_id=m.id
         JOIN agents sa ON sa.id=m.sender_id AND sa.project_id=m.project_id
         JOIN agents ra ON ra.id=mr.agent_id AND ra.project_id=m.project_id
-        WHERE m.project_id=? AND mr.kind IN ('to','cc')) '''
+        WHERE m.project_id=? AND mr.kind IN ('to','cc') AND {local_filter}) '''
     return cte,bounds,args
 
 
@@ -445,11 +481,11 @@ def _mobile_event(pid,row):
             'source':source,'target':target,'kind':kind,'event_at':stamp,'count':1}
 
 
-def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both'):
+def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both',include_shadow=False):
     now=time.time() if now is None else now
     registry=MOBILE_MAIL_CURSORS if cursors is None else cursors
     scope=_mobile_scope(con,pid)
-    cte,bounds,args=_mobile_delivery(con,pid,window,now,pair,direction)
+    cte,bounds,args=_mobile_delivery(con,pid,window,now,pair,direction,include_shadow=include_shadow)
     size=200
     if cursor is not None:
         (mid,rid,stamp),size,_=registry.resolve(cursor,scope,window,pair=pair,direction=direction)
@@ -482,12 +518,12 @@ def _mobile_content(con,pid,mid):
     return value,revision
 
 
-def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None):
+def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None,shadow=None):
     try:from dashboard.mobile_projection import EVENT_KEY
     except ModuleNotFoundError:from mobile_projection import EVENT_KEY
     if not isinstance(key,str) or not EVENT_KEY.fullmatch(key) or mode not in {'content','revision','subject'}:raise ValueError('invalid_event')
     now=time.time() if now is None else now
-    cte,bounds,args=_mobile_delivery(con,pid,window,now)
+    cte,bounds,args=_mobile_delivery(con,pid,window,now,shadow=shadow)
     scope=_mobile_scope(con,pid)
     con.create_function('mobile_event_key',2,lambda mid,rid:hashlib.sha256(f'{pid}:{mid}:{rid}'.encode()).hexdigest()[:32],deterministic=True)
     with mobile_mail_read(con):
@@ -648,12 +684,13 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 "retired_at" if _has_column(con, "agents", "retired_at")
                 else "NULL AS retired_at"
             )
+            local_node_filter = _local_agent_filter(con)
             cur.execute(
                 f"""
-                SELECT name, program, model, task_description,
+                SELECT id, name, program, model, task_description,
                        {retired_select}, last_active_ts, inception_ts
                 FROM agents
-                WHERE project_id = ?
+                WHERE project_id = ? AND {local_node_filter}
                 """,
                 (PROJECT_ID,),
             )
@@ -673,6 +710,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                     diagnostics=diagnostics,
                 )
                 nodes.append({
+                    "_mail_agent_id": r["id"],
                     "name": r["name"],
                     "model": r["model"],
                     "program": r["program"],
@@ -689,6 +727,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         if not lineage_only:
             edge_epoch = _sql_epoch("m.created_ts")
             edge_invalid = _sql_invalid("m.created_ts")
+            local_pair_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
             cur.execute(
                 f"""
                 WITH pair AS (
@@ -707,6 +746,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
                 FROM pair p
                 JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
                 JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
+                WHERE {local_pair_filter}
                 GROUP BY sa.name, ra.name, p.kind
                 """,
                 (PROJECT_ID, PROJECT_ID, PROJECT_ID),
@@ -736,6 +776,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         message_epoch = _sql_epoch("m.created_ts")
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
+        local_spawn_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
         cur.execute(
             f"""
             WITH inbound AS (
@@ -749,6 +790,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             JOIN agents sa ON sa.id = m.sender_id
             WHERE m.project_id = ?
               AND sa.id <> mr.agent_id
+              AND {local_spawn_filter}
             )
             SELECT child, parent, ts, imp, c_inc, p_inc
             FROM inbound
@@ -801,4 +843,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
 
 
 if __name__ == "__main__":
-    print(json.dumps(build_graph(), ensure_ascii=False))
+    graph = build_graph()
+    for node in graph["nodes"]:
+        node.pop("_mail_agent_id", None)
+    print(json.dumps(graph, ensure_ascii=False))

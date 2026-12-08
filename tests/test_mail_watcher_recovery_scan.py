@@ -1,17 +1,16 @@
 """The mail watcher's recovery scan, and what it may treat as a delivered signal.
 
-On Linux, fswatch's inotify backend adds recursive watches itself: a signal
-written into a recipient folder that was just created is reported late or not
-at all (inotify(7), "Limitations and caveats"). The watcher removes that folder
-after each delivery, so on WSL nearly every message waited for the 30-second
-periodic scan (2026-09-29). The scan is now 2 seconds on Linux and stays 30 on
-macOS.
+On Linux, inotifywait adds recursive watches itself: a signal
+written into a recipient folder that was just created can be missed
+(inotify(7), "Limitations and caveats"). Linux keeps its two-second recovery
+scan for that first message. The watcher leaves the recipient directory in
+place so subsequent atomic renames can be picked up by the existing watch.
 
 The end-to-end cases run the real hooks/watch_agent_mail_signals.sh against a
-fake `uname` (so either OS path runs on any CI host), a fake fswatch that
+fake `uname` (so either OS path runs on any CI host), a fake event backend that
 writes signals and prints the events it chooses, and a fake delivery helper.
-Nothing touches a real Mail server, tmux or runtime. The last test uses the
-real fswatch on Linux only.
+Nothing touches a real Mail server, tmux or runtime. Other cases use real
+inotifywait or fswatch to cover the recovery race and delivery after an atomic rename.
 """
 from __future__ import annotations
 
@@ -50,7 +49,7 @@ def _fake_uname(bin_dir: pathlib.Path, system: str) -> None:
 
 def _scan_interval(tmp_path: pathlib.Path, system: str, override: str | None = None) -> str:
     source = WATCHER.read_text(encoding="utf-8")
-    start = source.index('case "$(uname -s 2>/dev/null || true)" in')
+    start = source.index('WATCH_PLATFORM="$(uname -s 2>/dev/null || true)"')
     end = source.index("RETRY_COOLDOWN=30", start)
     bin_dir = tmp_path / f"bin-{system}"
     bin_dir.mkdir(exist_ok=True)
@@ -71,6 +70,25 @@ def test_linux_scans_every_two_seconds_and_macos_keeps_thirty(tmp_path):
     assert _scan_interval(tmp_path, "Darwin") == "30"
 
 
+@pytest.mark.parametrize(("system", "has_inotify", "expected"), [
+    ("Linux", True, "inotifywait"),
+    ("Linux", False, ""),
+    ("Darwin", True, "fswatch"),
+])
+def test_backend_selection_with_fswatch_always_available(tmp_path, system, has_inotify, expected):
+    source = WATCHER.read_text(encoding="utf-8")
+    start = source.index('watch_backend=""')
+    end = source.index('if [[ -n "$watch_backend" ]]; then', start)
+    _executable(tmp_path / "fswatch", "#!/bin/sh\nexit 0\n")
+    if has_inotify:
+        _executable(tmp_path / "inotifywait", "#!/bin/sh\nexit 0\n")
+    result = subprocess.run(
+        ["/bin/bash", "-c", source[start:end] + 'printf "%s" "$watch_backend"\n'],
+        env={"PATH": str(tmp_path), "WATCH_PLATFORM": system}, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout == expected
+
+
 @pytest.mark.parametrize(("override", "expected"), [
     ("5", "5"), ("08", "8"), ("0", "2"), ("abc", "2"), ("", "2"), ("-3", "2"),
 ])
@@ -84,20 +102,21 @@ def test_the_retry_cooldown_is_not_shortened_with_the_scan():
 
 # --- the watcher, end to end ---------------------------------------------------
 
-# The fake fswatch creates the signal the scenario describes and prints the
+# The fake backend creates the signal the scenario describes and prints the
 # events a racy inotify backend would. It never exits by itself.
-FAKE_FSWATCH = r'''#!/usr/bin/env python3
+FAKE_EVENT_BACKEND = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(os.environ["AGENTSTACK_SIGNALS_DIR"])
 out = pathlib.Path(os.environ["PROBE_ROOT"])
 scenario = os.environ["PROBE_SCENARIO"]
+linux = pathlib.Path(sys.argv[0]).name == "inotifywait"
 agents = root / "projects" / "p" / "agents"
 recipient = agents / "ProbeAgent"
 target = recipient / "777.signal"
 payload = json.dumps({"message": {"id": 777, "from": "ProbeSender",
                                   "subject": "probe subject", "importance": "normal"}})
 def emit(path):
-    print(str(path), flush=True)
+    print(str(path), end="\0" if linux else "\n", flush=True)
 def written():
     (out / "written.json").write_text(json.dumps({"at": time.monotonic()}))
 time.sleep(0.3)
@@ -114,6 +133,15 @@ elif scenario == "burst":                # the same message reported again and a
 elif scenario == "partial-json":         # a reader catches the write half done
     recipient.mkdir(parents=True); target.write_text('{"message": {"id": 777, "fr'); emit(target)
     time.sleep(1.0); target.write_text(payload); written(); emit(target)
+elif scenario in {"Renamed", "MovedTo"}:
+    recipient.mkdir(parents=True)
+    tmp = recipient / ".777.signal.fixture.tmp"
+    tmp.write_text(payload)
+    tmp.replace(target)
+    written()
+    flag, name = ("-e", "moved_to") if linux else ("--event", scenario)
+    if (flag, name) in zip(sys.argv, sys.argv[1:]):
+        emit(target)
 time.sleep(120)
 '''
 
@@ -132,16 +160,18 @@ with (pathlib.Path(os.environ["PROBE_ROOT"]) / "deliveries.jsonl").open("a") as 
 '''
 
 
-def _start_watcher(folder: pathlib.Path, system: str, *, fswatch: str | None, scenario: str = ""):
+def _start_watcher(folder: pathlib.Path, system: str, *, event_tool: str | None = None, scenario: str = "",
+                   scan_interval: int | None = None):
     bin_dir = folder / "bin"
     bin_dir.mkdir()
     signals_dir = folder / "signals"
-    (signals_dir / "projects").mkdir(parents=True)
+    (signals_dir / "projects").mkdir(parents=True, exist_ok=True)
     _fake_uname(bin_dir, system)
-    if fswatch is None:
-        _executable(bin_dir / "fswatch", FAKE_FSWATCH)
+    backend = "inotifywait" if system == "Linux" else "fswatch"
+    if event_tool is None:
+        _executable(bin_dir / backend, FAKE_EVENT_BACKEND)
     else:
-        os.symlink(fswatch, bin_dir / "fswatch")
+        os.symlink(event_tool, bin_dir / backend)
     _executable(bin_dir / "deliver", FAKE_DELIVER)
     _executable(bin_dir / "tmux", "#!/bin/sh\nexit 91\n")
     env = {
@@ -158,6 +188,8 @@ def _start_watcher(folder: pathlib.Path, system: str, *, fswatch: str | None, sc
         "PROBE_SCENARIO": scenario,
     }
     env.pop("AGENTSTACK_MAIL_WATCHER_SCAN_INTERVAL", None)
+    if scan_interval is not None:
+        env["AGENTSTACK_MAIL_WATCHER_SCAN_INTERVAL"] = str(scan_interval)
     log = (folder / "watcher.log").open("w")
     process = subprocess.Popen(["/bin/bash", str(WATCHER)], env=env, stdout=log,
                                stderr=subprocess.STDOUT, start_new_session=True)
@@ -184,10 +216,12 @@ def _stop(process, log) -> None:
     assert alive, "the watcher exited by itself"
 
 
-def _deliveries(folder: pathlib.Path, wait: float) -> list[dict]:
+def _deliveries(folder: pathlib.Path, wait: float, *, count: int = 1) -> list[dict]:
     path = folder / "deliveries.jsonl"
     deadline = time.monotonic() + wait
-    while time.monotonic() < deadline and not path.exists():
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().count("\n") >= count:
+            break
         time.sleep(0.05)
     time.sleep(1.5)  # let any duplicate arrive before counting
     if not path.exists():
@@ -197,7 +231,7 @@ def _deliveries(folder: pathlib.Path, wait: float) -> list[dict]:
 
 @pytest.mark.parametrize("scenario", ["new-recipient", "new-hierarchy", "late-file", "burst"])
 def test_linux_delivers_a_signal_its_file_event_never_reported_within_seconds(tmp_path, scenario):
-    process, log, _ = _start_watcher(tmp_path, "Linux", fswatch=None, scenario=scenario)
+    process, log, _ = _start_watcher(tmp_path, "Linux", scenario=scenario)
     try:
         delivered = _deliveries(tmp_path, wait=15)
     finally:
@@ -213,9 +247,19 @@ def test_linux_delivers_a_signal_its_file_event_never_reported_within_seconds(tm
 
 
 def test_a_half_written_signal_is_left_for_the_next_scan_not_delivered_empty(tmp_path):
-    process, log, _ = _start_watcher(tmp_path, "Linux", fswatch=None, scenario="partial-json")
+    process, log, _ = _start_watcher(tmp_path, "Linux", scenario="partial-json")
     try:
         delivered = _deliveries(tmp_path, wait=15)
+    finally:
+        _stop(process, log)
+    assert [d["subject"] for d in delivered] == ["probe subject"], (tmp_path / "watcher.log").read_text()
+
+
+@pytest.mark.parametrize(("system", "event"), [("Darwin", "Renamed"), ("Linux", "MovedTo")])
+def test_the_watcher_subscribes_to_atomic_rename_events(tmp_path, system, event):
+    process, log, _ = _start_watcher(tmp_path, system, scenario=event, scan_interval=60)
+    try:
+        delivered = _deliveries(tmp_path, wait=5)
     finally:
         _stop(process, log)
     assert [d["subject"] for d in delivered] == ["probe subject"], (tmp_path / "watcher.log").read_text()
@@ -224,7 +268,7 @@ def test_a_half_written_signal_is_left_for_the_next_scan_not_delivered_empty(tmp
 def test_macos_still_waits_for_its_thirty_second_scan(tmp_path):
     # The same folder-only event on macOS is not picked up within a few
     # seconds: its behaviour is unchanged by this fix.
-    process, log, signals_dir = _start_watcher(tmp_path, "Darwin", fswatch=None, scenario="new-recipient")
+    process, log, signals_dir = _start_watcher(tmp_path, "Darwin", scenario="new-recipient")
     try:
         delivered = _deliveries(tmp_path, wait=5)
         assert delivered == []
@@ -516,7 +560,7 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lea
     assert row["last_result"] == "success"
 
 
-# --- real fswatch on Linux -------------------------------------------------------
+# --- real filesystem events ---------------------------------------------------
 
 def _inotify_watches(pid: int) -> set[int]:
     inodes: set[int] = set()
@@ -529,47 +573,188 @@ def _inotify_watches(pid: int) -> set[int]:
     return inodes
 
 
-def _child_fswatch(watcher_pid: int, deadline: float) -> int:
+def _event_backend_pid(watcher_pid: int, name: str, deadline: float) -> int:
     while time.monotonic() < deadline:
-        result = subprocess.run(["pgrep", "-P", str(watcher_pid), "fswatch"], capture_output=True, text=True)
+        result = subprocess.run(["pgrep", "-P", str(watcher_pid), name], capture_output=True, text=True)
         if result.stdout.strip():
             return int(result.stdout.split()[0])
         time.sleep(0.05)
-    raise TimeoutError("the watcher did not start fswatch")
+    raise TimeoutError(f"the watcher did not start {name}")
 
 
-@pytest.mark.skipif(sys.platform != "linux" or shutil.which("fswatch") is None,
-                    reason="real inotify via fswatch: Linux with fswatch only")
-def test_real_fswatch_a_new_recipient_folder_is_delivered_within_seconds():
-    # fswatch is paused while the folder and its signal are created, so its
+NATIVE_EVENT_BACKEND = {"linux": "inotifywait", "darwin": "fswatch"}.get(sys.platform)
+
+
+@pytest.mark.skipif(not NATIVE_EVENT_BACKEND or shutil.which(NATIVE_EVENT_BACKEND) is None,
+                    reason="requires the platform's filesystem event tool")
+def test_real_event_backend_watches_atomic_renames_after_delivery():
+    system = "Linux" if sys.platform == "linux" else "Darwin"
+    with tempfile.TemporaryDirectory(prefix="orrery-watcher-rename-", dir="/tmp") as td:
+        folder = pathlib.Path(td).resolve()
+        recipient = folder / "signals" / "projects" / "p" / "agents" / "ProbeAgent"
+        recipient.mkdir(parents=True)
+        inode = recipient.stat().st_ino
+        process, log, _ = _start_watcher(folder, system, event_tool=shutil.which(NATIVE_EVENT_BACKEND), scan_interval=60)
+        try:
+            # A direct write establishes that the backend is watching before
+            # testing the rename. Retry the same ID if startup missed the write.
+            warmup = recipient / "776.signal"
+            _event_backend_pid(process.pid, NATIVE_EVENT_BACKEND, time.monotonic() + 5)
+            deadline = time.monotonic() + 10
+            while not (folder / "deliveries.jsonl").exists():
+                assert time.monotonic() < deadline, (folder / "watcher.log").read_text()
+                warmup.write_text(json.dumps({"message": {"id": 776, "subject": "warmup"}}))
+                time.sleep(0.2)
+            while warmup.exists():
+                assert time.monotonic() < deadline, (folder / "watcher.log").read_text()
+                time.sleep(0.05)
+            assert recipient.stat().st_ino == inode
+
+            staged = recipient / ".777.signal.fixture.tmp"
+            staged.write_text(json.dumps({"message": {"id": 777, "subject": "atomic rename"}}))
+            # Let the temp file's creation and update events drain first.
+            time.sleep(1.2)
+            written = time.monotonic()
+            staged.replace(recipient / "777.signal")
+            delivered = _deliveries(folder, wait=FAST_ENOUGH, count=2)
+        finally:
+            _stop(process, log)
+        assert [d["subject"] for d in delivered] == ["warmup", "atomic rename"], (folder / "watcher.log").read_text()
+        latency = delivered[-1]["at"] - written
+        print(f"{system} {NATIVE_EVENT_BACKEND}: delivered {latency:.2f}s after rename")
+        assert 0 <= latency < FAST_ENOUGH
+        assert recipient.stat().st_ino == inode
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("inotifywait") is None,
+                    reason="requires inotifywait on Linux")
+def test_real_inotifywait_a_new_recipient_folder_is_delivered_within_seconds():
+    # inotifywait is paused while the folder and its signal are created, so its
     # watch for the new folder is certainly not in place when the file lands.
     with tempfile.TemporaryDirectory(prefix="orrery-watcher-inotify-", dir="/tmp") as td:
         folder = pathlib.Path(td)
-        process, log, signals_dir = _start_watcher(folder, "Linux", fswatch=shutil.which("fswatch"))
+        process, log, signals_dir = _start_watcher(folder, "Linux", event_tool=shutil.which("inotifywait"))
         try:
             agents = signals_dir / "projects" / "p" / "agents"
             agents.mkdir(parents=True)
             deadline = time.monotonic() + 10
-            fswatch_pid = _child_fswatch(process.pid, deadline)
-            while agents.stat().st_ino not in _inotify_watches(fswatch_pid):
-                assert time.monotonic() < deadline, "fswatch never watched the agents folder"
+            backend_pid = _event_backend_pid(process.pid, "inotifywait", deadline)
+            while agents.stat().st_ino not in _inotify_watches(backend_pid):
+                assert time.monotonic() < deadline, "inotifywait never watched the agents folder"
                 time.sleep(0.05)
-            os.kill(fswatch_pid, signal.SIGSTOP)
+            os.kill(backend_pid, signal.SIGSTOP)
             try:
                 target = agents / "ProbeAgent" / "777.signal"
                 target.parent.mkdir()
-                target.write_text(json.dumps({"message": {"id": 777, "from": "ProbeSender",
-                                                          "subject": "probe subject"}}))
+                staged = target.with_name(".777.signal.fixture.tmp")
+                staged.write_text(json.dumps({"message": {"id": 777, "from": "ProbeSender",
+                                                           "subject": "probe subject"}}))
+                staged.replace(target)
                 written = time.monotonic()
             finally:
-                os.kill(fswatch_pid, signal.SIGCONT)
+                os.kill(backend_pid, signal.SIGCONT)
             delivered = _deliveries(folder, wait=15)
         finally:
             _stop(process, log)
         assert len(delivered) == 1, (folder / "watcher.log").read_text()
         latency = delivered[0]["at"] - written
-        print(f"real fswatch: delivered {latency:.2f}s after the write")
+        print(f"real inotifywait: delivered {latency:.2f}s after the write")
         assert latency < FAST_ENOUGH, delivered
+
+
+@pytest.mark.parametrize(("inventory", "expected"), [
+    ("missing", "session_not_found"),
+    ("present", "inject_failed"),
+    ("failed", "session_lookup_failed"),
+])
+def test_wrong_pane_requires_inventory_to_discard_signal(tmp_path, inventory, expected):
+    pending = tmp_path / "777.signal"
+    pending.write_text("{}")
+    info = pending.stat()
+    identity = f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}"
+    source = WATCHER.read_text(encoding="utf-8")
+    script = "".join(_function(source, name) for name in (
+        "discard_absent_signal", "state_mark_result", "deliver_worker",
+    )) + r'''
+set -euo pipefail
+STATE_FILE="$1/state.json"
+STATE_DIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    case "$1" in
+        display-message) printf '300|$1|DifferentAgent|1700000000|%%1|400\n' ;;
+        list-sessions)
+            case "$INVENTORY" in
+                missing) echo ProbeAgentLonger ;;
+                present) echo ProbeAgent ;;
+                failed) return 1 ;;
+            esac
+            ;;
+        *) return 91 ;;
+    esac
+}
+INVENTORY="$2"
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 1 "" 0 lease "$3"
+'''
+    subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path), inventory, identity],
+                   capture_output=True, text=True, check=True, timeout=12)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["ProbeAgent:777"]["last_result"] == expected
+    assert pending.exists() == (inventory != "missing")
+
+
+def test_global_tmux_flags_do_not_suppress_delivery(tmp_path):
+    tmux_bin = shutil.which("tmux")
+    if tmux_bin is None:
+        pytest.skip("requires tmux")
+    source = WATCHER.read_text(encoding="utf-8")
+    script = _function(source, "state_mark_result") + _function(source, "deliver_worker") + r'''
+set -euo pipefail
+STATE_DIR="$1"
+STATE_FILE="$1/state.json"
+TMPDIR="$1"
+PERSISTENT_DELIVER="$1/missing-headless-helper"
+GEMINI_INTERACTIVE_HELPER="$1/missing-gemini-helper"
+TMUX_TIMEOUT=5
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+log() { :; }
+tmux() {
+    if [[ "$1" == submit-input ]]; then
+        cp "$3" "$STATE_DIR/submitted"
+    else
+        "$TEST_TMUX" -L mail-flags "$@"
+    fi
+}
+deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 1
+'''
+    pending = tmp_path / "777.signal"
+    pending.write_text("{}")
+    with tempfile.TemporaryDirectory(prefix="mail-flags-", dir="/tmp") as isolated:
+        env = dict(os.environ, HOME=isolated, TMUX_TMPDIR=isolated, TEST_TMUX=tmux_bin)
+        for key in ("TMUX", "TMUX_PANE", "AGENTSTACK_MAIL_DISABLED", "AGENTSTACK_GEMINI_INTERACTIVE"):
+            env.pop(key, None)
+
+        def tmux(*args, check=True):
+            return subprocess.run([tmux_bin, "-L", "mail-flags", "-f", "/dev/null", *args],
+                                  env=env, capture_output=True, text=True, check=check, timeout=10)
+
+        try:
+            tmux("new-session", "-d", "-s", "ProbeAgent", "sleep 30")
+            for flag in ("AGENTSTACK_MAIL_DISABLED", "AGENTSTACK_GEMINI_INTERACTIVE"):
+                tmux("set-environment", "-g", flag, "1")
+                assert tmux("show-environment", "-t", "ProbeAgent", flag, check=False).returncode != 0
+            subprocess.run(["/bin/bash", "-c", script, "fixture", str(tmp_path)],
+                           env=env, capture_output=True, text=True, check=True, timeout=12)
+        finally:
+            tmux("kill-server", check=False)
+
+    assert not pending.exists()
+    assert "ORRERY Mail notification: message #777" in (tmp_path / "submitted").read_text()
 
 
 def test_a_read_receipt_marks_success_and_removes_the_signal(tmp_path):
@@ -587,7 +772,7 @@ release_delivery_lease() { echo "release:$*"; }
 log() { printf '%s\n' "$*"; }
 tmux() {
     case "$1" in
-        list-sessions) echo ProbeAgent ;;
+        list-sessions) return 91 ;;
         capture-pane) echo 'Claude Code' ;;
         display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
         show-environment) : ;;

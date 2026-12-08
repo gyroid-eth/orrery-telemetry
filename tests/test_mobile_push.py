@@ -559,3 +559,305 @@ DEMO_NAME_CASES=[
 def test_notification_name_uses_phone_demo_boundaries(name,settings,expected):
     assert push.demo_name(name,dict(on=True,**settings))==expected
     assert push.demo_name(name,dict(on=False,**settings))==name
+
+
+def test_uuid_instance_id_identity_matches_projection_and_rejects_malformed():
+    from dashboard.mobile_projection import project_agent
+    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str='4ae7652e8db94382888ba2b966981be8'
+    raw_uuid={'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':7}
+    raw_hex={'name':'SampleAgent','mail_instance_id':hex_str,'mail_agent_id':7}
+    projected=project_agent(raw_uuid)
+    assert projected['mail_instance_id']==hex_str
+    assert push.identity(raw_uuid)==push.identity(raw_hex)==push.identity(projected)==push.digest([hex_str,7])
+    for invalid in (
+        {'name':'SampleAgent','mail_instance_id':uuid_str.upper(),'mail_agent_id':7},
+        {'name':'SampleAgent','mail_instance_id':'not-a-uuid','mail_agent_id':7},
+        {'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':None},
+        {'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':True},
+        {'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':0},
+    ):
+        assert push.identity(invalid) is None
+
+
+def test_mixed_uuid_and_non_mail_roster_allows_valid_agent_toggle_and_delivery(tmp_path):
+    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str='4ae7652e8db94382888ba2b966981be8'
+    raw_roster={
+        'scope_mode':'instance',
+        'mail_instance_id':uuid_str,
+        'agents':[
+            {'name':'SampleAgent','mail_instance_id':uuid_str,'mail_agent_id':1,
+             'running':True,'act_state':'wait','retired':False,'created':10},
+            {'name':'HelperSession','mail_instance_id':uuid_str,'mail_agent_id':None,
+             'running':True,'act_state':'','retired':False,'created':11},
+            {'name':'BrokenRow','mail_instance_id':'BAD-ID','mail_agent_id':2,
+             'running':True,'act_state':'work','retired':False,'created':12},
+        ],
+    }
+    events=[{'id':'old','kind':'text','role':'assistant','text':'Previous result.'}]
+    calls=[]
+    now=[100]
+    roster_calls=[0]
+    def load_roster():
+        roster_calls[0]+=1
+        return push.project_roster(raw_roster)
+    service=push.PushService(
+        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
+        load_roster,
+        lambda name:{'events':events},
+        lambda:{'on':False,'supported':True},
+        enabled=True,
+        sender=lambda sub,payload,*_:(calls.append(copy.deepcopy(payload)),201)[1],
+        ready=lambda:True,
+        clock=lambda:now[0],
+    )
+    service.public_key()
+    _,sub=recipient()
+
+    projected=push.project_roster(raw_roster)
+    by_name={a['name']:a for a in projected}
+    assert push.identity(by_name['SampleAgent'])==push.digest([hex_str,1])
+    assert push.identity(by_name['HelperSession']) is None
+    assert push.identity(by_name['BrokenRow']) is None
+
+    saved=service.call('save',{'subscription':sub,'agent':'SampleAgent',
+                               'reply_needed':True,'finished':True,'previews':False})
+    assert saved=={'enabled':True,'reply_needed':True,'finished':True,'previews':False}
+    assert push.digest([hex_str,1]) in next(iter(service.devices.values()))['agents']
+
+    for unavailable in ('HelperSession','BrokenRow'):
+        before=roster_calls[0]
+        assert service.call('status',{'subscription':sub,'agent':unavailable})=={
+            'enabled':True,'reply_needed':True,'finished':False,'previews':False}
+        assert roster_calls[0]==before
+        with pytest.raises(push.PushError,match='agent_unavailable'):
+            service.call('save',{'subscription':sub,'agent':unavailable,
+                                 'reply_needed':True,'finished':True,'previews':False})
+
+    for act in ('wait','work'):
+        raw_roster['agents'][0]['act_state']=act
+        now[0]+=5;service.tick()
+    events.append({'id':'new','kind':'text','role':'assistant','text':'Finished.'})
+    raw_roster['agents'][0]['act_state']='wait'
+    for _ in range(2):
+        now[0]+=5;service.tick()
+    assert len(calls)==1 and calls[0]['title']=='SampleAgent — Work finished'
+
+    toggled_off=service.call('save',{'subscription':sub,'agent':'SampleAgent',
+                                     'reply_needed':True,'finished':False,'previews':False})
+    assert toggled_off['finished'] is False
+
+
+def test_duplicate_mail_identity_isolates_colliding_rows_without_stopping_push(tmp_path):
+    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str='4ae7652e8db94382888ba2b966981be8'
+    raw_roster={
+        'scope_mode':'instance',
+        'mail_instance_id':uuid_str,
+        'agents':[
+            {'name':'Alpha','mail_instance_id':uuid_str,'mail_agent_id':7,
+             'running':True,'act_state':'ask','retired':False,'created':1},
+            {'name':'Broken','mail_instance_id':uuid_str,'mail_agent_id':7,
+             'running':True,'act_state':'ask','retired':False,'created':2},
+            {'name':'Beta','mail_instance_id':uuid_str,'mail_agent_id':8,
+             'running':True,'act_state':'wait','retired':False,'created':3},
+        ],
+    }
+    calls=[]
+    now=[100]
+    service=push.PushService(
+        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
+        lambda:push.project_roster(raw_roster),
+        lambda name:{'events':[{'id':'old','kind':'text','role':'assistant','text':'Old.'}]},
+        lambda:{'on':False,'supported':True},
+        enabled=True,
+        sender=lambda sub,payload,*_:(calls.append(copy.deepcopy(payload)),201)[1],
+        ready=lambda:True,
+        clock=lambda:now[0],
+    )
+    service.public_key()
+    _,sub=recipient()
+
+    projected=push.project_roster(raw_roster)
+    by_name={a['name']:a for a in projected}
+    assert push.identity(by_name['Alpha']) is None
+    assert push.identity(by_name['Broken']) is None
+    assert push.identity(by_name['Beta'])==push.digest([hex_str,8])
+
+    for blocked in ('Alpha','Broken'):
+        with pytest.raises(push.PushError,match='agent_unavailable'):
+            service.call('save',{'subscription':sub,'agent':blocked,
+                                 'reply_needed':True,'finished':True,'previews':False})
+
+    saved=service.call('save',{'subscription':sub,'agent':'Beta',
+                               'reply_needed':True,'finished':True,'previews':False})
+    assert saved['finished'] is True
+
+    now[0]+=5;service.tick()
+    raw_roster['agents'][2]['act_state']='ask'
+    for _ in range(2):
+        now[0]+=5;service.tick()
+    assert [p['title'] for _,p in enumerate(calls)]==['Beta — Reply needed']
+
+    # Defense-in-depth: even if a custom roster bypasses project_roster with colliding I/A,
+    # colliding rows remain isolated while Beta continues to work.
+    direct_roster_calls=[0]
+    def direct_roster():
+        direct_roster_calls[0]+=1
+        return raw_roster['agents']
+    direct_service=push.PushService(
+        tmp_path/'push2','owner@example.test','https://phone.example.ts.net:9443',
+        direct_roster,
+        lambda name:{'events':[]},
+        lambda:{'on':False,'supported':True},
+        enabled=True,
+        sender=lambda *_:201,
+        ready=lambda:True,
+        clock=lambda:now[0],
+    )
+    direct_service.public_key()
+    assert direct_service.call('status',{'subscription':sub,'agent':'Alpha'})=={
+        'enabled':False,'reply_needed':True,'finished':False,'previews':False}
+    assert direct_service.call('status',{'subscription':sub,'agent':'Beta'})['enabled'] is False
+    assert direct_roster_calls[0]==0
+    with pytest.raises(push.PushError,match='agent_unavailable'):
+        direct_service.call('save',{'subscription':sub,'agent':'Alpha',
+                                    'reply_needed':True,'finished':True,'previews':False})
+    assert direct_service.call('save',{'subscription':sub,'agent':'Beta',
+                                       'reply_needed':True,'finished':True,'previews':False})['finished'] is True
+
+
+def test_scoped_instance_and_explicit_null_mail_fields_never_mint_legacy_push_id():
+    cases=[
+        {'scope_mode':'instance','agents':[{'name':'Helper','running':True}]},
+        {'scope_mode':'instance','mail_instance_id':None,'agents':[{'name':'Helper','running':True}]},
+        {'scope_mode':'project','agents':[{'name':'Helper','running':True,'mail_instance_id':None}]},
+        {'agents':[{'name':'Helper','running':True,'mail_agent_id':None}]},
+    ]
+    for raw in cases:
+        projected=push.project_roster(raw)
+        assert '_push_id' not in projected[0]
+        assert push.identity(projected[0]) is None
+
+
+def test_stale_pre_cutover_keys_at_agent_limit_are_reclaimed_on_save(tmp_path):
+    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str='4ae7652e8db94382888ba2b966981be8'
+    active_roster=[
+        {'name':'Agent0','mail_instance_id':uuid_str,'mail_agent_id':1,
+         'running':True,'act_state':'wait','retired':False},
+        {'name':'NewAgent','mail_instance_id':uuid_str,'mail_agent_id':200,
+         'running':True,'act_state':'wait','retired':False},
+    ]
+    service=push.PushService(
+        tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
+        lambda:push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':active_roster}),
+        lambda name:{'events':[]},
+        lambda:{'on':False,'supported':True},
+        enabled=True,sender=lambda *_:201,ready=lambda:True,
+    )
+    service.public_key()
+    _,sub=recipient()
+    device_id=push.digest(sub['endpoint'])
+
+    def seed_legacy_128():
+        legacy={push.digest(['legacy','/old/project',f'Agent{i}']):f'Agent{i}' for i in range(push.MAX_AGENTS)}
+        service.devices[device_id]={'subscription':sub,'reply_needed':True,'previews':False,'agents':legacy}
+        service._save()
+
+    # 1. Turning Agent0 OFF removes its stale legacy key.
+    seed_legacy_128()
+    off=service.call('save',{'subscription':sub,'agent':'Agent0',
+                             'reply_needed':True,'finished':False,'previews':False})
+    assert off['finished'] is False
+    assert len(service.devices[device_id]['agents'])==push.MAX_AGENTS-1
+    assert 'Agent0' not in service.devices[device_id]['agents'].values()
+
+    # 2. Turning Agent0 ON at 128 legacy keys replaces its stale legacy key without agent_limit.
+    seed_legacy_128()
+    on=service.call('save',{'subscription':sub,'agent':'Agent0',
+                            'reply_needed':True,'finished':True,'previews':False})
+    assert on['finished'] is True
+    assert push.digest([hex_str,1]) in service.devices[device_id]['agents']
+    assert push.digest(['legacy','/old/project','Agent0']) not in service.devices[device_id]['agents']
+    assert len(service.devices[device_id]['agents'])==push.MAX_AGENTS
+
+    # 3. Selecting an unrelated brand-new agent at 128 entries does not evict other agents'
+    # subscriptions; freeing a slot via explicit OFF on an existing agent unblocks it.
+    seed_legacy_128()
+    before_keys=dict(service.devices[device_id]['agents'])
+    with pytest.raises(push.PushError,match='agent_limit'):
+        service.call('save',{'subscription':sub,'agent':'NewAgent',
+                             'reply_needed':True,'finished':True,'previews':False})
+    assert service.devices[device_id]['agents']==before_keys
+    service.call('save',{'subscription':sub,'agent':'Agent0',
+                         'reply_needed':True,'finished':False,'previews':False})
+    new_on=service.call('save',{'subscription':sub,'agent':'NewAgent',
+                                'reply_needed':True,'finished':True,'previews':False})
+    assert new_on['finished'] is True
+    assert push.digest([hex_str,200]) in service.devices[device_id]['agents']
+    assert len(service.devices[device_id]['agents'])==push.MAX_AGENTS
+
+    # 4. 128 genuinely active agents still enforce agent_limit for a 129th active agent.
+    active_roster[:]=[
+        {'name':f'Live{i}','mail_instance_id':uuid_str,'mail_agent_id':i+1,
+         'running':True,'act_state':'wait','retired':False}
+        for i in range(push.MAX_AGENTS+1)
+    ]
+    service.devices[device_id]['agents']={
+        push.digest([hex_str,i+1]):f'Live{i}' for i in range(push.MAX_AGENTS)
+    }
+    service._save()
+    with pytest.raises(push.PushError,match='agent_limit'):
+        service.call('save',{'subscription':sub,'agent':f'Live{push.MAX_AGENTS}',
+                             'reply_needed':True,'finished':True,'previews':False})
+
+
+def test_absent_or_null_id_agent_subscription_is_never_evicted_by_other_agent_save(tmp_path):
+    uuid_str='4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str='4ae7652e8db94382888ba2b966981be8'
+    full_roster=[
+        {'name':f'Live{i}','mail_instance_id':uuid_str,'mail_agent_id':i+1,
+         'running':True,'act_state':'wait','retired':False}
+        for i in range(push.MAX_AGENTS+1)
+    ]
+    current_roster=[list(full_roster)]
+    def load_service():
+        return push.PushService(
+            tmp_path/'push','owner@example.test','https://phone.example.ts.net:9443',
+            lambda:push.project_roster({'scope_mode':'instance','mail_instance_id':uuid_str,'agents':current_roster[0]}),
+            lambda name:{'events':[]},
+            lambda:{'on':False,'supported':True},
+            enabled=True,sender=lambda *_:201,ready=lambda:True,
+        )
+    service=load_service()
+    service.public_key()
+    _,sub=recipient()
+    device_id=push.digest(sub['endpoint'])
+    live0_key=push.digest([hex_str,1])
+    service.devices[device_id]={
+        'subscription':sub,'reply_needed':True,'previews':False,
+        'agents':{push.digest([hex_str,i+1]):f'Live{i}' for i in range(push.MAX_AGENTS)},
+    }
+    service._save()
+
+    # Case A: Live0 temporarily drops out of the roster (e.g., outside 30-day window).
+    # Trying to subscribe Live128 must fail with agent_limit without evicting Live0.
+    current_roster[0]=full_roster[1:]
+    with pytest.raises(push.PushError,match='agent_limit'):
+        service.call('save',{'subscription':sub,'agent':f'Live{push.MAX_AGENTS}',
+                             'reply_needed':True,'finished':True,'previews':False})
+    assert live0_key in service.devices[device_id]['agents']
+
+    # Case B: Live0 transiently loses its mail_agent_id. Still never evicted.
+    current_roster[0]=[{**full_roster[0],'mail_agent_id':None},*full_roster[1:]]
+    with pytest.raises(push.PushError,match='agent_limit'):
+        service.call('save',{'subscription':sub,'agent':f'Live{push.MAX_AGENTS}',
+                             'reply_needed':True,'finished':True,'previews':False})
+    assert live0_key in service.devices[device_id]['agents']
+
+    # After Live0 returns and service reloads from disk, finished remains True.
+    current_roster[0]=list(full_roster)
+    reloaded=load_service()
+    assert reloaded.call('status',{'subscription':sub,'agent':'Live0'})['finished'] is True

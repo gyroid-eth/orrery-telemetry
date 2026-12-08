@@ -216,6 +216,7 @@ def wsl_ego(tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools, "_EGO_WINDOWS_PATH", binary)
     monkeypatch.setattr(child_tools.shutil, "which", lambda name: None)
     child_tools._EGO_CACHE.clear()
+    child_tools._WINDOWS_LINUX_PATH_CACHE.clear()
     return binary, anchor, socket, invalidated
 
 

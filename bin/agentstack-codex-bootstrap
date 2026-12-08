@@ -380,17 +380,65 @@ if [[ -n "$REGISTERED_AGENT_NAME" ]]; then
     echo "⚠️  Codex history binding expectation was incomplete; refusing to start." >&2
     return 1 2>/dev/null || exit 1
   fi
+  # The dashboard binds a Codex pane through the session-local launch id, not
+  # AGENT_NAME.  Write this launch's pair into this pane's session, after
+  # checking that the same target names the verified session; never use
+  # set-environment -g, which would seed the whole tmux server.
+  if [[ -n "${TMUX:-}" && -n "$TMUX_BIN" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" == "1" ]]; then
+    if [[ -z "${TMUX_PANE:-}" ]] ||
+       [[ "$("$TMUX_BIN" display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null || true)" != "$AGENT_NAME" ]] ||
+       ! "$TMUX_BIN" set-environment -t "$TMUX_PANE" AGENTSTACK_CODEX_LAUNCH_BINDING "$AGENTSTACK_CODEX_LAUNCH_BINDING" ||
+       ! "$TMUX_BIN" set-environment -t "$TMUX_PANE" AGENTSTACK_CODEX_LAUNCH_ID "$AGENTSTACK_CODEX_LAUNCH_ID"; then
+      if [[ "$CODEX_LAUNCH_KIND" == "resume" ]]; then
+        echo "⚠️  Codex launch identity could not be written to the tmux session; refusing to resume." >&2
+        return 1 2>/dev/null || exit 1
+      fi
+      echo "⚠️  Codex launch identity could not be written to the tmux session; continuing without it." >&2
+    fi
+  fi
 fi
 if [[ -n "${TMUX:-}" && -n "${AGENT_NAME:-}" && "$TMUX_IDENTITY_MATCHED" != "1" ]]; then
   return 1 2>/dev/null || exit 1
 fi
 RESUME_STATE_BEGUN=0
 RESUME_HELPER="${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}"
-if [[ -n "$REGISTERED_AGENT_NAME" && "$CODEX_LAUNCH_KIND" == "startup" ]]; then
-  # Give a standalone CLI the same bound Mail proxy as a launched child.
+if [[ -n "$REGISTERED_AGENT_NAME" && "$CODEX_LAUNCH_ORIGIN" == "standalone" ]]; then
+  # Give a standalone CLI the same bound Mail proxy as a launched child, on
+  # startup and on resume.  A resume runs in a new shell whose CODEX_HOME is
+  # the shared home again; without rebuilding this home the Bridge never
+  # observes the runtime and Mail has no identity for it.
   CODEX_PROXY_RUNNER="${AGENTSTACK_MCP_PROXY:-${AGENTSTACK_HOME_DIR:-$SCRIPT_DIR/..}/integrations/codex_app/plugin/scripts/run-mcp.sh}"
-  if CODEX_TOKEN_FILE="$(ags_registration_token_file "$AGENT_NAME")" &&
-     CODEX_SOURCE_HOME="$(CDPATH= cd -- "${CODEX_HOME:-$HOME/.codex}" && pwd -P)" &&
+  CODEX_SOURCE_HOME=""
+  if [[ "$CODEX_LAUNCH_KIND" == "resume" ]]; then
+    # The dashboard's new shell may not carry the startup CODEX_HOME.  The
+    # previous generated home's sessions link still records the shared home
+    # that holds the conversation, so prefer it over this shell's default.
+    CODEX_PREVIOUS_HOME="$RUNTIME_DIR/child-agents/$AGENT_NAME.codex-home"
+    if [[ -L "$CODEX_PREVIOUS_HOME/sessions" ]]; then
+      CODEX_PREVIOUS_SESSIONS="$(
+        readlink "$CODEX_PREVIOUS_HOME/sessions" 2>/dev/null || true
+      )"
+      case "$CODEX_PREVIOUS_SESSIONS" in
+        /*) ;;
+        "") ;;
+        *) CODEX_PREVIOUS_SESSIONS="$CODEX_PREVIOUS_HOME/$CODEX_PREVIOUS_SESSIONS" ;;
+      esac
+      if [[ -n "$CODEX_PREVIOUS_SESSIONS" &&
+            "$(basename -- "$CODEX_PREVIOUS_SESSIONS")" == "sessions" &&
+            -d "$CODEX_PREVIOUS_SESSIONS" ]]; then
+        CODEX_SOURCE_HOME="$(
+          CDPATH= cd -- "$(dirname -- "$CODEX_PREVIOUS_SESSIONS")" && pwd -P
+        )" || CODEX_SOURCE_HOME=""
+      fi
+    fi
+  fi
+  if [[ -z "$CODEX_SOURCE_HOME" ]]; then
+    CODEX_SOURCE_HOME="$(
+      CDPATH= cd -- "${CODEX_HOME:-$HOME/.codex}" && pwd -P
+    )" || CODEX_SOURCE_HOME=""
+  fi
+  if [[ -n "$CODEX_SOURCE_HOME" ]] &&
+     CODEX_TOKEN_FILE="$(ags_registration_token_file "$AGENT_NAME")" &&
      AGENT_CODEX_HOME="$(
        export AGS_REGISTERED_REGISTRATION_TOKEN
        "${AGENTSTACK_PYTHON:-python3}" "$RESUME_HELPER" build-home --standalone \

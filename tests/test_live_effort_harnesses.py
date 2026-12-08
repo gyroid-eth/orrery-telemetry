@@ -1,0 +1,190 @@
+"""Live effort on the native slash command, after the launch the user saw."""
+import os
+import runpy
+from pathlib import Path
+
+import pytest
+
+from dashboard import managed_catalog, server
+from hooks import native_server_models, opencode_go_models
+from test_dashboard_help_map import demo_page  # noqa: F401
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _runtime():
+    return runpy.run_path(str(ROOT / "bin/lib/runtime_tmux.py"))
+
+
+def _pane(monkeypatch, *, editor="claude", screen=None):
+    from _exit_terminal import ExitPane
+    runtime = _runtime()
+    submission = runtime["module_api"]("pane_submission")
+    pane = ExitPane(submission, editor=editor, screen=screen)
+    monkeypatch.setitem(submission["submit"].__globals__, "try_lock",
+                        lambda _: os.open(os.devnull, os.O_RDONLY))
+    return runtime, pane
+
+
+def _command(pane):
+    return lambda *args, **kwargs: pane.command(list(args), **kwargs)
+
+
+def test_submit_terminal_text_pastes_and_confirms(monkeypatch):
+    runtime, pane = _pane(monkeypatch)
+
+    error = runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "/effort high")
+
+    assert error is None
+    assert pane.mutations == [("paste", "/effort high"), ("send-keys", "-t", "%41", "C-m")]
+
+
+def test_submit_terminal_text_refuses_a_working_agent(monkeypatch):
+    screen = "─" * 44 + "\n❯ \n" + "─" * 44 + "\n✻ Working… (0s · esc to interrupt)\n"
+    runtime, pane = _pane(monkeypatch, screen=(screen, 1, 2))
+
+    error = runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "/effort high")
+
+    assert error == "The agent is busy. Wait for its input prompt and try again."
+    assert pane.mutations == []
+
+
+def test_submit_terminal_text_refuses_a_draft(monkeypatch):
+    runtime, pane = _pane(monkeypatch)
+    pane.input = "unfinished"
+
+    error = runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "/effort high")
+
+    assert error == "The agent has an unsent draft. Clear it and try again."
+    assert pane.mutations == []
+
+
+def _live_server(monkeypatch, *, program, model, expected="a" * 64):
+    sent = []
+
+    def submit(command, admit, pane, text, **kwargs):
+        assert admit()
+        sent.append((command, admit, pane, text))
+        return None
+
+    monkeypatch.setattr(server, "_has_session", lambda _: True)
+    monkeypatch.setattr(server, "lookup_agent", lambda _: {
+        "name": "Worker", "running": True, "program": program, "model": model})
+    monkeypatch.setattr(server, "_expected_action_launch",
+                        lambda session, value, program: value == expected)
+    monkeypatch.setattr(server, "tmux_state", lambda: {
+        "Worker": {"session_id": "$4", "created": 17, "server_pid": 19}})
+    monkeypatch.setattr(server, "_tmux", lambda args: "Worker|17|19|%41")
+    monkeypatch.setitem(server._MODE_API, "runtime_tmux_api",
+                        lambda: {"submit_terminal_text": submit})
+    return sent
+
+
+@pytest.mark.parametrize(("program", "model", "value", "command"), [
+    ("claude", "claude-sonnet-5-5", "high", "/effort high"),
+    ("codex", "gpt-5.6-sol", "high", "/model --reasoning=high"),
+    ("antigravity", "gemini-3.8-flash-high", "high", "/effort high"),
+])
+def test_apply_live_effort_change_types_the_harness_command(monkeypatch, program, model, value, command):
+    expected = "a" * 64
+    sent = _live_server(monkeypatch, program=program, model=model, expected=expected)
+
+    result = server.apply_effort_change("Worker", value, expected)
+
+    assert result["ok"] is True and result["pending"] is True
+    assert len(sent) == 1
+    assert sent[0][2:] == ("%41", command)
+
+
+def test_apply_live_effort_change_only_uses_declared_levels(monkeypatch):
+    expected = "a" * 64
+    sent = _live_server(monkeypatch, program="claude", model="claude-sonnet-5-5", expected=expected)
+
+    result = server.apply_effort_change("Worker", "ultra", expected)
+
+    assert result["ok"] is False and result["error_code"] == "effort_not_declared"
+    assert sent == []
+
+
+def test_apply_effort_change_leaves_launch_only_harnesses_alone(monkeypatch):
+    sent = _live_server(monkeypatch, program="hermes", model="m1")
+
+    result = server.apply_effort_change("Worker", "high", "a" * 64)
+
+    assert result["ok"] is False and result["error_code"] == "effort_not_live"
+    assert sent == []
+
+
+def test_live_effort_levels_follow_the_existing_catalog():
+    assert "high" in server._live_effort_levels("claude", "claude-sonnet-5-5")
+    assert "high" in server._live_effort_levels("codex", "gpt-5.6-sol")
+    assert server._live_effort_levels("antigravity") == ("low", "medium", "high", "xhigh")
+    assert server._live_effort_levels("dsh") == ()
+
+
+def test_mobile_projection_carries_the_live_flag():
+    from dashboard.mobile_projection import project_agent
+    row = {"name": "Worker", "running": True, "state": "run", "act_state": "wait",
+           "effort": "high", "efforts": ["low", "high"], "effort_live": True}
+    assert project_agent(row)["effort_live"] is True
+    assert "effort_live" not in project_agent(dict(row, running=False))
+    neutral = project_agent(dict(row, effort=None))
+    assert neutral['effort_count'] == 2 and 'effort_index' not in neutral
+
+
+@pytest.mark.parametrize(('harness', 'expected'), [
+    ('dsh', ['off', 'low', 'high', 'max']), ('hermes', ['none', 'low', 'high', 'max']),
+])
+def test_deepseek_effort_without_manual_declarations(harness, expected):
+    for model in ('deepseek-flash', 'deepseek-v4-pro'):
+        launch = {'program': harness, 'backend_id': 'deepseek', 'model': model}
+        assert managed_catalog.native_live_efforts(None, launch)[0] == expected
+
+
+def test_discovered_effort_is_intersected_with_the_native_wire():
+    discovered = {'data': [{'id': 'm1', 'type': 'chat', 'capabilities': {'reasoning': {
+        'supported': True, 'toggle': True, 'effort': ['low', 'medium', 'xhigh']}}},
+        {'id': 'm2', 'type': 'chat', 'capabilities': {'reasoning': {'supported': False}}}]}
+    go = opencode_go_models.parse_models(discovered)
+    local = native_server_models.parse_models(discovered)
+    assert local[0]['efforts'] == go['m1']['efforts'] == ['none', 'low', 'medium', 'xhigh']
+    assert local[1]['efforts'] == go['m2']['efforts'] == []
+    launch = {'backend_id': 'opencode-go', 'model': 'm1', 'server_efforts': go['m1']['efforts']}
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='dsh'))[0] == ['off', 'low']
+    assert managed_catalog.native_live_efforts(None, dict(launch, program='hermes'))[0] == go['m1']['efforts']
+    launch = dict(launch, program='dsh', backend_id='local', server_efforts=None)
+    manifest = {'backends': {'local': {'kind': 'strata', 'model_source': 'server',
+                                     'model_efforts': {'m1': ['off', 'low', 'high']}}}}
+    assert managed_catalog.native_live_efforts(manifest, launch)[0] == ['off', 'low', 'high']
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, server_efforts=[]))[0] == []
+    assert managed_catalog.native_live_efforts(None, launch) == (None, None)
+
+
+def test_bundled_strata_model_uses_the_documented_server_levels():
+    model = 'qwen3.8-flash-next-iq3_xxs'
+    manifest = {'backends': {'strata': {'model': model}}}
+    launch = {'backend_id': 'strata', 'model': model}
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, program='dsh'))[0] == ['off', 'low', 'high']
+    assert managed_catalog.native_live_efforts(manifest, dict(launch, program='hermes'))[0] == ['none', 'low', 'medium', 'high']
+
+
+@pytest.mark.parametrize(('levels', 'status'), [([], 'unsupported'), (None, 'unreported')])
+def test_no_selectable_effort_is_projected(monkeypatch, levels, status):
+    from dashboard.mobile_projection import project_agent
+
+    monkeypatch.setattr(managed_catalog, 'native_live_efforts', lambda *_: (levels, None))
+    effort, fields = server._native_effort_card({'program': 'hermes'}, {}, None, True)
+    row = {'name': 'Worker', 'program': 'hermes', 'running': True, 'effort': effort, **fields}
+    assert row['effort_unavailable'] == project_agent(row)['effort_unavailable'] == status
+    assert 'effort_live' not in row
+
+
+def test_desktop_card_explains_unselectable_effort(demo_page):
+    _, evaluate, _, open_page = demo_page
+    open_page()
+    assert evaluate('''(() => {
+      const row = {...lastData.find(a => a.running), effort_unavailable: 'unsupported'};
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = bay(row, 0);
+      return wrapper.querySelector('.kv').textContent.includes('This model has no selectable effort.');
+    })()''')

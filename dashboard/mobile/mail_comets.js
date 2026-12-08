@@ -3,7 +3,68 @@
 'use strict';
 class Deliveries{
  constructor(){this.reset();}
- reset(){this.scope=null;this.keys=new Set();this.observed=null;}
+ reset(){this.scope=null;this.keys=new Set();this.observed=null;this.peerScope=null;this.peerKeys=new Set();}
+ static base(name){return String(name||'').split('@')[0];}
+ peerKey(message){
+  if(typeof message?.id==='string'&&message.id)return message.id;
+  const sender=message?.sender_party||{},recipient=(message?.recipients||[])[0]||{};
+  return JSON.stringify([sender.machine_id,sender.name,recipient.machine_id,recipient.name,
+   message?.subject||'',message?.created_ts||message?.delivered_at||0]);
+ }
+ peerNodeKey(agents,machines,party){
+  if(!party||typeof party.name!=='string'||!party.name)return null;
+  const isLocal=party.isLocal===true;
+  const match=agents.find(agent=>agent&&agent.name===party.name&&
+   (isLocal?agent.isLocal!==false:agent.isLocal===false&&
+    String(agent.machine_id)===String(party.machine_id)));
+  if(match)return isLocal?match.name:(match.qualified_name||null);
+  if(isLocal)return party.name;
+  const machine=machines.find(item=>String(item?.id)===String(party.machine_id));
+  if(!machine)return null;
+  const slug=machine.slug||machine.peer_id||machine.name;
+  return slug?party.name+'@'+slug:null;
+ }
+ /* Peer messages carry the same delivered Mail as the other machine's
+    graph, including Mail between two agents that live there. They are the
+    only source for that second kind, so they feed the same comet queue.
+    The first observation is a baseline: it must not replay old deliveries. */
+ observePeers(peerSnap,active,localEvents){
+  const messages=Array.isArray(peerSnap?.messages)?peerSnap.messages:[];
+  if(!active||peerSnap?.configured!==true||!messages.length){
+   this.peerScope=null;this.peerKeys=new Set();return [];
+  }
+  const machines=Array.isArray(peerSnap.machines)?peerSnap.machines:[];
+  const agents=Array.isArray(peerSnap.agents)?peerSnap.agents:[];
+  const scope=JSON.stringify(machines.map(machine=>[machine?.id,machine?.slug]).sort());
+  const delivered=messages.filter(message=>message&&message.delivery_state==='delivered'&&message.shareable!==false);
+  const keys=new Set(delivered.map(message=>this.peerKey(message)));
+  if(scope!==this.peerScope){
+   this.peerScope=scope;this.peerKeys=keys;return [];
+  }
+  const local=new Map();
+  for(const event of (localEvents||[])){
+   const pair=Deliveries.base(event?.source)+'\0'+Deliveries.base(event?.target);
+   if(!local.has(pair))local.set(pair,new Set());
+   local.get(pair).add(Number(event?.event_at)||0);
+  }
+  const outgoing=[];
+  for(const message of delivered){
+   const key=this.peerKey(message);
+   if(this.peerKeys.has(key))continue;
+   const source=this.peerNodeKey(agents,machines,message.sender_party);
+   const target=(message.recipients||[]).map(recipient=>this.peerNodeKey(agents,machines,recipient)).find(Boolean);
+   const at=Number(message.created_ts)||Number(message.delivered_at)||0;
+   if(!source||!target||source===target)continue;
+   // A local delivery that already played from this machine's own timeline
+   // must not play twice. The same Mail is present in both sources.
+   const times=local.get(Deliveries.base(source)+'\0'+Deliveries.base(target));
+   if(times&&[...times].some(stamp=>Math.abs(stamp-at)<=2))continue;
+   outgoing.push({key:'peer:'+key,source,target,kind:'to',event_at:at,count:1,
+    subject:typeof message.subject==='string'?message.subject:'',importance:message.importance,_peer:true});
+  }
+  this.peerKeys=keys;
+  return outgoing.sort((a,b)=>a.event_at-b.event_at);
+ }
  observe(snapshot,active){
   const {timeline,window:period}=snapshot,mail=snapshot.sources.mail;
   if(!active||mail.status!=='available'||!timeline.scope||!Number.isFinite(mail.observed_at)){
@@ -80,6 +141,7 @@ class MailComets{
   }
   // Mail metadata is newest first. Queue older deliveries ahead of newer ones.
   for(const event of [...pairs.values()].reverse())this.queue.push({period:snapshot.window,event});
+  for(const event of this.deliveries.observePeers(this.network.peerSnap,visible,snapshot.timeline.mail))this.queue.push({period:snapshot.window,event});
   if(this.queue.length>MAX_QUEUED_COMETS)this.queue.splice(0,this.queue.length-MAX_QUEUED_COMETS);
   this.drain();
  }
@@ -109,7 +171,7 @@ class MailComets{
   this.inFlight.add(controller);
   const current=()=>this.inFlight.has(controller)&&this.visible()&&this.node(source)&&this.node(target);
   try{
-   const message=await this.message(period,event,controller);
+   const message=event._peer?{subject:event.subject||'Mail arrived',importance:event.importance}:await this.message(period,event,controller);
    if(!current())return;
    if(this.reduced()){this.arrivals.show(target,message.subject,count);return;}
    let delivered=false;

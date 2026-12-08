@@ -1291,7 +1291,9 @@ run_to() {{
         capture-pane) printf 'Claude ❯\n'; return 0 ;;
         show-environment) return 0 ;;
         display-message)
-            [[ "$*" == "tmux display-message -p -t =$TEST_AGENT #{{pid}}|#{{session_id}}|#{{session_name}}|#{{session_created}}|#{{pane_id}}|#{{pane_pid}}" ]] || return 98
+            # A failing tmux cannot answer the direct pane lookup either.
+            [[ "${{FAIL_SESSION_LOOKUP:-0}}" == "1" ]] && return 1
+            [[ "$*" == "tmux display-message -p -t =$TEST_AGENT: #{{pid}}|#{{session_id}}|#{{session_name}}|#{{session_created}}|#{{pane_id}}|#{{pane_pid}}" ]] || return 98
             printf '123|$1|%s|456|%%1|789\n' "$TEST_AGENT"
             ;;
         submit-input)

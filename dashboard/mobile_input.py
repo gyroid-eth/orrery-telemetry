@@ -23,6 +23,8 @@ except ImportError:
 
 CONTRACT='orrery-mobile-pane-v1'
 STEER_HEADER='X-ORRERY-Mobile-Steer'
+RECEIPT_HEADER='X-ORRERY-Mobile-Receipt'
+RECEIPT_OPERATIONS=frozenset({'commit','cancel','status'})
 STEER_OPERATIONS=frozenset({'capability','prepare','commit','status','cancel'})
 MAX_JSON_BYTES=16384
 MAX_IMAGE_BYTES=10*1024*1024
@@ -31,9 +33,13 @@ MAX_FILE_BYTES=50*1024*1024
 MAX_FILE_JSON=4*((MAX_FILE_BYTES+2)//3)+MAX_JSON_BYTES
 FILE_FORMAT=re.compile(r'(?:[a-z0-9]{1,32})?\Z')
 ATTACHMENT_JSON_LIMITS={'image':MAX_IMAGE_JSON,'file':MAX_FILE_JSON}
-MAX_PREVIEW_LINES=120
-MAX_PREVIEW_BYTES=12288
+MAX_PREVIEW_LINES=200
+MAX_PREVIEW_BYTES=16384
+MAX_PREVIEW_OFFSET=1000000
+MAX_PREVIEW_JSON_BYTES=65536
+LEGACY_PREVIEW_SECONDS=60
 HEX=re.compile(r'[a-f0-9]{64}\Z')
+SNAPSHOT=re.compile(r'[a-f0-9]{32}\Z')
 EPOCH=re.compile(r'[a-f0-9]{32}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 EFFORT=re.compile(r'[a-z][a-z0-9_-]{0,31}\Z')
@@ -43,10 +49,17 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
             'session':{'epoch','action'}}
-KEYS={'up','down','left','right','enter','esc'}
+KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c'}
+KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy','input_disabled',
+    'input_choice_unavailable','input_target_changed','input_epoch_changed'})
+RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'},'effort':{'ticket','value'}}
+
+def valid_key(value):
+    return isinstance(value,str) and (value in KEYS or
+        len(value)==1 and category(value) not in {'Cc','Cf','Cs','Zl','Zp'})
 
 def plain_steer_text(value):
     return (isinstance(value,str) and bool(value) and value==value.strip()
@@ -59,6 +72,8 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    if operation=='preview':
+        fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
     if operation=='session':
         action=payload.get('action')
         if not isinstance(action,str) or action not in SESSION_ACTIONS or not _matches(EPOCH,payload.get('epoch')):
@@ -93,7 +108,7 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
         if payload.get(operation) is None or not isinstance(payload['label'],str) or not 1<=len(payload['label'])<=256:
             return False
         fields.add('label')
-    if operation=='keys' and payload.get('key') not in KEYS:return False
+    if operation=='keys' and not valid_key(payload.get('key')):return False
     if operation=='prepare' and 'question' in payload:
         question=payload['question']
         if (not isinstance(question,dict) or set(question)!={'token','choice'}
@@ -104,6 +119,13 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
             return False
         fields.add('mode')
     if set(payload)!=fields:return False
+    if operation=='preview':
+        for key,low,high in (('lines',1,MAX_PREVIEW_LINES),('bytes',4,MAX_PREVIEW_BYTES),
+                             ('offset',0,MAX_PREVIEW_OFFSET)):
+            if key in payload and (type(payload[key]) is not int or not low<=payload[key]<=high):
+                return False
+        if 'snapshot' in payload and ('offset' not in payload or not _matches(SNAPSHOT,payload['snapshot'])):
+            return False
     if operation=='file' and payload['file'] is not None:
         file=payload['file']
         return (isinstance(file,dict) and set(file)=={'format','data'}
@@ -162,9 +184,15 @@ def attachment_error(operation,reason):
     return (operation in ATTACHMENT_JSON_LIMITS and isinstance(reason,str)
             and re.fullmatch(operation+r'_[a-z_]+',reason) is not None)
 
+def key_error(operation,reason):
+    return operation=='keys' and isinstance(reason,str) and reason in KEY_ERRORS
+
 
 class InputUnavailable(ValueError):
-    pass
+    def __init__(self,reason,*,status=None,code=None):
+        super().__init__(reason)
+        self.status=status
+        self.code=code
 
 
 def decode_json(data,*,max_bytes=MAX_JSON_BYTES):
@@ -251,13 +279,10 @@ class InputClient:
         self.port=port; self.owner=owner; self.reader_epoch=secrets.token_hex(16)
         self.fresh=False
         self.managed_send=managed_send
+        self.legacy_preview={}
+        self.clock=time.monotonic
 
-    def call(self,operation,payload=None,*,steer=False):
-        payload={} if payload is None else payload
-        fresh=self.fresh
-        if ((steer and operation not in STEER_OPERATIONS)
-                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
-            raise InputUnavailable('input_request_invalid')
+    def _send_request(self,operation,payload,*,steer,preview_header):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -267,7 +292,38 @@ class InputClient:
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
-        value=self._post(operation,data,**options)
+        if preview_header:return self._post(operation,data,**options)
+        return self._post(operation,data,preview_header=False,**options)
+
+    def call(self,operation,payload=None,*,steer=False):
+        payload={} if payload is None else payload
+        fresh=self.fresh
+        if ((steer and operation not in STEER_OPERATIONS)
+                or not request_fields(operation,payload,fresh=fresh,steer=steer)):
+            raise InputUnavailable('input_request_invalid')
+        legacy_at=self.legacy_preview.get(payload.get('choice'))
+        legacy=(operation=='preview' and legacy_at is not None
+                and self.clock()-legacy_at<LEGACY_PREVIEW_SECONDS)
+        if operation=='preview' and legacy_at is not None and not legacy:
+            del self.legacy_preview[payload['choice']]
+        if legacy:
+            payload={'epoch':payload['epoch'],'choice':payload['choice']}
+            if not request_fields(operation,payload,fresh=fresh,steer=steer):
+                raise InputUnavailable('input_request_invalid')
+        try:
+            value=self._send_request(operation,payload,steer=steer,preview_header=not legacy)
+        except InputUnavailable as error:
+            if (operation!='preview' or legacy or error.status!=403
+                    or error.code!='input_request_denied'):raise
+            # Only a bridge that rejects the expanded header has clearly told us
+            # it predates this shape. A busy or transient failure is retried.
+            legacy_payload={'epoch':payload['epoch'],'choice':payload['choice']}
+            if not request_fields(operation,legacy_payload,fresh=fresh,steer=steer):
+                raise InputUnavailable('input_request_invalid')
+            value=self._send_request(operation,legacy_payload,steer=steer,preview_header=False)
+            payload=legacy_payload
+            self.legacy_preview[payload['choice']]=self.clock()
+            legacy=True
         if value.get('contract')!=CONTRACT or not _matches(EPOCH,value.get('epoch')):
             raise InputUnavailable('input_capability_incompatible')
         if operation=='capability':
@@ -295,6 +351,9 @@ class InputClient:
             value['targets']=targets;return value
         if operation=='preview':
             expected={'contract','epoch','target','text','truncated','controls_removed','observed_at','max_lines','max_bytes'}
+            paging='offset' in payload
+            if paging:expected|={'snapshot','offset','at_top','clipped'}
+            if 'history' in value:expected.add('history')
             if 'question' in value:
                 _checked_question(value['question'])
                 expected.add('question')
@@ -306,11 +365,18 @@ class InputClient:
             lines,size=value['max_lines'],value['max_bytes']
             if (type(lines) is not int or not 1<=lines<=MAX_PREVIEW_LINES
                     or type(size) is not int or not 1<=size<=MAX_PREVIEW_BYTES):raise InputUnavailable('input_response_invalid')
+            if paging and (not _matches(SNAPSHOT,value['snapshot'])
+                           or type(value['offset']) is not int or not 0<=value['offset']<=MAX_PREVIEW_OFFSET
+                           or type(value['at_top']) is not bool or type(value['clipped']) is not bool):
+                raise InputUnavailable('input_response_invalid')
+            if 'history' in value and type(value['history']) is not bool:
+                raise InputUnavailable('input_response_invalid')
             if (value['target']['choice']!=payload['choice'] or not isinstance(value['text'],str)
                     or len(value['text'].encode('utf-8'))>size or len(value['text'].splitlines())>lines
                     or type(value['truncated']) is not bool or type(value['controls_removed']) is not bool
                     or type(value['observed_at']) is not int or value['observed_at']<=0
                     ):raise InputUnavailable('input_response_invalid')
+            if not legacy:self.legacy_preview.pop(payload['choice'],None)
             return value
         if operation in ATTACHMENT_JSON_LIMITS:
             upload=payload[operation] is not None
@@ -350,9 +416,12 @@ class InputClient:
             expected|={'confirmation','expires_in','text'}
             if value.get('mode')!=payload.get('mode'):raise InputUnavailable('input_response_invalid')
         if 'mode' in value and steer and value['mode']=='steer':expected.add('mode')
+        if (operation!='prepare' and value.get('state') in ('refused','drafted','unknown')
+                and _matches(RECEIPT_ERROR,value.get('error'))):
+            expected.add('error')
         if set(value)!=expected:raise InputUnavailable('input_response_invalid')
         value['target']=_public_target(value['target'],fresh=fresh)
-        if (not _matches(HEX,value['intent']) or value['state'] not in {'prepared','pending','accepted','refused','unknown','cancelled','expired'}
+        if (not _matches(HEX,value['intent']) or value['state'] not in ('prepared','pending','accepted','refused','drafted','unknown','cancelled','expired')
                 or operation!='prepare' and value['intent']!=payload['intent']):raise InputUnavailable('input_response_invalid')
         if operation=='prepare':
             if (value['text']!=payload['text'] or value['target']['choice']!=payload['choice']
@@ -361,10 +430,11 @@ class InputClient:
                 raise InputUnavailable('input_response_invalid')
         return value
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
+        body_limit=MAX_PREVIEW_JSON_BYTES if operation=='preview' else MAX_JSON_BYTES
         connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
         timer=None; deadline=time.monotonic()+timeout
         try:
@@ -373,8 +443,9 @@ class InputClient:
                 try: sock.shutdown(socket.SHUT_RDWR)
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
-            headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' else {}
+            headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1'})
             if operation=='session':headers['X-ORRERY-Mobile-Permission-Batch']='1'
@@ -384,18 +455,21 @@ class InputClient:
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',
                 'X-ORRERY-Mobile-Contract':CONTRACT,'Content-Type':'application/json','Connection':'close',**headers})
             response=connection.getresponse(); lengths=response.headers.get_all('Content-Length',[])
-            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
+            if (response.status not in ({200,403} if operation in ATTACHMENT_JSON_LIMITS or operation in {'preview','keys'} else {200}) or response.getheader('Content-Type','').split(';')[0]!='application/json'
                     or response.headers.get_all('Transfer-Encoding',[]) or response.headers.get_all('Content-Encoding',[])
                     or response.getheader('Cache-Control')!='no-store' or len(lengths)!=1
-                    or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=MAX_JSON_BYTES):
+                    or re.fullmatch(r'[0-9]{1,5}',lengths[0]) is None or not 0<int(lengths[0])<=body_limit):
                 raise InputUnavailable('input_unavailable')
-            body=response.read(MAX_JSON_BYTES+1)
+            body=response.read(body_limit+1)
             if len(body)!=int(lengths[0]) or time.monotonic()>=deadline:
                 raise InputUnavailable('input_unavailable')
-            value=decode_json(body)
+            value=decode_json(body,max_bytes=body_limit)
             if response.status!=200:
                 reason=value.get('error')
-                raise InputUnavailable(reason if attachment_error(operation,reason) else 'input_unavailable')
+                error=InputUnavailable(reason if attachment_error(operation,reason) or key_error(operation,reason) else 'input_unavailable')
+                error.status=response.status
+                error.code=reason if isinstance(reason,str) else None
+                raise error
             return value
         except InputUnavailable:
             raise

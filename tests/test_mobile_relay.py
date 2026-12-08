@@ -288,6 +288,42 @@ def test_usage_projects_only_public_readings_through_the_owner_route():
             assert status == 503 and json.loads(body) == {'error': 'usage_unavailable'}
 
 
+def test_peer_snapshot_relays_authenticated_loopback_get():
+    payload = {'configured': True, 'version': 1, 'synthetic': False, 'machines': [],
+               'agents': [{'name': 'RemoteFixture', 'isLocal': False}], 'messages': []}
+    calls = []
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            calls.append((self.path, self.headers.get('Tailscale-User-Login')))
+            self.send_response(200 if len(calls) == 1 else 503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream_port)
+        with serving(relay.make_server(config, store=Store(), test_port=0)) as port:
+            path = '/view/peer-snapshot'
+            assert request(port, path, headers={'Host': 'viewer.example.ts.net:9443'})[0] == 403
+            for query in ('?', '?window=day', '?window=%64ay'):
+                status, _, body = request(port, path + query)
+                assert status == 400 and json.loads(body) == {'error': 'invalid_peer_snapshot_query'}
+            assert request(port, path, method='HEAD')[0::2] == (200, b'')
+            assert not calls
+
+            status, headers, body = request(port, path)
+            assert status == 200 and headers['Cache-Control'] == 'no-store'
+            assert json.loads(body) == payload
+            assert calls == [('/api/peer-snapshot', None)]
+            status, _, body = request(port, path)
+            assert status == 503 and json.loads(body) == {'error': 'peer_snapshot_unavailable'}
+
+
 def test_owner_and_outer_authority_accept_originless_get_and_assets(reader):
     port,store=reader
     status,headers,_=request(port)
@@ -416,7 +452,7 @@ def test_single_message_and_page_dispatch_only_after_owner_admission():
         def message(self,window,event):
             calls.append((window,event))
             return {'status':'available','subject':'SYNTHETIC-SUBJECT','body':'<img src="https://example.invalid/no">'}
-        def page(self,window,cursor):
+        def page(self,window,cursor,*,include_shadow=False):
             calls.append(('page',window,cursor));return {'status':'available','events':[],'next_cursor':None}
         def close(self):pass
     server=relay.make_server(relay.Config('owner@example.test','https://viewer.example.ts.net:9443'),store=Store(),test_port=0)
@@ -668,13 +704,71 @@ def test_named_portrait_requires_owner_and_published_period_roster(reader,monkey
     monkeypatch.setattr(relay.Upstream,'portrait',portrait,raising=False)
     status,headers,body=request(port,'/view/portrait?name=FixtureBot')
     assert status==200 and body==png and headers['Content-Type']=='image/png'
-    assert headers['Cache-Control']=='no-store' and calls==['FixtureBot']
+    assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+    status, headers, body = request(port, '/view/portrait?name=FixtureBot', method='HEAD')
+    assert status == 200 and headers['Cache-Control'] == 'no-store' and not body
+    assert calls == ['FixtureBot']
     for path,status in [('/view/portrait?name=UnknownFixture',404),('/view/portrait?name=../bad',400),
                         ('/view/portrait?name=FixtureBot&window=m31',400),
                         ('/view/portrait?name=FixtureBot&name=Other',400)]:
-        assert request(port,path)[0]==status
-    assert request(port,'/view/portrait?name=FixtureBot',headers={'Host':'viewer.example.ts.net:9443'})[0]==403
-    assert calls==['FixtureBot']
+        code, headers, _ = request(port, path)
+        assert code == status and headers['Cache-Control'] == 'no-store'
+    code, headers, _ = request(port, '/view/portrait?name=FixtureBot',
+                               headers={'Host':'viewer.example.ts.net:9443'})
+    assert code == 403 and headers['Cache-Control'] == 'no-store'
+    assert calls == ['FixtureBot']
+
+    def unavailable(self, name):
+        raise OSError('fixture portrait unavailable')
+
+    monkeypatch.setattr(relay.Upstream, 'portrait', unavailable)
+    status, headers, _ = request(port, '/view/portrait?name=FixtureBot')
+    assert status == 503 and headers['Cache-Control'] == 'no-store'
+
+
+def test_only_allowlisted_fixed_portraits_get_private_caching(reader):
+    port, _ = reader
+    for method in ('GET', 'HEAD'):
+        status, headers, body = request(port, '/portraits/Curie.png', method=method)
+        assert status == 200 and headers['Content-Type'] == 'image/png'
+        assert headers['Cache-Control'] == 'private, max-age=3600, stale-while-revalidate=604800'
+        assert body.startswith(b'\x89PNG') if method == 'GET' else not body
+
+    for path, expected in (
+        ('/portraits/NotAnAsset.png', 404),
+        ('/portraits/Curie.png?v=1', 404),
+        ('/icons/orbit-192.png', 200),
+    ):
+        status, headers, _ = request(port, path)
+        assert status == expected and headers['Cache-Control'] == 'no-store'
+
+
+def test_named_portrait_accepts_remote_agent_from_latest_peer_snapshot(reader, monkeypatch):
+    from test_portraits import _fixture_png
+
+    port, store = reader
+    store.known_agent = lambda window, name: False
+    agents = [{'name': 'RemoteFixture', 'isLocal': False}, {'name': 'LocalFixture', 'isLocal': True}]
+    png = _fixture_png()
+    calls = []
+
+    def portrait(self, name):
+        calls.append(name)
+        return png
+
+    monkeypatch.setattr(relay.Upstream, 'peer_snapshot', lambda self: {'agents': agents})
+    monkeypatch.setattr(relay.Upstream, 'portrait', portrait)
+    path = '/view/portrait?name=RemoteFixture'
+    assert request(port, path)[0] == 404
+    assert request(port, '/view/peer-snapshot')[0] == 200
+    status, headers, body = request(port, path)
+    assert status == 200 and headers['Content-Type'] == 'image/png' and body == png
+    for name in ('UnknownFixture', 'LocalFixture'):
+        assert request(port, '/view/portrait?name=' + name)[0] == 404
+    agents.clear()
+    assert request(port, '/view/peer-snapshot')[0] == 200
+    assert request(port, path)[0] == 404
+    assert calls == ['RemoteFixture']
 
 
 def test_portrait_upstream_is_fixed_png_bounded_without_redirect_or_identity_headers():
@@ -1045,16 +1139,16 @@ const selected=calls.find(c=>c.operation==='targets').payload;
     assert json.loads(result.stdout)['ok'] is True
 
 
-@pytest.mark.parametrize('limits', [(40, 6144), (120, 12288)])
+@pytest.mark.parametrize('limits', [(40, 6144), (120, 12288), (200, 16384)])
 @pytest.mark.parametrize('case', ['valid', 'too_many_lines', 'too_many_bytes', 'unbounded_lines', 'unbounded_bytes'])
 def test_preview_limits_are_declared_bounded_and_checked(limits, case):
     from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
     lines, size = limits
-    text = ('界' * 33 + '\n') * (lines - 1) + 'ready'
+    text = ('界' * 3 + '\n') * (lines - 1) + 'ready'
     if case == 'too_many_lines': text = 'x\n' * lines + 'x'
     if case == 'too_many_bytes': text = 'x' * (size + 1)
-    declared_lines = 121 if case == 'unbounded_lines' else lines
-    declared_bytes = 12289 if case == 'unbounded_bytes' else size
+    declared_lines = 201 if case == 'unbounded_lines' else lines
+    declared_bytes = 16385 if case == 'unbounded_bytes' else size
     value = dict(contract=CONTRACT, epoch='a'*32, target=dict(name='TailFixture', pane_label='Pane 0',
         choice='b'*64, revision='c'*64), text=text, truncated=False, controls_removed=False,
         observed_at=1, max_lines=declared_lines, max_bytes=declared_bytes)
@@ -1074,7 +1168,7 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
         if case == 'valid': assert client.call('preview',payload)['text']==text
         else:
             with pytest.raises(InputUnavailable): client.call('preview',payload)
-        assert calls == ['120/12288']
+        assert calls == ['200/16384']
         if case == 'valid':
             config=relay.Config('owner@example.test','https://viewer.example.ts.net:9443',input_enabled=True,phone_policy_reviewed=True)
             server=relay.make_server(config,store=Store(),input_client=client,test_port=0)
@@ -1086,7 +1180,7 @@ def test_preview_limits_are_declared_bounded_and_checked(limits, case):
                         'Origin':'https://viewer.example.ts.net:9443','Content-Type':'application/json'})
                     response=con.getresponse(); data=response.read()
                     assert response.status==200 and json.loads(data)['text']==text
-                    assert len(data)<=16384 and b'\\u754c' not in data
+                    assert len(data)<=65536 and b'\\u754c' not in data
                 finally: con.close()
 
 
@@ -1185,3 +1279,1002 @@ def test_session_client_marks_only_managed_send_requests(managed):
         result = client.call('session', dict(epoch='a'*32, action='exit', ticket='b'*32))
     assert result['stopped'] is True
     assert headers == ['1' if managed else None]
+
+
+@pytest.mark.parametrize('fields,ok', [
+    ({}, True),
+    ({'lines': 200}, True),
+    ({'bytes': 16384}, True),
+    ({'offset': 0}, True),
+    ({'offset': 44, 'snapshot': 'a' * 32}, True),
+    ({'offset': 0, 'snapshot': '0123456789abcdef' * 2}, True),
+    ({'offset': -1}, False),
+    ({'offset': 1000001}, False),
+    ({'offset': True}, False),
+    ({'snapshot': 'a' * 32}, False),
+    ({'offset': 0, 'snapshot': ''}, False),
+    ({'offset': 0, 'snapshot': 'g' * 32}, False),
+    ({'lines': 0}, False),
+    ({'lines': 201}, False),
+    ({'bytes': 0}, False),
+    ({'bytes': 3}, False),
+    ({'bytes': 16385}, False),
+    ({'before': 0}, False),
+    ({'history_size': 20}, False),
+    ({'cursor': 0}, False),
+])
+def test_preview_paging_fields_are_bounded(fields, ok):
+    from dashboard.mobile_input import request_fields
+    payload = dict(epoch='a'*32, choice='b'*64, **fields)
+    assert request_fields('preview', payload) is ok
+
+
+def _preview_target():
+    return dict(name='TailFixture', pane_label='Pane 0', choice='b'*64, revision='c'*64)
+
+
+def test_preview_paging_passes_offset_and_snapshot():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='earlier rows',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=20,
+                 max_bytes=16384, snapshot='a'*32, offset=40, at_top=False, clipped=False)
+    seen = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length']))),
+                         self.headers.get('X-ORRERY-Mobile-Preview')))
+            data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(200)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, offset=20, snapshot='a'*32,
+                       lines=20, bytes=16384)
+        result = client.call('preview', payload)
+        assert (result['offset'], result['at_top'], result['clipped']) == (40, False, False)
+        assert result['snapshot'] == 'a'*32
+        assert seen[0][0] == '/_mobile/terminal/preview' and seen[0][2] == '200/16384'
+        assert {key: seen[0][1][key] for key in payload} == payload
+        assert seen[0][1]['contract'] == CONTRACT and seen[0][1]['owner'] == 'owner@example.test'
+        del value['clipped']
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+
+
+def test_preview_tail_accepts_history_and_rejects_a_non_boolean():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='tail',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=40,
+                 max_bytes=6144, history=True)
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(200)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, lines=40, bytes=6144)
+        assert client.call('preview', payload)['history'] is True
+        value['history'] = 'yes'
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+
+
+def test_preview_falls_back_to_a_legacy_bridge_and_stops_paging():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    calls = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append((self.headers.get('X-ORRERY-Mobile-Preview'), body))
+            if self.headers.get('X-ORRERY-Mobile-Preview') or any(
+                    key in body for key in ('offset', 'snapshot', 'lines', 'bytes')):
+                data = json.dumps({'error': 'input_request_denied'}).encode()
+                status = 403
+            else:
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(),
+                    text='legacy tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144), ensure_ascii=False).encode()
+                status = 200
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        paging = dict(epoch='a'*32, choice='b'*64, offset=0, lines=40, bytes=16384)
+        assert client.call('preview', paging)['text'] == 'legacy tail'
+        assert calls[0][0] == '200/16384'
+        assert calls[1][0] is None
+        assert {'offset', 'snapshot', 'lines', 'bytes'}.isdisjoint(calls[1][1])
+        assert calls[1][1]['epoch'] == paging['epoch'] and calls[1][1]['choice'] == paging['choice']
+        assert client.call('preview', paging)['text'] == 'legacy tail'
+        assert len(calls) == 3 and calls[2][0] is None
+
+
+def test_preview_does_not_switch_to_legacy_on_busy_or_ambiguous_denial():
+    from dashboard.mobile_input import CONTRACT, InputClient, InputUnavailable
+
+    value = dict(contract=CONTRACT, epoch='a'*32, target=_preview_target(), text='tail',
+                 truncated=False, controls_removed=False, observed_at=1, max_lines=40,
+                 max_bytes=6144, history=True)
+    attempts = []
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            attempts.append(self.headers.get('X-ORRERY-Mobile-Preview'))
+            if len(attempts) == 1:
+                status, data = 503, json.dumps({'error': 'preview_busy'}).encode()
+            elif len(attempts) == 2:
+                status, data = 403, json.dumps({'error': 'input_unavailable'}).encode()
+            else:
+                status = 200
+                data = json.dumps(value, ensure_ascii=False).encode()
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        payload = dict(epoch='a'*32, choice='b'*64, lines=40, bytes=6144)
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+        with pytest.raises(InputUnavailable):
+            client.call('preview', payload)
+        assert client.call('preview', payload)['text'] == 'tail'
+        assert attempts == ['200/16384'] * 3, 'every attempt keeps the expanded shape'
+
+
+def test_preview_legacy_fallback_expires_and_tries_the_new_shape_again():
+    from dashboard.mobile_input import CONTRACT, InputClient
+
+    target = _preview_target()
+    calls = []
+    bridge = {'mode': 'old'}
+    now = [1000.0]
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            header = self.headers.get('X-ORRERY-Mobile-Preview')
+            calls.append((header, body))
+            if bridge['mode'] == 'old' and (header or any(
+                    key in body for key in ('offset', 'snapshot', 'lines', 'bytes'))):
+                status, data = 403, json.dumps({'error': 'input_request_denied'}).encode()
+            elif header and 'offset' in body:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='page', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144, snapshot='a'*32, offset=40,
+                    at_top=False, clipped=False), ensure_ascii=False).encode()
+            elif header:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144, history=True), ensure_ascii=False).encode()
+            else:
+                status = 200
+                data = json.dumps(dict(contract=CONTRACT, epoch='a'*32, target=target,
+                    text='legacy tail', truncated=False, controls_removed=False, observed_at=1,
+                    max_lines=40, max_bytes=6144), ensure_ascii=False).encode()
+            self.send_response(status)
+            for key, val in [('Content-Type','application/json'), ('Cache-Control','no-store'),
+                             ('Content-Length',str(len(data)))]: self.send_header(key,val)
+            self.end_headers(); self.wfile.write(data)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as port:
+        client = InputClient(port, 'owner@example.test')
+        client.clock = lambda: now[0]
+        payload = dict(epoch='a'*32, choice='b'*64, offset=0, lines=40, bytes=6144)
+        assert client.call('preview', payload)['text'] == 'legacy tail'
+        assert len(calls) == 2 and calls[0][0] == '200/16384' and calls[1][0] is None
+        assert client.call('preview', payload)['text'] == 'legacy tail'
+        assert len(calls) == 3 and calls[2][0] is None, 'no repeated 403 inside the window'
+
+        now[0] += 61
+        bridge['mode'] = 'new'
+        assert client.call('preview', payload)['text'] == 'page'
+        assert calls[3][0] == '200/16384' and calls[3][1]['offset'] == 0
+        assert payload['choice'] not in client.legacy_preview
+        assert client.call('preview', payload)['text'] == 'page'
+        assert calls[4][0] == '200/16384'
+
+
+def test_relay_snapshot_and_push_accept_uuid_instance_id_with_non_mail_sessions(tmp_path):
+    from dashboard import mobile_push as push
+    from test_mobile_push import recipient
+
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    hex_str = '4ae7652e8db94382888ba2b966981be8'
+    now = int(time.time())
+    agents_payload = {
+        'scope_mode': 'instance',
+        'mail_instance_id': uuid_str,
+        'agents': [
+            {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+            {'name': 'HelperSession', 'running': True, 'state': 'run', 'act_state': '', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': None},
+            {'name': 'BrokenRow', 'running': True, 'state': 'run', 'act_state': '', 'retired': False,
+             'last_active': now - 5, 'mail_instance_id': 'INVALID', 'mail_agent_id': 4},
+        ],
+    }
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == '/api/agents':
+                data = agents_payload
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'nodes': [{'name': 'Alpha', 'last_active': now - 5, 'running': True}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': uuid_str,
+                        'status': 'available', 'window': 'day', 'scope': 'b' * 32, 'next_cursor': None,
+                        'edges': [], 'events': [], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443',
+                              upstream_port=upstream_port)
+        upstream = relay.Upstream(upstream_port)
+        push_service = push.PushService(
+            tmp_path / 'push', config.owner_login, config.public_origin,
+            lambda: push.project_roster(upstream('agents')),
+            lambda name: {'events': []},
+            lambda: {'on': False, 'supported': True},
+            enabled=True, sender=lambda *_: 201, ready=lambda: True,
+        )
+        push_service.public_key()
+        server = relay.make_server(config, push_service=push_service, test_port=0)
+        headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test',
+                   'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
+        _, sub = recipient()
+
+        def post_push(op, payload):
+            con = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                con.request('POST', '/view/push/' + op, body=json.dumps(payload).encode(), headers=headers)
+                response = con.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                con.close()
+
+        with serving(server) as port:
+            status, _, body = request(port, '/view/snapshot')
+            assert status == 200
+            snapshot = json.loads(body)
+            assert all(src['status'] == 'available' for src in snapshot['sources'].values())
+            by_name = {a['name']: a for a in snapshot['agents']}
+            assert by_name['Alpha']['mail_instance_id'] == hex_str and by_name['Alpha']['mail_agent_id'] == 3
+            assert 'mail_instance_id' not in by_name['HelperSession']
+            assert 'mail_instance_id' not in by_name['BrokenRow']
+
+            code, result = post_push('status', {'subscription': sub, 'agent': 'Alpha'})
+            assert code == 200 and result['enabled'] is False
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 200 and result == {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False}
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': False, 'previews': False})
+            assert code == 200 and result['finished'] is False
+            code, result = post_push('status', {'subscription': sub, 'agent': 'HelperSession'})
+            assert code == 200 and result == {'enabled': True, 'reply_needed': True, 'finished': False, 'previews': False}
+            code, result = post_push('save', {'subscription': sub, 'agent': 'HelperSession',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 409 and result == {'error': 'agent_unavailable'}
+
+            # Duplicate (mail_instance_id, mail_agent_id) quarantines only the colliding pair.
+            agents_payload['agents'] = [
+                {'name': 'Alpha', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+                {'name': 'Broken', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 3},
+                {'name': 'Beta', 'running': True, 'state': 'run', 'act_state': 'wait', 'retired': False,
+                 'last_active': now - 5, 'mail_instance_id': uuid_str, 'mail_agent_id': 9},
+            ]
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Alpha',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 409 and result == {'error': 'agent_unavailable'}
+            code, result = post_push('save', {'subscription': sub, 'agent': 'Beta',
+                                              'reply_needed': True, 'finished': True, 'previews': False})
+            assert code == 200 and result['finished'] is True
+
+
+def test_relay_mail_page_and_message_reject_instance_mismatch_after_upstream_switch():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    now = int(time.time())
+    scope_hex = 'b' * 32
+    event_key = 'c' * 32
+    event = {'key': event_key, 'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'event_at': now - 5}
+    state = {'snapshot_mode': 'instance', 'mail_content_instance': inst_a}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = state['mail_content_instance']
+            mail_scope = {'scope_mode': 'instance', 'mail_instance_id': inst} if inst else {}
+            if self.path == '/api/agents':
+                if state['snapshot_mode'] == 'instance':
+                    data = {'scope_mode': 'instance', 'mail_instance_id': inst_a, 'agents': [
+                        {'name': 'Alpha', 'running': True, 'last_active': now - 5, 'mail_instance_id': inst_a, 'mail_agent_id': 1},
+                        {'name': 'Beta', 'running': True, 'last_active': now - 5, 'mail_instance_id': inst_a, 'mail_agent_id': 2},
+                    ]}
+                else:
+                    data = {'scope_mode': 'project', 'agents': [
+                        {'name': 'Alpha', 'running': True, 'last_active': now - 5},
+                        {'name': 'Beta', 'running': True, 'last_active': now - 5},
+                    ]}
+            elif self.path == '/api/graph?all=1':
+                snap_scope = {'scope_mode': 'instance', 'mail_instance_id': inst_a} if state['snapshot_mode'] == 'instance' else {}
+                data = {**snap_scope, 'nodes': [{'name': 'Alpha', 'last_active': now - 5}, {'name': 'Beta', 'last_active': now - 5}], 'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                snap_scope = {'scope_mode': 'instance', 'mail_instance_id': inst_a} if state['snapshot_mode'] == 'instance' else {}
+                data = {**snap_scope, 'status': 'available', 'window': 'day', 'scope': scope_hex, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'last_ts': now - 5}],
+                        'events': [event], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                data = {**mail_scope, 'status': 'available', 'window': 'day', 'scope': scope_hex, 'next_cursor': None,
+                        'events': [event], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                if 'mode=subject' in self.path:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'subject': 'Fixture subject', 'importance': 'normal'}
+                elif 'mode=revision' in self.path:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'fingerprint': 'd' * 32, 'revision': 'e' * 32}
+                else:
+                    data = {**mail_scope, 'scope': scope_hex, 'event': event, 'fingerprint': 'd' * 32, 'revision': 'e' * 32,
+                            'subject': 'Fixture subject', 'body': 'Fixture body', 'subject_truncated': False, 'body_truncated': False}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {**mail_scope, 'scope': scope_hex, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        with serving(relay.make_server(config, test_port=0)) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            # Same instance A succeeds.
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 200 and json.loads(body)['events'][0]['key'] == event_key
+            assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 200
+
+            # Upstream switches to instance B (and also missing instance): initial pair /view/mail
+            # and /view/message must be rejected (503), never 200.
+            for bad_inst in (inst_b, None):
+                state['mail_content_instance'] = bad_inst
+                status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+                assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+                assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 503
+                assert request(port, f'/view/message?window=day&event={event_key}&mode=content')[0] == 503
+
+        # Reverse: published project-mode snapshot rejects instance-scoped /view/mail response.
+        state['snapshot_mode'] = 'project'
+        state['mail_content_instance'] = inst_b
+        with serving(relay.make_server(config, test_port=0)) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+
+
+def test_atomic_record_and_observe_generation_prevent_concurrent_instance_races():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a, scope_b = 'a' * 32, 'b' * 32
+    key_a, key_b = 'c' * 32, 'd' * 32
+    clock = [1000.0]
+    current = {'inst': inst_a, 'scope': scope_a, 'key': key_a, 'subject': 'Subject A'}
+
+    def current_event():
+        return {'key': current['key'], 'source': 'Alpha', 'target': 'Beta',
+                'kind': 'to', 'count': 1, 'event_at': int(clock[0]) - 5}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            scope = current['scope']
+            ev = current_event()
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1,
+                                   'last_ts': int(clock[0]) - 5}],
+                        'events': [ev], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'events': [ev], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'event': ev, 'subject': current['subject'], 'importance': 'normal'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    # Scenario 1: Another thread publishes B between A's pair check and upstream page fetch.
+    # Because /view/mail reads (payload, mail_instance, generation) atomically in one record,
+    # A's request still validates against A and rejects B's page with 503.
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            current.update(inst=inst_b, scope=scope_b, key=key_b, subject='Subject B')
+
+            original_record = server.mobile_store.published_record
+            switched_mid_request = [False]
+
+            def record_then_publish_b(window):
+                record = original_record(window)
+                if not switched_mid_request[0]:
+                    switched_mid_request[0] = True
+                    clock[0] += 11
+                    worker = threading.Thread(target=server.mobile_store.snapshot_with_meta, args=('day',))
+                    worker.start()
+                    worker.join(3)
+                return record
+
+            server.mobile_store.published_record = record_then_publish_b
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert switched_mid_request[0] is True
+            assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
+            # Next request sees the published B record and succeeds.
+            status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
+            assert status == 200 and json.loads(body)['events'][0]['key'] == key_b
+
+    # Scenario 2: Delayed observe() of older generation A arriving after newer generation B
+    # must be ignored and never evict B's issued subject key (200 stays 200, never 410).
+    current.update(inst=inst_a, scope=scope_a, key=key_a, subject='Subject A')
+    clock[0] = 2000.0
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        paused_a = threading.Event()
+        release_a = threading.Event()
+        original_observe = server.mobile_mail.observe
+
+        def delayed_observe(snapshot, **kwargs):
+            if kwargs.get('generation') == 1:
+                paused_a.set()
+                assert release_a.wait(5)
+            return original_observe(snapshot, **kwargs)
+
+        server.mobile_mail.observe = delayed_observe
+        with serving(server) as port:
+            snap_a_result = []
+            t_a = threading.Thread(target=lambda: snap_a_result.append(request(port, '/view/snapshot?window=day')))
+            t_a.start()
+            try:
+                assert paused_a.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, scope=scope_b, key=key_b, subject='Subject B')
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+                status, _, body = request(port, f'/view/message?window=day&event={key_b}&mode=subject')
+                assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+            finally:
+                release_a.set()
+                t_a.join(5)
+            assert snap_a_result and snap_a_result[0][0] == 200
+            status, _, body = request(port, f'/view/message?window=day&event={key_b}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+
+
+def test_inflight_mail_page_survives_same_scope_poll_and_rejects_cross_instance_switch():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a, scope_b = 'a' * 32, 'b' * 32
+    snap_key_a, page_key_a, snap_key_b = '1' * 32, '2' * 32, '3' * 32
+    clock = [3000.0]
+    current = {'inst': inst_a, 'scope': scope_a, 'snap_key': snap_key_a, 'subject': 'Page A subject'}
+    page_paused = threading.Event()
+    page_release = threading.Event()
+    pause_next_page = [False]
+
+    def snap_event():
+        return {'key': current['snap_key'], 'source': 'Alpha', 'target': 'Beta',
+                'kind': 'to', 'count': 1, 'event_at': int(clock[0]) - 5}
+
+    page_event_a = {'key': page_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 2950}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            scope = current['scope']
+            ev = snap_event()
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1,
+                                   'last_ts': int(clock[0]) - 5}],
+                        'events': [ev], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                # Capture the instance/scope that was active when the page request started.
+                page_inst, page_scope = inst, scope
+                if pause_next_page[0]:
+                    pause_next_page[0] = False
+                    page_paused.set()
+                    assert page_release.wait(5)
+                data = {'scope_mode': 'instance', 'mail_instance_id': page_inst,
+                        'status': 'available', 'window': 'day', 'scope': page_scope, 'next_cursor': None,
+                        'events': [page_event_a], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-message?'):
+                target_ev = page_event_a if page_key_a in self.path else ev
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'event': target_ev, 'subject': current['subject'], 'importance': 'normal'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            # Case 1: Same instance A & same scope A: snapshot #1 -> pause /view/mail ->
+            # normal poll publishes snapshot #2 -> resume page -> 200 and its unique event opens 200 (not 410).
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            pause_next_page[0] = True
+            page_result = []
+            worker = threading.Thread(
+                target=lambda: page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+            finally:
+                page_release.set()
+                worker.join(6)
+            assert page_result and page_result[0][0] == 200
+            assert json.loads(page_result[0][2])['events'][0]['key'] == page_key_a
+            status, _, body = request(port, f'/view/message?window=day&event={page_key_a}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Page A subject'
+
+            # Case 2: Snapshot #2 (A) -> pause /view/mail (upstream captures old A) ->
+            # snapshot #3 switches to B -> resume page with old A response -> must fail with 503 (not 200).
+            page_paused.clear()
+            page_release.clear()
+            pause_next_page[0] = True
+            stale_page_result = []
+            worker2 = threading.Thread(
+                target=lambda: stale_page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker2.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, scope=scope_b, snap_key=snap_key_b, subject='Subject B')
+                assert request(port, '/view/snapshot?window=day')[0] == 200
+            finally:
+                page_release.set()
+                worker2.join(6)
+            assert stale_page_result and stale_page_result[0][0] == 503
+            assert json.loads(stale_page_result[0][2]) == {'error': 'mail_unavailable'}
+            # B's issued event remains intact and readable.
+            status, _, body = request(port, f'/view/message?window=day&event={snap_key_b}&mode=subject')
+            assert status == 200 and json.loads(body)['subject'] == 'Subject B'
+
+
+def test_inflight_mail_page_rejected_when_new_instance_snapshot_has_mail_503():
+    inst_a = '11111111-1111-4111-8111-111111111111'
+    inst_b = '22222222-2222-4222-8222-222222222222'
+    scope_a = 'a' * 32
+    snap_key_a, page_key_a = '1' * 32, '2' * 32
+    clock = [4000.0]
+    current = {'inst': inst_a, 'mail_503': False}
+    page_paused = threading.Event()
+    page_release = threading.Event()
+    pause_next_page = [False]
+    snap_event_a = {'key': snap_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 3995}
+    page_event_a = {'key': page_key_a, 'source': 'Alpha', 'target': 'Beta',
+                    'kind': 'to', 'count': 1, 'event_at': 3950}
+
+    class Backend(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            inst = current['inst']
+            if self.path == '/api/agents':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst, 'agents': [
+                    {'name': 'Alpha', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 1},
+                    {'name': 'Beta', 'running': True, 'last_active': int(clock[0]) - 5,
+                     'mail_instance_id': inst, 'mail_agent_id': 2},
+                ]}
+            elif self.path == '/api/graph?all=1':
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'nodes': [{'name': 'Alpha', 'last_active': int(clock[0]) - 5},
+                                  {'name': 'Beta', 'last_active': int(clock[0]) - 5}],
+                        'spawn': []}
+            elif self.path == '/api/mobile-mail?window=day':
+                if current['mail_503']:
+                    body = json.dumps({'status': 'unavailable', 'error': 'mail_unavailable'}).encode()
+                    self.send_response(503)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'status': 'available', 'window': 'day', 'scope': scope_a, 'next_cursor': None,
+                        'edges': [{'source': 'Alpha', 'target': 'Beta', 'kind': 'to', 'count': 1, 'last_ts': 3995}],
+                        'events': [snap_event_a], 'events_truncated': False, 'edges_truncated': False, 'degraded': False}
+            elif self.path.startswith('/api/mobile-mail-page?'):
+                page_inst = inst
+                if pause_next_page[0]:
+                    pause_next_page[0] = False
+                    page_paused.set()
+                    assert page_release.wait(5)
+                data = {'scope_mode': 'instance', 'mail_instance_id': page_inst,
+                        'status': 'available', 'window': 'day', 'scope': scope_a, 'next_cursor': None,
+                        'events': [page_event_a], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+            elif self.path.startswith('/api/mobile-cache-page'):
+                data = {'scope_mode': 'instance', 'mail_instance_id': inst,
+                        'scope': scope_a, 'items': [], 'complete': True, 'next_cursor': None}
+            else:
+                self.send_error(404)
+                return
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)) as upstream_port:
+        config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
+        server = relay.make_server(config, test_port=0)
+        server.mobile_store.clock = lambda: clock[0]
+        server.mobile_mail.clock = lambda: clock[0]
+        with serving(server) as port:
+            assert request(port, '/view/snapshot?window=day')[0] == 200
+            pause_next_page[0] = True
+            page_result = []
+            worker = threading.Thread(
+                target=lambda: page_result.append(request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both', timeout=6))
+            )
+            worker.start()
+            try:
+                assert page_paused.wait(3)
+                clock[0] += 11
+                current.update(inst=inst_b, mail_503=True)
+                status, _, snap_body = request(port, '/view/snapshot?window=day')
+                assert status == 200
+                snap = json.loads(snap_body)
+                assert snap['sources']['agents']['status'] == 'available'
+                assert snap['sources']['graph']['status'] == 'available'
+                assert snap['sources']['mail']['status'] == 'unavailable'
+            finally:
+                page_release.set()
+                worker.join(6)
+            assert page_result and page_result[0][0] == 503
+            assert json.loads(page_result[0][2]) == {'error': 'mail_unavailable'}
+
+
+def _push_subscription(suffix='a'):
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP256R1())
+    b64 = lambda value: base64.urlsafe_b64encode(value).decode().rstrip('=')
+    return {
+        'endpoint': 'https://fcm.googleapis.com/fcm/send/' + suffix * 40,
+        'keys': {
+            'auth': b64(b'a' * 16),
+            'p256dh': b64(key.public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)),
+        },
+    }
+
+
+def _push_post(port, operation, payload, *, timeout=25):
+    headers = {
+        'Host': 'viewer.example.ts.net:9443',
+        'Tailscale-User-Login': 'owner@example.test',
+        'Origin': 'https://viewer.example.ts.net:9443',
+        'Content-Type': 'application/json',
+    }
+    con = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        con.request('POST', '/view/push/' + operation, body=json.dumps(payload).encode(), headers=headers)
+        response = con.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        con.close()
+
+
+def test_push_status_skips_slow_agents_and_save_tolerates_8s_agents(tmp_path, monkeypatch):
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    monkeypatch.setattr(relay.mobile_push.importlib.metadata, 'version', lambda pkg: relay.mobile_push.VERSION)
+    uuid_str = '4ae7652e-8db9-4382-888b-a2b966981be8'
+    release = threading.Event()
+    agents_fetches = [0]
+
+    class SlowAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path != '/api/agents':
+                self.send_error(404)
+                return
+            agents_fetches[0] += 1
+            release.wait(8.0)
+            body = json.dumps({
+                'scope_mode': 'instance',
+                'mail_instance_id': uuid_str,
+                'agents': [{
+                    'name': 'Alpha',
+                    'mail_instance_id': uuid_str,
+                    'mail_agent_id': 1,
+                    'running': True,
+                    'act_state': 'wait',
+                    'retired': False,
+                }],
+            }).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), SlowAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config(
+                'owner@example.test',
+                'https://viewer.example.ts.net:9443',
+                upstream_port=upstream_port,
+                phone_policy_reviewed=True,
+                history_enabled=True,
+                push_enabled=True,
+            )
+            server = relay.make_server(config, store=Store(), test_port=0)
+            with serving(server) as port:
+                sub = _push_subscription('s')
+                assert _push_post(port, 'key', {})[0] == 200
+                started = time.monotonic()
+                status, body = _push_post(port, 'status', {'subscription': sub, 'agent': 'Alpha'})
+                elapsed = time.monotonic() - started
+                assert status == 200 and elapsed < 1.0 and agents_fetches[0] == 0
+                assert body == {'enabled': False, 'reply_needed': True, 'finished': False, 'previews': False}
+
+                save_started = time.monotonic()
+                status, body = _push_post(port, 'save', {
+                    'subscription': sub,
+                    'agent': 'Alpha',
+                    'reply_needed': True,
+                    'finished': True,
+                    'previews': False,
+                })
+                save_elapsed = time.monotonic() - save_started
+                assert status == 200 and agents_fetches[0] == 1 and save_elapsed >= 7.5
+                assert body == {'enabled': True, 'reply_needed': True, 'finished': True, 'previews': False}
+                release.set()
+    finally:
+        release.set()
+
+
+def test_push_roster_timeout_returns_503_and_push_js_explains_busy(tmp_path, monkeypatch):
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path))
+    monkeypatch.setattr(relay.mobile_push.importlib.metadata, 'version', lambda pkg: relay.mobile_push.VERSION)
+    monkeypatch.setattr(relay, 'PUSH_AGENTS_TIMEOUT', 0.2)
+    release = threading.Event()
+
+    class HungAgents(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            release.wait(10)
+
+    backend = ThreadingHTTPServer(('127.0.0.1', 0), HungAgents)
+    backend.daemon_threads = True
+    try:
+        with serving(backend) as upstream_port:
+            config = relay.Config(
+                'owner@example.test',
+                'https://viewer.example.ts.net:9443',
+                upstream_port=upstream_port,
+                phone_policy_reviewed=True,
+                history_enabled=True,
+                push_enabled=True,
+            )
+            server = relay.make_server(config, store=Store(), test_port=0)
+            with serving(server) as port:
+                sub = _push_subscription('t')
+                assert _push_post(port, 'key', {})[0] == 200
+                status, body = _push_post(port, 'save', {
+                    'subscription': sub,
+                    'agent': 'Alpha',
+                    'reply_needed': True,
+                    'finished': True,
+                    'previews': False,
+                })
+                assert status == 503
+                assert body == {'error': 'roster_timeout'}
+                release.set()
+    finally:
+        release.set()
+
+    source = (Path(__file__).parents[1] / 'dashboard/mobile/push.js').read_text(encoding='utf-8')
+    assert '25000' in source and 'This Mac is busy loading agents. Wait a moment and try again.' in source
+    node = shutil.which('node')
+    if not node:
+        return
+    script = r'''
+const vm = require('node:vm'), assert = require('node:assert/strict');
+const source = SOURCE;
+const timeouts = [];
+let mode = 'status_abort', sheet = null;
+class El {
+ constructor(tag){ this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; this.classList = { toggle(){}, add(){}, remove(){} }; }
+ append(...v){ this.children.push(...v); }
+ replaceChildren(...v){ this.children = [...v]; }
+ setAttribute(k, v){ this.attrs[k] = v; }
+ addEventListener(){}
+ showModal(){}
+ close(){}
+ remove(){}
+}
+const findMsg = node => {
+ if (!node) return '';
+ if (node.className === 'push-message') return node.textContent;
+ for (const c of node.children || []) { const r = findMsg(c); if (r) return r; }
+ return '';
+};
+const fakeSub = { toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + 'a'.repeat(40), keys: { auth: 'a', p256dh: 'b' } }) };
+const ctx = {
+ isSecureContext: true,
+ Notification: { permission: 'granted', requestPermission: async () => 'granted' },
+ PushManager: {},
+ navigator: { serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: async () => fakeSub } }) } },
+ document: {
+  documentElement: { dataset: {} },
+  body: { append(el){ sheet = el; } },
+  createElement: t => new El(t),
+  createElementNS: (_, t) => new El(t),
+  querySelectorAll: () => [],
+ },
+ AbortController,
+ MutationObserver: class { observe(){} },
+ setTimeout(fn, ms){ timeouts.push(ms); return 1; },
+ clearTimeout(){},
+ fetch: async (url) => {
+  if (url === '/view/push') {
+   if (mode === 'cap_abort') { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+   return { ok: true, json: async () => ({ available: true }) };
+  }
+  if (url === '/view/push/status') {
+   if (mode === 'status_abort') { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+   return { ok: false, json: async () => ({ error: 'roster_timeout' }) };
+  }
+  return { ok: true, json: async () => ({}) };
+ },
+};
+ctx.window = ctx;
+vm.runInNewContext(source, ctx);
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
+(async () => {
+ const btn = ctx.OrreryMobilePush.button('Alpha');
+ await settle();
+ btn.onclick(); await settle();
+ assert.equal(findMsg(sheet), 'This Mac is busy loading agents. Wait a moment and try again.');
+ assert.ok(timeouts.includes(8000) && timeouts.includes(25000));
+ mode = 'status_503';
+ btn.onclick(); await settle();
+ assert.equal(findMsg(sheet), 'This Mac is busy loading agents. Wait a moment and try again.');
+ mode = 'cap_abort';
+ btn.onclick(); await settle();
+ assert.equal(findMsg(sheet), 'The request timed out. Try again.');
+ console.log('ok');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''.replace('SOURCE', json.dumps(source))
+    result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'ok'

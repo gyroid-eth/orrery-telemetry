@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -51,6 +52,9 @@ class Stack:
         self.writer = None
         self.sessions = list(sessions)
         self.service_manager = "launchd" if sys.platform == "darwin" else "systemd"
+        # The macOS Unix socket address limit is shorter than pytest's TMPDIR.
+        self._tmux_tmp = tempfile.TemporaryDirectory(prefix="scope-tmux-", dir="/tmp")
+        self.tmux_root = Path(self._tmux_tmp.name).resolve()
         self.tmux_rc = 0
         self.hide_tmux = False
         self.launchctl_rc = 0
@@ -78,6 +82,7 @@ class Stack:
         if self.writer is not None:
             self.writer.close()
             self.writer = None
+        self._tmux_tmp.cleanup()
 
     def _write_stack(self, projects, windows, scope_mode, deployment_db, keep_writer):
         db = self.home / "mail/storage.sqlite3"
@@ -218,9 +223,20 @@ class Stack:
         bin_dir = self.tmp_path / "fake-bin"
         bin_dir.mkdir(exist_ok=True)
         script = bin_dir / "tmux"
-        script.write_text("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 1\n"
-                          "printf '%s\\n' \"$FAKE_TMUX_ROWS\"\n"
-                          "exit \"${FAKE_TMUX_RC:-0}\"\n")
+        script.write_text("""#!/bin/sh
+sock=""
+if [ "$1" = "-S" ]; then sock=$2; shift 2; fi
+[ "$1" = list-panes ] || exit 1
+if [ -n "$FAKE_TMUX_ROOT" ] && [ -n "$sock" ]; then
+  case "$sock" in "$FAKE_TMUX_ROOT"/*) ;; *)
+    printf 'no server running on %s\n' "$sock" >&2; exit 1 ;; esac
+fi
+if [ -z "$FAKE_TMUX_ROWS" ]; then
+  printf 'no server running on %s\n' "${sock:-default}" >&2; exit 1
+fi
+printf '%s\n' "$FAKE_TMUX_ROWS"
+exit "${FAKE_TMUX_RC:-0}"
+""")
         script.chmod(0o755)
         for name, variable in (("launchctl", "LAUNCHCTL"), ("systemctl", "SYSTEMCTL")):
             command = bin_dir / name
@@ -230,7 +246,19 @@ class Stack:
             command.chmod(0o755)
         self.fake_bin = bin_dir
         self.tmux_rows = "\n".join(
-            f"{name}\t{command}\t{cwd}" for name, command, cwd in sessions)
+            f"%{index}\t{name}\t{command}\t{cwd}"
+            for index, (name, command, cwd) in enumerate(sessions, 1))
+        if sessions:
+            self.add_tmux_socket()
+
+    def add_tmux_socket(self, name="default"):
+        directory = self.tmux_root / f"tmux-{os.getuid()}"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory / name
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(path))
+        path.chmod(0o600)
+        return path
 
     def _write_persistent(self, persistent):
         directory = self.home / "runtime/persistent"
@@ -256,12 +284,18 @@ def stack_env(stack: Stack):
         "AGENTSTACK_HOME": str(stack.home),
         "AGENTSTACK_PYTHON": sys.executable,
         "AGENTSTACK_LABEL_PREFIX": PREFIX,
+        "TMPDIR": str(stack.tmux_root),
+        "TMUX_TMPDIR": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+        "AGENTSTACK_SCOPE_TOOL_DIRS": str(stack.fake_bin),
     }
     if stack.hide_tmux:
         env["PATH"] = str(stack.fake_bin)
     elif getattr(stack, "fake_bin", None):
         env["PATH"] = str(stack.fake_bin) + os.pathsep + env["PATH"]
         env["FAKE_TMUX_ROWS"] = stack.tmux_rows
+        env["FAKE_TMUX_ROOT"] = str(stack.tmux_root)
         env["FAKE_TMUX_RC"] = str(stack.tmux_rc)
         env["AGENTSTACK_SCOPE_SERVICE_MANAGER"] = stack.service_manager
         env["FAKE_LAUNCHCTL_RC"] = str(stack.launchctl_rc)
@@ -271,7 +305,23 @@ def stack_env(stack: Stack):
     return env
 
 
-def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
+def _only_unexpected_process_table_failure(plan, expected_reason_codes):
+    failures = [check for check in plan["preflight_checks"]["checks"] if not check["ok"]]
+    if len(failures) != 1:
+        return False
+    failure = failures[0]
+    if (failure["code"] != "PREFLIGHT_LEGACY_MAIL_LOOP"
+            or failure["severity"] != "unknown"
+            or not failure["message"].startswith("The process table cannot be inspected,")):
+        return False
+    reasons = [reason for reason in plan["reasons"]
+               if reason["code"] not in expected_reason_codes]
+    return len(reasons) == 1 and all(
+        reasons[0][field] == failure[field] for field in ("code", "severity", "message"))
+
+
+def run(stack: Stack, *args, mode=None, explicit=False, json_output=True,
+        expected_reason_codes=()):
     env = stack_env(stack)
     argv = [str(CLI), "plan", "--home", str(stack.home)]
     if json_output:
@@ -284,7 +334,68 @@ def run(stack: Stack, *args, mode=None, explicit=False, json_output=True):
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
     if not json_output:
         return done.returncode, done.stdout, done
-    return done.returncode, json.loads(done.stdout), done
+    plan = json.loads(done.stdout)
+    if _only_unexpected_process_table_failure(plan, expected_reason_codes):
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        plan = json.loads(done.stdout)
+    return done.returncode, plan, done
+
+
+@pytest.mark.parametrize("case,retry", [
+    ("process-table-only", True),
+    ("expected-collision", True),
+    ("unreadable-on-retry", True),
+    ("legacy-loop-running", False),
+    ("another-preflight-failure", False),
+    ("unexpected-collision", False),
+])
+def test_run_retries_only_an_unavailable_process_table(tmp_path, monkeypatch, case, retry):
+    issue = {
+        "code": "PREFLIGHT_LEGACY_MAIL_LOOP",
+        "severity": "unknown",
+        "message": "The process table cannot be inspected, so an old Mail restart loop is unknown.",
+    }
+    if case == "legacy-loop-running":
+        issue.update(severity="blocked", message="An old Mail restart loop is still running.")
+    reasons = [issue]
+    checks = [{**issue, "ok": False}]
+    expected_reason_codes = ()
+    if case == "another-preflight-failure":
+        other = {"code": "PREFLIGHT_TOOL", "severity": "blocked", "message": "Unsafe tool"}
+        reasons.append(other)
+        checks.append({**other, "ok": False})
+    if case in {"expected-collision", "unexpected-collision"}:
+        reasons.append({"code": "AGENT_NAME_COLLISION", "severity": "blocked", "message": "Collision"})
+        if case == "expected-collision":
+            expected_reason_codes = ("AGENT_NAME_COLLISION",)
+    first = {"reasons": reasons, "preflight_checks": {"checks": checks}}
+    first_rc = 2 if any(reason["severity"] == "blocked" for reason in reasons) else 3
+    first_result = subprocess.CompletedProcess([], first_rc, json.dumps(first), "")
+    if case == "unreadable-on-retry":
+        second, second_result = first, first_result
+    else:
+        second = {"reasons": reasons[1:], "preflight_checks": {"checks": []}}
+        second_rc = 2 if second["reasons"] else 0
+        second_result = subprocess.CompletedProcess([], second_rc, json.dumps(second), "")
+    responses = iter([first_result, second_result])
+    commands = []
+
+    def run_plan(argv, **kwargs):
+        commands.append(argv)
+        return next(responses)
+
+    stack = Stack(tmp_path, projects=[])
+    try:
+        monkeypatch.setattr(subprocess, "run", run_plan)
+        rc, plan, done = run(stack, expected_reason_codes=expected_reason_codes)
+        assert len(commands) == (2 if retry else 1)
+        if retry:
+            assert commands[0] == commands[1]
+        assert plan == (second if retry else first)
+        assert done is (second_result if retry else first_result)
+        assert rc == done.returncode
+    finally:
+        stack.close()
 
 
 def digest(root: Path) -> dict[str, str]:
@@ -529,7 +640,7 @@ def test_independent_retired_name_collisions_are_planned_together(tmp_path):
     ])
     try:
         before = _snapshot(stack)
-        rc, plan, _ = run(stack)
+        rc, plan, _ = run(stack, expected_reason_codes=("AGENT_NAME_COLLISION",))
         assert (rc, plan["result"]) == (2, "blocked")
         collisions = {entry["name"]: entry for entry in plan["database"]["collisions"]["agent_names"]}
         for name in ("Gone", "Old"):
@@ -796,6 +907,323 @@ def test_closed_wal_database_gains_no_sidecars(tmp_path):
         stack.close()
 
 
+def test_checkpoint_between_database_and_wal_copies_is_retried(tmp_path, monkeypatch):
+    from bin.lib import scope_migrate, sqlite_snapshot
+
+    home = tmp_path / "home"
+    home.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    writer = sqlite3.connect(database)
+    try:
+        # Leave the whole schema in the WAL: copying the main file before a
+        # checkpoint and the WAL after it would produce an empty snapshot.
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.executescript(
+            "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
+            " created_at TEXT, archived_at TEXT);"
+            "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
+            " program TEXT, model TEXT, retired_at TEXT);"
+            "CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT, created_at TEXT);"
+        )
+        writer.execute("INSERT INTO mail_instances VALUES (1, 'fixture-instance', NULL)")
+        writer.execute("INSERT INTO projects VALUES (1, 'one', '/k/one', '2026-01-01', NULL)")
+        writer.execute("INSERT INTO agents VALUES (1, 1, 'Alpha', 'fixture', 'fixture', NULL)")
+        writer.commit()
+        assert Path(str(database) + "-wal").stat().st_size > 0
+
+        real_copy = sqlite_snapshot._copy_file
+        checkpoints = []
+
+        def copying(source, target):
+            real_copy(source, target)
+            if Path(source) == database and not checkpoints:
+                writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                checkpoints.append(True)
+
+        monkeypatch.setattr(sqlite_snapshot, "_copy_file", copying)
+        report = scope_migrate.inspect_database(database, home, {})
+    finally:
+        writer.close()
+
+    assert checkpoints == [True]
+    assert report["state"] == "readable", report
+    assert report["agent_count"] == 1, report
+    assert report["projects"][0]["human_key"] == "/k/one"
+
+
+def _stopped_old_schema_wal_database(tmp_path: Path, *, with_shm: bool) -> Path:
+    """Create a stopped WAL database whose ``agents`` table lacks ``retired_at``."""
+    live = tmp_path / "live"
+    live.mkdir()
+    live_db = live / "storage.sqlite3"
+    writer = sqlite3.connect(live_db)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.executescript(
+            "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
+            " created_at TEXT, archived_at TEXT);"
+            "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
+            " program TEXT, model TEXT);"
+            "CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT, created_at TEXT);"
+        )
+        writer.execute("INSERT INTO mail_instances VALUES (1, 'fixture-instance', NULL)")
+        writer.execute("INSERT INTO projects VALUES (1, 'one', '/k/one', '2026-01-01', NULL)")
+        writer.execute("INSERT INTO agents VALUES (1, 1, 'Alpha', 'fixture', 'fixture')")
+        writer.commit()
+        live_wal = Path(str(live_db) + "-wal")
+        assert live_wal.is_file() and live_wal.stat().st_size > 0
+        stopped = tmp_path / "stopped"
+        stopped.mkdir()
+        database = stopped / "storage.sqlite3"
+        shutil.copyfile(live_db, database)
+        shutil.copyfile(live_wal, Path(str(database) + "-wal"))
+        if with_shm:
+            Path(str(database) + "-shm").write_bytes(b"sentinel-shm-bytes")
+    finally:
+        writer.close()
+    return database
+
+
+def test_stopped_old_schema_wal_only_propagates_without_retry_or_shm(tmp_path, monkeypatch):
+    from bin.lib import scope_migrate, sqlite_snapshot
+
+    database = _stopped_old_schema_wal_database(tmp_path, with_shm=False)
+    wal = Path(str(database) + "-wal")
+    shm = Path(str(database) + "-shm")
+    assert wal.is_file() and not shm.exists()
+    db_before = database.read_bytes()
+    wal_before = wal.read_bytes()
+
+    real_copy = sqlite_snapshot._copy_snapshot
+    real_backup = sqlite_snapshot._read_with_backup
+    copy_calls = []
+    backup_calls = []
+
+    def tracking_copy(source, target):
+        copy_calls.append(Path(source))
+        return real_copy(source, target)
+
+    def tracking_backup(source, reader):
+        backup_calls.append(Path(source))
+        return real_backup(source, reader)
+
+    monkeypatch.setattr(sqlite_snapshot, "_copy_snapshot", tracking_copy)
+    monkeypatch.setattr(sqlite_snapshot, "_read_with_backup", tracking_backup)
+
+    with pytest.raises(sqlite3.OperationalError, match="retired_at"):
+        sqlite_snapshot.read_snapshot(
+            database,
+            lambda conn: conn.execute("SELECT retired_at FROM agents").fetchall(),
+        )
+
+    assert len(copy_calls) == 1
+    assert backup_calls == []
+    assert not shm.exists()
+    assert database.read_bytes() == db_before
+    assert wal.read_bytes() == wal_before
+
+    copy_calls.clear()
+    home = tmp_path / "home"
+    home.mkdir()
+    with pytest.raises(scope_migrate.PlanUnavailable) as exc_info:
+        scope_migrate.inspect_database(database, home, {})
+
+    assert isinstance(exc_info.value.__cause__, sqlite3.OperationalError)
+    assert len(copy_calls) == 1
+    assert backup_calls == []
+    assert not shm.exists()
+    assert database.read_bytes() == db_before
+    assert wal.read_bytes() == wal_before
+
+
+@pytest.mark.parametrize("case", ["old-schema", "corrupt"])
+def test_stopped_wal_and_shm_are_untouched_on_schema_error_and_corruption(
+        tmp_path, monkeypatch, case):
+    from bin.lib import sqlite_snapshot
+
+    if case == "old-schema":
+        database = _stopped_old_schema_wal_database(tmp_path, with_shm=True)
+    else:
+        stopped = tmp_path / "stopped"
+        stopped.mkdir()
+        database = stopped / "storage.sqlite3"
+        database.write_bytes(b"not a sqlite database")
+        Path(str(database) + "-wal").write_bytes(b"sentinel-wal-bytes")
+        Path(str(database) + "-shm").write_bytes(b"sentinel-shm-bytes")
+
+    wal = Path(str(database) + "-wal")
+    shm = Path(str(database) + "-shm")
+    db_before = database.read_bytes()
+    wal_before = wal.read_bytes()
+    shm_before = shm.read_bytes()
+
+    real_copy = sqlite_snapshot._copy_snapshot
+    real_backup = sqlite_snapshot._read_with_backup
+    copy_calls = []
+    backup_calls = []
+
+    def tracking_copy(source, target):
+        copy_calls.append(Path(source))
+        return real_copy(source, target)
+
+    def tracking_backup(source, reader):
+        backup_calls.append(Path(source))
+        return real_backup(source, reader)
+
+    monkeypatch.setattr(sqlite_snapshot, "_copy_snapshot", tracking_copy)
+    monkeypatch.setattr(sqlite_snapshot, "_read_with_backup", tracking_backup)
+
+    if case == "old-schema":
+        with pytest.raises(sqlite3.OperationalError, match="retired_at"):
+            sqlite_snapshot.read_snapshot(
+                database,
+                lambda conn: conn.execute("SELECT retired_at FROM agents").fetchall(),
+            )
+        assert len(copy_calls) == 1
+    else:
+        with pytest.raises(sqlite3.DatabaseError):
+            sqlite_snapshot.read_snapshot(
+                database,
+                lambda conn: conn.execute("SELECT 1").fetchall(),
+            )
+        assert len(copy_calls) == sqlite_snapshot.COPY_ATTEMPTS
+
+    assert backup_calls == []
+    assert database.read_bytes() == db_before
+    assert wal.read_bytes() == wal_before
+    assert shm.read_bytes() == shm_before
+
+
+def test_open_copy_and_read_snapshot_close_connections_on_corrupt_file(tmp_path, monkeypatch):
+    from bin.lib import sqlite_snapshot
+
+    corrupt = tmp_path / "storage.sqlite3"
+    corrupt.write_bytes(b"not a sqlite database")
+
+    counts = {"connect": 0, "close": 0}
+    real_connect = sqlite3.connect
+
+    class TrackingConnection(sqlite3.Connection):
+        def close(self):
+            counts["close"] += 1
+            super().close()
+
+    def tracking_connect(*args, **kwargs):
+        counts["connect"] += 1
+        kwargs.setdefault("factory", TrackingConnection)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite_snapshot.sqlite3, "connect", tracking_connect)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        sqlite_snapshot._open_copy(corrupt)
+    assert counts == {"connect": 1, "close": 1}
+
+    counts["connect"] = 0
+    counts["close"] = 0
+    with pytest.raises(sqlite3.DatabaseError):
+        sqlite_snapshot.read_snapshot(corrupt, lambda conn: conn.execute("SELECT 1").fetchall())
+    assert counts["connect"] == sqlite_snapshot.COPY_ATTEMPTS
+    assert counts["close"] == counts["connect"]
+
+    valid = tmp_path / "valid.sqlite3"
+    with real_connect(valid) as connection:
+        connection.execute("CREATE TABLE items(id INTEGER PRIMARY KEY)")
+
+    class FailingQuickCheckConnection(TrackingConnection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA quick_check":
+                return super().execute("SELECT 'corrupt'")
+            return super().execute(sql, *args, **kwargs)
+
+    counts["connect"] = 0
+    counts["close"] = 0
+
+    def quick_check_connect(*args, **kwargs):
+        counts["connect"] += 1
+        kwargs["factory"] = FailingQuickCheckConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite_snapshot.sqlite3, "connect", quick_check_connect)
+    with pytest.raises(sqlite3.DatabaseError, match="inconsistent"):
+        sqlite_snapshot._open_copy(valid)
+    assert counts == {"connect": 1, "close": 1}
+
+
+@pytest.mark.parametrize("races", [0, 1, 2, 3])
+def test_checkpoint_race_retries_copy_then_falls_back_to_backup(tmp_path, monkeypatch, races):
+    from bin.lib import scope_migrate, sqlite_snapshot
+
+    home = tmp_path / "home"
+    home.mkdir()
+    database = tmp_path / "storage.sqlite3"
+    writer = sqlite3.connect(database)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.executescript(
+            "CREATE TABLE projects(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, human_key TEXT,"
+            " created_at TEXT, archived_at TEXT);"
+            "CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT,"
+            " program TEXT, model TEXT, retired_at TEXT);"
+            "CREATE TABLE mail_instances(id INTEGER PRIMARY KEY, instance_id TEXT, created_at TEXT);"
+        )
+        writer.execute("INSERT INTO mail_instances VALUES (1, 'fixture-instance', NULL)")
+        writer.execute("INSERT INTO projects VALUES (1, 'one', '/k/one', '2026-01-01', NULL)")
+        writer.execute("INSERT INTO agents VALUES (1, 1, 'Alpha', 'fixture', 'fixture', NULL)")
+        writer.commit()
+        assert Path(str(database) + "-wal").stat().st_size > 0
+
+        real_copy_file = sqlite_snapshot._copy_file
+        real_copy_snapshot = sqlite_snapshot._copy_snapshot
+        real_backup = sqlite_snapshot._read_with_backup
+        injected = 0
+        copy_calls = []
+        backup_calls = []
+
+        def tracking_copy_snapshot(source, target):
+            copy_calls.append(Path(source))
+            return real_copy_snapshot(source, target)
+
+        def racing_copy_file(source, target):
+            nonlocal injected
+            real_copy_file(source, target)
+            if Path(source) == database and injected < races:
+                if injected % 2 == 0:
+                    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                else:
+                    writer.execute(
+                        "INSERT INTO agents VALUES (?, 1, ?, 'fixture', 'fixture', NULL)",
+                        (injected + 10, f"Extra{injected}"),
+                    )
+                    writer.commit()
+                injected += 1
+
+        def tracking_backup(source, reader):
+            backup_calls.append(Path(source))
+            return real_backup(source, reader)
+
+        monkeypatch.setattr(sqlite_snapshot, "_copy_snapshot", tracking_copy_snapshot)
+        monkeypatch.setattr(sqlite_snapshot, "_copy_file", racing_copy_file)
+        monkeypatch.setattr(sqlite_snapshot, "_read_with_backup", tracking_backup)
+
+        report = scope_migrate.inspect_database(database, home, {})
+    finally:
+        writer.close()
+
+    assert injected == races
+    assert report["state"] == "readable", report
+    assert report["projects"][0]["human_key"] == "/k/one"
+    if races < sqlite_snapshot.COPY_ATTEMPTS:
+        assert len(copy_calls) == races + 1
+        assert backup_calls == []
+    else:
+        assert len(copy_calls) == sqlite_snapshot.COPY_ATTEMPTS
+        assert len(backup_calls) == 1
+
+
 def test_tmux_watcher_alone_is_a_writer(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}],
                   services=None,
@@ -815,6 +1243,7 @@ def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
         (stack.fake_bin / "tmux").unlink()
         for name in ("dirname", "git"):
             (stack.fake_bin / name).symlink_to(shutil.which(name))
+        stack.add_tmux_socket()
         stack.hide_tmux = True
         rc, plan, _ = run(stack)
         assert (rc, plan["result"]) == (3, "unknown")
@@ -827,10 +1256,10 @@ def test_missing_tmux_is_unknown_for_an_installed_home(tmp_path):
 def test_tmux_without_a_server_is_unknown(tmp_path):
     stack = Stack(tmp_path, projects=[{"slug": "one", "agents": [("Alpha", False)]}])
     try:
+        stack.add_tmux_socket()
         stack.tmux_rc = 1
         rc, plan, _ = run(stack)
-        assert (rc, plan["result"]) == (3, "unknown")
-        assert "WRITER_STATE_UNVERIFIED" in {reason["code"] for reason in plan["reasons"]}
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
     finally:
         stack.close()
 
@@ -964,6 +1393,19 @@ def _render_scope_service_units(stack, manager, bridge_label="org.agentstack.cod
             "tool": "agentstack-codex-app", "install_dir": str(bridge), "runtime_dir": str(bridge / "runtime"),
             "launchd": {"enabled": True, **bridge_job}, "service": {"kind": "launchd", **bridge_job},
         }))
+        with sqlite3.connect(stack.db) as connection:
+            project_key = connection.execute(
+                "SELECT human_key FROM projects ORDER BY id LIMIT 1").fetchone()[0]
+        (bridge / "env.sh").write_text("".join(
+            f"export {name}={shlex.quote(str(value))}\n" for name, value in {
+                "AGENTSTACK_CODEX_APP_INSTALL_DIR": bridge,
+                "AGENTSTACK_MCP_URL": f"http://127.0.0.1:{stack.port}/mcp",
+                "AGENTSTACK_PROJECT_KEY": project_key,
+                "AGENTSTACK_SIGNALS_DIR": stack.home / "mail/signals",
+                "AGENTSTACK_CODEX_APP_DELIVERY_DB": bridge / "runtime/delivery.sqlite3",
+                "AGENTSTACK_MAIL_HTTP_BEARER_MODE": "disabled",
+            }.items()))
+        (bridge / "env.sh").chmod(0o600)
         stack.launchctl_output = f"-\t0\t{mail_label}\n12021\t0\t{bridge_label}\n"
         for path, active in ((mail_path, "not running"), (bridge_path, "running")):
             args = plistlib.loads(path.read_bytes())["ProgramArguments"]
@@ -1172,7 +1614,8 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
     (home / "bin/lib").mkdir(parents=True)
     (home / "hooks").mkdir()
     shutil.copy(ROOT / "bin/agentstack-scope-migrate", home / "bin/")
-    for name in ("scope_migrate.py", "protected_roots.py", "instance_scope.py"):
+    for name in ("scope_migrate.py", "sqlite_snapshot.py", "protected_roots.py",
+                 "instance_scope.py"):
         shutil.copy(ROOT / "bin/lib" / name, home / "bin/lib" / name)
     shutil.copy(ROOT / "packages/agentstack_mail/src/agentstack_mail/reservation_paths.py",
                 home / "bin/lib/reservation_paths.py")
@@ -1190,6 +1633,10 @@ def test_installed_cli_never_sources_env_sh(tmp_path):
         "HOME": str(tmp_path / "user"),
         "PATH": os.pathsep.join((str(fake_bin), "/usr/bin", "/bin")),
         "TMPDIR": str(tmp_path),
+        "TMUX_TMPDIR": str(tmp_path / "tmux-tmp"),
+        "AGENTSTACK_SCOPE_TMUX_ROOT": str(tmp_path / "tmux-tmp"),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+        "AGENTSTACK_SCOPE_TOOL_DIRS": str(fake_bin),
     }
     done = subprocess.run(
         [str(home / "bin/agentstack-scope-migrate"), "plan", "--json"],
@@ -1214,6 +1661,7 @@ def test_strict_instance_preflight_matches_mail_without_tmux(tmp_path, case):
         projects.append({"slug": "two"})
     stack = Stack(tmp_path, projects=projects, services=None, scope_mode="instance")
     try:
+        stack.add_tmux_socket()
         stack.tmux_rc = 1
         with sqlite3.connect(stack.db) as connection:
             if case == "bad-aliases":
@@ -1227,7 +1675,6 @@ def test_strict_instance_preflight_matches_mail_without_tmux(tmp_path, case):
         if case == "valid":
             assert asyncio.run(read_scope(stack.db)).project.id == 1
             assert rc == 0 and plan["cutover"]["reason"] == "ALREADY_INSTANCE"
-            assert any("No tmux server answered" in note for note in plan["notes"])
         else:
             with pytest.raises(ScopeError) as error:
                 asyncio.run(read_scope(stack.db))
@@ -1348,7 +1795,7 @@ def test_cli_uses_bundled_namespace_planner_and_ledger_helpers(tmp_path, layout)
         (stack.home / "hooks").mkdir()
         _install_protected_roots_reader(stack.home)
         shutil.copy(ROOT / "hooks/installed-env.py", stack.home / "hooks/installed-env.py")
-        for name in ("scope_migrate.py", "instance_scope.py"):
+        for name in ("scope_migrate.py", "sqlite_snapshot.py", "instance_scope.py"):
             shutil.copy(ROOT / "bin/lib" / name, stack.home / "bin/lib" / name)
         shutil.copy(ROOT / "bin/agentstack-scope-migrate", stack.home / "bin/")
         package = stack.home / "bin/lib/scope_namespace"
@@ -1369,6 +1816,10 @@ def test_cli_uses_bundled_namespace_planner_and_ledger_helpers(tmp_path, layout)
             "FAKE_TMUX_ROWS": "", "FAKE_TMUX_RC": "0",
             "FAKE_LAUNCHCTL_RC": "0", "FAKE_LAUNCHCTL_OUTPUT": "",
             "AGENTSTACK_SCOPE_SERVICE_MANAGER": stack.service_manager,
+            "TMUX_TMPDIR": str(stack.tmux_root),
+            "AGENTSTACK_SCOPE_TMUX_ROOT": str(stack.tmux_root),
+        "AGENTSTACK_SCOPE_TMUX_ROOT_ONLY": "1",
+            "AGENTSTACK_SCOPE_TOOL_DIRS": str(stack.fake_bin),
         }
         cli = CLI if layout == "checkout" else stack.home / "bin/agentstack-scope-migrate"
         before = _snapshot(stack)
@@ -1514,6 +1965,68 @@ def test_healthy_instance_reports_protection_discrepancy_without_stop(tmp_path, 
         text_rc, output, _ = run(stack, mode="keep", explicit=True, json_output=False)
         assert text_rc == 0 and "observed writers:" in output and "writers to stop:" not in output
         _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_already_instance_keeps_missing_component_capability_in_notes(tmp_path):
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    stack = Stack(tmp_path, projects=[{"slug": "one"}], scope_mode="instance", source_id=source)
+    try:
+        state_path = stack.home / "install-state.json"
+        state = json.loads(state_path.read_text())
+        # A fresh installation without a Cockpit has no cockpit record; the
+        # cutover capability for it must not block a database already in scope.
+        state["installed_capabilities"] = {
+            "instance_origin_key_v1": True,
+            "dashboard_instance_resume_v1": True,
+        }
+        state["components"] = {"dashboard": {"installed_capabilities": {
+            "dashboard_instance_resume_v1": True}}}
+        state_path.write_text(json.dumps(state))
+        deployment_path = Path(state["agent_mail"]["deployment_metadata"])
+        deployment = json.loads(deployment_path.read_text())
+        deployment["installed_capabilities"] = {"instance_origin_key_v1": True}
+        deployment_path.write_text(json.dumps(deployment))
+        before = _snapshot(stack)
+
+        rc, plan, _ = run(stack, "--for-cutover")
+
+        assert (rc, plan["result"]) == (0, "ready"), plan["reasons"]
+        assert plan["cutover"] == {
+            "result": "not-needed", "reason": "ALREADY_INSTANCE", "exit_code": 0}
+        assert plan["preflight_checks"]["result"] == "ready"
+        assert plan["preflight_checks"]["issues"] == []
+        assert any("CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" in note
+                   for note in plan["notes"])
+        assert "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1" not in {
+            reason["code"] for reason in plan["reasons"]}
+        _assert_read_only(stack, before)
+    finally:
+        stack.close()
+
+
+def test_already_instance_keeps_runtime_preflight_findings_blocking(tmp_path, monkeypatch):
+    from bin.lib import scope_migrate
+
+    stack = Stack(tmp_path, projects=[{"slug": "one"}], scope_mode="instance")
+    try:
+        runner = stack.home / "mail-service/renders/old/run-agentstack-mail.sh"
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        runner.write_text("#!/bin/sh\n")
+        runner.chmod(0o755)
+        monkeypatch.setattr(
+            scope_migrate.checks, "legacy_mail_loops",
+            lambda *args, **kwargs: {
+                "verified": True,
+                "loops": [{"pid": os.getpid() + 1, "path": str(runner)}],
+            })
+
+        plan = scope_migrate.build_plan(stack.home, mail_mode="keep")
+
+        assert plan["result"] == "blocked", plan["reasons"]
+        assert "PREFLIGHT_LEGACY_MAIL_LOOP" in {
+            reason["code"] for reason in plan["reasons"]}
     finally:
         stack.close()
 

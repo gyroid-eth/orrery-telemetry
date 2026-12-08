@@ -112,7 +112,7 @@ def test_gemini_native_config_preserves_other_entries_and_rejects_invalid_json(l
 def test_legacy_numeric_policy_matches_actual_shell_validation(launch,monkeypatch,value):
     delivery=launch[1];source=(ROOT/'hooks/watch_agent_mail_signals.sh').read_text()
     # Execute only the existing numeric declarations, not watcher startup.
-    scan=source[source.index('case "$(uname -s'):source.index('RETRY_COOLDOWN=')]
+    scan=source[source.index('WATCH_PLATFORM='):source.index('RETRY_COOLDOWN=')]
     timeout=source[source.index('HEADLESS_REPLY_TIMEOUT='):source.index('LEASE_TTL=')].split('# A worker retains')[0]
     lease=next(line for line in source.splitlines() if line.startswith('LEASE_TTL='))
     monkeypatch.setenv('AGENTSTACK_HEADLESS_REPLY_TIMEOUT',value)

@@ -594,6 +594,23 @@ EXIT_INPUT_UNCONFIRMED = (
     "clear the draft, and try Exit again.")
 EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
+EXIT_NEEDS_TMUX_38 = (
+    "Exit needs tmux 3.8 or later for Claude Code, Codex, and Hermes. "
+    "Update tmux and restart its server, or close the agent from its terminal.")
+EXIT_GENERATION_UNREADABLE = (
+    "Exit could not verify the pane's output generation. Try Exit again.")
+
+_TMUX_VERSION = re.compile(
+    r'^(?:tmux\s+)?(?:next-)?v?(\d+)\.(\d+)(?:\.\d+)?(?:[-+]?[A-Za-z][A-Za-z0-9._-]*)?$')
+
+
+def tmux_version_at_least_38(value):
+    """Compare a whole tmux version string, including 3.7c or next-3.9."""
+    match = _TMUX_VERSION.fullmatch((value or '').strip())
+    if match is None:
+        # A bare major, or text such as unknown-2, is not a version proof.
+        return None
+    return (int(match[1]), int(match[2])) >= (3, 8)
 
 
 def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
@@ -631,9 +648,12 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     entered = interrupted = prepared = running = False
     reason = 'input_not_found'
     last_capture = refused_capture = None
+    last_view_has_generation = last_view_editor = None
+    refused_has_generation = refused_editor = None
 
     def guarded_command(*args, **kwargs):
         nonlocal entered, running, last_capture
+        nonlocal last_view_has_generation, last_view_editor
         if on_refusal and args[0] == 'display-message':
             last_capture = None
         key = None
@@ -656,6 +676,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                 return subprocess.CompletedProcess(args, 1, '', '')
             metadata, screen = capture
             fields = metadata.split('\t')
+            # Record the raw refusal frame before parsing, so a parser failure
+            # cannot lose the evidence that was just captured.
             if on_refusal and len(fields) in (11, 12, 13):
                 width, height = fields[10:12] if len(fields) == 13 else fields[-2:]
                 if (fields[2] == pane
@@ -665,6 +687,9 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                                         pane_in_mode=int(fields[5]), ansi=screen)
             lines = screen.splitlines()
             view = submission['frame'](metadata, lines, pane)
+            last_view_has_generation = (bool(view.has_output_generation)
+                                        if view is not None else None)
+            last_view_editor = view.editor if view is not None else None
             plain = [submission['SGR'].sub('', line) for line in lines]
             state = activity('\n'.join(plain)) if activity else None
             running = bool(view and view.running) or state == 'work'
@@ -698,12 +723,23 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return True
 
     def on_wait(value):
-        nonlocal reason, refused_capture
+        nonlocal reason, refused_capture, refused_has_generation, refused_editor
         reason = value
         refused_capture = last_capture
+        refused_has_generation = last_view_has_generation
+        refused_editor = last_view_editor
 
     def prepare_submit_key():
         return on_submit_key(True)
+
+    def server_version():
+        try:
+            observed = command('display-message', '-p', '-t', pane, '#{version}')
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        if observed is None or observed.returncode:
+            return None
+        return tmux_version_at_least_38(observed.stdout)
 
     status = submission['submit'](guarded_command, admitted, pane, '/exit', on_wait=on_wait,
                                   discard_unsubmitted=True,
@@ -718,7 +754,94 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return "The agent input is in use. Try Exit again.", interrupted
     if running:
         return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
+    if (reason == 'completion_generation_unavailable'
+            and refused_has_generation is False
+            and refused_editor in {'claude', 'codex', 'hermes'}):
+        version = server_version()
+        if version is False:
+            return EXIT_NEEDS_TMUX_38, interrupted
+        # A missing field is not proof of an old tmux: the version may be new,
+        # or unreadable, or the generation may have been lost in transport.
+        return EXIT_GENERATION_UNREADABLE, interrupted
     return EXIT_INPUT_UNCONFIRMED, interrupted
+
+def _text_refusal(reason):
+    if reason in ('agent_working', 'agent-working'):
+        return 'The agent is busy. Wait for its input prompt and try again.'
+    if reason in ('agent-waiting', 'modal-open', 'editor_waiting', 'editor_compacting'):
+        return 'The agent is waiting for an answer. Finish that first.'
+    if reason in ('editor_not_empty', 'draft-continues', 'draft_not_confirmed', 'editor_changed'):
+        return 'The agent has an unsent draft. Clear it and try again.'
+    if reason in ('pane_locked',):
+        return 'The agent input is in use. Try again.'
+    if reason in ('pane_changed', 'input_not_found', 'input-not-found', 'editor-scrolled'):
+        return "The agent's terminal changed. Try again."
+    return 'The effort command could not be sent. Try again.'
+
+
+def submit_terminal_text(command, admit, pane, text, *, activity=None):
+    """Send one non-Mail line (an effort command) without bypassing the guard.
+
+    The pane submission protocol refuses a working agent, an approval or question
+    prompt, an existing draft, a slash picker that cannot be verified, and a
+    pane whose launch changed. ``admit`` re-checks the same launch immediately
+    before any key is sent. Returns ``None`` only when the editor confirmed the
+    submission; otherwise a short reason the dashboard can show as-is.
+    """
+    submission = module_api('pane_submission')
+    modal_activity = module_api('terminal_state')['current_modal_activity']
+    entered = False
+    reason = 'input_not_found'
+
+    # The submission guard intentionally sends Mail while a turn is running.
+    # An effort command must not: check the existing modal/screen parser first,
+    # before any paste can land in an approval prompt.
+    observed = {}
+
+    def remember(metadata, lines):
+        observed.update(metadata=metadata, lines=lines)
+
+    try:
+        view = submission['capture'](command, pane, on_frame=remember)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        view = None
+    if observed:
+        plain = [submission['SGR'].sub('', line) for line in observed['lines']]
+        state = activity('\n'.join(plain)) if activity else None
+        refused = terminal_exit_guard(
+            view, plain, activity=activity, modal_activity=modal_activity,
+            running=bool(view and view.running) or state == 'work', state=state)
+        if refused:
+            return _text_refusal(refused)
+
+    def guarded_command(*args, **kwargs):
+        nonlocal entered
+        result = command(*args, **kwargs)
+        key = None
+        if len(args) == 4 and args[:3] == ('send-keys', '-t', pane):
+            key = args[3]
+        elif (len(args) == 7 and args[:4] == ('if-shell', '-F', '-t', pane)
+              and args[6] == f"display-message -p {submission['KEY_REFUSED']}"):
+            if args[5] in (f'send-keys -t {pane} C-m', f'send-keys -t {pane} Tab'):
+                key = args[5].rsplit(' ', 1)[1]
+        if (not result.returncode and key in ('C-m', 'Tab')
+                and (result.stdout or '').strip() != submission['KEY_REFUSED']):
+            entered = True
+        return result
+
+    def on_wait(value):
+        nonlocal reason
+        reason = value
+
+    status = submission['submit'](guarded_command, admit, pane, text,
+                                  require_idle=True, discard_unsubmitted=True,
+                                  on_wait=on_wait)
+    if status == 'accepted':
+        return None
+    if status == 'unknown' and entered:
+        return 'The effort command was sent, but the agent did not confirm it. Check its prompt.'
+    return _text_refusal(reason)
+
 
 def identity_digest(target,principal,proof):
     return module_api('runtime_delivery')['digest'](

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -22,6 +23,19 @@ import types
 import unicodedata
 from urllib.parse import urlsplit
 from xml.parsers.expat import ExpatError
+
+try:  # Imported as bin.lib.scope_migrate.
+    from . import scope_migrate_checks as checks
+    from . import sqlite_snapshot
+except ImportError:  # Executed directly by bin/agentstack-scope-migrate.
+    try:
+        import scope_migrate_checks as checks  # type: ignore[no-redef]
+    except ImportError:
+        # A payload installed before the shared checks module existed can
+        # still compute its read-only plan. The next install publishes the
+        # module; until then the legacy inspection path below is used.
+        checks = None  # type: ignore[assignment]
+    import sqlite_snapshot  # type: ignore[no-redef]
 
 # Reading the plan must not leave bytecode caches in the installation or repo.
 sys.dont_write_bytecode = True
@@ -72,6 +86,8 @@ def _read_json(path: Path) -> dict | None:
 
 
 def _installed_env_reader(home: Path):
+    if checks is not None:
+        return checks.installed_env_reader(home)
     candidates = (home / "hooks/installed-env.py",
                   _source_root() / "hooks/installed-env.py")
     for path in candidates:
@@ -83,6 +99,12 @@ def _installed_env_reader(home: Path):
             spec.loader.exec_module(module)
             return module
     raise PlanUnavailable("The installed-settings reader is missing.")
+
+
+def _capability_gate(state: dict, deployment: dict | None, *, home=None) -> dict:
+    if checks is not None:
+        return checks.capability_gate(state, deployment, home=home)
+    return {"declared": False, "complete": False, "checks": [], "missing": []}
 
 
 def read_settings(home: Path) -> dict[str, tuple[str, str]]:
@@ -260,34 +282,9 @@ def _load_planning(home: Path, state: dict, *, requires: str | None = None) -> t
     raise PlannerUnavailable("The namespace planner is not available in this checkout.")
 
 
-def _copy_snapshot(source: Path, directory: Path) -> Path:
-    """Copy the database and WAL bytes without opening SQLite on the source."""
-    target = directory / "mail.sqlite3"
-    shutil.copyfile(source, target)
-    wal = Path(str(source) + "-wal")
-    if wal.is_file():
-        shutil.copyfile(wal, Path(str(target) + "-wal"))
-    return target
-
-
-def _open_read_snapshot(path: Path):
-    """Open an isolated copy so SQLite cannot create or change -wal/-shm."""
-    last = None
-    for _attempt in range(2):
-        directory = tempfile.TemporaryDirectory(prefix="agentstack-scope-")
-        try:
-            snapshot = _copy_snapshot(path, Path(directory.name))
-            connection = sqlite3.connect(str(snapshot), timeout=5.0)
-            connection.execute("PRAGMA query_only=ON")
-            check = connection.execute("PRAGMA quick_check").fetchone()
-            if not check or check[0] != "ok":
-                connection.close()
-                raise PlanUnavailable("The Mail database snapshot is not consistent.")
-            return connection, directory
-        except (OSError, sqlite3.Error, PlanUnavailable) as exc:
-            directory.cleanup()
-            last = exc
-    raise PlanUnavailable("The Mail database could not be snapshotted safely.") from last
+def _open_read_snapshot(path: Path, reader):
+    """Run ``reader`` over a consistent copy so SQLite cannot touch sidecars."""
+    return sqlite_snapshot.read_snapshot(path, reader)
 
 
 def _table_names(connection) -> set[str]:
@@ -312,9 +309,8 @@ def _expired(value: object) -> bool:
     return moment <= datetime.now(timezone.utc)
 
 
-def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = False) -> dict:
-    """Read project, agent and window rows without changing the database."""
-    report = {
+def _database_report(path: Path) -> dict:
+    return {
         "path": str(path),
         "state": "absent",
         "scope_mode": "project",
@@ -326,28 +322,32 @@ def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = Fal
         "issues": [],
         "namespace_plan": "not-needed",
     }
+
+
+def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = False) -> dict:
+    """Read project, agent and window rows without changing the database."""
+    report = _database_report(path)
     if not path.exists():
         return report
-    connection = None
-    snapshot_dir = None
-    try:
-        connection, snapshot_dir = _open_read_snapshot(path)
+
+    def read(connection) -> dict:
+        result = _database_report(path)
         with connection:
             tables = _table_names(connection)
             if not {"projects", "agents"}.issubset(tables):
                 raise PlanUnavailable("The Mail database has an unknown schema.")
-            report["state"] = "readable"
+            result["state"] = "readable"
             metadata = {}
             if "namespace_metadata" in tables:
                 metadata = dict(connection.execute(
                     "SELECT key, value FROM namespace_metadata WHERE key IN "
                     "('scope_mode', 'legacy_project_keys_json', 'legacy_agent_ids_json')"))
             scope_mode = metadata.get("scope_mode", "project")
-            report["scope_mode"] = scope_mode if isinstance(scope_mode, str) else "invalid"
+            result["scope_mode"] = scope_mode if isinstance(scope_mode, str) else "invalid"
             if "mail_instances" in tables:
                 row = connection.execute(
                     "SELECT instance_id FROM mail_instances ORDER BY id LIMIT 1").fetchone()
-                report["instance_id"] = str(row[0]) if row and row[0] else ""
+                result["instance_id"] = str(row[0]) if row and row[0] else ""
             projects = connection.execute(
                 "SELECT id, slug, human_key FROM projects ORDER BY id").fetchall()
             counts: dict[int, int] = {}
@@ -357,55 +357,53 @@ def inspect_database(path: Path, home: Path, state: dict, *, offline: bool = Fal
                 "SELECT id, project_id, name, retired_at FROM agents ORDER BY id").fetchall()
             for _agent_id, project_id, _name, _retired in agents:
                 counts[project_id] = counts.get(project_id, 0) + 1
-            report["projects"] = [
+            result["projects"] = [
                 {"id": int(pid), "slug": str(slug), "human_key": str(key),
                  "agents": counts.get(pid, 0)}
                 for pid, slug, key in projects
             ]
-            report["agent_count"] = len(agents)
+            result["agent_count"] = len(agents)
             windows = []
             if "window_identities" in tables:
                 windows = connection.execute(
                     "SELECT id, project_id, window_uuid, display_name, expires_ts "
                     "FROM window_identities ORDER BY id").fetchall()
-            report["window_count"] = len(windows)
+            result["window_count"] = len(windows)
             if scope_mode != "project":
                 planner = _load_planning(home, state, requires="instance_scope_aliases")
                 try:
                     aliases = planner.instance_scope_aliases(metadata, len(projects))
                 except planner.PlanningError:
-                    report["namespace_plan"] = "invalid-instance"
-                    report["issues"].append(_issue(
+                    result["namespace_plan"] = "invalid-instance"
+                    result["issues"].append(_issue(
                         "SCOPE_STATE_INVALID",
                         "Mail instance scope metadata or project layout is invalid.",
                         "Restore a verified database with valid scope metadata before continuing.", "blocked"))
                 else:
-                    report["namespace_plan"] = "already-instance"
-                    report["legacy_project_keys"] = sorted(aliases)
-                return report
+                    result["namespace_plan"] = "already-instance"
+                    result["legacy_project_keys"] = sorted(aliases)
+                return result
             if len(projects) > 1:
-                report["namespace_plan"] = "ready"
-            _plan_names(agents, projects, report, home, state)
-            _plan_windows(windows, projects, report, home, state)
+                result["namespace_plan"] = "ready"
+            _plan_names(agents, projects, result, home, state)
+            _plan_windows(windows, projects, result, home, state)
             if offline:
-                report["canonical_project_ids"] = [row[0] for row in connection.execute(
+                result["canonical_project_ids"] = [row[0] for row in connection.execute(
                     "SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id")]
                 reservations = connection.execute(
                     "SELECT expires_ts FROM file_reservations WHERE released_ts IS NULL")
                 if any(not _expired(expiry) for expiry, in reservations):
-                    report["issues"].append(_issue(
+                    result["issues"].append(_issue(
                         "ACTIVE_RESERVATIONS", "Unreleased file reservations are still active.",
                         "Release the reservations or wait for them to expire.", "blocked"))
+        return result
+
+    try:
+        return _open_read_snapshot(path, read)
     except PlanUnavailable:
         raise
     except Exception as exc:  # sqlite3.Error, OSError, ValueError
         raise PlanUnavailable("The Mail database could not be read safely.") from exc
-    finally:
-        if connection is not None:
-            connection.close()
-        if snapshot_dir is not None:
-            snapshot_dir.cleanup()
-    return report
 
 
 def plan_scope_agent_names(planner, records, project_ids):
@@ -725,8 +723,164 @@ def _writer_issue(message: str) -> dict:
         "unknown")
 
 
-def inspect_sessions(settings: dict, *, offline: bool = False) -> tuple[list[dict], list[str], list[dict]]:
-    """Read live launch records without starting a tmux server."""
+_CHILD_MCP_PROXY_DIRS = frozenset({"plugin", "src", "schemas"})
+
+
+def _is_child_mcp_proxy_only_dir(bridge_dir: Path, *,
+                                 bridge_units_present: bool = False) -> bool:
+    """True when ``integrations/codex_app`` holds only the core child MCP proxy.
+
+    ``install.sh`` copies ``plugin``, ``src``, and ``schemas`` (including
+    ``plugin/scripts/run-mcp.sh``) into ``integrations/codex_app`` for core
+    child authentication without installing the optional Codex App bridge
+    daemon or writing ``integrations/codex_app/install-state.json``. Fail
+    closed on symlinks, world-writable or foreign-owned paths, empty
+    directories, unexpected entries, or any bridge service unit.
+    """
+    if bridge_units_present:
+        return False
+    uid = os.getuid()
+    try:
+        info = bridge_dir.lstat()
+    except OSError:
+        return False
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or info.st_mode & 0o002):
+        return False
+    try:
+        entries = list(bridge_dir.iterdir())
+    except OSError:
+        return False
+    if not entries:
+        return False
+    for entry in entries:
+        if entry.name not in _CHILD_MCP_PROXY_DIRS:
+            return False
+        try:
+            child_info = entry.lstat()
+        except OSError:
+            return False
+        if (not stat.S_ISDIR(child_info.st_mode) or child_info.st_uid != uid
+                or child_info.st_mode & 0o002):
+            return False
+    proxy_script = bridge_dir / "plugin" / "scripts" / "run-mcp.sh"
+    try:
+        script_info = proxy_script.lstat()
+    except OSError:
+        return False
+    if (not stat.S_ISREG(script_info.st_mode) or script_info.st_uid != uid
+            or script_info.st_mode & 0o002):
+        return False
+    return True
+
+
+def inspect_sessions(settings: dict, *, offline: bool = False,
+                     state: dict | None = None,
+                     tmux_base: str | None = None) -> tuple[list[dict], list[str], list[dict]]:
+    """Read live launch records without starting or trusting an inherited server.
+
+    Every managed socket is inspected explicitly. A single malformed row, an
+    unsafe socket, an unconfirmed UTF-8 locale, or a failed decode fails closed
+    instead of silently reporting fewer writers. A confirmed absence of every
+    managed socket is zero panes, not an error, and never invokes tmux.
+    """
+    if checks is None:
+        return _legacy_inspect_sessions(settings, offline=offline)
+    sessions: list[dict] = []
+    notes: list[str] = []
+    issues: list[dict] = []
+    sockets, socket_issues = checks.managed_tmux_sockets(base=tmux_base)
+    if socket_issues:
+        return sessions, notes, socket_issues
+    if not sockets:
+        return sessions, notes, issues
+    tool = checks.tool_report("tmux", state=state)
+    tmux = tool["path"] or None
+    if tmux is None:
+        if tool.get("reason") == "RESOLVED_TOOL_UNSAFE":
+            notes.append("The recorded tmux path is unsafe; live harness and watcher "
+                         "sessions were not inspected.")
+            issues.append(_writer_issue(
+                "The tmux path recorded in install-state.json no longer passes "
+                "ownership/mode checks, so live sessions are unknown."))
+        else:
+            notes.append("tmux is not installed; live harness and watcher sessions "
+                         "were not inspected.")
+            issues.append(_writer_issue(
+                "tmux is not installed, so live harness and watcher sessions are unknown."))
+        return sessions, notes, issues
+    try:
+        env = checks.tmux_environment()
+    except checks.CutoverError:
+        notes.append("No confirmed UTF-8 locale is available; live sessions were not inspected.")
+        issues.append(_writer_issue(
+            "No UTF-8 locale could be confirmed for tmux, so live sessions are unknown."))
+        return sessions, notes, issues
+    format_string = ("#{pane_id}\t#{session_name}\t#{pane_current_command}\t"
+                     "#{pane_current_path}")
+    rows: list[tuple[str, str, str, str, str]] = []
+    for socket_path in sockets:
+        command = [tmux, "-S", str(socket_path), "list-panes", "-a", "-F", format_string]
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=5, env=env)
+        except (OSError, subprocess.SubprocessError):
+            done = None
+        if done is None:
+            notes.append("No tmux server answered; live harness and watcher "
+                         "sessions were not inspected.")
+            issues.append(_writer_issue(
+                "No tmux server answered, so live harness and watcher sessions are unknown."))
+            return sessions, notes, issues
+        try:
+            stdout = done.stdout.decode("utf-8", "strict")
+            stderr = done.stderr.decode("utf-8", "strict")
+        except UnicodeDecodeError:
+            issues.append(_writer_issue(
+                "tmux output was not valid UTF-8, so live harness and watcher sessions "
+                "cannot be verified."))
+            return sessions, notes, issues
+        if done.returncode != 0:
+            if checks.TMUX_ABSENT.fullmatch(stderr.strip()):
+                continue
+            notes.append("No tmux server answered; live harness and watcher "
+                         "sessions were not inspected.")
+            issues.append(_writer_issue(
+                "No tmux server answered, so live harness and watcher sessions are unknown."))
+            return sessions, notes, issues
+        parsed, detail = checks.parse_tmux_rows(stdout, expected_columns=4)
+        if detail:
+            issues.append(_writer_issue(
+                "tmux returned a malformed pane list, so live harness and watcher "
+                "sessions cannot be verified."))
+            return sessions, notes, issues
+        for pane_id, name, command_name, cwd in parsed:
+            rows.append((str(socket_path), pane_id, name, command_name, cwd))
+    seen = set()
+    for index, (socket_path, pane_id, name, command_name, cwd) in enumerate(rows):
+        identity = pane_id or f"row-{index}"
+        key = (socket_path, identity)
+        if key in seen:
+            continue
+        seen.add(key)
+        root = _safe_root(cwd)
+        sessions.append({
+            "name": name,
+            "harness": "watcher" if name == "mail-watcher" else _harness_for(name, command_name),
+            "command": command_name,
+            "cwd": root or "",
+            "raw_cwd": cwd,
+            "protectable": root is not None,
+            "socket": socket_path,
+            "pane_id": identity,
+            "source": "tmux",
+            "running": True,
+        })
+    return sessions, notes, issues
+
+
+def _legacy_inspect_sessions(settings: dict, *, offline: bool = False
+                             ) -> tuple[list[dict], list[str], list[dict]]:
+    """The pre-shared-module observation path for old installed payloads."""
     sessions: list[dict] = []
     notes: list[str] = []
     issues: list[dict] = []
@@ -746,10 +900,12 @@ def inspect_sessions(settings: dict, *, offline: bool = False) -> tuple[list[dic
         done = None
     if done is None or done.returncode != 0:
         if offline and done is not None and re.fullmatch(
-                r"(?:no server running on [^\r\n]+|error connecting to [^\r\n]+ \(No such file or directory\))",
+                r"(?:no server running on [^\r\n]+|error connecting to [^\r\n]+ "
+                r"\(No such file or directory\))",
                 done.stderr.strip()):
             return sessions, notes, issues
-        notes.append("No tmux server answered; live harness and watcher sessions were not inspected.")
+        notes.append("No tmux server answered; live harness and watcher "
+                     "sessions were not inspected.")
         issues.append(_writer_issue(
             "No tmux server answered, so live harness and watcher sessions are unknown."))
         return sessions, notes, issues
@@ -845,8 +1001,12 @@ def inspect_persistent(settings: dict) -> tuple[list[dict], list[dict]]:
     return records, issues
 
 
-def _read_unit_manager(command: list[str]) -> str:
-    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+def _read_unit_manager(command: list[str], *, state: dict | None = None) -> str:
+    binary = (checks.tool_report(command[0], state=state)["path"]
+              if checks is not None else shutil.which(command[0])) or ""
+    if not binary:
+        raise ValueError("the manager executable is not verified")
+    result = subprocess.run([binary, *command[1:]], capture_output=True, text=True, timeout=5)
     if result.returncode:
         raise ValueError("the manager did not return the unit details")
     return result.stdout
@@ -864,7 +1024,7 @@ def _recorded_unit(record: dict, user_home: Path) -> tuple[str, Path]:
     return name, path
 
 
-def _launchd_supervision(record, home, user_home, loaded, *, bridge):
+def _launchd_supervision(record, home, user_home, loaded, *, bridge, state=None):
     name, path = _recorded_unit(record, user_home)
     raw, revision = _writer_record(path)
     definition = plistlib.loads(raw)
@@ -889,7 +1049,7 @@ def _launchd_supervision(record, home, user_home, loaded, *, bridge):
         policy.update(start_interval_seconds=interval, abandon_process_group=True)
     if name in loaded:
         target = f"gui/{os.getuid()}/{name}"
-        output = _read_unit_manager(["launchctl", "print", target])
+        output = _read_unit_manager(["launchctl", "print", target], state=state)
         # launchctl includes nested blocks with their own properties.
         indents = re.findall(r"^[ \t]+(?=\S)", output, re.M)
         if not indents:
@@ -926,7 +1086,7 @@ def _systemd_unit_fields(raw: bytes, section: str = "") -> dict[str, list[str]]:
     return fields
 
 
-def _systemd_mail_supervision(record, home, user_home, loaded):
+def _systemd_mail_supervision(record, home, user_home, loaded, *, state=None):
     name, timer = _recorded_unit(record, user_home)
     if not name.endswith(".timer"):
         raise ValueError("the Mail activation record does not name a timer")
@@ -948,10 +1108,14 @@ def _systemd_mail_supervision(record, home, user_home, loaded):
             or definition.get("Type") != ["oneshot"] or definition.get("KillMode") != ["process"]
             or definition.get("Restart", ["no"]) != ["no"]
             or definition.get("RemainAfterExit", ["no"]) != ["no"]
+            # An old unit has no UMask; the current installer writes 0077 so the
+            # server cannot inherit a group-writable login umask. Anything else
+            # is a modified unit, not an accepted installer definition.
+            or definition.get("UMask", ["0077"]) != ["0077"]
             or len(env) != 4 or len(assignments) != 4 or len(path_values) != 1
             or set(assignments) - set(path_values) != expected_env
-            or definition.keys() - {"Type", "KillMode", "Restart", "RemainAfterExit", "Environment",
-                                    "ExecStart", "StandardOutput", "StandardError"}):
+            or definition.keys() - {"Type", "KillMode", "Restart", "RemainAfterExit", "UMask",
+                                    "Environment", "ExecStart", "StandardOutput", "StandardError"}):
         raise ValueError("the Mail oneshot service differs from the installer definition")
     units = [
         {"name": name, "path": str(timer), "triggers": service.name, "file_policy": {
@@ -962,8 +1126,9 @@ def _systemd_mail_supervision(record, home, user_home, loaded):
     if name in loaded or service.name in loaded:
         properties = "Id,LoadState,ActiveState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,Triggers"
         for unit, path, revision in zip(units, (timer, service), (timer_revision, service_revision), strict=True):
-            output = _read_unit_manager(["systemctl", "--user", "show", "--all", "--no-pager",
-                                         f"--property={properties}", "--", unit["name"]])
+            output = _read_unit_manager(
+                ["systemctl", "--user", "show", "--all", "--no-pager",
+                 f"--property={properties}", "--", unit["name"]], state=state)
             fields = _systemd_unit_fields(output.encode())
             active = fields.get("ActiveState", [])
             enabled = fields.get("UnitFileState", [])
@@ -1071,12 +1236,17 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
         command = ["systemctl", "--user", "list-units", "--all", "--type=service,timer",
                    "--no-legend", "--no-pager", "--full", "--plain"]
     loaded = {}
-    if shutil.which(command[0]) is None:
+    manager_tool = checks.tool_report(command[0], state=state) if checks is not None else {}
+    manager_binary = manager_tool.get("path") or (
+        shutil.which(command[0]) if checks is None else "") or ""
+    if not manager_binary:
         issues.append(_writer_issue(
-            f"{command[0]} is not available, so installed service state is unknown."))
+            f"{command[0]} is not available or is not verified, so installed service "
+            "state is unknown."))
     else:
         try:
-            listed = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            listed = subprocess.run([manager_binary, *command[1:]],
+                                    capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             listed = None
         if listed is None or listed.returncode != 0:
@@ -1119,9 +1289,11 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
             names.add(lookup.removesuffix(".timer") + ".service")
         try:
             if kind == "launchd":
-                units = _launchd_supervision(record, home, user_home, observations, bridge=is_bridge)
+                units = _launchd_supervision(record, home, user_home, observations,
+                                             bridge=is_bridge, state=state)
             elif kind == "systemd-user" and not is_bridge:
-                units = _systemd_mail_supervision(record, home, user_home, observations)
+                units = _systemd_mail_supervision(record, home, user_home, observations,
+                                                 state=state)
             else:
                 raise ValueError("the recorded supervisor kind is unsupported")
         except (OSError, ValueError, ExpatError, subprocess.SubprocessError) as exc:
@@ -1224,15 +1396,40 @@ def inspect_writers(home: Path, settings: dict, state: dict, sessions: list[dict
                 writers["codex-app-bridge"]["state"] = "stopped"
             elif offline:
                 issues.append(_writer_issue("The configured Codex App supervisor is unverified."))
-    elif (home / "integrations/codex_app").is_dir():
-        issues.append(_writer_issue(
-            "The Codex App bridge directory exists without an install record."))
+    elif (home / "integrations/codex_app").is_dir() or (home / "integrations/codex_app").is_symlink():
+        bridge_units_present = any(
+            name.endswith(".codex-app-bridge") or name.endswith(".codex-app-bridge.service")
+            for name in (
+                *loaded.keys(),
+                *(path.stem for path in launchd_units),
+                *(path.name for path in systemd_units),
+            )
+        )
+        if not _is_child_mcp_proxy_only_dir(
+                home / "integrations/codex_app",
+                bridge_units_present=bridge_units_present):
+            issues.append(_writer_issue(
+                "The Codex App bridge directory exists without an install record."))
+
+    identifiers: dict[str, int] = {}
+
+    def unique_identifier(session: dict) -> str:
+        base = ("mail-watcher" if session["name"] == "mail-watcher"
+                else f"session-{session['name']}")
+        identifiers[base] = identifiers.get(base, 0) + 1
+        if identifiers[base] == 1:
+            return base
+        socket_key = hashlib.sha256(
+            str(session.get("socket", "")).encode("utf-8", "surrogateescape")
+        ).hexdigest()[:8]
+        return f"{base}-{socket_key}-{session.get('pane_id') or identifiers[base]}"
 
     for session in sessions:
         if session["name"] == "mail-watcher":
-            add("mail-watcher", "tmux", "running", session["cwd"], "watcher", "tmux session")
+            add(unique_identifier(session), "tmux", "running",
+                session["cwd"], "watcher", "tmux session")
             continue
-        add(f"session-{session['name']}", "harness-session", "running",
+        add(unique_identifier(session), "harness-session", "running",
             session["cwd"], session["harness"], "tmux pane")
 
     return sorted(writers.values(), key=lambda item: (item["id"], item["path"]))
@@ -1402,9 +1599,25 @@ def _issue(code: str, message: str, fix: str, severity: str) -> dict:
     return {"code": code, "message": message, "fix": fix, "severity": severity}
 
 
+# Cutover capabilities only. A database that already reports instance scope
+# has nothing to cut over, so a missing component generation is a note, not a
+# reason to block. Runtime findings such as a legacy Mail loop, unsafe
+# directories or a deployment mismatch still block even for instance scope.
+_INSTANCE_SCOPE_NOTE_CODES = frozenset({
+    "CAPABILITY_MISSING_INSTANCE_ORIGIN_KEY_V1",
+    "CAPABILITY_MISSING_DASHBOARD_INSTANCE_RESUME_V1",
+    "CAPABILITY_MISSING_COCKPIT_CLEAN_ENV_V1",
+})
+
+
+def _migration_only(issue: dict) -> bool:
+    return issue.get("code") in _INSTANCE_SCOPE_NOTE_CODES
+
+
 def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = None,
                keep_explicit: bool = False, keep_legacy: bool = False,
-               fresh_mcp_url: str | None = None, *, offline: bool = False) -> dict:
+               fresh_mcp_url: str | None = None, *, offline: bool = False,
+               tmux_base: str | None = None) -> dict:
     home = home.expanduser().resolve()
     issues: list[dict] = []
     notes: list[str] = []
@@ -1442,11 +1655,28 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         # Only a genuinely fresh target uses the installer's resolved endpoint.
         mail = inspect_mail(home, settings, state, mail_db, mode, explicit,
                             fresh_mcp_url if not known_install else None)
+        deployment_record = (_read_json(Path(mail["deployment"]))
+                             if mail.get("deployment") else None)
+        capabilities = _capability_gate(state, deployment_record, home=home)
         repo_root = state.get("repo_root")
         candidate = (_git_head(Path(repo_root)) if isinstance(repo_root, str) and repo_root
                      else _git_head(_source_root()))
+        running_mail_capability = False
+        if checks is not None and isinstance(deployment_record, dict):
+            _, deployment_values = checks._capability_source(deployment_record)
+            running_mail_capability = deployment_values.get("instance_origin_key_v1") is True
+        installed_capability_build = False
+        if (not candidate and capabilities["complete"] and running_mail_capability
+                and mail["state"] == "managed" and deployment_record is not None):
+            # No checkout and no git: the installed components themselves carry
+            # the capability version. This is the checkout-independent gate.
+            candidate = "installed-capabilities"
+            installed_capability_build = True
+            notes.append("Build identity was verified from installed capabilities, not from git.")
         mail["candidate_source"] = candidate
-        if candidate and mail.get("running_source"):
+        if installed_capability_build:
+            mail["switch_required"] = False
+        elif candidate and mail.get("running_source"):
             mail["switch_required"] = mail["running_source"] != candidate
         if (mail["state"] in {"managed", "external"}
                 and mail.get("switch_required") is None):
@@ -1529,7 +1759,8 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
 
     if known_install:
         offline_options = {"offline": True} if offline else {}
-        sessions, session_notes, session_issues = inspect_sessions(settings, **offline_options)
+        sessions, session_notes, session_issues = inspect_sessions(
+            settings, state=state, tmux_base=tmux_base, **offline_options)
         persistent, persistent_issues = inspect_persistent(settings)
         notes.extend(session_notes)
         writer_issues: list[dict] = []
@@ -1557,6 +1788,39 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         else:
             issues.append(issue)
 
+    if known_install and checks is not None:
+        preflight_checks = checks.preflight_report(
+            home, state, settings, mail, database, protection, offline=offline)
+        migration_not_needed = already_instance and not offline
+        for issue in preflight_checks["issues"]:
+            if already_instance and issue["severity"] == "unknown":
+                notes.append(f"{issue['code']}: {issue['message']}")
+            elif migration_not_needed and _migration_only(issue):
+                notes.append(f"{issue['code']}: {issue['message']}")
+            else:
+                issues.append(issue)
+        for check in (preflight_checks.get("capabilities") or {}).get("checks") or []:
+            if check.get("ok") and check.get("source") == "not-installed":
+                notes.append(
+                    f"CAPABILITY_MISSING_{check['capability'].upper()}: {check['message']}"
+                )
+        if migration_not_needed:
+            # Keep the nested report consistent with the plan: only findings
+            # that still apply to an already-instance database can block it,
+            # and the nested issue list must match that result.
+            remaining = [
+                item for item in preflight_checks["issues"]
+                if item["severity"] != "unknown" and not _migration_only(item)
+            ]
+            preflight_checks["issues"] = remaining
+            preflight_checks["result"] = (
+                "blocked" if remaining else "ready")
+    else:
+        preflight_checks = {
+            "result": "ready", "checks": [], "issues": [],
+            "capabilities": _capability_gate(state, None, home=home), "tools": {},
+        }
+
     if not database["projects"] and not issues and not known_install:
         notes.append("No previous installation was found; a fresh install creates one project.")
     if already_instance:
@@ -1578,6 +1842,7 @@ def build_plan(home: Path, mail_db: str | None = None, mail_mode: str | None = N
         "writers": writers,
         "sessions": sessions,
         "persistent": persistent,
+        "preflight_checks": preflight_checks,
         "reasons": issues,
         "notes": notes,
     }
@@ -1590,6 +1855,9 @@ def cutover_admission(plan: dict, *, offline: bool = False) -> dict:
 
     if plan.get("schema_version") != 1:
         return decision("unknown", "PLAN_SCHEMA_UNKNOWN", EXIT_UNKNOWN)
+    preflight = plan.get("preflight_checks") or {}
+    if preflight.get("result") == "blocked" and plan.get("result") != "blocked":
+        return decision("blocked", "PREFLIGHT_BLOCKED", EXIT_BLOCKED)
     database, mail = plan.get("database", {}), plan.get("mail", {})
     if database.get("namespace_plan") == "invalid-instance":
         return decision("blocked", "SCOPE_STATE_INVALID", EXIT_BLOCKED)
@@ -1703,6 +1971,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             action.add_argument("--backup", type=Path, required=True,
                                 help="path to the private backup reported by apply")
+    rehearse_parser = commands.add_parser("rehearse", help="stage disposable copies without stopping services")
+    rehearse_parser.add_argument("--home", required=True, help="the installed Telemetry directory")
+    rehearse_parser.add_argument("--canonical-project-id", type=int)
+    rehearse_parser.add_argument(FLAG_KEEP_LEGACY, action="store_true")
     args = parser.parse_args(argv)
     if args.command != "plan":
         root = _source_root()

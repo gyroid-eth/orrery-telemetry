@@ -84,7 +84,8 @@ ACCESS = ("read", "operate")
 BROWSER_MODES = ("off", "temporary", "personal", "ego")
 BROWSER_AUTHS = ("public", "login")
 TOOL_KINDS = ("browser", "browser_mode", "browser_profile", "browser_auth",
-              "personal_browser", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all")
+              "personal_browser", "browser_off", "chrome_extension", "screen", "screen_off", "mcp", "approve_all",
+              "efficient_file_io")
 # profiles() ids are short labels (e.g. "Profile 5"), never shell or prompt text.
 PROFILE_ID_RE = re.compile(r"[^,\"'\\\x00-\x1f]{1,64}")
 _EGO_CACHE: dict[tuple[str, str, bool], tuple[float, dict]] = {}
@@ -238,16 +239,36 @@ def _windows_registry_value(key, name) -> str:
     return ""
 
 
+_WINDOWS_LINUX_PATH_CACHE = {}
+_WINDOWS_LINUX_PATH_LOCK = threading.Lock()
+
+
 def _windows_linux_path(value) -> Path | None:
+    """One wslpath call per distinct Windows path for this process.
+
+    Only a successful absolute path is remembered: a transient failure must
+    be retried on the next probe instead of surviving until a restart.
+    """
     if not value:
         return None
+    key = str(value)
+    with _WINDOWS_LINUX_PATH_LOCK:
+        cached = _WINDOWS_LINUX_PATH_CACHE.get(key)
+    if cached is not None:
+        return cached
     try:
         result = subprocess.run(["wslpath", "-u", value], stdin=subprocess.DEVNULL,
                                 capture_output=True, encoding="utf-8", errors="replace", timeout=1)
     except (OSError, subprocess.SubprocessError):
         return None
     path = Path(result.stdout.strip())
-    return path if result.returncode == 0 and path.is_absolute() else None
+    if result.returncode != 0 or not path.is_absolute():
+        return None
+    with _WINDOWS_LINUX_PATH_LOCK:
+        if len(_WINDOWS_LINUX_PATH_CACHE) >= 128:
+            _WINDOWS_LINUX_PATH_CACHE.clear()
+        _WINDOWS_LINUX_PATH_CACHE[key] = path
+    return path
 
 
 def _ego_windows_candidates():
@@ -903,6 +924,10 @@ def normalize_selection(base: Any = None, tools: Any = None) -> dict:
     if unknown:
         raise ToolsError(f"unknown tools: {', '.join(unknown)}")
     result: dict[str, Any] = {}
+    if "efficient_file_io" in tools:
+        if type(tools["efficient_file_io"]) is not bool:
+            raise ToolsError("tools.efficient_file_io must be a boolean")
+        result["efficient_file_io"] = tools["efficient_file_io"]
     if "browser_mode" in tools:
         mode = tools["browser_mode"]
         if mode not in BROWSER_MODES or any(key in tools for key in ("browser", "browser_off", "chrome_extension")):
@@ -1057,6 +1082,10 @@ def parse_cli(values: list[str]) -> dict:
                 if "browser" in tools:
                     raise ToolsError("--tools browser given twice")
                 tools["browser"] = {"device": rest}
+            elif kind == "efficient-file-io" and rest in ("on", "off"):
+                if "efficient_file_io" in tools:
+                    raise ToolsError("Select one efficient-file-io setting")
+                tools["efficient_file_io"] = rest == "on"
             elif kind == "browser-mode" and rest in BROWSER_MODES:
                 if "browser_mode" in tools:
                     raise ToolsError("Select one Browser mode")
@@ -1109,7 +1138,7 @@ def parse_cli(values: list[str]) -> dict:
 
 def restrictive(spec: dict) -> bool:
     """True when the launch must fail closed."""
-    return spec["base"] == "mail-only" or bool(spec["tools"])
+    return spec["base"] == "mail-only" or bool(spec["tools"].keys() - {"efficient_file_io"})
 
 
 def check_provider(spec: dict, provider: str) -> None:
@@ -1138,14 +1167,14 @@ def check_provider(spec: dict, provider: str) -> None:
     elif provider in ("gemini", "antigravity", "agy") and sys.platform in {"darwin", "linux"}:
         names = tools.get("mcp", [])
         screen = tools.get("screen")
-        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth", "personal_browser"}
+        if (spec["base"] != "default" or set(tools) - {"screen", "screen_off", "mcp", "browser_mode", "browser_profile", "browser_auth", "personal_browser", "efficient_file_io"}
                 or (screen and screen["server"] != SCREEN_SERVER)
                 or any(name != SCREEN_SERVER for name in names)):
             raise ToolsError("Antigravity supports only the managed Computer use selection")
         if sys.platform == "linux" and not running_in_wsl() and screen_mode(spec) is not None:
             raise ToolsError("Computer use requires Windows Cua Driver when running Antigravity on Linux")
     elif provider != "claude":
-        if restrictive(spec):
+        if restrictive(spec) or "efficient_file_io" in tools:
             raise ToolsError(f"base and tools are not supported for provider: {provider}")
 
 
@@ -1547,7 +1576,7 @@ def _windows_browser_npx():
             break
         if re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f]+", windows_path):
             return {"command": str(node), "args": [windows_path]}
-    raise ToolsError("My Chrome requires Windows Node.js with npm when running in WSL")
+    raise ToolsError("My Browser requires Windows Node.js with npm when running in WSL")
 
 
 WSL_TEMPORARY_BROWSER_MISSING = "Temporary Chrome needs Chrome or Chromium installed inside WSL."
@@ -1600,7 +1629,7 @@ def _browser_mcp(mode, codex_config=None):
         configured = _native_codex_browser(codex_config, explicit=True)
         if configured:
             if not _personal_chrome(configured[1]):
-                raise ToolsError("My Chrome requires Chrome DevTools with autoConnect")
+                raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
             return configured
     if mode == "temporary":
         runtime, browser_args = _temporary_browser_runtime()
@@ -1724,7 +1753,7 @@ def native_plan(spec: dict, *, cwd: str, claude_json: str,
         managed_browser = name
     if spec['base'] == 'default' and codex_browser:
         servers[codex_browser[0]] = codex_browser[1]
-    if not tools:
+    if not (tools.keys() - {"efficient_file_io"}):
         return dict(servers=servers, inherit=spec['base']!='mail-only', approved={}, enabled_tools={})
     settings = _load_claude_settings(claude_json)
     if screen:
@@ -2106,7 +2135,7 @@ def codex_apply(config: dict, spec: dict, *, managed_screen: dict | None = None)
                 servers[browser_server] = definition
                 config["mcp_servers"] = servers
             if not _personal_chrome(servers[browser_server]):
-                raise ToolsError("My Chrome requires Chrome DevTools with autoConnect")
+                raise ToolsError("My Browser requires Chrome DevTools with autoConnect")
         else:
             browser_server = codex_browser_server(servers)
         entry = table_entry(servers[browser_server])
@@ -2237,6 +2266,15 @@ def windows_session_warning(spec: dict, *, environ: dict | None = None,
 # --------------------------------------------------------------------------- #
 # prompt
 # --------------------------------------------------------------------------- #
+def efficient_file_io_prompt(tools: dict) -> str:
+    if not tools.get("efficient_file_io"):
+        return ""
+    return ("Read the relevant ranges together so you can avoid reopening the same file. "
+            "Hold a file reservation for every edit. For mechanical changes across files, such as renames "
+            "or replacements, reserve every target before running a script. Write only to reserved paths, "
+            "then verify the affected paths and replacement counts. Use native file editing tools for all other edits.")
+
+
 def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
     if not restrictive(spec):
         return ""
@@ -2286,7 +2324,7 @@ def prompt_text(spec: dict, provider: str, standalone: bool = False) -> str:
         head += (f" My Browser uses {label} through chrome-devtools MCP. If the browser "
                  "asks for debugging approval, wait for the operator to choose Allow.")
     elif mode:
-        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Chrome.")
+        head += " The Browser setting is " + ("Temporary Chrome." if mode == "temporary" else "My Browser.")
         if mode == "personal" and provider != "claude":
             head += (' If Chrome shows “Allow remote debugging?”, wait for the operator to allow '
                      'the connection. If the browser tool times out connecting, report that to ' + report_to + '.')
@@ -2443,6 +2481,7 @@ def main(argv: list[str]) -> int:
     validate_defaults.add_argument("selection")
     defaults = sub.add_parser("defaults")
     defaults.add_argument("--selection", required=True)
+    defaults.add_argument("--requested-spec", default="")
     defaults.add_argument("--provider", required=True, choices=DEFAULT_TOOL_PROVIDERS)
     defaults.add_argument("--cwd", required=True)
     defaults.add_argument("--chrome", default="0")
@@ -2493,6 +2532,7 @@ def main(argv: list[str]) -> int:
     pr.add_argument("--spec", required=True)
     pr.add_argument("--provider", required=True)
     pr.add_argument("--standalone", default="0")
+    pr.add_argument("--tools-only", action="store_true")
     ws = sub.add_parser("windows-session")
     ws.add_argument("--spec", required=True)
     args = parser.parse_args(argv[1:])
@@ -2510,6 +2550,10 @@ def main(argv: list[str]) -> int:
                                       chrome=args.chrome == "1", chrome_device=args.chrome_device,
                                       claude_json=args.claude_json, codex_config=config)
             spec = result["spec"]
+            if args.requested_spec:
+                override = _spec_arg(args.requested_spec)["tools"].get("efficient_file_io")
+                if override is not None:
+                    spec["tools"]["efficient_file_io"] = override
             sys.stdout.write("|".join((
                 json.dumps(spec, sort_keys=True, separators=(",", ":")),
                 "1" if result["chrome"] else "0", result["device"],
@@ -2524,6 +2568,7 @@ def main(argv: list[str]) -> int:
                 raise ToolsError("ego lite on WSL2 requires a managed interactive Antigravity launch.")
             chrome, device = merge_chrome(spec, args.chrome == "1", args.chrome_device, provider=args.provider)
             sys.stdout.write(json.dumps(spec, sort_keys=True, separators=(",", ":"))
+                             + "\t" + ("true" if restrictive(spec) else "false")
                              + "\t" + ("1" if chrome else "0") + "\t" + device + "\n")
             return 0
         if args.command == "check-personal-browser":
@@ -2607,8 +2652,11 @@ def main(argv: list[str]) -> int:
                 print(warning, file=sys.stderr)
             return 0
         if args.command == "prompt":
-            sys.stdout.write(prompt_text(_spec_arg(args.spec), args.provider,
-                                         args.standalone == "1"))
+            spec = _spec_arg(args.spec)
+            blocks = [prompt_text(spec, args.provider, args.standalone == "1")]
+            if not args.tools_only:
+                blocks.append(efficient_file_io_prompt(spec["tools"]))
+            sys.stdout.write("\n\n".join(filter(None, blocks)))
             return 0
     except ToolsError as exc:
         print(f"Error: {exc}", file=sys.stderr)

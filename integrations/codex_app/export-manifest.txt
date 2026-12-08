@@ -23,6 +23,7 @@ scripts/doctor-codex-app-integration.sh
 scripts/export-component.sh
 scripts/install-codex-app-integration.sh
 scripts/lib/codex-app-integration.sh
+scripts/lib/launchd_helpers.sh
 scripts/run-codex-app-bridge.sh
 scripts/uninstall-codex-app-integration.sh
 tests/fixtures/codex-app-snapshot.json

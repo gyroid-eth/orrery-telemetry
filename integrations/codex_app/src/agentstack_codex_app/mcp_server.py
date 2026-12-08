@@ -52,6 +52,12 @@ SERVER_NAME = "agentstack"
 SERVER_VERSION = "0.2.0"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 _AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,127}")
+_QUALIFIED_NAME = r"[A-Za-z][A-Za-z0-9_-]{0,127}@"
+_PEER_MACHINE = r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+_PEER_ADDRESS = re.compile(rf"@{_QUALIFIED_NAME}{_PEER_MACHINE}")
+# An address without the leading @ may use a legacy project qualifier.
+_QUALIFIED_ADDRESS = re.compile(rf"{_QUALIFIED_NAME}[A-Za-z0-9][A-Za-z0-9_.-]{{0,127}}")
+_PARENT_AGENT = re.compile(rf"(?:{_AGENT_NAME.pattern}|{_QUALIFIED_NAME}{_PEER_MACHINE})")
 _IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 
 
@@ -105,7 +111,7 @@ class ProxyConfig:
                 raise ValueError(
                     "AGENTSTACK_PROXY_PARENT_AGENT requires AGENTSTACK_PROXY_AGENT_NAME"
                 )
-            if _AGENT_NAME.fullmatch(direct_parent) is None:
+            if _PARENT_AGENT.fullmatch(direct_parent) is None:
                 raise ValueError(
                     "AGENTSTACK_PROXY_PARENT_AGENT is not a valid agent name"
                 )
@@ -282,6 +288,37 @@ class AgentStackProxy:
             ack_required=_boolean(ack_required, "ack_required"),
             thread_id=thread_id,
             topic=topic,
+        )
+
+    def reply_message(
+        self,
+        session_id: str,
+        *,
+        message_id: int,
+        body_md: str,
+        agent_id: str | None = None,
+        to: list[str] | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+        subject_prefix: str = "Re:",
+    ) -> dict[str, Any]:
+        binding, owner_token = self._resolve(session_id, agent_id)
+        _positive_ids([message_id], "message_id")
+        _required_text(body_md, "body_md", 100_000)
+        _required_text(subject_prefix, "subject_prefix", 64)
+        recipients = _agent_names(to, "to")
+        carbon_copy = _agent_names(cc, "cc")
+        blind_copy = _agent_names(bcc, "bcc")
+        return self.agent_mail.reply_message(
+            project_key=binding["project_key"],
+            agent_name=binding["agent_name"],
+            registration_token=owner_token,
+            message_id=message_id,
+            body_md=body_md,
+            to=recipients,
+            cc=carbon_copy,
+            bcc=blind_copy,
+            subject_prefix=subject_prefix,
         )
 
     def acknowledge_message(
@@ -466,7 +503,7 @@ class AgentStackProxy:
 
         if not agent_name or not project_key or not owner_token:
             raise ProxyError("direct binding needs agent_name, project_key and token")
-        if parent_agent is not None and _AGENT_NAME.fullmatch(parent_agent) is None:
+        if parent_agent is not None and _PARENT_AGENT.fullmatch(parent_agent) is None:
             raise ProxyError("direct binding parent is not a valid agent name")
         # external_id_for rejects colons, so the synthetic id uses a dash.
         session_id = f"direct-{agent_name}"
@@ -610,6 +647,7 @@ def _dispatch(
         "bootstrap": proxy.bootstrap,
         "fetch_inbox": proxy.fetch_inbox,
         "send_message": proxy.send_message,
+        "reply_message": proxy.reply_message,
         "acknowledge_message": proxy.acknowledge_message,
         "reserve_files": proxy.reserve_files,
         "renew_reservations": proxy.renew_reservations,
@@ -782,7 +820,10 @@ def _agent_names(
         raise ProxyError(f"{field} must not be empty")
     normalized: list[str] = []
     for value in values:
-        if not isinstance(value, str) or _AGENT_NAME.fullmatch(value) is None:
+        if not isinstance(value, str):
+            raise ProxyError(f"{field} contains an invalid agent name")
+        if not (_AGENT_NAME.fullmatch(value) or _QUALIFIED_ADDRESS.fullmatch(value)
+                or _PEER_ADDRESS.fullmatch(value)):
             raise ProxyError(f"{field} contains an invalid agent name")
         normalized.append(value)
     return normalized
@@ -985,6 +1026,21 @@ TOOL_DEFINITIONS = [
                 "topic": {"type": ["string", "null"]},
             },
             ["to", "subject", "body_md"],
+        ),
+    },
+    {
+        "name": "reply_message",
+        "description": "Reply to an ORRERY Mail message as this bound agent.",
+        "inputSchema": _schema(
+            {
+                "message_id": {"type": "integer", "minimum": 1},
+                "body_md": {"type": "string", "minLength": 1},
+                "to": {"type": ["array", "null"], "items": {"type": "string"}},
+                "cc": {"type": ["array", "null"], "items": {"type": "string"}},
+                "bcc": {"type": ["array", "null"], "items": {"type": "string"}},
+                "subject_prefix": {"type": "string", "minLength": 1},
+            },
+            ["message_id", "body_md"],
         ),
     },
     {

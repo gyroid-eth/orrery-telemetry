@@ -35,20 +35,38 @@ ENDPOINT = re.compile(r'https://fcm\.googleapis\.com/(?:fcm/send|wp)/[A-Za-z0-9_
 
 class PushError(ValueError):
     """Fixed public code; never contains subscription, keys, paths or text."""
+    def __init__(self, code, *, status=409):
+        super().__init__(code)
+        self.status = status
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+try:
+    from dashboard.mobile_projection import normalize_mail_instance_id
+except ModuleNotFoundError:
+    from mobile_projection import normalize_mail_instance_id
+
+
 def identity(agent):
-    if isinstance(agent.get('_push_id'),str) and re.fullmatch(r'[a-f0-9]{64}',agent['_push_id']):
+    if isinstance(agent.get('_push_id'), str) and re.fullmatch(r'[a-f0-9]{64}', agent['_push_id']):
         return agent['_push_id']
-    instance, number = agent.get('mail_instance_id'), agent.get('mail_agent_id')
-    if (isinstance(instance, str) and re.fullmatch(r'[a-f0-9]{32}', instance)
-            and type(number) is int and number > 0):
+    instance = normalize_mail_instance_id(agent.get('mail_instance_id'))
+    number = agent.get('mail_agent_id')
+    if instance is not None and type(number) is int and number > 0:
         return digest([instance, number])
     return None
+
+
+def _unique_identities(agents):
+    counts = {}
+    for agent in agents:
+        key = identity(agent)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return {key for key, count in counts.items() if count == 1}
 
 
 def project_roster(raw):
@@ -56,15 +74,21 @@ def project_roster(raw):
         from dashboard.mobile_projection import project_agents
     except ModuleNotFoundError:
         from mobile_projection import project_agents
-    projected=project_agents(raw)
-    for source, agent in zip(raw['agents'],projected):
+    projected = project_agents(raw)
+    scoped = isinstance(raw, dict) and (
+        raw.get('scope_mode') == 'instance' or 'mail_instance_id' in raw
+    )
+    for source, agent in zip(raw['agents'], projected):
         # Legacy Mail reserves names permanently; its roster has no I/A.
         # Keep choices by that canonical name, but reset observations whenever
-        # the tmux creation generation changes. Fresh uses its actual I/A.
-        if identity(agent) is None:
-            scope=source.get('project_key')
-            agent['_push_id']=digest(['legacy',scope if isinstance(scope,str) else None,agent['name']])
-        agent['_generation']=source.get('created')
+        # the tmux creation generation changes. Fresh and instance-scoped
+        # rosters use their actual I/A; rows without a valid Mail identity
+        # remain safely unsubscribed rather than breaking the roster.
+        if (identity(agent) is None and not scoped
+                and 'mail_instance_id' not in source and 'mail_agent_id' not in source):
+            scope = source.get('project_key')
+            agent['_push_id'] = digest(['legacy', scope if isinstance(scope, str) else None, agent['name']])
+        agent['_generation'] = source.get('created')
     return projected
 
 
@@ -313,13 +337,26 @@ class PushService:
             raw = key.public_key().public_bytes(ser.Encoding.X962,ser.PublicFormat.UncompressedPoint)
             return base64.urlsafe_b64encode(raw).decode().rstrip('=')
 
-    def _agent(self, name):
+    def _resolve_agent(self, name):
         if not isinstance(name,str) or not NAME.fullmatch(name):
             raise PushError('agent_unavailable')
-        rows = [a for a in self.roster() if a.get('name') == name and not a.get('retired')]
-        if len(rows) != 1 or not identity(rows[0]):
+        try:
+            roster = self.roster()
+        except TimeoutError:
+            raise PushError('roster_timeout', status=503) from None
+        except PushError:
+            raise
+        except (OSError, ValueError):
+            raise PushError('roster_unavailable', status=503) from None
+        unique = _unique_identities(roster)
+        active = {k for a in roster if not a.get('retired') and (k := identity(a)) in unique}
+        rows = [a for a in roster if a.get('name') == name and not a.get('retired')]
+        if len(rows) != 1 or identity(rows[0]) not in unique:
             raise PushError('agent_unavailable')
-        return identity(rows[0])
+        return identity(rows[0]), active
+
+    def _agent(self, name):
+        return self._resolve_agent(name)[0]
 
     def call(self, operation, value):
         if not self.capability()['available']:
@@ -328,7 +365,18 @@ class PushService:
                   'save':{'subscription','agent','reply_needed','finished','previews'}}
         if operation not in fields or not isinstance(value,dict) or set(value) != fields[operation]:
             raise PushError('request_invalid')
-        key=self._agent(value['agent']) if operation in {'status','save'} else None
+        if operation == 'status':
+            if not isinstance(value['agent'], str) or not NAME.fullmatch(value['agent']):
+                raise PushError('agent_unavailable')
+            sub = subscription(value['subscription'])
+            with self.lock:
+                device = self.devices.get(digest(sub['endpoint']))
+                if device is not None and device['subscription'] != sub:
+                    raise PushError('subscription_invalid')
+                if device is None or value['agent'] not in device['agents'].values():
+                    return {'enabled':device is not None,'reply_needed':device['reply_needed'] if device else True,
+                            'finished':False,'previews':device['previews'] if device else False}
+        key, active_keys = self._resolve_agent(value['agent']) if operation in {'status','save'} else (None, set())
         with self.lock:
             if operation == 'key':
                 return {'key':self.public_key()}
@@ -356,6 +404,12 @@ class PushService:
                 self._read('vapid.pem')  # A subscription cannot outlive/miss its signing key.
                 device = device or {'subscription':sub,'agents':{}}
                 device.update(reply_needed=value['reply_needed'],previews=value['previews'])
+                stale_same_name = [
+                    k for k, nm in device['agents'].items()
+                    if nm == value['agent'] and k != key and k not in active_keys
+                ]
+                for stale in stale_same_name:
+                    device['agents'].pop(stale, None)
                 if value['finished']:
                     if key not in device['agents'] and len(device['agents']) >= MAX_AGENTS:
                         raise PushError('agent_limit')
@@ -428,10 +482,13 @@ class PushService:
                 self._reset();return
             if not self._fresh(observed):return
             latest={};reads=[]
+            agents_slice = agents[:5000]
+            unique = _unique_identities(agents_slice)
             with self.lock:devices=[{**d,'agents':dict(d['agents'])} for d in self.devices.values()]
-            for agent in agents[:5000]:
+            for agent in agents_slice:
                 if self.stop.is_set():return
                 key,act=identity(agent),agent.get('act_state')
+                if not key or key not in unique:continue
                 old=self.previous.get(key)
                 watched=any(key in d['agents'] or d['reply_needed'] and d['previews'] for d in devices)
                 want_preview=any(d['reply_needed'] and d['previews'] for d in devices)
@@ -446,14 +503,16 @@ class PushService:
                 self.previous[identity(agent)]['history_attempted']=self.clock()
                 if not self._fresh(observed):return
             if not self._fresh(observed):return
-            with self.lock:self._observe(agents,latest)
-            self._send_pending({identity(a):a.get('act_state') for a in agents if a.get('running') is True},observed)
+            with self.lock:self._observe(agents_slice,latest,unique=unique)
+            self._send_pending({identity(a):a.get('act_state') for a in agents_slice if a.get('running') is True and identity(a) in unique},observed)
 
-    def _observe(self,agents,latest):
+    def _observe(self,agents,latest,*,unique=None):
+        if unique is None:
+            unique = _unique_identities(agents[:5000])
         current = {}
         for agent in agents[:5000]:
             key, act = identity(agent), agent.get('act_state')
-            if not key or agent.get('running') is not True or act not in {'work','wait','ask','question'}:
+            if not key or key not in unique or agent.get('running') is not True or act not in {'work','wait','ask','question'}:
                 continue
             current[key] = act
             old = self.previous.get(key)

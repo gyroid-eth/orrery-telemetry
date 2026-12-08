@@ -38,6 +38,44 @@ console.log(JSON.stringify([first,keys(changes),replay,repeat,keys(later)]));
 """) == [[], ['cc', 'to'], [], [], ['later']]
 
 
+def test_peer_messages_feed_the_same_delivery_queue():
+    assert node("""
+const d=new Deliveries();
+const machines=[{id:'m-local',slug:'local',name:'Local'},{id:'m-b',slug:'host-b',name:'host-b'}];
+const agents=[
+ {name:'LocalAgent',isLocal:true,qualified_name:'LocalAgent@local'},
+ {name:'RemoteAlpha',isLocal:false,machine_id:'m-b',qualified_name:'RemoteAlpha@host-b'},
+ {name:'RemoteBeta',isLocal:false,machine_id:'m-b',qualified_name:'RemoteBeta@host-b'}];
+const snap=messages=>({configured:true,machines,agents,messages});
+const message=(id,subject='hello',at=100)=>({id,delivery_state:'delivered',shareable:true,subject,created_ts:at,
+ sender_party:{name:'RemoteAlpha',machine_id:'m-b',isLocal:false},
+ recipients:[{name:'RemoteBeta',machine_id:'m-b',isLocal:false}]});
+const first=d.observePeers(snap([message('p1')]),true,[]);
+const next=d.observePeers(snap([message('p1'),message('p2','two',101)]),true,[]);
+const repeat=d.observePeers(snap([message('p1'),message('p2','two',101)]),true,[]);
+const duplicate=d.observePeers(snap([message('p1'),message('p2','two',101),message('p3','local echo',102)]),true,
+ [{source:'RemoteAlpha@host-b',target:'RemoteBeta@host-b',event_at:102}]);
+const hidden=d.observePeers(snap([message('p4')]),false,[]);
+console.log(JSON.stringify([first,next,repeat,duplicate,hidden]));
+""") == [[], [dict(key='peer:p2',source='RemoteAlpha@host-b',target='RemoteBeta@host-b',kind='to',
+                 event_at=101,count=1,subject='two',_peer=True)], [], [], []]
+
+
+def test_peer_message_parties_fall_back_to_qualified_machine_names():
+    assert node("""
+const d=new Deliveries();
+const machines=[{id:'m-local',slug:'local',name:'Local'},{id:'m-b',slug:'host-b',name:'host-b'}];
+const snap=messages=>({configured:true,machines,agents:[],messages});
+const message={id:'p1',delivery_state:'delivered',shareable:true,subject:'hello',created_ts:100,
+ sender_party:{name:'RemoteAlpha',machine_id:'m-b',isLocal:false},
+ recipients:[{name:'LocalAgent',machine_id:'m-local',isLocal:true}]};
+d.observePeers(snap([message]),true,[]);
+const next=d.observePeers(snap([message,{...message,id:'p2',created_ts:101}]),true,[]);
+console.log(JSON.stringify(next));
+""") == [dict(key='peer:p2',source='RemoteAlpha@host-b',target='LocalAgent',kind='to',
+             event_at=101,count=1,subject='hello',_peer=True)]
+
+
 def test_period_stale_source_and_hidden_tab_rebaseline():
     assert node("""
 const d=new Deliveries();
