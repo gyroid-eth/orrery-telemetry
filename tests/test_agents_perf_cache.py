@@ -1502,3 +1502,174 @@ def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_wo
         with cProfile.Profile() as profile:
             server._AgentsAnswer(30).body("")
         pstats.Stats(profile).strip_dirs().sort_stats("cumulative").print_stats(36)
+
+
+def test_stopped_bindings_reuse_and_refresh_when_files_or_wal_change(mixed_roster, http, monkeypatch):
+    """Stopped bindings reuse on unchanged files and refresh when files or SQLite WAL change."""
+    _, runtime, _, _, names = mixed_roster(
+        {"claude-code": 1, "codex-cli": 1, "dsh": 1, "hermes": 1, "antigravity": 1}, running=1)
+    claude_name = names["claude-code"][0]
+    codex_name = names["codex-cli"][0]
+    dsh_name = names["dsh"][0]
+    hermes_name = names["hermes"][0]
+    agy_name = names["antigravity"][0]
+
+    initial = named_rows(http())
+    for n in (claude_name, codex_name, dsh_name, hermes_name, agy_name):
+        assert initial[n]["history_binding"] == "bound"
+
+    # Warm pass: stopped-row bindings must be reused without invoking provider binders.
+    calls = []
+    for mod, attr in (
+        (server.dsh_history, "binding"),
+        (server.hermes_history, "history_binding"),
+        (server.agy_history, "binding"),
+        (server, "_claude_history_binding"),
+        (server, "_codex_history_binding"),
+    ):
+        real = getattr(mod, attr)
+
+        def wrap(fn, label):
+            def inner(*args, **kwargs):
+                calls.append(label)
+                return fn(*args, **kwargs)
+            return inner
+
+        monkeypatch.setattr(mod, attr, wrap(real, attr))
+
+    warm = named_rows(http())
+    assert warm == initial
+    # Only the 1 running claude-code agent should re-bind; none of the 5 stopped providers.
+    assert calls == ["_claude_history_binding"]
+
+    # 1. Hermes: modifying state.db via WAL (without replacing state.db) must invalidate immediately.
+    hermes_db = Path(initial[hermes_name]["transcript_path"])
+    with sqlite3.connect(hermes_db) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("DELETE FROM sessions")
+        con.commit()
+    assert named_rows(http())[hermes_name]["history_binding"] == "unbound"
+
+    # Restoring the session via WAL re-binds on the next refresh.
+    with sqlite3.connect(hermes_db) as con:
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("INSERT INTO sessions VALUES (?, 'cli')", (initial[hermes_name]["history_session_id"],))
+        con.commit()
+    assert named_rows(http())[hermes_name]["history_binding"] == "bound"
+
+    # 2. DSH: adding a conflict file invalidates; removing it re-binds.
+    dsh_launch = json.loads((runtime / "dsh-history" / f"{dsh_name}.json").read_text())
+    conflict = Path(dsh_launch["state_dir"]) / f"dsh-history-{dsh_launch['launch_id']}.conflict"
+    conflict.write_text("{}\n")
+    assert named_rows(http())[dsh_name]["history_binding_reason_code"] == "session_conflict"
+    conflict.unlink()
+    assert named_rows(http())[dsh_name]["history_binding"] == "bound"
+
+    # 3. Claude: adding a competing self receipt in session_index invalidates immediately.
+    claude_receipt = json.loads((runtime / "session_index" / "1.json").read_text())
+    competing = runtime / "session_index" / "9999.json"
+    private_json(competing, {**claude_receipt, "agent_id": 9999, "agent_name": "Rival", "registered_by": "Rival"})
+    assert named_rows(http())[claude_name]["history_binding"] == "unbound"
+    competing.unlink()
+    assert named_rows(http())[claude_name]["history_binding"] == "bound"
+
+    # 4. Codex: removing the rollout transcript updates the binding immediately; restoring re-binds.
+    codex_transcript = Path(initial[codex_name]["transcript_path"])
+    codex_backup = codex_transcript.read_text()
+    codex_transcript.unlink()
+    assert named_rows(http())[codex_name]["history_binding"] != "bound"
+    codex_transcript.write_text(codex_backup)
+    assert named_rows(http())[codex_name]["history_binding"] == "bound"
+
+    # 5. Antigravity: emptying the transcript invalidates; restoring re-binds.
+    agy_transcript = Path(initial[agy_name]["transcript_path"])
+    agy_backup = agy_transcript.read_text()
+    agy_transcript.write_text("")
+    assert named_rows(http())[agy_name]["history_binding"] == "unbound"
+    agy_transcript.write_text(agy_backup)
+    assert named_rows(http())[agy_name]["history_binding"] == "bound"
+
+
+def test_cached_full_and_live_match_uncached_agents(mixed_roster, http):
+    """Both full and scope=live payloads match an uncached build exactly."""
+    mixed_roster({"claude-code": 2, "codex-cli": 2, "dsh": 2, "hermes": 2, "antigravity": 2}, running=2)
+    server.invalidate_display_reuse()
+    full_cold = http()
+    full_warm = http()
+    assert full_warm["agents"] == full_cold["agents"]
+
+    server.invalidate_display_reuse()
+    live_cold = http("/api/agents?scope=live")
+    live_warm = http("/api/agents?scope=live")
+    assert live_warm["agents"] == live_cold["agents"]
+    live_names = [row["name"] for row in full_cold["agents"] if server._is_live_roster_row(row)]
+    assert [row["name"] for row in live_warm["agents"]] == live_names
+
+
+def test_stalled_turn_samples_skip_empty_tmux_and_match_full_roster(roster_world, monkeypatch):
+    """_stalled_turn_samples skips when tmux is empty and matches full roster when live."""
+    _, _, _, sessions = roster_world(4, running=2)
+    live_name = next(iter(sessions))
+
+    # Empty tmux: must return [] immediately without calling build_agents.
+    real_build = server.build_agents
+    monkeypatch.setattr(server, "tmux_state", lambda: {})
+    monkeypatch.setattr(server, "build_agents", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("called")))
+    assert server._stalled_turn_samples() == []
+
+    # Non-empty tmux: uses defer_history=True and detects the exact same stalled agent as full.
+    monkeypatch.setattr(server, "tmux_state", lambda: sessions)
+    monkeypatch.setattr(server, "_roster_runtime", lambda name, *_: {"act_state": "wait"})
+    now = server.time.time()
+    monkeypatch.setattr(
+        server.turn_outcome, "observe",
+        lambda program, path, **kw: {"state": "stalled", "reason": "interrupted", "at": now - 5},
+    )
+    seen_defer = []
+
+    def spy_build(*args, **kwargs):
+        seen_defer.append(kwargs.get("defer_history"))
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(server, "build_agents", spy_build)
+    live_samples = server._stalled_turn_samples()
+    assert seen_defer == [True]
+    full_samples = server._stalled_turn_samples(rows=real_build(defer_history=False))
+    assert live_samples == full_samples
+    assert live_name in {sample["name"] for sample in live_samples}
+
+
+def test_instruction_names_scoped_for_build_agents_and_provider_stalls(roster_world, monkeypatch):
+    """build_agents scopes instructions to live sessions; provider_stalls requests none."""
+    _, _, _, sessions = roster_world(3, running=2)
+    seen = []
+    real_state = server.agentmail_state
+
+    def spy_state(*args, **kwargs):
+        seen.append(kwargs.get("instruction_names"))
+        return real_state(*args, **kwargs)
+
+    monkeypatch.setattr(server, "agentmail_state", spy_state)
+    server.build_agents()
+    assert seen[-1] is not None and set(seen[-1]) == set(sessions)
+
+    seen.clear()
+    monkeypatch.setattr(server, "tmux_state", lambda: sessions)
+    server._provider_stall_samples([])
+    assert seen == [()]
+
+
+def test_remember_exact_claude_transcript_skips_redundant_invalidation(monkeypatch):
+    """Repeating the same exact transcript owner does not re-invalidate resume caches."""
+    monkeypatch.setattr(server, "_TPATH_CACHE", server.OrderedDict())
+    monkeypatch.setattr(server, "_TPATH_OWNER", {})
+    invalidated = []
+    monkeypatch.setattr(server, "_invalidate_resume_capability_cache", lambda s: invalidated.append(s))
+    with server._TPATH_LOCK:
+        gen = server._TPATH_GENERATION
+    server._remember_exact_claude_transcript("WorkerA", "/tmp/a.jsonl", gen)
+    server._remember_exact_claude_transcript("WorkerA", "/tmp/a.jsonl", gen)
+    assert invalidated == ["WorkerA"]
+    server._remember_exact_claude_transcript("WorkerA", "/tmp/b.jsonl", gen)
+    assert invalidated == ["WorkerA", "WorkerA"]
