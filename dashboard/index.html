@@ -37737,7 +37737,7 @@ function renderSpawnDshApproval(harness){
       hermesHint.textContent='';
     }else if(!hermesSelect.value){
       hermesHint.classList.remove('spm-approval-warning');
-      hermesHint.textContent='Follow AGENTSTACK_CHILD_SANDBOX: on keeps the workspace backend, off uses the local terminal.';
+      hermesHint.textContent='Follow the launch setting: a parented child uses AGENTSTACK_CHILD_SANDBOX; a parentless child keeps Hermes’s native default.';
     }else{
       const fullHermes=hermesSelect.value==='danger-full-access';
       hermesHint.classList.toggle('spm-approval-warning',fullHermes);

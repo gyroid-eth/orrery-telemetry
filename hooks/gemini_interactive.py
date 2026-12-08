@@ -745,6 +745,20 @@ def _terminal_sandbox(standalone):
     return sandbox
 
 
+def top_level_sandbox():
+    """The top-level only reads its own standalone setting, never a child one."""
+    return {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
+
+
+def top_level_mode():
+    setting = os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX")
+    if setting == "off":
+        return ["--mode", "accept-edits"]
+    if setting == "on":
+        return ["--sandbox"]
+    return []
+
+
 def ego_sandbox(standalone):
     return {True: "on", False: "off", None: "inherit"}[_terminal_sandbox(standalone)]
 
@@ -809,11 +823,12 @@ def top_level_argv(binary, cwd, model, effort):
     """The argv for a parentless Antigravity session launched from a shell.
 
     It always passes the same managed Mail approvals and status line as the
-    Dashboard's parentless launch. ``--mode`` (and ``command(*)`` for off) is
-    added only for an explicit terminal-sandbox selection; the default leaves
-    Antigravity's own mode alone. It does not add trustedWorkspaces.
+    Dashboard's parentless launch. Only the standalone ``off`` selection adds
+    ``--mode accept-edits`` (and ``command(*)``); ``on`` adds ``--sandbox``
+    without a mode. It never reads a child sandbox setting and does not add
+    trustedWorkspaces.
     """
-    sandbox = _terminal_sandbox(True)
+    sandbox = top_level_sandbox()
     home = Path.home()
     settings = terminal_settings(home, sandbox)
     settings["statusLine"] = {
@@ -829,7 +844,7 @@ def top_level_argv(binary, cwd, model, effort):
     settings["permissions"] = {**permissions, "allow": list(dict.fromkeys([
         *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit),
     ]))}
-    arguments = [binary, *terminal_mode(sandbox), "--settings",
+    arguments = [binary, *top_level_mode(), "--settings",
                  json.dumps(settings, separators=(",", ":"))]
     if model:
         arguments += ["--model", model]

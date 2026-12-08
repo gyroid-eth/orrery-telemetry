@@ -159,7 +159,7 @@ def test_top_level_default_keeps_the_master_inherit_policy(tmp_path) -> None:
 
 def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
     argv, _ = _top_level_dry_run(tmp_path, AGENTSTACK_GEMINI_STANDALONE_SANDBOX="on")
-    assert argv[argv.index("--mode") + 1] == "auto"
+    assert "--mode" not in argv
     assert "--sandbox" in argv
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert settings["enableTerminalSandbox"] is True
@@ -167,6 +167,7 @@ def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
     disabled, _ = _top_level_dry_run(tmp_path / "off",
                                      AGENTSTACK_GEMINI_STANDALONE_SANDBOX="off")
     assert disabled[disabled.index("--mode") + 1] == "accept-edits"
+    assert "--sandbox" not in disabled
     settings = json.loads(disabled[disabled.index("--settings") + 1])
     assert "command(*)" in settings["permissions"]["allow"]
 
@@ -174,6 +175,9 @@ def test_top_level_sandbox_selection_uses_the_new_agent_modes(tmp_path) -> None:
                                       AGENTSTACK_GEMINI_STANDALONE_SANDBOX="inherit")
     assert "--mode" not in inherited
     assert "--settings" in inherited
+
+    child_only, _ = _top_level_dry_run(tmp_path / "child", AGENTSTACK_CHILD_SANDBOX="on")
+    assert "--mode" not in child_only and "--sandbox" not in child_only
 
 
 def test_top_level_approves_the_same_managed_mail_tools_as_a_child(tmp_path) -> None:
