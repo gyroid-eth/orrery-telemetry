@@ -35056,6 +35056,8 @@ function bay(a,i){
 
   const task=a.task
     ?`<div class="kv"><b>ord</b><span title="${esc(a.annot?.task?'Edited · registered: '+(a.registered_task||'—'):'')}">${esc(a.task)}</span></div>`:'';
+  const effortNote=a.effort_unavailable==='unsupported'?'This model has no selectable effort.':
+    a.effort_unavailable==='unreported'?'Effort choices are unavailable for this model.':'';
   let instr='';
   if(a.instruction){
     const im=(a.instruction.importance||'').toLowerCase();
@@ -35098,7 +35100,7 @@ function bay(a,i){
         <div class="chips">${chips.join('')}</div>
       </div>
     </div>
-    ${ctxline}${effortUnavailable(a)?`<div class="kv"><b>effort</b><span>${effortUnavailable(a)}</span></div>`:''}${live}${task}${instr}
+    ${ctxline}${effortNote?`<div class="kv"><b>effort</b><span>${effortNote}</span></div>`:''}${live}${task}${instr}
     <div class="foot">
       <div class="foot-left">
         <s>${a.display_only===true?'LOCAL RECORD':a.running?'● ONLINE':'○ SHELL'}</s>
@@ -37912,8 +37914,9 @@ function renderPanelSummary(name, a, g){
   const efforts=Array.isArray(a.efforts)?a.efforts:[];
   const running=a.running===true||g.running===true;
   const effortLive=running&&a.effort_live===true&&efforts.length>1;
+  const effortNote=effortUnavailable(a);
   if(effortLive) rows.push('<div class="ts-row ts-effort"><b>effort</b><span id="tm-effort"></span></div>');
-  else if(effortUnavailable(a)) rows.push(`<div class="ts-row"><b>effort</b><span class="ts-empty">${effortUnavailable(a)}</span></div>`);
+  else if(effortNote) rows.push(`<div class="ts-row"><b>effort</b><span class="ts-empty">${effortNote}</span></div>`);
   else if(running&&efforts.length>1) rows.push('<div class="ts-row"><b>effort</b><span class="ts-empty">This harness uses its launch effort only.</span></div>');
   const taskHtml=task?esc(task):'<span class="ts-empty">(no task recorded)</span>';
   rows.push(`<div class="ts-row"><b>task</b><span>${taskHtml}</span></div>`);
