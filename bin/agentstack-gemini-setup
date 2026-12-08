@@ -14,6 +14,7 @@
 #                                        and ~/.gemini/config/AGENTS.md block
 #   agentstack-gemini-setup --check     verify the managed entry without writing
 #   agentstack-gemini-setup --print     print the resulting JSON, change nothing
+#   agentstack-gemini-setup --print-entry  print only the managed entry and kept names
 #   agentstack-gemini-setup --print-instructions  print the managed block
 #   agentstack-gemini-setup --check-instructions  verify the managed block
 #   agentstack-gemini-setup --uninstall remove only what this script manages
@@ -45,12 +46,13 @@ while [[ $# -gt 0 ]]; do
     --check-mcp) mode="check-mcp" ;;
     --check-instructions) mode="check-instructions" ;;
     --print) mode="print" ;;
+    --print-entry) mode="print-entry" ;;
     --print-instructions) mode="print-instructions" ;;
     --uninstall) mode="uninstall" ;;
     --mcp) mcp_only=true ;;
     --instructions-only) instructions_only=true ;;
     --assume-yes) assume_yes=true ;;
-    *) die "unknown argument: $1 (use --check, --check-mcp, --print, --print-instructions, --check-instructions, --mcp, --instructions-only, or --uninstall)" ;;
+    *) die "unknown argument: $1 (use --check, --check-mcp, --print, --print-entry, --print-instructions, --check-instructions, --mcp, --instructions-only, or --uninstall)" ;;
   esac
   shift
 done
@@ -101,7 +103,7 @@ MCP_UNCHANGED=false
 TMP="$(mktemp -t agentstack-gemini-mcp.XXXXXX)"
 TARGET_TMP="${TARGET}.tmp.$$"
 cleanup() {
-  rm -f "$TMP"
+  rm -f "$TMP" "$TMP.state"
   if [[ "$mode" == "install" || "$mode" == "uninstall" ]]; then rm -f "$TARGET_TMP"; fi
 }
 trap cleanup EXIT INT TERM HUP
@@ -111,6 +113,7 @@ AGS_GEMINI_SETUP_TARGET="$TARGET" \
 AGS_GEMINI_SETUP_MODE="$mode" \
 AGS_GEMINI_SETUP_COMMAND="$MCP_COMMAND" \
 AGS_GEMINI_SETUP_KEY="$SERVER_KEY" \
+AGS_GEMINI_SETUP_STATE="$TMP.state" \
 "$PYTHON_BIN" - > "$TMP" <<'PY'
 import json
 import os
@@ -155,8 +158,21 @@ if mode == "check":
                      "Re-run the ORRERY installer (tier1) to apply the managed entry, "
                      "or run `scripts/install-gemini-provider.sh --configure-mcp` from the Telemetry checkout.")
 
+if mode == "print-entry":
+    entry = servers.get(server_key)
+    if not isinstance(entry, dict):
+        entry = {"command": command, "args": []}
+    print(json.dumps({"mcpServers": {server_key: entry},
+                      "keptServers": sorted(key for key in servers if key != server_key)},
+                     ensure_ascii=False, indent=2, sort_keys=True))
+    raise SystemExit(0)
+
 if mode == "uninstall":
-    servers.pop(server_key, None)
+    entry = servers.get(server_key)
+    owned = not isinstance(entry, dict) or entry.get("command") == command
+    if owned:
+        servers.pop(server_key, None)
+    Path(os.environ["AGS_GEMINI_SETUP_STATE"]).write_text("owned" if owned else "other", encoding="utf-8")
 else:
     servers[server_key] = {
         "command": command,
@@ -165,6 +181,18 @@ else:
 
 print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 PY
+fi
+ENTRY_OWNED=true
+if [[ -f "$TMP.state" ]]; then
+  [[ "$(cat "$TMP.state")" == "owned" ]] || ENTRY_OWNED=false
+fi
+if [[ "$mode" == "uninstall" && "$ENTRY_OWNED" != true ]]; then
+  SKIP_MCP_WRITE=true
+fi
+
+if [[ "$mode" == "print-entry" ]]; then
+  cat "$TMP"
+  exit 0
 fi
 
 if [[ "$mode" == "check" || "$mode" == "check-mcp" ]]; then
@@ -201,7 +229,9 @@ fi
 if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]] && \
    { [[ "$mcp_only" == true ]] || [[ -f "$AGENTSTACK_HOME/codex/AGENTS.md" ]]; }; then
   action="configure-user-hooks"
-  [[ "$mcp_only" != true ]] || action="configure-user-hooks-only"
+  if [[ "$mcp_only" == true || ( "$mode" == "uninstall" && "$ENTRY_OWNED" != true ) ]]; then
+    action="configure-user-hooks-only"
+  fi
   if ! AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$AGENTSTACK_HOME/hooks/gemini_interactive.py" "$action" "$mode" "$HISTORY_HOOKS"; then
     printf '%s: managed Antigravity instructions or hooks could not be updated; review %s and re-run\n' \
       "$PROG" "$(dirname "$TARGET")/AGENTS.md" >&2
@@ -212,6 +242,8 @@ fi
 if [[ "$mode" == "uninstall" ]]; then
   if [[ "$SKIP_MCP_WRITE" == true ]]; then
     echo "$PROG: no managed '$SERVER_KEY' entry in $TARGET"
+  elif [[ "$ENTRY_OWNED" != true ]]; then
+    echo "$PROG: kept '$SERVER_KEY' in $TARGET because it belongs to another install"
   else
     echo "$PROG: removed '$SERVER_KEY' from $TARGET"
   fi
