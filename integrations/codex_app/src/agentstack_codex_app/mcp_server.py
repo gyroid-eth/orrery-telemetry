@@ -136,6 +136,11 @@ class ProxyConfig:
                     "AGENTSTACK_PROXY_STANDALONE conflicts with "
                     "AGENTSTACK_PROXY_PARENT_AGENT"
                 )
+        # A parent's shell mark wins over an inherited standalone marker: the
+        # wrapper may not pass AGENTSTACK_PROXY_PARENT_AGENT through, and this
+        # process must still start as the narrow child, not widen to 28.
+        if (env.get("PARENT_AGENT") or "").strip():
+            direct_standalone = False
         wait_value = (env.get("AGENTSTACK_CODEX_APP_BOOTSTRAP_WAIT") or "1").strip()
         try:
             wait_seconds = float(wait_value)

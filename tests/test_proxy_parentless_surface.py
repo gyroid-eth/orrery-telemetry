@@ -57,6 +57,11 @@ def test_proxy_config_reads_only_an_explicit_standalone_marker(tmp_path):
     }
     assert ProxyConfig.from_env(base).standalone is False
     assert ProxyConfig.from_env({**base, "AGENTSTACK_PROXY_STANDALONE": "1"}).standalone is True
+    # A parent's shell mark is inherited by some wrappers even though they do
+    # not pass the proxy's own parent field.  The marker must not widen them.
+    assert ProxyConfig.from_env({
+        **base, "AGENTSTACK_PROXY_STANDALONE": "1", "PARENT_AGENT": "Blue-Lake",
+    }).standalone is False
 
     with pytest.raises(ValueError):
         ProxyConfig.from_env({**base, "AGENTSTACK_PROXY_STANDALONE": "yes"})
