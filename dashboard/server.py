@@ -3076,6 +3076,30 @@ def _effort_timestamp(value):
     return stamp if math.isfinite(stamp) else None
 
 
+def _dsh_tui_effort(state: dict):
+    """The dsh TUI's persisted /effort choice (`<state>/tui/effort.json`).
+
+    dsh writes this itself when the user runs /effort in the pane. It is not
+    the dashboard override (`<state>/effort.json`), so the dashboard's slider
+    evidence wins when that override exists.
+    """
+    directory = state.get("harness_state_dir")
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        return None
+    try:
+        raw = _read_private_regular(
+            os.path.join(directory, "tui", "effort.json"), "dsh effort preference", 4096,
+            require_private=False)
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return None
+    value = data.get("effort") if isinstance(data, dict) else None
+    if value is not None and (not isinstance(value, str)
+                              or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value)):
+        return None
+    return value
+
+
 def _effort_evidence(state: dict) -> dict:
     """The newer of pending and applied, with the plugin's confirmation.
 
@@ -5435,18 +5459,29 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
 
 def _update_agent_role(payload: dict) -> tuple[int, dict]:
     name, role = payload.get("name"), payload.get("role")
-    if (set(payload) != {"name", "role"} or not isinstance(name, str)
-            or not _valid(name) or not isinstance(role, str)):
-        return 400, {"ok": False, "error": "expected an agent name and a role string"}
+    if (not set(payload) <= {"name", "role", "task"}
+            or not {"name", "role"} <= set(payload)
+            or not isinstance(name, str) or not _valid(name)
+            or not isinstance(role, str)
+            or ("task" in payload and not isinstance(payload["task"], str))):
+        return 400, {"ok": False,
+                     "error": "expected an agent name, a role string and an optional task string"}
     try:
         agent = lookup_agent(name)
         if not agent or agent.get("category") == "retired" or agent.get("program") == "peer-mail":
             return 404, {"ok": False, "error": "agent_not_found"}
-        result = _write_annotation(agent["name"], role=role)
+        annotation = {"role": role}
+        if "task" in payload:
+            annotation["task"] = payload["task"]
+        result = _write_annotation(agent["name"], **annotation)
     except (OSError, sqlite3.Error, RuntimeError):
         return 503, {"ok": False, "error": "annotation_unavailable"}
     if not result["ok"]:
         return 400, result
+    if isinstance(result.get("annot"), dict):
+        # The role endpoint always reports the task slot. An empty string means
+        # the caller cleared it; the cockpit uses that to redraw the field.
+        result["annot"].setdefault("task", "")
     return 200, result
 
 
@@ -7458,8 +7493,15 @@ def _child_resume_module():
     return module
 
 
-def _read_private_regular(path: str, label: str, limit: int, *, dir_fd: int | None = None) -> bytes:
-    """Read one owner-only regular file without following a final symlink."""
+def _read_private_regular(path: str, label: str, limit: int, *, dir_fd: int | None = None,
+                          require_private: bool = True) -> bytes:
+    """Read one owner-owned regular file without following a final symlink.
+
+    Private state requires mode 0600. A harness-owned preference such as dsh's
+    `~/.dsh-tui/effort.json` is written by that harness with ordinary file
+    permissions, so its caller opts out of the mode check while keeping the
+    owner, regular-file, no-symlink and size checks.
+    """
 
     try:
         info = os.lstat(path, dir_fd=dir_fd)
@@ -7473,7 +7515,7 @@ def _read_private_regular(path: str, label: str, limit: int, *, dir_fd: int | No
         raise _PrivateFileError(
             "ownership", f"{label} is not owned by the dashboard user"
         )
-    if stat.S_IMODE(info.st_mode) & 0o077:
+    if require_private and stat.S_IMODE(info.st_mode) & 0o077:
         raise _PrivateFileError("permissions", f"{label} permissions must be 0600")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -7484,7 +7526,7 @@ def _read_private_regular(path: str, label: str, limit: int, *, dir_fd: int | No
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid():
             raise _PrivateFileError("changed", f"{label} changed while it was opened")
-        if stat.S_IMODE(opened.st_mode) & 0o077:
+        if require_private and stat.S_IMODE(opened.st_mode) & 0o077:
             raise _PrivateFileError(
                 "permissions", f"{label} permissions must be 0600"
             )
@@ -12376,9 +12418,36 @@ def _native_effort_card(launch, state, effort, running):
     if live and len(levels or ()) < 2:
         fields["effort_unavailable"] = "unreported" if levels is None else "unsupported"
     evidence = _effort_evidence(state) if launch["program"] == "dsh" else {}
-    if evidence.get("kind") and (not live or evidence["value"] is None or evidence["value"] in (levels or ())):
-        effort = evidence["value"]
+    if (evidence.get("kind") and (not live or evidence["value"] is None
+            or evidence["value"] in (levels or ()))):
+        if evidence["value"] is not None:
+            effort = evidence["value"]
+        else:
+            # A reset clears the dashboard override; the current level falls
+            # back to dsh's own /effort preference, then the launch/default.
+            effort = None
         fields.update(effort_source=evidence["kind"], effort_sent_at=evidence["at"])
+    if launch["program"] == "dsh" and levels:
+        if effort not in levels:
+            # dsh does not always print its effort in the footer. Prefer the
+            # footer, then the TUI's persisted /effort file, then the launch
+            # input, then the catalog/default high. Never invent a level
+            # outside the slider.
+            tui_effort = _dsh_tui_effort(state)
+            for candidate, source in (
+                    (effort, "observed"),
+                    (tui_effort, "observed"),
+                    (launch.get("effort"), "config"),
+                    (default, "default"),
+                    ("high" if "high" in levels else None, "default")):
+                if candidate in levels:
+                    effort = candidate
+                    fields["effort_source"] = source
+                    break
+            else:
+                effort = None
+        if effort in levels and not fields.get("effort_source"):
+            fields["effort_source"] = "observed"
     elif levels:
         fields["effort_source"] = "observed" if effort else "config"
     if (live and not (FRESH_MODE or GLOBAL_MODE) and len(levels or ()) > 1
@@ -16946,6 +17015,12 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         "address_confirmation": {"status": "confirmed", "receive_approved": True, "wake_approved": True},
         "allowed_actions": ["mail_open", "mail_send"], "synthetic": False,
     }
+    # The peer snapshot is the capability boundary. Our own rows always accept
+    # task in /api/agent-role; a remote row must have advertised it in
+    # /v1/agents. An older peer omits the key, so a newer cockpit keeps Task
+    # off that row.
+    if is_local or raw.get("agent_role_task") is True:
+        entry["agent_role_task"] = True
     if role and not isinstance(entry.get("annot"), dict):
         entry["annot"] = {"role": role}
     elif role and not entry["annot"].get("role"):

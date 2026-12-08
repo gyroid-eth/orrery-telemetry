@@ -172,6 +172,8 @@ def _desktop_fixture_server(*, agents_delay: float = 0.0, graph_delay: float = 0
                     call_num = state["graph_calls"]
                 if graph_mode == "fail":
                     return self._json({"ok": False, "error": "graph_down"}, status=500)
+                if graph_mode == "503_then_ok" and call_num == 1:
+                    return self._json({"ok": False, "error": "busy"}, status=503)
                 if graph_delay > 0 and call_num == 1:
                     time.sleep(graph_delay)
                 if "view_as_agent_id=" in self.path:
@@ -489,73 +491,54 @@ def test_js_syntax_for_all_loading_surfaces() -> None:
 
 
 def test_direct_8770_deck_and_network_loading_stage_and_live_elapsed_seconds() -> None:
-    # 1. Direct 8770 Deck view (/)
-    with _desktop_fixture_server(agents_delay=2.4) as (origin, _):
-        with _chromium_page(origin + "/") as (js, wait):
-            wait("Boolean(document.querySelector('#deck-loading-stage'))", timeout=5.0)
-            initial = js("({box: document.querySelector('#deck-loading')?.innerText || '', stage: document.querySelector('#deck-loading-stage')?.textContent || ''})")
-            assert "ACQUIRING TELEMETRY" in initial["box"]
-            assert "loading agents" in initial["stage"]
-            initial_secs = _extract_seconds(initial["stage"])
-            assert initial_secs in (0, 1)
+    # Direct 8770 opens Network view directly (Deck removed in #930): verify both / and /?view=net.
+    for route in ("/", "/?view=net"):
+        with _desktop_fixture_server(graph_delay=2.4) as (origin, _):
+            with _chromium_page(origin + route) as (js, wait):
+                wait("Boolean(document.querySelector('#net-loading-stage')) && getComputedStyle(document.querySelector('#net-loading')).display !== 'none'", timeout=5.0)
+                initial = js("({box: document.querySelector('#net-loading')?.textContent || '', stage: document.querySelector('#net-loading-stage')?.textContent || '', info: document.querySelector('#netinfo')?.textContent || '', deckStage: document.querySelector('#deck-loading-stage') !== null})")
+                assert initial["deckStage"] is False
+                assert "ACQUIRING TELEMETRY" in initial["box"]
+                assert "loading network graph" in initial["stage"]
+                assert "ACQUIRING TELEMETRY" in initial["info"]
+                assert _extract_seconds(initial["info"]) in (0, 1)
 
-            wait("(() => { const t = document.querySelector('#deck-loading-stage')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return m && Number(m[1]) >= 2; })()", timeout=5.0)
-            mid = js("document.querySelector('#deck-loading-stage')?.textContent || ''")
-            assert "loading agents" in mid
-            assert _extract_seconds(mid) >= 2
+                wait("(() => { const t = document.querySelector('#netinfo')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return m && Number(m[1]) >= 2; })()", timeout=5.0)
+                mid = js("({stage: document.querySelector('#net-loading-stage')?.textContent || '', info: document.querySelector('#netinfo')?.textContent || ''})")
+                assert _extract_seconds(mid["stage"]) >= 2
+                assert _extract_seconds(mid["info"]) >= 2
 
-            wait("document.querySelectorAll('#wrap .bay').length === 1", timeout=8.0)
-            after = js("({loadingEl: Boolean(document.querySelector('#deck-loading')), bayCount: document.querySelectorAll('#wrap .bay').length, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
-            assert after == {"loadingEl": False, "bayCount": 1, "oneSecTimers": 0}
-
-    # 2. Direct 8770 Network view (/?view=net)
-    with _desktop_fixture_server(graph_delay=2.4) as (origin, _):
-        with _chromium_page(origin + "/?view=net") as (js, wait):
-            wait("Boolean(document.querySelector('#net-loading-stage')) && getComputedStyle(document.querySelector('#net-loading')).display !== 'none'", timeout=5.0)
-            initial = js("({box: document.querySelector('#net-loading')?.textContent || '', stage: document.querySelector('#net-loading-stage')?.textContent || '', info: document.querySelector('#netinfo')?.textContent || ''})")
-            assert "ACQUIRING TELEMETRY" in initial["box"]
-            assert "loading network graph" in initial["stage"]
-            assert "ACQUIRING TELEMETRY" in initial["info"]
-            assert _extract_seconds(initial["info"]) in (0, 1)
-
-            wait("(() => { const t = document.querySelector('#netinfo')?.textContent || ''; const m = t.match(/(\\d+)s\\b/); return m && Number(m[1]) >= 2; })()", timeout=5.0)
-            mid = js("({stage: document.querySelector('#net-loading-stage')?.textContent || '', info: document.querySelector('#netinfo')?.textContent || ''})")
-            assert _extract_seconds(mid["stage"]) >= 2
-            assert _extract_seconds(mid["info"]) >= 2
-
-            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
-            after = js("({hidden: document.querySelector('#net-loading').hidden, display: getComputedStyle(document.querySelector('#net-loading')).display, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
-            assert after["hidden"] is True
-            assert after["display"] == "none"
-            assert "1 nodes" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
-            assert after["oneSecTimers"] == 0
+                wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=8.0)
+                after = js("({hidden: document.querySelector('#net-loading').hidden, display: getComputedStyle(document.querySelector('#net-loading')).display, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
+                assert after["hidden"] is True
+                assert after["display"] == "none"
+                assert "1 nodes" in after["info"] and "ACQUIRING TELEMETRY" not in after["info"]
+                assert after["oneSecTimers"] == 0
 
 
 def test_direct_8770_503_busy_stage_and_signal_lost_error_handling() -> None:
-    # 503 busy stage updates cleanly and clears when subsequent 200 arrives
-    with _desktop_fixture_server(agents_mode="503_then_ok") as (origin, _):
+    # 503 busy stage updates cleanly on Network (/) and clears when subsequent 200 arrives
+    with _desktop_fixture_server(graph_mode="503_then_ok") as (origin, _):
         with _chromium_page(origin + "/") as (js, wait):
-            wait("(document.querySelector('#deck-loading-stage')?.textContent || '').includes('503 busy')", timeout=5.0)
-            busy_text = js("document.querySelector('#deck-loading-stage')?.textContent || ''")
-            assert "retrying after 503 busy" in busy_text
-            wait("document.querySelectorAll('#wrap .bay').length === 1", timeout=8.0)
-            assert js("document.querySelector('#deck-loading') === null") is True
+            wait("(document.querySelector('#net-loading-stage')?.textContent || '').includes('503 busy')", timeout=5.0)
+            busy = js("({stage: document.querySelector('#net-loading-stage')?.textContent || '', info: document.querySelector('#netinfo')?.textContent || ''})")
+            assert "retrying after 503 busy" in busy["stage"]
+            assert "retrying after 503 busy" in busy["info"]
+            wait("document.querySelectorAll('#gsvg .node:not([data-label-for])').length === 1", timeout=10.0)
+            after = js("({hidden: document.querySelector('#net-loading').hidden, info: document.querySelector('#netinfo').textContent, oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
+            assert after["hidden"] is True
+            assert "1 nodes" in after["info"] and "503 busy" not in after["info"]
+            assert after["oneSecTimers"] == 0
 
-    # Failed fetch displays SIGNAL LOST and stops loading timer on Deck, Network, and Mobile
-    with _desktop_fixture_server(agents_mode="fail") as (origin, _):
-        with _chromium_page(origin + "/") as (js, wait):
-            wait("(document.querySelector('#wrap')?.innerText || '').includes('SIGNAL LOST')", timeout=5.0)
-            state = js("({text: document.querySelector('#wrap')?.innerText || '', oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
-            assert "SIGNAL LOST" in state["text"]
-            assert state["oneSecTimers"] == 0
-
-    with _desktop_fixture_server(graph_mode="fail") as (origin, _):
-        with _chromium_page(origin + "/?view=net") as (js, wait):
-            wait("(document.querySelector('#netinfo')?.textContent || '').includes('SIGNAL LOST')", timeout=5.0)
-            state = js("({info: document.querySelector('#netinfo')?.textContent || '', box: document.querySelector('#net-loading')?.textContent || '', oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
-            assert "SIGNAL LOST" in state["info"]
-            assert "SIGNAL LOST" in state["box"]
-            assert state["oneSecTimers"] == 0
+    # Failed fetch displays SIGNAL LOST and stops loading timer on Network (/ and /?view=net) and Mobile
+    for route in ("/", "/?view=net"):
+        with _desktop_fixture_server(graph_mode="fail") as (origin, _):
+            with _chromium_page(origin + route) as (js, wait):
+                wait("(document.querySelector('#netinfo')?.textContent || '').includes('SIGNAL LOST')", timeout=5.0)
+                state = js("({info: document.querySelector('#netinfo')?.textContent || '', box: document.querySelector('#net-loading')?.textContent || '', oneSecTimers: [...window.__orreryIntervals.values()].filter(v => v.ms === 1000).length})")
+                assert "SIGNAL LOST" in state["info"]
+                assert "SIGNAL LOST" in state["box"]
+                assert state["oneSecTimers"] == 0
 
     with _delayed_mobile_relay(snapshot_fail=True) as origin:
         with _chromium_page(origin + "/", mobile=True) as (js, wait):

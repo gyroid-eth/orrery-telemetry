@@ -251,7 +251,7 @@ def test_an_older_graph_reply_arriving_late_does_not_lower_the_count():
     # netTick の頭（番号・fetch・json・古い応答を捨てる）だけを使い、残りは数を描く代わりに記録する。
     harness = r"""
 let shown=null;const replies=[];
-const gWin=1;
+const gWin=1;let netSuspended=false;
 async function fetch(url){if(String(url).includes('/api/peer-snapshot'))return {ok:true,status:200,json:async()=>null};
   let done;const p=new Promise(r=>done=r);replies.push(done);const j=await p;
   return {ok:true,status:200,json:async()=>j};}

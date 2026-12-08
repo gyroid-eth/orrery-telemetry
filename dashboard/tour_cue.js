@@ -12,27 +12,24 @@
  */
 (function(root){
 'use strict';
-// Each step's controls, in order; the first one showing is ringed. A later
-// entry is the way to the control (the view toggle, a card to open). An
+// Each step's controls, in order; the first one showing is ringed. An
 // entry [selector, text] also needs its label to match: the panel's one
 // button reads RESUME IN COCKPIT for an ended agent and OPEN IN COCKPIT for
 // a live one, and only one of them is the step's action.
 const STEPS=Object.freeze({
-  'full-exit':['.bay .exitbtn','.viewtog'],
-  'full-edge':[['#net .edge-count',null,'pair'],'.viewtog'],
-  'full-select':['#selToggle','.viewtog'],
-  'full-replay':['#selbarReplay','#selToggle','.viewtog'],
-  // An ended agent (finished, gone or retired, as isResumeCategory; a child
-  // after EXIT is usually retired) whose card says its resume is ready, else
-  // the history range it shows in. A panel open on the other kind of agent
-  // is closed first (#tm-x).
-  'full-resume':[['#tm-open','RESUME'],'#selbarResume',
-    ['.bay.cat-retired .top,.bay.cat-finished .top,.bay.cat-gone .top','RESUME READY'],'#history','#tm-x'],
-  'full-network-settings':['#settings-btn','.viewtog'],
+  // NETWORK is the only view, so the old view toggle / card fallbacks are
+  // gone. A step with no on-screen target returns no ring and the checklist
+  // text guides instead.
+  'full-exit':[],
+  'full-edge':[['#net .edge-count',null,'pair'],'#netinfo'],
+  'full-select':['#selToggle','#netinfo'],
+  'full-replay':['#selbarReplay','#selToggle','#netinfo'],
+  // An ended agent's panel is the only place RESUME can appear now.
+  'full-resume':[['#tm-open','RESUME'],'#selbarResume','#tm-x'],
+  'full-network-settings':['#settings-btn','#netinfo'],
   // Not the panel's Close: a "return" ring on Close misleads in every state.
-  // With no running agent's OPEN IN COCKPIT to point at, no ring; the
-  // checklist's text guides instead.
-  'full-return':[['#tm-open','OPEN IN COCKPIT'],'.bay.cat-agent .top'],
+  // With no running agent's OPEN IN COCKPIT to point at, no ring.
+  'full-return':[['#tm-open','OPEN IN COCKPIT']],
 });
 const own=step=>typeof step==='string'&&Object.prototype.hasOwnProperty.call(STEPS,step);
 // Where the HERE tag sits beside the ring: below, above, right or left, inside

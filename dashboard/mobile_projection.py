@@ -724,6 +724,30 @@ class SnapshotStore:
     def snapshot(self, window='day'):
         return self.snapshot_with_meta(window)[0]
 
+    def states_for(self, window='day'):
+        """Observe agent transitions when due and return recent state changes for `window`."""
+        if window not in WINDOWS:
+            raise ValueError('unknown_window')
+        if self._lock.acquire(blocking=False):
+            try:
+                now = self.clock()
+                if self._refresh_due('agents', now):
+                    err = self._refresh('agents', lambda raw: project_agents(raw, retain_decode_at=True), now)
+                    unexpected = self._unexpected_source_error(err)
+                    if unexpected is not None:
+                        raise unexpected
+                lower = None if WINDOWS[window] is None else now - WINDOWS[window]
+                states = [dict(s) for s in self._states if lower is None or s['observed_at'] >= lower]
+                return states, self._state_seq > self._states.maxlen
+            finally:
+                self._lock.release()
+        with self._publish_lock:
+            record = self._published_records.get(window)
+            if record is not None:
+                tl = record[0].get('timeline') or {}
+                return [dict(s) for s in (tl.get('states') or ())], bool(tl.get('states_truncated'))
+        return [], False
+
     def _compose(self, window, now):
         graph_part = self._parts.get('graph', {})
         mail_part = self._parts.get('mail:' + window, {})

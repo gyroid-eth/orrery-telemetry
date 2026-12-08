@@ -1239,6 +1239,10 @@ class PeerMailRuntime:
                     "act_state": act_state,
                     "presence_observed": True,
                     "role": role,
+                    # This runtime relays POST /api/agent-role with its task
+                    # field. Old runtimes omit the flag, so a newer cockpit
+                    # does not offer Task for their rows.
+                    "agent_role_task": True,
                 }
             )
             agents.append(cleaned)

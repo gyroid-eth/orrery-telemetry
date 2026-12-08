@@ -14,6 +14,7 @@ import threading
 
 import pytest
 
+from dashboard import mobile_projection as projection
 from dashboard import mobile_relay as relay
 from dashboard.mobile_input import CONTRACT
 
@@ -763,7 +764,10 @@ let localSnapPayload = {
     {source: 'RemoteBeta@host-b', target: 'RemoteGamma@host-b', kind: 'to', count: 2},
     {source: 'LocalAlpha', target: 'RemoteBeta@host-b', kind: 'to', count: 1},
   ], spawn: [], degraded: false, unrepresented_edges: 0},
-  timeline: {scope: 'day', mail: [], states: [], edges_truncated: false, events_truncated: false, states_truncated: false, next_cursor: null},
+  timeline: {scope: 'day', mail: [], states: [
+    {key: 'state-1', name: 'LocalAlpha', from: 'work', to: 'wait', observed_at: 1700000250, event_at: null, mail_instance_id: 'a'.repeat(32), mail_agent_id: 1},
+    {key: 'state-2', name: 'LocalWaiter', from: 'wait', to: 'finished', observed_at: 1700000050, event_at: null, mail_instance_id: 'a'.repeat(32), mail_agent_id: 2},
+  ], edges_truncated: false, events_truncated: false, states_truncated: false, next_cursor: null},
 };
 
 let peerOffline = false;
@@ -775,6 +779,10 @@ const mixedRemoteEvent = {key: 'c'.repeat(32), source: 'LocalAlpha@host-a', targ
 const activityLocalEvent = {key: 'd'.repeat(32), source: 'RemoteBeta@host-b', target: 'LocalAlpha', kind: 'to', event_at: 1700000300};
 const activityRemoteEvent = {key: 'e'.repeat(32), source: 'LocalAlpha@host-a', target: 'RemoteBeta', kind: 'to', event_at: 1700000200};
 const activityRemoteInternal = {key: 'f'.repeat(32), source: 'RemoteBeta', target: 'RemoteGamma', kind: 'to', event_at: 1700000100};
+const activityRemoteStates = [
+  {key: 'state-1', name: 'RemoteBeta', from: 'wait', to: 'work', observed_at: 1700000350, event_at: null},
+  {key: 'state-2', name: 'RemoteGamma', from: 'work', to: 'finished', observed_at: 1700000150, event_at: null},
+];
 const fetchedUrls = [];
 const sandbox = {
   window: null,
@@ -831,7 +839,13 @@ const sandbox = {
       if (url.startsWith('/view/mail?')) {
         return okJson({window: 'day', events: [activityLocalEvent], next_cursor: shadowNext});
       }
-      return okJson({window: 'day', events: [activityRemoteEvent, activityRemoteInternal], next_cursor: shadowNext});
+      const hasCursor = new URL(url, 'https://x').searchParams.has('cursor');
+      return okJson({
+        window: 'day',
+        events: [activityRemoteEvent, activityRemoteInternal],
+        next_cursor: shadowNext,
+        ...(hasCursor ? {} : {states: activityRemoteStates, states_truncated: false}),
+      });
     }
     if (url.startsWith('/view/mail?') && url.includes('a=RemoteBeta%40host-b')) {
       return okJson({window: 'day', direction: 'forward', events: [localMailEvent], next_cursor: null});
@@ -913,10 +927,37 @@ for (const file of [
     waitButtons: root.querySelectorAll('#graph-waiting-agents .graph-status-agent').map(b => b.dataset.name),
   };
 
+  const urlsBeforeActivity = fetchedUrls.length;
   root.querySelectorAll('[data-view]').find(b => b.dataset.view === 'activity').click();
   for (let i = 0; i < 30; i++) await Promise.resolve();
+  const activityFetches = fetchedUrls.slice(urlsBeforeActivity).map(x => x.url);
+  const allEventArticles = root.querySelectorAll('#events .event');
+  const orderedKinds = allEventArticles.map(art => {
+    const mailBtn = art.querySelector('.mail-route');
+    if (mailBtn) return {kind: 'mail', event: mailBtn.dataset.event};
+    const st = art.querySelector('.status-line');
+    return {
+      kind: 'state',
+      name: st?.querySelector('.name')?.textContent || '',
+      agentName: st?.dataset?.agentName || '',
+      color: st?.querySelector('.name')?.style.getPropertyValue('color') || '',
+      nameTitle: st?.querySelector('.name')?.title || '',
+      nameAria: st?.querySelector('.name')?.getAttribute('aria-label') || '',
+      rowTitle: st?.title || '',
+      status: st?.querySelector('.event-state')?.title || '',
+    };
+  });
+  // State-only filter includes both machines' state changes in descending time order
+  root.querySelectorAll('[data-kind]').find(b => b.dataset.kind === 'state').click();
+  const stateFilterNames = root.querySelectorAll('#events .status-line .name').map(n => n.textContent);
+  root.querySelectorAll('[data-kind]').find(b => b.dataset.kind === 'all').click();
   const activity = {
     rows: root.querySelectorAll('#events .mail-route').length,
+    stateRows: root.querySelectorAll('#events .status-line').length,
+    totalEvents: allEventArticles.length,
+    orderedKinds,
+    stateFilterNames,
+    activityFetches,
     labels: root.querySelectorAll('#events .mail-route').map(r => r.textContent),
     colors: root.querySelectorAll('#events .mail-route .person .name').map(n => n.style.getPropertyValue('color')),
     titles: root.querySelectorAll('#events .mail-route .person').map(p => [p.title, p.getAttribute('aria-label')]),
@@ -1032,6 +1073,7 @@ for (const file of [
   root.querySelector('#mail-older').click();
   for (let i = 0; i < 30; i++) await Promise.resolve();
   const olderLabel = root.querySelector('#mail-page-label').textContent;
+  const olderStateRows = root.querySelectorAll('#events .status-line').length;
   const olderNewerEnabled = !root.querySelector('#mail-newer').disabled;
   nowMs += 10000;
   activityTab.click();
@@ -1040,14 +1082,15 @@ for (const file of [
   root.querySelector('#mail-newer').click();
   for (let i = 0; i < 30; i++) await Promise.resolve();
   const backToLatest = root.querySelector('#mail-page-label').textContent;
+  const backToLatestStateRows = root.querySelectorAll('#events .status-line').length;
   const shadowReads = fetchedUrls.filter(x => x.url.includes('shadow=1')).length;
   nowMs += 10000;
   activityTab.click();
   for (let i = 0; i < 30; i++) await Promise.resolve();
-  const mailPaging = {olderLabel, olderNewerEnabled, latestWhileOlder, backToLatest,
+  const mailPaging = {olderLabel, olderStateRows, olderNewerEnabled, latestWhileOlder, backToLatest, backToLatestStateRows,
     refreshedAfterNewer: fetchedUrls.filter(x => x.url.includes('shadow=1')).length > shadowReads};
 
-  // Offline peer (503) shows unobtrusive notice without crashing or corrupting local views
+  // Offline peer (503) omits remote Mail and state changes while retaining local ones
   nowMs += 10000;
   peerOffline = true;
   await sandbox.window.OrreryMobileAgents.refresh();
@@ -1055,6 +1098,8 @@ for (const file of [
   const activityOffline = {
     note: root.querySelector('#events .empty')?.textContent || '',
     rows: root.querySelectorAll('#events .mail-route').length,
+    stateRows: root.querySelectorAll('#events .status-line').length,
+    stateNames: root.querySelectorAll('#events .status-line .name').map(n => n.textContent),
   };
   remoteBtn.click();
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -1107,9 +1152,62 @@ for (const file of [
     assert mc["waitButtons"] == ["LocalWaiter", "RemoteGamma@host-b"]
 
     act = got["activity"]
-    assert act["rows"] == 3 and act["pageLabel"] == "Latest Mail · all machines"
+    assert act["rows"] == 3 and act["stateRows"] == 4 and act["totalEvents"] == 7
+    assert act["pageLabel"] == "Latest activity · all machines"
     assert act["localUrl"] == "/view/mail?window=day&shadow=1"
     assert act["remoteUrl"] == "/view/peer-relay/host-b/view/mail?window=day&shadow=1"
+    # Piggybacks on the existing /view/mail?shadow=1 requests with zero extra state polling.
+    assert sorted(act["activityFetches"]) == [
+        "/view/mail?window=day&shadow=1",
+        "/view/peer-relay/host-b/view/mail?window=day&shadow=1",
+    ]
+    # All 7 events (2 machines' state changes + Mail) are interleaved in strict time order.
+    assert act["orderedKinds"] == [
+        {
+            "kind": "state",
+            "name": "RemoteBeta",
+            "agentName": "RemoteBeta@host-b",
+            "color": "#68b6d6",
+            "nameTitle": "RemoteBeta · host-b",
+            "nameAria": "RemoteBeta (host-b)",
+            "rowTitle": "RemoteBeta · host-b · Started working",
+            "status": "Started working",
+        },
+        {"kind": "mail", "event": "d" * 32},
+        {
+            "kind": "state",
+            "name": "LocalAlpha",
+            "agentName": "LocalAlpha",
+            "color": "#f2b65a",
+            "nameTitle": "LocalAlpha · host-a",
+            "nameAria": "LocalAlpha (host-a)",
+            "rowTitle": "LocalAlpha · host-a · Now waiting",
+            "status": "Now waiting",
+        },
+        {"kind": "mail", "event": "e" * 32},
+        {
+            "kind": "state",
+            "name": "RemoteGamma",
+            "agentName": "RemoteGamma@host-b",
+            "color": "#68b6d6",
+            "nameTitle": "RemoteGamma · host-b",
+            "nameAria": "RemoteGamma (host-b)",
+            "rowTitle": "RemoteGamma · host-b · Finished",
+            "status": "Finished",
+        },
+        {"kind": "mail", "event": "f" * 32},
+        {
+            "kind": "state",
+            "name": "LocalWaiter",
+            "agentName": "LocalWaiter",
+            "color": "#f2b65a",
+            "nameTitle": "LocalWaiter · host-a",
+            "nameAria": "LocalWaiter (host-a)",
+            "rowTitle": "LocalWaiter · host-a · Finished",
+            "status": "Finished",
+        },
+    ]
+    assert act["stateFilterNames"] == ["RemoteBeta", "LocalAlpha", "RemoteGamma", "LocalWaiter"]
     assert "RemoteBeta" in act["labels"][0] and "LocalAlpha" in act["labels"][0]
     assert "@" not in act["labels"][0]
     assert "LocalAlpha" in act["labels"][1] and "RemoteBeta" in act["labels"][1]
@@ -1128,6 +1226,8 @@ for (const file of [
     assert am["url"] == "/view/peer-relay/host-b/view/message?window=day&event=" + "e" * 32
     off = got["activityOffline"]
     assert off["rows"] == 1
+    assert off["stateRows"] == 2
+    assert off["stateNames"] == ["LocalAlpha", "LocalWaiter"]
     assert "Other machine unavailable" in off["note"] and "host-b" in off["note"]
 
     rh = got["readerHeader"]
@@ -1193,9 +1293,11 @@ for (const file of [
 
     pg = got["mailPaging"]
     assert pg["olderLabel"] == "Older Mail · all machines"
+    assert pg["olderStateRows"] == 0
     assert pg["olderNewerEnabled"] is True
     assert pg["latestWhileOlder"] == "Older Mail · all machines"
-    assert pg["backToLatest"] == "Latest Mail · all machines"
+    assert pg["backToLatest"] == "Latest activity · all machines"
+    assert pg["backToLatestStateRows"] == 4
     assert pg["refreshedAfterNewer"] is True
 
 
@@ -1234,3 +1336,81 @@ console.log(JSON.stringify({
     assert got["reverse"] == [
         {"key": "remote", "prefix": "/view/peer-relay/host-b", "a": "LocalAlpha@host-a", "b": "RemoteBeta"}
     ]
+
+
+def test_mobile_relay_mail_shadow_piggybacks_observed_states() -> None:
+    clock = [1700000100.0]
+    roster_calls = [0]
+    roster_state = [
+        [
+            {"name": "RemoteBeta", "running": True, "act_state": "work", "state": "run"},
+            {"name": "RemoteGamma", "running": True, "act_state": "work", "state": "run"},
+        ]
+    ]
+
+    def fetch(key: str):
+        if key == "agents":
+            roster_calls[0] += 1
+            return {"agents": list(roster_state[0])}
+        raise AssertionError(f"unexpected fetch key: {key}")
+
+    class _MailStore:
+        def close(self):
+            return None
+
+        def page(self, window, cursor=None, *, pair=None, direction="both", include_shadow=False, **_kw):
+            return {
+                "window": window,
+                "events": [
+                    {
+                        "key": "e" * 32,
+                        "source": "RemoteBeta",
+                        "target": "RemoteGamma",
+                        "kind": "to",
+                        "event_at": 1700000050,
+                    }
+                ],
+                "scope": "day",
+                "next_cursor": "c" * 32 if cursor is None else None,
+                "pair": list(pair) if pair else None,
+                "direction": direction,
+            }
+
+    store = projection.SnapshotStore(fetch, refresh_seconds=10, clock=lambda: clock[0])
+    cfg = relay.Config("owner@example.test", "https://viewer.example.ts.net:9443")
+    with _serving(relay.make_server(cfg, store=store, mail_store=_MailStore(), test_port=0)) as port:
+        # First shadow=1 poll seeds the baseline states without emitting transitions yet.
+        status, _, raw = _mobile_req(port, "/view/mail?window=day&shadow=1")
+        assert status == 200
+        first = json.loads(raw)
+        assert first["states"] == []
+        assert first["states_truncated"] is False
+        assert roster_calls[0] == 1
+
+        # Within refresh_seconds, a repeat poll reuses cached observations (no extra agents fetch).
+        clock[0] += 3.0
+        status, _, raw = _mobile_req(port, "/view/mail?window=day&shadow=1")
+        assert status == 200
+        assert roster_calls[0] == 1
+
+        # After refresh_seconds, transitions (work->wait and work->finished) are observed and piggybacked.
+        clock[0] += 10.0
+        roster_state[0] = [
+            {"name": "RemoteBeta", "running": True, "act_state": "wait", "state": "run"},
+            {"name": "RemoteGamma", "running": False, "act_state": "finished", "state": "finished"},
+        ]
+        status, _, raw = _mobile_req(port, "/view/mail?window=day&shadow=1")
+        assert status == 200
+        second = json.loads(raw)
+        assert roster_calls[0] == 2
+        assert len(second["events"]) == 1
+        assert [(s["name"], s["from"], s["to"], s["observed_at"]) for s in second["states"]] == [
+            ("RemoteGamma", "work", "finished", 1700000113.0),
+            ("RemoteBeta", "work", "wait", 1700000113.0),
+        ]
+
+        # Non-shadow or paged cursor requests keep the Mail-only payload shape.
+        status, _, raw = _mobile_req(port, f"/view/mail?window=day&cursor={'c' * 32}")
+        assert status == 200 and "states" not in json.loads(raw)
+        status, _, raw = _mobile_req(port, f"/view/mail?window=day&cursor={'c' * 32}&shadow=1")
+        assert status == 200 and "states" not in json.loads(raw)

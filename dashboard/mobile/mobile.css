@@ -1305,6 +1305,11 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .mobile .conversation-mail-note{margin:4px 0 7px;padding-left:15px;font:10px/1.7 var(--mono)}
 .mobile .conversation-mail-body{padding-left:15px;font:12px/1.8 var(--mono);margin:0}
 .mobile .conversation-mail-body:not([hidden]){display:flow-root}
+.conversation-mail-actions{display:flex;align-items:center;gap:8px;margin-top:8px}
+.mobile .conversation-mail-full{width:34px;height:34px;min-width:34px;min-height:34px;padding:0;border:1px solid var(--hair);border-radius:8px;background:color-mix(in srgb,var(--panel) 80%,transparent);color:var(--ink-dim)}
+.mobile .conversation-mail-full:not(:disabled):hover,.mobile .conversation-mail-full:focus-visible{color:var(--ink);border-color:var(--amber)}
+.mobile .conversation-mail-full[aria-busy=true]{opacity:.55}
+.conversation-mail-full-status{color:var(--ink-dim);font:10px/1.5 var(--mono)}
 
 .reader-fullscreen:has(>.terminal-message:not(:empty)) .conversation>.conversation-status:not([hidden]){padding-top:7px}
 .reader-fullscreen:has(>.terminal-message:not(:empty)) .conversation-list,.reader-fullscreen .conversation:has(>.conversation-status:not([hidden])) .conversation-list{padding-top:14px}
