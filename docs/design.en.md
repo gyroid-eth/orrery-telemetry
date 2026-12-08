@@ -77,7 +77,7 @@ Rules:
 - Hue is reserved for spawn lineage (who started whom). New features do not get new colours. The one current exception is a faint 4.5% local-colour grade on the body background
 - Amber goes only where you want eyes right now: the selected tab, focus, a WORKING card, an attention band. More than a tenth of the screen in amber is too much
 - Working / waiting / idle are never told apart by colour alone; motion, shape, and text are used together
-- The exception is the context-remaining gauge. The DECK hairline shifts from ink to amber as context runs down; the NETWORK arc is amber and turns alert below 20%. It never shares a ring with lineage colour
+- The exception is the context-remaining gauge. The NETWORK arc is amber and turns alert below 20%. It never shares a ring with lineage colour
 - The other exception is the header's LEFT (what is left of the account's usage limits): `--ln-local` above 50%, amber at 50% and below, alert at 20% and below. `--ln-local` is a lineage colour, but LEFT is a header instrument, not a ring that stands for an agent, so the two are not confused. See the header in §5
 - UI state never depends on portrait colour. Portraits are grayscale; state lives outside them (ring, LED, chip)
 - Current state: only the NETWORK intervention glyphs draw `!` in literal red and `?` in literal cyan. That is an intended exception so the two meanings stay distinguishable, and it is not extended
@@ -86,50 +86,23 @@ Rules:
 
 The information hierarchy is fixed, top to bottom. A new element declares which level it belongs to before it is built.
 
-1. header (wordmark, DECK / NETWORK toggle, crew state (the NEED YOU chip and the `12 WORKING · 15 WAITING` pill), MAIL health, the LEFT pill, search, history range, NEW AGENT, and on NETWORK the SETTINGS entry)
-2. sector heading (a mono capitals line such as `ACTIVE AGENTS [ 27 ]` with a rule fading to the right)
-3. bay (the agent card)
-4. auxiliary bands (history sparkline, …; weaker than agent cards, collapsible)
-5. overlays (NEW AGENT modal, agent detail, edge thread drawer, settings drawer, the LEFT popover)
+1. header (wordmark, crew state (the NEED YOU chip and the `12 WORKING · 15 WAITING` pill), MAIL health, the LEFT pill, NEW AGENT, and SETTINGS)
+2. NETWORK canvas (force graph, top toolbar, and bottom action bar when nodes are selected)
+3. auxiliary bands (history sparkline, …; weaker than the graph canvas, collapsible)
+4. overlays (NEW AGENT modal, agent detail, edge thread drawer, settings drawer, the LEFT popover)
 
-### Header and grid
+### Header and layout
 
-- The header is sticky, minimum 58px, padding 9px 22px, 22px between items. The DECK / NETWORK toggle, the crew pill, MAIL, and LEFT are pills (999px radius, hairline; the ground is `--panel` at 74% for the toggle and 62% for the rest). Search is 226px wide. NEW AGENT is amber at 22% with a 32% amber border, 7px radius, amber text
-- Crew state is a tally of the same `act_state` the cards read. The `12 WORKING · 15 WAITING` pill (13px serif numbers, only WORKING's in amber) counts turns in progress and agents sitting at the prompt, free for work. Only while an agent waits on a human (`ask` for approval, `question` for a choice) does an alert-coloured `2 NEED YOU` chip appear to its left (alert at 14% with a 55% border, a 7px dot blinking at 1s, still under reduce). At zero the chip is gone, not dimmed. Clicking narrows the DECK to those agents; clicking again restores it. The registered total is left to the sector heading's `[ 29 ]` and is not counted in the header. An agent whose process has stopped and returned to the shell is in none of these counts; its card says `○ SHELL`
-- The LEFT pill lists the remaining share per provider as "logo → number%". The logo is the same 16px provider asset the agent cards use; the number is 12px mono. Its colour follows the three remaining tiers (§4: `--ln-local` above 50%, amber at 50% and below, alert at 20% and below) and shows the ordinary window with the least remaining, the one that binds next. Which providers appear is chosen in the settings drawer under USAGE (this browser only); a hidden provider leaves both the pill and the popover. Clicking opens a popover (§8): per provider a 20px logo and name, a dial per window (64px, ring 7 wide, an 18px serif number in the centre, the window name and reset time below); named additional limits sit under an `additional limit · name` subheading, collapsed to one line when all are at 100%. A provider that could not be read shows `WAITING FOR UPDATE` with the reason in words; an old value is marked `stale` with its observation time and its dials sink to ink-dim. No 5h / 7d frame is assumed; only the windows the provider returned are drawn
-- main has padding 22px 22px 0, `repeat(auto-fill, minmax(440px, 1fr))`, 10px gaps. At 760px and below it is one column with 13px sides, and the statistics are hidden
-- The sector heading has margin 16px 2px 4px, 9px / .22em, `--ink-dim`, a 7px amber diamond on the left, and a `--hair` rule fading to the right
+- The header is sticky, minimum 58px, padding 9px 22px, 22px between items. The crew pill, MAIL, and LEFT are pills (999px radius, hairline, `--panel` at 62%). NEW AGENT is amber at 22% with a 32% amber border, 7px radius, amber text
+- Crew state is a tally of each agent's `act_state`. The `12 WORKING · 15 WAITING` pill (13px serif numbers, only WORKING's in amber) counts turns in progress and agents sitting at the prompt, free for work. Only while an agent waits on a human (`ask` for approval, `question` for a choice) does an alert-coloured `2 NEED YOU` chip appear to its left (alert at 14% with a 55% border, a 7px dot blinking at 1s, still under reduce). At zero the chip is gone, not dimmed. An agent whose process has stopped and returned to the shell is in none of these counts
+- The LEFT pill lists the remaining share per provider as "logo → number%". The logo is the 16px provider asset; the number is 12px mono. Its colour follows the three remaining tiers (§4: `--ln-local` above 50%, amber at 50% and below, alert at 20% and below) and shows the ordinary window with the least remaining, the one that binds next. Which providers appear is chosen in the settings drawer under USAGE (this browser only); a hidden provider leaves both the pill and the popover. Clicking opens a popover (§8): per provider a 20px logo and name, a dial per window (64px, ring 7 wide, an 18px serif number in the centre, the window name and reset time below); named additional limits sit under an `additional limit · name` subheading, collapsed to one line when all are at 100%. A provider that could not be read shows `WAITING FOR UPDATE` with the reason in words; an old value is marked `stale` with its observation time and its dials sink to ink-dim. No 5h / 7d frame is assumed; only the windows the provider returned are drawn
 - Embedded in the cockpit (`body.embed`) the header drops to 44px and hides the wordmark, statistics, MAIL, and LEFT. Information the cockpit already shows is not shown twice
-
-### Anatomy of a bay (agent card)
-
-```text
-┌ portrait 56px ┐  ✳ AgentName            LAST 1M41S
-│ grayscale     │  ↯ asked for Agent-Name
-└───────────────┘  [ GPT 6 ] [ ● LINKED ] [ ● ATTACHED ]
-──────────────────────────────────────── ctxline (thin context-remaining line)
-│ current line (amber rule on the left)
-ORD  summary of the parent's request
-RX   one line of the most recent mail received
-──────────────────────────────────────── foot
-● ONLINE  LAST EVENT 1D AGO  ZSH                    [ ↵ EXIT ]
-```
-
-- Surface: `--panel` with a 2.5% white grade at the top edge only, `--hair` border, 9px radius, shadow `0 10px 32px rgba(0,0,0,.12)`, padding 14px 17px 13px, 9px between rows. The old layer's notched corners (clip-path) and amber corner marks do not appear
-- The top row is horizontal with a 13px gap. The portrait is 56px with a 9px notch, grayscale at contrast 1.06, or the first two letters of the name when missing. The identity column on the right runs name → requested-name note (only when the registered name differs) → chips, 8px apart. The provider logo sits 13px left of the name, at opacity .55 when the agent is not running
-- Chips are 9.5px, 1.5px tracking, padding 2px 7px, wrapping with 6px gaps. The principle is neutral colour, with category in amber and importance in alert. Current state: `LINKED`, `ATTACHED`, and the context-window chip use amber text with a cyan-derived border and glow, and the delivery chip is amber; these are leftovers of the old layer, and new chips do not copy them
-- The "current line" carries a 2px amber rule on its left, padding 7px 11px, one line with ellipsis. It is the agent's "now". With no display summary, independently of work/wait state, it reads `— NO LIVE SUMMARY —` in italic on a hairline. The amber rule is this line's mark and is not used elsewhere (current state: the sparkline tooltip and the detail's tool bubble also carry it)
-- Key-value rows (ORD / RX): keys in amber 9.5px uppercase, 34px wide, 10px from the value. Values are `#c8c2b1` in dark and `--ink-dim` in light. A row appears only when it has data
-- ctxline appears only while running with a known remaining value: 2px high, width equal to the remaining percentage. 50% and above runs ink-dim → ink, 20–50% ink-dim → amber, below 20% amber
-- The foot has a `--hair-2` rule above, padding-top 9px, 10px / 1.5px tracking. Left: `● ONLINE` (`○ SHELL` when stopped), `LAST EVENT` (age of the last recorded event, which can remain old while working), shell name. Right: a 17px-high EXIT (while running) or KILL (finished / gone and not attached). Both are two-step (arm → confirm, released after 5 s)
-- Sinking by state: idle / infra / warmup sink the whole card to opacity .5, hover restores .85. finished / gone / retired leave the card and sink the provider logo to .4 / .4 / .28. Nothing is removed
-- Hover lifts the card 2px onto `--panel-2` with a 28% amber inner border. Click opens the detail. DECK has no "selected" state (the selection ring is NETWORK only)
 
 ### Auxiliary bands
 
-Bands that sit above or between agent cards (history, notices) rank below the cards. This part is principle only: nothing is implemented as a band yet. Do not treat its dimensions as implementation values.
+Bands that sit above or beside the graph (history, notices) rank below the main canvas. This part is principle only: nothing is implemented as a band yet. Do not treat its dimensions as implementation values.
 
-- Keep their height within what does not push the first row of agent cards down, and make them collapsible. Collapsed, the key numbers stay beside the header
+- Keep their height compact so they do not crowd the graph, and make them collapsible. Collapsed, the key numbers stay beside the header
 - Never show a stale value as current. Always show the observation time; for a provider that could not be read, say so in words, as in `WAITING FOR UPDATE`
 - Show only the windows the provider actually returned. Do not assume a 5h / 7d frame on the ORRERY side and fill blanks
 
@@ -137,19 +110,19 @@ Usage (#31) was implemented not as a band but as the header's LEFT pill and popo
 
 ## 6. State and motion
 
-| State / event | DECK (bay) | NETWORK (node) |
-| --- | --- | --- |
-| running | provider logo lit amber, breathing over 2.8s (opacity .7 ↔ .57). While WORKING, a 135° amber tint on the card (5.5% → 1.8%); for the existing provider-reported or observed work state, regardless of duration/context availability, a 9px square LED top-right blinking at 1s with the duration, or `WORKING` when no time is known | portrait, edge, and dot at 1.2×. While WORKING a motion ring (dash 30 / 70) orbits outside the context arc every 1.5s |
-| waiting (for input) | only when the previous turn's duration is known, `LAST` and the time top-right, still, `--ink-dim` at opacity .55; nothing otherwise | no scan; the arc shows only the remaining value; still 1.2× |
-| ask (needs a human) | top-right `APPROVAL` in red at 1s, LED at .6s; red frame, shadow pulsing at 1.6s | a solid red ring with an italic `!`; the glyph bounces at 1.25s |
-| question | top-right `?` in amber blinking at .9s | a solid cyan ring with an italic `?`; the glyph bounces at 1.6s |
-| finished / gone / retired | logo at .4 / .4 / .28 (§5) | whole node .4 / .42 / .28; portrait scaled to .78 / .72 with shading .54 / .54 / .66 |
-| mail arrived | RX line updates | a comet runs along the edge and an arc spreads from the receiving node |
-| selected | none (click opens detail) | amber ring |
+| State / event | NETWORK (node) |
+| --- | --- |
+| running | portrait, edge, and dot at 1.2×. While WORKING a motion ring (dash 30 / 70) orbits outside the context arc every 1.5s |
+| waiting (for input) | no scan; the arc shows only the remaining value; still 1.2× |
+| ask (needs a human) | a solid red ring with an italic `!`; the glyph bounces at 1.25s |
+| question | a solid cyan ring with an italic `?`; the glyph bounces at 1.6s |
+| finished / gone / retired | whole node .4 / .42 / .28; portrait scaled to .78 / .72 with shading .54 / .54 / .66 |
+| mail arrived | a comet runs along the edge and an arc spreads from the receiving node |
+| selected | amber ring |
 
 - Motion shows activity and attention. It keeps going while an agent is running or asking, but nothing moves as decoration
-- Periods are fixed per element; the sub-second ones are the blinking LEDs (.6–1s), question (.9s), the confirm arm (.8s), and the arrow inside a submitting SPAWN button (.7s). The caret on the current line blinks at 1.05s. No new element gets a sub-second period
-- `prefers-reduced-motion` is honoured in 6 CSS places and 2 JS places. Current state: two kinds of motion do not stop. The DECK logo breathing and the question indicator have no reduce rule at all; the state LEDs and `APPROVAL` are outranked by a more specific rule. Every new motion must stop under reduce, and state must still read from text and shape
+- Periods are fixed per element; the sub-second ones are the blinking LEDs (.6–1s), question (.9s), the confirm arm (.8s), and the arrow inside a submitting SPAWN button (.7s). No new element gets a sub-second period
+- `prefers-reduced-motion` is honoured in both CSS and JS. Every new motion must stop under reduce, and state must still read from text and shape
 
 ## 7. NETWORK view
 
@@ -180,7 +153,7 @@ Telemetry has two themes, dark and light. Light is a warm-paper cream ground on 
 The light palette and the code that applies it ship with telemetry. `dashboard/theme_core.js` derives the palette from OKLCH seeds, `dashboard/theme_controller.js` writes `html[data-color-theme="light"]` and the token values, and `dashboard/theme_light.css` adds the light-only corrections. The default is dark, and there are two ways to switch:
 
 - Embedded in the cockpit (`orrery`): the host announces the theme by same-origin `postMessage` and the controller applies it. The browser's stored choice is not read
-- Opened on its own: `SETTINGS` at the right end of the NETWORK header (not shown on DECK, whose header is already full and whose concerns the drawer does not touch) opens a drawer whose APPEARANCE row offers `dark` / `light` / `system`. The choice is stored in `localStorage` (`agentdash.colorTheme`); `system` follows the OS `prefers-color-scheme`. When embedded the same control is disabled and says so in words: `SET BY THE COCKPIT`
+- Opened on its own: `SETTINGS` at the right end of the header opens a drawer whose APPEARANCE row offers `dark` / `light` / `system`. The choice is stored in `localStorage` (`agentdash.colorTheme`); `system` follows the OS `prefers-color-scheme`. When embedded the same control is disabled and says so in words: `SET BY THE COCKPIT`
 
 The settings drawer shares the edge thread drawer's material, placement and size (§8: pinned to the right edge, rounded on the left only, `min(390px, 100vw - 18px)` wide) and its chrome: a bar with padding 11px 14px, an amber title, a chip on the right and a square 26px ×; sections with 14px side padding divided by hairlines, each headed by a 10px amber label with a dim subtitle at the right. Below APPEARANCE it holds the NETWORK sliders (the former Tune panel), DISPLAY (the murmur switch), and USAGE (one switch per provider answering `/api/quotas`, deciding what the LEFT pill shows), so it is the one place for what this browser remembers. The developer console still works: `window.AgentStackColorTheme.apply({preference: 'light', resolved: 'light'})` switches without storing; `setPreference('light')` stores.
 
