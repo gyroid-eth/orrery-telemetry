@@ -484,11 +484,19 @@ def test_unreadable_task_file_fails_clearly(tmp_path: pathlib.Path) -> None:
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("station_mode", ["outside", "canonical", "full", "other-heading"])
 def test_task_file_is_embedded_literally_for_both_launch_paths(
-    tmp_path: pathlib.Path, codex: bool,
+    tmp_path: pathlib.Path, codex: bool, station_mode: str,
 ) -> None:
     env, workdir = _fake_launch_env(tmp_path, codex=codex)
-    task_file = tmp_path / "task.md"
+    station_id = "LEDGER-STATION-1"
+    station_dir = pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "head-stations"
+    station_dir.mkdir(parents=True)
+    canonical_file = station_dir / f"{station_id}.md"
+    task_file = tmp_path / canonical_file.name if station_mode == "outside" else canonical_file
+    if station_mode == "full":
+        env["AGENTSTACK_LEDGER_FULL"] = "1"
+    env["AGENTSTACK_LEDGER_STATION"] = "STALE-STATION-1"
     backtick_marker = tmp_path / "backtick-expanded"
     dollar_marker = tmp_path / "dollar-expanded"
     task = (
@@ -496,7 +504,11 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
         f"`touch {backtick_marker}` or $(touch {dollar_marker}).\n"
         "Second task line stays literal."
     )
-    task_file.write_text(task, encoding="utf-8")
+    heading = "plan" if station_mode == "other-heading" else "station"
+    task = f"# [{heading}] {station_id} Example\n\n" + task
+    canonical_file.write_text(task, encoding="utf-8")
+    if task_file != canonical_file:
+        task_file.write_text(task, encoding="utf-8")
     handoff = tmp_path / "child-token"
     handoff.write_text("child-owner-token", encoding="utf-8")
     handoff.chmod(0o600)
@@ -542,6 +554,13 @@ def test_task_file_is_embedded_literally_for_both_launch_paths(
     assert result.stdout.strip() == child_name
     injected = pathlib.Path(env["FAKE_TMUX_LOG"]).read_text(encoding="utf-8")
     assert task in injected
+    new_session, = (line for line in injected.split("\035\n")
+                    if line.startswith("CALL\034new-session\034"))
+    arguments = new_session.split("\034")
+    expected_station = station_id if station_mode == "canonical" else ""
+    expected_full = "1" if station_mode == "full" else ""
+    assert f"AGENTSTACK_LEDGER_STATION={expected_station}" in arguments
+    assert f"AGENTSTACK_LEDGER_FULL={expected_full}" in arguments
     # Both get the task as their argv, never as a paste: a pasted task reaches
     # a Claude child as <pasted_content>, which it may decline to act on.
     assert "ARGV_TASK" in injected

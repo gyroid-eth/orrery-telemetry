@@ -3820,6 +3820,27 @@ PY
         fi
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_NETWORK_FLAGS=$(codex_network_flags)")
     fi
+    # Mark a canonical embedded station for SessionStart. Overwrite any
+    # inherited value explicitly so another child cannot pass on its station.
+    ledger_station=""
+    ledger_full=""
+    if [[ "${AGENTSTACK_LEDGER_FULL:-}" == 1 ]]; then
+        ledger_full=1
+    elif [[ "$EMBED_TASK" == true && "$STANDALONE" != true && -n "$PARENT_NAME" ]]; then
+        station_file="${TASK_FILE##*/}"
+        station_id="${station_file%.md}"
+        station_heading="^#[[:blank:]]+\\[station\\][[:blank:]]+${station_id}([[:blank:]]|$)"
+        canonical_station="$RUNTIME_DIR/head-stations/${station_id}.md"
+        if [[ "$station_file" == *.md && ${#station_id} -le 128 &&
+              "$station_id" =~ ^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$ &&
+              -f "$canonical_station" && ! -L "$canonical_station" &&
+              "$TASK_FILE" -ef "$canonical_station" &&
+              "${TASK%%$'\n'*}" =~ $station_heading ]]; then
+            ledger_station="$station_id"
+        fi
+    fi
+    TMUX_ENV_ARGS+=(-e "AGENTSTACK_LEDGER_STATION=$ledger_station"
+                   -e "AGENTSTACK_LEDGER_FULL=$ledger_full")
     append_child_workspace_environment
     if [[ "$STANDALONE" != true ]]; then
         TMUX_ENV_ARGS+=(-e "PARENT_AGENT=$PARENT_NAME")
@@ -3974,9 +3995,9 @@ ${TASK}"
         # 旧実装は部分一致（*opus* + *[1m]* skip）だったため、opus[1m] は skip できても
         # fable 等の非デフォルトモデルが warm-sonnet に握り潰されていた（RainyKepler 事例）。
         # exact-match に広げて [1m] 以外の降格も塞ぐ。
-        if [[ "$STANDALONE" == true ]]; then
-            # A claimed warm session may retain a parent environment. Cold
-            # start standalone children so PARENT_AGENT is guaranteed absent.
+        if [[ "$STANDALONE" == true || -n "$ledger_station" ]]; then
+            # Standalone children need a clean parent environment. A warm
+            # session also ran SessionStart before it knew the station ID.
             WARM_TYPE="__skip_warm__"
         elif [[ "$CLAUDE_CHILD_CHROME" == true || "$CHILD_TOOLS_RESTRICTIVE" == true \
                 || -n "$CHILD_DEFAULT_TOOLS_NOTICE" || -n "$CLAUDE_CHILD_EFFORT" ]]; then
@@ -4720,6 +4741,7 @@ else
     fi
     TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_NETWORK_FLAGS=$(codex_network_flags)")
 fi
+TMUX_ENV_ARGS+=(-e "AGENTSTACK_LEDGER_STATION=")
 append_child_workspace_environment
 if [[ -n "$AGENTSTACK_HOME_DIR" ]]; then
     TMUX_ENV_ARGS+=(-e "AGENTSTACK_HOME=$AGENTSTACK_HOME_DIR")
