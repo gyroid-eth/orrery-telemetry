@@ -1343,7 +1343,7 @@ def configure_user_hooks(path, mode):
         path.parent.mkdir(parents=True, exist_ok=True)
         data[key] = expected
         child_resume._atomic_json(path, data)
-    elif mode == "uninstall" and key in data:
+    elif mode == "uninstall" and key in data and _guard_uses_this_install(data[key]):
         del data[key]
         child_resume._atomic_json(path, data)
 

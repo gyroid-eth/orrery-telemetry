@@ -134,6 +134,45 @@ def test_mcp_and_instruction_updates_are_separate(tmp_path):
     assert target.read_text(encoding="utf-8") == outside
 
 
+def test_print_entry_keeps_other_servers_secret_values_out_of_the_output(tmp_path):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    config = tmp_path / "userhome" / ".gemini" / "config" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {
+        "github": {"env": {"GITHUB_TOKEN": "secret-github-value"}},
+        "remote": {"headers": {"Authorization": "Bearer secret-remote-value"}},
+    }}), encoding="utf-8")
+    result = _run(home, env, "--print-entry")
+    assert result.returncode == 0, result.stderr
+    assert "secret-github-value" not in result.stdout
+    assert "secret-remote-value" not in result.stdout
+    rendered = json.loads(result.stdout)
+    assert "github" in rendered["keptServers"] and "remote" in rendered["keptServers"]
+    assert rendered["mcpServers"]["orrery-mail"]["command"] == str(home / "bin" / "agentstack-gemini-mcp")
+
+
+def test_uninstall_leaves_another_installs_entry_guard_and_block(tmp_path):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    config = tmp_path / "userhome" / ".gemini" / "config" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {
+        "orrery-mail": {"command": "/other/bin/agentstack-gemini-mcp", "args": []},
+    }}), encoding="utf-8")
+    hooks = config.with_name("hooks.json")
+    hooks.write_text(json.dumps({"orrery-user-guard": {
+        "PreToolUse": [{"hooks": [{"command": "/other/hooks/gemini_interactive.py user-guard"}]}],
+    }}), encoding="utf-8")
+    agents = config.with_name("AGENTS.md")
+    agents.write_text("<!-- >>> claude-agent-stack (managed: agentstack-gemini-setup) -->\n"
+                      "other install\n<!-- <<< claude-agent-stack -->\n", encoding="utf-8")
+    before = (config.read_bytes(), hooks.read_bytes(), agents.read_bytes())
+    result = _run(home, env, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert (config.read_bytes(), hooks.read_bytes(), agents.read_bytes()) == before
+
+
 def test_unchanged_config_adds_no_backup(tmp_path):
     home = _installed_home(tmp_path)
     env = _env(tmp_path, home)
@@ -203,6 +242,7 @@ def test_install_and_doctor_share_the_gemini_check():
     assert "GEMINI_SETUP_APPROVED" not in install
     assert "safe_merge_gemini_mcp" in install
     assert '"$BIN_DIR/agentstack-gemini-setup" --mcp' in install
+    assert '"$setup" --print-entry' in install
     assert 'run_managed_setup "Gemini AGENTS.md" "agentstack-gemini-setup" --print-instructions --instructions-only' in install
     assert "agentstack-gemini-setup:--check-instructions" in install
     assert 'check_managed_block "Gemini AGENTS.md" agentstack-gemini-setup --check-instructions' in doctor
@@ -218,7 +258,7 @@ def _install_function(name: str) -> str:
 
 
 def _run_gemini_consent(tmp_path, *, check_rc, assume=0, asked=False, approved=False,
-                        already=False, answer=None):
+                        already=False, answer=None, mcp_rc=0):
     binary = tmp_path / "bin"
     binary.mkdir()
     log = tmp_path / "calls"
@@ -227,7 +267,8 @@ def _run_gemini_consent(tmp_path, *, check_rc, assume=0, asked=False, approved=F
     runner.write_text(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SETUP_LOG\"\n"
         "printf '%s|%s\\n' \"${AGENTSTACK_HOME:-}\" \"${AGENTSTACK_PYTHON:-}\" >> \"$ENV_LOG\"\n"
-        "if [ \"$1\" = --check-mcp ]; then exit \"${CHECK_RC:-1}\"; fi\nexit 0\n",
+        "if [ \"$1\" = --check-mcp ]; then exit \"${CHECK_RC:-1}\"; fi\n"
+        "if [ \"$1\" = --mcp ]; then exit \"${MCP_RC:-0}\"; fi\nexit 0\n",
         encoding="utf-8")
     runner.chmod(0o700)
     script = tmp_path / "run.sh"
@@ -252,7 +293,7 @@ def _run_gemini_consent(tmp_path, *, check_rc, assume=0, asked=False, approved=F
         "safe_merge_gemini_mcp",
     ]) + "\n", encoding="utf-8")
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SETUP_LOG": str(log),
-           "ENV_LOG": str(env_log), "CHECK_RC": str(check_rc)}
+           "ENV_LOG": str(env_log), "CHECK_RC": str(check_rc), "MCP_RC": str(mcp_rc)}
     if answer is None:
         result = subprocess.run(["/bin/bash", str(script)], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, env=env, timeout=10)
@@ -417,6 +458,40 @@ def test_gemini_step_failure_does_not_abort_install(tmp_path):
     assert result.returncode == 0
     assert "Gemini Mail MCP setup failed; install continues" in result.stdout
     assert "Gemini AGENTS.md setup failed; install continues" in result.stdout
+
+
+def test_failed_first_time_mcp_write_is_not_reported_as_success(tmp_path):
+    result, _ = _run_gemini_consent(tmp_path, check_rc=1, assume=1, mcp_rc=2)
+    assert result.returncode != 0
+    assert "assume-yes: registered" not in result.stdout
+
+
+def test_managed_setup_failure_is_not_reported_as_applied(tmp_path):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    runner = binary / "agentstack-gemini-setup"
+    runner.write_text("#!/bin/sh\nif [ \"$1\" = --print-instructions ]; then exit 0; fi\nexit 2\n",
+                      encoding="utf-8")
+    runner.chmod(0o700)
+    script = tmp_path / "run.sh"
+    script.write_text("\n".join([
+        "set -euo pipefail",
+        "say() { printf 'say:%s\\n' \"$*\"; }",
+        "warn() { printf 'warn:%s\\n' \"$*\" >&2; }",
+        _install_function("run_managed_setup"),
+        f"BIN_DIR={str(binary)!r}",
+        f"INSTALL_DIR={str(tmp_path / 'install')!r}",
+        f"REPO_ROOT={str(ROOT)!r}",
+        "PYTHON_BIN=/usr/bin/python3",
+        "ASSUME_YES=1",
+        "DRY_RUN=false",
+        "PROJECT_KEY=/work/project-a",
+        "run_managed_setup 'Gemini AGENTS.md' agentstack-gemini-setup --print-instructions --instructions-only",
+    ]) + "\n", encoding="utf-8")
+    result = subprocess.run(["/bin/bash", str(script)], env={"PATH": "/usr/bin:/bin"},
+                            text=True, capture_output=True, check=False, timeout=10)
+    assert result.returncode != 0
+    assert "applied Gemini AGENTS.md managed setup" not in result.stdout
 
 
 def test_new_gemini_is_not_written_without_consent_noninteractive(tmp_path):

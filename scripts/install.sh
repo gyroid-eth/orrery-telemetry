@@ -3321,7 +3321,7 @@ print_gemini_mcp_preview() {
   [[ -x "$setup" ]] || setup="$REPO_ROOT/bin/agentstack-gemini-setup"
   if [[ -x "$setup" ]]; then
     AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" \
-      "$setup" --print >&2 || true
+      "$setup" --print-entry >&2 || true
   fi
   if [[ -f "$GEMINI_HOOKS" ]]; then
     "$PYTHON_BIN" - "$GEMINI_HOOKS" >&2 <<'PY' || true
@@ -3442,7 +3442,7 @@ safe_merge_gemini_mcp() {
   fi
   if [[ "$approved" == true ]]; then
     AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" \
-      "$BIN_DIR/agentstack-gemini-setup" --mcp
+      "$BIN_DIR/agentstack-gemini-setup" --mcp || return
     if [[ "$ASSUME_YES" == "1" ]]; then
       say "assume-yes: registered orrery-mail in $GEMINI_MCP_CONFIG"
     fi
@@ -3476,10 +3476,10 @@ run_managed_setup() {
   # The engine owns the single consent prompt (including old shared sources); a
   # non-engine setup script prompts for its own block instead.
   if [[ "$ASSUME_YES" == "1" ]]; then
-    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} --assume-yes || [[ "$?" == 1 ]]
+    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} --assume-yes || [[ "$?" == 1 ]] || return
     say "assume-yes: applied $label managed setup"
   elif [[ -t 0 ]]; then
-    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} || [[ "$?" == 1 ]]
+    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PYTHON="${PYTHON_BIN:-}" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} || [[ "$?" == 1 ]] || return
   else
     warn "non-interactive shell; skipping $label managed setup"
     say "Skipped $label managed setup."

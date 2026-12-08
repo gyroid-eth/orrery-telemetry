@@ -306,14 +306,14 @@ def test_mcp_setup_never_persists_mail_bearer_or_owner_token() -> None:
         assert "Authorization" not in result.stdout
 
 
-def test_mcp_setup_uninstall_removes_only_orrery_entry() -> None:
+def test_mcp_setup_uninstall_removes_only_owned_orrery_entry() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         config = pathlib.Path(tmp) / "mcp_config.json"
         config.write_text(
             json.dumps(
                 {
                     "mcpServers": {
-                        "orrery-mail": {"command": "/old/runner", "args": []},
+                        "orrery-mail": _expected_session_bound_entry(config),
                         "keep-me": {"serverUrl": "https://example.invalid/mcp"},
                     }
                 }
