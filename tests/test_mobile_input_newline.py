@@ -1,4 +1,4 @@
-"""Clipboard line endings are removed only from the confirmed input payload."""
+"""Phone input keeps body line breaks and removes only trailing line endings."""
 import base64
 import json
 import os
@@ -35,7 +35,7 @@ def capture(client,name):
 
 
 @pytest.mark.parametrize('mode',['Conversation','Terminal','legacy'])
-@pytest.mark.parametrize('ending',['\n','\r\n','\r','\r\n\n\r'])
+@pytest.mark.parametrize('ending',['\n','\r\n','\r','\r\n\n\r','\u2028','\u2029','\u0085'])
 def test_trailing_line_endings_are_removed_before_review(phone,mode,ending):
     client,js,wait,state=phone
     view(client,js,wait,mode);paste(js,COMMAND+ending)
@@ -49,7 +49,6 @@ def test_trailing_line_endings_are_removed_before_review(phone,mode,ending):
 
 @pytest.mark.parametrize('mode',['Conversation','Terminal','legacy'])
 @pytest.mark.parametrize('text,reason',[
-    ('first command\nsecond command','Line breaks cannot be sent'),
     ('x'*4097,'4096 bytes'),
     ('before\tafter','Unsupported characters'),
 ])
@@ -60,12 +59,72 @@ def test_invalid_input_has_a_visible_reason_and_cannot_prepare(phone,mode,text,r
     assert not js("document.querySelector('#terminal-input-error').hidden")
     assert reason in js("document.querySelector('#terminal-input-error').textContent")
     assert js("document.querySelector('#terminal-text').getAttribute('aria-describedby')")=='terminal-input-error'
-    if mode=='Conversation' and '\n' in text:capture(client,'internal-newline')
     js("document.querySelector('#terminal-review').click()")
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
     paste(js,COMMAND+'\n')
     wait("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('#terminal-input-error').hidden")
+
+
+@pytest.mark.parametrize('mode',['Conversation','Terminal','legacy'])
+@pytest.mark.parametrize('text,expected',[
+    ('first command\nsecond command','first command\nsecond command'),
+    ('first command\r\nsecond command','first command\nsecond command'),
+    ('first command\rsecond command','first command\nsecond command'),
+    ('first command\u2028second command','first command\nsecond command'),
+    ('first command\u2029second command','first command\nsecond command'),
+    ('first command\u0085second command','first command\nsecond command'),
+    ('one\ntwo\nthree','one\ntwo\nthree'),
+])
+def test_body_line_endings_are_normalized_to_lf_and_reviewed_as_one_input(phone,mode,text,expected):
+    client,js,wait,state=phone
+    view(client,js,wait,mode);paste(js,text)
+    wait("!document.querySelector('#terminal-review').disabled")
+    assert js("document.querySelector('#terminal-input-error').hidden")
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')!==null")
+    assert js("document.querySelector('.terminal-exact').textContent")==expected
+    assert js("getComputedStyle(document.querySelector('.terminal-exact')).whiteSpace")=='pre-wrap'
+    assert [body['text'] for op,body in state['calls'] if op=='prepare']==[expected]
+    if mode=='Conversation' and text=='one\ntwo\nthree':
+        capture(client,'multiline-review')
+    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
+    wait("document.querySelector('.reader-receipt.accepted')!==null||document.querySelector('.terminal-result')?.textContent==='Received by terminal'")
+    assert state['draft']==expected
+    assert sum(op=='commit' for op,_ in state['calls'])==1
+
+
+def test_enter_inserts_a_line_break_and_the_button_sends(phone):
+    client,js,wait,state=phone
+    paste(js,'first line')
+    js("document.querySelector('#terminal-text').focus()")
+    client.call('Input.dispatchKeyEvent',type='keyDown',key='Enter',code='Enter',windowsVirtualKeyCode=13,nativeVirtualKeyCode=13)
+    client.call('Input.dispatchKeyEvent',type='char',text='\r',unmodifiedText='\r',key='Enter',code='Enter',windowsVirtualKeyCode=13,nativeVirtualKeyCode=13)
+    client.call('Input.dispatchKeyEvent',type='keyUp',key='Enter',code='Enter',windowsVirtualKeyCode=13,nativeVirtualKeyCode=13)
+    wait("document.querySelector('#terminal-text').value==='first line\\n'")
+    assert js("document.querySelector('.reader-review')===null")
+    assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
+    assert js("!document.querySelector('#terminal-review').disabled")
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')!==null")
+    assert js("document.querySelector('.terminal-exact').textContent")=='first line'
+    assert [body['text'] for op,body in state['calls'] if op=='prepare']==['first line']
+
+
+@pytest.mark.parametrize('mode',['Conversation','Terminal'])
+def test_byte_limit_counts_the_normalized_multiline_payload(phone,mode):
+    client,js,wait,_=phone
+    view(client,js,wait,mode)
+    paste(js,'a'*4094+'\n'+'b')
+    wait("!document.querySelector('#terminal-review').disabled")
+    assert js("document.querySelector('.reader-input-count').textContent")=='4096 / 4096 bytes'
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')!==null")
+    js("document.querySelector('.terminal-actions .terminal-button').click()")
+    wait("document.querySelector('#terminal-text')!==null")
+    paste(js,'a'*4094+'\n'+'b'+'c')
+    assert js("document.querySelector('#terminal-review').disabled")
+    assert '4096 bytes' in js("document.querySelector('#terminal-input-error').textContent")
 
 
 def test_actual_code_copy_paste_review_and_once_send(phone):
