@@ -5435,18 +5435,29 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
 
 def _update_agent_role(payload: dict) -> tuple[int, dict]:
     name, role = payload.get("name"), payload.get("role")
-    if (set(payload) != {"name", "role"} or not isinstance(name, str)
-            or not _valid(name) or not isinstance(role, str)):
-        return 400, {"ok": False, "error": "expected an agent name and a role string"}
+    if (not set(payload) <= {"name", "role", "task"}
+            or not {"name", "role"} <= set(payload)
+            or not isinstance(name, str) or not _valid(name)
+            or not isinstance(role, str)
+            or ("task" in payload and not isinstance(payload["task"], str))):
+        return 400, {"ok": False,
+                     "error": "expected an agent name, a role string and an optional task string"}
     try:
         agent = lookup_agent(name)
         if not agent or agent.get("category") == "retired" or agent.get("program") == "peer-mail":
             return 404, {"ok": False, "error": "agent_not_found"}
-        result = _write_annotation(agent["name"], role=role)
+        annotation = {"role": role}
+        if "task" in payload:
+            annotation["task"] = payload["task"]
+        result = _write_annotation(agent["name"], **annotation)
     except (OSError, sqlite3.Error, RuntimeError):
         return 503, {"ok": False, "error": "annotation_unavailable"}
     if not result["ok"]:
         return 400, result
+    if isinstance(result.get("annot"), dict):
+        # The role endpoint always reports the task slot. An empty string means
+        # the caller cleared it; the cockpit uses that to redraw the field.
+        result["annot"].setdefault("task", "")
     return 200, result
 
 
@@ -16946,6 +16957,12 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         "address_confirmation": {"status": "confirmed", "receive_approved": True, "wake_approved": True},
         "allowed_actions": ["mail_open", "mail_send"], "synthetic": False,
     }
+    # The peer snapshot is the capability boundary. Our own rows always accept
+    # task in /api/agent-role; a remote row must have advertised it in
+    # /v1/agents. An older peer omits the key, so a newer cockpit keeps Task
+    # off that row.
+    if is_local or raw.get("agent_role_task") is True:
+        entry["agent_role_task"] = True
     if role and not isinstance(entry.get("annot"), dict):
         entry["annot"] = {"role": role}
     elif role and not entry["annot"].get("role"):

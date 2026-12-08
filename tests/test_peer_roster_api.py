@@ -145,7 +145,10 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
                                        "roster_observed": True, "roster_stale": False, "agents": [
                 {"id": "99", "name": "RemoteCoder", "category": "bot", "program": "claude-code", "provider": "anthropic",
                  "model": "claude-sonnet", "effort": "medium", "running": True, "act_state": "wait", "presence_observed": True,
-                 "parent_agent": "PeerLead", "ctx_used": 9000, "ctx_window": 200000, "work_disp": "2m", "last_disp": "5s", "role": "coder", "secret_key": "nope"},
+                 "parent_agent": "PeerLead", "ctx_used": 9000, "ctx_window": 200000, "work_disp": "2m", "last_disp": "5s", "role": "coder",
+                 "agent_role_task": True, "secret_key": "nope"},
+                {"id": "98", "name": "RemoteLegacy", "category": "agent", "program": "codex-cli",
+                 "model": "gpt-5", "running": True, "act_state": "wait", "presence_observed": True},
             ], "peer_edges": [{"id": 301, "from_name": "LocalLead", "from_machine": "node-local", "to_name": "RemoteCoder", "subject": "Outbound task", "created_ts": 1796601700}]}),
         )
         with remote_srv:
@@ -176,7 +179,12 @@ def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.Mo
             assert by_m[lbl]["glyph"] == exp["glyph"] and by_m[lbl]["glyph_id"] == exp["glyph_id"]
             assert by_m[lbl]["emoji"] is None and by_m[lbl]["color"] == exp["color"]
             assert by_m[lbl]["tone_token"] == exp["tone_token"] and by_m[lbl]["pattern_id"] == exp["pattern_id"]
-        assert set(by_a) == {"LocalLead", "LocalBot", "RemoteCoder"} and by_a["LocalBot"]["category"] == "bot"
+        assert set(by_a) == {"LocalLead", "LocalBot", "RemoteCoder", "RemoteLegacy"} and by_a["LocalBot"]["category"] == "bot"
+        # The live row advertises the role/task endpoint; a newer peer's flag
+        # is passed through and an older peer's omission stays absent.
+        assert by_a["LocalLead"]["agent_role_task"] is True
+        assert by_a["RemoteCoder"]["agent_role_task"] is True
+        assert "agent_role_task" not in by_a["RemoteLegacy"]
         assert by_a["LocalLead"]["machine_color"] == server._default_machine_style("node-local")["color"]
         assert by_a["RemoteCoder"]["machine_color"] == server._default_machine_style("node-peer")["color"]
         assert by_a["LocalLead"]["party_key"] == "v1:peer-node-local:7" and by_a["LocalLead"]["ctx_used"] == 12000 and "registration_token" not in by_a["LocalLead"]
@@ -235,6 +243,7 @@ def test_roster_cold_start_never_dumps_sqlite_and_cache_survives_timeout(tmp_pat
         first = rt.collect_local_roster()
         assert [a["name"] for a in first["agents"]] == ["LiveOnly"]
         assert first["agents"][0]["presence_observed"] is True
+        assert first["agents"][0]["agent_role_task"] is True
         assert first["roster_observed"] is True and first["roster_stale"] is False
 
         monkeypatch.setattr(rt, "_DASHBOARD_ROSTER_TTL", 0.0)
