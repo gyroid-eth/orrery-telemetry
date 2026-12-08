@@ -838,6 +838,9 @@ class Handler(BaseHTTPRequestHandler):
                 if pair:
                     known=lambda n:'@' in n or any(a['name']==n for a in record[0]['agents'])
                     if record is None or not all(known(n) for n in pair):
+                        self.server._maybe_warm_snapshot(window)
+                        record=self.server.mobile_store.published_record(window)
+                    if record is None or not all(known(n) for n in pair):
                         self._send(404,{'error':'pair_unavailable'});return
                 if record is not None:
                     instance_check['expected_instance']=record[1]

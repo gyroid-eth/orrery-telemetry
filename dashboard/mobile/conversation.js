@@ -538,6 +538,8 @@ function stepContext(a=window.OrreryMobileAgent?.forName(name)){
 }
 function stepsVisible(){return !!root?.isConnected&&!document.hidden;}
 const thumbnails=new Map();let thumbnailObserver=null;
+const mailFullControllers=new Set();
+function abortMailFull(){for(const c of mailFullControllers)c.abort();mailFullControllers.clear();}
 const messages={
  peer_relay_unavailable:'Remote machine is offline or unreachable.',
  remote_history_disabled:'History is disabled on the remote machine.',
@@ -834,7 +836,131 @@ function referenceCard(ref){
  referenceCards.set(card,ref);card.append(avatar,agentLabel,quote,arrow);card.onclick=()=>jumpReference(card,ref);
  return card;
 }
-function mailCard(m,ts,images){
+const MAIL_PREVIEW_PREFIX=/^\s*Body preview:\s*/;
+const MAIL_PREVIEW_TRAILER=/\s*(?:(?:\.{3}|…)\s*)?(?:Call the ORRERY Mail fetch_inbox tool to read the rest\.|Fetch inbox to read the rest\.)\s*$/;
+const MAIL_FETCH_ONLY=/^\s*(?:Please call the ORRERY Mail fetch_inbox tool to read it\.|Please call fetch_inbox to read it\.)\s*$/;
+function normalizeMailCard(m){
+ let coverage=typeof m?.coverage==='string'?m.coverage:'unavailable';
+ let text=typeof m?.body==='string'?m.body:'';
+ const truncated=m?.truncated===true||m?.body_truncated===true;
+ if(MAIL_FETCH_ONLY.test(text)){text='';coverage='unavailable';}
+ else{
+  let hit=false;
+  if(MAIL_PREVIEW_PREFIX.test(text)){text=text.replace(MAIL_PREVIEW_PREFIX,'');hit=true;}
+  if(MAIL_PREVIEW_TRAILER.test(text)){text=text.replace(MAIL_PREVIEW_TRAILER,'');hit=true;}
+  if(hit||(m?.body_truncated===true&&coverage==='complete'))coverage='preview';
+ }
+ const incomplete=coverage==='preview'||coverage==='unavailable'||truncated;
+ return {...m,coverage,body:text,truncated,incomplete};
+}
+function normMailText(value){return String(value||'').replace(/\s*⏎\s*/g,' ').replace(/\s+/g,' ').trim();}
+function mailSubjectMatches(recorded,fetched){
+ const a=normMailText(recorded),b=normMailText(fetched);
+ if(!a||a==='(no subject)')return true;
+ return b===a||b.startsWith(a)||a.startsWith(b);
+}
+function splitMailAddress(value){
+ const s=String(value||'').trim(),at=s.lastIndexOf('@');
+ return at>0?{base:s.slice(0,at),label:s.slice(at+1)}:{base:s,label:''};
+}
+function mailLookupRoute(m){
+ const local=window.OrreryMobileProfile?.localMachine?.()||null;
+ const localSlug=local?String(local.slug||local.peer_id||local.name||''):'';
+ const localLabels=local?[local.slug,local.name,local.peer_id].filter(Boolean).map(x=>String(x).toLowerCase()):[];
+ const ownSlug=machineSlug||localSlug;
+ const isOwnLabel=label=>{
+  if(!label)return true;
+  const low=label.toLowerCase();
+  return machineSlug?low===machineSlug.toLowerCase():localLabels.includes(low);
+ };
+ const stripOwn=raw=>{
+  const p=splitMailAddress(raw);
+  if(!p.base||p.base==='unknown')return '';
+  return isOwnLabel(p.label)?p.base:(p.base+'@'+p.label);
+ };
+ const rawSender=m.sender||(m.direction==='sent'?baseName:'');
+ if(m.direction==='received'){
+  const a=stripOwn(rawSender),b=baseName;
+  if(!a||!b)return null;
+  return {prefix:relayPrefix,a,b,direction:a===b?'both':'forward'};
+ }
+ const targets=(Array.isArray(m.recipients)?m.recipients:[]).filter(r=>typeof r==='string'&&r.trim()&&r.trim()!=='unknown');
+ if(!targets.length)return null;
+ const sameTarget=targets.find(r=>isOwnLabel(splitMailAddress(r).label));
+ const chosen=sameTarget||targets[0],tp=splitMailAddress(chosen),sp=splitMailAddress(rawSender);
+ if(!sp.base||sp.base==='unknown'||!tp.base)return null;
+ if(isOwnLabel(tp.label)){
+  const a=stripOwn(rawSender),b=tp.base;
+  return {prefix:relayPrefix,a,b,direction:a===b?'both':'forward'};
+ }
+ const qualifiedSender=ownSlug?(sp.base+'@'+ownSlug):sp.base;
+ if(localLabels.includes(tp.label.toLowerCase())){
+  return {prefix:'',a:qualifiedSender,b:tp.base,direction:qualifiedSender===tp.base?'both':'forward'};
+ }
+ const remoteSlug=window.OrreryMobileProfile?.target?.(chosen)?.machineSlug||tp.label;
+ return {prefix:'/view/peer-relay/'+encodeURIComponent(remoteSlug),a:qualifiedSender,b:tp.base,
+  direction:qualifiedSender===tp.base?'both':'forward'};
+}
+async function fetchFullMail(m,ts,signal){
+ const route=mailLookupRoute(m);
+ if(!route)throw Error('Full Mail unavailable.');
+ const tsSec=typeof ts==='string'&&ts?Date.parse(ts)/1000:NaN;
+ const windows=Number.isFinite(tsSec)&&(Date.now()/1000-tsSec>82800)?['all']:['day','all'];
+ const previewNorm=normMailText(m.body).replace(/(?:\.{3}|…)\s*$/,'').trim();
+ const bodyMatches=fullText=>{
+  if(!previewNorm)return true;
+  const fullNorm=normMailText(fullText);
+  return fullNorm.startsWith(previewNorm)||(previewNorm.length>=24&&fullNorm.includes(previewNorm.slice(0,80)));
+ };
+ const readJson=async url=>{
+  const response=await fetch(url,{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal});
+  let data=null;
+  try{data=await response.json();}catch(_){}
+  if(response.status===503&&data?.error==='peer_relay_unavailable')throw Error('Other machine unavailable.');
+  return {status:response.status,ok:response.ok,data};
+ };
+ for(const win of windows){
+  const query=new URLSearchParams({window:win,a:route.a,b:route.b,direction:route.direction});
+  const listed=await readJson(route.prefix+'/view/mail?'+query);
+  if(listed.status===404&&win==='day'&&windows.length>1)continue;
+  if(!listed.ok||!Array.isArray(listed.data?.events))throw Error(route.prefix?'Other machine unavailable.':'Full Mail unavailable.');
+  let candidates=listed.data.events.filter(ev=>ev&&typeof ev.key==='string');
+  if(Number.isFinite(tsSec)){
+   candidates=candidates.slice().sort((x,y)=>{
+    const dx=Math.abs((x.event_at||0)-tsSec),dy=Math.abs((y.event_at||0)-tsSec);
+    if(dx!==dy)return dx-dy;
+    const xPrior=(x.event_at||0)<=tsSec+60?0:1,yPrior=(y.event_at||0)<=tsSec+60?0:1;
+    return xPrior-yPrior;
+   });
+  }
+  candidates=candidates.slice(0,5);
+  for(let i=0;i<candidates.length;i++){
+   const ev=candidates[i];
+   if(!previewNorm&&Number.isFinite(tsSec)&&Math.abs((ev.event_at||0)-tsSec)>600)continue;
+   if(i>0&&m.subject&&m.subject!=='(no subject)'){
+    const subQuery=new URLSearchParams({window:win,event:ev.key,mode:'subject'});
+    const sub=await readJson(route.prefix+'/view/message?'+subQuery);
+    if(sub.ok&&typeof sub.data?.subject==='string'&&!mailSubjectMatches(m.subject,sub.data.subject))continue;
+   }
+   const msgQuery=new URLSearchParams({window:win,event:ev.key});
+   const msg=await readJson(route.prefix+'/view/message?'+msgQuery);
+   if(!msg.ok||typeof msg.data?.body!=='string'||typeof msg.data?.subject!=='string')continue;
+   if(mailSubjectMatches(m.subject,msg.data.subject)&&bodyMatches(msg.data.body)){
+    return {subject:msg.data.subject,body:msg.data.body,body_truncated:msg.data.body_truncated===true};
+   }
+  }
+ }
+ throw Error('Full Mail unavailable.');
+}
+function mailFullIcon(){
+ const ns='http://www.w3.org/2000/svg';
+ const svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('class','mobile-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','M9 5H5v4m10-4h4v4M5 15v4h4m10-4v4h-4');
+ svg.append(path);return svg;
+}
+function mailCard(raw,ts,images){
+ const m=normalizeMailCard(raw);
  const card=make('div','conversation-mail '+m.direction);
  const head=make('div','conversation-mail-head'),route=make('div','conversation-mail-route');
  const peer=(value,strong)=>{const resolved=resolvePeerName(value);const p=make('button','conversation-mail-peer'+(strong?' is-counterpart':'')),mark=make('span','conversation-mail-mark');p.type='button';mark.dataset.peerName=resolved||value||'';mark.hidden=true;p.title=value||'unknown';p.setAttribute('aria-label','Open '+(value||'unknown')+' conversation');p.disabled=!resolved;p.onclick=e=>{e.stopPropagation();if(resolved&&resolved!==name)window.OrreryMobileTerminal?.open(resolved,window.OrreryMobileIdentity?.forName(resolved),'conversation');};p.append(mark,make('span','conversation-mail-peer-name',value||'unknown'));return p;};
@@ -853,16 +979,65 @@ function mailCard(m,ts,images){
  const line=make('span','conversation-mail-thread');line.hidden=true;line.setAttribute('aria-hidden','true');
  const toggle=make('button','conversation-mail-toggle');toggle.type='button';toggle.append(subject,note);toggle.setAttribute('aria-expanded','false');
  card.append(toggle,detail,line);card.setAttribute('aria-expanded','false');
- const closedNote=note.textContent;
+ let closedNote=note.textContent,fullState=null,fullLoading=false,bodyNode=null,actions=null;
+ const openNote=()=>fullState?(fullState.body_truncated?'Full Mail (shortened) · tap to hide':'Full Mail · tap to hide'):(m.coverage==='preview'?'Recorded preview · tap to hide':m.coverage==='unavailable'?'Body not in the record · tap to hide':'Recorded body · tap to hide');
+ function attachFullAction(){
+  if(!m.incomplete||fullState||actions)return;
+  actions=make('div','conversation-mail-actions');
+  const fullBtn=make('button','icon-button conversation-mail-full');
+  fullBtn.type='button';fullBtn.title='Show full Mail';fullBtn.setAttribute('aria-label','Show full Mail');
+  fullBtn.append(mailFullIcon());
+  const fullStatus=make('small','conversation-mail-full-status');fullStatus.setAttribute('role','status');fullStatus.hidden=true;
+  fullBtn.onclick=async event=>{
+   event.stopPropagation();
+   if(fullLoading||fullState)return;
+   const g=gen,controller=new AbortController();let late=false;
+   const timeout=setTimeout(()=>{late=true;controller.abort();},WAIT);
+   mailFullControllers.add(controller);
+   fullLoading=true;fullBtn.disabled=true;fullBtn.setAttribute('aria-busy','true');
+   fullBtn.title='Loading full Mail…';fullBtn.setAttribute('aria-label','Loading full Mail…');
+   fullStatus.hidden=true;fullStatus.textContent='';
+   try{
+    const result=await fetchFullMail(m,ts,controller.signal);
+    if(g!==gen||!card.isConnected)return;
+    fullState=result;
+    const nextBody=body(result.body,true,images);
+    if(bodyNode&&bodyNode.parentNode===detail)detail.replaceChild(nextBody,bodyNode);
+    else detail.prepend(nextBody);
+    bodyNode=nextBody;
+    actions?.remove();actions=null;
+    closedNote='Tap to show the full Mail';
+    if(!detail.hidden)note.textContent=openNote();
+    loadThumbnails();
+    layoutMailThread(card);
+   }catch(err){
+    if(g!==gen||!card.isConnected||(controller.signal.aborted&&!late))return;
+    fullBtn.disabled=false;fullBtn.removeAttribute('aria-busy');
+    fullBtn.title='Retry loading full Mail';fullBtn.setAttribute('aria-label','Retry loading full Mail');
+    fullStatus.textContent=late?'Taking longer than usual. Tap again to retry.':(err?.message||'Full Mail unavailable.');
+    fullStatus.hidden=false;
+    layoutMailThread(card);
+   }finally{
+    clearTimeout(timeout);mailFullControllers.delete(controller);fullLoading=false;
+    if(card.isConnected&&!fullState&&fullBtn.disabled){fullBtn.disabled=false;fullBtn.removeAttribute('aria-busy');fullBtn.title='Show full Mail';fullBtn.setAttribute('aria-label','Show full Mail');}
+   }
+  };
+  actions.append(fullBtn,fullStatus);
+  detail.append(actions);
+ }
  card.onclick=event=>{
   if(detail.contains(event.target))return;
-  if(detail.hidden&&!detail.hasChildNodes())detail.append(body(m.body,true,images));
+  if(detail.hidden&&!detail.hasChildNodes()){
+   bodyNode=body(fullState?fullState.body:m.body,true,images);
+   detail.append(bodyNode);
+   attachFullAction();
+  }
   detail.hidden=!detail.hidden;
   if(!detail.hidden)loadThumbnails();
   card.setAttribute('aria-expanded',String(!detail.hidden));
   toggle.setAttribute('aria-expanded',String(!detail.hidden));
   card.querySelector('.conversation-mail-chevron').textContent=detail.hidden?'▸':'▾';
-  note.textContent=detail.hidden?closedNote:'Recorded body · tap to hide';
+  note.textContent=detail.hidden?closedNote:openNote();
   layoutMailThread(card);
  };
  return card;
@@ -1570,7 +1745,7 @@ function prepend(page,omitted){
 function reset(){
  replyMotion()?.finishReplies();matchedSends.clear();
  stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
- controllers.older?.abort();olderLoad=null;referenceJump=null;clearReferenceFlash();
+ controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
  events=[];seen.clear();older=null;
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
@@ -1682,7 +1857,7 @@ function unmount(){
  replyMotion()?.finishReplies();matchedSends.clear();
  stepView?.reset();stepView=null;provider='';
  recordVersion++;recordConfirmed=false;lastRecordPoll=null;referenceJump=null;clearReferenceFlash();dismissReferenceSelection();
- gen++;clearTimeout(timer);timer=0;closePreview();forgetThumbnails();for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
+ gen++;clearTimeout(timer);timer=0;closePreview();forgetThumbnails();abortMailFull();for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
  mailResize?.disconnect();mailResize=null;mailWidth=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
@@ -1696,6 +1871,7 @@ document.addEventListener('visibilitychange',()=>{
   gen++;clearTimeout(timer);timer=0;
   if(controllers.preview&&previewRequest)previewRetry=true;
   for(const item of thumbnails.values())item.controller?.abort();
+  abortMailFull();
   for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
   referenceJump=null;clearReferenceFlash();olderLoad=null;if(olderButton)olderButton.hidden=!older;
  }else if(root){
