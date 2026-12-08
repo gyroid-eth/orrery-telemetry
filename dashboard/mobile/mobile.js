@@ -333,9 +333,8 @@ function setGraphSearch(open){
  if(open)$('#agent-search').focus({preventScroll:true});
 }
 const stateIcons={work:'working',wait:'waiting',ask:'review',question:'review',finished:'finished',gone:'stopped',retired:'retired',idle:'idle'};
-/* Other machines' Mail in the activity list. Only Mail rows are mixed in;
-   each machine's state history stays its own. */
-const remoteMail={active:false,events:[],cursors:{},errors:{},history:[],sources:[],machinesKey:'',window:null,at:0,generation:0,controller:null,loading:false};
+/* Other machines' Mail and observed status changes in the activity list. */
+const remoteMail={active:false,events:[],states:[],statesTruncated:false,cursors:{},errors:{},history:[],sources:[],machinesKey:'',window:null,at:0,generation:0,controller:null,loading:false};
 function remoteMailMachines(){
  const snap=network?.peerSnap;
  if(!snap||snap.configured!==true)return [];
@@ -369,7 +368,7 @@ function remoteMailConnected(machine){
 async function remoteMailLoad(mode='latest'){
  if(!snapshot)return;
  const machines=remoteMailMachines();
- if(!machines.length){remoteMail.active=false;remoteMail.events=[];remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];return;}
+ if(!machines.length){remoteMail.active=false;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];return;}
  const sources=[{key:'local',prefix:'',machine:null},...machines.map(m=>({key:'m:'+remoteMailKey(m),prefix:'/view/peer-relay/'+encodeURIComponent(remoteMailKey(m)),machine:m}))];
  const machinesKey=sources.map(s=>s.key).join('|'),sameWindow=remoteMail.window===snapshot.window;
  if(remoteMail.loading&&mode!=='latest')return;
@@ -382,8 +381,9 @@ async function remoteMailLoad(mode='latest'){
  if(mode==='older')remoteMail.history.push({events:remoteMail.events,cursors:{...remoteMail.cursors}});
  const generation=++remoteMail.generation;remoteMail.controller?.abort();
  const controller=new AbortController();remoteMail.controller=controller;remoteMail.loading=true;
- if(mode==='latest'){remoteMail.sources=sources;remoteMail.events=[];remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];}
- const cursors=mode==='latest'?{}:{...remoteMail.cursors},fetched=[],errors={},timeout=setTimeout(()=>controller.abort(),8000);
+ if(mode==='latest'){remoteMail.sources=sources;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];}
+ const cursors=mode==='latest'?{}:{...remoteMail.cursors},fetched=[],fetchedStates=[],errors={},timeout=setTimeout(()=>controller.abort(),8000);
+ let statesTruncated=false;
  try{
   await Promise.all(sources.map(async source=>{
    if(mode==='older'&&!cursors[source.key])return;
@@ -405,12 +405,22 @@ async function remoteMailLoad(mode='latest'){
       _fromColor:fromMachine&&fromMachine.color?String(fromMachine.color):'',
       _toColor:toMachine&&toMachine.color?String(toMachine.color):''});
     }
+    if(mode==='latest'&&source.machine&&Array.isArray(data.states)){
+     if(data.states_truncated)statesTruncated=true;
+     const m=source.machine,slug=remoteMailKey(m),mName=machineDisplayName(m),mColor=m&&m.color?String(m.color):'';
+     for(const st of data.states){
+      if(!st||typeof st.name!=='string'||typeof st.observed_at!=='number')continue;
+      const short=shortAgentName(st.name);
+      fetchedStates.push({...st,_source:source.key,_agentName:short,_targetName:short+'@'+slug,_machineName:mName,_machineColor:mColor});
+     }
+    }
    }catch(_){errors[source.key]='unavailable';cursors[source.key]=null;}
   }));
   if(generation!==remoteMail.generation||document.hidden)return;
   remoteMail.active=true;remoteMail.window=snapshot.window;remoteMail.machinesKey=machinesKey;remoteMail.at=Date.now();
   remoteMail.cursors=cursors;remoteMail.errors=errors;
   remoteMail.events=[...remoteMail.events,...fetched].sort((x,y)=>y.event_at-x.event_at);
+  if(mode==='latest'){remoteMail.states=fetchedStates;remoteMail.statesTruncated=statesTruncated;}
   $('#mail-page-error').textContent='';renderActivity();
  }catch(_){
   if(generation===remoteMail.generation)$('#mail-page-error').textContent='Mail from other machines unavailable. Local Mail is retained.';
@@ -430,11 +440,20 @@ function activityRow(e,merged,repeat,messages){
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-  markRef(row,e);
-  const status=messages[e.to]||'Status changed',who=findAgentEntry(e.name)?.agent||snapshot.agents.find(a=>a.name===e.name)||{name:e.name};
+  const displayName=e._agentName||shortAgentName(e.name);
+  const targetName=e._targetName||e.name;
+  markRef(row,targetName===e.name?e:{...e,name:targetName});
+  const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
   const state=node('span','event-state');state.title=status;
   state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
-  row.append(face(who),node('span','name',e.name),state);article.appendChild(row);
+  const nameEl=node('span','name',displayName);
+  if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
+  if(e._machineName){
+   row.title=displayName+' · '+e._machineName+' · '+status;
+   nameEl.title=displayName+' · '+e._machineName;
+   nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
+  }
+  row.append(face(who),nameEl,state);article.appendChild(row);
  }
  return article;
 }
@@ -443,7 +462,11 @@ function renderActivity(){
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
- const events=[...mail.map(x=>({...x,type:'mail',sort:x.event_at})),...((merged?remoteMail.history.length:mailPage)?[]:snapshot.timeline.states).map(x=>({...x,type:'state',sort:x.observed_at}))].sort((a,b)=>b.sort-a.sort);
+ const ownMachine=merged?localPeerMachine():null;
+ const ownName=machineDisplayName(ownMachine),ownColor=ownMachine&&ownMachine.color?String(ownMachine.color):'';
+ const localStates=(snapshot.timeline.states||[]).map(x=>ownMachine?{...x,_source:'local',_agentName:shortAgentName(x.name),_targetName:x.name,_machineName:ownName,_machineColor:ownColor}:x);
+ const stateList=(merged?remoteMail.history.length:mailPage)?[]:(merged?[...localStates,...remoteMail.states]:localStates);
+ const events=[...mail.map(x=>({...x,type:'mail',sort:x.event_at})),...stateList.map(x=>({...x,type:'state',sort:x.observed_at}))].sort((a,b)=>b.sort-a.sort);
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
@@ -465,7 +488,7 @@ function renderActivity(){
   if(kind!=='all'&&e.type!==kind)continue;
   if(agentFilter){
    const baseName=agentFilter.split('@')[0];
-   if(![e._from,e._to,e.source,e.target,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
+   if(![e._from,e._to,e.source,e.target,e._agentName,e._targetName,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
   }
   let repeat=null;
   if(e.type==='mail'){
@@ -475,8 +498,8 @@ function renderActivity(){
   }else previousMailMinute=null;
   const sig=base+'|'+(e.type==='mail'
    ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._from||e.source),visual(e._to||e.target)].join('\u0000')
-   :[e.sort,e.name||'',e.to||'',visual(e.name)].join('\u0000'))+'|'+(repeat?1:0);
-  let key=e.type==='mail'?'m:'+e.key:'s:'+[e.name,e.observed_at,e.to].join(':');
+   :[e.sort,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'))+'|'+(repeat?1:0);
+  let key=e.type==='mail'?'m:'+e.key:'s:'+[e._source||'local',e.name,e.observed_at,e.to].join(':');
   if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
   seenKeys.add(key);
   rows.push({key,sig,repeat,build:()=>activityRow(e,merged,repeat,messages)});
@@ -499,17 +522,17 @@ function renderActivity(){
  while(container.children.length>index)container.lastElementChild.remove();
  activityRows=next;
  const notes=['Mail shows to/cc recipient events. Status changes were observed after this reader started.'];
- if(merged)notes.push('Mail from connected machines is merged by time; each machine shows up to 200 per page and only its own status changes.');
+ if(merged)notes.push('Mail and status changes from connected machines are merged by time; each machine shows up to 200 per page.');
  else if(snapshot.timeline.events_truncated||mailPage)notes.push('Up to 200 Mail recipient events per page. Older/Newer replaces this page.');
  if(snapshot.timeline.edges_truncated)notes.push('Graph is limited to 10,000 Mail links; period counts are incomplete.');
  else if(snapshot.timeline.events_truncated)notes.push('Graph counts cover the full selected period.');
- if(snapshot.timeline.states_truncated)notes.push('Only the latest 200 observed status changes are retained.');
+ if(snapshot.timeline.states_truncated||(merged&&remoteMail.statesTruncated))notes.push('Only the latest 200 observed status changes per machine are retained.');
  if(snapshot.sources.mail.status==='stale')notes.push('Mail observations are stale.');
  $('#timeline-note').textContent=notes.join(' ');
  if(merged){
   $('#mail-older').disabled=!Object.values(remoteMail.cursors).some(Boolean)||!!remoteMail.controller;
   $('#mail-newer').disabled=!remoteMail.history.length;
-  $('#mail-page-label').textContent=remoteMail.history.length?'Older Mail · all machines':'Latest Mail · all machines';
+  $('#mail-page-label').textContent=remoteMail.history.length?'Older Mail · all machines':'Latest activity · all machines';
  }else{
   $('#mail-older').disabled=!(mailPage?mailPage.next_cursor:snapshot.timeline.next_cursor)||!!mailController;
   $('#mail-newer').disabled=mailPosition===0||!!mailController;
@@ -1000,7 +1023,7 @@ function cancelMail(){mailGeneration++;mailController?.abort();mailController=nu
 function resetMail(){
  cancelMail();mailPage=null;mailPositions=[null];mailPosition=0;$('#mail-page-error').textContent='';
  remoteMail.generation++;remoteMail.controller?.abort();remoteMail.controller=null;remoteMail.loading=false;
- remoteMail.active=false;remoteMail.events=[];remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];remoteMail.window=null;remoteMail.machinesKey='';
+ remoteMail.active=false;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];remoteMail.window=null;remoteMail.machinesKey='';
 }
 async function mailMove(older){
  if(!snapshot)return;
