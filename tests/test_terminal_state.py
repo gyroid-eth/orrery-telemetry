@@ -2,7 +2,7 @@
 
 import pytest
 
-from dashboard.terminal_state import codex_composer_footer
+from dashboard.terminal_state import codex_composer_footer, current_modal_activity
 
 
 @pytest.mark.parametrize("duplicate", [
@@ -31,3 +31,10 @@ def test_codex_accepts_wrapped_task_name_with_percentage_left(task_name):
         "  ← for agents · ? for shortcuts",
     ], "Ask Codex to do anything")
     assert footer == ("GPT-6.2-Sol", "high", True)
+
+
+def test_claude_approval_footer_accepts_report_clause_and_rejects_unknown():
+    base = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"]
+    footer = "Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt"
+    assert current_modal_activity([*base, footer]) == "ask"
+    assert current_modal_activity([*base, "Esc to cancel · Tab to amend · unknown clause"]) is None
