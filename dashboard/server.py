@@ -1739,7 +1739,7 @@ class _AgentsAnswer:
     rotation = None
 
     def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False) -> None:
-        defer = live_first and (rotation or _INSTANCE_SCOPE is None) and not GLOBAL_MODE and not FRESH_MODE
+        defer = live_first and not GLOBAL_MODE and not FRESH_MODE
         if rotation:
             self.rotation = context_rotation_evidence.Evidence(
                 RUNTIME_DIR, open_mail=_db, read_private=_card_private_mapping,
@@ -1760,8 +1760,6 @@ class _AgentsAnswer:
             self.payload.update(scope_mode="project", project_key=_project_key() or None)
         else:
             self.payload.update(scope_mode="instance", mail_instance_id=_INSTANCE_SCOPE.mail_instance_id)
-            for row in self.payload["agents"]:
-                row.pop("project_key", None)
         self._lock = threading.Lock()
         self._bodies: dict[str, bytes] = {}
         self._full_lock = threading.Lock()
@@ -1797,15 +1795,20 @@ class _AgentsAnswer:
             return body
 
     def _view(self, scope: str) -> dict:
-        if scope != "live":
-            return self.payload
-        rows = self.payload["agents"]
-        return {
-            **self.payload,
-            "scope": "live",
-            "agents": [row for row in rows if _is_live_roster_row(row)],
-            "retired": [row["name"] for row in rows if row.get("category") == "retired"],
-        }
+        payload = self.payload
+        if scope == "live":
+            rows = payload["agents"]
+            payload = {
+                **payload,
+                "scope": "live",
+                "agents": [row for row in rows if _is_live_roster_row(row)],
+                "retired": [row["name"] for row in rows if row.get("category") == "retired"],
+            }
+        if payload.get("scope_mode") == "instance":
+            # Deferred card enrichment still needs each row's internal project.
+            return {**payload, "agents": [{key: value for key, value in row.items() if key != "project_key"}
+                                          for row in payload["agents"]]}
+        return payload
 
 
 # Polls can reuse a stopped conversation binding for the same Mail registration.
@@ -1846,10 +1849,11 @@ class _RosterFieldCache(_VersionedDisplayCache):
 
 _FINISHED_CARDS = _RosterFieldCache(2048)
 _FINISHED_HARNESS_METADATA = _VersionedDisplayCache(2048)
-_FINISHED_HISTORY_FILES = _VersionedDisplayCache(4096)
+_ROSTER_HISTORY_FILES = _VersionedDisplayCache(4096)
 _FINISHED_CLAUDE_CWDS = _VersionedDisplayCache(2048)
 _FINISHED_RESUME = _RosterFieldCache(2048)
 _FINISHED_PERMISSION_CONTROLS = _RosterFieldCache(2048)
+_LEGACY_CHILD_DISPLAY = _VersionedDisplayCache(2048)
 _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 
@@ -1871,10 +1875,11 @@ def invalidate_display_reuse() -> None:
     _STOPPED_BINDING_REUSE.invalidate()
     _FINISHED_CARDS.invalidate()
     _FINISHED_HARNESS_METADATA.invalidate()
-    _FINISHED_HISTORY_FILES.invalidate()
+    _ROSTER_HISTORY_FILES.invalidate()
     _FINISHED_CLAUDE_CWDS.invalidate()
     _FINISHED_RESUME.invalidate()
     _FINISHED_PERMISSION_CONTROLS.invalidate()
+    _LEGACY_CHILD_DISPLAY.invalidate()
     _CLAUDE_SETTINGS_CACHE.invalidate()
     _clear_claude_transcript_reuse()
     claude_history.invalidate_roster_cache()
@@ -2721,24 +2726,30 @@ def history_binding_row(name: str) -> dict | None:
 
 
 def _card_private_mapping(path: Path, *, limit: int = 65536) -> dict:
+    return _read_card_mapping(path, limit=limit) or {}
+
+
+def _read_card_mapping(path: Path, *, limit: int = 65536) -> dict | None:
     try:
         if path.parent.is_symlink():
-            return {}
+            return None
         raw = _read_private_regular(str(path), "Agent card metadata", limit)
         data = tomllib.loads(raw.decode()) if path.suffix == ".toml" else json.loads(raw)
     except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_legacy_child_state(state: dict, name: str, project_key: str) -> bool:
+    return (state.get("agent_name") == name and state.get("project_key") == project_key
+            and not {"agent_id", "program"}.issubset(state))
 
 
 def _legacy_child_state(path: Path, project_key: str) -> dict:
     if not _valid(path.stem) or not project_key or FRESH_MODE or GLOBAL_MODE:
         return {}
     state = _card_private_mapping(path)
-    if (state.get("agent_name") == path.stem and state.get("project_key") == project_key
-            and not {"agent_id", "program"}.issubset(state)):
-        return state
-    return {}
+    return state if _is_legacy_child_state(state, path.stem, project_key) else {}
 
 
 def _incomplete_legacy_resume_state(name: str, program: str) -> bool:
@@ -2760,16 +2771,28 @@ def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutof
     if directory.is_symlink():
         return
     registrations = _batched_registrations()
+
+    def check(path, name):
+        state = _read_card_mapping(path)
+        return _is_legacy_child_state(state, name, project_key) if state is not None else None
+
     try:
         for path in directory.glob("*.json"):
             name = path.stem
-            if name in excluded or (registrations is not None and (project_key, name) in registrations.by_project):
+            if (not _valid(name) or name in excluded
+                    or (registrations is not None and (project_key, name) in registrations.by_project)):
                 continue
-            try:
-                stamp = path.lstat().st_mtime
-            except OSError:
+
+            def version():
+                return file_version(path)
+
+            info = version()
+            if info is None:
                 continue
-            if (cutoff is None or stamp > cutoff) and _legacy_child_state(path, project_key):
+            stamp = info[3] / 1_000_000_000
+            if cutoff is not None and stamp <= cutoff:
+                continue
+            if _LEGACY_CHILD_DISPLAY.get((path, project_key), version, lambda: check(path, name)):
                 yield name, int(stamp)
     except OSError:
         return
@@ -2929,7 +2952,7 @@ def _card_session_env(name, session, key, candidate):
 
 
 def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, *, now, claude_index=None,
-                           include_decode=False) -> dict | None:
+                           include_decode=False, cache_files=False) -> dict | None:
     """Bind a pane to its canonical registration using the harness's launch evidence."""
     if type(mail_agent_id) is not int:
         return None
@@ -2944,7 +2967,7 @@ def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, 
         return None
     binding = _history_binding_fields(row, now=now, claude_index=claude_index,
                                       session_state=session, include_activity=row["running"],
-                                      include_decode=include_decode and row["running"])
+                                      include_decode=include_decode and row["running"], cache_files=cache_files)
     # A Codex launch marker identifies the pane even before a transcript is
     # recorded. Other harnesses require their verified receipt for this pane.
     if codex or (binding.get("history_binding") == "bound" and binding.get("history_receipt_ts")):
@@ -3232,7 +3255,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             if include_decode:
                 decode = _decode_for(kind, transcript, row.get("history_session_id"))
             if include_codex_cwd and not cwd and (provenance or not session):
-                cwd = agent_card.absolute_cwd(_codex_meta(transcript)[1])
+                cwd = agent_card.absolute_cwd(_codex_meta(transcript, cache_files=True)[1])
             origin = provenance.get("launch_origin")
             if origin == "standalone" and not parent:
                 parent_state = "top"
@@ -3493,7 +3516,7 @@ def _retained_display_state(path):
             and plan.get("worktree") is not False and plan.get("workspace_mcp_hashes") is None,
         )
 
-    return _FINISHED_HISTORY_FILES.get(("retained-display-state", path), lambda: file_version(path), read)
+    return _ROSTER_HISTORY_FILES.get(("retained-display-state", path), lambda: file_version(path), read)
 
 
 def _native_display_inputs(directory):
@@ -3509,7 +3532,7 @@ def _native_display_inputs(directory):
         return tuple(file_version(os.path.join(directory, name))
                      for name in ("input.json", "effort-applied.json", "decode.json"))
 
-    return _FINISHED_HISTORY_FILES.get(("native-display-inputs", directory), version, read)
+    return _ROSTER_HISTORY_FILES.get(("native-display-inputs", directory), version, read)
 
 
 def _saved_browser_mode(path):
@@ -3519,7 +3542,7 @@ def _saved_browser_mode(path):
         mode = tools.get("browser_mode") if isinstance(tools, dict) else None
         return mode if isinstance(mode, str) else ""
 
-    return _FINISHED_HISTORY_FILES.get(("saved-browser-mode", path), lambda: file_version(path), read)
+    return _ROSTER_HISTORY_FILES.get(("saved-browser-mode", path), lambda: file_version(path), read)
 
 
 class _FinishedRosterRow:
@@ -3553,6 +3576,28 @@ class _FinishedRosterRow:
     def _claude_launch(self, session_id):
         return os.path.join(self.children, f"{self.name}.claude-launch.{session_id}.json")
 
+    def _permission_files(self):
+        return (file_version(self.state), *map(file_version, self.pending),
+                file_version(self.token), file_version(self.tombstone))
+
+    @functools.cached_property
+    def _observed_permission_files(self):
+        return self._permission_files()
+
+    def version_reader(self, version, *args):
+        # Card and resume cache lookups start from one observation per row.
+        # A cache miss reads the files again before publishing its result.
+        observed = True
+
+        def read():
+            nonlocal observed
+            if observed:
+                observed = False
+                return version(*args, read_permissions=lambda: self._observed_permission_files)
+            return version(*args, read_permissions=self._permission_files)
+
+        return read
+
     def _retained_state(self, version):
         return _retained_display_state(self.state) if version is not None else _RetainedDisplayState()
 
@@ -3585,19 +3630,16 @@ class _FinishedRosterRow:
         # Older workspaces without a saved config hash reconstruct an expected
         # MCP configuration using the current browser and screen transports.
         return (self.kind == "antigravity" and bool(self.transcript)
-                and self._retained_state(file_version(self.state)).gemini_legacy_workspace)
+                and self._retained_state(self._observed_permission_files[0]).gemini_legacy_workspace)
 
-    def card_version(self):
+    def card_version(self, *, read_permissions):
         kind = self.kind
-        if kind is None:
+        if kind is None or (kind != "antigravity" and not self.transcript):
             return ()
-        state = file_version(self.state)
+        common = read_permissions()
+        state = common[0]
         if kind == "antigravity":
-            return (state, *map(file_version, self.pending), file_version(self.tools),
-                    self._gemini_version(self._retained_state(state)),
-                    file_version(self.token), file_version(self.tombstone))
-        if not self.transcript:
-            return ()
+            return (*common, file_version(self.tools), self._gemini_version(self._retained_state(state)))
         if kind == "claude":
             files = (self._claude_launch(self.sid), os.path.join(self.children, f"{self.name}.mcp.json"))
             versions = (_file_target_version(self.index), *map(file_version, files))
@@ -3607,10 +3649,9 @@ class _FinishedRosterRow:
         else:
             directory = self._retained_state(state).native_dir
             versions = (file_version(self.tools), self._native_version(directory, card=True))
-        return (state, *map(file_version, self.pending), file_version(self.token),
-                file_version(self.tombstone), _file_target_version(self.transcript), *versions)
+        return (*common, _file_target_version(self.transcript), *versions)
 
-    def resume_version(self, forecast_path, launch_path):
+    def resume_version(self, forecast_path, launch_path, *, read_permissions):
         kind = self.kind
         if kind is None:
             # Unsupported providers still check for incomplete legacy state.
@@ -3618,11 +3659,10 @@ class _FinishedRosterRow:
         if kind == "codex" and not self.transcript:
             return (file_version(self.state), _file_target_version(self.codex_launch),
                     _file_target_version(self.index))
-        state = file_version(self.state)
-        retained = self._retained_state(state)
+        permissions = read_permissions()
+        retained = self._retained_state(permissions[0])
         expiry = retained.expires_at
-        common = (state, *map(file_version, self.pending), file_version(self.token), file_version(self.tombstone),
-                  file_version(os.path.join(self.children, f".{self.name}.resume.lock")),
+        common = (*permissions, file_version(os.path.join(self.children, f".{self.name}.resume.lock")),
                   file_version(os.path.join(self.children, f".{self.name}.tools-change.json")),
                   expiry is not None and time.time() >= expiry)
         if kind == "claude":
@@ -3646,9 +3686,10 @@ class _FinishedRosterRow:
         if self.kind == "claude":
             # Legacy ownership and post-expiry recovery query current Mail
             # data. A recorded tools plan may probe the current browser stack.
-            if os.path.lexists(self.tombstone):
+            state, _, _, _, tombstone = self._observed_permission_files
+            if tombstone is not None:
                 return True
-            if self._retained_state(file_version(self.state)).legacy_claude:
+            if self._retained_state(state).legacy_claude:
                 return True
             return bool(launch_path and os.path.lexists(launch_path)
                         and _saved_browser_mode(launch_path) in {"temporary", "ego"})
@@ -3836,7 +3877,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 if program in {"claude", "claude-code"} and claude_history_index is None:
                     claude_history_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR, roster=True)
                 binding = _instance_pane_binding(rows[-1], s, agent_id, now=time.time(),
-                                                 claude_index=claude_history_index, include_decode=True)
+                                                 claude_index=claude_history_index, include_decode=True,
+                                                 cache_files=True)
             if binding is not None:
                 pane_bindings[name] = binding
             _add_mail_observation(rows[-1], agent_id if binding is not None else None,
@@ -4141,7 +4183,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                     # Establish ownership with a private receipt for the observed
                     # pane launch before granting the card access to its rollout.
                     binding = _codex_history_binding(name, now=observed_now,
-                                                     pane_launch_id=session["codex_launch_id"])
+                                                     pane_launch_id=session["codex_launch_id"], cache_files=True)
                     if binding["history_binding"] == "bound":
                         row["project_key"] = project_key
                         registration = candidate
@@ -4149,7 +4191,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             binding = _history_binding_fields(row, now=observed_now, claude_index=claude_history_index,
                                               session_state=session, reuse_stopped=not deferred and owner is None,
                                               include_activity=live_tmux, include_decode=live_tmux,
-                                              cache_files=owner is not None)
+                                              cache_files=True)
         if live_tmux:
             transcript_at = _transcript_active_at(row["program"], binding, observed_now)
             if transcript_at > row["last_active"]:
@@ -4174,7 +4216,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             stopped = _FinishedRosterRow(row, registration, (*cache_scope, owner), saved_card_config(), physical_children)
         bound = row.get("history_binding") == "bound" and isinstance(transcript, str)
         if stopped is not None and kind in {"claude", "codex"} and bound:
-            row.update(_FINISHED_CARDS.get(stopped.key, stopped.card_version,
+            row.update(_FINISHED_CARDS.get(stopped.key, stopped.version_reader(stopped.card_version),
                                            lambda: read_card(include_decode=False, include_codex_cwd=False)))
             if kind == "codex":
                 codex_meta = (_roster_codex_meta(transcript) if transcript.endswith(".jsonl")
@@ -4182,7 +4224,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 row["cwd"] = agent_card.absolute_cwd(codex_meta[1])
             row.update(_decode_card(_decode_for(kind, transcript, row.get("history_session_id")), running=False))
         elif stopped is not None and not stopped.card_is_dynamic():
-            row.update(_FINISHED_CARDS.get(stopped.key, stopped.card_version, read_card))
+            row.update(_FINISHED_CARDS.get(stopped.key, stopped.version_reader(stopped.card_version), read_card))
         else:
             row.update(read_card())
         row.update(_stalled_turn_fields(row, observed_now))
@@ -4244,7 +4286,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
                 and not stopped.forecast_is_dynamic(launch_path)
                 and not (kind == "antigravity" and (FRESH_MODE or GLOBAL_MODE))):
             row.update(_FINISHED_RESUME.get((*stopped.key, resume_inputs),
-                                            lambda: stopped.resume_version(forecast_path, launch_path), resume_fields))
+                                            stopped.version_reader(stopped.resume_version, forecast_path, launch_path),
+                                            resume_fields))
         else:
             row.update(resume_fields())
         if row.get("mail_status") == "unavailable":
@@ -4297,7 +4340,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             continue
         # A historical row with no current runtime cannot become live through
         # card enrichment. Preserve its category/name for the retired list.
-        if (defer_history and (_INSTANCE_SCOPE is None or rotation_evidence is not None) and not GLOBAL_MODE and not FRESH_MODE
+        if (defer_history and not GLOBAL_MODE and not FRESH_MODE
                 and registrations is not None
                 and row["category"] in {"gone", "retired"} and not row["running"]
                 and row["name"] not in sessions and row["name"] not in codex_apps):
@@ -6780,7 +6823,7 @@ def _codex_meta(path: str, *, cache_files=False) -> tuple[str | None, str | None
         if path.endswith(".jsonl.zst"):
             sid, cwd = _codex_rollout_api()["archive_metadata"](path)
         elif cache_files:
-            return _roster_codex_meta(path)
+            return _roster_codex_meta(os.path.realpath(path))
         else:
             sid, cwd = _codex_plain_meta(path)
         if not isinstance(cwd, str) or not os.path.isdir(cwd):
@@ -6790,12 +6833,16 @@ def _codex_meta(path: str, *, cache_files=False) -> tuple[str | None, str | None
         return None, None
 
 
-def _codex_plain_meta(path, *, limit=-1):
-    with open(path, encoding="utf-8", errors="ignore") as handle:
-        line = handle.readline(limit)
-    if len(line) == limit and not line.endswith("\n"):
-        return None
-    record = json.loads(line)
+# Match the SessionStart receipt writer and the archived rollout reader.
+_CODEX_HEADER_BYTES = 256 * 1024
+
+
+def _codex_plain_meta(path):
+    with open(path, "rb") as handle:
+        line = handle.readline(_CODEX_HEADER_BYTES + 1)
+    if len(line) > _CODEX_HEADER_BYTES:
+        return None, None
+    record = json.loads(line.decode("utf-8", errors="ignore"))
     if not isinstance(record, dict) or record.get("type") != "session_meta":
         return None, None
     payload = record.get("payload")
@@ -6807,12 +6854,9 @@ def _codex_plain_meta(path, *, limit=-1):
 def _roster_codex_meta(path):
     """Cache the parsed header and check the current cwd separately."""
     try:
-        header = _FINISHED_HISTORY_FILES.get(("header", path),
+        sid, cwd = _ROSTER_HISTORY_FILES.get(("header", path),
                                             lambda: file_version(path, follow_symlinks=True),
-                                            lambda: _codex_plain_meta(path, limit=65536))
-        if header is None:
-            return _codex_meta(path)
-        sid, cwd = header
+                                            lambda: _codex_plain_meta(path))
         return (sid if isinstance(sid, str) else None,
                 cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None)
     except (OSError, ValueError, RecursionError):
@@ -9180,8 +9224,8 @@ def _read_roster_history_json(path, *, cache_files):
     if cache_files:
         version = file_version(path, follow_symlinks=True)
         if version is not None and version[2] <= 65536:
-            return _FINISHED_HISTORY_FILES.get(("record", path),
-                                               lambda: file_version(path, follow_symlinks=True), read)
+            return _ROSTER_HISTORY_FILES.get(("record", path),
+                                             lambda: file_version(path, follow_symlinks=True), read)
     return read()
 
 
