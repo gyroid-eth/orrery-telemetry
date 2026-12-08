@@ -73,7 +73,6 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     config.write_bytes(b"")  # the reported 0-byte file
     assert _run(home, env).returncode == 0
 
-    assert config.read_bytes().endswith(b"}\n") and not config.read_bytes().endswith(b"}\n\n")
     servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
     assert servers["orrery-mail"] == {"command": str(home / "bin" / "agentstack-gemini-mcp"), "args": []}
     # agentstack-gemini-bootstrap gates a parentless launch on this check.

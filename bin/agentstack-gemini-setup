@@ -218,7 +218,7 @@ if [[ "$SKIP_MCP_WRITE" != true && "$MCP_UNCHANGED" != true ]]; then
   if [[ -f "$TARGET" ]]; then
     cp "$TARGET" "$TARGET.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || cp "$TARGET" "$TARGET.bak"
   fi
-  ( umask 077; cat "$TMP" ) > "$TARGET_TMP"
+  ( umask 077; cat "$TMP"; printf '\n' ) > "$TARGET_TMP"
   chmod 600 "$TARGET_TMP"
   mv -f "$TARGET_TMP" "$TARGET"
 fi
