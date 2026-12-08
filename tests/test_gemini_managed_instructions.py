@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -140,6 +141,8 @@ def test_print_entry_keeps_other_servers_secret_values_out_of_the_output(tmp_pat
     config = tmp_path / "userhome" / ".gemini" / "config" / "mcp_config.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"mcpServers": {
+        "orrery-mail": {"serverUrl": "https://old.invalid/mcp",
+                        "headers": {"Authorization": "Bearer secret-old-mail"}},
         "github": {"env": {"GITHUB_TOKEN": "secret-github-value"}},
         "remote": {"headers": {"Authorization": "Bearer secret-remote-value"}},
     }}), encoding="utf-8")
@@ -147,9 +150,12 @@ def test_print_entry_keeps_other_servers_secret_values_out_of_the_output(tmp_pat
     assert result.returncode == 0, result.stderr
     assert "secret-github-value" not in result.stdout
     assert "secret-remote-value" not in result.stdout
+    assert "secret-old-mail" not in result.stdout
     rendered = json.loads(result.stdout)
     assert "github" in rendered["keptServers"] and "remote" in rendered["keptServers"]
-    assert rendered["mcpServers"]["orrery-mail"]["command"] == str(home / "bin" / "agentstack-gemini-mcp")
+    assert rendered["mcpServers"]["orrery-mail"] == {
+        "command": str(home / "bin" / "agentstack-gemini-mcp"), "args": []}
+    assert rendered["replacesExisting"] is True
 
 
 def test_uninstall_leaves_another_installs_entry_guard_and_block(tmp_path):
@@ -161,9 +167,17 @@ def test_uninstall_leaves_another_installs_entry_guard_and_block(tmp_path):
         "orrery-mail": {"command": "/other/bin/agentstack-gemini-mcp", "args": []},
     }}), encoding="utf-8")
     hooks = config.with_name("hooks.json")
-    hooks.write_text(json.dumps({"orrery-user-guard": {
-        "PreToolUse": [{"hooks": [{"command": "/other/hooks/gemini_interactive.py user-guard"}]}],
-    }}), encoding="utf-8")
+    hooks.write_text(json.dumps({
+        "orrery-user-guard": {
+            "PreToolUse": [{"hooks": [{"command": "/other/hooks/gemini_interactive.py user-guard"}]}],
+        },
+        "orrery-reader": {"SessionStart": [{"type": "command",
+                                           "command": "/other/dashboard/agy_history.py hook",
+                                           "timeout": 2}]},
+        "orrery-decode-reader": {"SessionStart": [{"type": "command",
+                                                   "command": "/other/dashboard/agy_history.py decode-hook reader SessionStart",
+                                                   "timeout": 2}]},
+    }), encoding="utf-8")
     agents = config.with_name("AGENTS.md")
     agents.write_text("<!-- >>> claude-agent-stack (managed: agentstack-gemini-setup) -->\n"
                       "other install\n<!-- <<< claude-agent-stack -->\n", encoding="utf-8")
@@ -171,6 +185,8 @@ def test_uninstall_leaves_another_installs_entry_guard_and_block(tmp_path):
     result = _run(home, env, "--uninstall")
     assert result.returncode == 0, result.stderr
     assert (config.read_bytes(), hooks.read_bytes(), agents.read_bytes()) == before
+    assert "belongs to another install" in result.stdout
+    assert "no managed" not in result.stdout
 
 
 def test_unchanged_config_adds_no_backup(tmp_path):
@@ -368,6 +384,64 @@ def test_report_includes_gemini_when_its_mcp_is_configured(tmp_path):
     assert result.returncode == 0
     assert "Gemini AGENTS.md" in result.stdout
     assert "managed instructions differ" in result.stdout
+
+
+def _run_history_configure(tmp_path, home, hooks, mode):
+    code = """
+import json, pathlib, runpy, sys
+home, target, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, str(home / 'dashboard'))
+module = runpy.run_path(str(home / 'dashboard/agy_history.py'))
+module['configure'](target, mode)
+"""
+    return subprocess.run([sys.executable, "-c", code, str(home), str(hooks), mode],
+                          text=True, capture_output=True, check=False)
+
+
+def test_setup_replaces_this_installs_stale_reader_hooks(tmp_path):
+    home = _installed_home(tmp_path)
+    env = _env(tmp_path, home)
+    hooks = tmp_path / "userhome" / ".gemini" / "config" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    stale = f"{sys.executable} {shlex.quote(str(home / 'dashboard/agy_history.py'))} hook"
+    hooks.write_text(json.dumps({"orrery-reader": {
+        "SessionStart": [{"type": "command", "command": stale, "timeout": 1}],
+    }}), encoding="utf-8")
+    result = _run(home, env)
+    assert result.returncode == 0, result.stderr
+    installed = json.loads(hooks.read_text(encoding="utf-8"))["orrery-reader"]
+    assert installed["SessionStart"][0]["timeout"] == 2
+
+
+def test_reader_hooks_from_this_install_are_replaced(tmp_path):
+    home = _installed_home(tmp_path)
+    hooks = tmp_path / "userhome" / ".gemini" / "config" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    script = f"{sys.executable} {shlex.quote(str(home / 'dashboard/agy_history.py'))} hook"
+    reader = {event: [{"type": "command", "command": script, "timeout": 1}]
+              for event in ("SessionStart", "PreInvocation")}
+    decode_script = f"{sys.executable} {shlex.quote(str(home / 'dashboard/agy_history.py'))} decode-hook reader SessionStart"
+    decode = {"SessionStart": [{"type": "command", "command": decode_script, "timeout": 1}]}
+    hooks.write_text(json.dumps({"orrery-reader": reader, "orrery-decode-reader": decode}),
+                     encoding="utf-8")
+    result = _run_history_configure(tmp_path, home, hooks, "install")
+    assert result.returncode == 0, result.stderr
+    installed = json.loads(hooks.read_text(encoding="utf-8"))
+    assert installed["orrery-reader"]["SessionStart"][0]["timeout"] == 2
+
+
+def test_reader_hooks_from_another_install_are_left_on_uninstall(tmp_path):
+    home = _installed_home(tmp_path)
+    hooks = tmp_path / "userhome" / ".gemini" / "config" / "hooks.json"
+    hooks.parent.mkdir(parents=True)
+    foreign = {"SessionStart": [{"type": "command",
+                                  "command": "/other/dashboard/agy_history.py hook", "timeout": 2}]}
+    hooks.write_text(json.dumps({"orrery-reader": foreign,
+                                 "orrery-decode-reader": foreign}), encoding="utf-8")
+    before = hooks.read_bytes()
+    result = _run_history_configure(tmp_path, home, hooks, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert hooks.read_bytes() == before
 
 
 def test_gemini_prompt_previews_the_entry_and_names_both_paths(tmp_path):

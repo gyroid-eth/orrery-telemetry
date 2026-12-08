@@ -159,12 +159,12 @@ if mode == "check":
                      "or run `scripts/install-gemini-provider.sh --configure-mcp` from the Telemetry checkout.")
 
 if mode == "print-entry":
-    entry = servers.get(server_key)
-    if not isinstance(entry, dict):
-        entry = {"command": command, "args": []}
-    print(json.dumps({"mcpServers": {server_key: entry},
-                      "keptServers": sorted(key for key in servers if key != server_key)},
-                     ensure_ascii=False, indent=2, sort_keys=True))
+    entry = {"command": command, "args": []}
+    rendered = {"mcpServers": {server_key: entry},
+                "keptServers": sorted(key for key in servers if key != server_key)}
+    if server_key in servers and servers.get(server_key) != entry:
+        rendered["replacesExisting"] = True
+    print(json.dumps(rendered, ensure_ascii=False, indent=2, sort_keys=True))
     raise SystemExit(0)
 
 if mode == "uninstall":
@@ -240,10 +240,10 @@ if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]] && \
 fi
 
 if [[ "$mode" == "uninstall" ]]; then
-  if [[ "$SKIP_MCP_WRITE" == true ]]; then
-    echo "$PROG: no managed '$SERVER_KEY' entry in $TARGET"
-  elif [[ "$ENTRY_OWNED" != true ]]; then
+  if [[ "$ENTRY_OWNED" != true ]]; then
     echo "$PROG: kept '$SERVER_KEY' in $TARGET because it belongs to another install"
+  elif [[ "$SKIP_MCP_WRITE" == true ]]; then
+    echo "$PROG: no managed '$SERVER_KEY' entry in $TARGET"
   else
     echo "$PROG: removed '$SERVER_KEY' from $TARGET"
   fi
