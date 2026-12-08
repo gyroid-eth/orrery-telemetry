@@ -182,7 +182,7 @@ def _gemini_payload(env, **extra) -> dict:
         "task": "implement the requested change",
         "dir": str(env.repo),
         "provider": "gemini",
-        "model": "gemini-3.8-flash-high",
+        "model": "gemini-4-neon-high",
         "effort": "medium",
         "resources": "src/**, tests/**",
     }
@@ -207,11 +207,11 @@ def test_gemini_dry_run_does_not_create_handoffs_or_launch(monkeypatch, gemini_e
     result = server.do_spawn(_gemini_payload(gemini_env, dry_run=True, **{"async": True}))
     assert result["ok"] is True and result["dry_run"] is True
     assert result["provider"] == "gemini"
-    assert result["model"] == "gemini-3.8-flash-medium"
+    assert result["model"] == "gemini-4-neon-medium"
     assert result["effort"] == "medium" and result["dir"] == str(gemini_env.repo)
     assert result["argv"] == [str(gemini_env.adapter), "--pre-registered", "Sunny-Curie",
                               "--child-token-file", "<child-token-file>", "--model",
-                              "gemini-3.8-flash-medium", "--worktree",
+                              "gemini-4-neon-medium", "--worktree",
                               "implement the requested change", str(gemini_env.repo)]
     assert result["launcher_env"]["AGENTSTACK_GEMINI_TASK_FILE"] == "<gemini-task-file>"
     assert gemini_env.launches.launched == [] and gemini_env.launches.mcp_calls == []
@@ -260,11 +260,11 @@ def test_spawn_catalog_exposes_gemini_provider(monkeypatch, tmp_path, platform, 
         "program": "antigravity",
         "harnesses": [{"id": "antigravity", "label": "Antigravity", "available": cli_available,
                        "default": cli_available, "reason": None if cli_available else "runtime_not_prepared"}],
-        "models": ["gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low"],
-        "default_model": "gemini-3.8-flash-high",
+        "models": ["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low"],
+        "default_model": "gemini-4-neon-high",
         "efforts": ["low", "medium", "high", "xhigh"],
         "model_efforts": {model: ["low", "medium", "high"] for model in (
-            "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low")},
+            "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low")},
         "effort_default": "",
         "provider_key": "google",
         "capabilities": {
@@ -462,15 +462,15 @@ def test_argon_from_cli_uses_selected_effort_in_launch(gemini_env, monkeypatch):
     assert result["argv"][result["argv"].index("--model") + 1] == "gemini-4-argon-high"
 
 
-def test_formal_gemini_model_does_not_depend_on_discovery(gemini_env, monkeypatch):
-    def unavailable():
-        pytest.fail("spawn should not probe agy models")
-
-    monkeypatch.setattr(gemini_runtime, "_discover_models", unavailable)
+def test_unlisted_formal_gemini_model_is_rejected_before_launch(gemini_env, monkeypatch):
+    monkeypatch.setattr(gemini_runtime, "_discover_models", lambda: ("gemini-4-neon-high",))
     result = server.do_spawn(_gemini_payload(
         gemini_env, model="gemini-future-99-high", effort="high", dry_run=True))
-    assert result["ok"] is True
-    assert result["model"] == "gemini-future-99-high"
+    assert result == {
+        "ok": False,
+        "error": "model not allowed for provider gemini: gemini-future-99-high",
+    }
+    assert gemini_env.launches.launched == [] and gemini_env.launches.mcp_calls == []
 
 
 def test_spawn_catalog_honors_gemini_model_override(monkeypatch):
@@ -498,7 +498,7 @@ def test_effort_policy_has_one_owner(monkeypatch, tmp_path):
     assert gemini["effort_default"] == "high"
     result = server.do_spawn({
         "parent": "Parent", "task": "work", "dir": str(tmp_path),
-        "provider": "gemini", "model": "gemini-3.8-flash-high",
+        "provider": "gemini", "model": "gemini-4-neon-high",
     })
     assert result == {"ok": False, "error": "resources required for provider gemini"}
 
@@ -555,7 +555,7 @@ def test_gemini_spawn_requires_declared_resources(tmp_path):
         "task": "inspect the dashboard",
         "dir": str(tmp_path),
         "provider": "gemini",
-        "model": "gemini-3.8-flash-high",
+        "model": "gemini-4-neon-high",
         "effort": "high",
     })
     assert result == {"ok": False, "error": "resources required for provider gemini"}
@@ -567,7 +567,7 @@ def test_gemini_spawn_requires_explicit_effort(tmp_path):
         "task": "inspect the dashboard",
         "dir": str(tmp_path),
         "provider": "gemini",
-        "model": "gemini-3.8-flash-high",
+        "model": "gemini-4-neon-high",
         "resources": "src/**",
     })
     assert result == {"ok": False, "error": "effort required for provider gemini"}
@@ -606,7 +606,7 @@ def test_native_providers_keep_canonical_validation():
             "ok": False, "error": "effort not supported for model: claude-haiku-4-5-20251001",
         }
         assert module.do_spawn({"parent": "P", "task": "w", "provider": "codex",
-                                "model": "gemini-3.8-flash-high"})["error"] == (
+                                "model": "gemini-4-neon-high"})["error"] == (
             "invalid Codex model ID; use sol / luna / astra / terra / gpt-<id>")
     assert canonical_server.do_spawn({"parent": "P", "task": "w", "provider": "gemini"}) == {
         "ok": False, "error": "provider not allowed: gemini",
@@ -1036,12 +1036,12 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
 
     assert result["ok"] is True
     assert result["provider"] == "gemini"
-    assert result["model"] == "gemini-3.8-flash-medium"
+    assert result["model"] == "gemini-4-neon-medium"
     assert result["effort"] == "medium"
     assert result["worktree"] is True
     registration = gemini_env.launches.registrations["Sunny-Curie"]
     assert registration["program"] == "antigravity"
-    assert registration["model"] == "gemini-3.8-flash-medium"
+    assert registration["model"] == "gemini-4-neon-medium"
     # One task authority: the launcher's full-task handoff, not a task mail
     # asking the child to reply while the launcher also reports.
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
@@ -1051,11 +1051,11 @@ def test_gemini_spawn_dispatches_existing_preregistered_adapter(gemini_env, monk
     [(args, kwargs)] = gemini_env.launches.launched
     assert args[0] == str(gemini_env.adapter)
     assert args[1:4] == ["--pre-registered", "Sunny-Curie", "--child-token-file"]
-    assert args[5:] == ["--model", "gemini-3.8-flash-medium", "--worktree",
+    assert args[5:] == ["--model", "gemini-4-neon-medium", "--worktree",
                         "implement the requested change", str(gemini_env.repo)]
     env = kwargs["env"]
     assert env["PARENT_AGENT"] == parent
-    assert env["AGENTSTACK_GEMINI_MODEL"] == "gemini-3.8-flash-medium"
+    assert env["AGENTSTACK_GEMINI_MODEL"] == "gemini-4-neon-medium"
     assert env["AGENTSTACK_GEMINI_EFFORT"] == "medium"
     assert env["AGENTSTACK_GEMINI_RESOURCES"] == "src/**,tests/**"
     assert env["AGENTSTACK_HOME"] == str(gemini_env.home)
@@ -1106,7 +1106,7 @@ def test_gemini_standalone_dispatches_without_git_parent_or_reservations(gemini_
     assert [method for method, _ in gemini_env.launches.mcp_calls] == [
         "register_agent", "set_contact_policy"]
     [(args, kwargs)] = gemini_env.launches.launched
-    assert args[5:] == ["--standalone", "--model", "gemini-3.8-flash-medium",
+    assert args[5:] == ["--standalone", "--model", "gemini-4-neon-medium",
                         payload["task"], str(picked)]
     assert "PARENT_AGENT" not in kwargs["env"]
     assert kwargs["env"]["AGENTSTACK_CHILD_SANDBOX"] == "on"
@@ -1142,7 +1142,7 @@ def test_async_gemini_status_and_log_report_gemini_identity(gemini_env):
 
     assert pending["ok"] is True and pending["pending"] is True
     assert (pending["provider"], pending["model"], pending["effort"]) == (
-        "gemini", "gemini-3.8-flash-medium", "medium")
+        "gemini", "gemini-4-neon-medium", "medium")
     launching = server.spawn_launch_status("Brisk-Hopper")
     assert launching["state"] == "launching"
     task_file = pathlib.Path(
@@ -1152,13 +1152,13 @@ def test_async_gemini_status_and_log_report_gemini_identity(gemini_env):
     release.set()
     status = _wait_for_state("Brisk-Hopper", "ready")
     assert status["result"]["provider"] == "gemini"
-    assert status["result"]["model"] == "gemini-3.8-flash-medium"
+    assert status["result"]["model"] == "gemini-4-neon-medium"
     assert status["result"]["effort"] == "medium"
     assert not task_file.exists()
 
     log = (gemini_env.tmp / "logs" / "spawn.log").read_text(encoding="utf-8")
     assert ("spawn child=Brisk-Hopper parent=Parent provider=gemini "
-            "model=gemini-3.8-flash-medium effort=medium") in log
+            "model=gemini-4-neon-medium effort=medium") in log
     assert "provider=claude" not in log
 
 
@@ -1182,8 +1182,8 @@ def test_public_payload_cannot_spoof_launch_identity(gemini_env, monkeypatch):
     # A Claude request naming a Gemini model never borrows Gemini's program.
     assert server.do_spawn({
         "parent": "Parent", "task": "work", "provider": "claude",
-        "model": "gemini-3.8-flash-high",
-    }) == {"ok": False, "error": "model not allowed for provider claude: gemini-3.8-flash-high"}
+        "model": "gemini-4-neon-high",
+    }) == {"ok": False, "error": "model not allowed for provider claude: gemini-4-neon-high"}
     with pytest.raises(TypeError):
         server.spawn_with_launch_spec({"task": "work"}, {"provider": "gemini"})
 
@@ -1226,7 +1226,7 @@ def test_concurrent_gemini_and_native_spawns_do_not_cross_contaminate(gemini_env
                         "dir": str(gemini_env.repo), "provider": "codex",
                         "model": "gpt-5.6-sol", "effort": "high"}),
         spawn("borrowed", {"parent": "Parent", "task": "claude work", "provider": "claude",
-                           "model": "gemini-3.8-flash-high"}),
+                           "model": "gemini-4-neon-high"}),
     ]
     for thread in native:
         thread.join(timeout=5)
@@ -1242,7 +1242,7 @@ def test_concurrent_gemini_and_native_spawns_do_not_cross_contaminate(gemini_env
     assert results["claude"]["model"] == "claude-opus-5"
     assert results["codex"]["provider"] == "codex"
     assert results["borrowed"] == {
-        "ok": False, "error": "model not allowed for provider claude: gemini-3.8-flash-high",
+        "ok": False, "error": "model not allowed for provider claude: gemini-4-neon-high",
     }
     registrations = launches.registrations
     assert registrations["Sunny-Curie"]["program"] == "antigravity"
@@ -1525,7 +1525,7 @@ def test_provider_switching_does_not_leak_capability_state(monkeypatch):
     assert not standalone["locked"] and not standalone["launchDisabled"]
     assert standalone["payload"] == {
         "task": "work", "dir": "/repo", "role": "", "group": "", "standalone": True,
-        "provider": "gemini", "model": "gemini-3.8-flash-high", "effort": "medium",
+        "provider": "gemini", "model": "gemini-4-neon-high", "effort": "medium",
     }
     assert out["geminiSelected"] | {"payload": None} == {
         "worktree": False, "locked": False, "resourcesShown": True, "resources": "",
@@ -1540,7 +1540,7 @@ def test_provider_switching_does_not_leak_capability_state(monkeypatch):
     assert out["geminiReady"]["status"] == "ready · review the launch manifest"
     assert out["geminiReady"]["statusError"] is False
     assert out["geminiReady"]["payload"] == {
-        **base_payload, "provider": "gemini", "model": "gemini-3.8-flash-high",
+        **base_payload, "provider": "gemini", "model": "gemini-4-neon-high",
         "effort": "medium", "resources": "src/**", "worktree": False,
     }
     fixed = out["geminiFixed"]
@@ -1694,7 +1694,7 @@ def _adapter_run(tmp_path: pathlib.Path, resources: str, block_reserve: bool = F
         env["FAKE_BLOCK_RESERVE"] = str(marker)
     proc = _REAL_POPEN(
         ["/bin/bash", str(ADAPTER), "--pre-registered", "Child", "--child-token-file",
-         str(token), "--model", "gemini-3.8-flash-high", "--worktree", "task", str(repo)],
+         str(token), "--model", "gemini-4-neon-high", "--worktree", "task", str(repo)],
         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,
     )
@@ -2049,8 +2049,8 @@ def test_gemini_dashboard_adapter_is_shell_parseable():
 @pytest.mark.parametrize("effort", ["low", "medium", "high"])
 def test_gemini_selected_effort_reaches_registration_and_launcher(gemini_env, selected, effort):
     result = server.do_spawn(_gemini_payload(
-        gemini_env, model=f"gemini-3.8-flash-{selected}", effort=effort))
-    expected = f"gemini-3.8-flash-{effort}"
+        gemini_env, model=f"gemini-4-neon-{selected}", effort=effort))
+    expected = f"gemini-4-neon-{effort}"
     assert result["ok"] is True
     assert (result["model"], result["effort"]) == (expected, effort)
     assert gemini_env.launches.registrations["Sunny-Curie"]["model"] == expected
@@ -2061,10 +2061,10 @@ def test_gemini_selected_effort_reaches_registration_and_launcher(gemini_env, se
 
 
 def test_gemini_effort_resolution_cannot_bypass_model_allowlist(gemini_env, monkeypatch):
-    monkeypatch.setenv("AGENTSTACK_GEMINI_MODELS", "gemini-3.8-flash-high")
+    monkeypatch.setenv("AGENTSTACK_GEMINI_MODELS", "gemini-4-neon-high")
     result = server.do_spawn(_gemini_payload(gemini_env, effort="low"))
     assert result == {"ok": False, "error": (
-        "model not allowed for provider gemini at effort low: gemini-3.8-flash-low")}
+        "model not allowed for provider gemini at effort low: gemini-4-neon-low")}
     assert not gemini_env.launches.mcp_calls
     assert not gemini_env.launches.launched
 

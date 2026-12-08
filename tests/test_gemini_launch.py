@@ -94,7 +94,7 @@ def test_gemini_entrypoints_are_executable() -> None:
 def test_launcher_uses_current_antigravity_cli_contract() -> None:
     text = _LAUNCHER.read_text(encoding="utf-8")
     assert 'AGENTSTACK_GEMINI_BIN:-agy' in text
-    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high' in text
+    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high' in text
     assert 'AGENTSTACK_GEMINI_EFFORT:-high' in text
     assert '--model $(printf \'%q\' "$GEMINI_MODEL")' in text
     assert '--effort $(printf \'%q\' "$GEMINI_EFFORT")' in text
@@ -121,7 +121,7 @@ def test_top_level_launcher_preserves_shell_after_interactive_exit() -> None:
 def test_bootstrap_registers_antigravity_runtime_and_model() -> None:
     text = _BOOTSTRAP.read_text(encoding="utf-8")
     assert 'ags_register_session "$PROJECT_KEY" "antigravity" "$GEMINI_MODEL" "agy"' in text
-    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-3.8-flash-high' in text
+    assert 'AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high' in text
     assert 'agentstack-gemini-setup" --check' in text
 
 

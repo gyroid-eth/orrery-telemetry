@@ -595,7 +595,7 @@ EXIT_INPUT_UNCONFIRMED = (
 EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
 EXIT_NEEDS_TMUX_38 = (
-    "Exit needs tmux 3.8 or later for Claude Code, Codex, and Hermes. "
+    "Exit needs tmux 3.8 or later for Claude Code, Codex, Hermes, and Antigravity. "
     "Update tmux and restart its server, or close the agent from its terminal.")
 EXIT_GENERATION_UNREADABLE = (
     "Exit could not verify the pane's output generation. Try Exit again.")
@@ -756,7 +756,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
     if (reason == 'completion_generation_unavailable'
             and refused_has_generation is False
-            and refused_editor in {'claude', 'codex', 'hermes'}):
+            and refused_editor in {'agy', 'claude', 'codex', 'hermes'}):
         version = server_version()
         if version is False:
             return EXIT_NEEDS_TMUX_38, interrupted

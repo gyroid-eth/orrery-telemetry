@@ -2098,7 +2098,7 @@ class RuntimeClient:
 
     def exports(self, provider):
         programs = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'antigravity'}
-        defaults = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'gemini-3.8-flash-high'}
+        defaults = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'gemini-4-neon-high'}
         model = os.environ.get('AGENTSTACK_' + provider.upper() + '_MODEL') or defaults[provider]
         row = self.reconnect(program=programs[provider], model=model)
         values = {'AGENT_NAME': row['name'], 'AGENTSTACK_AGENT_ID': str(row['agent_id']),

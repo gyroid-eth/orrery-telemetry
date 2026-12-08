@@ -711,7 +711,7 @@ exit 1
 
         cli_bin = home / ".local/bin"
         cli_bin.mkdir(parents=True)
-        model = "gemini-4-hydrogen-high"
+        model = "gemini-4-neon-high"
         _write_command(cli_bin, "agy", f"#!/bin/sh\n[ \"$1\" = models ] || exit 2\nprintf '{model}\\tFixture model\\n'\n")
         (install / "bin/agentstack-gemini-stream").write_text("# previous release\n")
         result = invoke(INSTALLER)

@@ -1200,6 +1200,20 @@ def _picker_free_draft(observed, text, *, operator):
                  or (text != '/mcp' and not _sensitive_slash_prefix(bare_slash(text)))))
 
 
+def selected_exit_picker(observed, text):
+    """The visible Antigravity picker selects exactly /exit, with nothing else open."""
+    if (text != '/exit' or observed is None or observed.editor != 'agy'
+            or observed.waiting or observed.running or observed.scrolled
+            or observed.redrawing or observed.draft_continues
+            or observed.mcp_preparing or observed.bottom_clipped):
+        return False
+    menu = observed.command_menu
+    return (observed.selected and observed.draft == '/exit'
+            and observed.selected_command == '/exit'
+            and menu is not None and menu.present and menu.selected_index is not None
+            and menu.candidates.count('/exit') == 1)
+
+
 class SlashMenuWait:
     """Give the picker time to appear after the editor echoes a slash command."""
 
@@ -1336,6 +1350,18 @@ def _stable_single_slash(before, view, text):
                      or view.dsh_clipped or view.bottom_clipped or view.draft_continues))
 
 
+def _stable_exit_selection(before, view, text):
+    """An unchanged picker selects /exit, but without output generation the
+    legacy key state (cursor, size, mode) cannot prove which row is active.
+    Only a single visible candidate makes the selection certain.
+    """
+    menu = view.command_menu
+    return (before == view and view.key_state is not None
+            and selected_exit_picker(view, text)
+            and menu is not None and menu.candidates == ('/exit',)
+            and menu.complete and view.allows_paste(text))
+
+
 def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picker_text=None):
     """Build a key command only when tmux can guard the observed effect."""
     confirms_picker = view.selected and key in ('C-m', 'Tab')
@@ -1346,7 +1372,9 @@ def observed_key_command(pane, view, key, *, repeat=1, picker_before=None, picke
             # Antigravity can move and complete the picker without submitting.
             if repeat != 1 or _agy_legacy_picker_key(view, picker_text) != key:
                 return None
-        elif confirms_picker and not (repeat == 1 and _stable_single_slash(picker_before, view, picker_text)):
+        elif confirms_picker and not (repeat == 1 and (
+                _stable_single_slash(picker_before, view, picker_text)
+                or _stable_exit_selection(picker_before, view, picker_text))):
             # Older tmux can confirm one fully visible, stable slash option.
             return None
     args = ['send-keys', '-t', pane, *([key] * repeat)]
@@ -1724,6 +1752,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         if require_idle and not before.empty:
             return defer('refused', 'editor_not_empty')
         resuming=not before.empty
+        resume_exit = resuming and selected_exit_picker(before, text)
         if (not resuming and text in {'/mcp', '/exit'} and not before.has_output_generation
                 and (before.key_state is None or before.editor not in {'agy', 'dsh'})):
             # These commands need picker proof. Refuse before pasting when the
@@ -1812,7 +1841,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 return defer('refused', 'notice_will_not_fit')
             digest = _notice_paste_digest(before, text, original=original)
 
-        if resuming and not same_draft(before):
+        if resuming and not (same_draft(before) or resume_exit):
             return defer('refused', 'editor_not_empty')
         if not before.allows_paste(text):
             return defer('refused', 'paste_unavailable')
@@ -1902,12 +1931,14 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
             def confirmed_draft(view):
                 picker_completed = navigated is not None and _agy_tab_completed(navigated)
+                exit_picker = selected_exit_picker(view, text)
                 return (not view.compacting and visible_draft_end(view)
-                        and (not resuming or same_draft(view))
-                        and menu_wait.ready(view, picker_completed=picker_completed))
+                        and (not resuming or same_draft(view) or exit_picker)
+                        and (exit_picker or menu_wait.ready(view, picker_completed=picker_completed)))
 
             def incomplete(reason, view):
-                owned = view and view.identity == before.identity and same_draft(view)
+                owned = view and view.identity == before.identity and (
+                    same_draft(view) or selected_exit_picker(view, text))
                 return defer('unknown', reason, owned=view if owned else None)
 
             while time.monotonic()<end:
