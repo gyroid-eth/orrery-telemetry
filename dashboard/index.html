@@ -32729,16 +32729,6 @@ function createTelemetryLoadingTicker(onTick){
     get settled(){return settled;}
   };
 }
-let deckSignalLost=false;
-const deckTicker=createTelemetryLoadingTicker((stage,secs)=>{
-  const stageEl=document.getElementById('deck-loading-stage');
-  if(stageEl){stageEl.textContent=`${stage} ${secs}s`;return;}
-  const wrap=document.getElementById('wrap');
-  if(wrap&&!deckTicker.settled&&!deckSignalLost){
-    wrap.innerHTML='<div class="state" id="deck-loading">ACQUIRING TELEMETRY<span class="caret"></span>'+
-      `<span class="hint" id="deck-loading-stage">${esc(stage)} ${secs}s</span></div>`;
-  }
-});
 function setHistoryRange(range){
   if(!(range in HISTORY_DAYS))return;
   historyRange=range;
@@ -32749,27 +32739,15 @@ function setHistoryRange(range){
 }
 async function tick(){
   const seq=++tickSeq;
-  if(!deckSignalLost&&!deckTicker.settled&&!deckTicker.running)
-    deckTicker.start('loading agents…');
   try{
     const [r,peerSnap]=await Promise.all([
       fetch('/api/agents?days='+HISTORY_DAYS[historyRange]),
       fetch('/api/peer-snapshot').then(pr=>pr.ok?pr.json():null).catch(()=>null)
     ]);
     // 503 busy: the server is still computing; keep this view and poll again.
-    if(r.status===503){
-      if(!deckSignalLost&&!deckTicker.settled)
-        deckTicker.setStage('retrying after 503 busy…');
-      return;
-    }
-    if(!r.ok){
-      if(deckTicker.settled)return;
-      throw Error('HTTP '+r.status);
-    }
+    if(r.status===503||!r.ok)return;
     const j=await r.json();
     if(seq!==tickSeq)return;   // a newer range was requested while this was in flight
-    deckSignalLost=false;
-    deckTicker.settle();
     j.agents.forEach(a=>{a.registered_task=a.task||'';a.task=a.annot?.task||a.registered_task;});
     lastData=j.agents;hasDeckAgents=true;deckStateAt=Date.now();
     if(peerSnap!==null){
@@ -32782,15 +32760,7 @@ async function tick(){
     render();
     window.scrollTo(0,y);
     renderCrew(j.agents,lastPeerSnap);
-  }catch(e){
-    deckTicker.stop();
-    if(!deckTicker.settled)deckSignalLost=true;
-    if(typeof view==='undefined'||view==='deck'||!deckTicker.settled){
-      document.getElementById('wrap').innerHTML=
-        '<div class="state"><b>◢ SIGNAL LOST ◣</b><br><br>'+
-        '<span style="font-size:11px;letter-spacing:3px">RETRYING UPLINK…</span></div>';
-    }
-  }
+  }catch(e){}
 }
 
 /* ════════════════ NETWORK VIEW ════════════════ */
@@ -32876,7 +32846,7 @@ const netTicker=createTelemetryLoadingTicker((stage,secs)=>{
   const info=document.getElementById('netinfo');
   if(info)info.textContent=`ACQUIRING TELEMETRY — ${stage} ${secs}s`;
 });
-addEventListener('pagehide',()=>{deckTicker.stop();netTicker.stop();});
+addEventListener('pagehide',()=>{netTicker.stop();});
 
 async function netTick(){
   if(netSuspended)return;
