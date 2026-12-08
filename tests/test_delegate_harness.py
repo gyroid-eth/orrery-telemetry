@@ -25,7 +25,7 @@ def test_claude_codex_procedure_matches_reviewed_text():
     before, remainder = SKILL.read_bytes().split(START.encode(), 1)
     _, after = remainder.split(END.encode(), 1)
     assert hashlib.sha256(before + after).hexdigest() == (
-        'cd4099dc576097fe41a3131130c8d60e277b4e931b5999729b65751038191520')
+        '99311af409f0a927b5b721e855db281e89078958a359b5c7eb0ef68510377476')
 
 
 def test_child_completion_instructions_agree_across_harnesses():

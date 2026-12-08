@@ -59,6 +59,63 @@ def test_isolated_harness_loads_codex_browser_source(tmp_path):
     assert result.stdout.strip() == "['chrome-devtools']"
 
 
+@pytest.mark.parametrize(('permission', 'expected'), [
+    ('workspace-write', True),
+    ('danger-full-access', False),
+])
+def test_hermes_permission_selects_the_terminal_backend(tmp_path, monkeypatch, permission, expected):
+    mail = tmp_path / 'mail.json'
+    private(mail, {'mcpServers': {}})
+    generator = tmp_path / 'generator.py'
+    generator.write_text('import argparse,json\n'
+        'p=argparse.ArgumentParser();p.add_argument("--input");p.add_argument("--out");'
+        'a=p.parse_args();d=json.load(open(a.input));'
+        'json.dump({"argv":["/bin/true"],"env":{},"cwd":d["cwd"]},open(a.out,"w"))\n')
+    monkeypatch.setattr(child, 'config_generator', lambda *args: generator)
+    monkeypatch.setenv('AGENTSTACK_HERMES_PERMISSION', permission)
+    document = dict(state_dir=str(tmp_path), cwd=str(tmp_path), program='hermes',
+                    mcp_config=str(mail), tools={'base': 'default', 'tools': {}})
+    child.generate_plan(document, {'python': sys.executable})
+    saved = child.read(tmp_path / 'input.json')
+    assert saved['child_sandbox'] is expected
+
+
+def test_hermes_permission_survives_a_resume_without_the_launcher_env(tmp_path, monkeypatch):
+    mail = tmp_path / 'mail.json'
+    private(mail, {'mcpServers': {}})
+    generator = tmp_path / 'generator.py'
+    generator.write_text('import argparse,json\n'
+        'p=argparse.ArgumentParser();p.add_argument("--input");p.add_argument("--out");'
+        'a=p.parse_args();d=json.load(open(a.input));'
+        'json.dump({"argv":["/bin/true"],"env":{},"cwd":d["cwd"]},open(a.out,"w"))\n')
+    monkeypatch.setattr(child, 'config_generator', lambda *args: generator)
+    monkeypatch.setenv('AGENTSTACK_CHILD_SANDBOX', 'off')
+    monkeypatch.setenv('AGENTSTACK_HERMES_PERMISSION', 'workspace-write')
+    document = dict(state_dir=str(tmp_path), cwd=str(tmp_path), program='hermes',
+                    mcp_config=str(mail), tools={'base': 'default', 'tools': {}})
+    child.generate_plan(document, {'python': sys.executable})
+    first = child.read(tmp_path / 'input.json')
+    assert first['child_sandbox'] is True and first['hermes_permission'] == 'workspace-write'
+
+    monkeypatch.delenv('AGENTSTACK_HERMES_PERMISSION')
+    child.generate_plan(first, {'python': sys.executable})
+    resumed = child.read(tmp_path / 'input.json')
+    assert resumed['child_sandbox'] is True and resumed['hermes_permission'] == 'workspace-write'
+
+
+@pytest.mark.parametrize(('permission', 'expected'), [
+    ('workspace-write', 'inherit'),
+    ('danger-full-access', 'local'),
+])
+def test_hermes_resume_keeps_the_saved_terminal_policy(monkeypatch, permission, expected):
+    monkeypatch.delenv('AGENTSTACK_HERMES_PERMISSION', raising=False)
+    document = {'program': 'hermes', 'child_sandbox': False,
+                'hermes_permission': permission}
+    monkeypatch.setattr(child.child_tools, 'check_ego_launch',
+                        lambda tools, provider, sandbox, managed_resume: sandbox)
+    assert child.check_ego_resume(document, {}, child_sandbox='on') == expected
+
+
 @pytest.mark.parametrize('program', ['dsh', 'hermes'])
 @pytest.mark.parametrize('change', ['disable', 'remove', 'rename', 'mail-only'])
 def test_regeneration_replaces_previous_browser_selection(tmp_path, monkeypatch, program, change):
@@ -264,6 +321,7 @@ os.chmod(a.out,0o600)
     assert not any(word in instructions.lower() for word in ('codex', 'claude-code'))
     import shlex
     invocation = child.command(state, 'FixtureChild').split('; native_rc=$?',1)[0]
+    assert f"PATH={ROOT / 'bin'}:" in invocation
     assert shlex.split(invocation)[-1] == Path(args.prompt_file).read_text()
     result=child.subprocess.run(['/bin/bash','-c',invocation],capture_output=True,text=True,cwd=tmp_path,check=True)
     assert json.loads(result.stdout)==[Path(args.prompt_file).read_text()]

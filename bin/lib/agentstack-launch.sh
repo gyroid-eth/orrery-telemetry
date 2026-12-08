@@ -157,8 +157,9 @@ ags_clear_client_project_context() {
 }
 
 # Restore the selected tuple after the new pane's shell startup files run. The
-# returned text is escaped for the double-quoted pane command in a generated
-# launcher script; it must not be used as an unquoted shell command directly.
+# default text is escaped for the double-quoted pane command in a generated
+# launcher script; --raw returns the unescaped command for callers that quote
+# the whole command again (e.g. with printf %q).
 ags_tmux_restore_workspace_command() {
   local name statement="" result=""
   for name in AGENTSTACK_PROJECT_KEY PROJECT_KEY AGENTSTACK_PROJECT_REPOSITORY \
@@ -168,6 +169,10 @@ ags_tmux_restore_workspace_command() {
     result="$result$statement"
   done
   result="$result"'cd -- "$AGENTSTACK_PROJECT_WORK_DIR" || exit 1; unset NO_COLOR GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR AGENTSTACK_PROJECT_CONTEXT AGENTSTACK_LOOKUP_PROJECT_KEY; '
+  if [[ "${1:-}" == "--raw" ]]; then
+    printf '%s' "$result"
+    return 0
+  fi
   result="${result//\\/\\\\}"
   result="${result//\$/\\\$}"
   result="${result//\`/\\\`}"

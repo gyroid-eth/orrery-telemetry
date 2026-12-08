@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Start, spawn or delegate to a child Claude or Codex agent and talk to it. Use this whenever the user asks for a child, sub or helper agent, or to have one do something (a task, review, research, or a game), instead of Claude Code's built-in Agent or Task tool or agent teams; talk to the child only over ORRERY Mail send_message, not the built-in SendMessage. Prepares risk-aware instructions, spawns the child, annotates it in the dashboard, monitors progress, and verifies completion.
+description: Start, spawn or delegate to a child Claude, Codex, dsh, Hermes or Antigravity agent and talk to it. Use this whenever the user asks for a child, sub or helper agent, or to have one do something (a task, review, research, or a game), instead of the harness's built-in subagent tool (Claude Code's Agent or Task tool, or an equivalent); talk to the child only over ORRERY Mail send_message, not a built-in SendMessage. Prepares risk-aware instructions, spawns the child, annotates it in the dashboard, monitors progress, and verifies completion.
 allowed-tools: Bash, CronCreate, CronDelete, CronList, Read, Grep, Glob, mcp__orrery-mail__send_message, mcp__orrery-mail__fetch_inbox, mcp__orrery-mail__set_contact_policy, mcp__orrery-mail__macro_contact_handshake, mcp__orrery-mail__respond_contact, mcp__orrery-mail__file_reservation_paths, mcp__orrery-mail__release_file_reservations, mcp__orrery-mail__renew_file_reservations
 user-invocable: true
 ---
@@ -14,7 +14,7 @@ When `AGENTSTACK_CLIENT_CONFIG` selects global mode, use the fixed client contex
 
 Use this skill when the user asks you to delegate work to another agent, spawn a child agent, or run a parallel implementation/review/research task.
 
-Do not use Claude Code's built-in Agent or Task tool, agent teams, or `SendMessage` / `ListAgents` for this: the built-in tools can reach a child's tmux session, but nothing goes through ORRERY Mail, so the child has no inbox record and the dashboard shows no conversation. Every message to the child, and every reply you send it, goes through the ORRERY Mail `send_message` you were given; its exact tool name follows the connection's actual schema (for example `mcp__orrery-mail__send_message`, `mcp__orrery_mail__send_message` or `agentstack.send_message`), and a different prefix is not a missing connection. If the spawn helper or launcher fails, or you have no ORRERY Mail send and fetch tools at all, report that exact failure and stop; do not fall back to a built-in agent or another transport.
+Do not use the harness's built-in subagent tool (Claude Code's Agent or Task tool, or an equivalent), agent teams, or `SendMessage` / `ListAgents` for this: those tools can reach a child's tmux session, but nothing goes through ORRERY Mail, so the child has no inbox record and the dashboard shows no conversation. Every message to the child, and every reply you send it, goes through the ORRERY Mail `send_message` you were given; its exact tool name follows the connection's actual schema (for example `mcp__orrery-mail__send_message`, `mcp__orrery_mail__send_message` or `agentstack.send_message`), and a different prefix is not a missing connection. If the spawn helper or launcher fails, or you have no ORRERY Mail send and fetch tools at all, report that exact failure and stop; do not fall back to a built-in agent or another transport.
 
 The goal is not only to launch a child. The parent agent remains responsible for scoping the task, reducing collision risk, monitoring the child, reading the result, and reporting a verified outcome to the user.
 
@@ -30,6 +30,12 @@ its assigned working directory and the physical absolute paths it will edit.
 Use the managed launcher and the actual Mail tool schema. The installed
 connection supplies the coordination scope. The legacy project instructions
 below apply while the local connection is in project mode.
+
+A bound Gemini/Antigravity proxy names its reservation tools `reserve_files`,
+`renew_reservations` and `release_reservations`, not the raw Mail
+`file_reservation_paths` / `renew_file_reservations` /
+`release_file_reservations`. Use the names the loaded schema shows; a raw-Mail
+name that this connection does not publish is not a missing connection.
 
 ## Delegating through the dashboard API
 
@@ -101,7 +107,7 @@ PY
 Add optional fields to `payload` only when selected: `name` (omit for Auto), `role`, `group`, `worktree` / `worktree_base`, `effort`, `helper_model`, `base`, `tools`. `effort` must be supported by the selected model × harness; omission keeps the native setting. `helper_model` is `same` or a formal ID in that entry's `helper_models`. Preserve the user's tool selection; do not silently add MCP servers or reduce it to mail-only. Tool choices that native config cannot express fail with a reason. Do not send `attempt_id` or the old managed task/scope fields. Field definitions are in the installed `docs/api.md`, `POST /api/spawn` section.
 
 4. Save the returned `child_name` before continuing. `ok: true, pending: true` means accepted, not ready. Check `GET /api/spawn-status?name=<child_name>`: `launching` is still starting, `ready` confirms startup, and `failed` carries `error` / `detail`. Check the same name again when needed; do not repeat POST to check progress. A transport failure, `registration_retained`, or `cleanup_incomplete` is not permission to create a replacement: report it and use the known child's status, or ask the operator if its name is unknown. An unknown/expired status is not success.
-5. Wait for the child's actual work report as an ORRERY Mail notification. A Claude or Codex parent may instead use the bundled `agentstack-await-reply` (section 6). A dsh or Hermes parent ends its turn and waits for the notification: no foreground `agentstack-await-reply` (the 60-second command limit), no inbox polling and no scheduled monitor such as cron, which native harnesses do not have. Follow-ups use Mail, never pane injection or inbox polling. Verify the result as in section 7. When truly finished, use standard `POST /api/exit` with `{"session":"<child_name>"}` and confirm its state; common cleanup owns release/retire. Do not read token files or retire another agent. Startup readiness is distinct from task completion.
+5. Wait for the child's actual work report as an ORRERY Mail notification. A Claude or Codex parent may instead use the bundled `agentstack-await-reply` (section 6). A dsh, Hermes, or Antigravity parent ends its turn and waits for the notification: no foreground `agentstack-await-reply` (the 60-second command limit applies there too), no inbox polling and no scheduled monitor such as cron, which native harnesses do not have. Follow-ups use Mail, never pane injection or inbox polling. Verify the result as in section 7. When truly finished, use standard `POST /api/exit` with `{"session":"<child_name>"}` and confirm its state; common cleanup owns release/retire. Do not read token files or retire another agent. Startup readiness is distinct from task completion.
 
 This product skill is installed at `${AGENTSTACK_HOME:-$HOME/.agentstack}/skills/delegate/SKILL.md`; read it there, without searching private runtime state. As for a Claude child, a personal skill with the same name can take its place in the native skill list. Use the native bash/terminal tool for curl and keep its normal guard/approval behavior. If an approval or hook denies it, report the reason; do not disable approvals or change transports.
 
@@ -447,7 +453,7 @@ Primary completion signal: the child sends an ORRERY Mail message to the parent.
 Do not improvise a wait. A `fetch_inbox` polling loop consumes the push notification's dirty bit (the reply then sits unread), and a pane-diff or `sleep` loop keeps firing after the child is done. Choose one of three patterns:
 
 1. **Send and move on** (default): keep working; the completion report arrives as a notification.
-2. **Background await**: when you must be woken by the reply but have other work, run the bundled primitive in the background and let its completion wake you:
+2. **Background await**: when you must be woken by the reply but have other work, run the bundled primitive in the background and let its completion wake you. A dsh, Hermes or Antigravity parent must not run it in the foreground; end the turn instead and wait for the notification.
 
    ```bash
    "$AGENTSTACK_HOME/bin/agentstack-await-reply" --agent-name "$AGENT_NAME" \

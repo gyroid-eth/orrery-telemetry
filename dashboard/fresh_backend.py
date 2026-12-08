@@ -224,7 +224,7 @@ class Backend:
         allowed = {'parent','parent_ref','standalone','task','name','dir','provider','model','harness',
                    'url_index','url_key','effort','helper_model','web_search','async','role','group','emoji','resources',
                    'headless','worktree','worktree_base','claude_chrome','claude_chrome_device','base','tools','dry_run',
-                   'require_spawn_root','dsh_approval_mode'}
+                   'require_spawn_root','dsh_approval_mode','hermes_permission'}
         if not isinstance(payload, dict) or set(payload) - allowed:raise B1Error('FRESH_SPAWN_FIELDS_INVALID')
         for key in ('standalone','async','headless','worktree','claude_chrome','dry_run','require_spawn_root'):
             if key in payload and type(payload[key]) is not bool:raise B1Error('FRESH_SPAWN_ARGUMENTS_INVALID')

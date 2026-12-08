@@ -711,9 +711,13 @@ def _prompt_with_mcp_tools(prompt, *, managed_mail, parent, browser_mode):
 def terminal_settings(home, sandbox: bool | None):
     try:
         configured = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
-    except FileNotFoundError:
+    except (OSError, ValueError):
+        configured = {}
+    if not isinstance(configured, dict):
         configured = {}
     permissions = configured.get("permissions") or {}
+    if not isinstance(permissions, dict):
+        permissions = {}
     if sandbox is False:
         # Auto requires the terminal sandbox. Allow shell commands in
         # accept-edits mode while preserving higher-priority deny and ask rules.
@@ -739,6 +743,20 @@ def _terminal_sandbox(standalone):
     if standalone and not sandbox:
         sandbox = {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
     return sandbox
+
+
+def top_level_sandbox():
+    """The top-level only reads its own standalone setting, never a child one."""
+    return {"on": True, "off": False}.get(os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX"))
+
+
+def top_level_mode():
+    setting = os.environ.get("AGENTSTACK_GEMINI_STANDALONE_SANDBOX")
+    if setting == "off":
+        return ["--mode", "accept-edits"]
+    if setting == "on":
+        return ["--sandbox"]
+    return []
 
 
 def ego_sandbox(standalone):
@@ -799,6 +817,40 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
     return [plan["binary"], *terminal_mode(sandbox), *extra, "--settings",
             json.dumps(settings, separators=(",", ":")), *model, *effort,
             *(["--conversation", conversation] if conversation else ["-i", prompt])]
+
+
+def top_level_argv(binary, cwd, model, effort):
+    """The argv for a parentless Antigravity session launched from a shell.
+
+    It always passes the same managed Mail approvals and status line as the
+    Dashboard's parentless launch. Only the standalone ``off`` selection adds
+    ``--mode accept-edits`` (and ``command(*)``); ``on`` adds ``--sandbox``
+    without a mode. It never reads a child sandbox setting and does not add
+    trustedWorkspaces.
+    """
+    sandbox = top_level_sandbox()
+    home = Path.home()
+    settings = terminal_settings(home, sandbox)
+    settings["statusLine"] = {
+        "type": "command",
+        "command": shlex.join([sys.executable, str(Path(__file__).resolve()), "status"]),
+    }
+    permissions = settings["permissions"]
+    if not isinstance(permissions, dict):
+        permissions = {}
+    mail_rules = ([f"mcp(orrery-mail/{tool})" for tool in MAIL_TOOLS]
+                  if _matches_managed_mcp(home, cwd, None, "orrery-mail", _mail_server(), MAIL_TOOLS) else [])
+    explicit = set(permissions.get("deny", ())) | set(permissions.get("ask", ()))
+    settings["permissions"] = {**permissions, "allow": list(dict.fromkeys([
+        *permissions.get("allow", ()), *(rule for rule in mail_rules if rule not in explicit),
+    ]))}
+    arguments = [binary, *top_level_mode(), "--settings",
+                 json.dumps(settings, separators=(",", ":"))]
+    if model:
+        arguments += ["--model", model]
+    if effort:
+        arguments += ["--effort", effort]
+    return arguments
 
 
 def _mcp_menu(rows):
@@ -1587,6 +1639,11 @@ def main():
     headless = actions.add_parser("exec-headless")
     headless.add_argument("binary")
     headless.add_argument("arguments", nargs=argparse.REMAINDER)
+    top = actions.add_parser("top-level")
+    top.add_argument("--binary", required=True)
+    top.add_argument("--cwd", type=Path, required=True)
+    top.add_argument("--model", default="")
+    top.add_argument("--effort", default="")
     consent = actions.add_parser("consent-hook")
     consent.add_argument("cwd", type=Path)
     rule = actions.add_parser("tool-refusal-rule")
@@ -1618,6 +1675,9 @@ def main():
         return 0
     if args.action == "tool-refusal-rule":
         write_tool_refusal_rule(args.cwd.resolve(strict=True))
+        return 0
+    if args.action == "top-level":
+        print(shlex.join(top_level_argv(args.binary, args.cwd, args.model, args.effort)))
         return 0
     if args.action == "exec-headless":
         sandbox = os.environ.get("AGENTSTACK_CHILD_SANDBOX") == "on"

@@ -777,6 +777,22 @@ raise SystemExit(int(os.environ.get("TEST_PROVIDER_EXIT", "0")))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot resolve repository metadata", result.stderr)
 
+    def test_gemini_tmux_command_with_settings_is_valid_shell(self) -> None:
+        config = self.home / ".gemini" / "config" / "mcp_config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"mcpServers": {"orrery-mail": {
+            "command": str(ROOT / "bin" / "agentstack-gemini-mcp"), "args": []}}}))
+        result = self.run_launcher(
+            "gemini", self.repo,
+            extra={"AGENTSTACK_HOOKS_DIR": str(ROOT / "hooks"),
+                   "AGENTSTACK_GEMINI_STANDALONE_SANDBOX": "off"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.read("provider")["args"]
+        self.assertEqual(args[args.index("--mode") + 1], "accept-edits")
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertIn("command(*)", settings["permissions"]["allow"])
+        self.assertTrue(any("mcp(orrery-mail/" in rule for rule in settings["permissions"]["allow"]))
+
     def test_missing_python_cannot_launch_with_stale_context(self) -> None:
         result = self.run_launcher("codex", self.repo, extra={"AGENTSTACK_PYTHON": "/missing/python"})
         self.assertNotEqual(result.returncode, 0)

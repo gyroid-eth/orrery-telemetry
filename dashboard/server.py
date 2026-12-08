@@ -14706,7 +14706,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root", "dsh_approval_mode",
+        "require_spawn_root", "dsh_approval_mode", "hermes_permission",
     }
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
@@ -14915,6 +14915,7 @@ def do_spawn(payload: dict) -> dict:
         return {"ok": False, "error": "spawn payload must be an object"}
     harness = payload.get("harness")
     dsh_approval_mode = None
+    hermes_permission = None
     if "dsh_approval_mode" in payload:
         if harness != "dsh":
             return {"ok": False, "error": "dsh_approval_mode requires the dsh harness",
@@ -14925,6 +14926,14 @@ def do_spawn(payload: dict) -> dict:
         except ValueError:
             return {"ok": False, "error": "Choose workspace-write, auto-review, or danger-full-access",
                     "error_code": "invalid_dsh_approval_mode"}
+    if "hermes_permission" in payload:
+        if harness != "hermes":
+            return {"ok": False, "error": "hermes_permission requires the hermes harness",
+                    "error_code": "invalid_hermes_permission"}
+        if payload["hermes_permission"] not in ("workspace-write", "danger-full-access"):
+            return {"ok": False, "error": "Choose workspace-write or danger-full-access",
+                    "error_code": "invalid_hermes_permission"}
+        hermes_permission = payload["hermes_permission"]
     if FRESH_MODE:
         if payload.get("require_spawn_root") is True and not _spawn_root_matches(payload.get("dir")):
             return {"ok": False, "error": _SPAWN_ROOT_ERROR, "error_code": "launch_directory"}
@@ -15137,6 +15146,8 @@ def do_spawn(payload: dict) -> dict:
                 + (('--web-search', web_search) if web_search else ())
                 + (('--dsh-approval-mode', dsh_approval_mode) if dsh_approval_mode else ()) + tools_args,
             effort=effort, effort_arg=bool(effort),
+            launcher_env=((("AGENTSTACK_HERMES_PERMISSION", hermes_permission),)
+                          if hermes_permission else ()),
         )
     else:
         return {"ok": False, "error": f"provider not allowed: {provider}"}
