@@ -42,6 +42,10 @@ LEGACY_MAIL_SCAN_COMPLETE=false
 LEGACY_MAIL_DETECTED_LABELS=""
 LEGACY_MAIL_RETIRE_PLANNED=false
 ASSUME_YES="${AGENTSTACK_ASSUME_YES:-0}"
+GEMINI_MCP_CONFIG="${AGENTSTACK_GEMINI_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
+CLAUDE_MCP_ALREADY_CONFIGURED=false
+CLAUDE_MCP_ASKED=false
+CLAUDE_MCP_APPROVED=false
 TIER="tier1"
 TIER_OPTION=""
 DSH_OPT_IN=""
@@ -3296,19 +3300,33 @@ print_claude_mcp_registration_instructions() {
   printf '  %q %q --config %q --mcp-url %q --mail-env %q --backup-dir %q --existing-result %q\n' \
     "$PYTHON_BIN" "$helper" "$CLAUDE_JSON" "$MCP_URL" "$MAIL_ENV" "$BACKUPS_DIR" \
     "$MCP_MERGE_RESULT_FILE" >&2
+  if [[ -x "$BIN_DIR/agentstack-gemini-setup" ]]; then
+    printf '  %q --mcp\n' "$BIN_DIR/agentstack-gemini-setup" >&2
+  fi
 }
 
-confirm_claude_mcp_merge() {
+print_gemini_mcp_registration_instructions() {
+  local helper="$BIN_DIR/agentstack-gemini-setup"
+  warn "Antigravity cannot use Mail until the fixed 'orrery-mail' MCP entry is registered."
+  if [[ -x "$helper" ]]; then
+    printf '  %q --mcp\n' "$helper" >&2
+  else
+    printf '  re-run scripts/install.sh, then: %q --mcp\n' "$helper" >&2
+  fi
+}
+
+confirm_mcp_merge() {
+  local label="$1" path="$2" printer="$3"
   if [[ "$ASSUME_YES" == "1" ]]; then
     return 0
   fi
   if [[ ! -t 0 ]]; then
-    warn "non-interactive shell; skipping Claude MCP user-config merge"
-    print_claude_mcp_registration_instructions
+    warn "non-interactive shell; skipping $label MCP user-config merge"
+    "$printer"
     return 1
   fi
-  printf "Register the fixed 'orrery-mail' entry in %s? Type yes to continue: " \
-    "$CLAUDE_JSON" >&2
+  printf "Register the fixed 'orrery-mail' entry for %s in %s? Type yes to continue: " \
+    "$label" "$path" >&2
   local reply
   read -r reply
   [[ "$reply" == "yes" ]]
@@ -3335,15 +3353,25 @@ safe_merge_claude_mcp() {
   merge_status="$("$PYTHON_BIN" "${merge_args[@]}" --check)"
   if [[ "$merge_status" == "configured" ]]; then
     say "Claude MCP already registered as orrery-mail in $CLAUDE_JSON"
+    CLAUDE_MCP_ALREADY_CONFIGURED=true
+    CLAUDE_MCP_APPROVED=true
     return
   fi
   say "Claude MCP user-config safe-merge dry-run: $CLAUDE_JSON"
   "$PYTHON_BIN" "${merge_args[@]}" --dry-run
   if [[ "$DRY_RUN" == true ]]; then
+    CLAUDE_MCP_APPROVED=true
     return
   fi
 
-  if confirm_claude_mcp_merge; then
+  CLAUDE_MCP_ASKED=true
+  local with_gemini=""
+  if [[ ! -x "$BIN_DIR/agentstack-gemini-setup" ]] || \
+     ! "$BIN_DIR/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; then
+    with_gemini=" and Gemini"
+  fi
+  if confirm_mcp_merge "Claude$with_gemini" "$CLAUDE_JSON" print_claude_mcp_registration_instructions; then
+    CLAUDE_MCP_APPROVED=true
     "$PYTHON_BIN" "${merge_args[@]}" --result-json "$MCP_MERGE_RESULT_FILE"
     if [[ "$ASSUME_YES" == "1" ]]; then
       say "assume-yes: registered orrery-mail in $CLAUDE_JSON"
@@ -3353,9 +3381,56 @@ safe_merge_claude_mcp() {
   fi
 }
 
+safe_merge_gemini_mcp() {
+  if [[ "$TIER" != "tier1" ]]; then
+    return
+  fi
+  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" == "fresh" ]]; then
+    return
+  fi
+  local configured=false approved=false
+  if [[ -x "$BIN_DIR/agentstack-gemini-setup" ]] && \
+     "$BIN_DIR/agentstack-gemini-setup" --check-mcp >/dev/null 2>&1; then
+    configured=true
+  fi
+  if [[ "$DRY_RUN" == true ]]; then
+    if [[ "$configured" == true ]]; then
+      say "Gemini MCP already registered as orrery-mail in $GEMINI_MCP_CONFIG; would update it"
+    else
+      say "Gemini MCP: would ask with the Claude registration approval, or reuse that answer"
+    fi
+    return
+  fi
+  if [[ "$configured" == true ]]; then
+    say "Gemini MCP already registered as orrery-mail in $GEMINI_MCP_CONFIG"
+    "$BIN_DIR/agentstack-gemini-setup" --mcp || return
+    return
+  fi
+  if [[ "$ASSUME_YES" == "1" ]]; then
+    approved=true
+  elif [[ "$CLAUDE_MCP_ALREADY_CONFIGURED" != true && "$CLAUDE_MCP_ASKED" == true ]]; then
+    approved="$CLAUDE_MCP_APPROVED"
+  elif confirm_mcp_merge "Gemini" "$GEMINI_MCP_CONFIG" print_gemini_mcp_registration_instructions; then
+    approved=true
+  fi
+  if [[ "$approved" == true ]]; then
+    "$BIN_DIR/agentstack-gemini-setup" --mcp
+    if [[ "$ASSUME_YES" == "1" ]]; then
+      say "assume-yes: registered orrery-mail in $GEMINI_MCP_CONFIG"
+    fi
+  else
+    if [[ ! -t 0 ]]; then
+      print_gemini_mcp_registration_instructions
+    fi
+    say "Skipped Gemini MCP user-config merge."
+  fi
+}
+
 run_managed_setup() {
-  local label="$1" script_name="$2"
+  local label="$1" script_name="$2" preview_flag="${3:---print}" apply_flag="${4:-}"
   local script_path setup_home
+  local -a apply_args=()
+  [[ -z "$apply_flag" ]] || apply_args+=("$apply_flag")
   if [[ "$DRY_RUN" == true ]]; then
     script_path="$REPO_ROOT/bin/$script_name"
     setup_home="$INSTALL_DIR"
@@ -3365,17 +3440,18 @@ run_managed_setup() {
   fi
 
   say "$label managed setup dry-run:"
-  AGENTSTACK_HOME="$setup_home" AGENTSTACK_TEMPLATE_HOME="$REPO_ROOT" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" --print
+  AGENTSTACK_HOME="$setup_home" AGENTSTACK_TEMPLATE_HOME="$REPO_ROOT" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" "$preview_flag"
   if [[ "$DRY_RUN" == true ]]; then
     return
   fi
 
-  # The engine owns the single consent prompt (including old shared sources).
+  # The engine owns the single consent prompt (including old shared sources); a
+  # non-engine setup script prompts for its own block instead.
   if [[ "$ASSUME_YES" == "1" ]]; then
-    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" --assume-yes || [[ "$?" == 1 ]]
+    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} --assume-yes || [[ "$?" == 1 ]]
     say "assume-yes: applied $label managed setup"
   elif [[ -t 0 ]]; then
-    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" || [[ "$?" == 1 ]]
+    AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" "$script_path" ${apply_args[@]+"${apply_args[@]}"} || [[ "$?" == 1 ]]
   else
     warn "non-interactive shell; skipping $label managed setup"
     say "Skipped $label managed setup."
@@ -3397,12 +3473,15 @@ safe_managed_doc_setups() {
 # that updates each, instead of a generic recommendation that reads as done.
 # Same comparison as agentstack-doctor (the setup scripts' --check).
 report_managed_instructions() {
-  local label script out status all_current=true
+  local label spec script check_flag out status all_current=true
   local -a lines=()
-  for script in agentstack-codex-setup agentstack-claude-setup; do
+  for spec in agentstack-codex-setup:--check agentstack-claude-setup:--check \
+      agentstack-gemini-setup:--check-instructions; do
+    script="${spec%%:*}"
+    check_flag="${spec#*:}"
     status=0
     out="$(AGENTSTACK_HOME="$INSTALL_DIR" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" \
-      "$BIN_DIR/$script" --check 2>&1)" || status=$?
+      "$BIN_DIR/$script" "$check_flag" 2>&1)" || status=$?
     [[ "$status" -eq 0 ]] || all_current=false
     while IFS= read -r label; do
       [[ -n "$label" ]] && lines+=("$label")
@@ -3411,7 +3490,7 @@ $out
 MANAGED_CHECK
   done
   if [[ "$all_current" == true ]]; then
-    say "Managed instructions: current (Codex AGENTS.md and Claude CLAUDE.md match the installed templates)"
+    say "Managed instructions: current (Codex AGENTS.md, Claude CLAUDE.md and Gemini AGENTS.md match the installed templates)"
     return 0
   fi
   say "Runtime updated; managed instructions differ. Agents started now still read the old block:"
@@ -5973,6 +6052,9 @@ install_gemini_provider() {
   fi
   plan "install Gemini integration files and record ownership"
   if [[ "$DRY_RUN" == true ]]; then
+    if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
+      plan "Gemini Mail uses its own consent, or reuses the Claude answer when both are new; AGENTS.md uses the normal managed-setup preview and prompt"
+    fi
     return 0
   fi
   # Gemini records ownership before activating its entry point. On a fresh
@@ -5983,6 +6065,10 @@ install_gemini_provider() {
   fi
   AGENTSTACK_PYTHON="$PYTHON_BIN" /bin/bash "$SCRIPT_DIR/install-gemini-provider.sh" \
     --install-dir "$INSTALL_DIR"
+  if [[ "${AGENTSTACK_RUNTIME_MODE:-legacy}" != fresh ]]; then
+    safe_merge_gemini_mcp
+    run_managed_setup "Gemini AGENTS.md" "agentstack-gemini-setup" --print-instructions --instructions-only
+  fi
 }
 
 write_manifest() {

@@ -510,25 +510,31 @@ def test_user_hook_suppression_requires_both_launch_and_managed_hooks(
     assert not agy._managed_hook_is_loaded(runtime, NAME, cwd)
 
 
-def test_user_instructions_are_instance_only_and_preserve_existing_bytes(tmp_path, monkeypatch):
+def test_user_instructions_follow_the_shared_scope_and_preserve_existing_bytes(tmp_path, monkeypatch):
     install = tmp_path / "install"
     descriptor = install / "connections/local.json"
     descriptor.parent.mkdir(parents=True)
     monkeypatch.setenv("AGENTSTACK_HOME", str(install))
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", "/work/project-a")
     config = tmp_path / "gemini/AGENTS.md"
     config.parent.mkdir()
     outside = b"User notes\r\nLeave these lines as written.\r\n"
     config.write_bytes(outside)
-    agy.configure_user_instructions(config, "install")
-    assert config.read_bytes() == outside
-    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "expected_server_instance_id": "fixture-mail",
-                                           "canonical_project_key": str(tmp_path / "project")})
+    config.chmod(0o600)
+    # Project scope is the default, exactly like the Codex and Claude blocks.
     agy.configure_user_instructions(config, "install")
     generated = config.read_bytes()
     assert generated.startswith(outside)
-    assert b"# Applicability" in generated and b"project_key" not in generated
+    assert b"# Applicability" in generated and b"/work/project-a" in generated
     agy.configure_user_instructions(config, "install")
     assert config.read_bytes() == generated
+    # A cutover to instance scope replaces the known project block.
+    child_resume._atomic_json(descriptor, {"scope_mode": "instance", "expected_server_instance_id": "fixture-mail",
+                                           "canonical_project_key": str(tmp_path / "project")})
+    agy.configure_user_instructions(config, "install")
+    instance_block = config.read_bytes()
+    assert instance_block.startswith(outside)
+    assert b"# Applicability" in instance_block and b"/work/project-a" not in instance_block
     agy.configure_user_instructions(config, "uninstall")
     assert config.read_bytes() == outside
 

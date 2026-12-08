@@ -101,7 +101,9 @@ def test_agents_md_probes_the_installer_default_mail_port() -> None:
 
 def _approval_prompt_count() -> int:
     # One `read -r reply` per confirm_* function, and the managed-setup
-    # confirmation runs once per run_managed_setup call.
+    # confirmation runs once per run_managed_setup call. Gemini MCP reuses the
+    # Claude answer only when both are new; its instruction block uses the same
+    # managed-setup path as Claude and Codex.
     confirms = len(re.findall(r"^confirm_\w+\(\) \{$", INSTALLER, re.M))
     managed_runs = len(re.findall(r'^\s*run_managed_setup "', INSTALLER, re.M))
     assert "confirm_managed_setup()" not in INSTALLER
@@ -110,7 +112,7 @@ def _approval_prompt_count() -> int:
 
 
 def test_docs_share_the_actual_conditional_consent_contract() -> None:
-    assert _approval_prompt_count() == 4  # Maximum approval sites, not a fixed prompt count.
+    assert _approval_prompt_count() == 5  # Maximum approval sites, not a fixed prompt count.
     for name in ('AGENTS.md', 'CLAUDE.md', 'docs/install.en.md', 'docs/getting-started.en.md'):
         assert 'instruction-migration.md#consent' in _read(name)
         assert 'four typed confirmations' not in _read(name)

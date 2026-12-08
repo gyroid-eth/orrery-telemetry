@@ -10,10 +10,14 @@
 # current AGENT_NAME's mode-0600 token file at process start.
 #
 # Usage:
-#   agentstack-gemini-setup             install/update the managed server entry
+#   agentstack-gemini-setup             install/update the managed server, hooks
+#                                        and ~/.gemini/config/AGENTS.md block
 #   agentstack-gemini-setup --check     verify the managed entry without writing
 #   agentstack-gemini-setup --print     print the resulting JSON, change nothing
-#   agentstack-gemini-setup --uninstall remove only the managed server entry
+#   agentstack-gemini-setup --print-instructions  print the managed block
+#   agentstack-gemini-setup --check-instructions  verify the managed block
+#   agentstack-gemini-setup --uninstall remove only what this script manages
+#   agentstack-gemini-setup --assume-yes apply without a prompt (managed install)
 set -euo pipefail
 
 PROG="agentstack-gemini-setup"
@@ -29,21 +33,65 @@ MCP_COMMAND="${AGENTSTACK_GEMINI_MCP_RUNNER:-$AGENTSTACK_HOME/bin/agentstack-gem
 PYTHON_BIN="${AGENTSTACK_PYTHON:-python3}"
 HISTORY_HELPER="$AGENTSTACK_HOME/dashboard/agy_history.py"
 HISTORY_HOOKS="$(dirname "$TARGET")/hooks.json"
+GEMINI_INTERACTIVE="$AGENTSTACK_HOME/hooks/gemini_interactive.py"
 
 mode="install"
-case "${1:-}" in
-  --check) mode="check" ;;
-  --print) mode="print" ;;
-  --uninstall) mode="uninstall" ;;
-  "") ;;
-  *) die "unknown argument: $1 (use --check, --print, or --uninstall)" ;;
-esac
+instructions_only=false
+mcp_only=false
+assume_yes=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check) mode="check" ;;
+    --check-mcp) mode="check-mcp" ;;
+    --check-instructions) mode="check-instructions" ;;
+    --print) mode="print" ;;
+    --print-instructions) mode="print-instructions" ;;
+    --uninstall) mode="uninstall" ;;
+    --mcp) mcp_only=true ;;
+    --instructions-only) instructions_only=true ;;
+    --assume-yes) assume_yes=true ;;
+    *) die "unknown argument: $1 (use --check, --check-mcp, --print, --print-instructions, --check-instructions, --mcp, --instructions-only, or --uninstall)" ;;
+  esac
+  shift
+done
+[[ "$mcp_only" != true || "$instructions_only" != true ]] || \
+  die "--mcp and --instructions-only cannot be combined"
 
-if [[ ( "$mode" == "install" || "$mode" == "check" ) && ! -x "$MCP_COMMAND" ]]; then
-  die "session-bound MCP runner is not installed: $MCP_COMMAND. Re-run the ORRERY installer. See https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md"
-fi
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || [[ -x "$PYTHON_BIN" ]] || \
   die "selected Python is unavailable: $PYTHON_BIN"
+if [[ "$mode" == "print-instructions" || "$mode" == "check-instructions" ]]; then
+  [[ -f "$GEMINI_INTERACTIVE" ]] || \
+    die "managed instruction helper is not installed: $GEMINI_INTERACTIVE. Re-run the ORRERY installer."
+  if [[ "$mode" == "print-instructions" ]]; then
+    exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" print-user-instructions
+  fi
+  exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" \
+    check-user-instructions "$(dirname "$TARGET")/AGENTS.md"
+fi
+
+if [[ "$instructions_only" == true ]]; then
+  [[ -f "$GEMINI_INTERACTIVE" && -f "$AGENTSTACK_HOME/codex/AGENTS.md" ]] || \
+    die "managed instruction files are not installed. Re-run the ORRERY installer."
+  if [[ "$mode" == "install" && "$assume_yes" != true ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "$PROG: non-interactive shell; skipping Gemini instruction update." >&2
+      exit 1
+    fi
+    printf "Apply the managed Gemini instructions to %s? Type yes to continue: " \
+      "$(dirname "$TARGET")/AGENTS.md" >&2
+    read -r reply
+    if [[ "$reply" != "yes" ]]; then
+      echo "$PROG: skipped Gemini instruction update." >&2
+      exit 1
+    fi
+  fi
+  exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" \
+    configure-user-instructions "$mode" "$HISTORY_HOOKS"
+fi
+
+if [[ ( "$mode" == "install" || "$mode" == "check" || "$mode" == "check-mcp" ) && ! -x "$MCP_COMMAND" ]]; then
+  die "session-bound MCP runner is not installed: $MCP_COMMAND. Re-run the ORRERY installer. See https://github.com/gyroid-eth/orrery/blob/master/docs/antigravity.md"
+fi
 
 TMP="$(mktemp -t agentstack-gemini-mcp.XXXXXX)"
 TARGET_TMP="${TARGET}.tmp.$$"
@@ -98,8 +146,8 @@ if mode == "check":
             and entry.get("disabled") is not True):
         raise SystemExit(0)
     raise SystemExit(f"managed '{server_key}' entry is missing, disabled or points to a different command. "
-                     "Review `scripts/install-gemini-provider.sh --dry-run --configure-mcp` from the Telemetry checkout, "
-                     "then run `scripts/install-gemini-provider.sh --configure-mcp` to apply it.")
+                     "Re-run the ORRERY installer (tier1) to apply the managed entry, "
+                     "or run `scripts/install-gemini-provider.sh --configure-mcp` from the Telemetry checkout.")
 
 if mode == "uninstall":
     servers.pop(server_key, None)
@@ -112,21 +160,18 @@ else:
 print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 PY
 
-if [[ "$mode" == "check" ]]; then
+if [[ "$mode" == "check" || "$mode" == "check-mcp" ]]; then
   echo "$PROG: managed '$SERVER_KEY' is configured in $TARGET"
+  if [[ "$mode" == "check" && -f "$GEMINI_INTERACTIVE" && -f "$AGENTSTACK_HOME/codex/AGENTS.md" ]]; then
+    exec env AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$GEMINI_INTERACTIVE" \
+      check-user-instructions "$(dirname "$TARGET")/AGENTS.md"
+  fi
   exit 0
 fi
 
 if [[ "$mode" == "print" ]]; then
   cat "$TMP"
   exit 0
-fi
-
-if [[ -f "$HISTORY_HELPER" ]]; then
-  "$PYTHON_BIN" "$HISTORY_HELPER" configure "$mode" "$HISTORY_HOOKS"
-fi
-if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]]; then
-  AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$AGENTSTACK_HOME/hooks/gemini_interactive.py" configure-user-hooks "$mode" "$HISTORY_HOOKS"
 fi
 
 mkdir -p "$(dirname "$TARGET")"
@@ -136,6 +181,20 @@ fi
 ( umask 077; cat "$TMP"; printf '\n' ) > "$TARGET_TMP"
 chmod 600 "$TARGET_TMP"
 mv -f "$TARGET_TMP" "$TARGET"
+
+if [[ -f "$HISTORY_HELPER" ]]; then
+  "$PYTHON_BIN" "$HISTORY_HELPER" configure "$mode" "$HISTORY_HOOKS"
+fi
+if [[ -f "$AGENTSTACK_HOME/hooks/gemini_interactive.py" ]] && \
+   { [[ "$mcp_only" == true ]] || [[ -f "$AGENTSTACK_HOME/codex/AGENTS.md" ]]; }; then
+  action="configure-user-hooks"
+  [[ "$mcp_only" != true ]] || action="configure-user-hooks-only"
+  if ! AGENTSTACK_HOME="$AGENTSTACK_HOME" "$PYTHON_BIN" "$AGENTSTACK_HOME/hooks/gemini_interactive.py" "$action" "$mode" "$HISTORY_HOOKS"; then
+    printf '%s: managed Antigravity instructions or hooks could not be updated; review %s and re-run\n' \
+      "$PROG" "$(dirname "$TARGET")/AGENTS.md" >&2
+    exit 2
+  fi
+fi
 
 if [[ "$mode" == "uninstall" ]]; then
   echo "$PROG: removed '$SERVER_KEY' from $TARGET"

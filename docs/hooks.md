@@ -73,7 +73,7 @@ macOS の tmux 内では、Claude Code、Codex、dsh、Hermes、Antigravity CLI 
 
 legacy の Claude 子はインストール済みの Bash hook を継承します。legacy の Antigravity は対話型と headless の両方で PreToolUse を設定します。headless の子 worktree に追跡済みの `.agents/hooks.json` がある場合は、プロジェクトの設定を保護するために起動を止めます。
 
-**instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。再開でも使う管理指示は `~/.gemini/config/AGENTS.md` に置きます。
+**instance scope** の Antigravity CLI では、利用者設定のフックが直接起動時の編集を確認します。対話型の管理起動では、利用者フックが起動記録と管理フックを照合し、同じ編集の確認と解放を管理フックに任せます。管理指示は Claude・Codex と同じ共通 block を `~/.gemini/config/AGENTS.md` に書き、project scope でも instance scope でも子を含む全 session がそこから読みます。workspace 側には同じ指示を重ねません。
 
 Codex は有効かつ人がレビュー済みの ORRERY plugin hook を使い、予約は core の共通判定で確認します。
 
