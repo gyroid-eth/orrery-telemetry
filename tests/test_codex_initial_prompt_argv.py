@@ -593,7 +593,8 @@ def _cleanup(tmp_path, screen: str, which: str) -> list[str]:
         + "call_mcp() { :; }\nretire_agent_with_token_file() { :; }\nspawn_note() { printf '%s\\n' \"$1\" >&2; }\n"
         + f"SPAWN_INCIDENT_LOG={shlex.quote(str(tmp_path / 'incidents'))}\nAGENTSTACK_CODEX_UPDATE_WATCH_SECONDS=0\n"
         + "\n".join(_extract(n) for n in ("codex_self_update_on_screen", "codex_update_watch",
-                                          "leave_updating_codex_child", "cleanup_worktree"))
+                                          "leave_updating_codex_child", "cleanup_worktree",
+                                          "child_session_state"))
         + "\n" + body + "\n" + call + "\nwait\n"
     )
     subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=20)
