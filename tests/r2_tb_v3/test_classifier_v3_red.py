@@ -31,7 +31,16 @@ def test_F5_10_global_parent_report_uses_existing_classifier(vector):
     turn.feed({'type':'assistant','message':{'id':'tool-message','stop_reason':'tool_use','content':[
         {'type':'tool_use','id':'call-report','name':'mcp__orrery-mail__send_message','input':arguments}]}})
     if vector['result']!='unknown':
-        payload=receipt(vector.get('receipt_recipients',vector.get('recipients',[7])))
+        if vector['context'] == 'legacy':
+            payload = {
+                'deliveries': [
+                    {'project': '/fixture', 'payload': {'id': 21, 'to': vector['legacy_to']}},
+                ],
+                'count': 1,
+                'verified_sender': True,
+            }
+        else:
+            payload = receipt(vector.get('receipt_recipients', vector.get('recipients', [7])))
         turn.feed({'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'call-report',
             'is_error':vector['result']=='error','content':json.dumps(payload)}]}})
     turn.feed({'type':'assistant','message':{'id':'finished','stop_reason':'end_turn',
