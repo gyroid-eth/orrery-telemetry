@@ -64,8 +64,8 @@ class ClaudeQuotaRoute:
 
         # Check identity before touching the observer. Its file is account-
         # scoped too, and may still contain the prior account's values.
-        if account.reason in {"sign_in_required", "account_identity_changed"}:
-            # Signed out, or the recorded account changed: the observer file has
+        if account.reason in {"sign_in_required", "account_auth_rejected", "account_identity_changed"}:
+            # Missing/rejected credentials or a changed account: the observer file has
             # no account mark of its own, and a session still running under the
             # previous account may keep writing it. Show nothing until the
             # account answers (review of #157).

@@ -101,6 +101,8 @@ class ClaudeAccountQuotaProvider:
         self._token_fingerprint: bytes | None = None
         self._account_identity: str | None = None
         self._identity_unconfirmed = False
+        # Only an ordinary (budgeted) auth rejection can grant one early probe.
+        self._auth_recovery_pending = False
         # How the change was noticed. A changed account record is a real switch;
         # a changed token with no record may only be a refresh, and the route
         # treats the two differently (review of #157).
@@ -119,6 +121,18 @@ class ClaudeAccountQuotaProvider:
             return self._unavailable(now, "sign_in_required")
         fingerprint = hashlib.sha256(token.encode("utf-8")).digest()
         identity = self._read_identity()
+        # A newly renewed token for the same recorded account can recover from
+        # an auth rejection without waiting the entire normal interval. A 429
+        # streak, missing identity, or repeated rotations cannot buy retries.
+        auth_recovery = (
+            self._auth_recovery_pending
+            and self._last_reason == "account_auth_rejected"
+            and self._token_fingerprint is not None
+            and fingerprint != self._token_fingerprint
+            and identity is not None
+            and identity == self._account_identity
+            and not self._rate_limit_failures
+        )
         if self._token_fingerprint is not None:
             if identity and self._account_identity:
                 # Claude Code refreshes its access token routinely; the account
@@ -139,25 +153,30 @@ class ClaudeAccountQuotaProvider:
         self._account_identity = identity
         if self._identity_unconfirmed:
             self._last_reason = self._unconfirmed_reason
-        if now_float < self._next_fetch_at:
+        if now_float < self._next_fetch_at and not auth_recovery:
             return self._retained_or_unavailable(
                 now,
                 self._last_reason or "account_refresh_scheduled",
             )
+        early_recovery = now_float < self._next_fetch_at
+        self._auth_recovery_pending = False
         try:
             payload = self._fetch(token, self.timeout)
         except _AuthRequired:
-            # The same rejected fingerprint is still "sign in required", not
-            # evidence that a different account appeared. Retain only its
-            # digest so the budget-cached answer keeps the same reason.
+            # An existing credential was rejected; this does not establish that
+            # Claude Code is signed out. Clear account-bound observations but
+            # retain the digest to detect a subsequent renewal.
             self._forget_account(
                 identity_unconfirmed=False,
                 preserve_fingerprint=True,
             )
-            self._last_reason = "sign_in_required"
+            self._last_reason = "account_auth_rejected"
+            self._auth_recovery_pending = (
+                not early_recovery and bool(identity) and not self._rate_limit_failures
+            )
             self._schedule(self.fetch_interval_seconds)
             self._log_failure("_AuthRequired")
-            return self._unavailable(now, "sign_in_required")
+            return self._unavailable(now, self._last_reason)
         except _RateLimited as exc:
             exponential = min(
                 self.fetch_interval_seconds * (2 ** self._rate_limit_failures),
@@ -238,9 +257,11 @@ class ClaudeAccountQuotaProvider:
     ) -> None:
         self._last_authenticated = None
         self._last_reason = ""
+        self._auth_recovery_pending = False
         # Identity changes invalidate values, not the machine-wide outbound
         # budget or its 429 streak. Only an authenticated success resets the
-        # exponent, and token rotation must not buy an earlier request.
+        # exponent. An ordinary auth rejection can grant one same-account
+        # recovery probe, never a bypass of rate-limit backoff.
         if not preserve_fingerprint:
             self._token_fingerprint = None
             self._account_identity = None
