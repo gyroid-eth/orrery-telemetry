@@ -142,30 +142,81 @@ def test_guard_actual_tool_owner_proof_negative_is_side_effect_free(tmp_path, kn
 @asynccontextmanager
 async def live(tmp_path):
     async with state(tmp_path) as (runtime, people):
-        with socket.socket() as reservation:
-            reservation.bind(('127.0.0.1', 0));port = reservation.getsockname()[1]
-        assert port not in {8765, 8770, 8781, 8791}
-        log_path = tmp_path / 'guard-http.log'
-        with log_path.open('w') as log:
-            process = subprocess.Popen([sys.executable, '-m', 'agentstack_mail.fresh_cli', 'serve',
-                '--config', str(runtime.root / 'config.json'), '--port', str(port)], stdout=log, stderr=subprocess.STDOUT)
-            try:
-                deadline = time.monotonic() + 20
-                while time.monotonic() < deadline:
-                    assert process.poll() is None, log_path.read_text()
-                    try:
-                        with socket.create_connection(('127.0.0.1', port), timeout=0.1):break
-                    except OSError:await asyncio.sleep(0.1)
-                else:pytest.fail('guard HTTP startup timed out')
-                client = await FreshBoundClient.prepare(runtime.root / 'config.json', people[0]['binding_path'],
-                    f'http://127.0.0.1:{port}/mcp', client_id=str(uuid4()))
-                yield runtime, people, client, process
-            finally:
-                if process.poll() is None:process.terminate()
-                try:process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill();process.wait(timeout=5)
-                assert process.poll() is not None
+        # TCP alone is not readiness: another process can acquire the released
+        # ephemeral port before the CLI binds it. Never send a binding to it.
+        deadline = time.monotonic() + 20
+        for attempt in range(2):
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.1', 0));port = reservation.getsockname()[1]
+            assert port not in {8765, 8770, 8781, 8791}
+            log_path = tmp_path / ('guard-http.log' if not attempt else 'guard-http-retry.log')
+            with log_path.open('w') as log:
+                process = subprocess.Popen([sys.executable, '-m', 'agentstack_mail.fresh_cli', 'serve',
+                    '--config', str(runtime.root / 'config.json'), '--port', str(port)], stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    while time.monotonic() < deadline:
+                        startup = log_path.read_bytes()
+                        code = process.poll()
+                        if code is not None:
+                            # Retry only a proved bind collision, before any
+                            # protocol request, within the original time budget.
+                            bind_address = f"bind on address ('127.0.0.1', {port})".encode()
+                            if (not attempt and bind_address in startup.lower()
+                                    and b'address already in use' in startup.lower()):
+                                break
+                            pytest.fail(f'guard HTTP exited before ready (code={code})')
+                        if f'Uvicorn running on http://127.0.0.1:{port} '.encode() in startup:
+                            client = await FreshBoundClient.prepare(runtime.root / 'config.json', people[0]['binding_path'],
+                                f'http://127.0.0.1:{port}/mcp', client_id=str(uuid4()))
+                            yield runtime, people, client, process
+                            return
+                        await asyncio.sleep(0.1)
+                    else:pytest.fail('guard HTTP startup timed out')
+                finally:
+                    if process.poll() is None:process.terminate()
+                    try:process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill();process.wait(timeout=5)
+                    assert process.poll() is not None
+        pytest.fail('guard HTTP bind collision retry exhausted')
+
+
+def test_live_never_contacts_foreign_listener_on_bind_collision(tmp_path, monkeypatch):
+    original = subprocess.Popen
+    attempts = []
+    with socket.socket() as foreign:
+        def collide(argv, *args, **kwargs):
+            if argv[1:4] == ['-m', 'agentstack_mail.fresh_cli', 'serve']:
+                port = int(argv[argv.index('--port') + 1])
+                attempts.append(port)
+                if len(attempts) == 1:
+                    foreign.bind(('127.0.0.1', port));foreign.listen()
+            return original(argv, *args, **kwargs)
+        monkeypatch.setattr(subprocess, 'Popen', collide)
+        async def run():
+            async with live(tmp_path) as (runtime, people, client, process):
+                assert len(attempts) == 2 and attempts[0] != attempts[1]
+                assert process.poll() is None
+                assert client.context['endpoint'] == f'http://127.0.0.1:{attempts[1]}/mcp'
+        asyncio.run(run())
+        foreign.setblocking(False)
+        with pytest.raises(BlockingIOError):foreign.accept()
+
+
+def test_live_does_not_retry_unrelated_startup_failure(tmp_path, monkeypatch):
+    original = subprocess.Popen
+    attempts = []
+    def fail(argv, *args, **kwargs):
+        if argv[1:4] == ['-m', 'agentstack_mail.fresh_cli', 'serve']:
+            attempts.append(argv)
+            argv = [sys.executable, '-c', 'raise SystemExit(7)']
+        return original(argv, *args, **kwargs)
+    monkeypatch.setattr(subprocess, 'Popen', fail)
+    async def run():
+        with pytest.raises(pytest.fail.Exception, match='exited before ready'):
+            async with live(tmp_path):pytest.fail('unexpected startup')
+    asyncio.run(run())
+    assert len(attempts) == 1
 
 
 async def hook(client, cwd, tool, inputs, *, codex=False, env_changes=None, payload_changes=None):
