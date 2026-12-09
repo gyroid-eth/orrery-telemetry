@@ -1539,3 +1539,83 @@ def test_auth_recovery_never_bypasses_existing_429_backoff():
     now[0] = 1630
     assert provider.read().reason == "account_auth_rejected"
     assert calls == ["first", "first"]
+
+
+def _switched_account_rejected_then_retry_fails(retry_failure, retry_at):
+    """A signs in, the user switches to B, B's token is rejected, then the
+    renewed token's request fails (429 or timeout). Returns what the route
+    shows for that failed retry, the observer, and the pieces to continue."""
+    now = [1000.0]
+    token, identity = ["token-a"], ["account-a"]
+    outcomes = [USAGE_BODY, claude_account._AuthRequired(), retry_failure]
+
+    def fetch(value, timeout):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    account = ClaudeAccountQuotaProvider(
+        token_reader=lambda: token[0], identity_reader=lambda: identity[0],
+        fetch=fetch, clock=lambda: now[0], jitter=lambda maximum: 0,
+    )
+    # The status line still carries account A's windows.
+    observer = _Stub(_ok("claude-statusline"))
+    route = ClaudeQuotaRoute(account, observer, clock=lambda: now[0])
+    assert route.read().source == "claude-account-usage"
+
+    token[0], identity[0] = "token-b", "account-b"
+    now[0] = 1600
+    rejected = route.read()
+    assert rejected.reason == "account_auth_rejected" and rejected.buckets == ()
+
+    token[0] = "token-b-renewed"
+    now[0] = retry_at
+    return route, observer, outcomes, now, route.read()
+
+
+@pytest.mark.parametrize("retry_at", [1630, 2300], ids=["early-recovery", "normal-interval"])
+def test_a_429_after_a_rejected_switch_does_not_show_the_previous_accounts_observer(retry_at):
+    route, observer, _, now, failed = _switched_account_rejected_then_retry_fails(
+        claude_account._RateLimited(0), retry_at)
+    # B has not answered yet: A's status-line values must stay hidden.
+    assert failed.reason == "account_auth_rejected"
+    assert failed.buckets == ()
+    assert failed.source != "claude-statusline"
+
+
+@pytest.mark.parametrize("retry_at", [1630, 2300], ids=["early-recovery", "normal-interval"])
+def test_a_timeout_after_a_rejected_switch_does_not_show_the_previous_accounts_observer(retry_at):
+    route, observer, _, now, failed = _switched_account_rejected_then_retry_fails(
+        TimeoutError("offline"), retry_at)
+    assert failed.reason == "account_auth_rejected"
+    assert failed.buckets == ()
+    assert failed.source != "claude-statusline"
+
+
+def test_the_observer_returns_once_the_new_account_answers_with_an_authenticated_response():
+    now = [1000.0]
+    token, identity = ["token-a"], ["account-a"]
+    outcomes = [USAGE_BODY, claude_account._AuthRequired(), claude_account._RateLimited(0), USAGE_BODY]
+
+    def fetch(value, timeout):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    account = ClaudeAccountQuotaProvider(
+        token_reader=lambda: token[0], identity_reader=lambda: identity[0],
+        fetch=fetch, clock=lambda: now[0], jitter=lambda maximum: 0,
+    )
+    route = ClaudeQuotaRoute(account, _Stub(_ok("claude-statusline")), clock=lambda: now[0])
+    route.read()
+    token[0], identity[0] = "token-b", "account-b"
+    now[0] = 1600
+    assert route.read().reason == "account_auth_rejected"
+    token[0] = "token-b-renewed"
+    now[0] = 1630
+    assert route.read().reason == "account_auth_rejected"
+    now[0] = 1630 + 3600
+    answered = route.read()
+    assert answered.status == "ok" and answered.source == "claude-account-usage"
