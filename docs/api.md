@@ -48,7 +48,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/fs/dir-search` | `q`, `under`（任意） | 作業フォルダ名の検索（API 41） |
 | GET | `/api/agents` | なし | `{ts, agents}` |
 | GET | `/api/machine-resources` | なし | [マシンの状態とブラウザ](#machine-resources) |
-| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（API 77） |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザへのローカル終了要求（API 79） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
@@ -69,8 +69,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
-| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（API 78） |
-| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（API 78） |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザ（API 79） |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザへの終了要求（API 79） |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -87,7 +87,7 @@ Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`p
 
 `POST /api/machine-resources/browsers/close` はループバック接続から一覧の `{"id":"…"}` を受け付けます。登録済みエージェントの子孫として観測され、PID 1 に引き取られた自動化ブラウザで、持ち主の終了を確認できた場合が対象です。終了要求の直前に持ち主とプロセスの実体を再確認し、対象に SIGTERM を一度送ります。HTTP 200 の `{"ok":true,"state":"signal_sent"}` はシグナルの送信結果です。ループバック以外の接続は 403、対象が消えた場合は 404、持ち主やその終了を確認できない場合など、停止条件を満たさない場合は 409 を返します。プロセス一覧やシグナル送信を利用できない場合は 503 を返します。
 
-API 78 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
+API 79 では、手元の Dashboard のループバック接続から `/api/peer-relay/<machine>` を両方のパスの先頭に付けて呼べます。`<machine>` は `/api/peer-snapshot` の `peer_id` です。Peer Mail が mTLS で接続を認証し、接続先の Dashboard が自身の計測結果を返し、終了条件を再確認します。POST には同じ peer の GET で得た `id` を使います。接続先のマシンリソース API または中継が未対応なら 404 `machine_resources_unsupported`、接続先の Peer Mail に接続できなければ 503 `peer_relay_unavailable`、接続先の Dashboard に接続できなければ 503 `dashboard_unavailable` を返します。対象が消えた場合は 404 `browser_not_found` を返します。
 
 中継した終了要求が 503 を返した場合は、宛先で処理済みの可能性があるため、再試行する前にブラウザ一覧を取得し直してください。
 

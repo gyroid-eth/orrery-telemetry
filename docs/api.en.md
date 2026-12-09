@@ -47,7 +47,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/fs/dir-search` | `q`, optional `under` | work folder name search (API 41) |
 | GET | `/api/agents` | none | `{ts, agents}` |
 | GET | `/api/machine-resources` | none | [Machine resources and browsers](#machine-resources) |
-| POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (API 77) |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (API 79) |
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
@@ -68,8 +68,8 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
-| GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (API 78) |
-| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (API 78) |
+| GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (API 79) |
+| POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (API 79) |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -86,7 +86,7 @@ Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `
 
 Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close` over a loopback connection. A browser qualifies if it was observed as a descendant of a registered agent, has been adopted by PID 1, and its owner has been confirmed to have exited. The endpoint rechecks the owner and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A non-loopback connection returns 403, and a vanished process returns 404. Unverified ownership, an unavailable roster, and other unmet cleanup conditions return 409. Unavailable process or signal facilities return 503.
 
-In API 78, prefix either endpoint path with `/api/peer-relay/<machine>` on the local Dashboard over loopback. Use the peer's `peer_id` from `/api/peer-snapshot` as `<machine>`. Peer Mail authenticates the connection with mTLS, and the destination Dashboard supplies the measurements and checks whether the browser can be closed. Use an `id` from the same peer's GET. An unsupported peer relay or machine-resources endpoint returns 404 `machine_resources_unsupported`. Unreachable Peer Mail returns 503 `peer_relay_unavailable`, and an unavailable destination Dashboard returns 503 `dashboard_unavailable`. A vanished browser returns 404 `browser_not_found`.
+In API 79, prefix either endpoint path with `/api/peer-relay/<machine>` on the local Dashboard over loopback. Use the peer's `peer_id` from `/api/peer-snapshot` as `<machine>`. Peer Mail authenticates the connection with mTLS, and the destination Dashboard supplies the measurements and checks whether the browser can be closed. Use an `id` from the same peer's GET. An unsupported peer relay or machine-resources endpoint returns 404 `machine_resources_unsupported`. Unreachable Peer Mail returns 503 `peer_relay_unavailable`, and an unavailable destination Dashboard returns 503 `dashboard_unavailable`. A vanished browser returns 404 `browser_not_found`.
 
 If a relayed close returns 503, refresh the browser list before retrying because the destination may have processed the request.
 
