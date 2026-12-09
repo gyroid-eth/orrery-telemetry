@@ -37,7 +37,13 @@
 1. 切り替え前の agent session や常駐 bot は新しく起動し直します。
 2. `"$HOME_DIR/bin/agentstack-cutover" preflight --home "$HOME_DIR" --json` を実行し、**`cutover.result == "not-needed"`** と **`cutover.reason == "ALREADY_INSTANCE"`**（および `database.scope_mode == "instance"`）を確認します（**注意**: 切り替え後も JSON 最上位の `result` は `"ready"` のままです。必ず `cutover.result` と `cutover.reason` を見てください）。続けて `agentstack-mailctl status`・`agentstack-doctor`・`agentstack-selftest` で疎通を確かめます。
 3. 切り替え後も、切り替え前の `project_key` は元の project に属していた agent の宛先として引き続き使えます（Mail が旧キーの由来表を保持します）。
-4. `$HOME_DIR/scope-migration-backups/run-*` は非公開（`0700` / `0600`）のまま保管します。
+4. 切り替え後の agent は次のように動きます。
+   - 終了した agent を Dashboard から再開（resume）できます。
+   - 切り替え後に起動した子は、旧 `project_key` を付けて呼んでも Mail を使えます。task を受け取り、報告を送れます。
+   - 切り替え時の名簿にある名前は、新しい agent に使えません。記号だけが違う綴り（`Green-Pond` と `GreenPond`）も同じ名前です。
+
+   resume が `Claude Mail could not be unretired; refusing resume` で止まる、または子が `The agent does not match the original Mail project.` で断られるときは、Mail と Dashboard が古い版です。`./scripts/install.sh --update-mail` で Mail を更新し、Dashboard を再起動します。
+5. `$HOME_DIR/scope-migration-backups/run-*` は非公開（`0700` / `0600`）のまま保管します。
 
 ## 失敗したとき
 
