@@ -1103,6 +1103,13 @@ function row(e){
 function chip(x){
  const label=(x.kind==='image'?'Image · ':'File · ')+x.label;
  if(typeof x.ref!=='string'||!REF.test(x.ref))return make('span','conversation-chip '+x.kind,label);
+ if(x.format==='html'&&!relayPrefix){
+  const link=make('a','conversation-chip file previewable',label);
+  link.href='/view/conversation/html?'+new URLSearchParams({name:baseName,ref:x.ref});
+  link.target='_blank';link.rel='noopener noreferrer';
+  link.title='Open in browser';link.setAttribute('aria-label','Open '+x.label+' in browser');
+  return link;
+ }
  const b=make('button','conversation-chip '+x.kind+' previewable',label);b.type='button';
  b.setAttribute('aria-label','Preview '+x.label);b.onclick=()=>openPreview(x);return b;
 }

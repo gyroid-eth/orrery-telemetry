@@ -484,8 +484,13 @@ def test_conversation_source_has_no_html_sinks():
     assert "img.src=url;" in source
     source = source.replace('img.src=pngSource(v);', '').replace("img.src='';", '')
     source = source.replace('const url=URL.createObjectURL(attachment.file)', '').replace('img.src=url;', '')
-    # The one link is Save's hidden download anchor to the object URL it made
-    # from the bytes the preview already shows.
+    # HTML opens at the fixed, owner-authenticated navigation route.
+    chip = source.split('function chip(x){', 1)[1].split('\nfunction ', 1)[0]
+    html_link = "link.href='/view/conversation/html?'+new URLSearchParams({name:baseName,ref:x.ref});"
+    assert html_link in chip and source.count(html_link) == 1
+    assert "link.target='_blank';link.rel='noopener noreferrer';" in chip
+    source = source.replace(html_link, '', 1)
+    # Save's hidden download anchor uses an object URL for the shown bytes.
     assert source.count('.href') == 1 and source.count('createObjectURL') == 1
     assert 'a.href=saveUrl;' in source and 'saveUrl=URL.createObjectURL(blob());' in source
     source = source.replace('a.href=saveUrl;', '').replace('saveUrl=URL.createObjectURL(blob());', '')
