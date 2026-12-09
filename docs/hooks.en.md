@@ -246,6 +246,18 @@ The official `SessionStart` hook still records history receipts. It is separate 
 
 Codex Desktop uses a further, separate plugin hook / Bridge lifecycle. See [Codex App integration](https://github.com/gyroid-eth/orrery/blob/master/docs/en/codex-app.md) for details.
 
+### Approve again in `/hooks` after a plugin update
+
+The ORRERY plugin has the three `PreToolUse` hooks below. When a plugin update changes a hook, Codex asks for approval again. After the update, approve all three in Codex's `/hooks` and start a new Codex process. Until then, these checks do not run.
+
+| matcher | What it checks |
+| --- | --- |
+| `apply_patch` | Reservations for the files a patch writes |
+| shell (`Bash`, `exec_command`, `shell_command`, `shell`) | Reservations for files written by output redirection, `tee`, and `sed` in-place edits |
+| shell (the same four) | Refuses model credential reads and `tmux kill-server` without `-L` / `-S` |
+
+Codex children take over the user's approvals and disables when they start or resume. Normally a child does not need approving again.
+
 ## Related documentation
 
 - [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md)

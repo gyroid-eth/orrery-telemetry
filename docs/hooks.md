@@ -263,6 +263,18 @@ shell hook は、ファイルへの直接の出力リダイレクト、`tee` の
 
 Codex Desktop はさらに別の plugin hook / Bridge lifecycle を使います。詳しくは [Codex App 統合](https://github.com/gyroid-eth/orrery/blob/master/docs/codex-app.md)を参照してください。
 
+### plugin を更新したら `/hooks` で承認し直す
+
+ORRERY plugin の `PreToolUse` は次の 3 つです。plugin を更新して hook が変わると、Codex は承認をやり直すよう求めます。更新の後は Codex の `/hooks` で 3 つとも承認し、新しい Codex process を起動してください。承認するまで、これらの確認は働きません。
+
+| matcher | 確認すること |
+| --- | --- |
+| `apply_patch` | patch で書く file の予約 |
+| shell（`Bash`・`exec_command`・`shell_command`・`shell`） | 出力リダイレクト・`tee`・`sed` のインプレース編集で書く file の予約 |
+| shell（同じ 4 つ） | model の鍵の読み取りと、`-L` / `-S` のない `tmux kill-server` を拒否 |
+
+Codex の子は、起動と再開のときに利用者の承認と無効化を引き継ぎます。ふつうは子で承認し直す必要はありません。
+
 ## 関連文書
 
 - [インストール](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-install.md)

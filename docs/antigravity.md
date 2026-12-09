@@ -63,6 +63,7 @@ server や top-level key があっても、管理する `orrery-mail` だけを�
 CLI の既定値を `AGENTSTACK_GEMINI_MODEL` / `AGENTSTACK_GEMINI_EFFORT` で明示すると、core installer が env.sh に保存し、再インストールでも引き継ぎます。
 共有の effort に保存できるのは `low`、`medium`、`high` です。従来の `xhigh` が保存されている場合は、有効な値を指定するか、installer を `AGENTSTACK_GEMINI_EFFORT=` 付きで再実行してこの設定だけをクリアできます。空欄なら通常の CLI は既定の `high` を使います。`--reset-settings` は保存済みの既定値をまとめて初期化します。
 起動コマンドで指定した有効な値は保存値より優先します。対応モデルで事前登録済み adapter に明示的に渡す `xhigh` は利用できます。
+CLI では、`AGENTSTACK_GEMINI_MODEL` がなければ `gemini-4-neon-high` を使います。Dashboard の候補は、`AGENTSTACK_GEMINI_MODELS` があればその一覧、なければ `agy models` が読めればその一覧、どちらもなければ `gemini-4-neon-high`・`gemini-4-neon-medium`・`gemini-4-neon-low` です。`agy` が一時的に失敗したときは、前に読めた一覧を使い続けます。Dashboard で model を省くと、候補の先頭を使います。一覧があるときは、一覧にない model での起動を断ります。Antigravity が黙って別の model で動くのを防ぐためです。
 
 ## 稼働中のターンへの入力証明
 

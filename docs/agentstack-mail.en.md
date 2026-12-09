@@ -144,6 +144,7 @@ Direct loopback connections (such as top-level Claude Code connected directly to
   - Reservation hooks read `$AGENTSTACK_HOME/protected-roots.json` (managed via `agentstack-protected-roots`) immediately before edits and match physical absolute paths.
 - **project scope (legacy, preserved on existing installs)**:
   - Existing **project scope** installations (`scope_mode: "project"`) are left unchanged by normal installs and updates. Omitting `project_key` returns `MIGRATION_REQUIRED`, and legacy protection settings continue to apply until cutover.
+  - You can name the project explicitly for an approved contact as `Name@/project/path`. The path may contain periods (`BlueLake@/work/project.v2`). Mail resolves symlinks, matches the path against a registered project, and delivers nothing if any To, CC or BCC recipient cannot be confirmed.
   - To switch an existing `project scope` installation to `instance scope`, use `agentstack-cutover` (`preflight` / `run --dry-run` / `run` / `rollback`) — see [Switch from project scope to instance scope](instance-scope-cutover.en.md). For read-only low-level inspection you can also run `agentstack-scope-migrate plan [--json]`, which writes nothing and returns `ready` / `blocked` / `unknown` (exit code 0 / 2 / 3); see [Preflight and low-level scope migration reference](scope-migration-preflight.en.md).
 
 ## Installation and lifecycle
@@ -167,6 +168,26 @@ The rendered runner owns crash recovery. A live PID with the wrong command,
 a healthy endpoint without the owned PID
 file, or an endpoint reporting another database is refused rather than stopped
 or reused.
+
+When a running managed runner has its port open but fails the health check,
+`start` and `status` add the result of the last probe, as in
+`(last probe: timeout)`. Results include `timeout`, an HTTP status such as
+`HTTP 503`, `MCP error`, and `database mismatch`. While the port is still
+closed, no probe result is added.
+
+### Fetching the inbox and removing old messages
+
+- With `since_id`, `fetch_inbox` returns only messages with a greater ID.
+  When `include_bodies` is `false` (the default), bodies are not read from the
+  database.
+- By default no message is removed from the database. Pass
+  `AGENTSTACK_MAIL_RETENTION_READ_DAYS` (days) to the Mail process to remove,
+  a little at a time every hour, messages older than that which everyone has
+  read and whose required acknowledgements (acks) are all in. In a database
+  whose `messages` table has a `reply_to` column, messages with replies are
+  kept. The standard Mail `messages` table has no such column. The Git archive
+  keeps the history.
+- A newly created SQLite database reclaims free pages a little at a time.
 
 ### Daemon logs
 

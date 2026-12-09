@@ -151,6 +151,7 @@ ORRERY Mail は **instance scope**（新しい方式）を本線とします。�
 - **project scope（古い方式・既存環境で維持）**:
   - 既存の **project scope** 環境（`install-state.json` がある、`--update-mail`、`connections/local.json` が `project`）は通常の installer / updater では変更せず、`scope_mode: "project"` のまま維持します。
   - project scope で `project_key` / `human_key` を省略または空にすると `MIGRATION_REQUIRED` を返します。従来の明示指定と従来の保護フォルダ設定が引き続き適用されます。
+  - 承認済みの相手には、`名前@/project のパス` で project を明示して送れます。パスにピリオドがあってもかまいません（`BlueLake@/work/project.v2`）。Mail は symlink を解決して登録済みの project と照合し、宛先・CC・BCC のどれかを確かめられなければ配送しません。
   - 既存の project scope 環境を instance scope へ切り替えるには `agentstack-cutover` を使います。
 
 ### 保護フォルダ台帳（`agentstack-protected-roots`）
@@ -185,6 +186,22 @@ health check、短命な operation lock を追加します。
 command の異なる live な PID、owned PID file のない健全な endpoint、
 別の database を報告する endpoint は、止められたり再利用されたりせず、
 拒否されます。
+
+動いている管理下の runner が port を開いているのに health の確認に失敗したとき、
+`start` と `status` は最後の確認の結果を `(last probe: timeout)` のように添えます。
+結果は `timeout`、`HTTP 503` などの HTTP status、`MCP error`、`database mismatch`
+などです。port がまだ閉じているときは添えません。
+
+### 受信箱の取得と古い message の削除
+
+- `fetch_inbox` に `since_id` を渡すと、その ID より大きい message だけを返します。
+  `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
+- 既定では message を DB から消しません。Mail の process に
+  `AGENTSTACK_MAIL_RETENTION_READ_DAYS`（日数）を渡すと、それより古く、全員が既読にし、
+  要る確認応答（ack）もそろった message を 1 時間ごとに少しずつ消します。`messages` に
+  `reply_to` 列がある DB では、返信が付いた message は残します。標準の Mail の
+  `messages` にはこの列がありません。Git の archive には履歴が残ります。
+- 新しく作った SQLite DB は、空いたページを少しずつ回収します。
 
 ### 常駐サービスのログ
 

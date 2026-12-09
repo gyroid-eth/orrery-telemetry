@@ -37,7 +37,13 @@ The command returns `status: "CUTOVER_COMPLETE"`, `backup: "<path>"`, and `resta
 1. Start agent sessions and persistent bots again as fresh sessions.
 2. Run `"$HOME_DIR/bin/agentstack-cutover" preflight --home "$HOME_DIR" --json` and check **`cutover.result == "not-needed"`** and **`cutover.reason == "ALREADY_INSTANCE"`** (plus `database.scope_mode == "instance"`). **Note**: top-level `result` remains `"ready"` even after cutover—always check `cutover.result` and `cutover.reason`. Then run `agentstack-mailctl status`, `agentstack-doctor`, and `agentstack-selftest`.
 3. Previous `project_key` values remain usable as destination qualifiers for agents that belonged to those projects (Mail retains the legacy key mapping).
-4. Keep `$HOME_DIR/scope-migration-backups/run-*` private (`0700` / `0600`).
+4. Agents after the cutover behave as follows.
+   - An agent that has ended can be resumed from the Dashboard.
+   - A child started after the cutover can use Mail even when it calls with an old `project_key`. It receives its task and can send its report.
+   - Names on the cutover roster cannot be taken by a new agent. Spellings that differ only in punctuation (`Green-Pond` and `GreenPond`) count as the same name.
+
+   If resume stops with `Claude Mail could not be unretired; refusing resume`, or a child is refused with `The agent does not match the original Mail project.`, Mail and the Dashboard may be an older version. If so, update Mail with `./scripts/install.sh --update-mail` and restart the Dashboard. The current version returns the same text when unretire fails or when the agent's old project does not match.
+5. Keep `$HOME_DIR/scope-migration-backups/run-*` private (`0700` / `0600`).
 
 ## After a failure
 

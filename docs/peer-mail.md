@@ -123,6 +123,21 @@ WSL2 NAT 環境など直接到達できない対向マシンへは、macOS 側�
 
 ---
 
-## 7. 既知の制限
+## 7. 別の機械の agent を操作する機能と、要る更新
+
+次の機能は、相手の機械の Mail がその中継を許している必要があります。両方の機械の ORRERY Telemetry を更新し、Mail を再起動してください（[稼働中の ORRERY Mail を更新する](agentstack-mail-update.md)）。相手が古いときは、右の列のとおりになります。API 73 は Telemetry の API の世代（`GET /api/version` の `api`）です。
+
+| 機能 | 更新が要る機械 | 相手が古いとき |
+| --- | --- | --- |
+| 別の機械の agent を子の親にする（起動 API の `parent` に `名前@機械`） | 子を起こす機械（API 73 以上）と、親の機械の Mail | 起動を断ります（`remote_parent_upgrade_required`） |
+| 別の機械の agent の role を変える | 両方（API 73 以上） | 中継が断られ、role は変わりません |
+| 別の機械の agent を Exit する | 両方 | 今まで通り、別の機械からは止められません。止めてよいかは agent のいる機械が決め、スマホと同じ 1 回限りの許可を取ります |
+| 別の機械の端末へ Tab・Backspace・Ctrl-C・文字を送る。断ったときは理由を返す | agent のいる機械 | 矢印・Enter・Esc だけが届きます |
+| 別の機械の端末を見る側の大きさに合わせ、PageUp・PageDown・wheel で遡る | agent のいる機械の ORRERY と Telemetry、見る側の ORRERY | 今まで通り、大きさは合わせず遡りのキーも送りません |
+| ネットワーク図やスマホのグラフで、同じ別の機械の 2 人を結ぶ線から Mail を開く | 両方 | その Mail は開けません |
+
+---
+
+## 8. 既知の制限
 
 別のコンピューターの Reader では、16 MiB を超える PDF・動画は開けません。

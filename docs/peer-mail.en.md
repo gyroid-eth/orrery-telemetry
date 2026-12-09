@@ -123,6 +123,21 @@ Run a self-contained two-server mTLS loopback check (never touching `~/.agentsta
 
 ---
 
-## 7. Known limitations
+## 7. Operating agents on another machine, and what needs updating
+
+These features need the other machine's Mail to allow the relay they use. Update ORRERY Telemetry on both machines and restart Mail ([Update a running ORRERY Mail service](agentstack-mail-update.en.md)). When the other machine is older, the right-hand column applies. API 73 is Telemetry's API generation (`api` in `GET /api/version`).
+
+| Feature | Machines to update | When the other machine is older |
+| --- | --- | --- |
+| Make an agent on another machine the parent of a child (`parent` set to `name@machine` in the launch API) | The machine that starts the child (API 73 or later) and the parent machine's Mail | The launch is refused (`remote_parent_upgrade_required`) |
+| Change the role of an agent on another machine | Both (API 73 or later) | The relay is refused and the role stays as it was |
+| Exit an agent on another machine | Both | As before, it cannot be stopped from another machine. The agent's own machine decides whether it may stop, with the same one-use permission as the phone |
+| Send Tab, Backspace, Ctrl-C and characters to a terminal on another machine; a refused key comes back with its reason | The agent's machine | Only arrows, Enter and Esc arrive |
+| Fit a terminal on another machine to the viewer's size, and scroll back with PageUp, PageDown and the wheel | ORRERY and Telemetry on the agent's machine, ORRERY on the viewer's machine | As before, the size is not fitted and the scroll keys are not sent |
+| Open Mail from the line between two agents on the same other machine, in the network graph or the phone graph | Both | That Mail does not open |
+
+---
+
+## 8. Known limitations
 
 A Reader on another machine cannot open PDFs or videos larger than 16 MiB.
