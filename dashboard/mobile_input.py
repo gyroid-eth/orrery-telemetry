@@ -48,6 +48,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'commit':{'epoch','intent','confirmation'},'cancel':{'epoch','intent'},'status':{'epoch','intent'},
             'image':{'epoch','choice','revision','image'},'file':{'epoch','choice','revision','file'},
             'keys':{'epoch','choice','revision','key'},'interrupt':{'epoch','choice','revision'},
+            'queue':{'epoch','action'},
             'session':{'epoch','action'}}
 KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c',
       'pageup','pagedown','wheelup','wheeldown'}
@@ -73,6 +74,13 @@ def request_fields(operation,payload,*,fresh=None,steer=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    if operation=='queue':
+        action=payload.get('action')
+        if not _matches(EPOCH,payload.get('epoch')):return False
+        if action!='capability':
+            if (action not in ('queue','queue-status','promote') or not plain_steer_text(payload.get('text'))
+                    or not _matches(HEX,payload.get('choice')) or not _matches(HEX,payload.get('revision'))):return False
+            fields|={'choice','revision','text'}
     if operation=='preview':
         fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
         if 'cols' in payload or 'rows' in payload:fields|={'cols','rows'}
@@ -347,6 +355,13 @@ class InputClient:
             self.fresh=value['api']==34
             return value
         if value['epoch']!=payload['epoch']: raise InputUnavailable('input_epoch_changed')
+        if operation=='queue':
+            if payload['action']=='capability':
+                valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
+            else:
+                valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
+            if not valid:raise InputUnavailable('input_response_invalid')
+            return value
         if operation=='session':
             return _session_response(value,payload['action'])
         if operation=='targets':

@@ -404,6 +404,9 @@ def test_peer_relay_end_to_end_get_head_and_post(tmp_path: Path, monkeypatch: py
         # POST allowlisted terminal endpoints including X-Orrery-Steer
         post_cases = [
             ("/view/terminal/preview", {"epoch": "a" * 32, "choice": "b" * 64}, {}),
+            ("/view/terminal/queue", {"epoch": "a" * 32, "action": "capability"}, {}),
+            ("/view/terminal/queue", {"epoch": "a" * 32, "action": "promote", "choice": "b" * 64,
+                                      "revision": "c" * 64, "text": "Check this"}, {}),
             ("/view/terminal/commit", {"epoch": "a" * 32, "intent": "c" * 64, "confirmation": "d" * 64}, {}),
             ("/view/terminal/steer", {"text": "continue"}, {"X-Orrery-Steer": "1", "X-ORRERY-Mobile-Steer": "1"}),
             ("/view/terminal/file", {"epoch": "a" * 32, "file": {"format": "txt", "data": "YWJj"}}, {}),

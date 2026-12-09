@@ -100,6 +100,7 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
         "/view/terminal/keys",
         "/view/terminal/interrupt",
         "/view/terminal/steer",
+        "/view/terminal/queue",
         "/view/terminal/approve",
         "/view/terminal/answer",
         "/view/terminal/escape",
