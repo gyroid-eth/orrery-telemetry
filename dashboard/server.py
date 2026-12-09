@@ -17169,7 +17169,7 @@ def _collect_local_peer_edges(db_path: str, known_labels: set[str], limit: int =
                 return []
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
             retired_clause = "r.retired_at IS NULL AND " if "retired_at" in cols else ""
-            s_prog = "COALESCE(s.program, '')" if "program" in cols else "''"
+            s_prog = "COALESCE(program, '') = 'peer-mail' OR " if "program" in cols else ""
             r_prog = "COALESCE(r.program, '')" if "program" in cols else "''"
             rows = conn.execute(
                 f"SELECT m.id, s.name AS sender_name, r.name AS recipient_name,"
@@ -17177,9 +17177,10 @@ def _collect_local_peer_edges(db_path: str, known_labels: set[str], limit: int =
                 f" FROM messages m JOIN agents s ON m.sender_id = s.id"
                 f" JOIN message_recipients mr ON mr.message_id = m.id"
                 f" JOIN agents r ON mr.agent_id = r.id"
-                f" WHERE ({s_prog} = 'peer-mail' OR instr(s.name, '@') > 0)"
+                # Resolve the senders once so messages can use the sender index.
+                f" WHERE m.sender_id IN (SELECT id FROM agents WHERE {s_prog}instr(name, '@') > 0)"
                 f" AND {retired_clause}{r_prog} != 'peer-mail' AND instr(r.name, '@') = 0"
-                f" ORDER BY m.created_ts DESC, m.id DESC LIMIT ?",
+                " ORDER BY m.created_ts DESC, m.id DESC, mr.agent_id ASC LIMIT ?",
                 (max(limit * 2, limit),),
             ).fetchall()
     except sqlite3.Error:
