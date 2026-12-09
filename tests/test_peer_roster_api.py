@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import http.client, json, socket, sqlite3, ssl, sys, threading, urllib.request
+import contextlib, http.client, json, socket, sqlite3, ssl, sys, threading, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -113,6 +113,65 @@ def test_mtls_get_agents_roster_and_authz(tmp_path: Path, monkeypatch: pytest.Mo
             assert exc_info.value.status == 403 and exc_info.value.code == "NOT_AUTHORIZED"
     finally:
         if mock_dash is not None: mock_dash.shutdown(); mock_dash.server_close()
+
+
+@pytest.mark.parametrize("with_program", [False, True])
+def test_local_peer_edges_keep_the_same_order_and_filter_old_schemas(tmp_path: Path, with_program: bool) -> None:
+    path = tmp_path / "fixture.sqlite3"
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE agents (id INTEGER PRIMARY KEY, name TEXT, retired_at TEXT);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, sender_id INTEGER, subject TEXT, created_ts TEXT);
+            CREATE TABLE message_recipients (message_id INTEGER, agent_id INTEGER);
+            CREATE INDEX messages_sender_created ON messages(sender_id, created_ts DESC);
+            CREATE INDEX recipients_message ON message_recipients(message_id);
+            INSERT INTO agents VALUES (1,'Remote@Fixture',NULL), (2,'Local',NULL),
+                (3,'Retired','2026-01-01'), (4,'Other@Elsewhere',NULL), (5,'SecondLocal',NULL),
+                (6,'DirectoryOnly',NULL);
+            INSERT INTO messages VALUES (1,1,'first','2026-05-01 00:00:00'),
+                (2,1,'second','2026-05-01 00:00:00'), (3,4,'unknown peer','2026-05-01 00:00:01'),
+                (4,2,'local only','2026-05-01 00:00:02'),
+                (5,6,'no qualified sender','2026-05-01 00:00:03');
+            INSERT INTO message_recipients VALUES (1,2),(2,5),(2,3),(2,2),(3,2),(4,2),(5,2);
+        """)
+        if with_program:
+            db.execute("ALTER TABLE agents ADD COLUMN program TEXT")
+            db.execute("UPDATE agents SET program='peer-mail' WHERE id=6")
+    peers = server._collect_local_peer_edges(str(path), {"Fixture"})
+    assert [(edge["id"], edge["from_name"], edge["to_name"]) for edge in peers] == [
+        (2, "Remote", "Local"), (2, "Remote", "SecondLocal"), (1, "Remote", "Local")
+    ]
+
+
+@pytest.mark.parametrize("analyzed", [False, True])
+def test_peer_edge_limit_breaks_recipient_ties_by_agent_id(tmp_path: Path, analyzed: bool) -> None:
+    path = tmp_path / "fixture.sqlite3"
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE agents (id INTEGER PRIMARY KEY, name TEXT, program TEXT, retired_at TEXT);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY, sender_id INTEGER, subject TEXT, created_ts INTEGER);
+            CREATE TABLE message_recipients (message_id INTEGER NOT NULL, agent_id INTEGER NOT NULL,
+                PRIMARY KEY(message_id, agent_id));
+            CREATE INDEX idx_messages_sender_created ON messages(sender_id, created_ts DESC);
+            CREATE INDEX idx_messages_created_ts ON messages(created_ts);
+            CREATE INDEX idx_message_recipients_agent_message ON message_recipients(agent_id,message_id);
+            CREATE INDEX idx_message_recipients_agent ON message_recipients(agent_id);
+            INSERT INTO agents VALUES (1,'Remote@Fixture','peer-mail',NULL), (2,'LocalA','codex',NULL),
+                (3,'LocalB','codex',NULL), (4,'LocalSender','codex',NULL);
+        """)
+        db.executemany("INSERT INTO messages VALUES (?,4,'local',?)", ((i, i) for i in range(1, 1001)))
+        db.executemany("INSERT INTO message_recipients VALUES (?,2)", ((i,) for i in range(1, 1001)))
+        db.executemany("INSERT INTO messages VALUES (?,1,'peer',?)", ((i, i) for i in range(1001, 1051)))
+        db.executemany("INSERT INTO message_recipients VALUES (?,3)", ((i,) for i in range(1001, 1051)))
+        # Insert the smaller agent ID second, so rowid and the primary key disagree.
+        db.execute("INSERT INTO message_recipients VALUES (1001,2)")
+        if analyzed:
+            db.execute("ANALYZE")
+    for limit in (50, 51):
+        edges = server._collect_local_peer_edges(str(path), {"Fixture"}, limit=limit)
+        expected = [(i, "LocalB") for i in range(1050, 1001, -1)]
+        expected.extend([(1001, "LocalA"), (1001, "LocalB")][:limit - 49])
+        assert [(edge["id"], edge["to_name"]) for edge in edges] == expected
 
 
 def test_dashboard_peer_snapshot_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
