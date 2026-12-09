@@ -487,6 +487,47 @@ def test_switching_to_antigravity_hides_tools_and_labels_effort_choices(phone, m
     assert 'browser' not in posted and 'browser_mode' not in posted
 
 
+def test_switching_claude_models_uses_the_new_models_default_effort(phone):
+    _, js, wait, state = phone
+    source = {
+        'dirs':[{'path':'/workspace', 'label':'Workspace'}],
+        'providers':[{
+            'id':'claude', 'label':'Claude', 'efforts':['low', 'medium', 'high', 'xhigh'],
+            'models':[
+                {'id':'claude-opus-5-5', 'default':True, 'effort_default':'medium'},
+                {'id':'claude-fable-5-1', 'effort_default':'high'},
+            ],
+            'harnesses':[{'id':'claude-code', 'available':True, 'default':True}],
+        }],
+    }
+    launches = []
+
+    def launch(body):
+        launches.append(body)
+        return {'ok':True, 'child_name':'FixtureCurie'}
+
+    relay = MobileSpawn(lambda: source, launch, None)
+    state['spawn_catalog'] = relay.catalog('fixture', configurable=True)
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    assert js("document.querySelector('#spawn-model-name').textContent") == 'claude-opus-5-5'
+    js("""document.querySelector('#spawn-model-chip').click();
+        [...document.querySelectorAll('#spawn-model-list .spawn-model-choice')]
+          .find(row => row.title === 'claude-fable-5-1').querySelector('input').click();
+        document.querySelector('#spawn-settings-close').click();
+        const task=document.querySelector('#spawn-task');task.value='Review the workspace.';
+        task.dispatchEvent(new Event('input'));
+        document.querySelector('#spawn-editor').requestSubmit();""")
+    state['spawn_receipt'] = {'state':'ready', 'name':'FixtureCurie'}
+    js("document.querySelector('#spawn-confirm').click()")
+    wait("document.querySelector('#spawn-notice').textContent.includes('is ready')")
+    [posted] = [body for operation, body in state['calls'] if operation == 'spawn']
+    relay.launch('fixture', posted)
+    [forwarded] = launches
+    assert (forwarded['model'], forwarded['effort']) == ('claude-fable-5-1', 'high')
+    assert posted['effort'] is None
+
+
 @pytest.mark.parametrize('chosen', [None, 'low'])
 def test_antigravity_preselects_the_catalog_effort_and_launches(phone, chosen):
     _, js, wait, state = phone

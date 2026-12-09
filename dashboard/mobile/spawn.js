@@ -662,7 +662,7 @@
     const first = next.effort_required ? 'Choose effort' : 'Default';
     fill(effort, [['', first], ...entries]);
     if (next.efforts.includes(previous)) effort.value = previous;
-    else if (next.efforts.includes(next.default_effort)) effort.value = next.default_effort;
+    else if (next.effort_required === true && next.efforts.includes(next.default_effort)) effort.value = next.default_effort;
     $('spawn-effort-field').hidden = !entries.length;
     syncEffort();
     canReview();
