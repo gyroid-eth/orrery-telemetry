@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Set as AbstractSet
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set as AbstractSet
 from concurrent.futures import Future
 from contextlib import closing, suppress
 from dataclasses import dataclass
@@ -45,6 +45,7 @@ MACHINE_BROWSER_CLOSE_PATH = MACHINE_RESOURCES_PATH + "/browsers/close"
 _MACHINE_RESOURCE_PATHS = {MACHINE_RESOURCES_PATH, MACHINE_BROWSER_CLOSE_PATH}
 RECIPIENT_PATH = "/v1/recipient"
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
+DELIVERY_ID_REQUIRED_MESSAGE = "delivery_id must be a non-empty string (<=128 chars)."
 MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
     ("◆", "diamond", "solid", "local", "#f2b65a"),
     ("▲", "triangle", "dashed", "peer-a", "#68b6d6"),
@@ -1181,7 +1182,30 @@ class PeerMailRuntime:
         with self._handler_lock:
             loop = self._loop
             handler = self._inbound_handler
-        return self._run_inbound(loop, handler, peer_label, payload)
+        if handler is None or "recipients" not in payload:
+            return self._run_inbound(loop, handler, peer_label, payload)
+
+        recipients = payload["recipients"]
+        if not isinstance(recipients, list) or not recipients or not all(isinstance(item, dict) for item in recipients):
+            return 400, {"error": "INVALID_ARGUMENT", "message": "recipients must be a non-empty list of objects."}
+
+        async def deliver_batch() -> tuple[int, dict[str, Any]]:
+            common = {key: value for key, value in payload.items() if key != "recipients"}
+            results = []
+            for recipient in recipients:
+                status, body = await handler(
+                    peer_label,
+                    {
+                        **common,
+                        "delivery_id": recipient.get("delivery_id"),
+                        "recipient_name": recipient.get("recipient_name"),
+                        "recipient_kind": recipient.get("recipient_kind", "to"),
+                    },
+                )
+                results.append({"status": status, "body": body})
+            return 200, {"results": results}
+
+        return self._run_inbound(loop, deliver_batch)
 
     def _dispatch_recipient(self, name: str) -> tuple[int, dict[str, Any]]:
         with self._handler_lock:
@@ -1539,46 +1563,97 @@ class PeerMailRuntime:
         self._started = False
         self.server.stop()
 
-    def send_to_peer(
+    async def send_to_peer(
         self,
         *,
         peer_label: str,
         sender_name: str,
-        recipient_name: str,
+        recipients: Sequence[tuple[str, str]],
         subject: str,
         body_md: str,
-        recipient_kind: str = "to",
         importance: str = "normal",
         ack_required: bool = False,
         thread_id: str | None = None,
         topic: str | None = None,
-        delivery_id: str | None = None,
         wake: str | None = None,
-        deadline: float | None = None,
-    ) -> dict[str, Any]:
-        if recipient_kind not in {"to", "cc"}:
-            raise ValueError(f"recipient_kind must be 'to' or 'cc', got {recipient_kind!r}")
-        if wake is not None and wake not in {"all", "to", "none"}:
-            raise ValueError(f"wake must be 'all', 'to', or 'none', got {wake!r}")
-        req_id = delivery_id or str(uuid.uuid4())
-        payload: dict[str, Any] = {
-            "delivery_id": req_id,
+        deadline: float,
+    ) -> list[dict[str, Any] | PeerMailDeliveryError]:
+        common: dict[str, Any] = {
             "sender_name": sender_name,
-            "recipient_name": recipient_name,
-            "recipient_kind": recipient_kind,
             "subject": subject,
             "body_md": body_md,
             "importance": importance,
             "ack_required": bool(ack_required),
         }
         if thread_id is not None:
-            payload["thread_id"] = thread_id
+            common["thread_id"] = thread_id
         if topic is not None:
-            payload["topic"] = topic
+            common["topic"] = topic
         if wake is not None:
-            payload["wake"] = wake
-        response = self.client.deliver(peer_label, payload, deadline=deadline)
-        return {"delivery_id": req_id, **response}
+            common["wake"] = wake
+        addresses = [
+            {"delivery_id": str(uuid.uuid4()), "recipient_name": name, "recipient_kind": kind}
+            for name, kind in recipients
+        ]
+
+        async def post(payload: dict[str, Any]) -> dict[str, Any]:
+            posting = threading.Event()
+            try:
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    return await asyncio.to_thread(
+                        self.client.deliver, peer_label, payload, deadline=deadline, on_post=posting.set
+                    )
+            except TimeoutError as exc:
+                if posting.is_set():
+                    raise PeerMailDeliveryError.unconfirmed(peer_label) from exc
+                raise PeerMailDeliveryError.unreachable(peer_label, "delivery deadline elapsed") from exc
+
+        def delivery_outcome(
+            address: dict[str, str], body: dict[str, Any], status: int = 200
+        ) -> dict[str, Any] | PeerMailDeliveryError:
+            if 200 <= status < 300 and body.get("status") == "Delivered":
+                return {"delivery_id": address["delivery_id"], **body}
+            if 400 <= status < 500:
+                return PeerMailDeliveryError(
+                    str(body.get("error") or f"HTTP_{status}"),
+                    str(body.get("message") or f"Peer '{peer_label}' returned HTTP {status}."),
+                    status=status,
+                )
+            return PeerMailDeliveryError.unconfirmed(peer_label)
+
+        outcomes: list[dict[str, Any] | PeerMailDeliveryError] = []
+        if len(addresses) > 1:
+            try:
+                response = await post({**common, "recipients": addresses})
+            except PeerMailDeliveryError as exc:
+                # Older servers require a top-level delivery_id and reject the
+                # batch before writing anything. Oversize batches also fail pre-delivery.
+                rejects_batch = (
+                    exc.status == 400 and exc.code == "INVALID_ARGUMENT" and str(exc) == DELIVERY_ID_REQUIRED_MESSAGE
+                ) or (exc.status == 413 and exc.code == "PAYLOAD_TOO_LARGE")
+                if not rejects_batch:
+                    return [exc] * len(addresses)
+            else:
+                results = response.get("results")
+                if not isinstance(results, list) or len(results) != len(addresses):
+                    return [PeerMailDeliveryError.unconfirmed(peer_label)] * len(addresses)
+                for address, result in zip(addresses, results):
+                    status = result.get("status") if isinstance(result, dict) else None
+                    body = result.get("body") if isinstance(result, dict) else None
+                    if type(status) is int and isinstance(body, dict):
+                        outcomes.append(delivery_outcome(address, body, status))
+                    else:
+                        outcomes.append(PeerMailDeliveryError.unconfirmed(peer_label))
+                return outcomes
+
+        for address in addresses:
+            try:
+                response = await post({**common, **address})
+            except PeerMailDeliveryError as exc:
+                outcomes.append(exc)
+            else:
+                outcomes.append(delivery_outcome(address, response))
+        return outcomes
 
     def __enter__(self) -> "PeerMailRuntime":
         self.start()

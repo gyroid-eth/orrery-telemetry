@@ -116,11 +116,12 @@ from .storage import (
 )
 from .peer_mail import (
     AGENT_NAME_PATTERN as _PEER_AGENT_NAME_PATTERN,
+    DELIVERY_ID_REQUIRED_MESSAGE,
     VALID_IMPORTANCE as _PEER_VALID_IMPORTANCE,
     PeerMailDeliveryError,
     PeerMailRuntime,
 )
-from .peer_mail_https import PEER_DELIVERY_BUDGET_SECONDS
+from .peer_mail_https import PEER_DELIVERY_BUDGET_SECONDS, PEER_DELIVERY_UNCONFIRMED
 
 
 class _PeerNullContext:
@@ -5793,54 +5794,47 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         wake_val: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], PeerMailDeliveryError | None]:
         deadline = time.monotonic() + PEER_DELIVERY_BUDGET_SECONDS
+        recipients_by_peer: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for name, peer_label, kind in targets:
+            recipients_by_peer[peer_label].append((name, kind))
 
-        async def deliver_target(rcpt_name: str, peer_label: str, rcpt_kind: str) -> dict[str, Any] | PeerMailDeliveryError:
-            try:
-                async with asyncio.timeout(deadline - time.monotonic()):
-                    return await asyncio.to_thread(
-                        runtime.send_to_peer,
-                        peer_label=peer_label,
-                        sender_name=sender_name_val,
-                        recipient_name=rcpt_name,
-                        recipient_kind=rcpt_kind,
-                        subject=subject_val,
-                        body_md=body_val,
-                        importance=importance_val,
-                        ack_required=ack_required_val,
-                        thread_id=thread_id_val,
-                        topic=topic_val,
-                        wake=wake_val,
-                        deadline=deadline,
-                    )
-            except PeerMailDeliveryError as exc:
-                return exc
-            except TimeoutError:
-                return PeerMailDeliveryError(
-                    "PEER_UNREACHABLE",
-                    f"Peer machine '{peer_label}' did not respond before the delivery deadline; retry sending later.",
-                    status=503,
-                )
-
-        # One slow peer must not consume the wait budget of the other recipients.
-        outcomes = await asyncio.gather(*(deliver_target(*target) for target in targets))
+        outcomes = await asyncio.gather(*(
+            runtime.send_to_peer(
+                peer_label=peer_label,
+                sender_name=sender_name_val,
+                recipients=recipients,
+                subject=subject_val,
+                body_md=body_val,
+                importance=importance_val,
+                ack_required=ack_required_val,
+                thread_id=thread_id_val,
+                topic=topic_val,
+                wake=wake_val,
+                deadline=deadline,
+            )
+            for peer_label, recipients in recipients_by_peer.items()
+        ))
+        outcomes_by_peer = {label: iter(results) for label, results in zip(recipients_by_peer, outcomes)}
         delivered: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         first_exc: PeerMailDeliveryError | None = None
-        for (rcpt_name, peer_label, rcpt_kind), outcome in zip(targets, outcomes):
+        for rcpt_name, peer_label, rcpt_kind in targets:
+            outcome = next(outcomes_by_peer[peer_label])
             if isinstance(outcome, PeerMailDeliveryError):
                 exc = outcome
-                if first_exc is None:
+                # An all-peer failure must surface an unconfirmed delivery
+                # before any retryable error from other recipients.
+                if first_exc is None or (
+                    exc.code == PEER_DELIVERY_UNCONFIRMED and first_exc.code != PEER_DELIVERY_UNCONFIRMED
+                ):
                     first_exc = exc
-                err_msg = str(exc)
-                if not err_msg.startswith(f"{exc.code}:"):
-                    err_msg = f"{exc.code}: {err_msg}"
                 errors.append(
                     {
                         "project": f"peer:{peer_label}",
                         "recipient": f"{rcpt_name}@{peer_label}",
                         "kind": rcpt_kind,
                         "error": exc.code,
-                        "message": err_msg,
+                        "message": exc.message_with_code,
                         "recoverable": exc.code == "PEER_UNREACHABLE",
                     }
                 )
@@ -5865,7 +5859,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         ) -> tuple[int, dict[str, Any]]:
             delivery_id = payload.get("delivery_id")
             if not isinstance(delivery_id, str) or not delivery_id.strip() or len(delivery_id.strip()) > 128:
-                return 400, {"error": "INVALID_ARGUMENT", "message": "delivery_id must be a non-empty string (<=128 chars)."}
+                return 400, {"error": "INVALID_ARGUMENT", "message": DELIVERY_ID_REQUIRED_MESSAGE}
             delivery_id = delivery_id.strip()
 
             sender_name = payload.get("sender_name")
@@ -7630,7 +7624,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 if peer_errors and not peer_deliveries and first_peer_exc is not None:
                     raise ToolExecutionError(
                         first_peer_exc.code,
-                        peer_errors[0]["message"],
+                        first_peer_exc.message_with_code,
                         recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
                     ) from first_peer_exc
                 result_peer: dict[str, Any] = {
@@ -8233,7 +8227,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if peer_errors and not deliveries and first_peer_exc is not None:
                 raise ToolExecutionError(
                     first_peer_exc.code,
-                    peer_errors[0]["message"],
+                    first_peer_exc.message_with_code,
                     recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
                 ) from first_peer_exc
 
@@ -8437,7 +8431,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                 if peer_errors and not peer_deliveries and first_peer_exc is not None:
                     raise ToolExecutionError(
                         first_peer_exc.code,
-                        peer_errors[0]["message"],
+                        first_peer_exc.message_with_code,
                         recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
                     ) from first_peer_exc
                 primary_payload = dict(peer_deliveries[0]["payload"])
@@ -8635,7 +8629,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if peer_reply_errors and not deliveries and first_peer_exc is not None:
                 raise ToolExecutionError(
                     first_peer_exc.code,
-                    peer_reply_errors[0]["message"],
+                    first_peer_exc.message_with_code,
                     recoverable=(first_peer_exc.code == "PEER_UNREACHABLE"),
                 ) from first_peer_exc
 

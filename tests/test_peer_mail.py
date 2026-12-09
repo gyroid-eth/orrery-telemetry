@@ -979,6 +979,49 @@ def test_unreachable_peer_fails_fast_with_sleep_message(tmp_path: Path) -> None:
     assert "may be asleep or disconnected; retry sending later" in str(exc_info.value)
 
 
+@pytest.mark.parametrize("timeout", [10.0, 0.5], ids=["slow-receipt", "unconfirmed"])
+def test_peer_delivery_waits_for_receipt(tmp_path: Path, timeout: float) -> None:
+    sender_cert = generate_self_signed_ip_cert(tmp_path / "send.pem", tmp_path / "send.key", bind_ip="127.0.0.1")
+    peer_cert = generate_self_signed_ip_cert(tmp_path / "peer.pem", tmp_path / "peer.key", bind_ip="127.0.0.1")
+    received = []
+    reply = threading.Event()
+
+    def on_deliver(peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        received.append(payload["delivery_id"])
+        reply.wait(timeout=2.5)
+        return 200, {"status": "Delivered", "id": 1}
+
+    with PeerMailHttpsServer(
+        bind_ip="127.0.0.1",
+        port=0,
+        cert_path=peer_cert["cert_path"],
+        key_path=peer_cert["key_path"],
+        peers=[
+            PeerEndpoint("sender", "https://127.0.0.1:19999", sender_cert["cert_path"], sender_cert["cert_sha256"])
+        ],
+        on_deliver=on_deliver,
+    ) as server:
+        client = PeerMailHttpsClient(
+            cert_path=sender_cert["cert_path"],
+            key_path=sender_cert["key_path"],
+            peers=[PeerEndpoint("peer", server.base_url, peer_cert["cert_path"], peer_cert["cert_sha256"])],
+            timeout=timeout,
+            retry_delay=0,
+        )
+        payload = {"delivery_id": "test-delivery"}
+        try:
+            if timeout == 10.0:
+                assert client.deliver("peer", payload) == {"status": "Delivered", "id": 1}
+            else:
+                with pytest.raises(PeerMailDeliveryError) as error:
+                    client.deliver("peer", payload)
+                assert error.value.code == "PEER_DELIVERY_UNCONFIRMED"
+                assert "retry" not in str(error.value).lower()
+        finally:
+            reply.set()
+    assert received == ["test-delivery"]
+
+
 # ---------------------------------------------------------------------------
 # 4. mTLS Security & Deduplication
 # ---------------------------------------------------------------------------
@@ -1154,19 +1197,22 @@ def test_e2e_remote_rejects_attachments_and_bcc_and_preserves_cc(
     assert node_a.call("fetch_inbox", {"project_key": node_a.project_key, "agent_name": "PolicyLocalGuard"}) == []
     assert node_b.call("fetch_inbox", {"project_key": node_b.project_key, "agent_name": "PolicyRemoteB"}) == []
 
-    # 3. Remote cc preserves recipient kind='cc'
+    # 3. A peer batch preserves cc and reports an unknown recipient separately.
     cc_res = node_a.call(
         "send_message",
         {
             "project_key": node_a.project_key,
             "sender_name": "PolicySenderA",
             "to": ["PolicyLocalGuard"],
-            "cc": ["PolicyRemoteB@peer-b"],
+            "cc": ["NoPolicyRecipient@peer-b", "PolicyRemoteB@peer-b"],
             "subject": "CC preservation",
             "body_md": "Remote recipient is CC",
         },
     )
     assert cc_res["count"] == 2
+    assert [(error["recipient"], error["error"]) for error in cc_res["errors"]] == [
+        ("NoPolicyRecipient@peer-b", "RECIPIENT_NOT_FOUND"),
+    ]
     inbox_b = node_b.call(
         "fetch_inbox",
         {"project_key": node_b.project_key, "agent_name": "PolicyRemoteB", "include_bodies": True},
@@ -1312,13 +1358,33 @@ def test_peer_label_colliding_with_existing_project_slug_fails_closed(tmp_path: 
 
 def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Path) -> None:
     # Keep TCP open without answering TLS, as when a tunnel to a sleeping peer stalls.
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sleeping_peer:
+    mcp_port, https_port = _free_ports(2)
+    cert_a = generate_self_signed_ip_cert(tmp_path / "a.pem", tmp_path / "a.key", bind_ip="127.0.0.1")
+    cert_b = generate_self_signed_ip_cert(tmp_path / "b.pem", tmp_path / "b.key", bind_ip="127.0.0.1")
+    cert_down = generate_self_signed_ip_cert(tmp_path / "down.pem", tmp_path / "down.key", bind_ip="127.0.0.1")
+    received = []
+
+    def on_deliver(peer_label: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if "delivery_id" not in payload:
+            # A server predating batch delivery.
+            return 400, {"error": "INVALID_ARGUMENT", "message": "delivery_id must be a non-empty string (<=128 chars)."}
+        received.append(payload["recipient_name"])
+        return 200, {"status": "Delivered", "id": len(received)}
+
+    healthy_peer = PeerMailHttpsServer(
+        bind_ip="127.0.0.1",
+        port=0,
+        cert_path=cert_b["cert_path"],
+        key_path=cert_b["key_path"],
+        peers=[
+            PeerEndpoint("host-a", f"https://127.0.0.1:{https_port}", cert_a["cert_path"], cert_a["cert_sha256"])
+        ],
+        on_deliver=on_deliver,
+    )
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sleeping_peer, healthy_peer:
         sleeping_peer.bind(("127.0.0.1", 0))
         sleeping_peer.listen()
         sleeping_peer.settimeout(8)
-        mcp_port, https_port = _free_ports(2)
-        cert_a = generate_self_signed_ip_cert(tmp_path / "a.pem", tmp_path / "a.key", bind_ip="127.0.0.1")
-        cert_b = generate_self_signed_ip_cert(tmp_path / "b.pem", tmp_path / "b.key", bind_ip="127.0.0.1")
         (tmp_path / "peer-mail.json").write_text(
             json.dumps(
                 {
@@ -1333,9 +1399,14 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
                     "peers": {
                         "peer-down": {
                             "base_url": f"https://127.0.0.1:{sleeping_peer.getsockname()[1]}",
+                            "ca_cert_path": cert_down["cert_path"],
+                            "cert_sha256": cert_down["cert_sha256"],
+                        },
+                        "peer-up": {
+                            "base_url": healthy_peer.base_url,
                             "ca_cert_path": cert_b["cert_path"],
                             "cert_sha256": cert_b["cert_sha256"],
-                        }
+                        },
                     },
                 }
             ),
@@ -1366,7 +1437,10 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
                     project_key=node.project_key,
                     agent_name=sender["name"],
                     registration_token=sender["registration_token"],
-                    to=[recipient["name"], "Ghost@peer-down", "Other@peer-down"],
+                    to=[
+                        recipient["name"], "Ghost@peer-down", "Other@peer-down",
+                        "Third@peer-down", "Available@peer-up",
+                    ],
                     subject="Mixed partial",
                     body_md="Keep local receipt",
                 )
@@ -1383,13 +1457,35 @@ def test_mixed_local_and_unreachable_peer_preserves_local_delivery(tmp_path: Pat
                     assert inbox[0]["body_md"] == "Keep local receipt"
                     result = pending.result()
 
-            assert result["count"] == 1
+            assert result["count"] == 2
             assert result["deliveries"][0]["project"] == node.project_key
             assert result["deliveries"][0]["payload"]["to"] == [recipient["name"]]
+            assert result["deliveries"][1]["payload"]["to"] == ["Available@peer-up"]
+            assert received == ["Available"]
             assert [(error["recipient"], error["error"]) for error in result["errors"]] == [
                 ("Ghost@peer-down", "PEER_UNREACHABLE"),
                 ("Other@peer-down", "PEER_UNREACHABLE"),
+                ("Third@peer-down", "PEER_UNREACHABLE"),
             ]
+            # Three recipients take one connection and one retry in total.
+            sleeping_peer.setblocking(False)
+            retry, _ = sleeping_peer.accept()
+            retry.close()
+            with pytest.raises(BlockingIOError):
+                sleeping_peer.accept()
+
+            fallback = node.call(
+                "send_message",
+                {
+                    "project_key": node.project_key,
+                    "sender_name": sender["name"],
+                    "to": ["First@peer-up", "Second@peer-up"],
+                    "subject": "Legacy peer",
+                    "body_md": "Deliver both recipients",
+                },
+            )
+            assert fallback["count"] == 2
+            assert received == ["Available", "First", "Second"]
 
             ok, error = node.call_raw(
                 "send_message",
