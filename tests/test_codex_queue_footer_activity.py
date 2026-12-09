@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -36,6 +37,13 @@ def test_queued_input_keeps_live_work():
     parsed = server._parse_runtime(_WORK + "\n" + _QUEUE + _composer())
     assert _activity(parsed) == ("work", 1592, "26m32s")
     assert parsed["pane_model"] == "GPT-6.1-Sol"
+
+
+@pytest.mark.parametrize(("width", "elapsed"), [(200, 34), (120, 36)], ids=["200", "120"])
+def test_codex_0172_capture_keeps_work_with_queued_inputs(width, elapsed):
+    capture = Path(__file__).with_name("fixtures") / f"codex-0.172-queue-{width}.txt"
+    parsed = server._parse_runtime(capture.read_text(encoding="utf-8"))
+    assert _activity(parsed) == ("work", elapsed, f"{elapsed}s")
 
 
 def test_space_separated_model_footer_keeps_work_and_context():
