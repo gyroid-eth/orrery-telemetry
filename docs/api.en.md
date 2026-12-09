@@ -47,7 +47,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/fs/dir-search` | `q`, optional `under` | work folder name search (API 41) |
 | GET | `/api/agents` | none | `{ts, agents}` |
 | GET | `/api/machine-resources` | none | [Machine resources and browsers](#machine-resources) |
-| POST | `/api/machine-resources/browsers/close` | `{id}` | Request automation browser termination (API 76) |
+| POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (API 77) |
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
@@ -72,15 +72,15 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 
 ## Machine resources
 
-The standard Dashboard advertises `machine_resources: true` in API 76 on macOS and Linux/WSL. Each request applies to the host that serves it.
+The standard Dashboard advertises `machine_resources: true` in API 77 on macOS and Linux/WSL. Each request applies to the host that serves it.
 
-`GET /api/machine-resources` shares each sample for about 4.5 seconds. The `ts` field is the sample time in Unix seconds. The `pressure` object contains `cores`, the one-minute `load1`, `load_per_core`, `memory_available_bytes`, `memory_total_bytes`, `tmp_free_bytes`, and `tmp_total_bytes`. Unavailable values are `null`. macOS estimates available memory from free, inactive and speculative pages. Linux uses `MemAvailable`.
+`GET /api/machine-resources` shares each sample for about 4.5 seconds. During a refresh, it returns the last sample immediately when one is available. The `ts` field is the sample time in Unix seconds. The `pressure` object contains `cores`, the one-minute `load1`, `load_per_core`, `memory_available_bytes`, `memory_total_bytes`, `tmp_free_bytes`, and `tmp_total_bytes`. Unavailable values are `null`. macOS estimates available memory from free, inactive and speculative pages. Linux uses `MemAvailable`.
 
-Each `browsers` row contains `id`, `pid`, `kind` (`headless`, `automation` or `chrome`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
+Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. The list includes headless Chromium browsers and browsers with `--remote-debugging-port`, `--remote-debugging-pipe`, or `--enable-automation`. Observed process ancestry establishes ownership. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
 
-Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close`. The browser must have been observed under an agent process and subsequently adopted by PID 1. A worktree path can support display attribution. The endpoint checks the owner's absence and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A vanished process returns 404, a browser that fails the cleanup conditions returns 409, and unavailable process or signal facilities return 503.
+Send the displayed `{"id":"…"}` to `POST /api/machine-resources/browsers/close` over a loopback connection. The browser must have been adopted by PID 1. A browser qualifies if its owner is unknown or the known owner has exited. The endpoint checks these conditions and the current process identity, then sends one SIGTERM to the automation browser. HTTP 200 with `{"ok":true,"state":"signal_sent"}` acknowledges the signal. A non-loopback connection returns 403, a vanished process returns 404, a browser that fails the cleanup conditions returns 409, and unavailable process or signal facilities return 503.
 
-`saturation_reasons` lists active thresholds. `load` requires a per-core load of at least 1.5, `memory` requires less than 5% available memory, and `tmp` requires less free space than the smaller of 1 GiB or 5% of capacity. After 60 seconds of sustained pressure, the host sends one Mail alert to a parentless local agent with a running child. The Mail lists processes with the highest CPU or RSS and their agent owners where known.
+`saturation_reasons` lists active thresholds. `load` requires a per-core load of at least 1.5, `memory` requires less than 5% available memory, and `tmp` requires less free space than the smaller of 1 GiB or 5% of capacity. After 60 seconds of sustained pressure, the host sends one Mail alert to a parentless local agent with a running child. A definite Mail rejection lets the host try the next candidate. The host can send a new alert after five continuous minutes of healthy measurements for every threshold. The Mail lists processes with the highest CPU or RSS and their agent owners where known.
 
 ## Computer use API
 
@@ -106,7 +106,7 @@ curl -s http://127.0.0.1:8770/api/version
 ```
 
 ```json
-{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":76}
+{"name":"orrery-telemetry","version":"2026.09.16.1","session_action_revision":true,"scope_mode":"instance","machine_resources":true,"api":77}
 ```
 
 See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/telemetry-install.md#version) for version resolution order.

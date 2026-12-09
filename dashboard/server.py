@@ -57,7 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 76
+API_GENERATION = 77
 # Mode admission is shared with hooks and operator/service entry points.
 import runpy as _runtime_runpy
 _MODE_API = _runtime_runpy.run_path(str(Path(__file__).resolve().parents[1] / 'bin/lib/runtime_client.py'))
@@ -11026,13 +11026,20 @@ _parent_env_memo: dict[str, tuple[str, str]] = {}
 _parent_env_lock = threading.Lock()
 
 
-def _stall_parent(name: str, generation: str) -> str:
+def _stall_parent(name: str, generation: str) -> str | None:
     with _parent_env_lock:
         hit = _parent_env_memo.get(name)
         if hit and hit[0] == generation:
             return hit[1]
-    env = _tmux(["show-environment", "-t", "=" + name, "PARENT_AGENT"]).strip()
-    parent = env.removeprefix("PARENT_AGENT=") if env.startswith("PARENT_AGENT=") else ""
+    env = _tmux_observed(["show-environment", "-t", "=" + name, "PARENT_AGENT"])
+    if env is None:
+        return None
+    env = env.strip()
+    if env in ("", "-PARENT_AGENT"):
+        return ""
+    if not env.startswith("PARENT_AGENT="):
+        return None
+    parent = env.removeprefix("PARENT_AGENT=")
     if parent:
         with _parent_env_lock:
             _parent_env_memo[name] = (generation, parent)
@@ -11058,6 +11065,8 @@ def _provider_stall_samples(human_samples=None):
             if not _tmux_row_state(name, session, agent, tree)[2]:
                 continue
             parent = _stall_parent(name, _provider_generation(session))
+            if parent is None:
+                continue
             human = human_samples is not None and parent and session.get("mail_disabled") != "1"
             if not human and native != "codex":
                 continue
@@ -14230,6 +14239,8 @@ def _mcp_send_rejected(method: str, text: str) -> bool:
                     "Pass the shared project key from your managed instructions.")
         or text == "Recipient is not accepting messages."
         or text.startswith("Contact approval required for recipients: ")
+        or re.fullmatch(r"Agent '[A-Za-z0-9_.-]+' is retired and no longer accepts new messages\. "
+                       r"Use unretire_agent to restore it first\.", text)
         or re.fullmatch(r"Invalid argument value: sender_token does not match registered token for agent '[A-Za-z0-9]+'\. Check that all parameters have valid values\.", text)
     )
 
@@ -18569,6 +18580,10 @@ class Handler(BaseHTTPRequestHandler):
         if close_browser and (FRESH_MODE or GLOBAL_MODE or not machine_resources.SUPPORTED):
             self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             return
+        if close_browser and not _is_loopback_client(self.client_address[0]):
+            self.close_connection = True
+            self._send(403, b'{"ok":false,"error":"loopback_required"}', "application/json; charset=utf-8")
+            return
         if path == '/api/mobile-serve':
             self._phone_serve()
             return
@@ -18992,7 +19007,7 @@ _WSL_ANCHOR: dict = {"controller": None}
 
 
 def _tmux_observed(args: list[str]) -> str | None:
-    """tmux output, "" when no server runs (nothing to see), None on failure.
+    """tmux output, "" for observed absence, None on failure.
 
     `_tmux` returns "" for both, and a failed observation must not read as
     "every agent has exited".
@@ -19004,6 +19019,9 @@ def _tmux_observed(args: list[str]) -> str | None:
     if out.returncode == 0:
         return out.stdout
     err = (out.stderr or "").strip().lower()
+    if args[0] == "show-environment":
+        # A missing session or server cannot confirm a session's lineage.
+        return "" if err == "unknown variable: parent_agent" else None
     # Only "there is no server" is a measurement of nothing running. A socket
     # that exists but cannot be opened (permission denied, ...) is not.
     if err == "no sessions" or err.startswith("no server running on ") or (
@@ -19068,14 +19086,17 @@ def _machine_saturation_claim():
 
 
 def _clear_machine_saturation():
-    _machine_saturation_claim().unlink(missing_ok=True)
+    claim = _machine_saturation_claim()
+    for rejected in claim.parent.glob(f"{claim.name}-rejected-*"):
+        rejected.unlink(missing_ok=True)
+    claim.unlink(missing_ok=True)
 
 
-def _notify_machine_saturation(values, reasons, heavy):
+def _notify_machine_saturation(values, reasons, heavy, roster):
     claim = _machine_saturation_claim()
     if os.path.lexists(claim):
         return
-    agents, sessions = _machine_agents(machine_resources.processes() or {})
+    agents, sessions = roster
     if not sessions:
         return
     live = {name for name, agent in agents.items() if agent.pid and sessions[name]["mail_disabled"] != "1"}
@@ -19084,7 +19105,10 @@ def _notify_machine_saturation(values, reasons, heavy):
     supervisors = sorted({parent for parent in parents.values() if parents.get(parent) == ""})
     retired = _retired_names(_project_key()) if supervisors else set()
     for name in supervisors:
-        token = _runtime_agent_token(name) if name not in retired else ""
+        rejected = claim.with_name(f"{claim.name}-rejected-{name}")
+        if name in retired or rejected.exists():
+            continue
+        token = _runtime_agent_token(name)
         if not token:
             continue
         # Claim before sending. A lost reply can follow a committed Mail write.
@@ -19093,6 +19117,10 @@ def _notify_machine_saturation(values, reasons, heavy):
         except FileExistsError:
             return
         os.close(fd)
+        if rejected.exists():
+            # Another notifier may have moved its claim just before our open.
+            claim.unlink()
+            continue
         summary = ", ".join(reasons)
         readings = json.dumps({key: values[key] for key in (
             "load_per_core", "memory_available_bytes", "tmp_free_bytes")})
@@ -19101,13 +19129,17 @@ def _notify_machine_saturation(values, reasons, heavy):
         result = _mcp_call("send_message", dict(project_key=_project_key(), sender_name=name,
             sender_token=token, to=[name], importance="high", subject="機械の負荷が高い状態が続いています",
             body_md=body), timeout=3)
+        if result.get("rejected") is True:
+            claim.replace(rejected)
+            logging.warning("Machine saturation Mail was rejected for %s", name)
+            continue
         if not result.get("ok"):
             logging.warning("Machine saturation Mail failed or was unconfirmed")
         return
 
 
 _MACHINE_RESOURCES = machine_resources.Monitor(
-    _machine_agents, _worktree_root, _MODE_API["process_start"], _machine_owner_absent,
+    _machine_agents, _MODE_API["process_start"], _machine_owner_absent,
 )
 
 

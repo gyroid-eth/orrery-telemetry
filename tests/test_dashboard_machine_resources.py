@@ -2,6 +2,8 @@ import http.client
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -65,6 +67,9 @@ def inventory(monkeypatch):
             44: process(44, 1, "chrome"),
             45: process(45, 1, "chrome"),
             46: process(46, 1, "chrome"),
+            47: process(47, 1, "chrome"),
+            48: process(48, 41, "chrome"),
+            49: process(49, 1, "chrome"),
         },
         argv={
             42: ["chrome", "--headless=new", "--user-data-dir", "/fixture/trees/Cobalt/Profile One"],
@@ -72,6 +77,9 @@ def inventory(monkeypatch):
             44: ["chrome", "--enable-automation", "--user-data-dir=/fixture/trees/Cobalt/Another"],
             45: ["chrome", "--headless=new"],
             46: ["chrome", "--remote-debugging-port=9876"],
+            47: ["chrome", "--remote-debugging-pipe"],
+            48: ["chrome", "--user-data-dir=/fixture/trees/Cobalt/Personal"],
+            49: ["chrome"],
         },
         sessions={"Cobalt": {}},
         agents={"Cobalt": worker},
@@ -81,8 +89,7 @@ def inventory(monkeypatch):
     monkeypatch.setattr(resources.agent_process, "argv", lambda pid: state.argv.get(pid))
     monkeypatch.setattr(resources, "pressure", metrics)
     monkeypatch.setattr(resources, "time", SimpleNamespace(monotonic=lambda: state.now, time=resources.time.time))
-    monitor = resources.Monitor(lambda _: (state.agents, state.sessions), lambda: "/fixture/trees",
-                                lambda _: "fixture",
+    monitor = resources.Monitor(lambda _: (state.agents, state.sessions), lambda _: "fixture",
                                 lambda name: state.sessions is not None and name not in state.sessions)
     return monitor, state
 
@@ -94,14 +101,19 @@ def test_browser_ownership_cache_and_orphan_cleanup(inventory, monkeypatch):
     first = monitor.snapshot()
     assert monitor.snapshot() is first
     by_pid = {row["pid"]: row for row in first["browsers"]}
-    assert set(by_pid) == {42, 44, 45}
+    assert set(by_pid) == {42, 44, 45, 46, 47}
     assert (by_pid[42]["agent"], by_pid[42]["owner_active"]) == ("Cobalt", True)
-    assert by_pid[44]["agent"] == "Cobalt" and not by_pid[44]["can_close"]
-    assert by_pid[45]["agent"] is None and not by_pid[45]["can_close"]
+    for pid in (44, 45, 46, 47):
+        assert by_pid[pid]["agent"] is None and by_pid[pid]["can_close"]
     assert "/fixture" not in json.dumps(first)
     browser_id = by_pid[42]["id"]
     assert monitor.close(browser_id) == (409, "browser_not_closable")
     state.rows[42] = replace(state.rows[42], parent=1)
+    # One failed argv read must not discard the observed owner of a live browser.
+    argv = state.argv.pop(42)
+    state.now = 10
+    assert all(row["pid"] != 42 for row in monitor.snapshot()["browsers"])
+    state.argv[42] = argv
     state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
     state.sessions = {}
     assert monitor.close(browser_id) == (409, "browser_not_closable")  # original provider still alive
@@ -109,14 +121,15 @@ def test_browser_ownership_cache_and_orphan_cleanup(inventory, monkeypatch):
     state.sessions = None
     assert monitor.close(browser_id) == (409, "browser_not_closable")
     state.sessions = {}
-    assert monitor.close(by_pid[44]["id"]) == (409, "browser_not_closable")
-    assert monitor.close(by_pid[45]["id"]) == (409, "browser_not_closable")
+    for pid in (44, 45, 46, 47):
+        assert monitor.close(by_pid[pid]["id"]) == (200, None)
+        assert monitor.close(by_pid[pid]["id"]) == (409, "browser_not_closable")
     assert monitor.close(browser_id) == (200, None)
     assert monitor.close(browser_id) == (409, "browser_not_closable")
-    assert calls == [(42, browser_id)]
+    assert calls == [(pid, by_pid[pid]["id"]) for pid in (44, 45, 46, 47, 42)]
 
 
-def test_pid_reuse_or_conflicting_profile_never_inherits_cleanup(inventory):
+def test_pid_reuse_refuses_old_id_and_profile_does_not_override_observed_owner(inventory):
     monitor, state = inventory
     old_id = monitor.snapshot()["browsers"][0]["id"]
     state.rows[42] = replace(state.rows[42], started="reused", parent=1)
@@ -124,11 +137,11 @@ def test_pid_reuse_or_conflicting_profile_never_inherits_cleanup(inventory):
     state.agents["Cobalt"] = resources.Agent("Cobalt", 7, None)
     state.sessions = {}
     assert monitor.close(old_id) == (404, "browser_not_found")
-    state.agents["Copper"] = resources.Agent("Copper", 8, 47, "fixture")
-    state.rows[47] = process(47, 1, "codex")
-    state.rows[42] = replace(state.rows[42], parent=47)
+    state.agents["Copper"] = resources.Agent("Copper", 8, 50, "fixture")
+    state.rows[50] = process(50, 1, "codex")
+    state.rows[42] = replace(state.rows[42], parent=50)
     row = next(row for row in monitor.snapshot()["browsers"] if row["pid"] == 42)
-    assert row["agent"] is None and not row["can_close"]
+    assert row["agent"] == "Copper" and row["owner_active"] and not row["can_close"]
 
 
 def test_local_agent_mapping_requires_current_tmux_and_project(monkeypatch):
@@ -164,16 +177,51 @@ def test_signal_is_targeted_and_revalidated(platform, inventory, monkeypatch):
     monkeypatch.setattr(monitor, "start_token", lambda _: "Wed Dec  9 12:00:00 2026")
     browser = resources._browser(state.rows[42])
     effects = []
+
+    def observe(pid):
+        effects.append(("verify", pid))
+        return state.rows
+    def open_pidfd(pid):
+        effects.append(("open", pid))
+        return pid + 100
+
+    monkeypatch.setattr(resources, "processes", observe)
     monkeypatch.setattr(resources.os, "kill", lambda *args: effects.append(args))
-    monkeypatch.setattr(resources.os, "pidfd_open", lambda pid: pid + 100, raising=False)
-    monkeypatch.setattr(resources.os, "close", lambda _: None)
+    monkeypatch.setattr(resources.os, "pidfd_open", open_pidfd, raising=False)
+    monkeypatch.setattr(resources.os, "close", lambda fd: effects.append(("close", fd)))
     monkeypatch.setattr(resources.signal, "pidfd_send_signal", lambda *args: effects.append(args), raising=False)
     monitor._terminate(state.rows[42], browser.id)
-    assert effects == [((42 if platform == "darwin" else 142), resources.signal.SIGTERM)]
+    linux = platform == "linux"
+    verify = [("open", 42), ("verify", 42)] if linux else [("verify", 42)]
+    release = [("close", 142)] if linux else []
+    assert effects == verify + [(142 if linux else 42, resources.signal.SIGTERM)] + release
+    effects.clear()
     state.rows[42] = replace(state.rows[42], started="reused")
     with pytest.raises(ValueError, match="identity"):
         monitor._terminate(browser.process, browser.id)
-    assert len(effects) == 1
+    assert effects == verify + release
+
+
+def test_snapshot_returns_last_result_during_refresh(inventory, monkeypatch):
+    monitor, state = inventory
+    cached = monitor.snapshot()
+    started, release = threading.Event(), threading.Event()
+
+    def processes():
+        started.set()
+        assert release.wait(5)
+        return state.rows
+
+    monkeypatch.setattr(resources, "processes", processes)
+    state.now = 10
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        updating = pool.submit(monitor.snapshot)
+        try:
+            assert started.wait(2)
+            assert pool.submit(monitor.snapshot).result(timeout=1) is cached
+        finally:
+            release.set()
+        assert updating.result(timeout=2) is not cached
 
 
 def test_saturation_duration_and_mail_claim(inventory, tmp_path, monkeypatch):
@@ -185,11 +233,13 @@ def test_saturation_duration_and_mail_claim(inventory, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_retired_names", lambda _: set())
     monkeypatch.setattr(server, "_stall_parent", lambda *_: "")
     monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "fixture-token")
-    monkeypatch.setattr(server, "_machine_agents", lambda _: (
+    monkeypatch.setattr(monitor, "agents", lambda _: (
         {"Cobalt": state.agents["Cobalt"], "Quartz": resources.Agent("Quartz", 8, 48)},
         {"Cobalt": dict(parent_agent="Quartz", mail_disabled=""),
          "Quartz": dict(parent_agent="", mail_disabled="")},
     ))
+    samples = []
+    monkeypatch.setattr(resources, "processes", lambda: samples.append(state.now) or state.rows)
     state.rows[42] = replace(state.rows[42], cpu_percent=98)
     deliveries = []
     monkeypatch.setattr(server, "_mcp_call",
@@ -199,23 +249,61 @@ def test_saturation_duration_and_mail_claim(inventory, tmp_path, monkeypatch):
         assert len(deliveries) == int(state.now >= 60)
     assert deliveries[0][0] == "send_message"
     assert deliveries[0][1]["to"] == ["Quartz"]
+    assert samples == list(range(0, 61, 10))
     assert "PID 42" in deliveries[0][1]["body_md"] and "agent Cobalt" in deliveries[0][1]["body_md"]
     # A response timeout can follow a committed send and must not trigger a retry.
     state.now = 70
     monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
     assert len(deliveries) == 1
-    values["load_per_core"] = None
-    state.now = 80
-    monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
-    assert server._machine_saturation_claim().exists()
     values["load_per_core"] = 0.1
-    state.now = 90
+    values["memory_total_bytes"] = None
+    for state.now in range(80, 391, 10):
+        monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
+        assert server._machine_saturation_claim().exists()
+    values["memory_total_bytes"] = metrics()["memory_total_bytes"]
+    for state.now in list(range(400, 700, 10)) + list(range(730, 1030, 10)):
+        monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
+        assert server._machine_saturation_claim().exists()
+    state.now = 1030
     monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
     assert not server._machine_saturation_claim().exists()
     values["load_per_core"] = 3.0
-    for state.now in (100, 110, 160, 170, 180, 190, 200, 210, 220):
+    for state.now in range(1040, 1101, 10):
         monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
-        assert len(deliveries) == 1 + int(state.now >= 220)
+        assert len(deliveries) == 1 + int(state.now >= 1100)
+
+
+def test_saturation_mail_moves_on_after_rejection(inventory, tmp_path, monkeypatch):
+    monitor, state = inventory
+    parents = {"Agate": "", "Cobalt": "Indigo", "Indigo": "", "Jade": "Agate", "Quartz": ""}
+    agents = {name: resources.Agent(name, pid, pid) for pid, name in enumerate(parents, 60)}
+    sessions = {name: dict(parent_agent=parent, mail_disabled="") for name, parent in parents.items()}
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture/project")
+    monkeypatch.setattr(server, "_retired_names", lambda _: set())
+    monkeypatch.setattr(server, "_stall_parent", lambda name, _: None if name == "Agate" else "")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "fixture-token")
+    monkeypatch.setattr(monitor, "agents", lambda _: (agents.copy(), sessions.copy()))
+    monkeypatch.setattr(resources, "pressure", lambda: metrics(2.5))
+    deliveries = []
+
+    def send(method, args, timeout):
+        name, = args["to"]
+        deliveries.append(name)
+        if name == "Indigo":
+            return {"ok": False, "rejected": True}
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_mcp_call", send)
+    for state.now in range(0, 81, 10):
+        monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
+    assert deliveries == ["Indigo"]
+    assert not server._machine_saturation_claim().exists()
+    sessions["Cobalt"]["parent_agent"] = "Quartz"
+    for state.now in (90, 100):
+        monitor.tick(server._notify_machine_saturation, server._clear_machine_saturation)
+    assert deliveries == ["Indigo", "Quartz"]
+    assert server._machine_saturation_claim().exists()
 
 
 def test_machine_resources_http(inventory, monkeypatch):
@@ -251,3 +339,27 @@ def test_machine_resources_http(inventory, monkeypatch):
         finally:
             httpd.shutdown()
             thread.join()
+
+
+def test_remote_close_is_denied_without_reading_body(monkeypatch):
+    class RemoteHandler(server.Handler):
+        def setup(self):
+            super().setup()
+            self.client_address = ("192.0.2.42", self.client_address[1])
+
+    monkeypatch.setattr(resources, "SUPPORTED", True)
+    with dashboard_http_fixture(server, handler=RemoteHandler) as httpd:
+        httpd.timeout = 2
+        thread = threading.Thread(target=httpd.handle_request)
+        thread.start()
+        try:
+            with closing(http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=2)) as conn:
+                conn.putrequest("POST", resources.CLOSE_PATH)
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", "80")
+                conn.endheaders()
+                response = conn.getresponse()
+                assert response.status == 403
+                assert json.loads(response.read())["error"] == "loopback_required"
+        finally:
+            thread.join(timeout=3)

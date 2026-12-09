@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import hashlib
 import logging
@@ -29,11 +29,13 @@ SUPPORTED = sys.platform in {"darwin", "linux"}
 POLL_SECONDS = 10
 CACHE_SECONDS = 4.5
 SATURATION_SECONDS = 60
+RECOVERY_SECONDS = 5 * 60
 GIB = 1024 ** 3
 _BROWSER_NAMES = frozenset({
     "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
     "google chrome", "google chrome for testing", "chrome-headless-shell", "headless_shell",
 })
+_AUTOMATION_SWITCHES = {"--remote-debugging-port", "--remote-debugging-pipe", "--enable-automation"}
 
 
 def _command(args):
@@ -159,8 +161,13 @@ class Browser:
     id: str
     process: Process
     kind: str
-    automation: bool
-    profile: str | None
+
+
+@dataclass(frozen=True)
+class ObservedBrowser:
+    browser: Browser
+    owner: Agent | None
+    signalled: bool = False
 
 
 def _browser(process):
@@ -179,17 +186,15 @@ def _browser(process):
             switches[key] = value if equals else args[index + 1] if index + 1 < len(args) else ""
     if "--type" in switches:
         return None
-    profile = switches.get("--user-data-dir")
     executable = os.path.basename(args[0]).lower()
     headless = ("--headless" in switches and switches["--headless"] != "false"
                 or executable in {"chrome-headless-shell", "headless_shell"})
-    playwright = "ms-playwright" in Path(args[0]).parts
-    automation = headless or playwright or executable == "google chrome for testing" or "--enable-automation" in switches
-    kind = "headless" if headless else "automation" if automation else "chrome"
+    if not headless and not switches.keys() & _AUTOMATION_SWITCHES:
+        return None
     # Include argv and birth in the opaque ID. Only the hash is published.
     identity = (str(process.pid), str(process.uid), process.started, process.executable, *args)
     browser_id = hashlib.sha256(b"\0".join(os.fsencode(value) for value in identity)).hexdigest()
-    return Browser(browser_id, process, kind, automation, profile)
+    return Browser(browser_id, process, "headless" if headless else "automation")
 
 
 def _ancestor(pid, rows, roots):
@@ -205,28 +210,18 @@ def _ancestor(pid, rows, roots):
     return None
 
 
-def _worktree_owner(path, root, agents):
-    if not path or not os.path.isabs(path):
-        return None
-    try:
-        parts = Path(path).resolve().relative_to(root).parts
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return agents.get(parts[0]) if len(parts) > 1 else None
-
-
 class Monitor:
-    def __init__(self, agents, worktree_root, start_token, owner_absent):
+    def __init__(self, agents, start_token, owner_absent):
         self.agents = agents
-        self.worktree_root = worktree_root
         self.start_token = start_token
         self.owner_absent = owner_absent
         self.lock = threading.Lock()
         self.sampled_at = float("-inf")
         self.payload = None
-        self.owned = {}
+        self.observed = {}
         self.rows = self.roots = {}
-        self.pressure_since = self.previous_tick = None
+        self.roster = {}, None
+        self.pressure_since = self.healthy_since = self.previous_tick = None
 
     def _sample(self):
         values = pressure()
@@ -234,29 +229,27 @@ class Monitor:
         rows = processes()
         browsers = None if rows is None else []
         self.rows, self.roots = rows or {}, {}
+        self.roster = {}, None
         if rows is not None:
+            # Keep launch evidence if argv is temporarily unreadable, until the process exits.
+            self.observed = {pid: prior for pid, prior in self.observed.items()
+                             if pid in rows and rows[pid].started == prior.browser.process.started}
             candidates = [browser for row in rows.values() if row.uid == os.getuid()
                           and (browser := _browser(row))]
-            if not candidates and not reasons:
-                self.owned.clear()
-                return dict(ok=True, ts=time.time(), pressure=values, saturation_reasons=reasons, browsers=[])
-            agents, sessions = self.agents(rows)
+            if candidates or reasons:
+                self.roster = self.agents(rows)
+            agents, sessions = self.roster
             roots = {agent.pid: agent for agent in agents.values() if agent.pid}
             self.roots = roots.copy()
-            worktree = Path(self.worktree_root()).resolve()
-            owned = {}
             for browser in candidates:
                 row = browser.process
-                ancestor = _ancestor(row.pid, rows, roots)
-                path_owner = _worktree_owner(browser.profile, worktree, agents)
-                prior = self.owned.get(browser.id)
-                owner = ancestor or prior or path_owner
-                if any(agent and agent.agent_id != owner.agent_id for agent in (ancestor, prior, path_owner)):
-                    owner = None
-                if owner is None and not browser.automation:
-                    continue
-                if owner and (ancestor or prior):
-                    owned[browser.id] = owner
+                prior = self.observed.get(row.pid)
+                if prior and prior.browser.id != browser.id:
+                    prior = None
+                owner = _ancestor(row.pid, rows, roots) or (prior.owner if prior else None)
+                signalled = prior is not None and prior.signalled
+                self.observed[row.pid] = ObservedBrowser(browser, owner, signalled)
+                if owner:
                     self.roots[row.pid] = owner
                 same_owner = owner and owner.name in agents and agents[owner.name].agent_id == owner.agent_id
                 active = owner.name in sessions if same_owner and sessions is not None else None
@@ -266,22 +259,28 @@ class Monitor:
                 browsers.append(dict(id=browser.id, pid=row.pid, kind=browser.kind,
                                      agent=owner.name if owner else None, owner_active=active,
                                      age_seconds=row.age_seconds, cpu_percent=row.cpu_percent, rss_bytes=row.rss_bytes,
-                                     can_close=bool(browser.automation and row.parent == 1
-                                                    and browser.id in owned and active is False)))
-            self.owned = owned
+                                     can_close=(row.parent == 1 and not signalled
+                                                and (owner is None or active is False))))
             browsers.sort(key=lambda row: (-row["cpu_percent"], row["pid"]))
         return dict(ok=True, ts=time.time(), pressure=values, saturation_reasons=reasons, browsers=browsers)
 
+    def _refresh(self):
+        if time.monotonic() - self.sampled_at >= CACHE_SECONDS:
+            self.payload = self._sample()
+            self.sampled_at = time.monotonic()
+        return self.payload
+
     def snapshot(self):
-        with self.lock:
-            if time.monotonic() - self.sampled_at >= CACHE_SECONDS:
-                self.payload = self._sample()
-                self.sampled_at = time.monotonic()
-            return self.payload
+        cached = self.payload
+        if not self.lock.acquire(blocking=cached is None):
+            return cached
+        try:
+            return self._refresh()
+        finally:
+            self.lock.release()
 
     def close(self, browser_id):
         with self.lock:
-            previous = self.owned.get(browser_id)
             self.sampled_at = float("-inf")
             payload = self._sample()
             browser = next((row for row in payload["browsers"] or [] if row["id"] == browser_id), None)
@@ -289,9 +288,10 @@ class Monitor:
                 return 503, "processes_unavailable"
             if browser is None:
                 return 404, "browser_not_found"
-            if not previous or not browser["can_close"] or not self.owner_absent(previous.name):
-                return 409, "browser_not_closable"
             pid = browser["pid"]
+            observed = self.observed[pid]
+            if not browser["can_close"] or (observed.owner and not self.owner_absent(observed.owner.name)):
+                return 409, "browser_not_closable"
             try:
                 self._terminate(self.rows[pid], browser_id)
             except ProcessLookupError:
@@ -300,7 +300,7 @@ class Monitor:
                 return 409, "browser_changed"
             except OSError:
                 return 503, "signal_unavailable"
-            del self.owned[browser_id]
+            self.observed[pid] = replace(observed, signalled=True)
             return 200, None
 
     def _terminate(self, expected, browser_id):
@@ -338,25 +338,35 @@ class Monitor:
         return "\n".join(heavy) or "重い process を確認できませんでした。"
 
     def tick(self, notify, clear):
-        self.snapshot()
         with self.lock:
-            values = self.payload["pressure"]
-            reasons = self.payload["saturation_reasons"]
+            payload = self._refresh()
+            values = payload["pressure"]
+            reasons = payload["saturation_reasons"]
             now = time.monotonic()
             gap = self.previous_tick is not None and now - self.previous_tick > 3 * POLL_SECONDS
             self.previous_tick = now
             if not reasons:
                 self.pressure_since = None
-                if all(values[key] is not None for key in
-                       ("load_per_core", "memory_available_bytes", "tmp_free_bytes")):
+                healthy = (all(values[key] is not None for key in
+                               ("load_per_core", "memory_available_bytes", "tmp_free_bytes"))
+                           and (values["memory_total_bytes"] or 0) > 0
+                           and (values["tmp_total_bytes"] or 0) > 0)
+                if not healthy:
+                    self.healthy_since = None
+                    return
+                if gap or self.healthy_since is None:
+                    self.healthy_since = now
+                if now - self.healthy_since >= RECOVERY_SECONDS:
                     clear()
                 return
+            self.healthy_since = None
             if gap or self.pressure_since is None:
                 self.pressure_since = now
             if now - self.pressure_since < SATURATION_SECONDS:
                 return
             heavy = self._heavy_processes()
-        notify(values, reasons, heavy)
+            roster = self.roster
+        notify(values, reasons, heavy, roster)
 
     def run(self, stop, notify, clear):
         while not stop.is_set():
