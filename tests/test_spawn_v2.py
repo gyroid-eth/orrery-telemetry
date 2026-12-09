@@ -679,6 +679,65 @@ def test_standalone_flag_requires_a_boolean():
     }
 
 
+def test_missing_local_parent_fails_before_child_registration(monkeypatch, tmp_path):
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    mail_calls = []
+
+    def mcp(method, args):
+        mail_calls.append(method)
+        return {"ok": True, "data": {"id": 73, "name": "FixtureChild"}}
+
+    monkeypatch.setattr(server, "SPAWN_SCRIPT", str(launcher))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_runtime_agent_token", lambda _: "")
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {
+        "peers": {"peer-z": {}, "peer-a": {}},
+    })
+    monkeypatch.setattr(server, "_resolve_peer_spawn_parent",
+                        lambda *args: pytest.fail("bare parent triggered a peer lookup"))
+
+    result = server.do_spawn({
+        "provider": "claude", "harness": "claude-code", "model": "claude-opus-5-5",
+        "parent": "FixtureParent", "name": "FixtureChild", "task": "work",
+        "dir": str(tmp_path), "async": True,
+    })
+
+    assert not result["ok"]
+    assert mail_calls == []
+    assert not result.get("registration_retained")
+    assert "name@peer" in result["error"]
+    assert "peer-a, peer-z" in result["error"]
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_spawn_root_error_lists_effective_folders(monkeypatch, tmp_path, relative):
+    first, second, missing = (tmp_path / name for name in ("first", "second", "missing"))
+    first.mkdir()
+    second.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(first, target_is_directory=True)
+    launcher = tmp_path / "launcher"
+    launcher.touch()
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", f"{alias}:{missing}:{second}")
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture")
+    spec = server.SpawnLaunchSpec(provider="claude", program="claude-code", model="fixture",
+                                  script=str(launcher))
+
+    result = server.spawn_with_launch_spec({
+        "standalone": True, "task": "work", "dry_run": True, "require_spawn_root": True,
+        "dir": "outside" if relative else str(tmp_path),
+    }, spec)
+
+    assert result["error_code"] == "launch_directory"
+    assert result["error"] == (
+        "Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: "
+        f"{first.resolve()}, {second.resolve()}"
+    )
+
+
 def test_spawn_dry_validation_expands_dir_and_uses_current_default(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "SPAWN_SCRIPT", str(tmp_path / "missing"))
     result = server.do_spawn({"parent": "Parent", "task": "work", "dir": str(tmp_path)})

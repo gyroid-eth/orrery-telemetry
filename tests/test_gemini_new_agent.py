@@ -981,6 +981,7 @@ def test_unsafe_resources_fail_before_registration(gemini_env, resources, error)
 # --------------------------------------------------------------------------- #
 def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypatch, tmp_path):
     checks = []
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
 
     def attempt(label, **extra):
         result = server.do_spawn(_gemini_payload(gemini_env, **extra))
@@ -1014,7 +1015,10 @@ def test_preflight_failures_do_not_register_junk_identities(gemini_env, monkeypa
     assert errors["git"] == "provider gemini requires a git repository"
     assert errors["base"] == "could not resolve worktree base for provider gemini: no-such-rev"
     assert errors["base-option"].startswith("worktree base must not start with '-'")
-    assert errors["parent"] == "parent registration token unavailable for 'Missing'"
+    assert errors["parent"] == (
+        "parent registration token unavailable for 'Missing'. For a parent on another machine, "
+        "use name@peer (configured peer labels: none)"
+    )
     assert errors["adapter"].startswith("spawn adapter missing for provider gemini")
 
 

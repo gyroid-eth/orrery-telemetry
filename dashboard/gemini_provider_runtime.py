@@ -670,7 +670,7 @@ def _preflight(base: Any, request: dict, resources: str) -> tuple[dict, str]:
     parent = request["parent"]
     if (not (request["standalone"] or request["dry_run"] or base.agent_card.peer_parent_address(parent))
             and not base._runtime_agent_token(parent)):
-        return {}, f"parent registration token unavailable for '{request['parent']}'"
+        return {}, base._spawn_parent_token_error(parent)
     return context, ""
 
 
