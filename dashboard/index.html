@@ -37460,7 +37460,7 @@ function spawnProviderRequirementsMissing(){
   if(caps.resources_required&&spawnProviderAcceptsResources(caps)&&
      !(input&&input.value.split(',').some(item=>item.trim())))
     return 'resources are required for this provider';
-  if(caps.effort_required&&!spawnProviderHasFixedEffort(provider)&&(!spmEffortExplicit||!spmSelectedEffort))
+  if(caps.effort_required&&!spawnProviderHasFixedEffort(provider)&&!spawnEffectiveEffort(provider))
     return 'select an effort for this provider';
   return '';
 }
@@ -37753,7 +37753,10 @@ function spawnEffortInfo(provider){
   const ownDefault=model&&Object.hasOwn(model,'effort_default');
   const modelDefault=ownDefault?model.effort_default:provider&&provider.defaultEffort;
   if(model&&Object.hasOwn(model,'efforts'))return {levels:model.efforts,fallback:modelDefault};
-  if(provider&&provider.modelEfforts)return {levels:provider.modelEfforts[spmSelectedModel],fallback:ownDefault?model.effort_default:provider.modelEffortDefaults[spmSelectedModel]};
+  if(provider&&provider.modelEfforts){
+    const mapped=ownDefault?model.effort_default:provider.modelEffortDefaults?.[spmSelectedModel];
+    return {levels:provider.modelEfforts[spmSelectedModel],fallback:mapped??modelDefault};
+  }
   return {levels:provider&&provider.efforts,fallback:modelDefault};
 }
 function resolveSpawnEffort(levels,value,fallback){
@@ -37767,15 +37770,18 @@ function spawnModelEfforts(provider){
 }
 function spawnEffectiveEffort(provider){
   const info=spawnEffortInfo(provider);
-  if(provider&&provider.capabilities&&provider.capabilities.effort_required&&!spmEffortExplicit)return null;
   return resolveSpawnEffort(info.levels,spmEffortExplicit?spmSelectedEffort:null,info.fallback);
 }
 function renderSpawnEfforts(provider){
   const info=spawnEffortInfo(provider),levels=spawnModelEfforts(provider);
-  if(!levels.includes(spmSelectedEffort)){spmSelectedEffort='';spmEffortExplicit=false;}
+  if(!levels.includes(spmSelectedEffort)){
+    spmSelectedEffort=provider?.capabilities?.effort_required===true&&levels.includes(info.fallback)
+      ?info.fallback:'';
+    spmEffortExplicit=false;
+  }
   SPM('spm-effort-row').hidden=spawnProviderHasFixedEffort(provider);
   SPM('spm-effort-hint').hidden=true;
-  EffortSlider.mount(SPM('spm-efforts'),{levels,value:spmEffortExplicit?spmSelectedEffort:null,onChange:value=>{
+  EffortSlider.mount(SPM('spm-efforts'),{levels,value:spmSelectedEffort||null,onChange:value=>{
     spmSelectedEffort=value||'';spmEffortExplicit=value!==null;
     paintSpawnEffortDefault(provider);renderSpawnEngineNote();updateSpawnButton();
   }});
