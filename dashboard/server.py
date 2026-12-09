@@ -916,6 +916,18 @@ def _display_tmux_identity():
 def _observe_display_tmux() -> tuple[dict, bool]:
     complete = True
 
+    def read_inventory(*formats):
+        nonlocal complete
+        try:
+            batch = getattr(_legacy_tmux_consumer(), "dashboard_inventory", None)
+            if batch is None:
+                return None
+            output = batch(*formats)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        complete &= all(value is not None for value in output.values())
+        return output
+
     def read(args: list[str]) -> str:
         nonlocal complete
         output = _tmux_stdout(args)
@@ -925,12 +937,13 @@ def _observe_display_tmux() -> tuple[dict, bool]:
         return output
 
     # The socket can stay the same while a session or its active pane changes.
-    # Retry a mismatched inventory once. Individual command failures retain
+    # Retry a mismatch once with individual reads. Command failures retain
     # the existing partial-read behavior and never enter the shared cache.
-    for _ in range(2):
+    rows, consistent = _read_tmux_state(
+        read, verify_generation=True, read_inventory=read_inventory,
+    )
+    if complete and not consistent:
         rows, consistent = _read_tmux_state(read, verify_generation=True)
-        if consistent or not complete:
-            break
     _prune_runtime_cache(rows)
     return rows, complete and consistent
 
@@ -953,13 +966,14 @@ def tmux_state() -> dict:
 
 def _read_tmux_state(
     read: Callable[[list[str]], str], *, verify_generation: bool = False,
+    read_inventory: Callable[..., dict[str, str | None] | None] | None = None,
 ) -> tuple[dict, bool]:
     sessions: dict[str, dict] = {}
     expected_panes: dict[str, str] = {}
     matched_panes: set[str] = set()
     consistent = True
 
-    fields = [
+    session_fields = [
         "#{session_name}",
         "#{session_created}",
         "#{session_activity}",
@@ -972,13 +986,30 @@ def _read_tmux_state(
         "#{" + claude_history.CONVERSATION_RESUME_OPTION + "}",
         "#{" + _CLAUDE_CONVERSATION_TOOLS_ENV + "}",
     ]
+    pane_fields = [
+        "#{session_name}",
+        "#{window_active}#{pane_active}",
+        "#{pane_current_command}",
+        "#{pane_pid}",
+        "cwd=#{pane_current_path}",
+        "#{pane_title}",
+    ]
+    client_fields = ["#{client_session}", "#{client_tty}"]
     if verify_generation:
-        fields.append(_TMUX_ACTIVE_PANE_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-sessions", "-F", fmt]).splitlines():
+        session_fields.append(_TMUX_ACTIVE_PANE_WITNESS)
+        pane_fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
+        client_fields.append(_TMUX_CLIENT_SESSION_WITNESS)
+    session_format, pane_format, client_format = map(SEP.join, (session_fields, pane_fields, client_fields))
+    inventory = read_inventory(session_format, pane_format, client_format) if read_inventory else None
+
+    def lines(*args: str) -> list[str]:
+        output = read(list(args)) if inventory is None else inventory[args[0]]
+        return (output or "").splitlines()
+
+    for line in lines("list-sessions", "-F", session_format):
         parts = _split_tmux_fields(line)
         if verify_generation:
-            if len(parts) != len(fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
+            if len(parts) != len(session_fields) or not re.fullmatch(r"\$\d+/%\d+/\d+/\d+", parts[-1]):
                 consistent = False
                 continue
             expected_panes[parts[0]] = parts[-1]
@@ -1007,21 +1038,10 @@ def _read_tmux_state(
         }
 
     # アクティブウィンドウのアクティブペインだけを採用 (title last + maxsplit)
-    fields = [
-        "#{session_name}",
-        "#{window_active}#{pane_active}",
-        "#{pane_current_command}",
-        "#{pane_pid}",
-        "cwd=#{pane_current_path}",
-        "#{pane_title}",
-    ]
-    if verify_generation:
-        fields.insert(0, _TMUX_ACTIVE_PANE_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-panes", "-a", "-F", fmt]).splitlines():
-        parts = _split_tmux_fields(line, len(fields) - 1)
+    for line in lines("list-panes", "-a", "-F", pane_format):
+        parts = _split_tmux_fields(line, len(pane_fields) - 1)
         if verify_generation:
-            if len(parts) != len(fields):
+            if len(parts) != len(pane_fields):
                 consistent = False
                 continue
             witness, *parts = parts
@@ -1053,15 +1073,11 @@ def _read_tmux_state(
             sessions[name]["cwd"] = cwd
             sessions[name]["title"] = title
 
-    fields = ["#{client_session}", "#{client_tty}"]
-    if verify_generation:
-        fields.append(_TMUX_CLIENT_SESSION_WITNESS)
-    fmt = SEP.join(fields)
-    for line in read(["list-clients", "-F", fmt]).splitlines():
+    for line in lines("list-clients", "-F", client_format):
         parts = _split_tmux_fields(line)
         if verify_generation:
             row = sessions.get(parts[0])
-            if len(parts) != len(fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
+            if len(parts) != len(client_fields) or row is None or parts[-1] != f"{row['session_id']}/{row['server_pid']}":
                 consistent = False
                 continue
         if len(parts) < 2:
